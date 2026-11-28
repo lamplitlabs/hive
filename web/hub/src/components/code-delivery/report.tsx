@@ -13,6 +13,7 @@ import { codeDeliveriesPath, type CodeDeliveriesPayload, type CodeDelivery, type
 import { hrefs } from "@/lib/nav";
 import { plural, sentence, truncate } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
+import { cn } from "@/lib/utils";
 
 const LIMIT = 100;
 
@@ -52,7 +53,8 @@ export function CodeDeliveriesReport({ project }: { project?: string }) {
         <Stack gap={4}>
           {q.error ? <ErrorNotice error={q.error} onRetry={() => void q.reload()}>{"Couldn't refresh, so these are the earlier numbers (" + q.error + ")."}</ErrorNotice> : null}
           {registry.error ? <ErrorNotice error={registry.error} onRetry={() => void registry.reload()}>{"Commit links are missing: the project's repository details didn't load (" + registry.error + ")."}</ErrorNotice> : null}
-          <div>
+          {/* On a phone the merges come first and the totals follow them, unless the totals carry a warning (a search that stopped short). */}
+          <div className={cn(!incomplete && "max-sm:order-1")}>
             <KpiGrid className="mb-3">
               <Kpi n={incomplete ? "—" : d.summary.code_deliveries} label="Changes delivered" sub={projectCount ? "Across " + plural(projectCount, "project") : "Merges that changed source files"} />
               <Kpi n={d.summary.code_files} label="Source files changed" sub="Code, tests and styles" />
@@ -85,7 +87,11 @@ export function CodeDeliveriesReport({ project }: { project?: string }) {
               </EmptyState>
             ) : null}
           </div>
-          {d.unavailable.length ? <UnavailableRows rows={d.unavailable} /> : null}
+          {d.unavailable.length ? (
+            <div className="max-sm:order-1">
+              <UnavailableRows rows={d.unavailable} />
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted-foreground">
             <span>{(page === 1 ? "Latest merges" : "Older merges, page " + page) + ": " + plural(d.deliveries.length, "change") + " shown."}</span>
             <span className="flex gap-2">
@@ -104,7 +110,7 @@ export function CodeDeliveriesReport({ project }: { project?: string }) {
               </Button>
             </span>
           </div>
-          <Disclosure summary="How this is counted" className="rounded-xl border bg-card px-4 py-3" contentClassName="text-[13px] leading-relaxed text-muted-foreground">
+          <Disclosure summary="How this is counted" className="rounded-xl border bg-card px-4 py-3 max-sm:order-2" contentClassName="text-[13px] leading-relaxed text-muted-foreground">
             <ul className="grid list-disc gap-1 pl-5">
               <li>Every merge of finished work counts: a branch merged on this machine, or a pull request merged on the forge. A merge that changes both code and docs counts once.</li>
               <li>A pull request&apos;s changed files are read by the runner after it merges, a few each pass; until then it shows as still being read, never as zero.</li>

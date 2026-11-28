@@ -30,6 +30,7 @@ import { gateStep } from "@/components/hive/evolve";
 import { num } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ArchiveIcon, FolderOpenIcon } from "lucide-react";
+import { StripMore } from "@/components/hive/strip-more";
 
 type BoardSub = "threads" | "suggestions" | "amendments" | "notices";
 type HistorySub = "timeline" | "cleanup";
@@ -397,6 +398,7 @@ function SectionTabs({ tab, counts }: { tab: ProjectCanonicalTab; counts: Partia
     else if (right > c.scrollLeft + c.clientWidth - pad) c.scrollTo({ left: right - c.clientWidth + pad, behavior: "smooth" });
   }, [tab, countKey]);
   return (
+    <div className="relative min-w-0 max-w-full">
     <div ref={strip} className="scroll-strip min-w-0 max-w-full">
       <TabsList aria-label="Project sections">
         {PROJECT_TABS.map((t) => {
@@ -420,6 +422,8 @@ function SectionTabs({ tab, counts }: { tab: ProjectCanonicalTab; counts: Partia
           );
         })}
       </TabsList>
+    </div>
+      <StripMore strip={strip} />
     </div>
   );
 }

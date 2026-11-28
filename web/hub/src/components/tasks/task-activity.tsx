@@ -371,7 +371,7 @@ function RunChapter({ block, expanded, task }: { block: Extract<ActivityBlock, {
         <div className="flex items-center gap-1.5">
           {!live ? <ToneBadge tone={outcome.tone === "live" ? "info" : outcome.tone}>{outcome.text}</ToneBadge> : null}
           {run.session_id ? (
-            <Link href={hrefs.harness({ id: run.session_id })} title={"Run " + run.session_id} className="text-xs font-medium text-primary underline-offset-2 hover:underline">
+            <Link href={hrefs.harness({ id: run.session_id })} title={"Run " + run.session_id} className="tap-target text-xs font-medium text-primary underline-offset-2 hover:underline">
               Full run
             </Link>
           ) : null}

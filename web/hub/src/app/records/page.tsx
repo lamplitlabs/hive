@@ -24,6 +24,7 @@ import { projectLabel, registeredProjects, RECORD_KINDS, type Org, type RecordsP
 import { plural, sentence } from "@/lib/format";
 import { statusWord } from "@/lib/words";
 import { useApi } from "@/lib/use-api";
+import { StripMore } from "@/components/hive/strip-more";
 
 export default function RecordsPage() {
   return (
@@ -136,8 +137,10 @@ function RecordsScreen() {
           <Input type="search" aria-label="Search records" placeholder="Search records" value={text} onChange={(e) => setText(e.target.value)} className="h-8 pl-8" />
         </div>
         {/* The chips take a row of their own under the search: on a phone they scroll sideways (the strip fades at the edge
-            that has more); from sm up they wrap, so every chip is in sight whole, even with a record open beside the list. */}
-        <div ref={chipsRef} role="group" aria-label="Kind of record" className="scroll-strip -mx-1 order-last flex min-w-0 basis-full flex-nowrap items-center gap-1.5 px-1 py-0.5 sm:flex-wrap sm:overflow-x-visible sm:[-webkit-mask-image:none] sm:[mask-image:none]">
+            that has more, and a "+N" pill says how many chips are out of sight); from sm up they wrap, so every chip is in
+            sight whole, even with a record open beside the list. */}
+        <div className="relative order-last flex min-w-0 basis-full">
+        <div ref={chipsRef} role="group" aria-label="Kind of record" className="scroll-strip -mx-1 flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 px-1 py-0.5 sm:flex-wrap sm:overflow-x-visible sm:[-webkit-mask-image:none] sm:[mask-image:none]">
           <FilterChip active={!kind && !showFramework} count={q.data ? base.length : undefined} onClick={() => setParams({ kind: null, fw: null })}>
             All
           </FilterChip>
@@ -166,6 +169,8 @@ function RecordsScreen() {
                 : null}
             </>
           ) : null}
+        </div>
+          <StripMore strip={chipsRef} />
         </div>
         <Button size="sm" variant={more || moreActive ? "secondary" : "ghost"} className="shrink-0" aria-expanded={more} aria-controls="records-more-filters" onClick={() => setMore((v) => !v)}>
           <SlidersHorizontalIcon /> <span className="max-sm:sr-only">More filters</span>
@@ -257,7 +262,7 @@ function RecordsScreen() {
     <div className="flex min-w-0 items-start gap-0">
       {/* The page's column beside its side panel. The shell holds the one <main>. */}
       <div className="min-w-0 flex-1">
-        <PageHeader title="Records" subtitle="Decisions, plans, guides and notes" />
+        <PageHeader title="Records" subtitle="Decisions, plans, guides and notes" phoneSubtitle={false} />
         {filters}
         {q.error && !q.data ? (
           <ErrorNotice error={q.error} onRetry={() => void q.reload()} />

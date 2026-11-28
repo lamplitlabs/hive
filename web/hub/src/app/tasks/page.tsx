@@ -189,22 +189,23 @@ function TasksScreen() {
         }
       />
       <NewTaskDialog open={creating || wantsNew} onOpenChange={onCreatingChange} project={project || undefined} onCreated={(t) => openTask(t.id)} />
+      {/* On a phone the view switch shows its icons alone (the names stay for screen readers and in the tooltip) and the search shares its row, so the filters take two rows, not three. */}
       <div className="mb-5 flex min-w-0 flex-wrap items-center gap-2">
         <Tabs value={view} onValueChange={(v) => setView(v as View)} className="shrink-0">
           <TabsList variant="segmented" aria-label="View">
-            <TabsTrigger value="board">
-              <ColumnsIcon data-icon="inline-start" aria-hidden /> Board
+            <TabsTrigger value="board" title="Board">
+              <ColumnsIcon data-icon="inline-start" aria-hidden /> <span className="max-sm:sr-only">Board</span>
             </TabsTrigger>
-            <TabsTrigger value="list">
-              <ListIcon data-icon="inline-start" aria-hidden /> List
+            <TabsTrigger value="list" title="List">
+              <ListIcon data-icon="inline-start" aria-hidden /> <span className="max-sm:sr-only">List</span>
             </TabsTrigger>
             <TabsTrigger value="phases" title="A project's tasks by lifecycle phase">
-              <RouteIcon data-icon="inline-start" aria-hidden /> Phases
+              <RouteIcon data-icon="inline-start" aria-hidden /> <span className="max-sm:sr-only">Phases</span>
             </TabsTrigger>
           </TabsList>
         </Tabs>
         <Select value={project || "__all"} onValueChange={(v) => setParams({ project: v === "__all" ? null : v })}>
-          <SelectTrigger aria-label="Project" className="w-auto max-w-56">
+          <SelectTrigger aria-label="Project" className="w-auto max-w-56 max-sm:order-2">
             <SelectValue placeholder="Every project">
               {project ? (
                 <>
@@ -227,7 +228,7 @@ function TasksScreen() {
           </SelectContent>
         </Select>
         <Select value={status} onValueChange={(v) => setParams({ status: v === "active" ? null : v })}>
-          <SelectTrigger aria-label="Status" className="w-auto">
+          <SelectTrigger aria-label="Status" className="w-auto max-sm:order-2">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -239,12 +240,12 @@ function TasksScreen() {
             ))}
           </SelectContent>
         </Select>
-        <span className="relative min-w-0 flex-1 basis-56 sm:max-w-xs">
+        <span className="relative min-w-0 flex-1 basis-56 max-sm:basis-40 sm:max-w-xs">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input type="search" aria-label="Search tasks" placeholder="Search tasks" value={text} onChange={(e) => setText(e.target.value)} className="pl-8" />
         </span>
         {q.data && filtered ? (
-          <span className="ml-auto shrink-0 text-[13px] text-muted-foreground tnum" aria-live="polite">
+          <span className="ml-auto shrink-0 text-[13px] text-muted-foreground tnum max-sm:order-2" aria-live="polite">
             {plural(rows.length, "task")}
           </span>
         ) : null}
