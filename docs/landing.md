@@ -423,7 +423,21 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   (`checks`) and the origin is told the same way, once for this head: *checks
   are failing on pull request #N at <sha>: names; a fix on the branch is the
   next job on this work*. A new head is judged anew and told anew; a run
-  still in progress, or green, is no news.
+  still in progress, or green, is no news. The pull request gets one fix
+  job (`improve` on `pr-fix:<slug>:<N>`, recorded as `job`): its branch is
+  pushed onto the head on its own, without waiting for the task's other
+  jobs. A fix job still queued or running serves a new head too, and after
+  two fix jobs the origin is only told. A red **inherited** from the pull
+  request below (the one it stacks on fails every check that fails here) is
+  recorded with `inherited_from` and told as inherited, and it queues
+  nothing: a stack of five with one defect at the bottom gets one job, on
+  the lowest red pull request. Once the one below is green, the head of the
+  one above takes in its base and is pushed (`land.pr-refreshed` with
+  `reason: checks` and `below`) so its checks run again. A conflict there
+  is recorded as `land.pr-conflict`. While a head's red is Hive's to fix,
+  the reviewer queues no review of it. A review whose merge was refused for
+  that red is no `review.failed`, and changes the reviewer asks for go to
+  the fix job in place of a second one.
 - **Anything else open** - nothing; where the review stands is the
   reviewer's ([The reviewer](review.md)).
 
@@ -523,9 +537,9 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | Event | When | Detail |
 | --- | --- | --- |
 | `land.pr` | a pull request opened, updated or moved onto another base | `project`, `kind` (`task`, `job`, `experiment`, `proposed`), `number`, `url`, `title`, `head`, `base`, `remote`, `from`, `to`, `commits`, `jobs`, `opened`; the ids: `task`, `job`, `experiment` with `archive` and `run_id`, `conversation`; `stack_on` (the pull request `base` is the head of) when it is stacked; `fix` (the follow-up job) when a follow-up was pushed onto it; `refreshed` true when the pass merged the base into the head; `retargeted_from` (the old base) when the pull request below merged or closed |
-| `land.pr-refreshed` | an open pull request conflicted with its base and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base` |
+| `land.pr-refreshed` | an open pull request conflicted with its base, or inherited a red check from the pull request below that is green now, and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base`; for an inherited red `reason` (`checks`) and `below` |
 | `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged) |
-| `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names) |
+| `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is) |
 | `land.merged` | the poll found the pull request merged | `project`, `kind`, `number`, `url`, `head`, `base`, `jobs`, `merged_at`, the same ids |
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |
