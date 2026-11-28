@@ -40,6 +40,7 @@ function CodeDeliveriesScreen() {
       <PageHeader
         title="Code delivered"
         subtitle="Finished work that changed your source code"
+        phoneSubtitle={false}
         action={
           <div className="flex items-center gap-2">
             <Select value={project || "__all"} onValueChange={(v) => setProject(v === "__all" ? "" : v)}>

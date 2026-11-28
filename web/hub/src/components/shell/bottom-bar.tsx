@@ -115,8 +115,8 @@ export function BottomBar() {
           <span>More</span>
         </button>
       </div>
-      <Sheet open={more} onOpenChange={setMore}>
-        <SheetContent side="bottom" className="max-h-[85dvh] overflow-y-auto rounded-t-xl pb-[max(env(safe-area-inset-bottom),1rem)]">
+      <Sheet modal open={more} onOpenChange={setMore}>
+        <SheetContent side="bottom" dim className="max-h-[85dvh] overflow-y-auto rounded-t-xl pb-[max(env(safe-area-inset-bottom),1rem)]">
           <SheetHeader className="pb-1">
             <SheetTitle>More</SheetTitle>
             <SheetDescription className="sr-only">Every other page, settings and the status of this machine.</SheetDescription>

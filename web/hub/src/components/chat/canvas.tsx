@@ -400,8 +400,10 @@ export function Canvas({
                     closeFromKeyboard(t.id);
                   }}
                   className={cn(
-                    "flex min-w-0 items-center gap-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md",
-                    iconOnly && "px-1.5",
+                    // The tab's full height takes the tap, and an icon-only tab is
+                    // at least 2.25rem wide, so a finger hits it on a phone.
+                    "flex h-full min-w-0 items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset rounded-md",
+                    iconOnly && "min-w-9 justify-center px-1.5",
                   )}
                   title={t.key || t.label}
                   aria-label={iconOnly ? t.label : undefined}
@@ -435,7 +437,7 @@ export function Canvas({
                     aria-hidden="true"
                     onClick={() => ctl.close(t.id)}
                     className={cn(
-                      "ml-0.5 mr-1 rounded p-0.5 text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground",
+                      "mr-0.5 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground",
                       !on &&
                         "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100",
                     )}

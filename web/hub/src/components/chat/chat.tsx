@@ -1587,7 +1587,7 @@ function ConversationList({
                   foldable ? (
                     <button
                       type="button"
-                      className="text-xs text-link underline-offset-4 hover:underline"
+                      className="tap-target text-xs text-link underline-offset-4 hover:underline"
                       aria-expanded={!folded}
                       onClick={() => setShowFinished((v) => !v)}
                     >
@@ -1635,7 +1635,7 @@ function ConversationList({
       {!loading ? (
         <button
           type="button"
-          className="justify-self-start px-1 pt-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          className="tap-target justify-self-start px-1 pt-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           onClick={onToggleArchived}
         >
           {showArchived ? "Hide archived" : "Show archived"}
@@ -2819,7 +2819,7 @@ function ConversationBody({
         }
       />
       <label
-        className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground"
+        className="tap-target flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground"
         title={
           live.auto_approve
             ? "Tools run without asking"
@@ -2845,7 +2845,7 @@ function ConversationBody({
       </label>
       <label
         className={cn(
-          "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors",
+          "tap-target flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors",
           sealed
             ? "border-lock bg-lock/10 text-lock"
             : "border-border/70 bg-background/60 text-muted-foreground",
