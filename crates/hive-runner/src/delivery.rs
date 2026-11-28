@@ -178,6 +178,10 @@ struct ReadyTask {
     /// Why the store could not say whether the task has a pull request
     /// open: the task is held, not taken for one with none (`open_pr`).
     unread: Option<String>,
+    /// The done jobs left out of the build because a later job of the
+    /// task names them on a `Supersedes:` line (brief or result), as
+    /// (superseded job, branch, the job that supersedes it).
+    superseded: Vec<(String, String, String)>,
 }
 
 fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
@@ -197,7 +201,7 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
         let jobs = crate::util::query_rows(
             &conn,
             &format!(
-                "SELECT id, status, branch,
+                "SELECT id, status, branch, brief, result,
                     EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running') AS running
                  FROM jobs WHERE project = ? AND {} ORDER BY created_at, id",
                 hive_store::task_source_clause("source")
@@ -217,11 +221,36 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
         }) {
             continue;
         }
-        let branches: Vec<(String, String)> = jobs
+        // A job that re-lands, ports or replaces earlier jobs of the task
+        // names them on a `Supersedes:` line, in its brief (the lead) or
+        // its result (the worker): their branches are left out of the
+        // merge, which would only meet the conflict the newer job settled
+        // (TASK-117's branches of 22 November, TASK-143). Only a done job
+        // supersedes: one that failed redid nothing.
+        let mut superseded_by: BTreeMap<String, String> = BTreeMap::new();
+        for j in jobs.iter().filter(|j| j.str("status") == "done") {
+            let by = j.str("id");
+            let text = format!("{}\n{}", j.str("brief"), j.str("result"));
+            for old in crate::lead::superseded_jobs(&text) {
+                if old != by {
+                    superseded_by.entry(old).or_insert_with(|| by.clone());
+                }
+            }
+        }
+        let mut superseded = Vec::new();
+        let mut branches: Vec<(String, String)> = Vec::new();
+        for j in jobs
             .iter()
             .filter(|j| j.str("status") == "done" && !j.str("branch").is_empty())
-            .map(|j| (j.str("id"), j.str("branch")))
-            .collect();
+        {
+            let (id, branch) = (j.str("id"), j.str("branch"));
+            match superseded_by.get(&id) {
+                // A job superseded by one that is itself superseded stays
+                // out too: the newest names what it replaced.
+                Some(by) => superseded.push((id, branch, by.clone())),
+                None => branches.push((id, branch)),
+            }
+        }
         if branches.is_empty() {
             continue;
         }
@@ -241,6 +270,7 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
             branches,
             open,
             unread,
+            superseded,
         });
     }
     out
@@ -650,6 +680,9 @@ fn held_already(
             // again each pass (`repeated_by`): it stands while that job's
             // pull request is open or merged, not until the work changes.
             && d.get("repeated_by").is_none()
+            // A hold that waits for a fix lapses once the fix is on its
+            // pull request (or failed): the task is tried on the new head.
+            && (d.get("waits_fix").is_none() || fix_open(q, slug, &field_of(&d, "waits_fix")))
             && !(forge_fault(&field_of(&d, "note"))
                 && crate::failure::recover_due(at, forge_tries(&d) - 1).as_str() <= now)
         }),
@@ -1003,6 +1036,29 @@ fn carried_elsewhere(
     start: &str,
     merges: Vec<(String, String, Option<usize>)>,
 ) -> Vec<(String, String, Option<usize>)> {
+    // One job branch that holds every other job branch as an ancestor - a
+    // join's - is the task's work whole: it is merged alone, and the
+    // originals are never merged first to meet the conflict it settled
+    // (TASK-144, 27 November). Read by ancestry before any patch is
+    // compared, so a slow `git cherry` cannot bring the originals back.
+    let jobs: Vec<usize> = (0..merges.len())
+        .filter(|&i| merges[i].2.is_some())
+        .collect();
+    if jobs.len() > 1
+        && let Some(&all) = jobs.iter().rev().find(|&&i| {
+            jobs.iter().all(|&j| {
+                j == i
+                    || merges[j].0 == merges[i].0
+                    || is_ancestor(root, &merges[j].0, &merges[i].0)
+            })
+        })
+    {
+        return merges
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, m)| (m.2.is_none() || i == all).then_some(m))
+            .collect();
+    }
     let mut kept = vec![true; merges.len()];
     for i in 0..merges.len() {
         if merges[i].2.is_none() {
@@ -1463,7 +1519,9 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         // Whether the task has a pull request open, or a hold standing,
         // could not be read: held for that, never taken for "nothing open".
         let unread = match held_already(&conn, &slug, "task", task, &key, now) {
-            Ok(true) => continue,
+            // The owner's "join once more" lifts a hold on the same work.
+            Ok(true) if !owner_asked_join(&conn, &slug, task) => continue,
+            Ok(true) => rt.unread.clone(),
             Ok(false) => rt.unread.clone(),
             Err(why) => Some(why),
         };
@@ -1859,7 +1917,8 @@ fn retries_this_pass(
         };
         let (key, _) = task_key(&conn, root, slug, rt);
         if same_work(&held, &key)
-            && held_already(&conn, slug, "task", &rt.task, &key, now) == Ok(false)
+            && (held_already(&conn, slug, "task", &rt.task, &key, now) == Ok(false)
+                || owner_asked_join(&conn, slug, &rt.task))
         {
             due.push((seq, ("task", rt.task.clone())));
         }
@@ -2688,7 +2747,7 @@ fn deliver_task(
         ids: vec![("task", task.to_string())],
         jobs: branches.iter().map(|(j, _)| j.clone()).collect(),
         title: format!("{task}: {}", rt.title),
-        body: task_body(task, &rt.title, branches),
+        body: task_body(task, &rt.title, branches, &rt.superseded),
         local: head.clone(),
         head: head.clone(),
         sha,
@@ -2851,12 +2910,97 @@ fn deliver_task(
 /// second conflict means the work itself is at odds with what landed.
 const REBASES_PER_TASK: usize = 1;
 
-/// How many join jobs a task gets before the owner is asked: a join merges
-/// all the task's branches at once, so a second conflict among them means
-/// the work itself is at odds. Counted apart from the rebases: a rebase
-/// that ran for a conflict with the base says nothing about the task's
-/// branches among themselves (TASK-129 was held at once so).
-const JOINS_PER_TASK: usize = 1;
+/// How many join jobs a task gets before the owner is asked. A join merges
+/// all the task's branches at once, but the stack under the task keeps
+/// moving: a pull request below it that lands or changes brings a new
+/// conflict among the same branches, which is a merge of two meanings for
+/// an agent, not a question for the owner (TASK-129 and TASK-144 were held
+/// "for you" after one join, TASK-143). A repeat join is queued only for a
+/// different stack top or different conflicting files (`join_scope`); the
+/// same conflict again means the join did not settle it. Counted apart
+/// from the rebases: a rebase that ran for a conflict with the base says
+/// nothing about the task's branches among themselves.
+const JOINS_PER_TASK: usize = 3;
+
+/// The first pull request from `number` down the stack (each one's
+/// `stack_on`) whose review asked for changes and whose follow-up job has
+/// not reached it yet: queued, leased, blocked or running, or done with its
+/// branch not yet pushed onto the pull request. As (number, fix job).
+fn fix_below(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+) -> Option<(i64, String)> {
+    let mut n = number;
+    let mut seen = Vec::new();
+    while n != 0 && !seen.contains(&n) {
+        seen.push(n);
+        if let Some(fix) = pending_fix(q, slug, n) {
+            return Some((n, fix));
+        }
+        n = pr_event(q, slug, n)
+            .ok()
+            .flatten()
+            .and_then(|pr| pr.get("stack_on").and_then(Value::as_i64))
+            .unwrap_or(0);
+    }
+    None
+}
+
+/// The follow-up job of pull request `number`'s newest review verdict when
+/// that is a changes verdict whose fix is still to reach the pull request.
+fn pending_fix(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+) -> Option<String> {
+    let rows = crate::util::query_rows(
+        q,
+        "SELECT action, detail FROM events WHERE subject = ? AND action IN ('review.merged', 'review.owner', 'review.changes', 'review.merge-wait', 'review.again', 'land.merged', 'land.pr-closed')
+         AND json_valid(detail) AND json_extract(detail, '$.number') = ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &number],
+    )
+    .ok()?;
+    let row = rows.first()?;
+    if row.str("action") != "review.changes" {
+        return None;
+    }
+    let d: Value = serde_json::from_str(&row.str("detail")).unwrap_or(Value::Null);
+    let fix = field_of(&d, "follow_up");
+    (!fix.is_empty() && fix_open(q, slug, &fix)).then_some(fix)
+}
+
+/// Whether fix job `fix` has not reached its pull request: still to run or
+/// running, or done and not yet pushed onto it (no `land.pr` naming it).
+/// A failed or cancelled fix changes nothing, so nothing waits on it.
+fn fix_open(q: &(impl crate::util::Querier + ?Sized), slug: &str, fix: &str) -> bool {
+    let job = crate::util::query_rows(
+        q,
+        "SELECT status, EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running') AS running FROM jobs WHERE id = ?",
+        &[&fix],
+    )
+    .unwrap_or_default();
+    let Some(job) = job.first() else {
+        return false;
+    };
+    match job.str("status").as_str() {
+        "queued" | "leased" | "blocked" => true,
+        _ if job.int("running") != 0 => true,
+        "done" => crate::util::query_rows(
+            q,
+            "SELECT 1 AS x FROM events WHERE subject = ? AND action = 'land.pr' AND json_valid(detail)
+             AND json_extract(detail, '$.fix') = ? LIMIT 1",
+            &[&slug, &fix],
+        )
+        .unwrap_or_default()
+        .is_empty(),
+        _ => false,
+    }
+}
+
+/// The answer under the owner's question after the joins' bound that
+/// queues one more join (`join_or_hold` reads the owner's reply for it).
+pub(crate) const JOIN_AGAIN: &str = "Join once more";
 
 /// The recipe both a rebase and a join job follow. A merge, never a copy:
 /// the landing accepts commits already on another of Hive's branches as
@@ -2892,7 +3036,38 @@ fn rebase_or_hold(
         "{} (job {}) does not merge cleanly onto {onto} with the task's other branches: conflicts in {files}",
         c.branch, c.job
     );
-    match &c.alone {
+    // The build merged one branch of the task alone (one holds the others,
+    // or the rest are carried): there is nothing to join among the task's
+    // branches, whatever git said of it alone, so the conflict is with the
+    // base and that one branch is rebased.
+    let alone = if c.sides.len() == 1 && rt.branches.len() > 1 {
+        &Alone::Conflicts
+    } else {
+        &c.alone
+    };
+    // A pull request in the stack below under a changes verdict is about
+    // to change: a join or rebase onto it now would be made again once the
+    // fix lands, the second time "for you". The task waits for the fix and
+    // is tried again when it is on the pull request (TASK-143 item 3: a join
+    // was queued onto #278 forty minutes after its changes verdict).
+    if let Some((n, fix)) = s
+        .conn()
+        .ok()
+        .and_then(|conn| fix_below(&conn, &slug, c.base.stack_on))
+    {
+        let note = format!(
+            "{note}; waits for the fix of #{n} (job {fix}), and tries again once it is on the pull request"
+        );
+        hold(
+            s,
+            now,
+            &slug,
+            json!({"task": task, "work": key, "waits_on": n, "waits_fix": fix}),
+            &note,
+        );
+        return format!("task pr {slug} {task}: held: {note}");
+    }
+    match alone {
         Alone::Clean => return join_or_hold(s, project, rt, key, &c, &note, now),
         Alone::Unknown(git) => {
             let note = format!(
@@ -2934,8 +3109,14 @@ fn rebase_or_hold(
         &crate::baseline::default_branch(project.clone()),
     );
     let start = c.base.start_from(&base_sha);
+    let holds = match rt.branches.len().saturating_sub(c.sides.len()) {
+        k if k > 0 && c.sides.len() == 1 => format!(
+            " It holds the task's other {k} branches already, so it is the task's work whole: merge it alone, not them."
+        ),
+        _ => String::new(),
+    };
     let brief = format!(
-        "Branch `{branch}` (job {job_id}, commit {short}) is finished work for task {task} ({title}), but it no longer merges onto `{def}`: {files} conflict with what landed on `{def}` after the branch was cut.\n\n\
+        "Branch `{branch}` (job {job_id}, commit {short}) is finished work for task {task} ({title}), but it no longer merges onto `{def}`: {files} conflict with what landed on `{def}` after the branch was cut.{holds}\n\n\
          {start} and merge the branch into it: `git merge --no-ff {sha}`. {MERGE_RECIPE} \
          Commit on your own branch and leave `{branch}` as it is; the task's pull request opens from your branch once it merges cleanly.\n\n\
          The job's own account of its work:\n\n{result}",
@@ -3030,21 +3211,47 @@ fn join_or_hold(
     let Ok(conn) = s.conn() else {
         return format!("task pr {slug} {task}: {note}");
     };
-    let joins = crate::util::query_rows(
+    let joins: Vec<Value> = crate::util::query_rows(
         &conn,
         "SELECT detail FROM events WHERE subject = ? AND action = 'land.rebase' AND json_valid(detail)
          AND json_extract(detail, '$.task') = ? AND json_extract(detail, '$.join') = 1 ORDER BY seq DESC",
         &[&slug, &task],
     )
-    .unwrap_or_default();
+    .unwrap_or_default()
+    .iter()
+    .map(|r| serde_json::from_str(&r.str("detail")).unwrap_or(Value::Null))
+    .collect();
+    let base_sha = rev(&root, &c.base.rev(def));
+    let scope = join_scope(def, &base_sha, &c.files);
+    let again = owner_asked_join(&conn, &slug, task);
+    let below_title = if c.base.stacked() {
+        pr_event(&conn, &slug, c.base.stack_on)
+            .ok()
+            .flatten()
+            .map(|pr| field(&pr, "title").to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     drop(conn);
-    if joins.len() >= JOINS_PER_TASK {
-        let last: Value = serde_json::from_str(&joins[0].str("detail")).unwrap_or(Value::Null);
-        let note = format!(
-            "{note}; job {} already joined the task's branches once, so this one is for you",
-            field(&last, "follow_up")
-        );
+    let same = joins
+        .iter()
+        .find(|j| field(j, "scope") == scope)
+        .map(|j| field(j, "follow_up").to_string());
+    if !again && (joins.len() >= JOINS_PER_TASK || same.is_some()) {
+        let last = field(&joins[0], "follow_up").to_string();
+        let why = match &same {
+            Some(job) => format!(
+                "job {job} already joined the task's branches onto this same {onto} for these same files, and they still conflict"
+            ),
+            None => format!(
+                "{} joins already ran for this task (the last was job {last}), the bound of {JOINS_PER_TASK}",
+                joins.len()
+            ),
+        };
+        let note = format!("{note}; {why}, so the owner is asked once whether to join once more");
         hold(s, now, &slug, json!({"task": task, "work": key}), &note);
+        ask_owner_to_join(s, &slug, rt, c, &why);
         return format!("task pr {slug} {task}: held: {note}");
     }
     let base_sha = c
@@ -3083,9 +3290,18 @@ fn join_or_hold(
             priority = priority.max(j.int("priority"));
         }
     }
+    let both = both_sides(
+        &root,
+        &base_sha,
+        &sides,
+        &c.files,
+        &joins,
+        &onto,
+        &below_title,
+    );
     let brief = format!(
         "Task {task} ({title}) has {n} finished job branches to bring together{passed}. Each merges onto `{def}` alone, but they conflict with each other: `{branch}` (job {job_id}) conflicts with the ones before it in {files}.\n\n\
-         {start} and merge every branch below into it, in this order:\n\n{list}\n\
+         {start} and merge every branch below into it, in this order:\n\n{list}\n{both}\
          {MERGE_RECIPE} Commit on your own branch and leave the branches as they are: your branch then carries the task's work, and the task's pull request opens from it alone.",
         title = rt.title,
         n = sides.len(),
@@ -3129,6 +3345,7 @@ fn join_or_hold(
             "project": slug, "task": task, "job": c.job, "branch": c.branch, "sha": c.sha,
             "files": c.files, "follow_up": follow_up, "base": def, "base_sha": base_sha, "join": true,
             "jobs": jobs, "branches": branches, "shas": shas,
+            "scope": scope, "onto": base_sha, "stack_on": c.base.stack_on,
         }),
     );
     let _ = hive_tasks::send_message(
@@ -3142,6 +3359,212 @@ fn join_or_hold(
         ),
     );
     format!("task pr {slug} {task}: {note}; job {follow_up} joins them")
+}
+
+/// What a join was for: the base the branches were merged onto (its
+/// branch and tip) and the files that conflicted. A repeat join is a job
+/// only for a new scope - the stack moved under the task, or other files
+/// meet - since the same scope again means the last join did not settle it.
+fn join_scope(def: &str, base_sha: &str, files: &[String]) -> String {
+    let mut files: Vec<&str> = files.iter().map(String::as_str).collect();
+    files.sort_unstable();
+    format!("{def}@{base_sha}:{}", files.join(","))
+}
+
+/// Whether the owner picked [`JOIN_AGAIN`] under the task's last question
+/// about its joins, after that question: then one more join is queued
+/// whatever the bound, and the next one after it asks again.
+fn owner_asked_join(q: &(impl crate::util::Querier + ?Sized), slug: &str, task: &str) -> bool {
+    let asked = crate::util::query_rows(
+        q,
+        "SELECT id FROM messages WHERE project = ? AND task_id = ? AND author = ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
+        &[&slug, &task, &ACTOR, &format!("%{JOIN_QUESTION}%")],
+    )
+    .unwrap_or_default();
+    let Some(asked) = asked.first().map(|r| r.str("id")) else {
+        return false;
+    };
+    let answered = crate::util::query_rows(
+        q,
+        "SELECT id FROM messages WHERE project = ? AND task_id = ? AND author = ? AND id > ? AND trim(body) = ? LIMIT 1",
+        &[&slug, &task, &hive_store::HUMAN_AGENT, &asked, &JOIN_AGAIN],
+    )
+    .unwrap_or_default();
+    if answered.is_empty() {
+        return false;
+    }
+    // A join queued after the answer has used it.
+    crate::util::query_rows(
+        q,
+        "SELECT 1 AS x FROM messages WHERE project = ? AND task_id = ? AND author = ? AND id > ? AND body LIKE '%joins them onto%' LIMIT 1",
+        &[&slug, &task, &ACTOR, &answered[0].str("id")],
+    )
+    .unwrap_or_default()
+    .is_empty()
+}
+
+/// The words that mark the daemon's question after a task's joins.
+const JOIN_QUESTION: &str = "conflict with each other again after their joins";
+
+/// The one question the owner gets when a task's joins reached their bound
+/// or the same conflict came back after a join: answers to pick, one
+/// recommended, and what happens by itself when nobody answers (nothing:
+/// the task stays held, and a change to its branches or the stack under it
+/// is tried again by the next pass).
+fn ask_owner_to_join(s: &hive_store::Store, slug: &str, rt: &ReadyTask, c: &Conflict, why: &str) {
+    let task = rt.task.as_str();
+    let Ok(conn) = s.conn() else { return };
+    // Asked once: a question still unanswered is not asked again.
+    let open = crate::util::query_rows(
+        &conn,
+        "SELECT id FROM messages m WHERE project = ? AND task_id = ? AND author = ? AND body LIKE ?
+         AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.task_id = m.task_id AND a.author = ? AND a.id > m.id)",
+        &[&slug, &task, &ACTOR, &format!("%{JOIN_QUESTION}%"), &hive_store::HUMAN_AGENT],
+    )
+    .unwrap_or_default();
+    drop(conn);
+    if !open.is_empty() {
+        return;
+    }
+    let mut choices = vec![
+        hive_tasks::Choice::reply(JOIN_AGAIN)
+            .recommended()
+            .noting("one more join job merges the branches anew onto the base as it is now"),
+    ];
+    if c.base.stacked() {
+        choices.push(
+            hive_tasks::Choice::reply(format!(
+                "Close #{} and rebuild on the default branch",
+                c.base.stack_on
+            ))
+            .noting("the lead closes the pull request below and the task is built on the default branch"),
+        );
+    }
+    choices.push(
+        hive_tasks::Choice::reply("Leave it held")
+            .noting("nothing is joined; the task waits for its branches or the base to change"),
+    );
+    let body = format!(
+        "The branches of {task} ({title}) {JOIN_QUESTION}: {why}. {branch} meets the others in {files} on {onto}.\n\n\
+         Pick an answer. If nobody answers, the task stays held and nothing else happens; a pass tries it again when its branches or the pull request below it change.",
+        title = rt.title,
+        branch = c.branch,
+        files = c.files.join(", "),
+        onto = c.base.describe(),
+    );
+    let _ = hive_tasks::send_message_with_choices(s, slug, task, ACTOR, &body, &choices);
+}
+
+/// Both sides of a join's conflict, so the worker joins the meaning and
+/// not only the text: for each conflicting file the commits on the base
+/// and on each branch that touched it since they parted, the title of the
+/// pull request below when the task stacks on one, and the joins that ran
+/// before (TASK-143). Empty when git names nothing.
+fn both_sides(
+    root: &str,
+    base_sha: &str,
+    sides: &[&(String, String)],
+    files: &[String],
+    joins: &[Value],
+    onto: &str,
+    below_title: &str,
+) -> String {
+    let log = |range: &[&str]| -> Vec<String> {
+        let mut args = vec!["log", "--no-merges", "--format=%h %s", "-n", "8"];
+        args.extend_from_slice(range);
+        args.push("--");
+        args.extend(files.iter().map(String::as_str));
+        crate::util::git_timeout(root, Duration::from_secs(30), &args)
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut out = String::new();
+    if !below_title.is_empty() {
+        out.push_str(&format!("The base is {onto}: \"{below_title}\".\n"));
+    }
+    let mut named = false;
+    for (job, branch) in sides.iter() {
+        let tip = rev(root, &format!("refs/heads/{branch}"));
+        if tip.is_empty() || base_sha.is_empty() {
+            continue;
+        }
+        let fork = crate::util::git_timeout(
+            root,
+            Duration::from_secs(30),
+            &["merge-base", base_sha, &tip],
+        )
+        .stdout
+        .trim()
+        .to_string();
+        if fork.is_empty() {
+            continue;
+        }
+        let theirs = log(&[&format!("{fork}..{tip}")]);
+        if !theirs.is_empty() {
+            named = true;
+            out.push_str(&format!(
+                "- on `{branch}` (job {job}): {}\n",
+                theirs.join("; ")
+            ));
+        }
+    }
+    if let Some((_, first)) = sides.first().copied() {
+        let tip = rev(root, &format!("refs/heads/{first}"));
+        let fork = crate::util::git_timeout(
+            root,
+            Duration::from_secs(30),
+            &["merge-base", base_sha, &tip],
+        )
+        .stdout
+        .trim()
+        .to_string();
+        if !fork.is_empty() && !base_sha.is_empty() {
+            let ours = log(&[&format!("{fork}..{base_sha}")]);
+            if !ours.is_empty() {
+                named = true;
+                out.push_str(&format!(
+                    "- on {onto} since the branches were cut: {}\n",
+                    ours.join("; ")
+                ));
+            }
+        }
+    }
+    let mut text = String::new();
+    if named || !below_title.is_empty() {
+        text = format!(
+            "Both sides of the conflict in {}, by the commits that touched it:\n{out}\n",
+            files.join(", ")
+        );
+    }
+    if !joins.is_empty() {
+        let before: Vec<String> = joins
+            .iter()
+            .rev()
+            .map(|j| {
+                format!(
+                    "job {} (files {})",
+                    field(j, "follow_up"),
+                    j.get("files")
+                        .and_then(Value::as_array)
+                        .map(|f| f
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", "))
+                        .unwrap_or_default()
+                )
+            })
+            .collect();
+        text.push_str(&format!(
+            "This task was joined before ({}); the base moved since, so join again onto it as it is now.\n\n",
+            before.join(", ")
+        ));
+    }
+    text
 }
 
 /// Fetches the upstream's `head` into `refs/remotes/<remote>/<head>` and
@@ -3201,10 +3624,21 @@ fn fetch_head(
     Ok(rev(root, &tracking))
 }
 
-fn task_body(task: &str, title: &str, branches: &[(String, String)]) -> String {
+fn task_body(
+    task: &str,
+    title: &str,
+    branches: &[(String, String)],
+    superseded: &[(String, String, String)],
+) -> String {
     let mut b = format!("The work of Hive task {task}: {title}.\n\nJobs:\n");
     for (j, br) in branches {
         b.push_str(&format!("- {j} (`{br}`)\n"));
+    }
+    if !superseded.is_empty() {
+        b.push_str("\nLeft out, superseded by a later job of the task:\n");
+        for (j, br, by) in superseded {
+            b.push_str(&format!("- {j} (`{br}`), superseded by {by}\n"));
+        }
     }
     b.push_str("\nThe Hive reviewer reviews this pull request. Merging it closes the task; closing it unmerged sends the task back to its lead.\n");
     b
@@ -3893,12 +4327,127 @@ fn poll_open(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                         continue;
                     }
                 }
+                lines.extend(forge_moved_off_stack(
+                    s, project, &up, &pr, &state, &listed, now,
+                ));
                 lines.extend(follow_open(s, project, &up, &pr, &state, now))
             }
             _ => {}
         }
     }
     lines
+}
+
+/// An open pull request the record still has stacked on another whose
+/// base on the forge is the default branch already, and whose head no
+/// longer holds the commits of the pull request below, which is closed
+/// unmerged: someone rebuilt and retargeted it by hand (or a rebuild the
+/// record missed did). The forge is right, so a fresh `land.pr` without
+/// `stack_on` records it, and the reviewer and `hive review merge` stop
+/// waiting on a pull request that will never merge (#299 waited on the
+/// closed #298 so on 26 November). A head or a closed tip this checkout
+/// cannot read leaves the record as it is for the next pass.
+fn forge_moved_off_stack(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    listed: &BTreeMap<i64, crate::landing_pr::PrState>,
+    now: &str,
+) -> Option<String> {
+    let slug = project.str("slug");
+    let root = project.str("path");
+    let number = number_of(pr);
+    let old_base = field_of(pr, "base");
+    let below = pr.get("stack_on").and_then(Value::as_i64).unwrap_or(0);
+    if st.base != up.remote_branch
+        || st.head_sha.is_empty()
+        || (old_base == up.remote_branch && below == 0)
+    {
+        return None;
+    }
+    // The pull request below: closed on the forge, or settled on record.
+    let below_state = listed.get(&below).map(|b| b.state.as_str()).unwrap_or("");
+    let below_record = s
+        .conn()
+        .ok()
+        .and_then(|c| crate::review::pr_state(&c, &slug, below).map(|(_, action)| action));
+    let below_open = below != 0
+        && (below_state == "OPEN"
+            || (below_state.is_empty()
+                && below_record
+                    .as_deref()
+                    .is_some_and(crate::review::opens_review)));
+    if below_open {
+        return None;
+    }
+    let below_tip = listed
+        .get(&below)
+        .map(|b| b.head_sha.clone())
+        .filter(|sha| !sha.is_empty())
+        .or_else(|| {
+            let conn = s.conn().ok()?;
+            crate::review::pr_state(&conn, &slug, below).map(|(p, _)| p.sha)
+        })
+        .unwrap_or_default();
+    let has = |sha: &str| {
+        !sha.is_empty()
+            && crate::util::git_timeout(
+                &root,
+                Duration::from_secs(20),
+                &["cat-file", "-e", &format!("{sha}^{{commit}}")],
+            )
+            .ok()
+    };
+    let head = field_of(pr, "head");
+    if !has(&st.head_sha) {
+        let _ = fetch_head(s, &root, up, &head);
+    }
+    if below != 0 && !has(&below_tip) && !old_base.is_empty() {
+        let _ = fetch_head(s, &root, up, &old_base);
+    }
+    if !has(&st.head_sha) || (below != 0 && !has(&below_tip)) {
+        return None;
+    }
+    if below != 0 && is_ancestor(&root, &below_tip, &st.head_sha) {
+        return None;
+    }
+    let def_sha = fetch_head(s, &root, up, &up.remote_branch).unwrap_or_default();
+    let kind = kind_of(pr);
+    let mut d = pr.clone();
+    d["base"] = json!(up.remote_branch);
+    if let Some(o) = d.as_object_mut() {
+        o.remove("stack_on");
+    }
+    d["to"] = json!(st.head_sha);
+    if !def_sha.is_empty() {
+        d["from"] = json!(def_sha);
+        d["commits"] = json!(
+            crate::util::git_timeout(
+                &root,
+                Duration::from_secs(30),
+                &[
+                    "rev-list",
+                    "--count",
+                    &format!("{def_sha}..{}", st.head_sha)
+                ],
+            )
+            .stdout
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0)
+        );
+    }
+    d["opened"] = json!(false);
+    d["retargeted_from"] = json!(old_base);
+    d["forge_base"] = json!(true);
+    event(s, now, "land.pr", &slug, d);
+    Some(format!(
+        "{kind} pr {slug}: #{number} targets {} on the forge without #{below}'s commits; recorded off the stack, head {}",
+        up.remote_branch,
+        crate::recipe::short(&st.head_sha, 12)
+    ))
 }
 
 /// An open pull request the forge cannot merge as it stands, looked after
@@ -4803,12 +5352,13 @@ impl From<String> for Rebuild {
 }
 
 /// Rebuilds `head` on `onto`: the branch as the upstream has it, fetched,
-/// its commits past where it forked from `onto.old_below` rebased onto
-/// `onto.sha` in a scratch worktree of the checkout (`git rebase --onto`:
-/// the merge commits that took the stack in go, and so does a patch the
-/// base has already), the upstream's branch pushed there leasing on the
-/// head fetched, and the local branch moved to the result; the worktree
-/// goes whatever happens.
+/// its own history past where it forked from `onto.old_below` built again
+/// on `onto.sha` in a scratch worktree of the checkout - by merging its
+/// merged sides onto the new base (`rebuild_by_merge`), or, when that
+/// cannot be done, by `git rebase --onto` (the merge commits that took the
+/// stack in go, and so does a patch the base has already) - the upstream's
+/// branch pushed there leasing on the head fetched, and the local branch
+/// moved to the result; the worktree goes whatever happens.
 fn rebuild_branch(
     s: &hive_store::Store,
     root: &str,
@@ -4878,7 +5428,25 @@ fn rebuild_branch(
             .map(str::to_string)
             .collect()
     };
-    let mut r = rebase(false);
+    // The branch as it was built: its job branches merged onto the base.
+    // Built so again on the new base, the merge commits - a join's
+    // resolution among them - stay, and the agents' commits are reached
+    // through a merge as they are, never copied under another name
+    // (TASK-151 on 27 November: a rebase replayed the three work commits
+    // one by one into the conflict the join had settled). Only when that
+    // cannot be done - a merged side holds the closed pull request's
+    // commits, or a merge conflicts on the new base - is the branch
+    // rebased as below.
+    let by_merge = rebuild_by_merge(&wt_path, onto, &cut, &was);
+    let mut r = match by_merge {
+        Some(done) => done,
+        None => {
+            let _ = in_wt(&["merge", "--abort"]);
+            let _ = in_wt(&["cherry-pick", "--abort"]);
+            let _ = in_wt(&["checkout", "-q", "-f", "--detach", &was]);
+            rebase(false)
+        }
+    };
     // A branch a join built holds the join's resolutions in merge commits,
     // which a plain rebase drops: it replays the sides one by one into the
     // conflict the join resolved. Such a branch is replayed again with its
@@ -4944,6 +5512,124 @@ fn rebuild_branch(
     push_rev(s, root, up, &tip, head, Some(&was))?;
     let _ = git(&["update-ref", &format!("refs/heads/{head}"), &tip]);
     Ok(Rebuilt { was, tip, own })
+}
+
+/// Builds a branch's own history again on `onto.sha`, the way the task's
+/// branch was built in the first place: walking its first-parent line past
+/// `cut`, each merge's other side is merged onto the new base with the
+/// merge's own message (`git merge --no-ff`), a side already there is
+/// passed over, and a plain commit of the branch itself is picked. Leaves
+/// the worktree on the result and returns git's last word; None when it
+/// cannot be done so - a side holds commits of what is to be dropped
+/// (`onto.old_below` past `onto.sha`), or a merge or a pick conflicts -
+/// and the caller rebases instead.
+fn rebuild_by_merge(
+    wt: &str,
+    onto: &Onto,
+    cut: &str,
+    was: &str,
+) -> Option<hive_hand_core::util::GitResult> {
+    let git = |args: &[&str]| crate::util::git_timeout(wt, Duration::from_secs(300), args);
+    let lines = |args: &[&str]| -> Option<Vec<String>> {
+        let out = git(args);
+        out.ok().then(|| {
+            out.stdout
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+    };
+    let chain = lines(&[
+        "rev-list",
+        "--first-parent",
+        "--reverse",
+        "--parents",
+        &format!("{cut}..{was}"),
+    ])?;
+    // Nothing merged: a rebase does the same.
+    if !chain.iter().any(|l| l.split_whitespace().count() > 2) {
+        return None;
+    }
+    let dropped: std::collections::BTreeSet<String> =
+        lines(&["rev-list", &onto.old_below, &format!("^{}", onto.sha)])?
+            .into_iter()
+            .collect();
+    // The files the dropped commits changed: a resolution of the branch's
+    // own on one of them may hold what is to go.
+    let touched: std::collections::BTreeSet<String> = lines(&[
+        "diff",
+        "--name-only",
+        &format!("{}...{}", onto.sha, onto.old_below),
+    ])?
+    .into_iter()
+    .collect();
+    let mut last = git(&["checkout", "-q", "-f", "--detach", &onto.sha]);
+    if !last.ok() {
+        return None;
+    }
+    let hive = ["-c", "user.name=Hive", "-c", "user.email=hive@localhost"];
+    for line in &chain {
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        let (commit, parents) = (ids[0], &ids[1..]);
+        if parents.len() < 2 {
+            if dropped.contains(commit) {
+                continue;
+            }
+            let mut args = hive.to_vec();
+            args.extend([
+                "cherry-pick",
+                "--allow-empty",
+                "--keep-redundant-commits",
+                commit,
+            ]);
+            last = git(&args);
+            if !last.ok() {
+                return None;
+            }
+            continue;
+        }
+        let message = git(&["log", "-1", "--format=%B", commit]).stdout;
+        for side in &parents[1..] {
+            let new = lines(&["rev-list", side, "^HEAD"])?;
+            if new.is_empty() || new.iter().all(|c| dropped.contains(c)) {
+                continue;
+            }
+            if new.iter().any(|c| dropped.contains(c)) {
+                return None;
+            }
+            let mut args = hive.to_vec();
+            args.extend(["merge", "--no-ff", "-q", "-m", message.trim(), side]);
+            last = git(&args);
+            if !last.ok() {
+                // The conflict the branch's own merge resolved: its
+                // resolution is taken as it is, for files the dropped
+                // commits never touched.
+                let files = lines(&["diff", "--name-only", "--diff-filter=U"])?;
+                if files.is_empty() || files.iter().any(|f| touched.contains(f)) {
+                    return None;
+                }
+                let mut args = vec!["checkout", commit, "--"];
+                args.extend(files.iter().map(String::as_str));
+                if !git(&args).ok() {
+                    return None;
+                }
+                let mut add = vec!["add", "--"];
+                add.extend(files.iter().map(String::as_str));
+                let mut args = hive.to_vec();
+                args.extend(["commit", "-q", "--no-edit"]);
+                if !git(&add).ok() {
+                    return None;
+                }
+                last = git(&args);
+                if !last.ok() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(last)
 }
 
 /// Replays a branch's own change, `cut..was`, onto `onto` as one commit:
@@ -9711,6 +10397,186 @@ exit 0
         assert!(brief.contains("1 more of its branches"), "{brief}");
     }
 
+    /// A re-land job that names the task's earlier jobs on a `Supersedes:`
+    /// line leaves their branches out of the task's merge, and the pull
+    /// request body names them. Without it the old branches conflict with
+    /// the re-land and the task is held (TASK-117 on 26 November; TASK-143
+    /// item 2). The worker may say it in its result as well as the lead in
+    /// the brief.
+    #[test]
+    fn a_re_land_job_leaves_the_branches_it_supersedes_out_of_the_merge() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_branches(
+            &s,
+            &proj,
+            &repo,
+            "Add the thing",
+            &["hive/worker/a", "hive/worker/b", "hive/worker/again"],
+        );
+        // The old jobs and the re-land write the same file differently.
+        for b in ["hive/worker/a", "hive/worker/b", "hive/worker/again"] {
+            commit_on(&repo, b, "for-you-state.test.mjs");
+        }
+        let a = job_row_by_branch(&s, "hive/worker/a");
+        let b = job_row_by_branch(&s, "hive/worker/b");
+        let again = job_row_by_branch(&s, "hive/worker/again");
+        exec1(
+            &s,
+            "UPDATE jobs SET brief = ? WHERE id = ?",
+            &[
+                &format!("Re-land the task on main.\nSupersedes: {a}"),
+                &again,
+            ],
+        );
+        exec1(
+            &s,
+            "UPDATE jobs SET result = ? WHERE id = ?",
+            &[
+                &format!("SUMMARY: done - redid it\nSupersedes: `{b}`"),
+                &again,
+            ],
+        );
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{task}: #7 opened https"))),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-held"), 0, "{lines:?}");
+        assert_eq!(events(&s, "land.rebase"), 0, "{lines:?}");
+        let head = bare_ref(&bare, &format!("refs/heads/{}", task_branch(&task)));
+        let again_tip = ref_of(&repo, "refs/heads/hive/worker/again");
+        assert!(is_ancestor(&repo, &again_tip, &head));
+        for old in ["hive/worker/a", "hive/worker/b"] {
+            assert!(
+                !is_ancestor(&repo, &ref_of(&repo, &format!("refs/heads/{old}")), &head),
+                "{old} left out"
+            );
+        }
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["jobs"], json!([again]));
+        let body = gh.body_of(7);
+        assert!(body.contains("superseded by a later job"), "{body}");
+        assert!(
+            body.contains(&format!("- {a} (`hive/worker/a`), superseded by {again}")),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("- {b} (`hive/worker/b`), superseded by {again}")),
+            "{body}"
+        );
+        // Delivered: the next pass has nothing to do for the left-out jobs.
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+    }
+
+    /// One branch of a task that holds the others as ancestors - a join's -
+    /// is delivered alone: the build does not merge the originals first and
+    /// meet the conflict the join settled, and when that branch then meets
+    /// the default branch it is one rebase of it, never a join of the
+    /// task's branches or a hold "for you" (TASK-144 on 27 November).
+    #[test]
+    fn a_branch_that_holds_the_task_s_other_branches_is_delivered_alone() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let task = task_with_branches(
+            &s,
+            &proj,
+            &repo,
+            "Add the thing",
+            &["hive/worker/a", "hive/worker/b", "hive/worker/join"],
+        );
+        // `a` and `b` write the same file; the join merged both and settled it.
+        let a_tip = commit_on(&repo, "hive/worker/a", "shared.txt");
+        let b_tip = commit_on(&repo, "hive/worker/b", "shared.txt");
+        run(&repo, &["git", "checkout", "-q", "hive/worker/join"]);
+        run(&repo, &["git", "reset", "-q", "--hard", "main"]);
+        for tip in [&a_tip, &b_tip] {
+            let mut merge = std::process::Command::new("git");
+            merge
+                .args(["merge", "--no-ff", "-q", "-m", "join", tip])
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@x")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@x");
+            let _ = merge.output();
+        }
+        std::fs::write(std::path::Path::new(&repo).join("shared.txt"), "both\n").unwrap();
+        run(&repo, &["git", "add", "-A"]);
+        run(&repo, &["git", "commit", "-q", "-m", "join a and b"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        let join_tip = ref_of(&repo, "refs/heads/hive/worker/join");
+        assert!(is_ancestor(&repo, &a_tip, &join_tip) && is_ancestor(&repo, &b_tip, &join_tip));
+        let join_job = job_row_by_branch(&s, "hive/worker/join");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(!lines.iter().any(|l| l.contains("held")), "{lines:?}");
+        assert_eq!(events(&s, "land.rebase"), 0, "{lines:?}");
+        let head = ref_of(&bare, &format!("refs/heads/{}", task_branch(&task)));
+        // The task branch is the join merged onto main as it is.
+        assert!(is_ancestor(&repo, &join_tip, &head));
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["to"], head);
+
+        // The same task once main moved under the join: the join conflicts
+        // with main, and git reads it as one that merges onto main alone (a
+        // git that misread `merge-tree`, as on 27 November). Its branches
+        // cannot conflict with each other when one holds them all: the one
+        // branch is rebased, never joined or held "for you".
+        let c = Conflict {
+            job: join_job.clone(),
+            branch: "hive/worker/join".into(),
+            sha: join_tip.clone(),
+            files: vec!["shared.txt".into()],
+            base: Base {
+                branch: "main".into(),
+                sha: String::new(),
+                stack_on: 0,
+            },
+            alone: Alone::Clean,
+            sides: vec![2],
+        };
+        let rt = ReadyTask {
+            task: task.clone(),
+            title: "Add the thing".into(),
+            branches: vec![
+                (
+                    job_row_by_branch(&s, "hive/worker/a"),
+                    "hive/worker/a".into(),
+                ),
+                (
+                    job_row_by_branch(&s, "hive/worker/b"),
+                    "hive/worker/b".into(),
+                ),
+                (join_job.clone(), "hive/worker/join".into()),
+            ],
+            open: None,
+            unread: None,
+            superseded: Vec::new(),
+        };
+        let line = rebase_or_hold(&s, &proj, &rt, "key", c, TEST_NOW);
+        assert!(line.contains("rebases it"), "{line}");
+        let rebase = last_detail(&s, "land.rebase");
+        assert_ne!(rebase["join"], true, "{rebase}");
+        assert_eq!(rebase["job"], join_job);
+        let brief = job_row(&s, rebase["follow_up"].as_str().unwrap()).str("brief");
+        assert!(
+            brief.contains("holds the task's other 2 branches"),
+            "{brief}"
+        );
+    }
+
     /// Branches of one task that each merge onto the base alone but
     /// conflict with each other are one join job's work, even after a
     /// rebase job ran for the task (TASK-129 was held for the owner so).
@@ -9876,10 +10742,101 @@ exit 0
         assert_eq!(events(&s, "land.pr-held"), 0);
     }
 
-    /// A second conflict among a task's own branches, after its join job,
-    /// is the owner's.
+    /// A conflict among a task's own branches after a join is a job again
+    /// while the base moved under them, naming both sides; the same
+    /// conflict on the same base, or a fourth, is one question to the owner
+    /// with a recommended answer, asked once; picking "Join once more"
+    /// queues one more join (TASK-143 item 1: TASK-129 and TASK-144 were
+    /// held "for you" after one join).
+    /// A task whose branches conflict on the pull request below while that
+    /// one waits for the fix a changes verdict asked for is held - "waits
+    /// for the fix of #7" - without a join, and joined once the fix is on
+    /// #7 (TASK-143 item 3: a join was queued onto #278 while its fix ran).
     #[test]
-    fn a_task_joined_once_whose_branches_conflict_again_is_held() {
+    fn a_join_waits_for_the_fix_of_the_pull_request_below() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let first = task_with_branches(&s, &proj, &repo, "Add the thing", &["hive/worker/x"]);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{first}: #7 opened https"))),
+            "{lines:?}"
+        );
+        // The review of #7 asked for changes; its fix job is queued.
+        queued_job(&s, "job-fix7", "proj", "task", &format!("task:{first}"));
+        event(
+            &s,
+            TEST_NOW,
+            "review.changes",
+            "proj",
+            json!({"project": "proj", "number": 7, "url": "u", "note": "fix it", "follow_up": "job-fix7"}),
+        );
+        exec1(
+            &s,
+            "UPDATE tasks SET status = 'in_progress' WHERE id = ?",
+            &[&first],
+        );
+        let second = task_with_branches(
+            &s,
+            &proj,
+            &repo,
+            "Add the other thing",
+            &["hive/worker/a", "hive/worker/b"],
+        );
+        commit_on(&repo, "hive/worker/a", "shared.txt");
+        commit_on(&repo, "hive/worker/b", "shared.txt");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains(&format!("{second}: held:"))
+                && l.contains("waits for the fix of #7 (job job-fix7)")),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.rebase"), 0, "no join while #7 changes");
+        let held = last_detail(&s, "land.pr-held");
+        assert_eq!(held["waits_on"], 7);
+        assert_eq!(
+            hive_tasks::hold_state(&held.to_string()),
+            "held",
+            "not the owner's turn"
+        );
+        // The project's pull requests name the task waiting on #7, and the
+        // task's sheet names #7.
+        let prs = hive_tasks::pr_states_for(&s, "proj").unwrap();
+        let seven = prs.iter().find(|p| p.number == 7).unwrap();
+        assert_eq!(seven.held, std::slice::from_ref(&second));
+        let d = hive_tasks::delivery_for(&s, &second).unwrap();
+        assert_eq!((d.state.as_str(), d.waits_on), ("held", 7), "{d:?}");
+        // The next pass leaves it: the fix has not reached #7.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().all(|l| !l.contains(&second)), "{lines:?}");
+        assert_eq!(events(&s, "land.pr-held"), 1);
+
+        // The fix is pushed onto #7: the task is tried again and joined.
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done' WHERE id = 'job-fix7'",
+            &[],
+        );
+        let mut pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["number"], 7);
+        pr["fix"] = json!("job-fix7");
+        pr["opened"] = json!(false);
+        event(&s, TEST_NOW, "land.pr", "proj", pr);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().any(|l| l.contains("joins them")), "{lines:?}");
+        assert_eq!(events(&s, "land.rebase"), 1);
+        assert_eq!(last_detail(&s, "land.rebase")["stack_on"], 7);
+    }
+
+    #[test]
+    fn repeat_joins_are_jobs_up_to_three_then_one_owner_question() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let _gh = fake_gh();
@@ -9888,22 +10845,112 @@ exit 0
         let task = task_with_two_branches(&s, &proj, &repo);
         commit_on(&repo, "hive/worker/a", "shared.txt");
         commit_on(&repo, "hive/worker/b", "shared.txt");
+        // A first join ran on an older base.
         event(
             &s,
             TEST_NOW,
             "land.rebase",
             "proj",
             json!({"project": "proj", "task": task, "job": "job-x", "branch": "hive/worker/x",
-                "sha": "f00", "files": ["shared.txt"], "follow_up": "job-join", "base": "main", "join": true}),
+                "sha": "f00", "files": ["shared.txt"], "follow_up": "job-join", "base": "main",
+                "join": true, "scope": "main@0ld:shared.txt"}),
         );
+        let joins = |s: &hive_store::Store| events(s, "land.rebase");
+        // The join job ran and its branch (cut from main, writing the same
+        // file) did not settle it: a new branch, so the task is tried again.
+        let settle = |s: &hive_store::Store, n: usize| {
+            let fu = last_detail(s, "land.rebase")["follow_up"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let branch = format!("hive/worker/join-{n}");
+            run(&repo, &["git", "branch", &branch, "main"]);
+            commit_on(&repo, &branch, "shared.txt");
+            exec1(
+                s,
+                "UPDATE jobs SET status = 'done', finished_at = ?, branch = ? WHERE id = ?",
+                &[&TEST_NOW, &branch, &fu],
+            );
+        };
+        let move_main = |name: &str| {
+            commit_on(&repo, "main", name);
+            run(&repo, &["git", "push", "-q", "origin", "main"]);
+        };
+
+        // Second conflict: a job, not "for you", with both sides named.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().any(|l| l.contains("joins them")), "{lines:?}");
+        assert_eq!(joins(&s), 2);
+        assert_eq!(events(&s, "land.pr-held"), 0, "{lines:?}");
+        let join = last_detail(&s, "land.rebase");
+        let brief = job_row(&s, join["follow_up"].as_str().unwrap()).str("brief");
+        assert!(
+            brief.contains("Both sides of the conflict in shared.txt"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("on `hive/worker/a`") && brief.contains("on `hive/worker/b`"),
+            "{brief}"
+        );
+        assert!(brief.contains("more on hive/worker/a"), "{brief}");
+        assert!(
+            brief.contains("This task was joined before (job job-join"),
+            "{brief}"
+        );
+        settle(&s, 1);
+
+        // The same conflict on the same base again: the join did not settle
+        // it, so the owner is asked, once, with a recommended answer.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("held:")
+                    && l.contains("onto this same main for these same files")),
+            "{lines:?}"
+        );
+        assert_eq!(joins(&s), 2);
+        let asked = |s: &hive_store::Store| {
+            hive_tasks::messages(s, "proj", &task, "", "")
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.body.contains(JOIN_QUESTION))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(asked(&s).len(), 1);
+        let q = asked(&s);
+        let recommended: Vec<_> = q[0].choices.iter().filter(|c| c.recommended).collect();
+        assert_eq!(recommended.len(), 1);
+        assert_eq!(recommended[0].label, JOIN_AGAIN);
+        assert!(q[0].choices.len() >= 2);
+        assert!(q[0].body.contains("If nobody answers"), "{}", q[0].body);
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty(), "held once");
+        assert_eq!(asked(&s).len(), 1, "asked once");
+
+        // The owner picks "Join once more": a third join is queued.
+        hive_tasks::send_message(&s, "proj", &task, hive_store::HUMAN_AGENT, JOIN_AGAIN).unwrap();
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().any(|l| l.contains("joins them")), "{lines:?}");
+        assert_eq!(joins(&s), 3);
+        assert!(
+            tend_proj(&s, &proj, TEST_NOW).is_empty(),
+            "the answer is used once"
+        );
+        assert_eq!(joins(&s), 3);
+
+        // The base moved and the branches meet again: the bound of three is
+        // spent, so the owner is asked anew rather than a fourth join queued.
+        settle(&s, 2);
+        move_main("elsewhere.txt");
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
             lines.iter().any(|l| l.contains("held:")
-                && l.contains("job job-join already joined the task's branches once")),
+                && l.contains("3 joins already ran for this task")
+                && l.contains("the owner is asked once")),
             "{lines:?}"
         );
-        assert_eq!(events(&s, "land.pr-held"), 1);
-        assert_eq!(events(&s, "land.rebase"), 1);
+        assert_eq!(joins(&s), 3);
+        assert_eq!(asked(&s).len(), 2);
     }
 
     fn job_row_by_branch(s: &hive_store::Store, branch: &str) -> String {
@@ -10291,7 +11338,7 @@ exit 0
         assert!(
             lines.iter().any(|l| l
                 == &format!(
-                    "task pr proj: #8 rebuilt on main without #7's commits (1 of its own, {dropped} dropped), head now {}; task {second} told",
+                    "task pr proj: #8 rebuilt on main without #7's commits (2 of its own, {dropped} dropped), head now {}; task {second} told",
                     crate::recipe::short(&tip, 12)
                 )),
             "{lines:?}"
@@ -10303,8 +11350,8 @@ exit 0
                 &["git", "rev-list", "--count", &format!("{main}..{tip}")]
             )
             .trim(),
-            "1",
-            "only its own commit on main"
+            "2",
+            "only its own commit on main, merged as it is"
         );
         assert!(
             !crate::util::git_timeout(
@@ -10315,10 +11362,17 @@ exit 0
             .ok(),
             "#7's commits are gone"
         );
+        // The job branch is merged onto main, not copied: its commit is
+        // reached as the worker signed it (TASK-143).
         assert_eq!(
-            run(&repo, &["git", "show", "-s", "--format=%s", &tip]).trim(),
-            run(&repo, &["git", "show", "-s", "--format=%s", &own]).trim(),
-            "the own commit, replayed"
+            run(&repo, &["git", "rev-parse", &format!("{tip}^2")]).trim(),
+            own,
+            "the job branch, merged as it is"
+        );
+        assert_eq!(
+            run(&repo, &["git", "rev-parse", &format!("{tip}^1")]).trim(),
+            main,
+            "onto main"
         );
         assert_eq!(
             ref_of(&repo, &format!("refs/heads/{second_branch}")),
@@ -10330,7 +11384,7 @@ exit 0
         assert_eq!(pr["base"], "main");
         assert_eq!(pr["from"], main);
         assert_eq!(pr["to"], tip);
-        assert_eq!(pr["commits"], 1);
+        assert_eq!(pr["commits"], 2);
         assert_eq!(pr["rebuilt"], true);
         assert_eq!(pr["retargeted_from"], first_branch);
         assert!(pr.get("stack_on").is_none(), "{pr}");
@@ -10469,6 +11523,108 @@ exit 0
         let _ = first;
     }
 
+    /// A stacked task branch is built by merging job branches cut from the
+    /// default branch; when the pull request below closes unmerged, the
+    /// rebuild merges those sides onto the new base again, so the join's
+    /// resolution stays in its merge commit and the agents' commits are
+    /// reached as they are - not replayed one by one into the conflict the
+    /// join settled, nor squashed into one commit under Hive's name
+    /// (TASK-151 on 27 November, TASK-143).
+    #[test]
+    fn a_stacked_pull_request_is_rebuilt_by_merging_its_sides_onto_the_new_base() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let (_first, second, first_head) = stacked_task(&s, &proj, &repo, &bare, &gh);
+        let second_branch = task_branch(&second);
+        let main = bare_ref(&bare, "refs/heads/main");
+        let second_head = bare_ref(&bare, &format!("refs/heads/{second_branch}"));
+        // Two more job branches of the task, cut from main, write the same
+        // file; a join merged them onto #8's head, resolving by hand.
+        run(&repo, &["git", "branch", "-f", "side-x", &main]);
+        run(&repo, &["git", "branch", "-f", "side-y", &main]);
+        let x = commit_on(&repo, "side-x", "joined.txt");
+        let y = commit_on(&repo, "side-y", "joined.txt");
+        run(
+            &repo,
+            &["git", "checkout", "-q", "-B", "join", &second_head],
+        );
+        let merge = |side: &str, msg: &str| {
+            std::process::Command::new("git")
+                .args(["merge", "-q", "--no-ff", "-m", msg, side])
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@x")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@x")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap()
+        };
+        assert!(merge("side-x", "take x").status.success());
+        assert!(
+            !merge("side-y", "take y").status.success(),
+            "the sides must conflict"
+        );
+        std::fs::write(std::path::Path::new(&repo).join("joined.txt"), "x and y\n").unwrap();
+        run(&repo, &["git", "add", "joined.txt"]);
+        run(&repo, &["git", "commit", "-q", "--no-edit"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        run(
+            &repo,
+            &[
+                "git",
+                "push",
+                "-q",
+                "-f",
+                &bare,
+                &format!("join:{second_branch}"),
+            ],
+        );
+
+        gh.set_state(7, "CLOSED");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(events(&s, "land.pr-held"), 0, "{lines:?}");
+        assert_eq!(events(&s, "land.pr-rebuilt"), 1, "{lines:?}");
+        let tip = bare_ref(&bare, &format!("refs/heads/{second_branch}"));
+        assert_eq!(gh.base_of(8), "main");
+        assert_eq!(
+            run(&repo, &["git", "show", &format!("{tip}:joined.txt")]),
+            "x and y\n",
+            "the join's resolution"
+        );
+        for side in [&x, &y, &ref_of(&repo, "refs/heads/hive/worker/c")] {
+            assert!(is_ancestor(&repo, side, &tip), "{side} is reached as it is");
+        }
+        assert!(
+            !is_ancestor(&repo, &first_head, &tip),
+            "#7's commits are gone"
+        );
+        let own = run(
+            &repo,
+            &["git", "rev-list", "--no-merges", &format!("{main}..{tip}")],
+        );
+        assert_eq!(
+            own.lines().count(),
+            3,
+            "the three job commits, no copy: {own}"
+        );
+        let merges = run(
+            &repo,
+            &[
+                "git",
+                "rev-list",
+                "--merges",
+                "--count",
+                &format!("{main}..{tip}"),
+            ],
+        );
+        assert_eq!(merges.trim(), "3", "the merges stay");
+    }
+
     /// A follow-up job on a rebuilt pull request is cut from the rebuilt
     /// head and edits what the first job added; the first job's branch
     /// still holds the commits from before the rebuild. Those are on the
@@ -10488,7 +11644,7 @@ exit 0
         let old_c = ref_of(&repo, "refs/heads/hive/worker/c");
 
         // main moves (another pull request merged), then #7 is closed: #8's
-        // own commit is replayed onto the new main, a new commit.
+        // job branch is merged onto the new main as it is.
         commit_on(&repo, "main", "elsewhere.txt");
         run(&repo, &["git", "push", "-q", "origin", "main"]);
         gh.set_state(7, "CLOSED");
@@ -10498,15 +11654,7 @@ exit 0
             "{lines:?}"
         );
         let rebuilt = bare_ref(&bare, &format!("refs/heads/{second_branch}"));
-        assert!(
-            !crate::util::git_timeout(
-                &repo,
-                Duration::from_secs(10),
-                &["merge-base", "--is-ancestor", &old_c, &rebuilt],
-            )
-            .ok(),
-            "replayed, not kept"
-        );
+        assert!(is_ancestor(&repo, &old_c, &rebuilt), "merged, not copied");
         assert_eq!(
             ref_of(&repo, "refs/heads/hive/worker/c"),
             old_c,
@@ -10539,13 +11687,23 @@ exit 0
             &["git", "merge-base", "--is-ancestor", &d_tip, &pushed],
         );
         assert!(
-            !crate::util::git_timeout(
+            is_ancestor(&repo, &rebuilt, &pushed),
+            "on top of the rebuilt head"
+        );
+        assert_eq!(
+            run(
                 &repo,
-                Duration::from_secs(10),
-                &["merge-base", "--is-ancestor", &old_c, &pushed],
+                &[
+                    "git",
+                    "rev-list",
+                    "--no-merges",
+                    "--count",
+                    &format!("{rebuilt}..{pushed}")
+                ]
             )
-            .ok(),
-            "the commits from before the rebuild are not merged again"
+            .trim(),
+            "1",
+            "the follow-up alone, nothing from before the rebuild merged again"
         );
         assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
     }
@@ -10668,6 +11826,124 @@ exit 0
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(events(&s, "land.pr-held"), 1);
+    }
+
+    /// A stacked pull request held after the one below closed unmerged is
+    /// rebuilt by hand on the default branch and retargeted on the forge.
+    /// The forge is read: a fresh `land.pr` without `stack_on` records it,
+    /// so the review stops waiting on the closed pull request (#299 on
+    /// #298, 26 November; TASK-143).
+    #[test]
+    fn a_pull_request_the_forge_moved_off_a_closed_stack_is_recorded_off_it() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let first = task_with_branches(&s, &proj, &repo, "Add the thing", &["hive/worker/a"]);
+        commit_on(&repo, "hive/worker/a", "shared");
+        tend_proj(&s, &proj, TEST_NOW);
+        let first_branch = task_branch(&first);
+        let first_head = bare_ref(&bare, &format!("refs/heads/{first_branch}"));
+        let second =
+            task_with_branches(&s, &proj, &repo, "Add the other thing", &["hive/worker/c"]);
+        run(&repo, &["git", "checkout", "-q", "hive/worker/c"]);
+        run(
+            &repo,
+            &[
+                "git",
+                "merge",
+                "-q",
+                "--no-edit",
+                "-m",
+                "take #7",
+                &first_head,
+            ],
+        );
+        std::fs::write(format!("{repo}/shared"), "theirs, then mine\n").unwrap();
+        run(&repo, &["git", "add", "shared"]);
+        run(&repo, &["git", "commit", "-q", "-m", "c over a"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.base_of(8), first_branch);
+        let second_branch = task_branch(&second);
+        gh.set_state(7, "CLOSED");
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(events(&s, "land.pr-held"), 1, "the rebuild conflicts");
+        assert_eq!(last_detail(&s, "land.pr")["stack_on"], 7);
+
+        // By hand: a branch from main with #8's change alone, force-pushed,
+        // and the pull request retargeted on the forge's page.
+        let main = bare_ref(&bare, "refs/heads/main");
+        run(&repo, &["git", "checkout", "-q", "-B", "by-hand", &main]);
+        std::fs::write(format!("{repo}/shared"), "mine alone\n").unwrap();
+        run(&repo, &["git", "add", "shared"]);
+        run(&repo, &["git", "commit", "-q", "-m", "c alone"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        let by_hand = ref_of(&repo, "refs/heads/by-hand");
+        run(
+            &repo,
+            &[
+                "git",
+                "push",
+                "-q",
+                "-f",
+                &bare,
+                &format!("by-hand:{second_branch}"),
+            ],
+        );
+        gh.set_base(8, "main");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains(
+                "#8 targets main on the forge without #7's commits; recorded off the stack"
+            )),
+            "{lines:?}"
+        );
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["number"], 8);
+        assert_eq!(pr["base"], "main");
+        assert!(pr.get("stack_on").is_none(), "{pr}");
+        assert_eq!(pr["to"], by_hand);
+        assert_eq!(pr["from"], main);
+        assert_eq!(pr["commits"], 1);
+        assert_eq!(pr["retargeted_from"], first_branch);
+        let conn = s.conn().unwrap();
+        let (open, _) = crate::review::pr_state(&conn, "proj", 8).unwrap();
+        assert_eq!(crate::review::stacked_on(&open, "main"), None);
+        drop(conn);
+        // Once: the next pass has the record and the forge agreeing.
+        assert!(
+            tend_proj(&s, &proj, TEST_NOW)
+                .iter()
+                .all(|l| !l.contains("recorded off the stack"))
+        );
+        assert_eq!(events(&s, "land.pr"), 3);
+    }
+
+    /// While the pull request below is open, or the head still holds its
+    /// commits, the record stays stacked whatever the forge's base says.
+    #[test]
+    fn a_pull_request_retargeted_while_the_one_below_is_open_stays_stacked_on_record() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let (_first, _second, _) = stacked_task(&s, &proj, &repo, &bare, &gh);
+        let before = events(&s, "land.pr");
+        // Retargeted on the forge while #7 is open: left as it is.
+        gh.set_base(8, "main");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().all(|l| !l.contains("off the stack")),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr"), before);
+        assert_eq!(last_detail(&s, "land.pr")["stack_on"], 7);
     }
 
     #[test]

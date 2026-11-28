@@ -174,7 +174,14 @@ fn need_open(view: &PrView) -> Result<()> {
 }
 
 /// A pull request stacked on another is merged after it, never before:
-/// merging it now would merge it into the branch below, not land it.
+/// merging it now would merge it into the branch below, not land it. The
+/// record can lag the forge - a pull request rebuilt by hand and
+/// retargeted onto the default branch after the one below closed unmerged
+/// still reads as stacked until the delivery's next pass - so before it
+/// refuses it reads the base from the forge: one that targets the default
+/// branch there lands when merged, and goes on (TASK-143; `hive review
+/// merge 299 --by owner` was refused for the closed #298 so). A forge that
+/// cannot be read leaves the record standing.
 fn need_bottom(s: &hive_store::Store, project: &Row, number: i64) -> Result<()> {
     let slug = project.str("slug");
     let def = crate::baseline::default_branch(project.clone());
@@ -186,6 +193,9 @@ fn need_bottom(s: &hive_store::Store, project: &Row, number: i64) -> Result<()> 
     else {
         return Ok(());
     };
+    if read_view(s, project, number).is_ok_and(|view| !def.is_empty() && view.base == def) {
+        return Ok(());
+    }
     Err(hive_cli::errorf(
         2,
         &format!("Pull request #{number} is stacked on {below}"),
@@ -1878,11 +1888,49 @@ mod tests {
         assert!(err.contains("Missing pull request number"), "{err}");
     }
 
+    /// The record says #8 is stacked on #7, but on the forge #8 targets
+    /// main (rebuilt by hand after #7 closed unmerged): the owner's merge
+    /// reads that base and merges instead of refusing for #7 (TASK-143).
+    #[test]
+    fn owner_merge_of_a_pull_request_the_forge_has_on_main_is_not_refused_for_the_record() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "task", "TASK-001", "JOB-a");
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            "land.pr",
+            "proj",
+            json!({"project": "proj", "kind": "job", "job": "JOB-b", "number": 8,
+                "url": "https://github.com/o/r/pull/8", "head": "hive/worker/JOB-b",
+                "base": "hive/task/TASK-001", "stack_on": 7, "to": "abc123", "opened": true,
+                "title": "PR 8 title"}),
+        );
+        std::fs::write(
+            &view,
+            view_json(8, "hive/worker/JOB-b", &[("src/a.rs", 5, 2)], "OPEN"),
+        )
+        .unwrap();
+
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "8", "--by", "owner"]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(!err.contains("is stacked on"), "{err}");
+        assert!(
+            calls(&log).iter().any(|c| c == "pr merge 8"),
+            "{:?}",
+            calls(&log)
+        );
+    }
+
     #[test]
     fn merge_refuses_a_stacked_pull_request_and_list_says_what_it_stacks_on() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
-        let (_bin, _path, log, _view) = fake_gh();
+        let (_bin, _path, log, view) = fake_gh();
         let s = new_store();
         let (_proj, _repo, _bare) = push_fixture(&s);
         land_pr(&s, 7, "task", "TASK-001", "JOB-a");
@@ -1898,12 +1946,22 @@ mod tests {
                 "title": "PR 8 title"}),
         );
 
+        // The forge has it on #7's branch too: refused, after one read.
+        let mut on_seven: Value = serde_json::from_str(&view_json(
+            8,
+            "hive/worker/JOB-b",
+            &[("src/a.rs", 5, 2)],
+            "OPEN",
+        ))
+        .unwrap();
+        on_seven["baseRefName"] = json!("hive/task/TASK-001");
+        std::fs::write(&view, on_seven.to_string()).unwrap();
         let (_, err, code) = invoke(&s, "review", "proj", &["merge", "8", "--by", "owner"]);
         assert_eq!(code, 2, "{err}");
         assert!(err.contains("Pull request #8 is stacked on #7"), "{err}");
         assert!(err.contains("#7 must merge first"), "{err}");
         assert!(err.contains("hive review merge 7"), "{err}");
-        assert!(calls(&log).is_empty(), "{:?}", calls(&log));
+        assert_eq!(calls(&log), vec!["pr view 8"]);
         assert!(events(&s, "review.merged").is_empty());
         assert!(events(&s, "review.failed").is_empty());
 
