@@ -277,7 +277,7 @@ export function CommandPaletteHost() {
               <span className="truncate">
                 {query.trim()
                   ? "Ask: “" + query.trim() + "”"
-                  : "Ask about your projects"}
+                  : "Ask"}
               </span>
               <CommandShortcut className={shortcutStyle}>⌘J</CommandShortcut>
             </CommandItem>

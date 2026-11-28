@@ -19,10 +19,13 @@ function textOf(node: HastNode | undefined): string {
 // HTML is never rendered. A code block drawn with box-drawing characters is a
 // diagram (lib/diagram.ts): its lines are closed up (.prose-hive pre.diagram)
 // and a screen reader gets its words.
-export function Markdown({ source, className }: { source: string; className?: string }) {
+// `compact` is for a record shown inside a card: its headings stay smaller
+// than the card's own title (TASK-176: 20 and 18 px headings under a 16 px
+// card title).
+export function Markdown({ source, className, compact }: { source: string; className?: string; compact?: boolean }) {
   if (!source?.trim()) return <p className={cn("text-sm text-muted-foreground", className)}>No text yet.</p>;
   return (
-    <div className={cn("prose-hive", className)}>
+    <div className={cn("prose-hive", compact && "prose-compact", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         skipHtml

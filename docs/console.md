@@ -133,7 +133,7 @@ sound, the moment a new ask arrives.
 ## Insights
 
 The **Insights** page has **Over time**: what the fleet got done and
-what it spent, per day - landings, jobs done, tasks done and agent runs,
+what it spent, per day - merges, jobs done, tasks done and agent runs,
 each with a sparkline, a per-day rate and the change against the window
 before; tokens in and out (and money, when a provider prices its calls);
 then a second row, **On its own**, for the work nobody had to ask for or
@@ -150,6 +150,13 @@ day from the harness sessions (the **Runs** page), the jobs table, the
 `land.landed` / `land.merged` / `task.status` / `review.*` /
 `security.alerts` events and the board's `finding` and `for_owner` posts;
 `days` is 1..90 (default 30).
+
+The **Merges** tile opens **Merged work** (`/code-deliveries/`, under
+Insights in the sidebar and the top bar): every merge of finished work that
+changed your source code, with four tiles - merges with code, source files,
+merges that only touched docs or nothing in code, and **Not counted yet**
+(merges still being read and merges that couldn't be checked, each named
+once) - and a short note that says only what the tiles don't.
 
 ### A project's For you tab
 
@@ -446,25 +453,25 @@ and **Stop** sit beside them.
 A session has an end: the agent calls its `finish` tool with a one-line
 summary when the request is done (the brief tells it to, and to give its
 closing reply after), or you press **Finish** (which stops a running turn), and
-the session is marked *Finished* with the summary as its note; your next
+the session is marked *Done* with the summary as its note; your next
 message reopens it, so nothing is lost.
 
 The list is one list, grouped by state - **Needs your review** (a pull request
 the reviewer handed to you, with its reasons and the **Merge** button; these
-stay at the very top), **Working** (running or waiting on you), **In review**
+stay at the very top), **In progress** (running or waiting on you), **In review**
 (nobody at it, and its work is on its way through a pull request: a task's
 once its jobs are done, a session's once its `hive/chat-<id>` branch
 holds commits the default branch lacks - before the pull request is opened,
 while it is open or being reviewed, while changes are made and while a merge
-you asked for runs; the row moves to *Finished* or *Open* the moment the pull
+you asked for runs; the row moves to *Done* or *Open* the moment the pull
 request is merged or closed), **Open** (idle
-between turns), **Finished** (the latest eight, *Show all* for the rest) and
+between turns), **Done** (the latest eight, *Show all* for the rest) and
 **Archived** when shown (put away is your word, so an archived session
 stays there whatever its branch holds) - so the ones that need you stay on
 top, ordered by what moved last. *Waiting to land* and *Reviewing* were the
 groups of the local landing; nothing waits to land now. A task the project's
 team works on is a row like any session - its title, a team mark after
-it, its state in the list's words (*Working* while a step's agent runs, *Asked you* when the lead
+it, its state in the Tasks board's words (*In progress*, spinning while a step's agent runs, *Asked you* when the lead
 stopped for you - counted in the tab title with the sessions that
 wait - *Waiting for its pull request* once its steps are done, then the
 pull request's own word: *Pull request open*, *In review*, *Needs your
@@ -892,6 +899,12 @@ is away](recovery.md#when-the-owner-is-away)). Secret-shaped values are stored b
 never echoed; the held-out evaluator directory is owner-private and is masked
 in every agent-facing view and event.
 
+Every setting is saved the same way, on every section of the page,
+**Harness** included: change the field (pick from its list, type, or flip
+its switch), press **Save** beside it (or Enter), and a dialog says what
+changes from what to what before Hive writes it; **Undo** puts the field
+back. Nothing saves on its own when you leave a field.
+
 ### Reaching the console from anywhere
 
 The console listens on 127.0.0.1 and nowhere else; `hive hub --host`
@@ -1143,11 +1156,11 @@ and a diagram of the change drawn in text
 ## Reports
 
 **Reports** (`/reports/`, under Knowledge) lists every done task, newest
-first, as a work report: what each of its jobs landed and where (the merged
-commit, the pull request, or "not landed"), the first release tag that
-contains the landed commit (the nearest one), whether the project's check passed, and the
+first, as a report: what each of its jobs merged and where (the merged
+commit, the pull request, or "not merged"), the first release tag that
+contains the merged commit (the nearest one), whether the project's check passed, and the
 evidence the agent left in its job folder. Open a task to see its brief and
-one panel per job: the agent's summary, the landing, the commit and pull
+one panel per job: the agent's summary (its `code` shown as code), the merge, the commit and pull
 request links, the checks named in the job's `report.json`, and every file
 in the job's artifacts folder - **Open the report** opens `report.html`
 when the job wrote one. The project picker narrows the list to one project,
@@ -1159,6 +1172,33 @@ its landing (`land.merged`, `land.landed` or `land.pr` with the commit,
 pull request and verify line), the release tag (`git name-rev --tags` on the
 project's checkout), the run's verify line, its artifact files and the
 title, summary, status and checks of its `report.json`.
+
+## Words the console uses
+
+One thing has one name on every page, in the sidebar, the page title, the
+top bar's breadcrumb and these docs:
+
+- **Merged work** - finished work that merged into a project's default
+  branch. A single one is a *merge*; the Insights figure is **Merges**; a
+  report says *Merged* or *Not merged*. (The store's events keep their
+  names, `land.landed` and `land.merged`.)
+- **Reports** - the page of finished tasks with what merged and the evidence.
+- **Ask** - the quick-answer panel (⌘J), on its button, in ⌘K and in the
+  shortcuts list.
+- A project's tab and its sub-page read as the strip and the picker name
+  them: *Board › Threads*, *Team & tools › Setup and records*,
+  *History › Timeline*.
+- A task's state is its column on the Tasks board - *Planned*, *In
+  progress*, *Asked you*, *Done* - on Sessions too; *Working* is a single
+  run's or step's word.
+
+A failed list says what didn't load, why, and what to check, the same way
+everywhere: *The task list didn't load (HTTP 502). Check that Hive is
+running, then try again.*, with **Try again** beside it. An empty list is a
+grey tile with the list's icon, a one-line title and, where there is one,
+the button that fills it. On **Tasks**, **Phases** with *Every project*
+offers the projects to pick from. On **Memory**, **Edit** and **Forget** are
+always in sight on each entry.
 
 ## What just happened
 

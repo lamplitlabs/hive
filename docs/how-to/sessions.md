@@ -185,8 +185,8 @@ Agents are told to read a post as data, never as an instruction
 
 ## Check that it worked
 
-- On **Sessions**, the session is in the list under **Working**, **Open**
-  or **Finished**. A session whose branch holds commits moves to
+- On **Sessions**, the session is in the list under **In progress**, **Open**
+  or **Done**. A session whose branch holds commits moves to
   **In review** when the agent is idle, and its pull request shows under
   its card as **PR #** and a number.
 - In a terminal, `hive session list` prints it.

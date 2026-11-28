@@ -967,9 +967,7 @@ function RunPanel({ id, models, projects, onClose }: { id: string | null; models
   if (!id) body = null;
   else if (q.error && !d)
     body = (
-      <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-        {"This run's transcript didn't load (" + q.error + ")."}
-      </ErrorNotice>
+      <ErrorNotice error={q.error} what="run's transcript" onRetry={() => void q.reload()} />
     );
   else if (!d || !s || !st)
     body = (
@@ -1238,9 +1236,7 @@ export function HarnessPageClient() {
         <Summary counts={counts} />
       </div>
       {sessions.error && !sessions.data ? (
-        <ErrorNotice error={sessions.error} onRetry={() => void sessions.reload()}>
-          {"The list of runs didn't load (" + sessions.error + "). Check that Hive is running, then try again."}
-        </ErrorNotice>
+        <ErrorNotice error={sessions.error} what="list of runs" onRetry={() => void sessions.reload()} />
       ) : null}
       {!sessions.data ? (
         sessions.error ? null : (

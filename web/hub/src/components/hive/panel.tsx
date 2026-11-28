@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangleIcon, CheckCircle2Icon, ChevronRightIcon, InfoIcon, OctagonAlertIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckCircle2Icon, ChevronRightIcon, InboxIcon, InfoIcon, OctagonAlertIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { num } from "@/lib/format";
+import { loadFailed } from "@/lib/words";
 import type { Tone } from "@/lib/format";
 import { HiveMascot } from "./mascots";
 import { PageHeader } from "./page-header";
@@ -93,21 +94,19 @@ export function Panel({ title, actions, children, className, contentClassName, d
   );
 }
 
-// An empty list is an invitation (spec "Components" - Empty state): a small
-// illustration, a one-line title, one primary action and an optional second.
-// Pip stands in it, curious, unless the caller brings its own `icon`
-// (a Lucide glyph or any node). `children` is the one sentence under the
-// title; `hint` is a command to copy.
+// An empty list is an invitation (spec "Components" - Empty state): one
+// grey tile with the list's icon, a one-line title, one primary action and an
+// optional second. Every empty list looks this way (TASK-176: some showed
+// Pip and some a tile, at two heights); a list with no icon of its own gets
+// the inbox. Pip keeps the moments that are not a list: a page not found, a
+// toast. `children` is the one sentence under the title; `hint` is a
+// command to copy.
 export function EmptyState({ children, hint, icon, className, title, action, secondary, compact }: { children?: React.ReactNode; hint?: string; icon?: React.ReactNode; className?: string; title?: React.ReactNode; action?: React.ReactNode; secondary?: React.ReactNode; compact?: boolean }) {
   return (
     <div className={cn("flex min-w-0 flex-col items-center gap-1.5 rounded-lg border border-dashed border-[color-mix(in_oklch,var(--foreground)_16%,var(--border))] bg-card/60 px-5 text-center", compact ? "py-5" : "py-8", className)}>
-      {icon ? (
-        <span className="mb-1.5 flex size-10 items-center justify-center rounded-lg bg-muted text-muted-foreground [&>svg]:size-5" aria-hidden>
-          {icon}
-        </span>
-      ) : (
-        <HiveMascot mood="curious" size={compact ? 40 : 56} decorative className="float mb-1" />
-      )}
+      <span className="mb-1.5 flex size-10 items-center justify-center rounded-lg bg-muted text-muted-foreground [&>svg]:size-5" aria-hidden>
+        {icon ?? <InboxIcon />}
+      </span>
       {title ? <div className="max-w-md truncate text-base font-semibold leading-6 text-foreground" title={typeof title === "string" ? title : undefined}>{title}</div> : null}
       {children ? <div className="max-w-md text-sm leading-5 text-muted-foreground anywhere">{children}</div> : null}
       {hint ? <code className="mt-1 max-w-full rounded-md bg-muted px-2 py-1 font-mono text-xs text-foreground anywhere">{hint}</code> : null}
@@ -153,11 +152,15 @@ export function ErrorCard({ title, why, onRetry, detail, className, retryLabel =
   );
 }
 
-export function ErrorNotice({ error, onRetry, children }: { error?: string; onRetry?: () => void; children?: React.ReactNode }) {
+// A list or page that failed to load. `what` names it ("task list") and the
+// words come from lib/words.ts loadFailed, so every failed load reads the
+// same (TASK-176); `children` is for a failure that is not a load (a write
+// that didn't go through, numbers kept from before).
+export function ErrorNotice({ error, what, onRetry, children }: { error?: string; what?: string; onRetry?: () => void; children?: React.ReactNode }) {
   return (
     <div role="alert" className="flex flex-wrap items-start gap-2.5 rounded-xl border border-bad/30 bg-bad/[0.06] px-4 py-3 text-sm text-foreground">
       <OctagonAlertIcon className="mt-0.5 size-4 shrink-0 text-bad" aria-hidden />
-      <span className="min-w-0 flex-1 leading-relaxed anywhere">{children ?? "This didn't load: " + error}</span>
+      <span className="min-w-0 flex-1 leading-relaxed anywhere">{children ?? loadFailed(error, what)}</span>
       {onRetry ? (
         <Button size="xs" variant="outline" className="ml-auto" onClick={onRetry}>
           <RefreshCwIcon /> Try again

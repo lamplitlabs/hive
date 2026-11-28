@@ -211,11 +211,7 @@ export function AutomationsPageClient() {
 
       <div className="grid min-w-0 gap-6">
         {q.error && !q.data ? (
-          <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-            {"The automations didn't load (" +
-              q.error +
-              "). Check that Hive is running, then try again."}
-          </ErrorNotice>
+          <ErrorNotice error={q.error} what="automations" onRetry={() => void q.reload()} />
         ) : null}
         {!q.data && !q.error ? (
           <SkeletonRows n={4} />
@@ -972,9 +968,7 @@ function HistoryPanel({ s }: { s: AutomationSchedule }) {
         </DialogDescription>
       </DialogHeader>
       {q.error && !q.data ? (
-        <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-          {"The history didn't load (" + q.error + ")."}
-        </ErrorNotice>
+        <ErrorNotice error={q.error} what="history" onRetry={() => void q.reload()} />
       ) : !q.data ? (
         <SkeletonRows n={5} />
       ) : (

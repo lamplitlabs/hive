@@ -250,15 +250,13 @@ function TasksScreen() {
         ) : null}
       </div>
       {q.error && !q.data ? (
-        <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-          {"The task list didn't load (" + q.error + "). Check that Hive is running, then try again."}
-        </ErrorNotice>
+        <ErrorNotice error={q.error} what="task list" onRetry={() => void q.reload()} />
       ) : !q.data ? (
         <SkeletonRows n={8} />
       ) : view === "phases" ? (
-        <PhasesView project={project} tasks={status === "active" ? searched : rows} />
+        <PhasesView project={project} tasks={status === "active" ? searched : rows} projects={projects.map((p) => ({ slug: p.slug, label: projectLabel(p) }))} onPick={(slug) => setParams({ project: slug })} />
       ) : !rows.length && !(view === "board" && status === "active" && searched.length) ? (
-        <EmptyState title={emptyTitle} action={emptyAction}>
+        <EmptyState icon={<ListIcon className="size-[18px]" />} title={emptyTitle} action={emptyAction}>
           {empty}
         </EmptyState>
       ) : view === "list" ? (

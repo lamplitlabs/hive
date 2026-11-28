@@ -544,7 +544,7 @@ reviewer](review.md#events). Older stores hold the events of the local flow -
 `land.failed-verify`, `land.deferred`, `land.conflict` - as history; only a
 project without an upstream writes `land.landed` now. The goal review counts
 `land.landed` and `land.merged` alike ([Goal review](board.md#goal-review-how-far-the-work-has-moved-it)), and so does the
-code-delivery report (the hub's Code delivered), which reads a pull
+code-delivery report (the hub's Merged work), which reads a pull
 request's changed files from its `land.evidence`; a merge whose
 `land.evidence` is not written yet shows as still being read, never as
 zero. The loop report's landing counts still read `land.landed` only, so for

@@ -12,6 +12,7 @@
 
 import type { ChatArtifact, TaskJob } from "@/lib/api";
 import type { CanvasTab } from "@/lib/canvas";
+import { loadFailed } from "../../lib/words";
 
 // How many files the job's folder holds, as the task detail reports it
 // (TaskJob.artifacts): 0 for a job the hub did not count - an older hub, or
@@ -101,7 +102,7 @@ export function keepSelection(
 
 // What the tab says when the folder turned out empty or the listing failed.
 export function evidenceEmptyText(error: string): string {
-  if (error) return "The files did not load (" + error + ").";
+  if (error) return loadFailed(error, "files");
   return "This step left no files. Screenshots and reports an agent saves in its artifacts folder show up here.";
 }
 

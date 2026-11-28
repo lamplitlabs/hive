@@ -14,7 +14,7 @@ import { StatusBadge } from "@/components/hive/status-badge";
 import { When } from "@/components/hive/who";
 import { cn } from "@/lib/utils";
 import { num, plural, rel, statusTone, type Tone } from "@/lib/format";
-import { agentName, statusWord } from "@/lib/words";
+import { agentName, statusWord, loadFailed } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import { useNow } from "@/lib/use-api";
 import { writes, type Executor, type HandDevice, type HarnessSession, type LandingHold, type Runner } from "@/lib/api";
@@ -51,7 +51,7 @@ export function MachinePanel({ r, heading = true, machines = true, error }: { r:
     </Panel>
   );
   if (r === undefined && !error) return shell(<SkeletonRows n={4} />);
-  if (!r) return shell(<EmptyState title="No word from the runner">{"The runner's state didn't load" + (error ? " (" + error + ")" : "") + ". It shows here once the console can reach it."}</EmptyState>);
+  if (!r) return shell(<EmptyState title="No word from the runner">{loadFailed(error, "runner's state")}</EmptyState>);
   if (!r.available)
     return shell(
       <EmptyState

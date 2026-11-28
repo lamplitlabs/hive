@@ -8,8 +8,8 @@ const task = (over = {}) => ({ id: "TASK-001", project: "one", title: "Ship it",
 test("a task's word puts the owner's turn first, then what the agents do", () => {
   assert.equal(taskMood(task({ status: "review", needs_you: true })).word, "Asked you");
   assert.equal(taskMood(task({ status: "review", needs_you: true })).tone, "wait");
-  assert.equal(taskMood(task({ sessions: [session({ job_status: "leased", status: "running" })] })).word, "Working");
-  assert.equal(taskMood(task({ sessions: [session({ job_status: "leased" })] })).word, "Working");
+  assert.equal(taskMood(task({ sessions: [session({ job_status: "leased", status: "running" })] })).word, "In progress");
+  assert.equal(taskMood(task({ sessions: [session({ job_status: "leased" })] })).word, "In progress");
   assert.equal(taskMood(task({ sessions: [session({ job_status: "done", status: "ended" })] })).word, "In progress");
   assert.equal(taskMood(task({ status: "open", lead: "" })).word, "New");
   assert.equal(taskMood(task({ status: "open" })).word, "Lead agent starting");
@@ -26,7 +26,7 @@ test("the task's own page reads the same mood from its status, lead, review and 
   // rows; both go through taskMoodOf, so one task never has two words.
   const state = (over = {}) => ({ status: "in_progress", lead: "one-lead", needs_you: false, working: false, ...over });
   assert.equal(taskMoodOf(state({ status: "review", needs_you: true, working: true })).word, "Asked you");
-  assert.equal(taskMoodOf(state({ working: true })).word, "Working");
+  assert.equal(taskMoodOf(state({ working: true })).word, "In progress");
   assert.equal(taskMoodOf(state({ working: true })).pip, "busy");
   assert.equal(taskMoodOf(state({ status: "done", working: true })).word, "Done");
   assert.equal(taskMoodOf(state({ status: "open", lead: "" })).word, "New");
@@ -73,7 +73,7 @@ test("work done without a pull request yet waits for one: a step by its branch, 
   assert.equal(taskMood(task({ status: "done", sessions: [waiting] })).word, "Waiting for its pull request");
   assert.equal(taskGroup(task({ status: "done", sessions: [waiting] })), "review");
   assert.equal(taskGroup(task({ status: "cancelled", sessions: [waiting] })), "review");
-  assert.equal(taskMood(task({ sessions: [waiting, session({ job_status: "leased", status: "running" })] })).word, "Working");
+  assert.equal(taskMood(task({ sessions: [waiting, session({ job_status: "leased", status: "running" })] })).word, "In progress");
   assert.equal(taskGroup(task({ sessions: [waiting, session({ job_status: "leased" })] })), "working");
   assert.equal(taskMood(task({ status: "review", needs_you: true, sessions: [waiting] })).word, "Asked you");
   assert.equal(taskGroup(task({ status: "review", needs_you: true, sessions: [waiting] })), "working");
@@ -83,7 +83,7 @@ test("work done without a pull request yet waits for one: a step by its branch, 
   assert.equal(taskMoodOf(state()).word, "Waiting for its pull request");
   assert.equal(taskGroupOf(state()), "review");
   assert.equal(taskMoodOf(state({ status: "done" })).word, "Waiting for its pull request");
-  assert.equal(taskMoodOf(state({ working: true })).word, "Working");
+  assert.equal(taskMoodOf(state({ working: true })).word, "In progress");
   assert.equal(taskMoodOf(state({ status: "done", working: true })).word, "Waiting for its pull request", "a done task's running session does not hide the step without a pull request");
   assert.equal(taskGroupOf(state({ status: "done", working: true })), "review");
   assert.deepEqual(taskMoodOf(state()), taskMood(task({ sessions: [waiting] })));
@@ -131,7 +131,7 @@ test("a pull request's review state groups the entry first: the owner's two stat
   assert.equal(taskMood(task({ status: "done", pr: pr("merged") })).word, "Done");
   assert.equal(taskGroup(task({ status: "done", pr: pr("merged") })), "finished");
   assert.equal(taskGroup(task({ status: "in_progress", pr: pr("closed") })), "open");
-  assert.equal(taskMood(task({ sessions: [waiting, session({ job_status: "leased", status: "running" })], pr: pr("pr_open") })).word, "Working");
+  assert.equal(taskMood(task({ sessions: [waiting, session({ job_status: "leased", status: "running" })], pr: pr("pr_open") })).word, "In progress");
   assert.equal(taskGroup(task({ sessions: [session({ job_status: "leased" })], pr: pr("pr_open") })), "working");
   assert.equal(taskMood(task({ status: "review", needs_you: true, pr: pr("needs_owner") })).word, "Asked you");
   assert.equal(taskMood(task({ sessions: [session({ job_status: "leased", status: "running" })], pr: pr("needs_owner") })).word, "Needs your review");

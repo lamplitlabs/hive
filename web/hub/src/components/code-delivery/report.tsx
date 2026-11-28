@@ -8,9 +8,9 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { CardGrid, ItemCard, ItemCardActions, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle, SectionHeading } from "@/components/hive/item-card";
 import { Disclosure, EmptyState, ErrorNotice, Kpi, KpiGrid, Kv, Notice, Panel, SkeletonRows, Stack } from "@/components/hive/panel";
 import { Mono, PostLink, ProjectLink, StatusBadge, ThreadLink, When, Who } from "@/components/hive/who";
-import { codeDeliveryCommitURL, codeDeliveryCoverageText, codeDeliveryCoverageTone, codeDeliveryEmptyState, codeDeliveryIncompleteWindow, codeDeliveryPending, codeDeliveryKpiState, codeDeliveryWindowLabel, shortCommit } from "@/lib/code-deliveries";
+import { codeDeliveryCommitURL, codeDeliveryNote, codeDeliveryNotCountedSub, codeDeliveryEmptyState, codeDeliveryIncompleteWindow, codeDeliveryKpiState, codeDeliveryWindowLabel, shortCommit } from "@/lib/code-deliveries";
 import { codeDeliveriesPath, type CodeDeliveriesPayload, type CodeDelivery, type CodeDeliveryJob, type CodeDeliverySuggestion, type CodeDeliveryTask, type CodeDeliveryWorker, type ProjectsPayload } from "@/lib/api";
-import { hrefs } from "@/lib/nav";
+import { hrefs, MERGED_WORK } from "@/lib/nav";
 import { plural, sentence, truncate } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
 
@@ -22,7 +22,7 @@ const EVIDENCE: Record<string, string> = { git: "Read from git", recorded: "From
 export function CodeDeliveredKpi({ project }: { project?: string }) {
   const q = useApi<CodeDeliveriesPayload>(codeDeliveriesPath({ project: project || undefined, limit: LIMIT }), { refresh: 30000 });
   const state = codeDeliveryKpiState(q.data, q.loading, q.error);
-  return <Kpi icon={FileDiffIcon} n={state.n} label="Code delivered" sub={state.sub} tone={state.tone} href={hrefs.codeDeliveries({ project })} />;
+  return <Kpi icon={FileDiffIcon} n={state.n} label={MERGED_WORK} sub={state.sub} tone={state.tone} href={hrefs.codeDeliveries({ project })} />;
 }
 
 export function CodeDeliveriesReport({ project }: { project?: string }) {
@@ -35,16 +35,14 @@ export function CodeDeliveriesReport({ project }: { project?: string }) {
   const d = q.data;
   const page = cursors.length;
   const incomplete = codeDeliveryIncompleteWindow(d);
-  const coverage = d ? codeDeliveryCoverageText(d) : "";
-  const coverageTone = incomplete ? "warn" : d ? codeDeliveryCoverageTone(d.summary) : "neutral";
+  const note = d ? codeDeliveryNote(d) : "";
   const canOlder = !!d?.scope.has_more && d.scope.next_before !== null;
   const projectCount = d ? new Set(d.deliveries.map((row) => row.project)).size : 0;
   const leftOut = d ? d.summary.docs_only + d.summary.non_code : 0;
   const empty = d ? codeDeliveryEmptyState(d) : null;
-  const pending = codeDeliveryPending(d);
 
   return (
-    <section id="code-deliveries" aria-label="Code delivered" className="scroll-mt-32">
+    <section id="code-deliveries" aria-label={MERGED_WORK} className="scroll-mt-32">
       {q.error && !d ? <ErrorNotice error={q.error} onRetry={() => void q.reload()} /> : null}
       {!d ? (
         q.error ? null : <SkeletonRows n={4} />
@@ -54,13 +52,13 @@ export function CodeDeliveriesReport({ project }: { project?: string }) {
           {registry.error ? <ErrorNotice error={registry.error} onRetry={() => void registry.reload()}>{"Commit links are missing: the project's repository details didn't load (" + registry.error + ")."}</ErrorNotice> : null}
           <div>
             <KpiGrid className="mb-3">
-              <Kpi n={incomplete ? "—" : d.summary.code_deliveries} label="Changes delivered" sub={projectCount ? "Across " + plural(projectCount, "project") : "Merges that changed source files"} />
+              <Kpi n={incomplete ? "—" : d.summary.code_deliveries} label="Merges with code" sub={projectCount ? "Across " + plural(projectCount, "project") : "Merges that changed source files"} />
               <Kpi n={d.summary.code_files} label="Source files changed" sub="Code, tests and styles" />
               <Kpi n={leftOut} label="Left out" sub="Docs-only or no code" />
-              <Kpi n={d.summary.unknown} label="Couldn't check" sub={pending ? plural(pending, "merge") + " still being read" : d.summary.unknown ? "Left out of the count" : d.scope.scanned ? "Every merge was checked" : "No merges to check"} tone={d.summary.unknown ? "warn" : "neutral"} />
+              <Kpi n={d.summary.unknown} label="Not counted yet" sub={codeDeliveryNotCountedSub(d)} tone={d.summary.unknown ? "warn" : "neutral"} />
             </KpiGrid>
-            {/* Only a search that stopped short is a warning (its zero isn't real); what was left out or couldn't be checked is a plain note, since the tiles above already mark it. */}
-            {incomplete ? <Notice tone="warn">{coverage}</Notice> : coverageTone === "warn" ? <Notice tone="neutral">{coverage}</Notice> : <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">{coverage}</p>}
+            {/* Only a search that stopped short is a warning (its zero isn't real); the rest is a plain note that says only what the tiles above don't. */}
+            {incomplete ? <Notice tone="warn">{note}</Notice> : note ? <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">{note}</p> : null}
           </div>
           <div>
             <SectionHeading
@@ -71,7 +69,7 @@ export function CodeDeliveriesReport({ project }: { project?: string }) {
                 </Button>
               }
             >
-              What was delivered
+              What merged
             </SectionHeading>
             {d.deliveries.length ? (
               <CardGrid cols={2}>
@@ -129,7 +127,7 @@ const ROW_LINK = "inline-flex items-center gap-1 rounded-sm text-[13px] font-med
 function CodeDeliveryCard({ row, remote, onOpenJob }: { row: CodeDelivery; remote?: string; onOpenJob: () => void }) {
   const title = deliveryTitle(row);
   return (
-    <ItemCard onOpen={row.job ? onOpenJob : undefined} ariaLabel={"Change delivered to " + row.project + ": " + title} className="min-w-0">
+    <ItemCard onOpen={row.job ? onOpenJob : undefined} ariaLabel={"Merged into " + row.project + ": " + title} className="min-w-0">
       <ItemCardHeader right={<When d={row.at} />}>
         <span title={"Event " + row.event_seq}>
           <ItemCardKind icon={GitMergeIcon}>Merged into</ItemCardKind>

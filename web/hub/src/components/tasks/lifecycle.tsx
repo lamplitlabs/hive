@@ -7,8 +7,9 @@
 // words them.
 
 import Link from "next/link";
-import { CircleCheckIcon, CircleDashedIcon, CircleDotIcon, CircleSlashIcon, ExternalLinkIcon, RotateCcwIcon } from "lucide-react";
-import { ErrorNotice, SkeletonRows } from "@/components/hive/panel";
+import { CircleCheckIcon, CircleDashedIcon, CircleDotIcon, CircleSlashIcon, ExternalLinkIcon, RotateCcwIcon, RouteIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { EmptyState, ErrorNotice, SkeletonRows } from "@/components/hive/panel";
 import { When } from "@/components/hive/who";
 import type { ProjectLifecycle, TaskLifecycle } from "@/lib/api";
 import {
@@ -227,16 +228,40 @@ function PhaseCard<T extends { id: string; title: string }>({ c }: { c: PhaseCol
 }
 
 // A project's tasks by phase, after the page's own search and filters.
+// With "Every project" it is an empty state with one button per project
+// (TASK-176: one grey line over a blank page), since phases are a project's.
 export function PhasesView<T extends { id: string; title: string }>({
   project,
   tasks,
+  projects = [],
+  onPick,
 }: {
   project: string;
   tasks: T[];
+  projects?: { slug: string; label: string }[];
+  onPick?: (slug: string) => void;
 }) {
   const q = useProjectLifecycle(project || null);
   if (!project) {
-    return <p className="px-1 text-sm text-muted-foreground">Pick a project to see its tasks by lifecycle phase.</p>;
+    return (
+      <EmptyState
+        icon={<RouteIcon className="size-[18px]" />}
+        title="Pick a project"
+        secondary={
+          onPick && projects.length ? (
+            <div className="flex max-w-xl flex-wrap justify-center gap-2">
+              {projects.slice(0, 8).map((p) => (
+                <Button key={p.slug} size="sm" variant="outline" onClick={() => onPick(p.slug)}>
+                  {p.label}
+                </Button>
+              ))}
+            </div>
+          ) : undefined
+        }
+      >
+        Phases belong to one project: each task sits in the phase it has reached, from shaping to done.
+      </EmptyState>
+    );
   }
   if (!q.data) {
     return q.error ? <ErrorNotice error={q.error} onRetry={() => void q.reload()} /> : <SkeletonRows n={4} />;

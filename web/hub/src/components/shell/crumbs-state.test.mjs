@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import { test } from "node:test";
-import { backHref, defaultCrumbs as derive, normalizePath, phoneTitle } from "./crumbs-state.ts";
-import { NAV_ITEMS, SETTINGS_ITEM } from "./nav-items.ts";
+
+// crumbs-state.ts reads its tab and sub-page names from lib/nav.ts,
+// extensionless the way Next resolves it; the hub's test loader resolves it.
+register("../project/tsx-test-loader.mjs", import.meta.url);
+
+const { backHref, defaultCrumbs: derive, normalizePath, phoneTitle } = await import("./crumbs-state.ts");
+const { NAV_ITEMS, SETTINGS_ITEM } = await import("./nav-items.ts");
 
 const pages = [...NAV_ITEMS, SETTINGS_ITEM];
 const defaultCrumbs = (path, search, projects = []) => derive(path, search, projects, pages);
@@ -27,10 +33,36 @@ test("a project page reads project › Tab, with the project's name when it has 
   assert.deepEqual(defaultCrumbs("/project/", q("slug=plain"), projects), [{ label: "plain", href: "/project/?slug=plain" }]);
   assert.deepEqual(
     defaultCrumbs("/project/", q("slug=demo-app&tab=board&sub=threads&thread=abc"), projects).map((c) => c.label),
-    ["Demo App", "Threads", "Thread"],
+    ["Demo App", "Board", "Threads", "Thread"],
   );
   assert.deepEqual(defaultCrumbs("/project/", q("slug=unknown"), projects)[0].label, "unknown", "an unregistered slug still shows");
   assert.deepEqual(defaultCrumbs("/project/", q(""), projects), [{ label: "Projects", href: "/" }]);
+});
+
+test("a project tab and sub-page read in the bar as their strip and picker name them (TASK-176)", async () => {
+  const { PROJECT_TABS, PROJECT_SUBS } = await import("../../lib/nav.ts");
+  for (const t of PROJECT_TABS) {
+    if (t.id === "overview") continue;
+    const labels = defaultCrumbs("/project/", q("slug=demo-app&tab=" + t.id), projects).map((c) => c.label);
+    assert.deepEqual(labels, ["Demo App", t.label], t.id);
+  }
+  for (const [tab, subs] of Object.entries(PROJECT_SUBS)) {
+    const tabLabel = PROJECT_TABS.find((t) => t.id === tab).label;
+    for (const s of subs) {
+      const labels = defaultCrumbs("/project/", q("slug=demo-app&tab=" + tab + "&sub=" + s.id), projects).map((c) => c.label);
+      assert.deepEqual(labels, ["Demo App", tabLabel, s.label], tab + "/" + s.id);
+    }
+  }
+  // An old alias reads as the tab it opens.
+  assert.deepEqual(defaultCrumbs("/project/", q("slug=demo-app&tab=tasks"), projects).map((c) => c.label), ["Demo App", "Work"]);
+});
+
+test("a page's sidebar label is its breadcrumb (TASK-176)", () => {
+  for (const item of NAV_ITEMS) {
+    const crumbs = defaultCrumbs(item.href, q());
+    if (item.href === "/") continue;
+    assert.equal(crumbs[0].label, item.label, item.href);
+  }
 });
 
 test("a filter or an open detail adds a crumb", () => {
@@ -38,7 +70,7 @@ test("a filter or an open detail adds a crumb", () => {
   assert.deepEqual(defaultCrumbs("/records/", q("id=ADR-0042"), projects).map((c) => c.label), ["Records", "ADR-0042"]);
   assert.deepEqual(defaultCrumbs("/chat/", q("task=TASK-007")).map((c) => c.label), ["Sessions", "TASK-007"]);
   assert.deepEqual(defaultCrumbs("/chat/", q("id=conv-1")).map((c) => c.label), ["Sessions", "Session"]);
-  assert.deepEqual(defaultCrumbs("/code-deliveries/", q()).map((c) => c.label), ["Records", "Code delivered"]);
+  assert.deepEqual(defaultCrumbs("/code-deliveries/", q()).map((c) => c.label), ["Insights", "Merged work"]);
   assert.deepEqual(defaultCrumbs("/reports/", q("project=demo-app")).map((c) => c.label), ["Reports", "demo-app"]);
 });
 

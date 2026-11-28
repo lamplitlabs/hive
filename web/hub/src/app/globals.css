@@ -1494,6 +1494,17 @@ html[data-awake="holding"] body::before {
 .prose-hive h3 {
   @apply text-base;
 }
+/* A record inside a card (Markdown compact): body at 14 px and every heading
+   below the card's own 16 px title. */
+.prose-hive.prose-compact {
+  @apply text-sm;
+}
+.prose-hive.prose-compact h1,
+.prose-hive.prose-compact h2,
+.prose-hive.prose-compact h3,
+.prose-hive.prose-compact h4 {
+  @apply mt-4 mb-1.5 text-sm;
+}
 .prose-hive p,
 .prose-hive ul,
 .prose-hive ol,

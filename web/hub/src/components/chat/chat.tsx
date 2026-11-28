@@ -296,7 +296,7 @@ function moodOf(c: Conversation, live?: ConversationLive | null): Mood {
   if (pr) return pr;
   if (c.waiting_to_land && !c.pr) return WAITING_FOR_PR;
   if (status === "closed")
-    return { word: "Finished", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
+    return { word: "Done", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
   if (status === "ended")
     return {
       word: "Session ended",
@@ -325,12 +325,14 @@ function moodOf(c: Conversation, live?: ConversationLive | null): Mood {
 // review, open, finished, archived. Every entry is a conversation - a plain
 // one, one with sub-conversations under it, or a task with its steps under
 // it - in the section of its most pressing member.
+// The titles follow the Tasks board's columns where they mean the same
+// (In progress, Done; TASK-176).
 const GROUP_TITLES: Record<ListGroup, string> = {
   needs_review: "Needs your review",
-  working: "Working",
+  working: "In progress",
   review: "In review",
   open: "Open",
-  finished: "Finished",
+  finished: "Done",
   archived: "Archived",
 };
 
@@ -1450,9 +1452,7 @@ export function ChatPageClient() {
           <code>hive update</code>) and restart the hub.
         </Notice>
       ) : list.error && !list.data ? (
-        <ErrorNotice error={list.error} onRetry={() => void list.reload()}>
-          The session list did not load.
-        </ErrorNotice>
+        <ErrorNotice error={list.error} what="session list" onRetry={() => void list.reload()} />
       ) : null}
       {/* The console opens here ("/" forwards to /chat/, TASK-129): what is
           broken and what only the owner may decide sit over the page, each
@@ -1562,7 +1562,7 @@ function ConversationList({
         <SkeletonRows n={4} />
       ) : entries.length === 0 ? (
         <EmptyState
-          icon={<HiveMascot mood="happy" size={56} decorative />}
+          icon={<MessageSquareIcon className="size-[18px]" />}
           hint="Start one on the right. What an agent hands on - a sub-session, a task's steps - is listed under it."
         >
           No sessions yet.
@@ -1988,7 +1988,7 @@ const STARTERS: { icon: LucideIcon; text: string }[] = [
   },
   {
     icon: SparklesIcon,
-    text: "Review what landed this week and tell me what looks risky.",
+    text: "Review what merged this week and tell me what looks risky.",
   },
 ];
 
@@ -2555,9 +2555,7 @@ function ConversationView({
         main={
           <div className="grid gap-3">
             <BackButton onBack={onBack} />
-            <ErrorNotice error={error} onRetry={() => void pull()}>
-              This session did not load.
-            </ErrorNotice>
+            <ErrorNotice error={error} what="session" onRetry={() => void pull()} />
           </div>
         }
       />
@@ -3381,7 +3379,7 @@ function Transcript({
   if (!d.messages.length && !d.sent.length) {
     return (
       <EmptyState
-        icon={<HiveMascot mood="busy" size={56} decorative />}
+        icon={<LoaderCircleIcon className="size-[18px] animate-spin motion-reduce:animate-none" />}
         hint="The first reply appears here."
       >
         Starting up…
