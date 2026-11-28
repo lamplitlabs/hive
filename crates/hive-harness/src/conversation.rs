@@ -176,6 +176,7 @@ fn stopped_to_restart(messages: &[hive_store::ConversationMessage]) -> Option<Ve
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             from_child: false,
+            steered: None,
         });
     }
     Some(waiting)
@@ -202,11 +203,28 @@ const STOPPED_BY_OWNER_REPORT: &str = "The owner stopped its turn with Stop in t
 /// that turn; what waited behind it is noted as never sent.
 const CANCELLED_LINE: &str = "`hive harness cancel` stopped this turn.";
 const CANCELLED_REPORT: &str = "`hive harness cancel` stopped its turn (not the console's Stop).";
+/// The same where the session that started this one stopped it.
+const UNSENT_PARENT_STOPPED_LINE: &str =
+    "The session that started this one stopped it before this message reached the agent.";
 /// The same where the conversation was finished or archived first.
 const UNSENT_CLOSED_LINE: &str =
     "The conversation was closed before this message reached the agent. Send it again to carry on.";
 /// The same where the agent could not start.
 const UNSENT_NO_AGENT_LINE: &str = "The agent could not start, so this message never reached it. Send it again once the cause above is fixed.";
+/// The row note, the transcript line and the turn's stop line of a
+/// sub-session the session that started it stopped (the chat tool's
+/// `stop`, [`Manager::stop_child`]).
+const STOPPED_BY_PARENT_NOTE: &str = "stopped by the session that started it";
+const STOPPED_BY_PARENT_LINE: &str =
+    "The session that started this one stopped it. Write again to reopen it.";
+const STOPPED_BY_PARENT_TURN_LINE: &str =
+    "The turn stopped here: the session that started this one stopped it.";
+/// How long the chat tool's `stop` waits for the sub-session's turn to
+/// wind down before it answers.
+const STOP_CHILD_WAIT: Duration = Duration::from_secs(15);
+/// How many of a running session's last steps `chat read` and `hive
+/// session show` list ([`recent_steps`]).
+const RECENT_STEPS: usize = 5;
 /// The row note of a conversation the owner finished.
 const CLOSED_BY_OWNER_NOTE: &str = "closed by you";
 /// What the transcript says where the owner finished the conversation.
@@ -452,6 +470,8 @@ enum Finished {
     /// Hive, once the conversation's pull request merged
     /// ([`FINISH_ACTION`]), with why.
     Hive(String),
+    /// The session that started this one, with the chat tool's `stop`.
+    Parent,
 }
 
 impl Finished {
@@ -460,6 +480,7 @@ impl Finished {
         match self {
             Finished::Agent(summary) | Finished::Hive(summary) => one_line(summary),
             Finished::Owner => CLOSED_BY_OWNER_NOTE.to_string(),
+            Finished::Parent => STOPPED_BY_PARENT_NOTE.to_string(),
         }
     }
 
@@ -469,6 +490,7 @@ impl Finished {
             Finished::Agent(summary) => format!("{FINISHED_BY_AGENT_LINE} {summary}"),
             Finished::Owner => CLOSED_BY_OWNER_LINE.to_string(),
             Finished::Hive(why) => format!("{FINISHED_BY_HIVE_LINE} {why}"),
+            Finished::Parent => STOPPED_BY_PARENT_LINE.to_string(),
         }
     }
 
@@ -477,6 +499,7 @@ impl Finished {
             Finished::Agent(_) => "agent",
             Finished::Owner => "owner",
             Finished::Hive(_) => "hive",
+            Finished::Parent => "parent",
         }
     }
 
@@ -486,6 +509,7 @@ impl Finished {
             Finished::Agent(summary) => summary.clone(),
             Finished::Owner => "The owner finished it.".to_string(),
             Finished::Hive(why) => format!("Hive finished it: {why}"),
+            Finished::Parent => "Stopped as you asked.".to_string(),
         }
     }
 
@@ -513,7 +537,8 @@ struct LiveState {
     /// pushed here reaches the agent before its next model call. None
     /// between turns.
     steer: Option<SteerSlot>,
-    /// What the owner steered into the running turn, in order, as shown;
+    /// What the owner (or, for a sub-session, the session that started
+    /// it) steered into the running turn, in order, as shown;
     /// the last `slot.len()` of them still wait for the agent's next step.
     steered: Vec<String>,
     /// Messages dropped from the queue (a stop, a close, a shutdown) that
@@ -855,11 +880,18 @@ impl Ui for WebUi {
                 .map_err(|e| e.to_string()),
             ChatRequest::Send { id, text } => m
                 .send_from_parent(id, &self.id, text)
-                .map(|()| format!("Sent to {id}; its reply reaches you as a message from it."))
+                .map(|steered| {
+                    if steered {
+                        format!("Sent to {id}: it reads it before its next step, in the turn it is running; its reply reaches you as a message from it.")
+                    } else {
+                        format!("Sent to {id}; its reply reaches you as a message from it.")
+                    }
+                })
                 .map_err(|e| e.to_string()),
             ChatRequest::Read { id } => m
                 .read_children(&self.id, id)
                 .map_err(|e| e.to_string()),
+            ChatRequest::Stop { id } => m.stop_child(id, &self.id).map_err(|e| e.to_string()),
         })
     }
 }
@@ -902,6 +934,44 @@ fn one_line(text: &str) -> String {
     } else {
         line.to_string()
     }
+}
+
+/// What a running session is doing, for `chat read` and `hive session
+/// show`: when it last took a step and what its last [`RECENT_STEPS`]
+/// steps were, oldest first - the command's title (or the command), the
+/// tool's subject, the start of a note or a reply. Empty when the session
+/// has no step yet.
+pub fn recent_steps(store: &Store, session_id: &str) -> String {
+    if session_id.is_empty() {
+        return String::new();
+    }
+    let Ok(steps) = store.harness_steps_tail(session_id, 0, RECENT_STEPS) else {
+        return String::new();
+    };
+    let Some(last) = steps.last() else {
+        return String::new();
+    };
+    let ago = match (
+        chrono::DateTime::parse_from_rfc3339(&last.at),
+        chrono::DateTime::parse_from_rfc3339(&store.now()),
+    ) {
+        (Ok(at), Ok(now)) => format!(
+            " ({} ago)",
+            fmt_dur((now - at).to_std().unwrap_or_default())
+        ),
+        _ => String::new(),
+    };
+    let mut out = format!("last step {}{ago}; its last steps:", last.at);
+    for st in &steps {
+        let what = [&st.title, &st.command, &st.content]
+            .into_iter()
+            .map(|t| t.trim())
+            .find(|t| !t.is_empty())
+            .unwrap_or("");
+        let what: String = one_line(what).chars().take(120).collect();
+        out.push_str(&format!("\n  {} {}: {}", st.n, st.kind, what));
+    }
+    out
 }
 
 /// The agent of one conversation while the hub holds it.
@@ -965,6 +1035,11 @@ struct Queued {
     /// takes it up takes the reports queued directly behind it too, so
     /// reports that waited behind a turn arrive in one.
     from_child: bool,
+    /// Steered into a turn that ended before the agent took it up: the
+    /// words as shown, whose row is in the transcript already (marked
+    /// `steered`); a note that it never reached the agent quotes them
+    /// rather than writing the row again.
+    steered: Option<String>,
 }
 
 impl From<String> for Queued {
@@ -975,6 +1050,7 @@ impl From<String> for Queued {
             row: None,
             report: false,
             from_child: false,
+            steered: None,
         }
     }
 }
@@ -1035,6 +1111,8 @@ enum Unsent {
 enum StoppedBy {
     Owner,
     HarnessCancel,
+    /// The session that started this one, with the chat tool's `stop`.
+    Parent,
 }
 
 impl Unsent {
@@ -1043,6 +1121,7 @@ impl Unsent {
             Unsent::Shutdown => UNSENT_LINE,
             Unsent::Stopped(StoppedBy::Owner) => UNSENT_STOPPED_LINE,
             Unsent::Stopped(StoppedBy::HarnessCancel) => UNSENT_CANCELLED_LINE,
+            Unsent::Stopped(StoppedBy::Parent) => UNSENT_PARENT_STOPPED_LINE,
             Unsent::Closed => UNSENT_CLOSED_LINE,
             Unsent::NoAgent => UNSENT_NO_AGENT_LINE,
         }
@@ -1234,6 +1313,7 @@ impl Runtime {
             row: Some((shown, extra)),
             report: true,
             from_child: false,
+            steered: None,
         });
     }
 
@@ -1333,8 +1413,9 @@ impl Runtime {
     /// is still in flight: the steer reaches the agent once the answer
     /// does, before its next call. With no turn running, or one that cannot
     /// be steered (it is stopping, or has not reached the agent yet), the
-    /// message queues as [`Runtime::enqueue`] does.
-    fn steer(self: &Arc<Self>, message: Queued) {
+    /// message queues as [`Runtime::enqueue`] does. Says whether it went
+    /// into the running turn.
+    fn steer(self: &Arc<Self>, message: Queued) -> bool {
         let role = message.role();
         // Images for a model that cannot see are left out as on a turn; the
         // note follows the owner's row. A message that ends up queued keeps
@@ -1378,8 +1459,12 @@ impl Runtime {
                         .store
                         .chat_add_message(&self.id, "note", &note, &Value::Null);
                 }
+                true
             }
-            None => self.enqueue(message),
+            None => {
+                self.enqueue(message);
+                false
+            }
         }
     }
 
@@ -1410,6 +1495,13 @@ impl Runtime {
                     }
                 }
                 let mut finished = None;
+                if next.is_none() && st.closed && matches!(st.finish, Some(Finished::Parent)) {
+                    // Stopped by its parent between two turns: the stop is
+                    // recorded here, then the session ends below.
+                    finished = st.finish.take();
+                    st.status = Status::Closed;
+                    st.note = Finished::Parent.note();
+                }
                 if next.is_none() && !st.closed {
                     // A finish that found no turn to end (the owner closed
                     // between two) lands here.
@@ -1474,6 +1566,7 @@ impl Runtime {
             row: None,
             report: true,
             from_child: true,
+            steered: None,
         }
     }
 
@@ -1623,24 +1716,50 @@ impl Runtime {
             self.shared.bump(&mut st);
         }
         // A steer that arrived after the agent's last step never reached
-        // it: it runs as the next turn, its row already in the transcript.
-        let leftovers: Vec<Queued> = steer
-            .take()
-            .into_iter()
-            .map(|(text, images)| Queued {
-                text,
-                images,
-                row: None,
-                report: false,
-                from_child: false,
-            })
-            .collect();
+        // it. It runs as the next turn, its row already in the transcript;
+        // a stopped turn drops it instead, with what queued behind the turn
+        // (noted after the stop note as never read): a stop means stop.
         {
             let mut st = self.shared.lock();
+            let taken = steer.take();
+            let shown: Vec<String> = st
+                .steered
+                .iter()
+                .skip(st.steered.len().saturating_sub(taken.len()))
+                .cloned()
+                .collect();
+            let leftovers: Vec<Queued> = taken
+                .into_iter()
+                .zip(shown.into_iter().map(Some).chain(std::iter::repeat(None)))
+                .map(|((text, images), shown)| Queued {
+                    text,
+                    images,
+                    steered: shown,
+                    ..Queued::default()
+                })
+                .collect();
             st.steer = None;
             st.steered.clear();
-            for q in leftovers.into_iter().rev() {
-                st.queued.push_front(q);
+            if cancel.is_cancelled() && !leftovers.is_empty() {
+                let why = if st.shutdown {
+                    Unsent::Shutdown
+                } else if matches!(st.finish, Some(Finished::Parent)) {
+                    Unsent::Stopped(StoppedBy::Parent)
+                } else if st.closed || st.finish.is_some() {
+                    Unsent::Closed
+                } else if cancelled_by_harness {
+                    Unsent::Stopped(StoppedBy::HarnessCancel)
+                } else {
+                    Unsent::Stopped(StoppedBy::Owner)
+                };
+                if cancelled_by_harness {
+                    not_sent += leftovers.len();
+                }
+                st.unsent.extend(leftovers.into_iter().map(|q| (q, why)));
+            } else {
+                for q in leftovers.into_iter().rev() {
+                    st.queued.push_front(q);
+                }
             }
         }
         let turn_from = self.shared.lock().turn_from;
@@ -1678,15 +1797,17 @@ impl Runtime {
                         STOPPED_TO_RESTART_LINE.to_string()
                     } else if matches!(st.finish, Some(Finished::Owner)) {
                         "The turn stopped here: you finished the conversation.".to_string()
+                    } else if matches!(st.finish, Some(Finished::Parent)) {
+                        STOPPED_BY_PARENT_TURN_LINE.to_string()
                     } else if cancelled_by_harness {
                         drop(st);
                         let text = match not_sent {
                             0 => CANCELLED_REPORT.to_string(),
                             1 => format!(
-                                "{CANCELLED_REPORT} The message queued behind it was not sent."
+                                "{CANCELLED_REPORT} The message sent to it during the turn never reached it."
                             ),
                             n => format!(
-                                "{CANCELLED_REPORT} The {n} messages queued behind it were not sent."
+                                "{CANCELLED_REPORT} The {n} messages sent to it during the turn never reached it."
                             ),
                         };
                         report = Some((REPORT_STOPPED, text));
@@ -1794,7 +1915,8 @@ impl Runtime {
                 note = f.note();
                 // The conversation's own prompts (a resume) stop here; a
                 // message the owner sent meanwhile runs next and reopens it.
-                st.queued.retain(|q| q.row.is_some());
+                // A steer the agent never took up is the owner's words too.
+                st.queued.retain(|q| q.row.is_some() || q.steered.is_some());
             }
             st.status = status;
             st.note = note.clone();
@@ -1846,7 +1968,11 @@ impl Runtime {
         // note, so the transcript reads in the order things happened.
         self.write_unsent();
         // A sub-conversation's turn ends with its report to the
-        // conversation that started it.
+        // conversation that started it - unless that conversation stopped
+        // it, and knows.
+        if matches!(finished, Some(Finished::Parent)) {
+            report = None;
+        }
         if let Some((kind, text)) = report
             && !archived
             && let Some(row) = row_now.as_ref().filter(|r| !r.parent.is_empty())
@@ -2245,6 +2371,10 @@ impl Runtime {
                     .store
                     .chat_add_message(&self.id, message.role(), shown, extra);
             }
+            let line = match &message.steered {
+                Some(shown) => format!("\u{201c}{}\u{201d}: {}", one_line(shown), why.line()),
+                None => why.line().to_string(),
+            };
             let extra = if why == Unsent::Shutdown {
                 // What the agent would have read, so the next hub passes it
                 // on as it carries the stopped turn on (carry_on_restarted).
@@ -2258,9 +2388,7 @@ impl Runtime {
             } else {
                 json!({"unsent": true})
             };
-            let _ = self
-                .store
-                .chat_add_message(&self.id, "note", why.line(), &extra);
+            let _ = self.store.chat_add_message(&self.id, "note", &line, &extra);
         }
     }
 
@@ -2287,6 +2415,29 @@ impl Runtime {
             self.shared.bump(&mut st);
             true
         }
+    }
+
+    /// The session that started this one stops it: what is queued is
+    /// dropped (noted as never read), the turn in flight stops, and the
+    /// conversation ends closed; [`Runtime::close`] then ends its session,
+    /// which stops the background processes its agent started. Says
+    /// whether the caller records the finish (no turn was running), with
+    /// the thread that ends the session.
+    fn stop_by_parent(self: &Arc<Self>) -> (bool, thread::JoinHandle<()>) {
+        let record_now = {
+            let mut st = self.shared.lock();
+            Self::drop_queue(&mut st, Unsent::Stopped(StoppedBy::Parent));
+            let record_now = !st.worker;
+            if st.worker {
+                st.finish = Some(Finished::Parent);
+            } else {
+                st.status = Status::Closed;
+                st.note = Finished::Parent.note();
+            }
+            self.shared.bump(&mut st);
+            record_now
+        };
+        (record_now, self.close())
     }
 
     /// Hive finishes the conversation (its pull request merged). A turn
@@ -2316,7 +2467,9 @@ impl Runtime {
                 .chat_add_message(&self.id, "note", &f.line(), &json!({"closed": f.by()}));
         let _ = self.store.chat_set_status(&self.id, "closed", &f.note());
         self.write_unsent();
-        self.report_up(REPORT_FINISHED, &f.report());
+        if *f != Finished::Parent {
+            self.report_up(REPORT_FINISHED, &f.report());
+        }
     }
 
     /// Hands a report to the conversation that started this one, when
@@ -2726,8 +2879,12 @@ impl Manager {
     /// A message from the conversation that started `id` (the parent's
     /// agent steering it): recorded as a note from the parent, and the
     /// agent reads it marked as the parent's. A question the
-    /// sub-conversation waits on takes the text as its answer.
-    pub fn send_from_parent(&self, id: &str, parent: &str, text: &str) -> Result<()> {
+    /// sub-conversation waits on takes the text as its answer; a running
+    /// turn takes it through its steering slot, before the agent's next
+    /// model call, as the owner's steer does ([`Manager::steer`]); with no
+    /// turn running it starts one. Says whether it went into a running
+    /// turn (an answer counts).
+    pub fn send_from_parent(&self, id: &str, parent: &str, text: &str) -> Result<bool> {
         let text = text.trim();
         if text.is_empty() {
             bail!("the message is empty");
@@ -2742,17 +2899,75 @@ impl Manager {
         if let Some(rt) = self.running(id)
             && matches!(rt.live().pending, Some(Pending::Question { .. }))
         {
-            return self.answer(id, text);
+            return self.answer(id, text).map(|()| true);
         }
         let rt = self.runtime(&row);
-        rt.enqueue(Queued {
+        Ok(rt.steer(Queued {
             text: format!("Message from the session that started you ({parent}):\n{text}"),
             images: Vec::new(),
             row: Some((text.to_string(), json!({"from": parent}))),
             report: true,
             from_child: false,
-        });
-        Ok(())
+            steered: None,
+        }))
+    }
+
+    /// The session that started `id` stops it (the chat tool's `stop`):
+    /// its turn stops at its next step, what waited for it is noted as
+    /// never read, its session ends - the background processes its agent
+    /// started go with it, and so do its own sub-sessions - and it stands
+    /// closed until a `send` reopens it. No report comes back: the caller
+    /// knows. Says what happened, for the tool's answer.
+    pub fn stop_child(&self, id: &str, parent: &str) -> Result<String> {
+        let row = self.row(id)?;
+        if row.parent != parent {
+            bail!("session {id} is not a sub-session of this one");
+        }
+        if row.status == "archived" {
+            bail!("sub-session {id} is archived");
+        }
+        let rt = self
+            .runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        let was = rt.as_ref().map(|rt| rt.live().status);
+        if row.status == "closed" && was.is_none() {
+            return Ok(format!("{id} had already finished; nothing to stop."));
+        }
+        for child in self.store.chat_children(id, false)? {
+            if child.id != id && child.status != "closed" {
+                let _ = self.stop_child(&child.id, id);
+            }
+        }
+        let record_now = match &rt {
+            Some(rt) => {
+                let (record_now, closing) = rt.stop_by_parent();
+                let _ = closing.join();
+                // The turn stops at its next step - a command it runs is
+                // cut short - and the worker then ends the session. Wait a
+                // little for it, so a send right after the stop finds the
+                // conversation settled rather than racing its last writes.
+                let deadline = Instant::now() + STOP_CHILD_WAIT;
+                while !rt.settled() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                record_now
+            }
+            None => true,
+        };
+        if record_now {
+            let f = Finished::Parent;
+            self.store
+                .chat_add_message(id, "note", &f.line(), &json!({"closed": f.by()}))?;
+            self.store.chat_set_status(id, "closed", &f.note())?;
+        }
+        Ok(match was.as_deref() {
+            Some("running") | Some("waiting") => format!(
+                "Stopped {id}: its turn ends at its next step, its background processes with it. A send reopens it."
+            ),
+            _ => format!("Closed {id}; it was not running a turn. A send reopens it."),
+        })
     }
 
     /// Hands a sub-conversation's report to its parent: a note in the
@@ -2793,6 +3008,7 @@ impl Manager {
             )),
             report: true,
             from_child: true,
+            steered: None,
         });
     }
 
@@ -2841,6 +3057,15 @@ impl Manager {
             },
             row.turns
         );
+        // A turn can run for hours with nothing in the transcript: what it
+        // is doing is in its steps.
+        if matches!(live.status.as_str(), "running" | "waiting") {
+            let steps = recent_steps(&self.store, &live.session_id);
+            if !steps.is_empty() {
+                out.push_str(&steps);
+                out.push('\n');
+            }
+        }
         let messages = self.store.chat_messages(id, 0)?;
         let shown: Vec<&hive_store::ConversationMessage> =
             messages.iter().filter(|m| m.role != "approval").collect();
@@ -2894,7 +3119,7 @@ impl Manager {
     /// [`Manager::steer`] with uploaded files, as [`Manager::send_with`].
     pub fn steer_with(&self, id: &str, text: &str, attachments: &[String]) -> Result<()> {
         let (rt, message) = self.owner_message(id, text, attachments, &[])?;
-        rt.steer(message);
+        let _ = rt.steer(message);
         Ok(())
     }
 
@@ -2907,7 +3132,7 @@ impl Manager {
         images: &[ImageAttachment],
     ) -> Result<()> {
         let (rt, message) = self.owner_message(id, text, attachments, images)?;
-        rt.steer(message);
+        let _ = rt.steer(message);
         Ok(())
     }
 
@@ -3004,6 +3229,7 @@ impl Manager {
                 row: Some((text, extra)),
                 report: false,
                 from_child: false,
+                steered: None,
             },
         ))
     }
@@ -3031,6 +3257,7 @@ impl Manager {
             row: Some((line, json!({"wake": {"from": from}}))),
             report: true,
             from_child: false,
+            steered: None,
         });
         Ok(())
     }
@@ -4345,7 +4572,7 @@ pub fn brief_text_with(
             "Fan the work out rather than doing all of it in this one thread. A request with several parts, or with one part that takes a while (a survey of the code, a long check, a review, a second thing to build), is split: keep what needs you - the decision, the join, the answer to the owner - and hand the rest out, in parallel where the parts are independent. \
              Two ways. The subagent tool runs a helper inside this turn on one bounded, self-contained sub-task and returns its report: use it whenever you would otherwise read many files or sit through a long command yourself (find every caller of X, run the suite and summarise the failures, survey a crate). \
              The chat tool with action start, a title and a full brief starts a sub-session: a whole session in your workspace with its own page in the hub, for a part that should keep going while you work on another, or that the owner may want to watch or steer; several may run at once. \
-             Its replies reach you as messages from it between your turns; action read shows its state and last replies, action send steers it or answers its question. Reply or end your turn while it works - you are not blocked on it. \
+             Its replies reach you as messages from it between your turns; action read shows its state, its last steps while it works and its last replies, action send reaches it before its next step (or answers its question), action stop stops it and what it started. Reply or end your turn while it works - you are not blocked on it. \
              Both work in your worktree on your branch: give each part its own files and a brief with everything it needs (it sees nothing of this session), and do the join yourself. \
              Only a request small enough for a few tool calls is done here by you alone. \
              Work that is not this session's to do - a feature or a fix bigger than this request, a follow-up for later, work in another project - is a task: the task tool (action create, a title and a brief that says what, why and how it is proved) files it on Hive's board under this session's name, and the project's lead plans it into jobs on its next pass, as it does the owner's; tell the owner which tasks you filed. File a task for work the fleet should carry, not for what you can do here now.\n",
@@ -6842,6 +7069,336 @@ mod tests {
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// A parent's send during its sub-session's turn goes into that turn,
+    /// as the owner's steer does: the child's next model request carries
+    /// it, marked as the parent's; the transcript has it once, marked
+    /// steered and from the parent; the turn's one reply follows it. With
+    /// no turn running a send still starts one.
+    #[test]
+    fn a_parents_send_during_a_childs_turn_reaches_it_before_its_next_step() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let parent_script = home.path().join("parent.json");
+        std::fs::write(
+            &parent_script,
+            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
+        )
+        .unwrap();
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let pid = m.create("", "", true, "plan", "owner").expect("create").id;
+        wait_idle(&m, &pid);
+        let child_script = script(
+            home.path(),
+            json!([
+                {"tool": "bash", "args": {"command": "sleep 1", "description": "Wait for the build"}},
+                {"content": "Done, README included."},
+                {"content": "Second turn."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
+        let cid = m
+            .create_child(&pid, "Docs", "Check the docs.")
+            .expect("child")
+            .id;
+        wait_status(&m, &cid, &["running"]);
+        wait_step(&s, &m, &cid, "command");
+        let steered = m
+            .send_from_parent(&cid, &pid, "Also check the README.")
+            .expect("send");
+        assert!(steered, "the send went into the running turn");
+        let live = m.live(&m.row(&cid).unwrap());
+        assert!(
+            live.queued.is_empty(),
+            "a parent's send does not queue: {live:?}"
+        );
+        assert_eq!(live.steered, vec!["Also check the README.".to_string()]);
+        let report = wait_note(&s, &pid, |x| {
+            x["report"]["child"] == cid.as_str() && x["report"]["kind"] == REPORT_REPLIED
+        });
+        assert!(
+            report.content.contains("Done, README included."),
+            "{}",
+            report.content
+        );
+        wait_settled(&m, &cid);
+
+        // The transcript: the brief, the parent's message once (steered,
+        // from the parent), then the turn's one reply.
+        let msgs = s.chat_messages(&cid, 0).unwrap();
+        let rows: Vec<(&str, &str)> = msgs
+            .iter()
+            .map(|x| (x.role.as_str(), x.content.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("user", "Check the docs."),
+                ("note", "Also check the README."),
+                ("assistant", "Done, README included."),
+            ],
+            "one turn, steered by the parent: {msgs:#?}"
+        );
+        assert_eq!(msgs[1].extra["steered"], true);
+        assert_eq!(msgs[1].extra["from"], pid.as_str());
+        assert_eq!(m.row(&cid).unwrap().turns, 1);
+
+        // The agent read it inside the turn, before its reply, marked as
+        // the parent's; a note step marks where it landed.
+        let session = m.row(&cid).unwrap().session_id;
+        let traj =
+            read_trajectory(&home.path().display().to_string(), &session).expect("trajectory");
+        let at = traj
+            .messages
+            .iter()
+            .position(|x| {
+                x.role == hive_provider::Role::User && x.content.contains("Also check the README.")
+            })
+            .expect("the parent's message is in the child's prompt");
+        assert!(
+            traj.messages[at].content.starts_with(&format!(
+                "Message from the session that started you ({pid}):"
+            )),
+            "{}",
+            traj.messages[at].content
+        );
+        assert_eq!(
+            traj.messages
+                .iter()
+                .filter(|x| x.content.contains("Also check the README."))
+                .count(),
+            1
+        );
+        assert!(
+            traj.messages[at + 1..]
+                .iter()
+                .any(|x| x.role == hive_provider::Role::Assistant
+                    && x.content == "Done, README included."),
+            "the reply came after it"
+        );
+        assert!(
+            traj.messages[..at]
+                .iter()
+                .any(|x| x.role == hive_provider::Role::Tool),
+            "it arrived after the command, inside the turn"
+        );
+        let steps = s.harness_steps(&session, -1).unwrap();
+        assert!(
+            steps
+                .iter()
+                .any(|st| st.kind == "note" && st.content.starts_with(crate::harness::STEERED_NOTE)),
+            "{steps:?}"
+        );
+
+        // No turn running: the send starts one.
+        wait_settled(&m, &pid);
+        let steered = m.send_from_parent(&cid, &pid, "One more.").expect("send");
+        assert!(!steered, "nothing ran to steer");
+        for _ in 0..400 {
+            if s.chat_messages(&cid, 0).unwrap().last().unwrap().content == "Second turn." {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let msgs = s.chat_messages(&cid, 0).unwrap();
+        let tail: Vec<(&str, &str)> = msgs[3..]
+            .iter()
+            .map(|x| (x.role.as_str(), x.content.as_str()))
+            .collect();
+        assert_eq!(
+            tail,
+            vec![("note", "One more."), ("assistant", "Second turn.")],
+            "{msgs:#?}"
+        );
+        assert!(msgs[3].extra.get("steered").is_none(), "{:?}", msgs[3]);
+        wait_settled(&m, &cid);
+        wait_settled(&m, &pid);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// `chat read` on a sub-session whose turn runs names what it is
+    /// doing: when it last took a step and the titles of its last steps.
+    /// Once the turn is over the steps go and the replies speak.
+    #[test]
+    fn chat_read_on_a_running_sub_session_names_its_last_step() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let parent_script = home.path().join("parent.json");
+        std::fs::write(
+            &parent_script,
+            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
+        )
+        .unwrap();
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let pid = m.create("", "", true, "plan", "owner").expect("create").id;
+        wait_idle(&m, &pid);
+        let child_script = script(
+            home.path(),
+            json!([
+                {"tool": "bash", "args": {"command": "sleep 2", "description": "Run the long soak"}},
+                {"content": "Soaked."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
+        let cid = m
+            .create_child(&pid, "Soak", "Run the soak.")
+            .expect("child")
+            .id;
+        wait_step(&s, &m, &cid, "command");
+        let read = m.read_children(&pid, &cid).unwrap();
+        assert!(read.contains("status running"), "{read}");
+        assert!(read.contains("last step "), "{read}");
+        assert!(read.contains(" ago)"), "{read}");
+        assert!(read.contains("command: Run the long soak"), "{read}");
+        // The same in `hive session show`'s helper, from the store alone.
+        let session = m.row(&cid).unwrap().session_id;
+        let steps = recent_steps(&s, &session);
+        assert!(steps.contains("command: Run the long soak"), "{steps}");
+        assert_eq!(recent_steps(&s, ""), "");
+
+        wait_note(&s, &pid, |x| x["report"]["child"] == cid.as_str());
+        wait_settled(&m, &cid);
+        let read = m.read_children(&pid, &cid).unwrap();
+        assert!(!read.contains("last step "), "{read}");
+        assert!(read.contains("[agent] Soaked."), "{read}");
+        wait_settled(&m, &pid);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The chat tool's `stop`: the sub-session's turn stops, the
+    /// background process its agent started is gone, the message sent
+    /// into the turn is noted as never read, it stands closed - stopped by
+    /// its parent, with no report back - and a later send reopens it.
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_stops_its_sub_session_and_what_it_started() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let parent_script = home.path().join("parent.json");
+        std::fs::write(
+            &parent_script,
+            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
+        )
+        .unwrap();
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let pid = m.create("", "", true, "plan", "owner").expect("create").id;
+        wait_idle(&m, &pid);
+        let child_script = script(
+            home.path(),
+            json!([
+                {"tool": "bash", "args": {"command": "sleep 300", "background": true, "wait": 0, "description": "Start the server"}},
+                {"tool": "bash", "args": {"command": "sleep 30", "description": "Wait on the server"}},
+                {"content": "Never said."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
+        let cid = m
+            .create_child(&pid, "Server", "Run the server.")
+            .expect("child")
+            .id;
+        // The second command runs: the background sleep is up.
+        for _ in 0..400 {
+            let session = m.live(&m.row(&cid).unwrap()).session_id;
+            if !session.is_empty()
+                && s.harness_steps(&session, -1)
+                    .unwrap()
+                    .iter()
+                    .any(|st| st.command == "sleep 30")
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let session = m.row(&cid).unwrap().session_id;
+        let bg = s
+            .harness_steps(&session, -1)
+            .unwrap()
+            .into_iter()
+            .find_map(|st| {
+                let rest = st.content.split("(pid ").nth(1)?;
+                rest.split(')').next()?.trim().parse::<i32>().ok()
+            })
+            .expect("the background process's pid");
+        assert_eq!(unsafe { libc::kill(bg, 0) }, 0, "alive while the turn runs");
+        assert!(m.send_from_parent(&cid, &pid, "Hurry up.").expect("send"));
+        assert!(m.stop_child(&cid, "someone-else").is_err());
+        let said = m.stop_child(&cid, &pid).expect("stop");
+        assert!(said.starts_with(&format!("Stopped {cid}")), "{said}");
+
+        let row = m.row(&cid).unwrap();
+        assert_eq!(row.status, "closed");
+        assert_eq!(row.note, STOPPED_BY_PARENT_NOTE);
+        assert_eq!(m.live(&row).status, "closed");
+        for _ in 0..200 {
+            if unsafe { libc::kill(bg, 0) } != 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_ne!(
+            unsafe { libc::kill(bg, 0) },
+            0,
+            "the background sleep is gone"
+        );
+        let msgs = s.chat_messages(&cid, 0).unwrap();
+        let contents: Vec<&str> = msgs.iter().map(|x| x.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            vec![
+                "Run the server.",
+                "Hurry up.",
+                STOPPED_BY_PARENT_TURN_LINE,
+                STOPPED_BY_PARENT_LINE,
+                &format!("\u{201c}Hurry up.\u{201d}: {UNSENT_PARENT_STOPPED_LINE}"),
+            ],
+            "{msgs:#?}"
+        );
+        assert!(!contents.contains(&"Never said."));
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            !s.chat_messages(&pid, 0)
+                .unwrap()
+                .iter()
+                .any(|x| x.extra["report"]["child"] == cid.as_str()),
+            "no report comes back for a stop the parent made"
+        );
+        assert!(
+            m.stop_child(&cid, &pid)
+                .unwrap()
+                .contains("already finished"),
+            "a second stop is a no-op"
+        );
+
+        // A send reopens it.
+        let again = script(home.path(), json!([{"content": "Reopened."}]));
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &again) };
+        assert!(!m.send_from_parent(&cid, &pid, "Start over.").expect("send"));
+        wait_note(&s, &pid, |x| {
+            x["report"]["child"] == cid.as_str() && x["report"]["kind"] == REPORT_REPLIED
+        });
+        assert_eq!(
+            s.chat_messages(&cid, 0).unwrap().last().unwrap().content,
+            "Reopened."
+        );
+        wait_settled(&m, &cid);
+        wait_settled(&m, &pid);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
     /// Stop drops what waited behind the turn: the owner's words stay in
     /// the transcript after the stop note, with a note that they never
     /// reached the agent.
@@ -7066,6 +7623,24 @@ mod tests {
         wait_note_after(s, id, 0, want)
     }
 
+    /// Waits until the session of conversation `id` has taken a step of
+    /// `kind` (its turn is past its first model call).
+    fn wait_step(s: &Store, m: &Manager, id: &str, kind: &str) {
+        for _ in 0..400 {
+            let session = m.live(&m.row(id).expect("row")).session_id;
+            if !session.is_empty()
+                && s.harness_steps(&session, -1)
+                    .unwrap()
+                    .iter()
+                    .any(|st| st.kind == kind)
+            {
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("conversation {id} never took a {kind} step");
+    }
+
     /// The same for a note after message `after`.
     fn wait_note_after(
         s: &Store,
@@ -7286,9 +7861,10 @@ mod tests {
 
     /// `hive harness cancel` on a sub-session stops the turn it was asked
     /// of and no later one: one stop note naming it, one report to the
-    /// parent, and the two messages the parent queued behind the turn are
-    /// in the child's transcript once each, noted as never sent. The
-    /// request is withdrawn, so the next message runs a turn of its own.
+    /// parent, and the two messages the parent steered into the turn
+    /// (which stopped before its next step took them up) are in the
+    /// child's transcript once each, noted as never read. The request is
+    /// withdrawn, so the next message runs a turn of its own.
     #[test]
     fn a_harness_cancel_stops_one_turn_and_reports_once() {
         let _env = hive_testutil::env_lock();
@@ -7318,8 +7894,9 @@ mod tests {
             .expect("child")
             .id;
         wait_status(&m, &cid, &["running"]);
-        m.send_from_parent(&cid, &pid, "Also A.").expect("send A");
-        m.send_from_parent(&cid, &pid, "Also B.").expect("send B");
+        wait_step(&s, &m, &cid, "command");
+        assert!(m.send_from_parent(&cid, &pid, "Also A.").expect("send A"));
+        assert!(m.send_from_parent(&cid, &pid, "Also B.").expect("send B"));
         let session = m.row(&cid).unwrap().session_id;
         assert!(!session.is_empty());
         assert!(s.request_harness_cancel(&session).expect("cancel"));
@@ -7334,23 +7911,24 @@ mod tests {
         assert_eq!(count(STOPPED_BY_OWNER_LINE), 0, "{msgs:#?}");
         assert_eq!(count("Also A."), 1, "{msgs:#?}");
         assert_eq!(count("Also B."), 1, "{msgs:#?}");
-        assert_eq!(count(UNSENT_CANCELLED_LINE), 2, "{msgs:#?}");
         let at = msgs
             .iter()
             .position(|x| x.content == CANCELLED_LINE)
             .unwrap();
-        let tail: Vec<&str> = msgs[at..].iter().map(|x| x.content.as_str()).collect();
+        let tail: Vec<String> = msgs[at - 2..].iter().map(|x| x.content.clone()).collect();
         assert_eq!(
             tail,
             vec![
-                CANCELLED_LINE,
-                "Also A.",
-                UNSENT_CANCELLED_LINE,
-                "Also B.",
-                UNSENT_CANCELLED_LINE
+                "Also A.".to_string(),
+                "Also B.".to_string(),
+                CANCELLED_LINE.to_string(),
+                format!("\u{201c}Also A.\u{201d}: {UNSENT_CANCELLED_LINE}"),
+                format!("\u{201c}Also B.\u{201d}: {UNSENT_CANCELLED_LINE}"),
             ],
-            "the queued messages follow the stop note, each noted as never sent"
+            "the steered messages are in the transcript as sent; the stop note follows, then a note for each that it never reached the agent"
         );
+        assert_eq!(msgs[at - 1].extra["steered"], true);
+        assert_eq!(msgs[at - 1].extra["from"], pid.as_str());
         let reports: Vec<_> = s
             .chat_messages(&pid, 0)
             .unwrap()
@@ -7361,7 +7939,9 @@ mod tests {
         assert_eq!(reports[0].extra["report"]["kind"], REPORT_STOPPED);
         assert_eq!(
             reports[0].content,
-            format!("{CANCELLED_REPORT} The 2 messages queued behind it were not sent.")
+            format!(
+                "{CANCELLED_REPORT} The 2 messages sent to it during the turn never reached it."
+            )
         );
         assert_eq!(
             s.harness_session_head(&session)
