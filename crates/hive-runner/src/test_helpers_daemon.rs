@@ -835,6 +835,12 @@ impl FakeGh {
             .to_string()
     }
 
+    /// The body `pr create` was given for pull request `n`.
+    pub(crate) fn body_of(&self, n: i64) -> String {
+        std::fs::read_to_string(self.dir.join("titles").join(format!("body-{n}")))
+            .unwrap_or_default()
+    }
+
     /// The comment `pr close N --comment` left on pull request `n`; empty
     /// when it was not closed that way.
     pub(crate) fn close_comment_of(&self, n: i64) -> String {
@@ -871,10 +877,11 @@ pub(crate) fn fake_gh() -> FakeGh {
         r#"#!/bin/sh
 d='{d}'
 echo "$@" >> "$d/gh.log"
-head=""; title=""; base=""; prev=""
+head=""; title=""; base=""; body=""; prev=""
 for a in "$@"; do
   [ "$prev" = "--head" ] && head="$a"
   [ "$prev" = "--title" ] && title="$a"
+  [ "$prev" = "--body" ] && body="$a"
   [ "$prev" = "--base" ] && base="$a"
   prev="$a"
 done
@@ -916,7 +923,7 @@ case "$1 $2 $3" in
   "pr create --head")
     [ -e "$d/fail-create" ] && {{ cat "$d/fail-create" >&2; exit 1; }}
     n=$(cat "$d/next"); echo $((n + 1)) > "$d/next"
-    echo OPEN > "$d/state/$n"; echo "$head" > "$d/heads/$n"; echo "$title" > "$d/titles/$n"; echo "$base" > "$d/bases/$n"; echo "$n" > "$d/byhead/$key"
+    echo OPEN > "$d/state/$n"; echo "$head" > "$d/heads/$n"; echo "$title" > "$d/titles/$n"; printf '%s' "$body" > "$d/titles/body-$n"; echo "$base" > "$d/bases/$n"; echo "$n" > "$d/byhead/$key"
     echo "https://github.com/o/r/pull/$n" ;;
   "pr edit "*)
     [ -e "$d/state/$3" ] || {{ echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; }}

@@ -178,6 +178,10 @@ struct ReadyTask {
     /// Why the store could not say whether the task has a pull request
     /// open: the task is held, not taken for one with none (`open_pr`).
     unread: Option<String>,
+    /// The done jobs left out of the build because a later job of the
+    /// task names them on a `Supersedes:` line (brief or result), as
+    /// (superseded job, branch, the job that supersedes it).
+    superseded: Vec<(String, String, String)>,
 }
 
 fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
@@ -197,7 +201,7 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
         let jobs = crate::util::query_rows(
             &conn,
             &format!(
-                "SELECT id, status, branch,
+                "SELECT id, status, branch, brief, result,
                     EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running') AS running
                  FROM jobs WHERE project = ? AND {} ORDER BY created_at, id",
                 hive_store::task_source_clause("source")
@@ -217,11 +221,36 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
         }) {
             continue;
         }
-        let branches: Vec<(String, String)> = jobs
+        // A job that re-lands, ports or replaces earlier jobs of the task
+        // names them on a `Supersedes:` line, in its brief (the lead) or
+        // its result (the worker): their branches are left out of the
+        // merge, which would only meet the conflict the newer job settled
+        // (TASK-117's branches of 22 November, TASK-143). Only a done job
+        // supersedes: one that failed redid nothing.
+        let mut superseded_by: BTreeMap<String, String> = BTreeMap::new();
+        for j in jobs.iter().filter(|j| j.str("status") == "done") {
+            let by = j.str("id");
+            let text = format!("{}\n{}", j.str("brief"), j.str("result"));
+            for old in crate::lead::superseded_jobs(&text) {
+                if old != by {
+                    superseded_by.entry(old).or_insert_with(|| by.clone());
+                }
+            }
+        }
+        let mut superseded = Vec::new();
+        let mut branches: Vec<(String, String)> = Vec::new();
+        for j in jobs
             .iter()
             .filter(|j| j.str("status") == "done" && !j.str("branch").is_empty())
-            .map(|j| (j.str("id"), j.str("branch")))
-            .collect();
+        {
+            let (id, branch) = (j.str("id"), j.str("branch"));
+            match superseded_by.get(&id) {
+                // A job superseded by one that is itself superseded stays
+                // out too: the newest names what it replaced.
+                Some(by) => superseded.push((id, branch, by.clone())),
+                None => branches.push((id, branch)),
+            }
+        }
         if branches.is_empty() {
             continue;
         }
@@ -241,6 +270,7 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
             branches,
             open,
             unread,
+            superseded,
         });
     }
     out
@@ -2679,7 +2709,7 @@ fn deliver_task(
         ids: vec![("task", task.to_string())],
         jobs: branches.iter().map(|(j, _)| j.clone()).collect(),
         title: format!("{task}: {}", rt.title),
-        body: task_body(task, &rt.title, branches),
+        body: task_body(task, &rt.title, branches, &rt.superseded),
         local: head.clone(),
         head: head.clone(),
         sha,
@@ -3460,10 +3490,21 @@ fn fetch_head(
     Ok(rev(root, &tracking))
 }
 
-fn task_body(task: &str, title: &str, branches: &[(String, String)]) -> String {
+fn task_body(
+    task: &str,
+    title: &str,
+    branches: &[(String, String)],
+    superseded: &[(String, String, String)],
+) -> String {
     let mut b = format!("The work of Hive task {task}: {title}.\n\nJobs:\n");
     for (j, br) in branches {
         b.push_str(&format!("- {j} (`{br}`)\n"));
+    }
+    if !superseded.is_empty() {
+        b.push_str("\nLeft out, superseded by a later job of the task:\n");
+        for (j, br, by) in superseded {
+            b.push_str(&format!("- {j} (`{br}`), superseded by {by}\n"));
+        }
     }
     b.push_str("\nThe Hive reviewer reviews this pull request. Merging it closes the task; closing it unmerged sends the task back to its lead.\n");
     b
@@ -10112,6 +10153,85 @@ exit 0
         assert!(brief.contains("1 more of its branches"), "{brief}");
     }
 
+    /// A re-land job that names the task's earlier jobs on a `Supersedes:`
+    /// line leaves their branches out of the task's merge, and the pull
+    /// request body names them. Without it the old branches conflict with
+    /// the re-land and the task is held (TASK-117 on 26 November; TASK-143
+    /// item 2). The worker may say it in its result as well as the lead in
+    /// the brief.
+    #[test]
+    fn a_re_land_job_leaves_the_branches_it_supersedes_out_of_the_merge() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_branches(
+            &s,
+            &proj,
+            &repo,
+            "Add the thing",
+            &["hive/worker/a", "hive/worker/b", "hive/worker/again"],
+        );
+        // The old jobs and the re-land write the same file differently.
+        for b in ["hive/worker/a", "hive/worker/b", "hive/worker/again"] {
+            commit_on(&repo, b, "for-you-state.test.mjs");
+        }
+        let a = job_row_by_branch(&s, "hive/worker/a");
+        let b = job_row_by_branch(&s, "hive/worker/b");
+        let again = job_row_by_branch(&s, "hive/worker/again");
+        exec1(
+            &s,
+            "UPDATE jobs SET brief = ? WHERE id = ?",
+            &[
+                &format!("Re-land the task on main.\nSupersedes: {a}"),
+                &again,
+            ],
+        );
+        exec1(
+            &s,
+            "UPDATE jobs SET result = ? WHERE id = ?",
+            &[
+                &format!("SUMMARY: done - redid it\nSupersedes: `{b}`"),
+                &again,
+            ],
+        );
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{task}: #7 opened https"))),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-held"), 0, "{lines:?}");
+        assert_eq!(events(&s, "land.rebase"), 0, "{lines:?}");
+        let head = bare_ref(&bare, &format!("refs/heads/{}", task_branch(&task)));
+        let again_tip = ref_of(&repo, "refs/heads/hive/worker/again");
+        assert!(is_ancestor(&repo, &again_tip, &head));
+        for old in ["hive/worker/a", "hive/worker/b"] {
+            assert!(
+                !is_ancestor(&repo, &ref_of(&repo, &format!("refs/heads/{old}")), &head),
+                "{old} left out"
+            );
+        }
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["jobs"], json!([again]));
+        let body = gh.body_of(7);
+        assert!(body.contains("superseded by a later job"), "{body}");
+        assert!(
+            body.contains(&format!("- {a} (`hive/worker/a`), superseded by {again}")),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("- {b} (`hive/worker/b`), superseded by {again}")),
+            "{body}"
+        );
+        // Delivered: the next pass has nothing to do for the left-out jobs.
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+    }
+
     /// One branch of a task that holds the others as ancestors - a join's -
     /// is delivered alone: the build does not merge the originals first and
     /// meet the conflict the join settled, and when that branch then meets
@@ -10199,6 +10319,7 @@ exit 0
             ],
             open: None,
             unread: None,
+            superseded: Vec::new(),
         };
         let line = rebase_or_hold(&s, &proj, &rt, "key", c, TEST_NOW);
         assert!(line.contains("rebases it"), "{line}");
