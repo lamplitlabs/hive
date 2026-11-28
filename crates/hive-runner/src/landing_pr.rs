@@ -352,7 +352,7 @@ pub(crate) fn close_pull_request(
 
 /// The fields `pr list` and `pr view` are asked for: the state and head of
 /// each pull request, and what stands between an open one and its merge.
-pub(crate) const PR_FIELDS: &str = "number,state,mergedAt,url,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup";
+pub(crate) const PR_FIELDS: &str = "number,state,mergedAt,url,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,statusCheckRollup";
 
 /// What the forge says of one pull request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -365,6 +365,9 @@ pub(crate) struct PrState {
     pub(crate) head: String,
     /// The head branch's tip as the forge has it (`headRefOid`).
     pub(crate) head_sha: String,
+    /// The branch the pull request targets on the forge (`baseRefName`);
+    /// empty when the answer lacks it.
+    pub(crate) base: String,
     /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (the forge has not judged
     /// the head yet).
     pub(crate) mergeable: String,
@@ -405,6 +408,7 @@ pub(crate) fn pr_state(v: &serde_json::Value) -> PrState {
         url: field("url"),
         head: field("headRefName"),
         head_sha: field("headRefOid"),
+        base: field("baseRefName"),
         mergeable: field("mergeable"),
         merge_state: field("mergeStateStatus"),
         failing_checks: failing_checks(v.get("statusCheckRollup")),

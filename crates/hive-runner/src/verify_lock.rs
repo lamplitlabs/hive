@@ -11,6 +11,15 @@
 //! holder died is removed by the next arrival) and releases it when the command ends,
 //! whatever its exit code. A wait longer than `minutes_per_job` gives up with exit 75
 //! (EX_TEMPFAIL) without running the command.
+//!
+//! The waiters take turns first come, first served, the checks that end a run (and a
+//! landing's verify) ahead of commit hooks: each waiter leaves a ticket
+//! `<lock>.queue/<turn>-<seconds>-<pid>` (turn 0 for an end check, 1 for a hook) and takes
+//! the lock only when its ticket is the first live one. Before, whichever waiter polled
+//! first after a release won, so a finished run's end check could wait behind hooks that
+//! arrived after it (TASK-143 item 4). An end check's ticket holds its run's id
+//! (`HIVE_VERIFY_RUN`): the daemon does not count a run that waits only for the lock
+//! against the machine's slots ([`runs_waiting`]).
 
 pub(crate) const SETTING: &str = "verify.lock";
 pub(crate) const OFF: &str = "off";
@@ -81,13 +90,29 @@ fn safe_slug(slug: &str) -> String {
 /// `verify.lock` is off, else wrapped so it holds the lock for its whole run; when
 /// `daemon.min_free_mb` is set a disk-space check runs first and fails fast on a full disk.
 pub(crate) fn wrap(s: &hive_store::Store, slug: &str, cmd: &str) -> String {
+    wrap_turn(s, slug, cmd, END_TURN)
+}
+
+/// [`wrap`] for a worker clone's pre-commit hook: it waits behind every end
+/// check and landing verify that queued for the lock, first come, first
+/// served among hooks.
+pub(crate) fn wrap_hook(s: &hive_store::Store, slug: &str, cmd: &str) -> String {
+    wrap_turn(s, slug, cmd, HOOK_TURN)
+}
+
+/// The queue turn of a run's end check and a landing's verify.
+pub(crate) const END_TURN: u8 = 0;
+/// The queue turn of a commit hook: after every end check.
+pub(crate) const HOOK_TURN: u8 = 1;
+
+fn wrap_turn(s: &hive_store::Store, slug: &str, cmd: &str, turn: u8) -> String {
     if cmd.trim().is_empty() {
         return cmd.to_string();
     }
     let locked = match lock_name(s, slug) {
         Some(name) => {
             let minutes = i64::from(crate::util::setting_int(s, "minutes_per_job")).max(1);
-            wrap_with_lock(cmd, &name, minutes)
+            wrap_with_lock_turn(cmd, &name, minutes, turn)
         }
         None => cmd.to_string(),
     };
@@ -125,29 +150,58 @@ done
 /// `cmd` wrapped in the lock prelude for `$HIVE_HOME/locks/<lock_name>`, waiting at most
 /// `wait_minutes` for a live holder. Pure: the same inputs give the same script.
 pub(crate) fn wrap_with_lock(cmd: &str, lock_name: &str, wait_minutes: i64) -> String {
+    wrap_with_lock_turn(cmd, lock_name, wait_minutes, END_TURN)
+}
+
+/// [`wrap_with_lock`] queuing in `turn` ([`END_TURN`] or [`HOOK_TURN`]).
+pub(crate) fn wrap_with_lock_turn(
+    cmd: &str,
+    lock_name: &str,
+    wait_minutes: i64,
+    turn: u8,
+) -> String {
     let wait_seconds = wait_minutes.max(1) * 60;
     let lock_name = safe_slug(lock_name.trim_end_matches(".lock"));
     format!(
-        r#"# hive: one verification at a time (verify.lock)
+        r#"# hive: one verification at a time (verify.lock), first come first served
 hive_lock="${{HIVE_HOME:-$HOME/.hive}}/locks/{lock_name}.lock"
-mkdir -p "${{hive_lock%/*}}" 2>/dev/null
+hive_queue="$hive_lock.queue"
+mkdir -p "$hive_queue" 2>/dev/null
+hive_ticket="$hive_queue/{turn}-$(printf '%012d' "$(date +%s)")-$$"
+printf '%s' "${{HIVE_VERIFY_RUN:-}}" > "$hive_ticket" 2>/dev/null || hive_ticket=
+hive_first() {{
+  for hive_t in "$hive_queue"/*; do
+    [ -e "$hive_t" ] || continue
+    hive_p=${{hive_t##*-}}
+    case "$hive_p" in ''|*[!0-9]*) rm -f "$hive_t"; continue ;; esac
+    if [ "$hive_p" != "$$" ] && ! kill -0 "$hive_p" 2>/dev/null; then rm -f "$hive_t"; continue; fi
+    echo "$hive_t"
+    return
+  done
+}}
 hive_waited=0
-while ! ln -s "$$" "$hive_lock" 2>/dev/null; do
+while :; do
+  hive_head=$(hive_first)
+  if [ -z "$hive_ticket" ] || [ -z "$hive_head" ] || [ "$hive_head" = "$hive_ticket" ]; then
+    ln -s "$$" "$hive_lock" 2>/dev/null && break
+  fi
   hive_holder=$(readlink "$hive_lock" 2>/dev/null)
   case "$hive_holder" in
     ''|*[!0-9]*) ;;
     *) if ! kill -0 "$hive_holder" 2>/dev/null; then rm -f "$hive_lock"; continue; fi ;;
   esac
   if [ "$hive_waited" -ge {wait_seconds} ]; then
+    [ -n "$hive_ticket" ] && rm -f "$hive_ticket"
     echo "hive: verify lock $hive_lock still held by pid ${{hive_holder:-?}} after {wait_minutes} min; this verification did not run" >&2
     exit {GAVE_UP_EXIT}
   fi
   if [ "$hive_waited" -eq 0 ]; then
-    echo "hive: another verification holds $hive_lock (pid ${{hive_holder:-?}}); waiting for it to finish" >&2
+    echo "hive: another verification holds $hive_lock (pid ${{hive_holder:-?}}) or is ahead in its queue; waiting for its turn" >&2
   fi
   sleep 5
   hive_waited=$((hive_waited + 5))
 done
+[ -n "$hive_ticket" ] && rm -f "$hive_ticket"
 trap 'rm -f "$hive_lock"' INT TERM HUP
 hive_t0=$(date +%s)
 (
@@ -161,6 +215,39 @@ if [ -n "${{HIVE_VERIFY_RAN_FILE:-}}" ]; then echo "$((hive_t1 - hive_t0))" > "$
 exit $hive_rc
 "#
     )
+}
+
+/// The runs on this machine whose end check waits in a verify lock's queue
+/// (a live turn-0 ticket under `<home>/locks/*.queue` naming the run): a
+/// finished run waiting only for the lock does not hold one of the
+/// machine's slots.
+pub(crate) fn runs_waiting(home: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Ok(dirs) = std::fs::read_dir(std::path::Path::new(home).join("locks")) else {
+        return out;
+    };
+    for dir in dirs.flatten() {
+        if !dir.file_name().to_string_lossy().ends_with(".lock.queue") {
+            continue;
+        }
+        let Ok(tickets) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for t in tickets.flatten() {
+            let name = t.file_name().to_string_lossy().to_string();
+            let pid = name.rsplit('-').next().and_then(|p| p.parse::<i32>().ok());
+            if !name.starts_with(&format!("{END_TURN}-"))
+                || !pid.is_some_and(crate::sweep::process_alive)
+            {
+                continue;
+            }
+            let run = std::fs::read_to_string(t.path()).unwrap_or_default();
+            if !run.trim().is_empty() {
+                out.insert(run.trim().to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Start of the line the lock prelude writes to stderr when the command ends:
@@ -302,6 +389,140 @@ mod tests {
         assert!(
             std::fs::symlink_metadata(home.path().join("locks/verify-demo.lock")).is_err(),
             "the lock symlink stayed behind"
+        );
+    }
+
+    /// Waiters take the lock in the order they queued, an end check ahead
+    /// of the commit hooks that queued before it. The test holds the lock
+    /// itself and releases it when, polling once a second, the second hook
+    /// would look first, then the end check, then the first hook: without
+    /// the queue the second hook wins. With it the end check that came last
+    /// runs first, then the hooks in their order (TASK-143 item 4).
+    #[cfg(unix)]
+    #[test]
+    fn verify_lock_serves_end_checks_first_then_hooks_in_their_order() {
+        use std::time::Duration;
+        let home = tempfile::tempdir().unwrap();
+        let home_s = home.path().display().to_string();
+        let locks = home.path().join("locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let lock = locks.join("verify-demo.lock");
+        // Not a pid: no waiter takes the test for a dead holder.
+        std::os::unix::fs::symlink("the-test", &lock).unwrap();
+        let log = home.path().join("order.log");
+        let log_s = log.display().to_string();
+        let waiter = |name: &str, turn: u8| {
+            wrap_with_lock_turn(
+                &format!("echo {name} >> '{log_s}'; sleep 1"),
+                "verify-demo.lock",
+                1,
+                turn,
+            )
+            .replace("sleep 5", "sleep 1")
+            .replace("+ 5))", "+ 1))")
+        };
+        let spawn = |script: String, run: &str| {
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env("HIVE_HOME", home.path())
+                .env("HIVE_VERIFY_RUN", run)
+                .spawn()
+                .unwrap()
+        };
+        let t0 = Instant::now();
+        let at = |ms: u64| {
+            let due = Duration::from_millis(ms);
+            if let Some(left) = due.checked_sub(t0.elapsed()) {
+                std::thread::sleep(left);
+            }
+        };
+        // Polls at 0, 1, 2 s; 1.3, 2.3 s; 1.6, 2.6 s. Released at 2.1 s,
+        // the second hook looks first (2.3 s), the end check next (2.6 s).
+        let hook1 = spawn(waiter("hook-1", HOOK_TURN), "");
+        at(1300);
+        let hook2 = spawn(waiter("hook-2", HOOK_TURN), "");
+        at(1600);
+        let end = spawn(waiter("end", END_TURN), "run-x");
+        at(1900);
+        assert!(
+            runs_waiting(&home_s).contains("run-x"),
+            "the end check's ticket names its run"
+        );
+        at(2100);
+        std::fs::remove_file(&lock).unwrap();
+        for c in [hook1, hook2, end] {
+            let out = c.wait_with_output().unwrap();
+            assert!(out.status.success());
+        }
+        let order = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(order, "end\nhook-1\nhook-2\n");
+        let queue = locks.join("verify-demo.lock.queue");
+        assert_eq!(
+            std::fs::read_dir(&queue).unwrap().count(),
+            0,
+            "a ticket stayed behind"
+        );
+        assert!(runs_waiting(&home_s).is_empty());
+    }
+
+    /// A finished run whose end check waits only for the verify lock does
+    /// not hold one of the machine's slots: neither the store's count of
+    /// running runs nor the daemon's in-flight count takes it, so the
+    /// machine's other slot is free for the next job (TASK-143 item 4).
+    #[cfg(unix)]
+    #[test]
+    fn a_run_waiting_only_for_the_lock_holds_no_slot() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        let now = s.now();
+        for (run, job) in [("run-a", "job-a"), ("run-b", "job-b")] {
+            crate::test_helpers_daemon::exec1(
+                &s,
+                "INSERT INTO runs (id, job_id, agent, project, started_at, status, executor) VALUES (?, ?, 'aurora', 'proj', ?, 'running', 'local')",
+                &[&run, &job, &now],
+            );
+        }
+        let mut inflight = std::collections::BTreeMap::new();
+        for job in ["job-a", "job-b"] {
+            let mut row = crate::util::Row::new();
+            row.insert("id", serde_json::json!(job));
+            inflight.insert(
+                job.to_string(),
+                crate::daemon::Dispatch {
+                    slot: crate::executor::LOCAL_EXECUTOR.into(),
+                    job: row,
+                    ..Default::default()
+                },
+            );
+        }
+        let local = crate::executor::LOCAL_EXECUTOR;
+        assert_eq!(crate::executor::executor_running(&s, local, &now), 2);
+        assert_eq!(
+            crate::daemon::slots_busy(&s, &inflight).get(local),
+            Some(&2)
+        );
+
+        // run-b's end check queues behind a holder: a live ticket names it.
+        let queue = std::path::Path::new(&s.home).join("locks/verify-proj.lock.queue");
+        std::fs::create_dir_all(&queue).unwrap();
+        let ticket = queue.join(format!("{END_TURN}-000000000001-{}", std::process::id()));
+        std::fs::write(&ticket, "run-b").unwrap();
+        // A commit hook's ticket names no run and takes nothing off.
+        let hook = queue.join(format!("{HOOK_TURN}-000000000002-{}", std::process::id()));
+        std::fs::write(&hook, "").unwrap();
+        assert_eq!(crate::executor::executor_running(&s, local, &now), 1);
+        assert_eq!(
+            crate::daemon::slots_busy(&s, &inflight).get(local),
+            Some(&1)
+        );
+
+        // Its turn came: the ticket is gone and the run holds its slot again.
+        std::fs::remove_file(&ticket).unwrap();
+        assert_eq!(crate::executor::executor_running(&s, local, &now), 2);
+        assert_eq!(
+            crate::daemon::slots_busy(&s, &inflight).get(local),
+            Some(&2)
         );
     }
 

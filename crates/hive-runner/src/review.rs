@@ -69,7 +69,7 @@ const STATE_ACTIONS: &str = "('land.pr', 'land.merged', 'land.pr-closed', 'revie
 
 /// Whether the newest state event `action` leaves the pull request open
 /// for review: a `land.pr`, or a `review.again`.
-fn opens_review(action: &str) -> bool {
+pub(crate) fn opens_review(action: &str) -> bool {
     action == "land.pr" || action == AGAIN_ACTION
 }
 
@@ -1733,20 +1733,32 @@ fn try_merge(
         None => (None, None),
     };
     let def = crate::baseline::default_branch(project.clone());
-    if let Some(below) = known.as_ref().and_then(|p| stacked_on(p, &def)) {
+    let url = known.as_ref().map(|p| p.url.clone()).unwrap_or_default();
+    let repo = repo_of(project, &url);
+    let stacked = known.as_ref().and_then(|p| stacked_on(p, &def));
+    // The record can lag the forge: a pull request rebuilt by hand and
+    // retargeted onto the default branch reads as stacked until the
+    // delivery's next pass. Its base is read from the forge before the
+    // merge is refused; one the forge has on the default branch lands
+    // when merged (TASK-143).
+    let view = match (viewed, &stacked) {
+        (Some(v), _) => Ok(v.clone()),
+        (None, Some(_)) => pr_view(s, &slug, &repo, number).map_err(|_| String::new()),
+        (None, None) => pr_view(s, &slug, &repo, number),
+    };
+    if let Some(below) = stacked
+        && !view
+            .as_ref()
+            .is_ok_and(|v| !def.is_empty() && v.base == def)
+    {
         return Tried::Refused(
             Gate::Stop,
             format!("pull request #{number} is stacked on {below}; {below} must merge first"),
         );
     }
-    let url = known.as_ref().map(|p| p.url.clone()).unwrap_or_default();
-    let repo = repo_of(project, &url);
-    let view = match viewed {
-        Some(v) => v.clone(),
-        None => match pr_view(s, &slug, &repo, number) {
-            Ok(v) => v,
-            Err(e) => return Tried::Unread(e),
-        },
+    let view = match view {
+        Ok(v) => v,
+        Err(e) => return Tried::Unread(e),
     };
     // The owner pressed Merge (or picked "Merge this commit") for the very
     // commit the forge holds: that it moved since the last review does not
@@ -5338,7 +5350,12 @@ mod tests {
     fn a_stacked_pull_request_is_reviewed_and_merged_after_the_one_below() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
-        let (_bin, _path, log, _view) = fake_gh();
+        let (_bin, _path, log, view) = fake_gh();
+        // The forge has #8 on #7's branch as the record does.
+        let main_view = std::fs::read_to_string(&view).unwrap();
+        let mut on_seven: Value = serde_json::from_str(&main_view).unwrap();
+        on_seven["baseRefName"] = json!("hive/task/TASK-001");
+        std::fs::write(&view, on_seven.to_string()).unwrap();
         let s = new_store();
         let (proj, _repo, _bare) = push_fixture(&s);
         land_pr(&s, 7, "task", "TASK-001", "JOB-a");
@@ -5372,8 +5389,13 @@ mod tests {
             merge_as_owner(&s, &proj, 8, "", TEST_NOW).unwrap_err(),
             "pull request #8 is stacked on #7; #7 must merge first"
         );
-        assert!(calls(&log).is_empty(), "{:?}", calls(&log));
+        assert_eq!(
+            calls(&log),
+            vec!["pr view 8"],
+            "the base is read, nothing else"
+        );
         assert!(events(&s, "review.failed").is_empty());
+        std::fs::write(&view, &main_view).unwrap();
 
         // Delivery moved #8 onto main.
         event(

@@ -1894,6 +1894,9 @@ export interface PrState {
   at: string;
   opened_at: string;
   can_merge: boolean;
+  // Tasks held until this pull request's fix is on it ("waits for the fix
+  // of #N"); their count is how many wait on it.
+  held?: string[];
 }
 
 export interface ConversationMessage {
@@ -2906,6 +2909,8 @@ export interface TaskDelivery {
   // is for. Sent with the press so the hub refuses it once a newer commit
   // is the head.
   head_sha?: string;
+  // The pull request below whose fix a held task waits for.
+  waits_on?: number;
 }
 
 export interface TaskDetail {
