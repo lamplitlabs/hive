@@ -20,7 +20,11 @@ import { createAutomationsMock } from "./automations.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "api");
+// MOCK_API names another folder of fixtures with the same layout: the console's
+// pictures are taken from a pinned copy of api/ (scripts/console-pictures.mjs).
+const root = process.env.MOCK_API
+  ? normalize(process.env.MOCK_API)
+  : join(dirname(fileURLToPath(import.meta.url)), "api");
 // The job artifact folders under root/jobs/<id>/artifacts, read on demand.
 const jobArtifacts = createJobArtifactsMock({ root });
 const port = Number(process.env.HIVE_HUB_PORT ?? 8787);

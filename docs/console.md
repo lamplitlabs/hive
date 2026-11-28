@@ -128,7 +128,7 @@ under **Asked you**, and a pull request handed to you on **Sessions** under
 **Needs your review**. [Notifications](#notifications) can tell you, with a
 sound, the moment a new ask arrives.
 
-![Sessions with the broken strip, the hard-stop asks and the session list](how-to/images/console-sessions.webp)
+![Sessions with the hard-stop asks, each with its buttons and the answer Hive recommends](how-to/images/console-sessions.webp)
 
 ## Insights
 
@@ -227,7 +227,7 @@ goal is there.
 
 ## Tasks
 
-![The Tasks page as a board with the columns Planned, In progress, Asked you and Done](how-to/images/console-tasks.webp)
+![The Tasks page as a board: a task planned and a task in progress, each saying what it waits on, above the columns Asked you and Done](how-to/images/console-tasks.webp)
 
 Write a brief, set a priority, amend or cancel it later; each revision is kept.
 The project's lead agent starts on it at once - your write wakes the daemon
@@ -808,7 +808,7 @@ lead.
 
 ## Machines
 
-![The Machines page: this machine with its agent slots, one request waiting, and three machines taking work](how-to/images/console-machines.webp)
+![The Machines page: this machine with its agent slots, two things waiting for you, and the extra machine in use](how-to/images/console-machines.webp)
 
 Every machine that runs agents (`/compute/`), with what it offers (`macos arm64
 xcode docker`; *Reserved* when it is kept for the work that needs it,

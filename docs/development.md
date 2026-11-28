@@ -89,18 +89,41 @@ GitHub. A picture no page shows fails a test. A picture that stands alone
 in its paragraph is shown as wide as the column, with its `alt` text under
 it as the caption, and a click opens the file at its own size, so write the
 `alt` as the sentence a reader should take from the picture. A picture
-narrower than the column is shown at its own size. The pictures of
-the console (`docs/how-to/images/console-*.webp`) are 1440 by 900, or cut
-to the dialog when a dialog is all they show, taken
-in the dark theme from the console's mock (`cd web/hub && npm run build &&
-npm run serve:out`), which serves made-up projects, and saved as WebP.
-They were taken from a copy of the mock's fixtures with three things
-changed, and a new picture should keep to them: the owner has a made-up
-name, the runner is on and a model provider is connected, and the dates
-are recent. The landing page shows parts of five of them, each cut at
-points measured on the picture (`HERO` and `STORY` in
-`web/site/src/app/page.tsx`): after one of those is retaken, measure its
-cut again.
+narrower than the column is shown at its own size.
+
+The pictures of the console (`docs/how-to/images/console-*.webp`) are
+taken by a script, never by hand, so a retake after a change to the
+console is one command:
+
+```sh
+cd web/hub && npm run build        # the export the pictures show (out/)
+node scripts/console-pictures.mjs  # writes docs/how-to/images/console-*.webp
+```
+
+The script serves the export from the console's mock, which serves
+made-up projects, with a copy of the mock's fixtures pinned
+(`web/hub/mock/pin.mjs`): the owner has a made-up name, the runner is on,
+a model provider is connected, and the mock and the browser read one
+clock, so "10 days ago" stays ten days. Each picture is cut to what its
+docs page talks about, in the dark theme, at twice the size of the
+screen, and saved as WebP. The list of pictures, the page each is taken
+of and how it is cut is `web/hub/scripts/console-shots.mjs`: a new picture
+goes there, not into a folder by hand. Run twice, the script writes the
+same bytes; to see it, take a second set elsewhere and compare
+(`node scripts/console-pictures.mjs --out /tmp/again && cmp` each file).
+`--only sessions,tasks` takes some of them; `--screens` also writes each
+page whole at 1440 by 900, to measure a cut on. The browser is
+Playwright's headless shell (`BROWSER_PATH` names another, never one a
+person uses); `PLAYWRIGHT_CORE` names a playwright-core folder when npx
+should not fetch one. After a retake, read each picture's `alt` text
+against what it now shows.
+
+The landing page shows parts of five older pictures of the console, each
+cut at points measured on the 1440 by 900 picture (`HERO` and `STORY` in
+`web/site/src/app/page.tsx`). It keeps its own copies in
+`web/site/public/console/`, so a retake of the docs' pictures never moves
+its cuts; to show a newer screen there, take it with `--screens`, put it
+in that folder and measure its cuts again.
 
 The search box reads `/docs/search.json`, which the build writes: for
 every page its title and headings, and for every section the commands and
