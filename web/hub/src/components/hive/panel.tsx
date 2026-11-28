@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangleIcon, CheckCircle2Icon, ChevronRightIcon, InfoIcon, OctagonAlertIcon, RefreshCwIcon, XIcon } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -75,14 +75,16 @@ export function Lead({ children, className }: { children: React.ReactNode; class
 
 // A titled block of related things. The title says what is inside; actions
 // sit on the right of the title row; `footer` carries a quiet note.
-export function Panel({ title, actions, children, className, contentClassName, dense, icon: Icon, footer }: { title?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode; className?: string; contentClassName?: string; dense?: boolean; icon?: React.ComponentType<{ className?: string }>; footer?: React.ReactNode }) {
+// The title is a heading (h2 by default, under the page's h1; `as` picks
+// another level) so the headings inside a panel follow on from it.
+export function Panel({ title, actions, children, className, contentClassName, dense, icon: Icon, footer, as: Heading = "h2" }: { title?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode; className?: string; contentClassName?: string; dense?: boolean; icon?: React.ComponentType<{ className?: string }>; footer?: React.ReactNode; as?: "h2" | "h3" | "h4" }) {
   return (
     <Card className={cn("enter min-w-0 gap-0 rounded-lg py-0", className)}>
       {title !== undefined ? (
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/70 px-4 py-3 [.border-b]:pb-3 sm:px-5">
           <div className="flex min-w-0 flex-1 basis-36 items-center gap-2">
             {Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : null}
-            <CardTitle className="min-w-0 text-base font-semibold leading-snug tracking-tight anywhere">{title}</CardTitle>
+            <Heading data-slot="card-title" className="min-w-0 font-heading text-base font-semibold leading-snug tracking-tight anywhere">{title}</Heading>
           </div>
           {actions ? <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2 text-[13px] leading-relaxed text-muted-foreground anywhere">{actions}</div> : null}
         </CardHeader>

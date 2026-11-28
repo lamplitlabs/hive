@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { backHref, defaultCrumbs as derive, normalizePath, phoneTitle } from "./crumbs-state.ts";
+import { backHref, defaultCrumbs as derive, documentTitle, normalizePath, phoneTitle, titleToRestore } from "./crumbs-state.ts";
 import { NAV_ITEMS, SETTINGS_ITEM } from "./nav-items.ts";
 
 const pages = [...NAV_ITEMS, SETTINGS_ITEM];
@@ -90,4 +90,27 @@ test("back goes to the nearest earlier crumb with a link", () => {
   assert.equal(backHref([{ label: "Home", href: "/" }]), null);
   assert.equal(backHref([{ label: "Records", href: "/records/" }, { label: "ADR-1" }]), "/records/");
   assert.equal(backHref([{ label: "A", href: "/a/" }, { label: "B" }, { label: "C" }]), "/a/");
+});
+
+test("each page names the browser tab, the projects root says Hive alone", () => {
+  for (const [path, title] of [["/tasks/", "Tasks · Hive"], ["/compute/", "Machines · Hive"], ["/settings/", "Settings · Hive"], ["/records/", "Records · Hive"]]) {
+    assert.equal(documentTitle(defaultCrumbs(path, q())), title, path);
+  }
+  assert.equal(documentTitle(defaultCrumbs("/records/", q("id=ADR-1"))), "ADR-1 · Hive");
+  assert.equal(documentTitle([{ label: "Projects", href: "/" }]), "Hive");
+  assert.equal(documentTitle([]), "Hive");
+});
+
+test("the layout's bare title written after the page named itself is put back", () => {
+  // TASK-175: a fresh /tasks/ read "Tasks · Hive" at 115 ms and "Hive" at 120 ms for good.
+  assert.equal(titleToRestore("Hive", "Tasks · Hive"), "Tasks · Hive");
+  assert.equal(titleToRestore("", "Tasks · Hive"), "Tasks · Hive");
+  assert.equal(titleToRestore("Tasks · Hive", "Tasks · Hive"), null);
+  // A page that speaks for itself keeps its words (Sessions adds a count).
+  assert.equal(titleToRestore("(3) Sessions · Hive", "Sessions · Hive"), null);
+  // Sessions adds its waiting count and keeps it when the shell or Next rewrites the plain name.
+  assert.equal(titleToRestore("Sessions · Hive", "(3) Sessions · Hive", ["Sessions · Hive"]), "(3) Sessions · Hive");
+  assert.equal(titleToRestore("Hive", "(3) Sessions · Hive", ["Sessions · Hive"]), "(3) Sessions · Hive");
+  // Where the page is bare there is nothing to put back.
+  assert.equal(titleToRestore("Hive", "Hive"), null);
 });
