@@ -111,19 +111,32 @@ of and how it is cut is `web/hub/scripts/console-shots.mjs`: a new picture
 goes there, not into a folder by hand. Run twice, the script writes the
 same bytes; to see it, take a second set elsewhere and compare
 (`node scripts/console-pictures.mjs --out /tmp/again && cmp` each file).
-`--only sessions,tasks` takes some of them; `--screens` also writes each
-page whole at 1440 by 900, to measure a cut on. The browser is
+`--only sessions,tasks` takes some of them. The browser is
 Playwright's headless shell (`BROWSER_PATH` names another, never one a
 person uses); `PLAYWRIGHT_CORE` names a playwright-core folder when npx
 should not fetch one. After a retake, read each picture's `alt` text
 against what it now shows.
 
-The landing page shows parts of five older pictures of the console, each
+The landing page shows parts of five whole screens of the console, each
 cut at points measured on the 1440 by 900 picture (`HERO` and `STORY` in
 `web/site/src/app/page.tsx`). It keeps its own copies in
 `web/site/public/console/`, so a retake of the docs' pictures never moves
-its cuts; to show a newer screen there, take it with `--screens`, put it
-in that folder and measure its cuts again.
+its cuts. The same script takes them:
+
+```sh
+cd web/hub && npm run build
+node scripts/console-pictures.mjs --screens  # writes web/site/public/console/console-*.webp
+```
+
+`--screens` takes the list `SCREENS` in `console-shots.mjs` in place of
+the docs' list: whole pages at 1440 by 900 with the sidebar open, from the
+same pinned fixtures, and Sessions also at twice the pixels for the hero
+(`console-sessions-2x.webp`). Two runs can differ by a faint shade on a
+softened edge (a dot, an avatar, a letter), never by where anything
+stands. When a
+change to the console moves a page, measure its cuts again on the new
+picture: each number in `HERO` and `STORY` is an edge the picture shows
+(the sidebar's end, a dialog's side, the gap between two columns).
 
 The search box reads `/docs/search.json`, which the build writes: for
 every page its title and headings, and for every section the commands and
