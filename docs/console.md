@@ -817,7 +817,8 @@ links to the setting that changes its words), and agents' requests for more
 machines (size, hours, why). **Add a machine** starts with **Run one
 command on it**: a six-word join code, good for ten minutes and one join, and
 the `hive-hand join` line to copy to the machine. The step says when the
-machine has joined. A machine that dials in shows its last call and a
+machine has joined. Each machine's card lists the jobs running on it, a remote one
+with a **Stop**. A machine that dials in shows its last call and a
 **Revoke** button that drops its key ([Enrolling a
 hand](machines.md#enrolling-a-hand)). The other ways pair a machine over
 ssh, add one prepared by hand, or rent one - for one project, or for **Any

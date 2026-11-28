@@ -22,6 +22,7 @@ hive lead suggest --project my-app          # which role leads the project is mi
 hive lead add --project my-app --role docs  # seat a lead that owns one concern (rsi, docs, security, monitor, or a word of your own)
 hive msg list --project my-app --unread     # what the owner said
 hive task reply TASK-012 --file ask.md --choice "Keep both" --choice "Drop the old one=done"   # ask with answers to tap; a plain label replies, =done closes, =amend opens the brief
+hive task amend TASK-012 --brief-file brief.md  # an amendment or message on a planned, running or review task reaches the lead on its next pass and a held job reads the new brief
 hive compute request --project my-app --hours 4 --reason "parallel fixture runs"
 hive reflect --project my-app               # what the gates allow next, and the human step that opens the next one
 ```
