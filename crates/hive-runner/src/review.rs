@@ -2632,6 +2632,16 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
             // recorded it yet: that poll owns the bookkeeping.
             continue;
         }
+        if crate::delivery::lands_nothing_on_upstream(project, &view.head_sha, view.is_draft) {
+            // Its merge would leave the default branch as it is: the
+            // delivery pass closes it as landed, no review needed
+            // (TASK-185).
+            lines.push(format!(
+                "review {slug}: #{} not queued: its merge leaves {def} unchanged, so the delivery pass closes it as landed",
+                pr.number
+            ));
+            continue;
+        }
         let reasons = reasons_for(s, &view);
         match queue_review(s, project, pr, &view, &reasons, now) {
             Ok(job) => lines.push(format!(
