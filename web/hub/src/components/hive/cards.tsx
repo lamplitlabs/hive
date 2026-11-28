@@ -47,7 +47,7 @@ export function ProjectCard({ p, spark, gate, forYou: forYouCount }: { p: Projec
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <ProjectAvatar slug={p.slug} />
           <div className="min-w-0 flex-1">
-            <h3 title={label !== p.slug ? label + " (" + p.slug + ")" : p.slug} className="truncate text-base font-semibold leading-tight tracking-tight">{label}</h3>
+            <h2 title={label !== p.slug ? label + " (" + p.slug + ")" : p.slug} className="truncate text-base font-semibold leading-tight tracking-tight">{label}</h2>
             <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{label !== p.slug ? <span className="font-mono text-[13px]">{p.slug}</span> : "Software project"}</p>
           </div>
         </div>

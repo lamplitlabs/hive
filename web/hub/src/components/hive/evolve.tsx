@@ -491,7 +491,7 @@ export function SelfImprovementPanel({ gates, error, fixtures, docs, className, 
                   <ToneBadge tone={planning.tone}>{planning.label}</ToneBadge>
                 </div>
                 <p className="text-[13px] leading-relaxed text-muted-foreground anywhere">{planning.next}</p>
-                <p className="max-h-40 overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground anywhere"><span className="font-medium">Planning note: </span>{planning.reason}</p>
+                <p tabIndex={0} className="max-h-40 overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground anywhere"><span className="font-medium">Planning note: </span>{planning.reason}</p>
                 {questionId && questions.data && !openQuestion ? (
                   <p className="text-xs text-muted-foreground">That question is already answered or closed; planning moves past it on the runner&apos;s next round.</p>
                 ) : null}

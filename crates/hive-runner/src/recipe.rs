@@ -1329,7 +1329,7 @@ pub(crate) fn recipe_blocks_inner(
     out
 }
 pub(crate) fn unfit_marks(
-    q: &impl Querier,
+    q: &(impl Querier + ?Sized),
 ) -> BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> {
     let mut out = BTreeMap::new();
     let r = crate::util::must_one(q, "SELECT value FROM meta WHERE key = 'unfit'", &[]);
@@ -1383,7 +1383,7 @@ pub(crate) fn unfit_marks(
     out
 }
 pub(crate) fn save_unfit_marks(
-    q: &impl Querier,
+    q: &(impl Querier + ?Sized),
     marks: &BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
 ) -> Result<()> {
     q.conn().execute("INSERT INTO meta (key, value) VALUES ('unfit', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [&crate::util::py_json(marks)])?;
@@ -1429,7 +1429,7 @@ pub(crate) fn mark_unfit(q: &impl Querier, now: &str, executor: &str, project: &
     );
 }
 pub(crate) fn unfit_projects(
-    q: &impl Querier,
+    q: &(impl Querier + ?Sized),
     executor: &str,
     now: &str,
 ) -> BTreeMap<String, String> {

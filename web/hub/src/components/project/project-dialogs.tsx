@@ -99,7 +99,7 @@ export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: b
                   if (e.key === "Enter" && valid && !busy) void submit();
                 }}
               />
-              <Button type="button" variant={browsing ? "secondary" : "outline"} onClick={() => setBrowsing((b) => !b)} aria-pressed={browsing} aria-controls="ap-browser">
+              <Button type="button" variant={browsing ? "secondary" : "outline"} onClick={() => setBrowsing((b) => !b)} aria-pressed={browsing} aria-controls={browsing ? "ap-browser" : undefined}>
                 <FolderSearchIcon /> Browse
               </Button>
             </div>
@@ -504,7 +504,7 @@ function MoveBody({ slug, name, path, present, busy, setBusy, onOpenChange, onMo
             spellCheck={false}
             disabled={busy}
           />
-          <Button type="button" variant={browsing ? "secondary" : "outline"} onClick={() => setBrowsing((b) => !b)} aria-pressed={browsing} aria-controls="mv-browser" disabled={busy}>
+          <Button type="button" variant={browsing ? "secondary" : "outline"} onClick={() => setBrowsing((b) => !b)} aria-pressed={browsing} aria-controls={browsing ? "mv-browser" : undefined} disabled={busy}>
             <FolderSearchIcon /> Browse
           </Button>
         </div>

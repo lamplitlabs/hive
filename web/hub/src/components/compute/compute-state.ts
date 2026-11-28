@@ -139,13 +139,14 @@ export function machineProjects(projects: string | null | undefined): string[] {
     .filter(Boolean);
 }
 
-// The slots meter: how many of the machine's agent slots are free, and the
-// words "4 of 4 free". Used slots fill the bar.
+// The slots meter: how many of the machine's agent slots are in use, and the
+// words "1 of 4 in use". Used slots fill the bar, so the words count the same
+// thing the bar shows (TASK-173: it said "4 of 4 free" beside an empty bar).
 export function slotsMeter(e: { workers: number; running?: number; free?: number }): { used: number; total: number; pct: number | null; text: string } {
   const total = Math.max(0, e.workers || 0);
   const free = e.free === undefined || e.free === null ? Math.max(0, total - (e.running ?? 0)) : Math.max(0, Math.min(total, e.free));
   const used = Math.max(0, total - free);
-  return { used, total, pct: meterPercent(used, total), text: total ? free + " of " + total + " free" : "No slots" };
+  return { used, total, pct: meterPercent(used, total), text: total ? used + " of " + total + " in use" : "No slots" };
 }
 
 // The daemon's "disk: 252 MB free, needs 1024; 6 projects waiting" line as
@@ -192,13 +193,70 @@ export type LimitHit = { setting: string; limit: number; used: number; asks: num
 
 // What the brain says before the owner rents (GET compute/preview).
 export type RentalPreview = {
-  fit: { fits: number; waiting: number; blocked: { project: string; jobs: number; missing: string[] }[] };
+  fit: { fits: number; waiting: number; blocked: { project: string; jobs: number; missing: string[]; red_on?: string }[] };
   fit_words: string;
   limit: LimitHit | null;
   limit_words: string;
   os_needs: string[];
   linux_risk: string;
+  // The project's list file when its `needs:` sets the needs (TASK-184 item d): Let project
+  // jobs run on Linux is not offered then, since the next read of the file would undo it.
+  needs_file?: string;
 };
+
+// One request is one machine for at most this many hours (hive_tasks, compute.rs): the form
+// takes no more, so nothing is raised or changed for a request the brain then refuses.
+export const MAX_REQUEST_HOURS = 24;
+
+export function requestHoursOk(hours: number): boolean {
+  return Number.isInteger(hours) && hours >= 1 && hours <= MAX_REQUEST_HOURS;
+}
+
+// The rent dialog's file button (TASK-184 item b): off until the preview has arrived - its
+// questions are asked before anything is filed - and until each question it asks is answered.
+export function rentReady(p: { loaded: boolean; failed: boolean; unanswered: boolean }): boolean {
+  return p.loaded && !p.failed && !p.unanswered;
+}
+
+// What the owner's answers in the rent dialog do, in order (TASK-184 item c): the request is
+// filed first - a refused one changes nothing - and only then the limit is raised (by the
+// brain, with the request) and the project's needs changed. Keep-off files nothing.
+export function rentSteps(answer: { fit: string; limit: string }): ("file" | "linux")[] {
+  if (answer.fit === "keep-off" || answer.limit === "keep-off") return [];
+  return answer.fit === "linux" ? ["file", "linux"] : ["file"];
+}
+
+// A limit as a sentence reads it: -1 (hive_tasks::NO_LIMIT) is "no limit", never "-1".
+export function limitCount(n: number, unit: string): string {
+  if (n < 0) return "no limit";
+  return n + " " + unit + (n === 1 ? "" : "s");
+}
+
+// The use line of an approve dialog (TASK-184 item f): how much is in use beside each limit,
+// with "no limit" for a lifted one.
+export function capsUseLine(c: { vms_now: number; max_vms: number; hours_today: number; max_hours_per_day: number }): string {
+  const vms = c.max_vms < 0 ? c.vms_now + " extra machine" + (c.vms_now === 1 ? "" : "s") + " in use (no limit)" : c.vms_now + " of " + limitCount(c.max_vms, "extra machine") + " in use";
+  const hours = c.max_hours_per_day < 0 ? c.hours_today + " hour" + (c.hours_today === 1 ? "" : "s") + " used today (no limit)" : c.hours_today + " of " + limitCount(c.max_hours_per_day, "hour") + " used today";
+  return vms + ", " + hours + ".";
+}
+
+// What Approve does (TASK-184 item f): approving is the owner's call, so it rents past a
+// limit - the dialog says so when the request passes one, never "within the limits".
+export function approveWords(hit: LimitHit | null | undefined): string {
+  if (hit) {
+    const used = hit.setting === "compute.max_vms" ? hit.used + (hit.used === 1 ? " is up" : " are up") : hit.used + (hit.used === 1 ? " hour is used" : " hours are used");
+    return "Approving rents it past the limit: " + limitName(hit.setting) + " is " + hit.limit + ", and " + used + ". The limit stays as it is for agents and the daemon. Hive removes the machine when the time is up.";
+  }
+  return "Approving makes it your own request, which no limit refuses. Hive starts it and removes it when the time is up.";
+}
+
+// The limit a pending request would pass if it were rented now, as hive_tasks::Caps::limit_hit
+// counts it: null under both limits, or when one is -1 (no limit) and the other fits.
+export function limitHitOf(c: { vms_now: number; max_vms: number; hours_today: number; max_hours_per_day: number }, hours: number): LimitHit | null {
+  if (c.max_vms >= 0 && c.vms_now + 1 > c.max_vms) return { setting: "compute.max_vms", limit: c.max_vms, used: c.vms_now, asks: 1, raise_to: c.vms_now + 1 };
+  if (c.max_hours_per_day >= 0 && c.hours_today + hours > c.max_hours_per_day) return { setting: "compute.max_hours_per_day", limit: c.max_hours_per_day, used: c.hours_today, asks: hours, raise_to: c.hours_today + hours };
+  return null;
+}
 
 export type RentChoice = { id: "rent" | "raise" | "keep-off" | "linux"; label: string; recommended: boolean; detail?: string };
 
@@ -225,6 +283,14 @@ export function fitChoices(p: Pick<RentalPreview, "fit" | "os_needs" | "linux_ri
   ];
   if (p.os_needs.length) out.push({ id: "linux", label: "Let project jobs run on Linux", recommended: false, detail: "Risk: " + p.linux_risk + "." });
   return out;
+}
+
+// Why Let project jobs run on Linux is not offered (TASK-184 item d): the project's list file
+// sets its needs, and the next read of that file would undo a change made here. "" otherwise.
+export function needsFileNote(p: Pick<RentalPreview, "needs_file">, project: string): string {
+  const file = (p.needs_file ?? "").trim();
+  if (!file) return "";
+  return project + "'s needs come from " + file + ". To let its jobs run on Linux, change needs: there.";
 }
 
 export function choiceLabel(c: RentChoice): string {
@@ -259,6 +325,20 @@ export function noRentalWarning(maxVms: string | null | undefined, maxHours: str
 export function refileOffer(refused: number): string {
   if (refused <= 0) return "";
   return refused === 1 ? "1 request was not rented today because of a limit. Rent it now?" : refused + " requests were not rented today because of a limit. Rent them now?";
+}
+
+// One line of the refile offer (TASK-184 item e): which machine, for how long, who asked and
+// for which project, so Rent them now is not a click on a count.
+export function refileLine(r: { id: string; size: string; hours: number; requested_by: string; project: string }, whoOf: (a: string) => string, projectOf: (p: string) => string): string {
+  return r.id + ": " + r.size + " for " + r.hours + " hour" + (r.hours === 1 ? "" : "s") + ", asked by " + whoOf(r.requested_by) + " for " + projectOf(r.project);
+}
+
+// What Rent them now did (TASK-184 item e): the requests filed, and any that failed by name.
+export function refileResult(r: { filed: string[]; failed?: { id: string; error: string }[] }): { ok: string; failed: string } {
+  const n = r.filed.length;
+  const ok = n === 0 ? "" : n === 1 ? "Rented again as " + r.filed[0] + "." : "Rented again as " + r.filed.join(", ") + ".";
+  const failed = (r.failed ?? []).map((f) => f.id + ": " + f.error).join("; ");
+  return { ok, failed: failed ? "Not filed - " + failed : "" };
 }
 
 // How a settled request reads on the Machines page (item 4): one a limit refused is "Not

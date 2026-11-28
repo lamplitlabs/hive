@@ -47,6 +47,8 @@ const FACTS = [
  * the console's pictures are taken at. Each number below was measured in the
  * picture: 264 is where the sidebar ends, 433 and 1007 are the edges of the New
  * task dialog, and so on. A retake at another size needs them measured again.
+ * The pictures are the page's own copies in public/console/ (console-shot.tsx),
+ * not the docs' pictures, which are cut to what each docs page talks about.
  */
 const X = (points: number) => points / 1440;
 const Y = (points: number) => points / 900;
@@ -261,7 +263,7 @@ export default function Home() {
               cropSmall={HERO.cropSmall}
               // The same screen at twice the pixels, for a screen that has them: here the picture is drawn nearly as wide as
               // the file is, and on a phone three times as wide as the screen, of which the crop shows a part.
-              large="/console-sessions-2x.webp"
+              large="/console/console-sessions-2x.webp"
               sizes="(min-width: 40rem) min(86rem, 95vw), 330vw"
               bar={
                 <>

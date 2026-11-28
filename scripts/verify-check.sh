@@ -17,8 +17,10 @@
 # subdirectory for the same reason.
 #
 # The checks are the verify command's: `cargo fmt --all --check`, `cargo
-# clippy --workspace --all-targets -- -D warnings`, the hand's isolation
-# from the brain (`scripts/check-hand-deps.sh`, ADR-070) and every test of
+# clippy --workspace --all-targets -- -D warnings`, the off-unix build of
+# every crate and its tests (`scripts/check-not-unix.sh --all --all-targets`,
+# see below), the hand's isolation from the brain
+# (`scripts/check-hand-deps.sh`, ADR-070) and every test of
 # `cargo test --workspace`. Only the way the tests are run differs. Plain
 # `cargo test` runs one test binary after the other, and most tests of the
 # big crates hold a process-wide lock for their whole body (hive-runner's
@@ -98,9 +100,22 @@
 # built console, with the same message on stderr
 # (scripts/tests/verify-check-test.sh).
 #
+# Off unix: the Windows check on GitHub (`.github/workflows/windows-check.yml`)
+# compiles every crate and its tests for x86_64-pc-windows-msvc, and a
+# unix-only call in a test was first seen there, on the pull request: PR #320
+# to #325 (TASK-179) all went red on one `std::os::unix` call in a hive-runner
+# test that no local check compiled off unix. The check runs
+# `scripts/check-not-unix.sh --all-targets` on the crates it checks (all of
+# them, `--all`, unless the pre-commit scope narrows it), which turns
+# `cfg(unix)` off in a scratch copy and runs `cargo check` there; it builds
+# into CARGO_TARGET_DIR/not-unix, so a second run is warm. `--not-unix`
+# prints the arguments it would pass and exits
+# (scripts/tests/verify-check-test.sh).
+#
 # Usage: scripts/verify-check.sh            (the check)
 #        scripts/verify-check.sh --pool     (print the pool size and exit)
 #        scripts/verify-check.sh --scope    (print the pre-commit scope and exit)
+#        scripts/verify-check.sh --not-unix (print check-not-unix.sh's arguments and exit)
 #        scripts/verify-check.sh --console  (print what web/hub/out holds and exit)
 #        scripts/verify-check.sh --chunk S C (internal: one chunk of the pool)
 set -e
@@ -282,8 +297,33 @@ EOF
   scope_why="$(printf '%s\n' "$scope_set" | grep -c .) of $(printf '%s\n' "$scope_all" | grep -c .) crates are affected by the changes since $scope_base"
 }
 
+# Sets not_unix_args to what scripts/check-not-unix.sh is given: every
+# crate, or the scoped crates by their directory under crates/. A scoped
+# package with no directory of its name checks every crate (see above).
+not_unix_args() {
+  if [ -z "$scope_crates" ]; then
+    not_unix_args="--all --all-targets"
+    return 0
+  fi
+  not_unix_args="--all-targets"
+  for not_unix_name in $scope_crates; do
+    if [ ! -f "crates/$not_unix_name/Cargo.toml" ]; then
+      not_unix_args="--all --all-targets"
+      return 0
+    fi
+    not_unix_args="$not_unix_args $not_unix_name"
+  done
+}
+
 if [ "${1:-}" = "--pool" ]; then
   pool_size
+  exit 0
+fi
+
+if [ "${1:-}" = "--not-unix" ]; then
+  scope
+  not_unix_args
+  echo "not-unix: $not_unix_args"
   exit 0
 fi
 
@@ -410,6 +450,17 @@ else
 fi
 cargo fmt --all --check
 cargo clippy "$@" --all-targets -- -D warnings
+# What the Windows check on the pull request would say, asked here (see
+# above).
+not_unix_args
+# shellcheck disable=SC2086 # one word per argument
+if ! sh scripts/check-not-unix.sh $not_unix_args; then
+  {
+    echo "verify-check: this does not compile off unix (scripts/check-not-unix.sh $not_unix_args), so the Windows check on the pull request fails too."
+    echo "verify-check: a unix-only call - in a test as well - needs #[cfg(unix)] or a sibling for other systems: docs/windows-port.md."
+  } >&2
+  exit 1
+fi
 # The hand links none of the brain and carries none of its brief text
 # (ADR-070 rule 1): its dependency graph, the check's own self-test on a bad
 # manifest, and the release binary a customer installs.

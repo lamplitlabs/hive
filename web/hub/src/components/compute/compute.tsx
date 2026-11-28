@@ -13,11 +13,11 @@ import { ListRow } from "@/components/hive/list-row";
 import { StatusBadge } from "@/components/hive/status-badge";
 import { Avatar, Mono, ProjectLink, When } from "@/components/hive/who";
 import { agentName, statusWord } from "@/lib/words";
-import { writes, type ComputeCaps, type ComputeRequest } from "@/lib/api";
-import { invalidate } from "@/lib/use-api";
+import { writes, type Compute, type ComputeCaps, type ComputeRequest } from "@/lib/api";
+import { invalidate, useApi } from "@/lib/use-api";
 import { num, plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
-import { ANY_PROJECT, ANY_PROJECT_WORD, choiceLabel, limitChoices, meterPercent, requestReason, requestState, requestTitle, type LimitHit, type RentChoice } from "./compute-state";
+import { ANY_PROJECT, ANY_PROJECT_WORD, approveWords, capsUseLine, choiceLabel, limitChoices, limitHitOf, meterPercent, requestReason, requestState, requestTitle, type LimitHit, type RentChoice } from "./compute-state";
 import { Meter } from "./meter";
 
 const CHANGES = (p: string) => p.startsWith("compute") || p.startsWith("executors") || p.startsWith("events") || p.startsWith("runner");
@@ -29,6 +29,8 @@ export function ComputeDecide({ r, size = "sm" }: { r: ComputeRequest; size?: "x
   // Keyed by each opening (lib/answer-dialog.ts): a note typed under Deny is
   // never sent with Approve, and the dialog closes with its exit animation.
   const { answer, key, pick, dialog } = useAnswerDialog<ComputeAnswer>();
+  // The limits now, so the dialog says whether Approve rents past one (TASK-184 item f).
+  const caps = useApi<Compute>(r.status === "pending" ? "compute" : null, { refresh: 30000 }).data?.caps;
   if (r.status !== "pending") return null;
   const approve = answer === "approve";
   const spec = computeAnswer(r.id, answer ?? "approve");
@@ -46,7 +48,7 @@ export function ComputeDecide({ r, size = "sm" }: { r: ComputeRequest; size?: "x
         title={approve ? "Approve the extra machine?" : "Deny the extra machine?"}
         description={
           <span>
-            {agentName(r.requested_by)} asks for one extra machine (<Mono>{r.size}</Mono>) for {plural(r.hours, "hour")}. {approve ? "Hive starts it within the limits you set, and removes it when the time is up." : "The agent sees your answer the next time it checks."}
+            {agentName(r.requested_by)} asks for one extra machine (<Mono>{r.size}</Mono>) for {plural(r.hours, "hour")}. {approve ? (caps ? capsUseLine(caps) + " " : "") + approveWords(caps ? limitHitOf(caps, r.hours) : null) : "The agent sees your answer the next time it checks."}
           </span>
         }
         action={spec.action}

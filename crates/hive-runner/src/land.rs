@@ -746,6 +746,17 @@ pub(crate) fn hold_recipe_branch(
     )
 }
 
+/// The branch a refused landing keeps the agent's commits on, beside the
+/// patch: `<branch>-refused` (TASK-182). The sweep removes it after
+/// `daemon.sweep_branch_days`, saving a patch first, as it does a failed
+/// run's [`failed_work_branch`]; until then the owner or a retry can look at
+/// the commits, or take them, without applying the patch.
+pub(crate) fn refused_work_branch(branch: &str) -> String {
+    format!("{branch}{REFUSED_SUFFIX}")
+}
+/// The suffix of [`refused_work_branch`].
+pub(crate) const REFUSED_SUFFIX: &str = "-refused";
+
 pub(crate) fn refuse_branch(
     s: &hive_store::Store,
     now: String,
@@ -759,13 +770,27 @@ pub(crate) fn refuse_branch(
     why: String,
 ) -> (String, String) {
     let patch = save_branch_patch(root.clone(), base, branch.clone(), home, slug.clone());
+    // The commits stay on a branch of their own, not only in the patch:
+    // the branch itself goes, so no later landing takes it as it is.
+    let refused_branch = refused_work_branch(&branch);
+    let kept_on = if crate::util::git_timeout(
+        &root,
+        Duration::from_secs(30),
+        &["branch", "-f", &refused_branch, &branch],
+    )
+    .ok()
+    {
+        format!("commits kept on branch {refused_branch}; ")
+    } else {
+        String::new()
+    };
     if !job.0.is_empty() {
         let _ = crate::jobs::finish_job(
             s,
             job.str("id"),
             actor.clone(),
             "failed".into(),
-            format!("not landed: {why}; patch at {patch}"),
+            format!("not landed: {why}; {kept_on}patch at {patch}"),
             String::new(),
             -1,
         );
@@ -785,7 +810,7 @@ pub(crate) fn refuse_branch(
             &actor,
             "land.refused",
             &branch,
-            serde_json::json!({"project": slug, "patch": patch, "why": why, "job": job_id_of(job.clone())}),
+            serde_json::json!({"project": slug, "patch": patch, "why": why, "job": job_id_of(job.clone()), "kept": if kept_on.is_empty() { String::new() } else { refused_branch.clone() }}),
         );
     }
     let what = if job.0.is_empty() {
@@ -795,7 +820,7 @@ pub(crate) fn refuse_branch(
     };
     (
         "refused".into(),
-        format!("{branch} not landed: {why}; {what}; patch at {patch}"),
+        format!("{branch} not landed: {why}; {what}; {kept_on}patch at {patch}"),
     )
 }
 
@@ -3980,6 +4005,78 @@ mod tests {
         completion_worker_command, new_completion_job, run_completion,
     };
     use crate::test_helpers_daemon::{exec1, job_row, must_rows, ref_of, set_setting};
+
+    /// TASK-182: a refused landing keeps the agent's commits on
+    /// `<branch>-refused` beside the patch, and the job's result names it.
+    /// Before, the branch went and the commits lived only in the patch. The
+    /// kept branch is kept work: no later landing builds on it unanswered.
+    #[test]
+    fn a_refused_landing_keeps_the_commits_on_a_refused_branch() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = test_helpers::new_store();
+        let (project, root) = crate::test_helpers::new_repo(&s);
+        let (job, _) = crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "task".into(),
+            "owner path".into(),
+            "edit the constitution".into(),
+            1,
+            0,
+            "test".into(),
+            crate::util::HUMAN_AGENT.into(),
+            false,
+        )
+        .unwrap();
+        let branch = format!("hive/aurora/{}", job.str("id"));
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done', branch = ? WHERE id = ?",
+            &[&branch, &job.str("id")],
+        );
+        let dir = std::path::Path::new(&root);
+        run(&root, &["git", "switch", "-q", "-c", &branch]);
+        std::fs::create_dir_all(dir.join("docs/evolution")).unwrap();
+        std::fs::write(dir.join("docs/evolution/constitution.md"), "changed\n").unwrap();
+        run(&root, &["git", "add", "docs/evolution/constitution.md"]);
+        run(&root, &["git", "commit", "-q", "-m", "owner path"]);
+        let tip = ref_of(&root, &format!("refs/heads/{branch}"));
+        run(&root, &["git", "switch", "-q", "main"]);
+
+        let (state, note) = super::land_branch(
+            &s,
+            project,
+            branch.clone(),
+            "daemon".into(),
+            TEST_NOW.into(),
+            super::LandOpts {
+                job: job_row(&s, &job.str("id")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(state, "refused", "{note}");
+        let kept = super::refused_work_branch(&branch);
+        assert_eq!(kept, format!("{branch}-refused"));
+        assert_eq!(ref_of(&root, &format!("refs/heads/{kept}")), tip, "{note}");
+        assert!(
+            !crate::unchecked::branch_exists(&root, &branch),
+            "the refused branch itself goes: {note}"
+        );
+        assert!(
+            note.contains(&format!("commits kept on branch {kept}")),
+            "{note}"
+        );
+        let j = job_row(&s, &job.str("id"));
+        assert_eq!(j.str("status"), "failed", "{j:?}");
+        assert!(
+            j.str("result")
+                .contains(&format!("commits kept on branch {kept}")),
+            "{j:?}"
+        );
+        assert!(crate::keys::is_kept_work_ref(&format!("refs/heads/{kept}")));
+    }
 
     /// Review of PR 299 item 3: a second kept run of the same job moves the
     /// job's `-failed` branch to its own commits, and its patch with it.

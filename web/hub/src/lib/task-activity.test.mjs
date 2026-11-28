@@ -104,8 +104,8 @@ test("system lines read as sentences", () => {
   assert.equal(systemLine(item("task:6", { kind: "task", what: "followup", who: "daemon", title: "failed" })), "Hive queued a follow-up because the step failed.");
   assert.equal(systemLine(item("job:add:J", { kind: "job", what: "added", who: "demo-lead", title: "Write the tests" })), "demo-lead added a step: Write the tests.");
   assert.equal(systemLine(item("job:add:J2", { kind: "job", what: "added", who: "daemon", title: "Plan" })), "Hive added a step: Plan.");
-  assert.equal(systemLine(item("land:1", { kind: "land", what: "landed", who: "daemon", status: "bd8231184f433706bf9" })), "Hive landed the work on the main branch (bd8231184f43).");
-  assert.equal(systemLine(item("land:2", { kind: "land", what: "held", who: "daemon", text: "verify failed" })), "Hive held the landing: verify failed.");
+  assert.equal(systemLine(item("land:1", { kind: "land", what: "landed", who: "daemon", status: "bd8231184f433706bf9" })), "Hive merged the work into the main branch (bd8231184f43).");
+  assert.equal(systemLine(item("land:2", { kind: "land", what: "held", who: "daemon", text: "verify failed" })), "Hive held the merge: verify failed.");
   assert.equal(systemLine(item("land:3", { kind: "land", what: "pushed", who: "daemon" })), "Hive pushed the main branch to the remote.");
   assert.equal(systemLine(item("run:start:R", { kind: "run", what: "started", who: "cinder", title: "Do it" })), "cinder started on \u201cDo it\u201d.");
   assert.equal(systemLine(item("run:end:R", { kind: "run", what: "ended", who: "cinder", status: "timeout" })), "cinder ran out of time.");

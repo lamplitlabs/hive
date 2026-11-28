@@ -1894,6 +1894,9 @@ export interface PrState {
   at: string;
   opened_at: string;
   can_merge: boolean;
+  // Tasks held until this pull request's fix is on it ("waits for the fix
+  // of #N"); their count is how many wait on it.
+  held?: string[];
 }
 
 export interface ConversationMessage {
@@ -2906,6 +2909,8 @@ export interface TaskDelivery {
   // is for. Sent with the press so the hub refuses it once a newer commit
   // is the head.
   head_sha?: string;
+  // The pull request below whose fix a held task waits for.
+  waits_on?: number;
 }
 
 export interface TaskDetail {
@@ -4246,7 +4251,9 @@ export const writes = {
   rentalPreview: (project: string, hours: number) => api<RentalPreview>("compute/preview?project=" + enc(project) + "&hours=" + hours),
   rentRefused: (id: string, raise: boolean) => post<{ request: ComputeRequest }>("compute/" + enc(id) + "/rent", { raise }),
   keepOff: (id: string) => post<{ request: ComputeRequest }>("compute/" + enc(id) + "/keep-off", {}),
-  refileToday: () => post<{ filed: string[] }>("compute/refile-today", {}),
+  // Rent them now (TASK-184 item e): only the requests the offer listed, by id. The reply says
+  // what was filed - each new request beside the refused one it stands for - and what failed.
+  refileToday: (ids: string[]) => post<{ filed: string[]; requests: { from: string; request: ComputeRequest }[]; failed: { id: string; error: string }[] }>("compute/refile-today", { ids }),
   letProjectRunOnLinux: (project: string) => post<{ project: string; needs: string }>("compute/linux", { project }),
   // A machine that dials in: a join code for `hive-hand join`, and revoking
   // the device key a hand enrolled with (its next call is refused).

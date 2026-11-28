@@ -233,6 +233,75 @@ else
     failed=$((failed + 1))
     printf 'FAIL  %s\n        said %s, want %s\n' "committed and staged changes since the base both count" "$said" "crates: b d"
   fi
+
+  # What the check hands scripts/check-not-unix.sh (`--not-unix`): the
+  # crates the check covers, their tests included.
+  # not_unix WANT NAME ENV EDIT...: like scope, with ENV for HIVE_VERIFY_BASE.
+  not_unix() {
+    want=$1
+    name=$2
+    env_word=$3
+    shift 3
+    git -C "$ws" checkout -q -f "$base" 2> /dev/null
+    git -C "$ws" clean -qfd 2> /dev/null
+    for f in "$@"; do
+      echo '// changed' >> "$ws/$f"
+    done
+    said=$(cd "$ws" && env -u HIVE_VERIFY_BASE $env_word "$test_shell" "$script" --not-unix 2> /dev/null)
+    status=$?
+    if [ "$status" -eq 0 ] && [ "$said" = "$want" ]; then
+      passed=$((passed + 1))
+      printf 'ok    %s\n' "$name"
+    else
+      failed=$((failed + 1))
+      printf 'FAIL  %s\n        exit %s, said %s, want %s\n' "$name" "$status" "$said" "$want"
+    fi
+  }
+  not_unix "not-unix: --all --all-targets" "the full check compiles every crate and its tests off unix" HIVE_VERIFY_UNSET=1 crates/d/src/lib.rs
+  not_unix "not-unix: --all-targets a b c" "a scoped check compiles its crates and their tests off unix" "HIVE_VERIFY_BASE=$base" crates/a/src/lib.rs
+  not_unix "not-unix: --all --all-targets" "a scoped package whose folder has another name compiles every crate off unix" "HIVE_VERIFY_BASE=$base" crates/hand/src/main.rs
+
+  # What scripts/check-not-unix.sh itself says of a unix-only call in a
+  # test (TASK-179: one in a hive-runner test turned PR #320 to #325 red on
+  # the Windows check): it fails unguarded and passes under #[cfg(unix)].
+  # off_unix WANT_RC NAME GUARD: crate e's test module, GUARD above its call.
+  not_unix_script="$here/../check-not-unix.sh"
+  off_unix() {
+    want_rc=$1
+    name=$2
+    guard=$3
+    git -C "$ws" checkout -q -f "$base" 2> /dev/null
+    git -C "$ws" clean -qfd 2> /dev/null
+    crate e e "" ""
+    {
+      echo 'pub fn one() -> u32 { 1 }'
+      echo ''
+      echo '#[cfg(test)]'
+      echo 'mod tests {'
+      echo '    #[test]'
+      echo '    fn mode() {'
+      echo "        $guard"
+      echo '        {'
+      echo '            use std::os::unix::fs::PermissionsExt;'
+      echo '            let _ = std::fs::Permissions::from_mode(0o755);'
+      echo '        }'
+      echo '        assert_eq!(super::one(), 1);'
+      echo '    }'
+      echo '}'
+    } > "$ws/crates/e/src/lib.rs"
+    git -C "$ws" add -A 2> /dev/null
+    out=$(cd "$ws" && env -u CARGO_TARGET_DIR sh "$not_unix_script" --all-targets e 2>&1)
+    rc=$?
+    if { [ "$want_rc" -eq 0 ] && [ "$rc" -eq 0 ]; } || { [ "$want_rc" -ne 0 ] && [ "$rc" -ne 0 ]; }; then
+      passed=$((passed + 1))
+      printf 'ok    %s\n' "$name"
+    else
+      failed=$((failed + 1))
+      printf 'FAIL  %s\n        exit %s, want %s:\n%s\n' "$name" "$rc" "$want_rc" "$(printf '%s\n' "$out" | tail -n 15)"
+    fi
+  }
+  off_unix 1 "check-not-unix fails on a unix-only call in a test" ''
+  off_unix 0 "check-not-unix passes the same call under #[cfg(unix)]" '#[cfg(unix)]'
 fi
 
 printf '\n%s passed, %s failed (the script ran under %s)\n' "$passed" "$failed" "$test_shell"

@@ -967,9 +967,7 @@ function RunPanel({ id, models, projects, onClose }: { id: string | null; models
   if (!id) body = null;
   else if (q.error && !d)
     body = (
-      <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-        {"This run's transcript didn't load (" + q.error + ")."}
-      </ErrorNotice>
+      <ErrorNotice error={q.error} what="run's transcript" onRetry={() => void q.reload()} />
     );
   else if (!d || !s || !st)
     body = (
@@ -1125,11 +1123,11 @@ function RunPanel({ id, models, projects, onClose }: { id: string | null; models
 // ----- the page --------------------------------------------------------------
 
 // Today in one line under the chips: what ran, what finished, what it cost.
-function Summary({ counts }: { counts: HarnessSessionsResponse["counts"] | undefined }) {
+function Summary({ counts, className }: { counts: HarnessSessionsResponse["counts"] | undefined; className?: string }) {
   if (!counts) return null;
   const today = counts.today ? plural(counts.today, "run") + " today: " + num(counts.submitted_today) + " finished, " + num(counts.failed_today) + " stopped early." : "No runs today yet.";
   return (
-    <p className="text-[13px] text-muted-foreground">
+    <p className={cn("text-[13px] text-muted-foreground", className)}>
       {today}{" "}
       {counts.cost_today ? (
         <Tooltip>
@@ -1208,7 +1206,7 @@ export function HarnessPageClient() {
   const moreActive = !!(agent || executor);
   return (
     <>
-      <PageHeader title="Runs" subtitle="Every agent run, step by step" />
+      <PageHeader title="Runs" subtitle="Every agent run, step by step" phoneSubtitle={false} />
       <div className="mb-5 grid min-w-0 gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <ProjectSelect project={project} projects={projects.data} onChange={(slug) => change({ project: slug })} />
@@ -1235,12 +1233,11 @@ export function HarnessPageClient() {
           </Button>
         </div>
         {moreOpen || moreActive ? <MoreFilters status={status} agent={agent} executor={executor} executors={executors} onChange={change} onExecutorChange={setExecutor} onClear={clear} hasFilters={hasFilters} /> : null}
-        <Summary counts={counts} />
+        {/* On a phone today's totals sit under the list, so the first run starts higher. */}
+        <Summary counts={counts} className="max-sm:hidden" />
       </div>
       {sessions.error && !sessions.data ? (
-        <ErrorNotice error={sessions.error} onRetry={() => void sessions.reload()}>
-          {"The list of runs didn't load (" + sessions.error + "). Check that Hive is running, then try again."}
-        </ErrorNotice>
+        <ErrorNotice error={sessions.error} what="list of runs" onRetry={() => void sessions.reload()} />
       ) : null}
       {!sessions.data ? (
         sessions.error ? null : (
@@ -1293,6 +1290,7 @@ export function HarnessPageClient() {
               The runs in flight sit above; finished ones land here.
             </EmptyState>
           )}
+          <Summary counts={counts} className="mt-3 px-1 sm:hidden" />
           <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 px-1 text-[13px] text-muted-foreground">
             <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>{rows.length === loadedRows.length ? "Showing " + plural(rows.length, "run") : "Showing " + num(rows.length) + " of " + plural(loadedRows.length, "loaded run")}</span>

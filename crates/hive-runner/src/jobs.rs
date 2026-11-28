@@ -275,7 +275,7 @@ pub(crate) fn needs_code_here(s: &hive_store::Store, executor: &str, kind: &str)
 }
 
 /// [`NO_CODE_KINDS`] as a SQL list for `kind IN (...)`.
-fn no_code_kinds_sql() -> String {
+pub(crate) fn no_code_kinds_sql() -> String {
     NO_CODE_KINDS
         .iter()
         .map(|k| format!("'{k}'"))
@@ -870,7 +870,16 @@ pub(crate) fn lease_job(
     // A remote slot passes a job whose kept work pins it here, but only
     // while this machine could take it (TASK-152 review).
     let kept_pin = (!o.executor.is_empty() && o.executor != crate::executor::LOCAL_EXECUTOR)
-        .then(|| crate::unchecked::pinned_here_sql(&crate::executor::local_executor_row(s)));
+        .then(|| {
+            s.conn().map(|c| {
+                crate::unchecked::pinned_here_sql(
+                    &*c,
+                    &crate::executor::local_executor_row(s),
+                    &now,
+                )
+            })
+        })
+        .transpose()?;
     let mut leased = Row::new();
     crate::db::immediate(s, |q| {
         for r in query_rows_dyn(
@@ -2699,6 +2708,93 @@ mod tests {
         s.set_setting(hive_store::HUMAN_AGENT, "machine.reserve", "on")
             .unwrap();
         assert_eq!(lease().str("id"), kept);
+    }
+
+    /// TASK-182 item a: kept work pins its job here only where code runs
+    /// here. With no slots on this machine, with a brain that takes no code
+    /// (`brain.code none`), or with the project found unfit here, no lease
+    /// here would ever come, so a hand takes the job.
+    #[test]
+    fn kept_work_is_not_pinned_where_no_code_runs_here() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 4);
+        join(&s, "borealis");
+        let kept = queue(&s, "proj", "improve", "kept-work", 5);
+        crate::util::exec1(
+            &s.conn().unwrap(),
+            "INSERT INTO runs (id, job_id, agent, project, started_at, status, executor) VALUES ('run-kept', ?, 'borealis', 'proj', ?, 'lost', 'local')",
+            &[&kept, &crate::test_helpers::TEST_NOW],
+        );
+        crate::unchecked::record(
+            &s.conn().unwrap(),
+            crate::test_helpers::TEST_NOW,
+            &kept,
+            &crate::unchecked::Unchecked {
+                run: "run-kept".into(),
+                agent: "borealis".into(),
+                branch: crate::unchecked::unchecked_branch("borealis", &kept),
+                base: "abc".into(),
+                commits: 1,
+                ..Default::default()
+            },
+        );
+        let hand_caps: std::collections::BTreeSet<String> =
+            ["linux", "amd64"].into_iter().map(String::from).collect();
+        let lease = || {
+            super::lease_job(
+                &s,
+                "borealis".into(),
+                crate::test_helpers::TEST_NOW.into(),
+                super::LeaseOpts {
+                    any_proj: true,
+                    executor: "hands-1".into(),
+                    caps: Some(hand_caps.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let requeue = || {
+            crate::util::exec1(
+                &s.conn().unwrap(),
+                "UPDATE jobs SET status = 'queued', lease_agent = '', lease_until = '' WHERE id = ?",
+                &[&kept],
+            );
+        };
+        s.set_setting(hive_store::HUMAN_AGENT, "capacity", "2")
+            .unwrap();
+        assert!(lease().0.is_empty(), "the kept job stays here");
+        // No slot on this machine: nothing here would ever take it.
+        s.set_setting(hive_store::HUMAN_AGENT, "capacity", "0")
+            .unwrap();
+        assert_eq!(
+            lease().str("id"),
+            kept,
+            "a machine without slots pins nothing"
+        );
+        requeue();
+        s.set_setting(hive_store::HUMAN_AGENT, "capacity", "2")
+            .unwrap();
+        assert!(lease().0.is_empty(), "the kept job stays here");
+        // A brain that takes no code leases only the lead and the review.
+        s.set_setting(hive_store::HUMAN_AGENT, super::BRAIN_CODE_SETTING, "none")
+            .unwrap();
+        assert_eq!(lease().str("id"), kept, "a brain without code pins nothing");
+        requeue();
+        s.set_setting(hive_store::HUMAN_AGENT, super::BRAIN_CODE_SETTING, "clone")
+            .unwrap();
+        assert!(lease().0.is_empty(), "the kept job stays here");
+        // The project was found unfit here: its runs here wait for a setup.
+        crate::recipe::mark_unfit(
+            &*s.conn().unwrap(),
+            crate::test_helpers::TEST_NOW,
+            crate::executor::LOCAL_EXECUTOR,
+            "proj",
+            "cargo",
+        );
+        assert_eq!(lease().str("id"), kept, "an unfit project pins nothing");
     }
 
     #[test]
