@@ -69,7 +69,7 @@ const STATE_ACTIONS: &str = "('land.pr', 'land.merged', 'land.pr-closed', 'revie
 
 /// Whether the newest state event `action` leaves the pull request open
 /// for review: a `land.pr`, or a `review.again`.
-fn opens_review(action: &str) -> bool {
+pub(crate) fn opens_review(action: &str) -> bool {
     action == "land.pr" || action == AGAIN_ACTION
 }
 

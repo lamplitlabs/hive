@@ -813,6 +813,12 @@ impl FakeGh {
         .expect("pr checks");
     }
 
+    /// Moves pull request `n`'s base on the forge, as someone retargeting
+    /// it by hand on the forge's page does.
+    pub(crate) fn set_base(&self, n: i64, base: &str) {
+        std::fs::write(self.dir.join("bases").join(n.to_string()), base).expect("pr base");
+    }
+
     /// The head branch pull request `n` was created from.
     pub(crate) fn head_of(&self, n: i64) -> String {
         std::fs::read_to_string(self.dir.join("heads").join(n.to_string()))
@@ -884,7 +890,8 @@ pr_json() {{
   mg=MERGEABLE; ms=CLEAN
   if [ -e "$d/mergeable/$1" ]; then mg=$(cat "$d/mergeable/$1"); [ "$mg" = CONFLICTING ] && ms=DIRTY; fi
   checks='[]'; [ -e "$d/checks/$1" ] && checks=$(cat "$d/checks/$1")
-  printf '{{"number":%s,"state":"%s","mergedAt":%s,"url":"https://github.com/o/r/pull/%s","headRefName":"%s","headRefOid":"%s","mergeable":"%s","mergeStateStatus":"%s","statusCheckRollup":%s}}' "$1" "$st" "$m" "$1" "$h" "$oid" "$mg" "$ms" "$checks"
+  b=$(cat "$d/bases/$1" 2>/dev/null)
+  printf '{{"number":%s,"state":"%s","mergedAt":%s,"url":"https://github.com/o/r/pull/%s","headRefName":"%s","headRefOid":"%s","baseRefName":"%s","mergeable":"%s","mergeStateStatus":"%s","statusCheckRollup":%s}}' "$1" "$st" "$m" "$1" "$h" "$oid" "$b" "$mg" "$ms" "$checks"
 }}
 if [ -e "$d/fail" ]; then
   case "$1 $2 $3" in

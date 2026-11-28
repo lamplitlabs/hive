@@ -4152,12 +4152,127 @@ fn poll_open(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                         continue;
                     }
                 }
+                lines.extend(forge_moved_off_stack(
+                    s, project, &up, &pr, &state, &listed, now,
+                ));
                 lines.extend(follow_open(s, project, &up, &pr, &state, now))
             }
             _ => {}
         }
     }
     lines
+}
+
+/// An open pull request the record still has stacked on another whose
+/// base on the forge is the default branch already, and whose head no
+/// longer holds the commits of the pull request below, which is closed
+/// unmerged: someone rebuilt and retargeted it by hand (or a rebuild the
+/// record missed did). The forge is right, so a fresh `land.pr` without
+/// `stack_on` records it, and the reviewer and `hive review merge` stop
+/// waiting on a pull request that will never merge (#299 waited on the
+/// closed #298 so on 26 November). A head or a closed tip this checkout
+/// cannot read leaves the record as it is for the next pass.
+fn forge_moved_off_stack(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    listed: &BTreeMap<i64, crate::landing_pr::PrState>,
+    now: &str,
+) -> Option<String> {
+    let slug = project.str("slug");
+    let root = project.str("path");
+    let number = number_of(pr);
+    let old_base = field_of(pr, "base");
+    let below = pr.get("stack_on").and_then(Value::as_i64).unwrap_or(0);
+    if st.base != up.remote_branch
+        || st.head_sha.is_empty()
+        || (old_base == up.remote_branch && below == 0)
+    {
+        return None;
+    }
+    // The pull request below: closed on the forge, or settled on record.
+    let below_state = listed.get(&below).map(|b| b.state.as_str()).unwrap_or("");
+    let below_record = s
+        .conn()
+        .ok()
+        .and_then(|c| crate::review::pr_state(&c, &slug, below).map(|(_, action)| action));
+    let below_open = below != 0
+        && (below_state == "OPEN"
+            || (below_state.is_empty()
+                && below_record
+                    .as_deref()
+                    .is_some_and(crate::review::opens_review)));
+    if below_open {
+        return None;
+    }
+    let below_tip = listed
+        .get(&below)
+        .map(|b| b.head_sha.clone())
+        .filter(|sha| !sha.is_empty())
+        .or_else(|| {
+            let conn = s.conn().ok()?;
+            crate::review::pr_state(&conn, &slug, below).map(|(p, _)| p.sha)
+        })
+        .unwrap_or_default();
+    let has = |sha: &str| {
+        !sha.is_empty()
+            && crate::util::git_timeout(
+                &root,
+                Duration::from_secs(20),
+                &["cat-file", "-e", &format!("{sha}^{{commit}}")],
+            )
+            .ok()
+    };
+    let head = field_of(pr, "head");
+    if !has(&st.head_sha) {
+        let _ = fetch_head(s, &root, up, &head);
+    }
+    if below != 0 && !has(&below_tip) && !old_base.is_empty() {
+        let _ = fetch_head(s, &root, up, &old_base);
+    }
+    if !has(&st.head_sha) || (below != 0 && !has(&below_tip)) {
+        return None;
+    }
+    if below != 0 && is_ancestor(&root, &below_tip, &st.head_sha) {
+        return None;
+    }
+    let def_sha = fetch_head(s, &root, up, &up.remote_branch).unwrap_or_default();
+    let kind = kind_of(pr);
+    let mut d = pr.clone();
+    d["base"] = json!(up.remote_branch);
+    if let Some(o) = d.as_object_mut() {
+        o.remove("stack_on");
+    }
+    d["to"] = json!(st.head_sha);
+    if !def_sha.is_empty() {
+        d["from"] = json!(def_sha);
+        d["commits"] = json!(
+            crate::util::git_timeout(
+                &root,
+                Duration::from_secs(30),
+                &[
+                    "rev-list",
+                    "--count",
+                    &format!("{def_sha}..{}", st.head_sha)
+                ],
+            )
+            .stdout
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0)
+        );
+    }
+    d["opened"] = json!(false);
+    d["retargeted_from"] = json!(old_base);
+    d["forge_base"] = json!(true);
+    event(s, now, "land.pr", &slug, d);
+    Some(format!(
+        "{kind} pr {slug}: #{number} targets {} on the forge without #{below}'s commits; recorded off the stack, head {}",
+        up.remote_branch,
+        crate::recipe::short(&st.head_sha, 12)
+    ))
 }
 
 /// An open pull request the forge cannot merge as it stands, looked after
@@ -11249,6 +11364,124 @@ exit 0
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(events(&s, "land.pr-held"), 1);
+    }
+
+    /// A stacked pull request held after the one below closed unmerged is
+    /// rebuilt by hand on the default branch and retargeted on the forge.
+    /// The forge is read: a fresh `land.pr` without `stack_on` records it,
+    /// so the review stops waiting on the closed pull request (#299 on
+    /// #298, 26 November; TASK-143).
+    #[test]
+    fn a_pull_request_the_forge_moved_off_a_closed_stack_is_recorded_off_it() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let first = task_with_branches(&s, &proj, &repo, "Add the thing", &["hive/worker/a"]);
+        commit_on(&repo, "hive/worker/a", "shared");
+        tend_proj(&s, &proj, TEST_NOW);
+        let first_branch = task_branch(&first);
+        let first_head = bare_ref(&bare, &format!("refs/heads/{first_branch}"));
+        let second =
+            task_with_branches(&s, &proj, &repo, "Add the other thing", &["hive/worker/c"]);
+        run(&repo, &["git", "checkout", "-q", "hive/worker/c"]);
+        run(
+            &repo,
+            &[
+                "git",
+                "merge",
+                "-q",
+                "--no-edit",
+                "-m",
+                "take #7",
+                &first_head,
+            ],
+        );
+        std::fs::write(format!("{repo}/shared"), "theirs, then mine\n").unwrap();
+        run(&repo, &["git", "add", "shared"]);
+        run(&repo, &["git", "commit", "-q", "-m", "c over a"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.base_of(8), first_branch);
+        let second_branch = task_branch(&second);
+        gh.set_state(7, "CLOSED");
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(events(&s, "land.pr-held"), 1, "the rebuild conflicts");
+        assert_eq!(last_detail(&s, "land.pr")["stack_on"], 7);
+
+        // By hand: a branch from main with #8's change alone, force-pushed,
+        // and the pull request retargeted on the forge's page.
+        let main = bare_ref(&bare, "refs/heads/main");
+        run(&repo, &["git", "checkout", "-q", "-B", "by-hand", &main]);
+        std::fs::write(format!("{repo}/shared"), "mine alone\n").unwrap();
+        run(&repo, &["git", "add", "shared"]);
+        run(&repo, &["git", "commit", "-q", "-m", "c alone"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        let by_hand = ref_of(&repo, "refs/heads/by-hand");
+        run(
+            &repo,
+            &[
+                "git",
+                "push",
+                "-q",
+                "-f",
+                &bare,
+                &format!("by-hand:{second_branch}"),
+            ],
+        );
+        gh.set_base(8, "main");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains(
+                "#8 targets main on the forge without #7's commits; recorded off the stack"
+            )),
+            "{lines:?}"
+        );
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["number"], 8);
+        assert_eq!(pr["base"], "main");
+        assert!(pr.get("stack_on").is_none(), "{pr}");
+        assert_eq!(pr["to"], by_hand);
+        assert_eq!(pr["from"], main);
+        assert_eq!(pr["commits"], 1);
+        assert_eq!(pr["retargeted_from"], first_branch);
+        let conn = s.conn().unwrap();
+        let (open, _) = crate::review::pr_state(&conn, "proj", 8).unwrap();
+        assert_eq!(crate::review::stacked_on(&open, "main"), None);
+        drop(conn);
+        // Once: the next pass has the record and the forge agreeing.
+        assert!(
+            tend_proj(&s, &proj, TEST_NOW)
+                .iter()
+                .all(|l| !l.contains("recorded off the stack"))
+        );
+        assert_eq!(events(&s, "land.pr"), 3);
+    }
+
+    /// While the pull request below is open, or the head still holds its
+    /// commits, the record stays stacked whatever the forge's base says.
+    #[test]
+    fn a_pull_request_retargeted_while_the_one_below_is_open_stays_stacked_on_record() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let (_first, _second, _) = stacked_task(&s, &proj, &repo, &bare, &gh);
+        let before = events(&s, "land.pr");
+        // Retargeted on the forge while #7 is open: left as it is.
+        gh.set_base(8, "main");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().all(|l| !l.contains("off the stack")),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr"), before);
+        assert_eq!(last_detail(&s, "land.pr")["stack_on"], 7);
     }
 
     #[test]
