@@ -9,6 +9,8 @@
 // shown at 1440, the console's words keep 11 points or more. A dialog is cut
 // to the dialog.
 //
+// SCREENS, at the end, are the landing page's pictures instead (--screens).
+//
 // Fields: name; path (the console address); viewport (default 1024 by 900);
 // ready (a selector that is visible once the page has its data); act (clicks
 // that open what the picture shows); clip (the region: an element's box, or
@@ -160,4 +162,25 @@ export const SHOTS = [
   { name: "add-tool", path: "/connections/", ready: "#tools", act: click("Add connection"), clip: dialog },
   { name: "new-automation", path: "/automations/", ready: "text=New automation", act: click("New automation"), clip: dialog },
   { name: "add-project", path: "/chat/", sidebar: "open", ready: "#hard-stops", act: click("Add a project"), clip: dialog },
+];
+
+// The landing page's pictures (web/site/public/console/, taken with --screens):
+// whole pages at 1440 by 900 with the sidebar open, as the console first opens on
+// a laptop. The site cuts them itself, at points measured on these pictures (HERO
+// and STORY in web/site/src/app/page.tsx), so a change to a page here moves those
+// points. The hero also has the Sessions page at twice the pixels, for a screen
+// that has them. On Sessions a proposed goal opens under its row; folded, the
+// decisions stand above the list of sessions, as they do on a laptop once read.
+const fold = async (page) => {
+  for (const row of await page.locator('#hard-stops [aria-expanded="true"]').all()) await row.click();
+  await page.locator('#hard-stops [aria-expanded="true"]').first().waitFor({ state: "detached" });
+};
+const SCREEN = { viewport: { width: 1440, height: 900 }, sidebar: "open", scale: 1 };
+export const SCREENS = [
+  { ...SCREEN, name: "sessions", path: "/chat/", ready: "#hard-stops", act: fold },
+  { ...SCREEN, name: "sessions-2x", path: "/chat/", ready: "#hard-stops", act: fold, scale: 2 },
+  { ...SCREEN, name: "new-task", path: "/tasks/", ready: "#col-done", act: click("New task") },
+  { ...SCREEN, name: "task", path: "/chat/?task=TASK-002", ready: 'main aside[aria-label="Work of this session"]' },
+  { ...SCREEN, name: "tasks", path: "/tasks/", ready: "#col-done" },
+  { ...SCREEN, name: "runs", path: "/harness/", ready: "#runs-live" },
 ];

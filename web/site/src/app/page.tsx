@@ -46,9 +46,10 @@ const FACTS = [
  * Where a crop starts and how wide it is, in points of the 1440 by 900 picture
  * the console's pictures are taken at. Each number below was measured in the
  * picture: 264 is where the sidebar ends, 433 and 1007 are the edges of the New
- * task dialog, and so on. A retake at another size needs them measured again.
- * The pictures are the page's own copies in public/console/ (console-shot.tsx),
- * not the docs' pictures, which are cut to what each docs page talks about.
+ * task dialog, and so on. The pictures are the page's own copies in
+ * public/console/ (console-shot.tsx), taken by `node scripts/console-pictures.mjs
+ * --screens` in web/hub; a retake that moves the console needs them measured
+ * again.
  */
 const X = (points: number) => points / 1440;
 const Y = (points: number) => points / 900;
@@ -58,9 +59,9 @@ const HERO: { shot: string; alt: string; crop: Crop; cropSmall: Crop } = {
   shot: "console-sessions.webp",
   alt: "Sessions, where the console opens: the decisions only you can make, each with its buttons, above the list of sessions",
   crop: { x: 0, y: 0, w: 1, ratio: 1440 / 820 },
-  // On a phone: the decisions alone, from the gap above them to the gap under them, so no row is cut across.
-  // They are wider than a phone can show at a size to read, so the right side fades.
-  cropSmall: { x: X(305), y: Y(153), w: X(400), ratio: 400 / 213, hard: ["left", "top", "bottom"] },
+  // On a phone: the decisions alone, from inside the box's top border to the rule under the fourth of them, so no
+  // row is cut across. They are wider than a phone can show at a size to read, so the right side fades.
+  cropSmall: { x: X(305), y: Y(169), w: X(400), ratio: 400 / 236, hard: ["left", "top", "bottom"] },
 };
 
 type Step = {
@@ -92,10 +93,11 @@ const STORY: readonly Step[] = [
     text: "The project's lead hands each step to an agent in a throwaway clone. Every command it runs shows as it happens.",
     shot: "console-task.webp",
     alt: "A task's conversation in the console: the lead's replies and an agent's commands and edits, one line each",
-    // The conversation, from the gap left of it, at the size the other three steps are shown at; the panel beside it
-    // starts where the right side fades, so the screen reads as going on.
-    crop: { x: X(512), y: Y(106), w: X(540), ratio: 4 / 3, hard: ["left", "top"] },
-    cropSmall: { x: X(519), y: Y(106), w: X(407), ratio: 5 / 4, hard: ["left", "right", "top"] },
+    // The conversation, from the gap left of and above it, at the size the other three steps are shown at; the panel
+    // beside it starts where the right side fades, so the screen reads as going on.
+    crop: { x: X(512), y: Y(130), w: X(574), ratio: 4 / 3, hard: ["left", "top"] },
+    // On a phone: the conversation edge to edge, cut in the gaps beside it.
+    cropSmall: { x: X(519), y: Y(130), w: X(454), ratio: 5 / 4, hard: ["left", "right", "top"] },
     more: { to: PAGES.harness.path, label: "How an agent runs" },
   },
   {
