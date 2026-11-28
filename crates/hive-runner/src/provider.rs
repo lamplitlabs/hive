@@ -1559,6 +1559,120 @@ hive-hostkey ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBLOCKBLOCKBLOCKBLOCKBLOCKBLOCK
         );
     }
 
+    /// TASK-184 item a: a code job of a project whose check is red on the base on the rented
+    /// machine's class is kept off it by the lease, so the preview names the project as blocked
+    /// ("proj's check is red on linux/amd64 machines") rather than count a job the machine never
+    /// gets; a job pinned to the class's OS still fits.
+    #[test]
+    fn the_rental_preview_names_a_project_whose_check_is_red_there() {
+        let _serial = crate::test_helpers::serial();
+        let _lock = provider_test_lock();
+        let s = new_store();
+        let _h = compute_harness(&s, AZURE_SETTINGS);
+        exec1(
+            &s,
+            "UPDATE projects SET status = 'active' WHERE slug = 'proj'",
+            &[],
+        );
+        crate::test_helpers_daemon::queued_job(&s, "job-red", "proj", "task", "owner");
+        let p = crate::compute::rental_preview(&s, "proj", 4);
+        assert_eq!(p.fit_words, "1 waiting job(s) can run on it");
+        let class = crate::class_red::class_of_caps(&crate::daemon::rented_caps(&s));
+        let conn = s.conn().unwrap();
+        crate::util::event_at(
+            &conn,
+            &s.now(),
+            "runner",
+            crate::class_red::RED_EVENT,
+            "proj",
+            serde_json::json!({"class": class, "executor": "vm-1", "job": "job-x", "run": "run-x", "base": "abc"}),
+        );
+        let p = crate::compute::rental_preview(&s, "proj", 4);
+        assert_eq!(
+            p.fit_words,
+            format!(
+                "No waiting job can run on this machine: proj's check is red on {class} machines"
+            )
+        );
+        assert!(p.os_needs.is_empty(), "red is not a need to drop");
+        // A job that needs the class's OS was sent there on purpose: it fits.
+        exec1(
+            &s,
+            "UPDATE jobs SET needs = 'linux' WHERE id = 'job-red'",
+            &[],
+        );
+        let p = crate::compute::rental_preview(&s, "proj", 4);
+        assert_eq!(p.fit_words, "1 waiting job(s) can run on it");
+    }
+
+    /// TASK-184 item d: when the project's list file sets its needs, "Let project jobs run on
+    /// Linux" is not offered - a store change would last until the file is next read - and the
+    /// file is named; when it is offered, the risk says the change outlasts the rental.
+    #[test]
+    fn letting_jobs_run_on_linux_is_not_offered_when_the_project_file_sets_needs() {
+        let _serial = crate::test_helpers::serial();
+        let _lock = provider_test_lock();
+        let s = new_store();
+        let _h = compute_harness(&s, AZURE_SETTINGS);
+        exec1(
+            &s,
+            "UPDATE projects SET status = 'active' WHERE slug = 'proj'",
+            &[],
+        );
+        hive_board::set_project_needs(&s, "proj", "macos", crate::util::HUMAN_AGENT).unwrap();
+        let p = crate::compute::rental_preview(&s, "proj", 4);
+        assert_eq!(p.os_needs, vec!["macos".to_string()]);
+        assert_eq!(p.needs_file, "");
+        assert!(
+            p.linux_risk.contains("stay so after this one is released"),
+            "{}",
+            p.linux_risk
+        );
+        let repo = std::path::Path::new(&s.home).join("proj-repo");
+        std::fs::create_dir_all(repo.join(".hive")).unwrap();
+        std::fs::write(repo.join(".hive/hive.yaml"), "needs: [macos]\n").unwrap();
+        let dir = repo.display().to_string();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                "needs",
+            ],
+        ] {
+            let mut full = vec!["-C", dir.as_str()];
+            full.extend(args);
+            hive_testutil::git(&full).unwrap();
+        }
+        exec1(
+            &s,
+            "UPDATE projects SET path = ?, default_branch = 'main' WHERE slug = 'proj'",
+            &[&dir],
+        );
+        let p = crate::compute::rental_preview(&s, "proj", 4);
+        assert_eq!(p.needs_file, ".hive/hive.yaml");
+        assert!(p.os_needs.is_empty());
+        assert_eq!(p.linux_risk, "");
+        let err = crate::compute::let_project_run_on_linux(&s, "proj", crate::util::HUMAN_AGENT)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(".hive/hive.yaml"), "{err}");
+        let needs: String = s
+            .conn()
+            .unwrap()
+            .query_row("SELECT needs FROM projects WHERE slug = 'proj'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(needs, "macos", "the needs stay as the file set them");
+    }
+
     /// TASK-165 item 4: a rented machine released unused says why it sat idle - the waiting
     /// jobs it could not run and what they need - on its card (the row and the Machines page
     /// read the note), not a bare "sat idle". Before, every idle release read "the executor

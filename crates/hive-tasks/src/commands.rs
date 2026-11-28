@@ -1776,10 +1776,13 @@ pub fn run_compute(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()>
                     "compute request refused before a machine: {line}\nSet HIVE_HANDS_BINARY, place hive-linux-{arch} beside the hive binary, or install the cross toolchain, then retry."
                 );
             }
+            let who = compute_actor(c);
+            // The limit the request passes, read before it is filed (it then counts itself).
+            let hit = get_caps(store(c)?)?.limit_hit(fs.get_int("hours"));
             let r = request_compute(
                 store(c)?,
                 &c.project,
-                &compute_actor(c),
+                &who,
                 &size,
                 fs.get_int("hours"),
                 &fs.get_string("reason"),
@@ -1795,18 +1798,32 @@ pub fn run_compute(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()>
                 printf(
                     c,
                     format_args!(
-                        "{} approved: {} for {}h (auto, under the caps)\n",
+                        "{} approved: {} for {}h (auto, within the limits)\n",
                         r.id, r.size, r.hours
                     ),
                 )
-            } else {
+            } else if let Some(hit) = hit.filter(|_| hive_store::human_actor(&who)) {
                 // Over a limit every request waits, the owner's too (PR 314 review): the
-                // owner's `hive compute approve` is what lets it past the limit.
+                // owner's `hive compute approve` is what lets it past the limit. The hint is
+                // the owner's alone, and only when a limit held it (TASK-184): a run that
+                // follows it approves nothing past a limit and closes the owner's proposal.
                 printf(
                     c,
                     format_args!(
-                        "{} pending: {} for {}h - proposal {} waits for the owner (`hive compute approve {}` rents it past the limits)\n",
-                        r.id, r.size, r.hours, r.proposal_post, r.id
+                        "{} pending: {} for {}h - {} (`hive compute approve {}` rents it past the limit)\n",
+                        r.id,
+                        r.size,
+                        r.hours,
+                        hit.words().trim_start_matches("Not rented: "),
+                        r.id
+                    ),
+                )
+            } else {
+                printf(
+                    c,
+                    format_args!(
+                        "{} pending: {} for {}h - proposal {} waits for the owner\n",
+                        r.id, r.size, r.hours, r.proposal_post
                     ),
                 )
             }
