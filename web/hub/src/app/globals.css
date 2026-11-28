@@ -635,6 +635,23 @@ html[data-awake="holding"] body::before {
     radial-gradient(farthest-side at 50% 0, var(--shade), transparent) top / 100% 0.625rem no-repeat scroll,
     radial-gradient(farthest-side at 50% 100%, var(--shade), transparent) bottom / 100% 0.625rem no-repeat scroll;
 }
+/* A small control that a finger still hits: an invisible box at least
+   2.25rem square, centred on it, takes the tap. The control's look and
+   the line it sits on stay as they are. Not for a control inside a box
+   that clips (overflow), where the box would be cut off: give that one
+   real height instead. */
+@utility tap-target {
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 2.25rem);
+    height: max(100%, 2.25rem);
+    transform: translate(-50%, -50%);
+  }
+}
 @utility ring-soft {
   box-shadow: 0 0 0 1px var(--border);
 }

@@ -10,7 +10,9 @@ import { XIcon } from "lucide-react"
 
 // A sheet is the reading panel: a task, a record, a thread. It is not modal -
 // the page behind stays readable and clickable - and a click on the page
-// closes it, as does Escape or the X.
+// closes it, as does Escape or the X. A menu sheet (the phone's More) is the
+// exception: `modal` on the Sheet and `dim` on its content shade the page so
+// what sits behind the sheet's edge doesn't read as part of it.
 function Sheet({
   modal = false,
   onOpenChange,
@@ -47,6 +49,7 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  dim = false,
   onOpenAutoFocus,
   onCloseAutoFocus,
   onFocusCapture,
@@ -54,12 +57,20 @@ function SheetContent({
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  /** Dim the page behind (a menu over the page, like the phone's More sheet). Needs a modal Sheet. */
+  dim?: boolean
 }) {
   const depth = React.useContext(PanelDepth)
   // A sheet is for reading: it takes focus itself, keyboard users tab on from there.
   const focus = useFocusReturn(onOpenAutoFocus, onCloseAutoFocus, true)
   return (
     <SheetPortal>
+      {dim ? (
+        <SheetPrimitive.Overlay
+          data-slot="sheet-overlay"
+          className="fixed inset-0 z-50 bg-[oklch(0.22_0.03_262/.32)] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 dark:bg-[oklch(0_0_0/.5)]"
+        />
+      ) : null}
       <PanelDepth.Provider value={depth + 1}>
         <SheetPrimitive.Content
           data-slot="sheet-content"
