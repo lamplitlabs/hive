@@ -1502,6 +1502,17 @@ verification does); the command runs under an atomic lock in
 `$HIVE_HOME/locks/`, a later arrival prints that it is waiting and for whom, a
 lock whose holder has died is removed by the next arrival, and a wait longer
 than `minutes_per_job` gives up with exit 75 without running the command.
+Waiters take turns first come, first served, and the checks that end a run
+(and a landing's verify) go ahead of commit hooks: each waiter leaves a
+ticket in `$HIVE_HOME/locks/<lock>.queue/` (`<turn>-<seconds>-<pid>`, turn 0
+for an end check, 1 for a hook; a dead waiter's ticket is removed by the next
+one to look) and takes the lock only when its ticket is the first live one.
+Before (TASK-143 item 4), whichever waiter polled first after a release won,
+so a finished run's end check could wait behind hooks that arrived after it
+while its slot stayed taken. A run's end check also writes the run's id into
+its ticket (`HIVE_VERIFY_RUN`): while a finished run waits only for the lock,
+the daemon does not count it against this machine's slots, so the next job
+starts meanwhile; the run counts again once its check holds the lock.
 Taking turns does not make a shared cache tell one checkout from another: a
 build system that decides freshness by file times still needs what the
 checkout owns refreshed before it builds. For a Cargo project whose check

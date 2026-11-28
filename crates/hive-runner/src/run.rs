@@ -1888,7 +1888,8 @@ pub(crate) fn run_job(
             // The hook applies the recipe's exports and pins itself, so it
             // is given the bare check inside the lock, touch included, and
             // the memo key beside it.
-            let hook_check = crate::verify_lock::wrap(
+            // The hook queues for the lock behind every run's end check.
+            let hook_check = crate::verify_lock::wrap_hook(
                 s,
                 &project.str("slug"),
                 &check_with_freshen(&project, recipe.as_ref(), &clone, "the clone's"),
@@ -2522,6 +2523,13 @@ pub(crate) fn run_job(
                     ));
                 } else if !project.str("verify_cmd").is_empty() {
                     let mut check_cmd = wrapped_check(s, &project, recipe.as_ref(), &pins, &clone);
+                    // The lock's queue ticket names the run, so the daemon
+                    // does not count a run that waits only for the lock
+                    // against the machine's slots (verify_lock::runs_waiting).
+                    check_cmd = format!(
+                        "export HIVE_VERIFY_RUN={}\n{check_cmd}",
+                        crate::util::shell_quote(&run_id)
+                    );
                     if !hand_target_dir.is_empty() {
                         // The hand's verify verb passes no env: the check
                         // builds where the run's worker and gate did.
