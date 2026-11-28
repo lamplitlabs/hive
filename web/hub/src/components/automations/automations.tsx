@@ -242,7 +242,6 @@ export function AutomationsPageClient() {
             <ProjectGroup
               key={p.slug}
               p={p}
-              single={shown.length === 1}
               onAdd={() => setAdding(p.slug)}
               onEdit={setEditing}
             />
@@ -332,12 +331,10 @@ type Card =
 // the ended ones folded away at the end.
 function ProjectGroup({
   p,
-  single,
   onAdd,
   onEdit,
 }: {
   p: AutomationProject;
-  single: boolean;
   onAdd: () => void;
   onEdit: (t: EditTarget) => void;
 }) {
@@ -360,7 +357,7 @@ function ProjectGroup({
   return (
     <section className="grid min-w-0 gap-3" aria-label={p.name || p.slug}>
       <SectionHeading
-        as={single ? "h2" : "h3"}
+        as="h2"
         count={live.length}
         note={<FileLine p={p} />}
         action={
