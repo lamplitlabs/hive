@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { Command as CommandPrimitive } from "cmdk"
+import { Command as CommandPrimitive, useCommandState } from "cmdk"
 import { cn } from "@/lib/utils"
 
 import {
@@ -137,13 +137,22 @@ function CommandGroup({
   )
 }
 
+// The line between groups. cmdk's own separator says role="separator", which
+// a listbox may not hold (axe aria-required-children), and it cannot be
+// overridden; this one is drawing only and hides while a search filters the
+// list, as cmdk's does unless `alwaysRender`.
 function CommandSeparator({
   className,
+  alwaysRender,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Separator>) {
+}: React.ComponentProps<"div"> & { alwaysRender?: boolean }) {
+  const searching = useCommandState((state) => !!state.search)
+  if (searching && !alwaysRender) return null
   return (
-    <CommandPrimitive.Separator
+    <div
+      role="none"
       data-slot="command-separator"
+      cmdk-separator=""
       className={cn("-mx-1 h-px bg-border", className)}
       {...props}
     />

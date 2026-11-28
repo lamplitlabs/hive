@@ -534,15 +534,17 @@ export function CommandPaletteHost() {
         ) : null}
         <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t border-border/50 px-4 py-3 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
-            <kbd aria-label="Arrow keys" className={keyStyle}>
+            <kbd className={keyStyle}>
               <ArrowUpIcon aria-hidden="true" className="size-3" />
               <ArrowDownIcon aria-hidden="true" className="size-3" />
+              <span className="sr-only">Arrow keys</span>
             </kbd>{" "}
             Navigate
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <kbd aria-label="Enter" className={keyStyle}>
+            <kbd className={keyStyle}>
               <CornerDownLeftIcon aria-hidden="true" className="size-3" />
+              <span className="sr-only">Enter</span>
             </kbd>{" "}
             Open
           </span>

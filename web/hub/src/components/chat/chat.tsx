@@ -122,6 +122,7 @@ import { logoFor } from "@/lib/logos";
 import { pendingChoices } from "@/lib/pending-question";
 import { BackButton, Pane, Split } from "@/components/chat/split";
 import { CommandPalette } from "@/components/shell/command-palette";
+import { holdTitle } from "@/components/shell/hold-title";
 import { MicButton, useDictation } from "@/components/chat/mic";
 import { TaskView } from "@/components/chat/task-view";
 import {
@@ -1379,9 +1380,8 @@ export function ChatPageClient() {
   // The tab says when an agent waits on you, even from another window
   // (the shell names the page; this only adds the count).
   useEffect(() => {
-    if (typeof document === "undefined") return;
     const base = "Sessions · Hive";
-    document.title = attention ? `(${attention}) ${base}` : base;
+    return holdTitle(attention ? `(${attention}) ${base}` : base, [base]);
   }, [attention]);
 
   // An older hub has no /chat routes (404) or no conversations table (503).

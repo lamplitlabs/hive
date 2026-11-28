@@ -104,6 +104,27 @@ export function defaultCrumbs(pathname: string, search: URLSearchParams, project
   return crumbs;
 }
 
+// The browser tab's title: the page's last crumb and " · Hive", or "Hive"
+// alone on the projects root and before a page names itself.
+export const BARE_TITLE = "Hive";
+export function documentTitle(crumbs: Crumb[]): string {
+  const last = crumbs[crumbs.length - 1];
+  const name = last && last.href !== "/" ? last.label : "";
+  return name ? name + " · " + BARE_TITLE : BARE_TITLE;
+}
+
+// What the tab must be set back to after someone else wrote it, or null to
+// leave it. On a fresh load Next writes the layout's bare "Hive" into
+// <title> a moment after the page named itself, so a bare (or empty) title,
+// or one of `stale` (a page's plainer name it has since added to), is put
+// back to the wanted one; any other words are a page speaking for itself
+// and stay.
+export function titleToRestore(current: string, wanted: string, stale: readonly string[] = []): string | null {
+  const t = current.trim();
+  if (t === wanted || wanted === BARE_TITLE) return null;
+  return t === BARE_TITLE || t === "" || stale.includes(t) ? wanted : null;
+}
+
 // The phone's title: the last crumb, or the document title minus " · Hive".
 export function phoneTitle(crumbs: Crumb[], documentTitle: string): string {
   const last = crumbs[crumbs.length - 1];

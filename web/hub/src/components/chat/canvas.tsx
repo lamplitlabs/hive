@@ -946,6 +946,9 @@ function FileTab({
       </div>
       <div
         ref={box}
+        tabIndex={0}
+        role="group"
+        aria-label={path}
         className="scroll-thin max-h-[60dvh] min-h-0 min-w-0 flex-1 overflow-auto bg-background/50 lg:max-h-none"
       >
         {showDiff && df ? (
@@ -1094,7 +1097,12 @@ function PageTab({ steps, page }: { steps: HarnessStep[]; page: string }) {
           </Button>
         ) : null}
       </div>
-      <div className="scroll-thin max-h-[60dvh] min-h-0 min-w-0 flex-1 overflow-auto bg-background/50 lg:max-h-none">
+      <div
+        tabIndex={0}
+        role="group"
+        aria-label={page}
+        className="scroll-thin max-h-[60dvh] min-h-0 min-w-0 flex-1 overflow-auto bg-background/50 lg:max-h-none"
+      >
         {r?.text ? (
           <pre className="px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
             {r.text}
@@ -1251,6 +1259,9 @@ function ArtifactTab({
         </Button>
       </div>
       <div
+        tabIndex={0}
+        role="group"
+        aria-label={artifact.name}
         className={cn(
           "scroll-thin min-h-0 min-w-0 flex-1 overflow-auto bg-background/50",
           kind === "html" || kind === "pdf"

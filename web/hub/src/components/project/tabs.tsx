@@ -918,7 +918,7 @@ function ConstitutionPanel({ c, slug }: { c: Loaded<Constitution>; slug: string 
       ) : c.data === undefined && !c.error ? (
         <SkeletonRows n={4} />
       ) : c.data?.body ? (
-        <Markdown source={c.data.body} className="max-h-[60vh] overflow-y-auto" />
+        <Markdown source={c.data.body} className="max-h-[60vh] overflow-y-auto" label="The rules (constitution)" />
       ) : (
         <p className="text-sm leading-relaxed text-muted-foreground">
           {slug} has no constitution yet. It holds the limits every agent works inside; Hive writes one from its template when the project is set up.
@@ -1041,7 +1041,7 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
                     {e.constitution ? (
                       <>
                         <RecordDraftPanel r={{ id: e.constitution.record.id, rev: e.constitution.record.current_rev, seeded: e.constitution.seeded === true, seeded_from: e.constitution.seeded_from ?? "", draft: e.constitution.draft, draft_job: e.constitution.draft_job }} body={e.constitution.draft?.body} className="mb-3" />
-                        <Markdown source={e.constitution.body} className="max-h-[50vh] overflow-y-auto" />
+                        <Markdown source={e.constitution.body} className="max-h-[50vh] overflow-y-auto" label="The rules (constitution)" />
                       </>
                     ) : (
                       <p className="text-sm leading-relaxed text-muted-foreground">Not written yet. These are the limits experiments must stay inside: from the template, or in your own words.</p>
@@ -1051,7 +1051,7 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
                     {e.evaluators ? (
                       <>
                         <RecordDraftPanel r={{ id: e.evaluators.record.id, rev: e.evaluators.record.current_rev, seeded: e.evaluators.seeded === true, seeded_from: e.evaluators.seeded_from ?? "", draft: e.evaluators.draft, draft_job: e.evaluators.draft_job }} body={e.evaluators.draft?.body} className="mb-3" />
-                        <Markdown source={e.evaluators.body} className="max-h-[50vh] overflow-y-auto" />
+                        <Markdown source={e.evaluators.body} className="max-h-[50vh] overflow-y-auto" label="Scoring rules" />
                       </>
                     ) : (
                       <p className="text-sm leading-relaxed text-muted-foreground">Not written yet. It describes the checks agents may see; the private tests stay on your machine.</p>
@@ -1071,7 +1071,7 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
                         <span className="text-[13px] font-semibold">Older history</span>
                         <SeeAll href={hrefs.record(e.archive.record.id, slug)}>Open the record</SeeAll>
                       </div>
-                      <Markdown source={e.archive.body} className="max-h-[50vh] overflow-y-auto" />
+                      <Markdown source={e.archive.body} className="max-h-[50vh] overflow-y-auto" label="Older history" />
                     </div>
                   ) : null}
                 </Disclosure>
@@ -1345,5 +1345,5 @@ function ProjectRecords({ slug, q }: { slug: string; q: Loaded<RecordsPayload> }
 
 function EnvBody({ id, slug }: { id: string; slug: string }) {
   const q = useApi<{ body: string }>("records/" + encodeURIComponent(id) + "?project=" + encodeURIComponent(slug), { refresh: 60000 });
-  return <Wait q={q}>{(d) => <Markdown source={d.body} className="max-h-[60vh] overflow-y-auto" />}</Wait>;
+  return <Wait q={q}>{(d) => <Markdown source={d.body} className="max-h-[60vh] overflow-y-auto" label="How to build and run it" />}</Wait>;
 }

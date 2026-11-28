@@ -103,7 +103,7 @@ export default function RegisterPasskeyPage() {
               <CommandBox command={memberAddCommand(made)} copy />
               <p className="text-muted-foreground">
                 Once it is added,{" "}
-                <Link href="/passkey/" className="text-link underline-offset-4 hover:underline">
+                <Link href="/passkey/" className="text-link underline underline-offset-4 hover:decoration-2">
                   sign in with it
                 </Link>
                 .

@@ -368,7 +368,7 @@ function RepoChip({ chip, head }: { chip: ReturnType<typeof repoChip>; head?: st
 // The agents who post here, five faces and a "+N" for the rest.
 function Posters({ names, more }: { names: string[]; more: number }) {
   return (
-    <span className="inline-flex items-center" aria-label={"Agents here: " + names.join(", ") + (more ? " and " + more + " more" : "")} title={names.join(", ") + (more ? " and " + more + " more" : "")}>
+    <span className="inline-flex items-center" role="img" aria-label={"Agents here: " + names.join(", ") + (more ? " and " + more + " more" : "")} title={names.join(", ") + (more ? " and " + more + " more" : "")}>
       <span className="flex items-center -space-x-1.5">
         {names.map((n) => (
           <Avatar key={n} seed={n} size={22} className="ring-2 ring-background" />
