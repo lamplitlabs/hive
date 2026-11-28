@@ -456,8 +456,10 @@ pub struct LandEvent {
 /// as `tries` and waits a growing pause between them); any other hold - a
 /// conflict after the task's one rebase or join ("this one is for you"),
 /// a branch that does not build - stands until the work changes, and
-/// nothing changes the work unless someone is asked (TASK-153). Until a
-/// second join becomes a job (TASK-143) such a hold is the owner's turn.
+/// nothing changes the work unless someone is asked (TASK-153). A repeat
+/// join is a job up to three per task (TASK-143); past that, or when the
+/// same conflict comes back on the same base, the hold comes with one
+/// question to the owner with answers to pick, and is the owner's turn.
 pub const HELD_FOR_OWNER: &str = "held_for_owner";
 
 /// The state word of a `land.pr-held` detail: [`HELD_FOR_OWNER`] for a hold

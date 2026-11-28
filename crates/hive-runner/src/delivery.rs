@@ -1428,7 +1428,9 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         // Whether the task has a pull request open, or a hold standing,
         // could not be read: held for that, never taken for "nothing open".
         let unread = match held_already(&conn, &slug, "task", task, &key, now) {
-            Ok(true) => continue,
+            // The owner's "join once more" lifts a hold on the same work.
+            Ok(true) if !owner_asked_join(&conn, &slug, task) => continue,
+            Ok(true) => rt.unread.clone(),
             Ok(false) => rt.unread.clone(),
             Err(why) => Some(why),
         };
@@ -1824,7 +1826,8 @@ fn retries_this_pass(
         };
         let (key, _) = task_key(&conn, root, slug, rt);
         if same_work(&held, &key)
-            && held_already(&conn, slug, "task", &rt.task, &key, now) == Ok(false)
+            && (held_already(&conn, slug, "task", &rt.task, &key, now) == Ok(false)
+                || owner_asked_join(&conn, slug, &rt.task))
         {
             due.push((seq, ("task", rt.task.clone())));
         }
@@ -2810,12 +2813,21 @@ fn deliver_task(
 /// second conflict means the work itself is at odds with what landed.
 const REBASES_PER_TASK: usize = 1;
 
-/// How many join jobs a task gets before the owner is asked: a join merges
-/// all the task's branches at once, so a second conflict among them means
-/// the work itself is at odds. Counted apart from the rebases: a rebase
-/// that ran for a conflict with the base says nothing about the task's
-/// branches among themselves (TASK-129 was held at once so).
-const JOINS_PER_TASK: usize = 1;
+/// How many join jobs a task gets before the owner is asked. A join merges
+/// all the task's branches at once, but the stack under the task keeps
+/// moving: a pull request below it that lands or changes brings a new
+/// conflict among the same branches, which is a merge of two meanings for
+/// an agent, not a question for the owner (TASK-129 and TASK-144 were held
+/// "for you" after one join, TASK-143). A repeat join is queued only for a
+/// different stack top or different conflicting files (`join_scope`); the
+/// same conflict again means the join did not settle it. Counted apart
+/// from the rebases: a rebase that ran for a conflict with the base says
+/// nothing about the task's branches among themselves.
+const JOINS_PER_TASK: usize = 3;
+
+/// The answer under the owner's question after the joins' bound that
+/// queues one more join (`join_or_hold` reads the owner's reply for it).
+pub(crate) const JOIN_AGAIN: &str = "Join once more";
 
 /// The recipe both a rebase and a join job follow. A merge, never a copy:
 /// the landing accepts commits already on another of Hive's branches as
@@ -2993,21 +3005,47 @@ fn join_or_hold(
     let Ok(conn) = s.conn() else {
         return format!("task pr {slug} {task}: {note}");
     };
-    let joins = crate::util::query_rows(
+    let joins: Vec<Value> = crate::util::query_rows(
         &conn,
         "SELECT detail FROM events WHERE subject = ? AND action = 'land.rebase' AND json_valid(detail)
          AND json_extract(detail, '$.task') = ? AND json_extract(detail, '$.join') = 1 ORDER BY seq DESC",
         &[&slug, &task],
     )
-    .unwrap_or_default();
+    .unwrap_or_default()
+    .iter()
+    .map(|r| serde_json::from_str(&r.str("detail")).unwrap_or(Value::Null))
+    .collect();
+    let base_sha = rev(&root, &c.base.rev(def));
+    let scope = join_scope(def, &base_sha, &c.files);
+    let again = owner_asked_join(&conn, &slug, task);
+    let below_title = if c.base.stacked() {
+        pr_event(&conn, &slug, c.base.stack_on)
+            .ok()
+            .flatten()
+            .map(|pr| field(&pr, "title").to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     drop(conn);
-    if joins.len() >= JOINS_PER_TASK {
-        let last: Value = serde_json::from_str(&joins[0].str("detail")).unwrap_or(Value::Null);
-        let note = format!(
-            "{note}; job {} already joined the task's branches once, so this one is for you",
-            field(&last, "follow_up")
-        );
+    let same = joins
+        .iter()
+        .find(|j| field(j, "scope") == scope)
+        .map(|j| field(j, "follow_up").to_string());
+    if !again && (joins.len() >= JOINS_PER_TASK || same.is_some()) {
+        let last = field(&joins[0], "follow_up").to_string();
+        let why = match &same {
+            Some(job) => format!(
+                "job {job} already joined the task's branches onto this same {onto} for these same files, and they still conflict"
+            ),
+            None => format!(
+                "{} joins already ran for this task (the last was job {last}), the bound of {JOINS_PER_TASK}",
+                joins.len()
+            ),
+        };
+        let note = format!("{note}; {why}, so the owner is asked once whether to join once more");
         hold(s, now, &slug, json!({"task": task, "work": key}), &note);
+        ask_owner_to_join(s, &slug, rt, c, &why);
         return format!("task pr {slug} {task}: held: {note}");
     }
     let which = if c.base.stacked() {
@@ -3050,9 +3088,18 @@ fn join_or_hold(
             priority = priority.max(j.int("priority"));
         }
     }
+    let both = both_sides(
+        &root,
+        &base_sha,
+        &sides,
+        &c.files,
+        &joins,
+        &onto,
+        &below_title,
+    );
     let brief = format!(
         "Task {task} ({title}) has {n} finished job branches to bring together{passed}. Each merges onto `{def}` alone, but they conflict with each other: `{branch}` (job {job_id}) conflicts with the ones before it in {files}.\n\n\
-         Start from the current `{def}`{which} and merge every branch below into it, in this order:\n\n{list}\n\
+         Start from the current `{def}`{which} and merge every branch below into it, in this order:\n\n{list}\n{both}\
          {MERGE_RECIPE} Commit on your own branch and leave the branches as they are: your branch then carries the task's work, and the task's pull request opens from it alone.",
         title = rt.title,
         n = sides.len(),
@@ -3096,6 +3143,7 @@ fn join_or_hold(
             "project": slug, "task": task, "job": c.job, "branch": c.branch, "sha": c.sha,
             "files": c.files, "follow_up": follow_up, "base": def, "join": true,
             "jobs": jobs, "branches": branches, "shas": shas,
+            "scope": scope, "onto": base_sha, "stack_on": c.base.stack_on,
         }),
     );
     let _ = hive_tasks::send_message(
@@ -3109,6 +3157,212 @@ fn join_or_hold(
         ),
     );
     format!("task pr {slug} {task}: {note}; job {follow_up} joins them")
+}
+
+/// What a join was for: the base the branches were merged onto (its
+/// branch and tip) and the files that conflicted. A repeat join is a job
+/// only for a new scope - the stack moved under the task, or other files
+/// meet - since the same scope again means the last join did not settle it.
+fn join_scope(def: &str, base_sha: &str, files: &[String]) -> String {
+    let mut files: Vec<&str> = files.iter().map(String::as_str).collect();
+    files.sort_unstable();
+    format!("{def}@{base_sha}:{}", files.join(","))
+}
+
+/// Whether the owner picked [`JOIN_AGAIN`] under the task's last question
+/// about its joins, after that question: then one more join is queued
+/// whatever the bound, and the next one after it asks again.
+fn owner_asked_join(q: &(impl crate::util::Querier + ?Sized), slug: &str, task: &str) -> bool {
+    let asked = crate::util::query_rows(
+        q,
+        "SELECT id FROM messages WHERE project = ? AND task_id = ? AND author = ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
+        &[&slug, &task, &ACTOR, &format!("%{JOIN_QUESTION}%")],
+    )
+    .unwrap_or_default();
+    let Some(asked) = asked.first().map(|r| r.str("id")) else {
+        return false;
+    };
+    let answered = crate::util::query_rows(
+        q,
+        "SELECT id FROM messages WHERE project = ? AND task_id = ? AND author = ? AND id > ? AND trim(body) = ? LIMIT 1",
+        &[&slug, &task, &hive_store::HUMAN_AGENT, &asked, &JOIN_AGAIN],
+    )
+    .unwrap_or_default();
+    if answered.is_empty() {
+        return false;
+    }
+    // A join queued after the answer has used it.
+    crate::util::query_rows(
+        q,
+        "SELECT 1 AS x FROM messages WHERE project = ? AND task_id = ? AND author = ? AND id > ? AND body LIKE '%joins them onto%' LIMIT 1",
+        &[&slug, &task, &ACTOR, &answered[0].str("id")],
+    )
+    .unwrap_or_default()
+    .is_empty()
+}
+
+/// The words that mark the daemon's question after a task's joins.
+const JOIN_QUESTION: &str = "conflict with each other again after their joins";
+
+/// The one question the owner gets when a task's joins reached their bound
+/// or the same conflict came back after a join: answers to pick, one
+/// recommended, and what happens by itself when nobody answers (nothing:
+/// the task stays held, and a change to its branches or the stack under it
+/// is tried again by the next pass).
+fn ask_owner_to_join(s: &hive_store::Store, slug: &str, rt: &ReadyTask, c: &Conflict, why: &str) {
+    let task = rt.task.as_str();
+    let Ok(conn) = s.conn() else { return };
+    // Asked once: a question still unanswered is not asked again.
+    let open = crate::util::query_rows(
+        &conn,
+        "SELECT id FROM messages m WHERE project = ? AND task_id = ? AND author = ? AND body LIKE ?
+         AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.task_id = m.task_id AND a.author = ? AND a.id > m.id)",
+        &[&slug, &task, &ACTOR, &format!("%{JOIN_QUESTION}%"), &hive_store::HUMAN_AGENT],
+    )
+    .unwrap_or_default();
+    drop(conn);
+    if !open.is_empty() {
+        return;
+    }
+    let mut choices = vec![
+        hive_tasks::Choice::reply(JOIN_AGAIN)
+            .recommended()
+            .noting("one more join job merges the branches anew onto the base as it is now"),
+    ];
+    if c.base.stacked() {
+        choices.push(
+            hive_tasks::Choice::reply(format!(
+                "Close #{} and rebuild on the default branch",
+                c.base.stack_on
+            ))
+            .noting("the lead closes the pull request below and the task is built on the default branch"),
+        );
+    }
+    choices.push(
+        hive_tasks::Choice::reply("Leave it held")
+            .noting("nothing is joined; the task waits for its branches or the base to change"),
+    );
+    let body = format!(
+        "The branches of {task} ({title}) {JOIN_QUESTION}: {why}. {branch} meets the others in {files} on {onto}.\n\n\
+         Pick an answer. If nobody answers, the task stays held and nothing else happens; a pass tries it again when its branches or the pull request below it change.",
+        title = rt.title,
+        branch = c.branch,
+        files = c.files.join(", "),
+        onto = c.base.describe(),
+    );
+    let _ = hive_tasks::send_message_with_choices(s, slug, task, ACTOR, &body, &choices);
+}
+
+/// Both sides of a join's conflict, so the worker joins the meaning and
+/// not only the text: for each conflicting file the commits on the base
+/// and on each branch that touched it since they parted, the title of the
+/// pull request below when the task stacks on one, and the joins that ran
+/// before (TASK-143). Empty when git names nothing.
+fn both_sides(
+    root: &str,
+    base_sha: &str,
+    sides: &[&(String, String)],
+    files: &[String],
+    joins: &[Value],
+    onto: &str,
+    below_title: &str,
+) -> String {
+    let log = |range: &[&str]| -> Vec<String> {
+        let mut args = vec!["log", "--no-merges", "--format=%h %s", "-n", "8"];
+        args.extend_from_slice(range);
+        args.push("--");
+        args.extend(files.iter().map(String::as_str));
+        crate::util::git_timeout(root, Duration::from_secs(30), &args)
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut out = String::new();
+    if !below_title.is_empty() {
+        out.push_str(&format!("The base is {onto}: \"{below_title}\".\n"));
+    }
+    let mut named = false;
+    for (job, branch) in sides.iter() {
+        let tip = rev(root, &format!("refs/heads/{branch}"));
+        if tip.is_empty() || base_sha.is_empty() {
+            continue;
+        }
+        let fork = crate::util::git_timeout(
+            root,
+            Duration::from_secs(30),
+            &["merge-base", base_sha, &tip],
+        )
+        .stdout
+        .trim()
+        .to_string();
+        if fork.is_empty() {
+            continue;
+        }
+        let theirs = log(&[&format!("{fork}..{tip}")]);
+        if !theirs.is_empty() {
+            named = true;
+            out.push_str(&format!(
+                "- on `{branch}` (job {job}): {}\n",
+                theirs.join("; ")
+            ));
+        }
+    }
+    if let Some((_, first)) = sides.first().copied() {
+        let tip = rev(root, &format!("refs/heads/{first}"));
+        let fork = crate::util::git_timeout(
+            root,
+            Duration::from_secs(30),
+            &["merge-base", base_sha, &tip],
+        )
+        .stdout
+        .trim()
+        .to_string();
+        if !fork.is_empty() && !base_sha.is_empty() {
+            let ours = log(&[&format!("{fork}..{base_sha}")]);
+            if !ours.is_empty() {
+                named = true;
+                out.push_str(&format!(
+                    "- on {onto} since the branches were cut: {}\n",
+                    ours.join("; ")
+                ));
+            }
+        }
+    }
+    let mut text = String::new();
+    if named || !below_title.is_empty() {
+        text = format!(
+            "Both sides of the conflict in {}, by the commits that touched it:\n{out}\n",
+            files.join(", ")
+        );
+    }
+    if !joins.is_empty() {
+        let before: Vec<String> = joins
+            .iter()
+            .rev()
+            .map(|j| {
+                format!(
+                    "job {} (files {})",
+                    field(j, "follow_up"),
+                    j.get("files")
+                        .and_then(Value::as_array)
+                        .map(|f| f
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", "))
+                        .unwrap_or_default()
+                )
+            })
+            .collect();
+        text.push_str(&format!(
+            "This task was joined before ({}); the base moved since, so join again onto it as it is now.\n\n",
+            before.join(", ")
+        ));
+    }
+    text
 }
 
 /// Fetches the upstream's `head` into `refs/remotes/<remote>/<head>` and
@@ -9723,10 +9977,14 @@ exit 0
         assert_eq!(events(&s, "land.pr-held"), 0);
     }
 
-    /// A second conflict among a task's own branches, after its join job,
-    /// is the owner's.
+    /// A conflict among a task's own branches after a join is a job again
+    /// while the base moved under them, naming both sides; the same
+    /// conflict on the same base, or a fourth, is one question to the owner
+    /// with a recommended answer, asked once; picking "Join once more"
+    /// queues one more join (TASK-143 item 1: TASK-129 and TASK-144 were
+    /// held "for you" after one join).
     #[test]
-    fn a_task_joined_once_whose_branches_conflict_again_is_held() {
+    fn repeat_joins_are_jobs_up_to_three_then_one_owner_question() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let _gh = fake_gh();
@@ -9735,22 +9993,112 @@ exit 0
         let task = task_with_two_branches(&s, &proj, &repo);
         commit_on(&repo, "hive/worker/a", "shared.txt");
         commit_on(&repo, "hive/worker/b", "shared.txt");
+        // A first join ran on an older base.
         event(
             &s,
             TEST_NOW,
             "land.rebase",
             "proj",
             json!({"project": "proj", "task": task, "job": "job-x", "branch": "hive/worker/x",
-                "sha": "f00", "files": ["shared.txt"], "follow_up": "job-join", "base": "main", "join": true}),
+                "sha": "f00", "files": ["shared.txt"], "follow_up": "job-join", "base": "main",
+                "join": true, "scope": "main@0ld:shared.txt"}),
         );
+        let joins = |s: &hive_store::Store| events(s, "land.rebase");
+        // The join job ran and its branch (cut from main, writing the same
+        // file) did not settle it: a new branch, so the task is tried again.
+        let settle = |s: &hive_store::Store, n: usize| {
+            let fu = last_detail(s, "land.rebase")["follow_up"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let branch = format!("hive/worker/join-{n}");
+            run(&repo, &["git", "branch", &branch, "main"]);
+            commit_on(&repo, &branch, "shared.txt");
+            exec1(
+                s,
+                "UPDATE jobs SET status = 'done', finished_at = ?, branch = ? WHERE id = ?",
+                &[&TEST_NOW, &branch, &fu],
+            );
+        };
+        let move_main = |name: &str| {
+            commit_on(&repo, "main", name);
+            run(&repo, &["git", "push", "-q", "origin", "main"]);
+        };
+
+        // Second conflict: a job, not "for you", with both sides named.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().any(|l| l.contains("joins them")), "{lines:?}");
+        assert_eq!(joins(&s), 2);
+        assert_eq!(events(&s, "land.pr-held"), 0, "{lines:?}");
+        let join = last_detail(&s, "land.rebase");
+        let brief = job_row(&s, join["follow_up"].as_str().unwrap()).str("brief");
+        assert!(
+            brief.contains("Both sides of the conflict in shared.txt"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("on `hive/worker/a`") && brief.contains("on `hive/worker/b`"),
+            "{brief}"
+        );
+        assert!(brief.contains("more on hive/worker/a"), "{brief}");
+        assert!(
+            brief.contains("This task was joined before (job job-join"),
+            "{brief}"
+        );
+        settle(&s, 1);
+
+        // The same conflict on the same base again: the join did not settle
+        // it, so the owner is asked, once, with a recommended answer.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("held:")
+                    && l.contains("onto this same main for these same files")),
+            "{lines:?}"
+        );
+        assert_eq!(joins(&s), 2);
+        let asked = |s: &hive_store::Store| {
+            hive_tasks::messages(s, "proj", &task, "", "")
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.body.contains(JOIN_QUESTION))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(asked(&s).len(), 1);
+        let q = asked(&s);
+        let recommended: Vec<_> = q[0].choices.iter().filter(|c| c.recommended).collect();
+        assert_eq!(recommended.len(), 1);
+        assert_eq!(recommended[0].label, JOIN_AGAIN);
+        assert!(q[0].choices.len() >= 2);
+        assert!(q[0].body.contains("If nobody answers"), "{}", q[0].body);
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty(), "held once");
+        assert_eq!(asked(&s).len(), 1, "asked once");
+
+        // The owner picks "Join once more": a third join is queued.
+        hive_tasks::send_message(&s, "proj", &task, hive_store::HUMAN_AGENT, JOIN_AGAIN).unwrap();
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().any(|l| l.contains("joins them")), "{lines:?}");
+        assert_eq!(joins(&s), 3);
+        assert!(
+            tend_proj(&s, &proj, TEST_NOW).is_empty(),
+            "the answer is used once"
+        );
+        assert_eq!(joins(&s), 3);
+
+        // The base moved and the branches meet again: the bound of three is
+        // spent, so the owner is asked anew rather than a fourth join queued.
+        settle(&s, 2);
+        move_main("elsewhere.txt");
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
             lines.iter().any(|l| l.contains("held:")
-                && l.contains("job job-join already joined the task's branches once")),
+                && l.contains("3 joins already ran for this task")
+                && l.contains("the owner is asked once")),
             "{lines:?}"
         );
-        assert_eq!(events(&s, "land.pr-held"), 1);
-        assert_eq!(events(&s, "land.rebase"), 1);
+        assert_eq!(joins(&s), 3);
+        assert_eq!(asked(&s).len(), 2);
     }
 
     fn job_row_by_branch(s: &hive_store::Store, branch: &str) -> String {
