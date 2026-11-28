@@ -551,7 +551,7 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |
 | `land.pr-rebuilt` | a pull request stacked on one closed unmerged was rebuilt on the new base without the closed one's commits, force-pushed and retargeted | `project`, `kind`, `number`, `url`, `head`, `old_base`, `base` (the new one), `from` (the head before), `to` (the new head), `commits` (its own), `dropped` (`number` of the closed pull request, `commits` it took with it); the matching `land.pr` carries `rebuilt` true and `retargeted_from`. A rebuild that conflicts is a `land.pr-held` with `closed`, `base` and `files` instead |
-| `land.pr-held` | a branch could not be delivered this pass; written again each time a push or forge call that is tried again fails | `project`, `task`, `job` or `head` (with `conversation`, `experiment`, `archive` when they apply), `work` (the branch and commit it tried; a task's branches each with its commit, and the pull request they would stack on), `note` (why); `tries` on a hold for a failure on the way to the forge (how many such holds this work has had in a row, which sets the wait before the next try); `pushed` on a task's hold whose try pushed the branch before a later step failed (the commit it pushed, by which the next try knows the branch on the upstream as Hive's own) |
+| `land.pr-held` | a branch could not be delivered this pass; written again each time a push or forge call that is tried again fails | `project`, `task`, `job` or `head` (with `conversation`, `experiment`, `archive` when they apply), `work` (the branch and commit it tried; a task's branches each with its commit, and the pull request they would stack on), `note` (why); `tries` on a hold for a failure on the way to the forge (how many such holds this work has had in a row, which sets the wait before the next try); `pushed` on a task's hold whose try pushed the branch before a later step failed (the commit it pushed, by which the next try knows the branch on the upstream as Hive's own); `waits_on` and `waits_fix` on a task held until the fix job `waits_fix` of pull request `waits_on` below is on it |
 | `land.merge-broken` | a task's job branches merged onto its base without a conflict, but the merged tree does not compile (`landing.merge_check`), and a job was queued to make them compile together | `project`, `task`, `tip` (the merged commit that failed), `base`, `jobs`, `branches` (the job branches merged this pass), `errors` (cargo's error lines, at most 20), `follow_up` (the fix job) |
 | `land.rebase` | a task's job branch conflicted with the task's base and a job was queued to merge it over; or, with `join` true, the task's own branches conflicted with each other and one job was queued to merge them all | `project`, `task`, `job`, `branch`, `sha`, `files` (the paths left unmerged), `follow_up` (the rebase or join job), `base` (the default branch, or the branch of the pull request the task's stacks on); a join adds `join` true, `jobs`, `branches` and `shas` (every branch of the task it merges), `scope` (the base, its tip and the files: a join for a scope already joined is the owner's question), `onto` (the base's tip) and `stack_on` (the pull request below, 0 on the default branch) |
 | `land.fast-forward` | the local default branch moved to the upstream, or could not | `project`, `branch`, `upstream`, `behind`, `ok`; `from`, `to`, `how` (`checkout`, `ref`) when it moved; `why` when it could not; a diverged branch is recorded once for each pair of tips, with `why`, `from`, `to` and `ahead` |
@@ -807,6 +807,20 @@ The reasons, one by one:
   others close or amend the task - and until you answer the task waits and
   nothing else is queued for it (TASK-129 and TASK-144 were held "for you"
   with no question so on 26-27 November).
+- **The pull request below waits for its fix**: when the pull request a
+  task would stack on - or one lower in that stack - has a changes verdict
+  whose fix job has not reached it yet (queued, running, or done and not yet
+  pushed onto it), a join or rebase onto it now would be made again once the
+  fix lands. The task is held instead, with no join queued: `land.pr-held`
+  carries `waits_on` (the pull request's number) and `waits_fix` (the fix
+  job) and its note says "waits for the fix of #N". The hold is not your
+  turn and lapses by itself: once the fix is on the pull request (a
+  `land.pr` naming it as `fix`), or the fix job failed or was cancelled, the
+  next pass tries the task again on the new head. The project's pull
+  requests (`GET /projects/<slug>/prs`) list under each one the tasks so
+  held on it (`held`, how many wait), and a held task's delivery names the
+  pull request (`waits_on`). Before this, a join was queued onto #278 forty
+  minutes after its changes verdict, while its fix ran.
 - **A task's job re-lands earlier jobs**: a job that redoes, ports or
   replaces earlier jobs of its task names them on a `Supersedes: <job ids>`
   line - in its brief, where the lead writes it when it queues the job, or

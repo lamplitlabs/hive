@@ -680,6 +680,9 @@ fn held_already(
             // again each pass (`repeated_by`): it stands while that job's
             // pull request is open or merged, not until the work changes.
             && d.get("repeated_by").is_none()
+            // A hold that waits for a fix lapses once the fix is on its
+            // pull request (or failed): the task is tried on the new head.
+            && (d.get("waits_fix").is_none() || fix_open(q, slug, &field_of(&d, "waits_fix")))
             && !(forge_fault(&field_of(&d, "note"))
                 && crate::failure::recover_due(at, forge_tries(&d) - 1).as_str() <= now)
         }),
@@ -2878,6 +2881,82 @@ const REBASES_PER_TASK: usize = 1;
 /// nothing about the task's branches among themselves.
 const JOINS_PER_TASK: usize = 3;
 
+/// The first pull request from `number` down the stack (each one's
+/// `stack_on`) whose review asked for changes and whose follow-up job has
+/// not reached it yet: queued, leased, blocked or running, or done with its
+/// branch not yet pushed onto the pull request. As (number, fix job).
+fn fix_below(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+) -> Option<(i64, String)> {
+    let mut n = number;
+    let mut seen = Vec::new();
+    while n != 0 && !seen.contains(&n) {
+        seen.push(n);
+        if let Some(fix) = pending_fix(q, slug, n) {
+            return Some((n, fix));
+        }
+        n = pr_event(q, slug, n)
+            .ok()
+            .flatten()
+            .and_then(|pr| pr.get("stack_on").and_then(Value::as_i64))
+            .unwrap_or(0);
+    }
+    None
+}
+
+/// The follow-up job of pull request `number`'s newest review verdict when
+/// that is a changes verdict whose fix is still to reach the pull request.
+fn pending_fix(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+) -> Option<String> {
+    let rows = crate::util::query_rows(
+        q,
+        "SELECT action, detail FROM events WHERE subject = ? AND action IN ('review.merged', 'review.owner', 'review.changes', 'review.merge-wait', 'review.again', 'land.merged', 'land.pr-closed')
+         AND json_valid(detail) AND json_extract(detail, '$.number') = ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &number],
+    )
+    .ok()?;
+    let row = rows.first()?;
+    if row.str("action") != "review.changes" {
+        return None;
+    }
+    let d: Value = serde_json::from_str(&row.str("detail")).unwrap_or(Value::Null);
+    let fix = field_of(&d, "follow_up");
+    (!fix.is_empty() && fix_open(q, slug, &fix)).then_some(fix)
+}
+
+/// Whether fix job `fix` has not reached its pull request: still to run or
+/// running, or done and not yet pushed onto it (no `land.pr` naming it).
+/// A failed or cancelled fix changes nothing, so nothing waits on it.
+fn fix_open(q: &(impl crate::util::Querier + ?Sized), slug: &str, fix: &str) -> bool {
+    let job = crate::util::query_rows(
+        q,
+        "SELECT status, EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running') AS running FROM jobs WHERE id = ?",
+        &[&fix],
+    )
+    .unwrap_or_default();
+    let Some(job) = job.first() else {
+        return false;
+    };
+    match job.str("status").as_str() {
+        "queued" | "leased" | "blocked" => true,
+        _ if job.int("running") != 0 => true,
+        "done" => crate::util::query_rows(
+            q,
+            "SELECT 1 AS x FROM events WHERE subject = ? AND action = 'land.pr' AND json_valid(detail)
+             AND json_extract(detail, '$.fix') = ? LIMIT 1",
+            &[&slug, &fix],
+        )
+        .unwrap_or_default()
+        .is_empty(),
+        _ => false,
+    }
+}
+
 /// The answer under the owner's question after the joins' bound that
 /// queues one more join (`join_or_hold` reads the owner's reply for it).
 pub(crate) const JOIN_AGAIN: &str = "Join once more";
@@ -2925,6 +3004,28 @@ fn rebase_or_hold(
     } else {
         &c.alone
     };
+    // A pull request in the stack below under a changes verdict is about
+    // to change: a join or rebase onto it now would be made again once the
+    // fix lands, the second time "for you". The task waits for the fix and
+    // is tried again when it is on the pull request (TASK-143 item 3: a join
+    // was queued onto #278 forty minutes after its changes verdict).
+    if let Some((n, fix)) = s
+        .conn()
+        .ok()
+        .and_then(|conn| fix_below(&conn, &slug, c.base.stack_on))
+    {
+        let note = format!(
+            "{note}; waits for the fix of #{n} (job {fix}), and tries again once it is on the pull request"
+        );
+        hold(
+            s,
+            now,
+            &slug,
+            json!({"task": task, "work": key, "waits_on": n, "waits_fix": fix}),
+            &note,
+        );
+        return format!("task pr {slug} {task}: held: {note}");
+    }
     match alone {
         Alone::Clean => return join_or_hold(s, project, rt, key, &c, &note, now),
         Alone::Unknown(git) => {
@@ -10494,6 +10595,93 @@ exit 0
     /// with a recommended answer, asked once; picking "Join once more"
     /// queues one more join (TASK-143 item 1: TASK-129 and TASK-144 were
     /// held "for you" after one join).
+    /// A task whose branches conflict on the pull request below while that
+    /// one waits for the fix a changes verdict asked for is held - "waits
+    /// for the fix of #7" - without a join, and joined once the fix is on
+    /// #7 (TASK-143 item 3: a join was queued onto #278 while its fix ran).
+    #[test]
+    fn a_join_waits_for_the_fix_of_the_pull_request_below() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let first = task_with_branches(&s, &proj, &repo, "Add the thing", &["hive/worker/x"]);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{first}: #7 opened https"))),
+            "{lines:?}"
+        );
+        // The review of #7 asked for changes; its fix job is queued.
+        queued_job(&s, "job-fix7", "proj", "task", &format!("task:{first}"));
+        event(
+            &s,
+            TEST_NOW,
+            "review.changes",
+            "proj",
+            json!({"project": "proj", "number": 7, "url": "u", "note": "fix it", "follow_up": "job-fix7"}),
+        );
+        exec1(
+            &s,
+            "UPDATE tasks SET status = 'in_progress' WHERE id = ?",
+            &[&first],
+        );
+        let second = task_with_branches(
+            &s,
+            &proj,
+            &repo,
+            "Add the other thing",
+            &["hive/worker/a", "hive/worker/b"],
+        );
+        commit_on(&repo, "hive/worker/a", "shared.txt");
+        commit_on(&repo, "hive/worker/b", "shared.txt");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains(&format!("{second}: held:"))
+                && l.contains("waits for the fix of #7 (job job-fix7)")),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.rebase"), 0, "no join while #7 changes");
+        let held = last_detail(&s, "land.pr-held");
+        assert_eq!(held["waits_on"], 7);
+        assert_eq!(
+            hive_tasks::hold_state(&held.to_string()),
+            "held",
+            "not the owner's turn"
+        );
+        // The project's pull requests name the task waiting on #7, and the
+        // task's sheet names #7.
+        let prs = hive_tasks::pr_states_for(&s, "proj").unwrap();
+        let seven = prs.iter().find(|p| p.number == 7).unwrap();
+        assert_eq!(seven.held, std::slice::from_ref(&second));
+        let d = hive_tasks::delivery_for(&s, &second).unwrap();
+        assert_eq!((d.state.as_str(), d.waits_on), ("held", 7), "{d:?}");
+        // The next pass leaves it: the fix has not reached #7.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().all(|l| !l.contains(&second)), "{lines:?}");
+        assert_eq!(events(&s, "land.pr-held"), 1);
+
+        // The fix is pushed onto #7: the task is tried again and joined.
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done' WHERE id = 'job-fix7'",
+            &[],
+        );
+        let mut pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["number"], 7);
+        pr["fix"] = json!("job-fix7");
+        pr["opened"] = json!(false);
+        event(&s, TEST_NOW, "land.pr", "proj", pr);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.iter().any(|l| l.contains("joins them")), "{lines:?}");
+        assert_eq!(events(&s, "land.rebase"), 1);
+        assert_eq!(last_detail(&s, "land.rebase")["stack_on"], 7);
+    }
+
     #[test]
     fn repeat_joins_are_jobs_up_to_three_then_one_owner_question() {
         let _serial = crate::test_helpers::serial();
