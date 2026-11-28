@@ -251,20 +251,37 @@ leased on the merged head (`<head> deleted on origin` in the log).
 A pull request below that is closed unmerged leaves its commits in the one
 above, and moving that one down would carry the rejected work into the
 base through its merge; so the pass rebuilds it instead: the branch as the
-forge has it is fetched, its own commits (what it has past the point it
-left the closed branch; the merge that took the stack in goes with them)
-are replayed onto the new base in a scratch worktree, force-pushed to the
-same branch (`--force-with-lease` on the head fetched), and only then is
-the pull request retargeted. A fresh `land.pr` records the new `base`,
+forge has it is fetched and rebuilt onto the new base in a scratch worktree
+the way it was built in the first place - by merging. Each merge on the
+branch's first-parent line past the point it left the closed branch is made
+again on the new base with the same side (`git merge --no-ff`), so the job
+commits are reached as the worker signed them and a join's merge commits
+keep their resolution (a conflicted file the dropped commits never touched
+takes the resolution the original merge recorded). Only a branch that is
+not such a line of merges has its own commits replayed instead (TASK-143:
+#299's join could not be replayed onto main one commit at a time and was
+held for the owner so). The result is force-pushed to the same branch
+(`--force-with-lease` on the head fetched), and only then is the pull
+request retargeted. A fresh `land.pr` records the new `base`,
 `from`, `to` and `commits` with `rebuilt` true, `land.pr-rebuilt` names
 what was dropped, and the origin is told once - a task in its conversation,
 a conversation in its transcript. The project's check runs on the new head
 and the reviewer reads it again. Each pull request stacked on a rebuilt one
 is rebuilt the same way on its new tip, so the whole stack above loses the
-commits. A replay that conflicts changes nothing: the pull request keeps
+commits. A rebuild that conflicts changes nothing: the pull request keeps
 its base and head, a `land.pr-held` hold names the closed pull request and
 the files, the origin is told what to do by hand, and the pull requests
-above it are left alone. The rebuild moves the pull request's branch only;
+above it are left alone. When that is done by hand - a branch rebuilt on the
+default branch, force-pushed and the pull request retargeted on the forge's
+page - the pass reads the forge's base (`baseRefName`) on its next poll: an
+open pull request recorded as stacked whose base on the forge is the default
+branch, whose pull request below is no longer open and whose head no longer
+holds that one's commits gets a fresh `land.pr` without `stack_on`
+(`forge_base` true, `retargeted_from` the old base; the log says `#8
+targets main on the forge without #7's commits; recorded off the stack`),
+so the reviewer takes it and nothing waits on a pull request that will
+never merge. While the one below is still open, or the head still holds its
+commits, the record stays as it is. The rebuild moves the pull request's branch only;
 a job branch that held the replayed commits stays where it was. A later
 build of the task - a follow-up job cut from the rebuilt head - does not
 merge such a branch again: a job branch whose own commits past the base
@@ -284,7 +301,11 @@ upper would show the lower's changes again as its own. The reviewer takes
 the stack bottom up: only a pull request whose base is the default branch
 is queued for review (the log says `#8 stacked on #7: reviewed after #7
 merges` for the rest); `hive review merge 8`, and the Merge button, refuse
-a stacked pull request and name the one that must merge first; `hive
+a stacked pull request and name the one that must merge first - after
+reading its base from the forge: one the record still has stacked but the
+forge has on the default branch (rebuilt by hand, the delivery's pass not
+yet run) is merged, `--by owner` included, and a forge that cannot be read
+leaves the refusal standing; `hive
 review list` shows `stacked on #7` on its line. Nothing you merge yourself
 by hand needs a different order: merge the bottom and the pass moves the
 rest down within a pass.
@@ -522,7 +543,7 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 
 | Event | When | Detail |
 | --- | --- | --- |
-| `land.pr` | a pull request opened, updated or moved onto another base | `project`, `kind` (`task`, `job`, `experiment`, `proposed`), `number`, `url`, `title`, `head`, `base`, `remote`, `from`, `to`, `commits`, `jobs`, `opened`; the ids: `task`, `job`, `experiment` with `archive` and `run_id`, `conversation`; `stack_on` (the pull request `base` is the head of) when it is stacked; `fix` (the follow-up job) when a follow-up was pushed onto it; `refreshed` true when the pass merged the base into the head; `retargeted_from` (the old base) when the pull request below merged or closed |
+| `land.pr` | a pull request opened, updated or moved onto another base | `project`, `kind` (`task`, `job`, `experiment`, `proposed`), `number`, `url`, `title`, `head`, `base`, `remote`, `from`, `to`, `commits`, `jobs`, `opened`; the ids: `task`, `job`, `experiment` with `archive` and `run_id`, `conversation`; `stack_on` (the pull request `base` is the head of) when it is stacked; `fix` (the follow-up job) when a follow-up was pushed onto it; `refreshed` true when the pass merged the base into the head; `retargeted_from` (the old base) when the pull request below merged or closed; `forge_base` true when the forge had already moved it off a closed stack (rebuilt by hand) and the pass recorded that |
 | `land.pr-refreshed` | an open pull request conflicted with its base and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base` |
 | `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged) |
 | `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names) |
@@ -530,9 +551,9 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |
 | `land.pr-rebuilt` | a pull request stacked on one closed unmerged was rebuilt on the new base without the closed one's commits, force-pushed and retargeted | `project`, `kind`, `number`, `url`, `head`, `old_base`, `base` (the new one), `from` (the head before), `to` (the new head), `commits` (its own), `dropped` (`number` of the closed pull request, `commits` it took with it); the matching `land.pr` carries `rebuilt` true and `retargeted_from`. A rebuild that conflicts is a `land.pr-held` with `closed`, `base` and `files` instead |
-| `land.pr-held` | a branch could not be delivered this pass; written again each time a push or forge call that is tried again fails | `project`, `task`, `job` or `head` (with `conversation`, `experiment`, `archive` when they apply), `work` (the branch and commit it tried; a task's branches each with its commit, and the pull request they would stack on), `note` (why); `tries` on a hold for a failure on the way to the forge (how many such holds this work has had in a row, which sets the wait before the next try); `pushed` on a task's hold whose try pushed the branch before a later step failed (the commit it pushed, by which the next try knows the branch on the upstream as Hive's own) |
+| `land.pr-held` | a branch could not be delivered this pass; written again each time a push or forge call that is tried again fails | `project`, `task`, `job` or `head` (with `conversation`, `experiment`, `archive` when they apply), `work` (the branch and commit it tried; a task's branches each with its commit, and the pull request they would stack on), `note` (why); `tries` on a hold for a failure on the way to the forge (how many such holds this work has had in a row, which sets the wait before the next try); `pushed` on a task's hold whose try pushed the branch before a later step failed (the commit it pushed, by which the next try knows the branch on the upstream as Hive's own); `waits_on` and `waits_fix` on a task held until the fix job `waits_fix` of pull request `waits_on` below is on it |
 | `land.merge-broken` | a task's job branches merged onto its base without a conflict, but the merged tree does not compile (`landing.merge_check`), and a job was queued to make them compile together | `project`, `task`, `tip` (the merged commit that failed), `base`, `jobs`, `branches` (the job branches merged this pass), `errors` (cargo's error lines, at most 20), `follow_up` (the fix job) |
-| `land.rebase` | a task's job branch conflicted with the task's base and a job was queued to merge it over; or, with `join` true, the task's own branches conflicted with each other and one job was queued to merge them all | `project`, `task`, `job`, `branch`, `sha`, `files` (the paths left unmerged), `follow_up` (the rebase or join job), `base` (the default branch, or the branch of the pull request the task's stacks on); a join adds `join` true, `jobs`, `branches` and `shas` (every branch of the task it merges) |
+| `land.rebase` | a task's job branch conflicted with the task's base and a job was queued to merge it over; or, with `join` true, the task's own branches conflicted with each other and one job was queued to merge them all | `project`, `task`, `job`, `branch`, `sha`, `files` (the paths left unmerged), `follow_up` (the rebase or join job), `base` (the default branch, or the branch of the pull request the task's stacks on); a join adds `join` true, `jobs`, `branches` and `shas` (every branch of the task it merges), `scope` (the base, its tip and the files: a join for a scope already joined is the owner's question), `onto` (the base's tip) and `stack_on` (the pull request below, 0 on the default branch) |
 | `land.fast-forward` | the local default branch moved to the upstream, or could not | `project`, `branch`, `upstream`, `behind`, `ok`; `from`, `to`, `how` (`checkout`, `ref`) when it moved; `why` when it could not; a diverged branch is recorded once for each pair of tips, with `why`, `from`, `to` and `ahead` |
 | `land.realigned` | the local default branch held no work of its own and was moved to an upstream whose history was rewritten | `project`, `branch`, `upstream`, `from`, `to` (the full commit ids), `backup` (the ref that keeps the old tip), `ahead`, `behind` |
 | `land.sync-skipped` | the local default branch was left behind the upstream because the checkout is dirty and `landing.auto_stash` is off | `project`, `branch`, `upstream`, `behind`, `why`; at most once an hour per project |
@@ -770,11 +791,45 @@ The reasons, one by one:
   `jobs`, `branches`, `shas`) and tells the task's conversation. The branches
   stay with their jobs: once the join finishes, its branch carries them, so
   the build passes them over (see the rebuild above) and merges the join
-  alone, and the pull request opens. Joins are counted apart from rebases: a
-  rebase that ran for a conflict with the base does not use up the join
-  (TASK-129 was held for you at once so, with three done jobs and eleven
-  conflicting files). A second conflict among the branches after a join is
-  held, naming the join that ran.
+  alone, and the pull request opens. One job branch that holds every other
+  branch of the task as an ancestor - a join's - is merged alone before any
+  patch is compared, so the originals are never merged first into the
+  conflict it settled. Joins are counted apart from rebases: a rebase that
+  ran for a conflict with the base does not use up the join (TASK-129 was
+  held for you at once so, with three done jobs and eleven conflicting
+  files). A conflict after a join - the stack below moved, or another job
+  finished - is a join job again, its brief naming both sides: the task's
+  branches and the base they meet (the pull request below by number and
+  title when the task stacks on one). Up to three joins run per task, each
+  for a different scope (base, its tip and the conflicting files); the same
+  scope again, or a fourth, is one question for you on the task with
+  answers to tap - "Join once more" (recommended) queues one more join, the
+  others close or amend the task - and until you answer the task waits and
+  nothing else is queued for it (TASK-129 and TASK-144 were held "for you"
+  with no question so on 26-27 November).
+- **The pull request below waits for its fix**: when the pull request a
+  task would stack on - or one lower in that stack - has a changes verdict
+  whose fix job has not reached it yet (queued, running, or done and not yet
+  pushed onto it), a join or rebase onto it now would be made again once the
+  fix lands. The task is held instead, with no join queued: `land.pr-held`
+  carries `waits_on` (the pull request's number) and `waits_fix` (the fix
+  job) and its note says "waits for the fix of #N". The hold is not your
+  turn and lapses by itself: once the fix is on the pull request (a
+  `land.pr` naming it as `fix`), or the fix job failed or was cancelled, the
+  next pass tries the task again on the new head. The project's pull
+  requests (`GET /projects/<slug>/prs`) list under each one the tasks so
+  held on it (`held`, how many wait), and a held task's delivery names the
+  pull request (`waits_on`). Before this, a join was queued onto #278 forty
+  minutes after its changes verdict, while its fix ran.
+- **A task's job re-lands earlier jobs**: a job that redoes, ports or
+  replaces earlier jobs of its task names them on a `Supersedes: <job ids>`
+  line - in its brief, where the lead writes it when it queues the job, or
+  in its result, where the worker writes it when it finds it redid them.
+  The build leaves the named jobs' branches out of the merge and the pull
+  request body lists them under "Left out, superseded by a later job of the
+  task", each with the job that superseded it. Only a done job supersedes.
+  Before this, TASK-117's three branches of 22 November were merged with
+  the re-land of 26 November, conflicted, and the task was held for you.
 - **A task's branches merge but do not compile together**: each job's
   branch passed its own check in its own clone, yet one of them changed a
   signature or moved a name the other still uses, and git merges the two
@@ -1447,6 +1502,17 @@ verification does); the command runs under an atomic lock in
 `$HIVE_HOME/locks/`, a later arrival prints that it is waiting and for whom, a
 lock whose holder has died is removed by the next arrival, and a wait longer
 than `minutes_per_job` gives up with exit 75 without running the command.
+Waiters take turns first come, first served, and the checks that end a run
+(and a landing's verify) go ahead of commit hooks: each waiter leaves a
+ticket in `$HIVE_HOME/locks/<lock>.queue/` (`<turn>-<seconds>-<pid>`, turn 0
+for an end check, 1 for a hook; a dead waiter's ticket is removed by the next
+one to look) and takes the lock only when its ticket is the first live one.
+Before (TASK-143 item 4), whichever waiter polled first after a release won,
+so a finished run's end check could wait behind hooks that arrived after it
+while its slot stayed taken. A run's end check also writes the run's id into
+its ticket (`HIVE_VERIFY_RUN`): while a finished run waits only for the lock,
+the daemon does not count it against this machine's slots, so the next job
+starts meanwhile; the run counts again once its check holds the lock.
 Taking turns does not make a shared cache tell one checkout from another: a
 build system that decides freshness by file times still needs what the
 checkout owns refreshed before it builds. For a Cargo project whose check

@@ -829,12 +829,23 @@ pub(crate) fn fetch_broken_line(s: &hive_store::Store, name: &str) -> String {
 pub(crate) fn executor_running(s: &hive_store::Store, name: &str, now: &str) -> i32 {
     let horizon = plus_minutes(now, -f64::from(2 * setting_int(s, "minutes_per_job") + 15));
     let conn = s.conn().unwrap();
-    must_one(
-        &conn,
-        "SELECT COUNT(*) AS n FROM runs WHERE status = 'running' AND executor = ? AND started_at > ?",
+    let rows = crate::util::query_rows(
+        &*conn,
+        "SELECT id FROM runs WHERE status = 'running' AND executor = ? AND started_at > ?",
         &[&name, &horizon],
     )
-    .int("n")
+    .unwrap_or_default();
+    // A finished run whose end check waits only for this machine's verify
+    // lock holds no slot (TASK-143 item 4): its worker is gone, and the
+    // lock, not the slot, is what it waits for.
+    let waiting = if name == LOCAL_EXECUTOR {
+        crate::verify_lock::runs_waiting(&s.home)
+    } else {
+        Default::default()
+    };
+    rows.iter()
+        .filter(|r| !waiting.contains(&r.str("id")))
+        .count() as i32
 }
 
 #[allow(dead_code)]
