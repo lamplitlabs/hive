@@ -37,7 +37,7 @@ export function Stepper({ steps, current, reach, done, onGo }: { steps: WizardSt
               onClick={() => onGo(s.id)}
               aria-current={here ? "step" : undefined}
               className={cn(
-                "flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "tap-target flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 here ? "font-semibold text-foreground" : past ? "text-foreground" : "text-muted-foreground",
                 can && "hover:bg-muted",
               )}
@@ -51,7 +51,8 @@ export function Stepper({ steps, current, reach, done, onGo }: { steps: WizardSt
               >
                 {past ? <CheckIcon className="size-3" /> : i + 1}
               </span>
-              <span className={cn("truncate", !here && "hidden sm:inline")}>{s.label}</span>
+              {/* On a phone only the current step shows its name; the others keep it for screen readers, so every step is a named button. */}
+              <span className={cn("truncate", !here && "max-sm:sr-only")}>{s.label}</span>
             </button>
           </li>
         );
@@ -105,12 +106,22 @@ export function WizardBody({ children, className, bodyRef }: { children: React.R
 // says what is missing while the next step is disabled.
 export function WizardFooter({ left, right, why }: { left?: React.ReactNode; right: React.ReactNode; why?: string }) {
   return (
-    <div className="flex items-center justify-between gap-2 border-t bg-muted/30 px-5 py-3">
+    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t bg-muted/30 px-5 py-3">
       <div className="min-w-0">{left}</div>
       <div className="flex min-w-0 items-center gap-3">
-        {why ? <span className="hidden text-right text-[13px] leading-snug text-muted-foreground sm:block">{why}</span> : null}
+        {/* On a phone the reason takes its own line above the buttons, so a grey Next always says why. */}
+        {why ? (
+          <span data-slot="wizard-why" aria-live="polite" className="text-right text-[13px] leading-snug text-muted-foreground max-sm:hidden">
+            {why}
+          </span>
+        ) : null}
         {right}
       </div>
+      {why ? (
+        <span data-slot="wizard-why" aria-live="polite" className="order-first basis-full text-[13px] leading-snug text-muted-foreground sm:hidden">
+          {why}
+        </span>
+      ) : null}
     </div>
   );
 }

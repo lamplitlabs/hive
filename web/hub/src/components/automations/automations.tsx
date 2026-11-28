@@ -366,7 +366,7 @@ function ProjectGroup({
           </Button>
         }
       >
-        <Link href={hrefs.project(p.slug)} className="hover:underline">
+        <Link href={hrefs.project(p.slug)} className="hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-9 pointer-coarse:items-center">
           {p.name || p.slug}
         </Link>
       </SectionHeading>

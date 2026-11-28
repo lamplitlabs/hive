@@ -54,7 +54,7 @@ export function DataTable<T>({ columns, rows, rowKey, onRow, dense, caption, ini
             {columns.map((c) => (
               <TableHead key={c.key} className={cn("h-9 bg-muted/50 text-xs font-medium text-muted-foreground first-letter:uppercase", c.align === "right" && "text-right", c.hide && HIDE[c.hide], c.className)} aria-sort={sortKey === c.key ? (dir === "asc" ? "ascending" : "descending") : undefined}>
                 {c.sort ? (
-                  <button type="button" onClick={() => toggle(c)} className={cn("inline-flex items-center gap-1 rounded-sm first-letter:uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40", c.align === "right" && "flex-row-reverse")}>
+                  <button type="button" onClick={() => toggle(c)} className={cn("tap-target inline-flex items-center gap-1 rounded-sm first-letter:uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40", c.align === "right" && "flex-row-reverse")}>
                     {c.label}
                     {sortKey === c.key ? dir === "asc" ? <ArrowUpIcon className="size-3 opacity-70" /> : <ArrowDownIcon className="size-3 opacity-70" /> : <ArrowUpDownIcon className="size-3 opacity-35" />}
                   </button>
