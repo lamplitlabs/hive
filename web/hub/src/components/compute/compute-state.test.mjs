@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ANY_PROJECT, ANY_PROJECT_WORD, choiceLabel, diskMeter, fitChoices, limitChoices, limitFieldHelp, noRentalWarning, refileOffer, requestState, keepAwakeOn, machineLabels, machineLogoKey, machineOs, machineProjects, meterPercent, meterTone, requestProject, requestProjectHint, requestReason, requestTitle, runnerState, slotsMeter, thisMachineOs, waitingNote } from "./compute-state.ts";
+import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, approveWords, capsUseLine, choiceLabel, limitHitOf, needsFileNote, refileLine, refileResult, rentReady, rentSteps, requestHoursOk, diskMeter, fitChoices, limitChoices, limitFieldHelp, noRentalWarning, refileOffer, requestState, keepAwakeOn, machineLabels, machineLogoKey, machineOs, machineProjects, meterPercent, meterTone, requestProject, requestProjectHint, requestReason, requestTitle, runnerState, slotsMeter, thisMachineOs, waitingNote } from "./compute-state.ts";
 
 test("meterTone: ok below 70, warning below 90, failed from 90", () => {
   assert.equal(meterTone(0), "ok");
@@ -95,9 +95,9 @@ test("machineProjects: * and empty are every project", () => {
 });
 
 test("slotsMeter fills with the used slots", () => {
-  assert.deepEqual(slotsMeter({ workers: 4, running: 0, free: 4 }), { used: 0, total: 4, pct: 0, text: "4 of 4 free" });
-  assert.deepEqual(slotsMeter({ workers: 4, running: 3, free: 1 }), { used: 3, total: 4, pct: 75, text: "1 of 4 free" });
-  assert.deepEqual(slotsMeter({ workers: 2, running: 1 }), { used: 1, total: 2, pct: 50, text: "1 of 2 free" });
+  assert.deepEqual(slotsMeter({ workers: 4, running: 0, free: 4 }), { used: 0, total: 4, pct: 0, text: "0 of 4 in use" });
+  assert.deepEqual(slotsMeter({ workers: 4, running: 3, free: 1 }), { used: 3, total: 4, pct: 75, text: "3 of 4 in use" });
+  assert.deepEqual(slotsMeter({ workers: 2, running: 1 }), { used: 1, total: 2, pct: 50, text: "1 of 2 in use" });
   assert.deepEqual(slotsMeter({ workers: 0 }), { used: 0, total: 0, pct: null, text: "No slots" });
 });
 
@@ -170,4 +170,62 @@ test("requestState: a limit refusal is Not rented, a real failure stays Failed",
   const r = requestState({ status: "failed", note: "Not rented: today's limit of 24 hours is used (12 used, this asks 16)", limit_hit: hit });
   assert.deepEqual([r.label, r.bad, r.lead], ["Not rented", false, ""]);
   assert.deepEqual(requestState({ status: "failed", note: "az said no" }), { badge: "failed", lead: "Why it failed: ", bad: true });
+});
+
+// ---- TASK-184 ----
+
+test("rentReady: the rent button is off until the preview arrived and its questions are answered (item b)", () => {
+  assert.equal(rentReady({ loaded: false, failed: false, unanswered: false }), false, "still loading: nothing filed before asking");
+  assert.equal(rentReady({ loaded: false, failed: true, unanswered: false }), false, "a failed preview asked nothing");
+  assert.equal(rentReady({ loaded: true, failed: false, unanswered: true }), false);
+  assert.equal(rentReady({ loaded: true, failed: false, unanswered: false }), true);
+});
+
+test("rentSteps: the request is filed first, the Linux answer after it; Do not rent files nothing (item c)", () => {
+  assert.deepEqual(rentSteps({ fit: "linux", limit: "" }), ["file", "linux"]);
+  assert.deepEqual(rentSteps({ fit: "linux", limit: "raise" }), ["file", "linux"]);
+  assert.deepEqual(rentSteps({ fit: "rent", limit: "" }), ["file"]);
+  assert.deepEqual(rentSteps({ fit: "", limit: "" }), ["file"]);
+  assert.deepEqual(rentSteps({ fit: "keep-off", limit: "" }), []);
+  assert.deepEqual(rentSteps({ fit: "linux", limit: "keep-off" }), [], "Do not rent on the limit changes no need either");
+});
+
+test("requestHoursOk: the form takes 1 to 24 hours, as the brain does (item c)", () => {
+  assert.equal(MAX_REQUEST_HOURS, 24);
+  assert.equal(requestHoursOk(24), true);
+  assert.equal(requestHoursOk(1), true);
+  for (const h of [0, 25, 48, 72, 2.5, Number.NaN]) assert.equal(requestHoursOk(h), false, String(h));
+});
+
+test("needsFileNote: the list file that sets the needs is named instead of the Linux answer (item d)", () => {
+  assert.equal(needsFileNote({ needs_file: "" }, "demo-app"), "");
+  assert.equal(needsFileNote({}, "demo-app"), "");
+  assert.equal(needsFileNote({ needs_file: ".hive/hive.yaml" }, "demo-app"), "demo-app's needs come from .hive/hive.yaml. To let its jobs run on Linux, change needs: there.");
+  // The brain sends no os_needs then, so the Linux answer is not among the choices.
+  const choices = fitChoices({ fit: { fits: 0, waiting: 1, blocked: [{ project: "demo-app", jobs: 1, missing: ["macos"] }] }, os_needs: [], linux_risk: "" });
+  assert.deepEqual(choices.map((c) => c.id), ["keep-off", "rent"]);
+});
+
+test("refileLine and refileResult: the offer names machine, hours and who; the answer what was filed (item e)", () => {
+  const r = { id: "CR-004", size: "Standard_B2ms", hours: 6, requested_by: "demo-lib-lead", project: "demo-lib" };
+  assert.equal(refileLine(r, (a) => (a === "demo-lib-lead" ? "the demo-lib lead" : a), (p) => p), "CR-004: Standard_B2ms for 6 hours, asked by the demo-lib lead for demo-lib");
+  assert.equal(refileLine({ ...r, hours: 1 }, (a) => a, (p) => p), "CR-004: Standard_B2ms for 1 hour, asked by demo-lib-lead for demo-lib");
+  assert.deepEqual(refileResult({ filed: ["CR-006", "CR-007"], failed: [] }), { ok: "Rented again as CR-006, CR-007.", failed: "" });
+  assert.deepEqual(refileResult({ filed: [], failed: [{ id: "CR-004", error: "gone" }] }), { ok: "", failed: "Not filed - CR-004: gone" });
+});
+
+test("capsUseLine and approveWords: -1 reads as no limit, and Approve says it rents past a limit (item f)", () => {
+  assert.equal(capsUseLine({ vms_now: 1, max_vms: -1, hours_today: 0, max_hours_per_day: 12 }), "1 extra machine in use (no limit), 0 of 12 hours used today.");
+  assert.equal(capsUseLine({ vms_now: 2, max_vms: 2, hours_today: 3, max_hours_per_day: -1 }), "2 of 2 extra machines in use, 3 hours used today (no limit).");
+  for (const c of [{ vms_now: 1, max_vms: -1, hours_today: 0, max_hours_per_day: -1 }]) assert.ok(!capsUseLine(c).includes("-1"));
+  const caps = { vms_now: 2, max_vms: 2, hours_today: 0, max_hours_per_day: 12 };
+  const hit = limitHitOf(caps, 4);
+  assert.deepEqual(hit, { setting: "compute.max_vms", limit: 2, used: 2, asks: 1, raise_to: 3 });
+  assert.equal(limitHitOf({ ...caps, max_vms: -1 }, 4), null, "no limit refuses nothing");
+  assert.equal(limitHitOf({ ...caps, max_vms: -1 }, 13)?.setting, "compute.max_hours_per_day");
+  const past = approveWords(hit);
+  assert.ok(past.startsWith("Approving rents it past the limit: Machines at once is 2, and 2 are up."), past);
+  assert.ok(approveWords({ ...hit, limit: 1, used: 1 }).includes("is 1, and 1 is up."));
+  assert.ok(!past.includes("within the limits"), past);
+  assert.ok(!approveWords(null).includes("within the limits"));
 });

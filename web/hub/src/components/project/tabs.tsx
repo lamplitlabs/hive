@@ -29,7 +29,7 @@ import { GOAL_ANCHOR, GoalEditor } from "@/components/project/goal";
 import { LeadsPanel } from "@/components/project/leads";
 import { MachinesPanel } from "@/components/project/machines";
 import { healthLines, topThreads } from "@/components/project/project-state";
-import { alertTone, funnelLine, funnelStages, heldGroups, ruleLine, settledLine } from "@/components/project/funnel-state";
+import { alertTone, FUNNEL_HINTS, funnelLine, funnelStages, heldGroups, missingRecordsLine, ruleLine, settledLine } from "@/components/project/funnel-state";
 import { AGENTS_DECIDED_HINT, AGENTS_DECIDED_SUMMARY, settledLabel, splitQuestions, waitingNote, whoSettled } from "@/components/project/tabs-state";
 import { ToolkitPanel } from "@/components/project/toolkit";
 import { Count, Disclosure, EmptyState, ErrorNotice, Kpi, KpiGrid, Kv, Notice, Panel, SkeletonRows, Toolbar } from "@/components/hive/panel";
@@ -201,11 +201,10 @@ type Expand = { expanded: string | null; onExpand: (key: string | null) => void 
 
 const TWO_LINES = "min-h-[calc(var(--row-h)+0.75rem)]";
 
-// The second line: who or what, the age, then as much of the text as fits
-// (the text goes last, so it is what the ellipsis cuts), without its
-// Markdown ticks and stars.
+// The second line: who or what, the age, then the text (it goes last, so it
+// is what the ellipsis cuts), without its Markdown ticks and stars.
 function SecondLine({ who, at, text }: { who: string; at?: string | null; text?: string | null }) {
-  return (
+  const line = (
     <>
       {who}
       {at ? (
@@ -216,6 +215,15 @@ function SecondLine({ who, at, text }: { who: string; at?: string | null; text?:
       ) : null}
       {text ? " · " + text.replace(/`|\*\*/g, "") : null}
     </>
+  );
+  // The row's second line is one line that ends in an ellipsis; the reason is
+  // what the owner answers on, so it gets three lines on a phone, two on a
+  // wider screen, and its whole text as the tooltip.
+  const plain = text ? text.replace(/`|\*\*/g, "") : "";
+  return (
+    <span className="line-clamp-3 whitespace-normal sm:line-clamp-2" title={plain || undefined}>
+      {line}
+    </span>
   );
 }
 
@@ -910,7 +918,7 @@ function ConstitutionPanel({ c, slug }: { c: Loaded<Constitution>; slug: string 
       ) : c.data === undefined && !c.error ? (
         <SkeletonRows n={4} />
       ) : c.data?.body ? (
-        <Markdown source={c.data.body} className="max-h-[60vh] overflow-y-auto" />
+        <Markdown source={c.data.body} className="max-h-[60vh] overflow-y-auto" label="The rules (constitution)" />
       ) : (
         <p className="text-sm leading-relaxed text-muted-foreground">
           {slug} has no constitution yet. It holds the limits every agent works inside; Hive writes one from its template when the project is set up.
@@ -966,7 +974,7 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
         // The loop's records (ADR-030): onboarding seeds them from the template; agents draft the project's own text and the owner adopts it (ADR-046).
         const docs = { constitution: e.constitution ?? null, evaluators: e.evaluators ?? null };
         const docWord = (doc: Evolution["constitution"]) =>
-          !doc ? "Missing" : !doc.seeded ? (doc.draft ? "Your own text, with a new draft to review" : doc.seeded_from ? "Your edited copy of the template" : "Your own text") : doc.draft ? "Template text, with a draft to review" : doc.draft_job ? "Template text; an agent is drafting your own" : "Template text";
+          !doc ? "" : !doc.seeded ? (doc.draft ? "Your own text, with a new draft to review" : doc.seeded_from ? "Your edited copy of the template" : "Your own text") : doc.draft ? "Template text, with a draft to review" : doc.draft_job ? "Template text; an agent is drafting your own" : "Template text";
         const empty = (
           <EmptyState icon={<ActivityIcon className="size-[18px]" />} title="Self-improvement isn't set up">
             Self-improvement lets agents try changes to {slug} on their own and keep only the ones that score better. It needs the project&apos;s rules and scoring rules. Hive adds both when it sets a project up; for an older project, add them from a terminal. Then turn it on in{" "}
@@ -988,9 +996,10 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
             {!present ? null : (
               <>
                 {stopped ? <Notice tone="bad">Self-improvement is stopped. It stays stopped until you clear the stop in Settings.</Notice> : null}
-                {!e.constitution || !e.evaluators ? (
+                {/* With the setup step above, that card names what is missing and how to add it; this notice is for a project without one (TASK-176: the same missing record was named on six lines). */}
+                {(!e.constitution || !e.evaluators) && !gated ? (
                   <Notice tone="warn">
-                    {"Self-improvement can't run yet: " + [!e.constitution ? "the rules (constitution)" : "", !e.evaluators ? "the scoring rules" : ""].filter(Boolean).join(" and ") + (!e.constitution && !e.evaluators ? " are" : " is") + " missing. " + (gated ? "Add them with the setup step above." : "Hive adds them when it sets a project up.")}
+                    {missingRecordsLine(!e.constitution, !e.evaluators)}
                     <Terminal>
                       Run <Mono>{"hive evolve seed --project " + slug}</Mono> to add what is missing, or write your own and add it with <Mono>hive record new evolution</Mono>.
                     </Terminal>
@@ -1029,21 +1038,21 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
                   )}
                 </Panel>
                 <div className="grid gap-4 lg:grid-cols-2">
-                  <Panel title="The rules (constitution)" icon={FileDiffIcon} actions={e.constitution ? <DocRev doc={e.constitution} slug={slug} /> : undefined} footer={<span>{docWord(e.constitution)}</span>}>
+                  <Panel title="The rules (constitution)" icon={FileDiffIcon} actions={e.constitution ? <DocRev doc={e.constitution} slug={slug} /> : undefined} footer={e.constitution ? <span>{docWord(e.constitution)}</span> : undefined}>
                     {e.constitution ? (
                       <>
                         <RecordDraftPanel r={{ id: e.constitution.record.id, rev: e.constitution.record.current_rev, seeded: e.constitution.seeded === true, seeded_from: e.constitution.seeded_from ?? "", draft: e.constitution.draft, draft_job: e.constitution.draft_job }} body={e.constitution.draft?.body} className="mb-3" />
-                        <Markdown source={e.constitution.body} className="max-h-[50vh] overflow-y-auto" />
+                        <Markdown source={e.constitution.body} compact className="max-h-[50vh] overflow-y-auto" label="The rules (constitution)" />
                       </>
                     ) : (
                       <p className="text-sm leading-relaxed text-muted-foreground">Not written yet. These are the limits experiments must stay inside: from the template, or in your own words.</p>
                     )}
                   </Panel>
-                  <Panel title="Scoring rules" icon={CheckCircle2Icon} actions={e.evaluators ? <DocRev doc={e.evaluators} slug={slug} /> : undefined} footer={<span>{docWord(e.evaluators)}</span>}>
+                  <Panel title="Scoring rules" icon={CheckCircle2Icon} actions={e.evaluators ? <DocRev doc={e.evaluators} slug={slug} /> : undefined} footer={e.evaluators ? <span>{docWord(e.evaluators)}</span> : undefined}>
                     {e.evaluators ? (
                       <>
                         <RecordDraftPanel r={{ id: e.evaluators.record.id, rev: e.evaluators.record.current_rev, seeded: e.evaluators.seeded === true, seeded_from: e.evaluators.seeded_from ?? "", draft: e.evaluators.draft, draft_job: e.evaluators.draft_job }} body={e.evaluators.draft?.body} className="mb-3" />
-                        <Markdown source={e.evaluators.body} className="max-h-[50vh] overflow-y-auto" />
+                        <Markdown source={e.evaluators.body} compact className="max-h-[50vh] overflow-y-auto" label="Scoring rules" />
                       </>
                     ) : (
                       <p className="text-sm leading-relaxed text-muted-foreground">Not written yet. It describes the checks agents may see; the private tests stay on your machine.</p>
@@ -1063,7 +1072,7 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
                         <span className="text-[13px] font-semibold">Older history</span>
                         <SeeAll href={hrefs.record(e.archive.record.id, slug)}>Open the record</SeeAll>
                       </div>
-                      <Markdown source={e.archive.body} className="max-h-[50vh] overflow-y-auto" />
+                      <Markdown source={e.archive.body} compact className="max-h-[50vh] overflow-y-auto" label="Older history" />
                     </div>
                   ) : null}
                 </Disclosure>
@@ -1114,6 +1123,9 @@ function FunnelPanel({ f, slug }: { f: EvolutionFunnel; slug: string }) {
             ["Rule", ruleLine(f)],
           ]}
         />
+        <Disclosure summary="What these mean" contentClassName="pt-1">
+          <Kv rows={FUNNEL_HINTS.map((h) => [h.label, <span key={h.label} className="text-muted-foreground">{h.hint}</span>] as [string, React.ReactNode])} />
+        </Disclosure>
       </div>
     </Panel>
   );
@@ -1337,5 +1349,5 @@ function ProjectRecords({ slug, q }: { slug: string; q: Loaded<RecordsPayload> }
 
 function EnvBody({ id, slug }: { id: string; slug: string }) {
   const q = useApi<{ body: string }>("records/" + encodeURIComponent(id) + "?project=" + encodeURIComponent(slug), { refresh: 60000 });
-  return <Wait q={q}>{(d) => <Markdown source={d.body} className="max-h-[60vh] overflow-y-auto" />}</Wait>;
+  return <Wait q={q}>{(d) => <Markdown source={d.body} className="max-h-[60vh] overflow-y-auto" label="How to build and run it" />}</Wait>;
 }

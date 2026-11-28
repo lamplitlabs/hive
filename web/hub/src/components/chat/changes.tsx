@@ -312,7 +312,7 @@ export function ChangeList({
             type="button"
             onClick={refresh}
             disabled={loading}
-            className="ml-auto flex items-center gap-1 underline-offset-4 hover:underline"
+            className="tap-target ml-auto flex items-center gap-1 underline-offset-4 hover:underline"
             title="Load the diff again"
           >
             <RefreshCwIcon

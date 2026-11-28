@@ -9,6 +9,7 @@ import { ProjectAvatar } from "@/components/hive/avatar";
 import { SkeletonPage } from "@/components/hive/panel";
 import { registeredProjects, type Org } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
+import { loadFailed } from "@/lib/words";
 
 export default function CodeDeliveriesPage() {
   return (
@@ -38,8 +39,9 @@ function CodeDeliveriesScreen() {
   return (
     <>
       <PageHeader
-        title="Code delivered"
-        subtitle="Finished work that changed your source code"
+        title="Merged work"
+        subtitle="Every merge of finished work that changed your source code"
+        phoneSubtitle={false}
         action={
           <div className="flex items-center gap-2">
             <Select value={project || "__all"} onValueChange={(v) => setProject(v === "__all" ? "" : v)}>
@@ -58,7 +60,7 @@ function CodeDeliveriesScreen() {
                 ))}
               </SelectContent>
             </Select>
-            {org.error ? <span role="alert" className="text-[13px] text-status-failed">{"The project list didn't load: " + org.error}</span> : null}
+            {org.error ? <span role="alert" className="text-[13px] text-status-failed">{loadFailed(org.error, "project list")}</span> : null}
           </div>
         }
       />

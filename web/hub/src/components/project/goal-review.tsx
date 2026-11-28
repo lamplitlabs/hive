@@ -21,8 +21,8 @@ const VERDICT: Record<GoalVerdict, { word: string; tone: Tone; mood: PipMood; bl
 };
 
 const SIGNAL_HINT: Record<string, string> = {
-  delivery: "Work finished and landed, against what failed or still waits.",
-  reliability: "Landings that passed their checks, against those that failed.",
+  delivery: "Work finished and merged, against what failed or still waits.",
+  reliability: "Merges that passed their checks, against those that failed.",
   direction: "Recent tasks, jobs and posts that speak to the goal's own words.",
   momentum: "Moves in this window against the one before.",
 };

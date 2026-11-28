@@ -14,6 +14,7 @@ import { hrefs } from "@/lib/nav";
 import { plural, sentence, sizeText, truncate } from "@/lib/format";
 import { cleanSummary, commitURL, evidenceKind, landingWords, matchesReport, orderEvidence, reportsEmpty, reportsSummary, taskBadge, taskLine, taskReleases, taskTone, verifyState, type ReportTone } from "@/lib/reports";
 import { useApi } from "@/lib/use-api";
+import { InlineText } from "@/components/hive/inline-text";
 
 const LIMIT = 100;
 
@@ -34,7 +35,7 @@ export function WorkReports({ project }: { project?: string }) {
   const empty = d ? reportsEmpty(d, shown.length) : null;
 
   return (
-    <section id="work-reports" aria-label="Work reports" className="scroll-mt-32">
+    <section id="work-reports" aria-label="Reports" className="scroll-mt-32">
       {q.error && !d ? <ErrorNotice error={q.error} onRetry={() => void q.reload()} /> : null}
       {!d ? (
         q.error ? null : <SkeletonRows n={4} />
@@ -43,14 +44,14 @@ export function WorkReports({ project }: { project?: string }) {
           {q.error ? <ErrorNotice error={q.error} onRetry={() => void q.reload()}>{"Couldn't refresh, so these are the earlier reports (" + q.error + ")."}</ErrorNotice> : null}
           <KpiGrid>
             <Kpi icon={ListTodoIcon} n={sum.tasks} label="Tasks done" sub={d.scope.has_more ? "The latest " + d.reports.length + " are listed" : "Every done task is listed"} />
-            <Kpi icon={GitMergeIcon} n={sum.landed} label="Landed" sub="Merged into the default branch" />
+            <Kpi icon={GitMergeIcon} n={sum.landed} label="Merged" sub="Merged into the default branch" />
             <Kpi icon={TagIcon} n={sum.released} label="Released" sub="In a tagged version" />
             <Kpi icon={FlaskConicalIcon} n={sum.evidence} label="With evidence" sub="Reports, screenshots or files" />
           </KpiGrid>
           <div>
             <SectionHeading
               count={shown.length}
-              note="Newest first. Open a task to see each job's landing, its checks and the files it left."
+              note="Newest first. Open a task to see each job's merge, its checks and the files it left."
               action={
                 <Button size="sm" variant="outline" onClick={() => void q.reload()} disabled={q.loading}>
                   <RefreshCwIcon className={q.loading ? "animate-spin motion-reduce:animate-none" : ""} /> Refresh
@@ -146,7 +147,7 @@ function ReportBody({ task, remote }: { task: WorkReport; remote?: string }) {
             />
           </Stack>
         </Panel>
-        {task.jobs.length ? task.jobs.map((j) => <JobReport key={j.id} job={j} remote={remote} />) : <p className="text-sm text-muted-foreground">No job was recorded for this task, so there is nothing landed or evidenced to show.</p>}
+        {task.jobs.length ? task.jobs.map((j) => <JobReport key={j.id} job={j} remote={remote} />) : <p className="text-sm text-muted-foreground">No job was recorded for this task, so there is nothing merged or evidenced to show.</p>}
       </div>
     </>
   );
@@ -163,11 +164,11 @@ function JobReport({ job, remote }: { job: WorkReportJob; remote?: string }) {
   return (
     <Panel title={sentence(job.report?.title || job.title || job.id)} icon={GitMergeIcon}>
       <Stack>
-        {summary ? <p className="text-sm leading-relaxed anywhere">{sentence(summary)}</p> : null}
+        {summary ? <p className="text-sm leading-relaxed anywhere"><InlineText text={sentence(summary)} /></p> : null}
         <Kv
           rows={[
-            ["Landing", <StatusBadge key="l" status={KIND[land.tone]} label={land.label} size="sm" />],
-            ["Commit", sha ? commit ? <a key="c" href={commit} target="_blank" rel="noopener noreferrer" className={LINK} title={"View commit " + sha + " (opens in a new tab)"}><Mono>{sha.slice(0, 10)}</Mono></a> : <Mono key="c">{sha.slice(0, 10)}</Mono> : plural(job.commits, "commit") + ", none landed"],
+            ["Merge", <StatusBadge key="l" status={KIND[land.tone]} label={land.label} size="sm" />],
+            ["Commit", sha ? commit ? <a key="c" href={commit} target="_blank" rel="noopener noreferrer" className={LINK} title={"View commit " + sha + " (opens in a new tab)"}><Mono>{sha.slice(0, 10)}</Mono></a> : <Mono key="c">{sha.slice(0, 10)}</Mono> : plural(job.commits, "commit") + ", none merged"],
             ...(job.landing?.url ? ([["Pull request", <a key="p" href={job.landing.url} target="_blank" rel="noopener noreferrer" className={LINK}>{job.landing.number > 0 ? "#" + job.landing.number : "Open"}</a>]] as [string, React.ReactNode][]) : []),
             ["Release", job.release || "Not released yet"],
             ["Checks", check ? <StatusBadge key="v" status={KIND[check.tone]} label={check.text} size="sm" title={job.landing?.verify || job.verify} /> : "No check result recorded"],
@@ -181,7 +182,7 @@ function JobReport({ job, remote }: { job: WorkReportJob; remote?: string }) {
             <p className="mb-1 font-medium">Checks the agent ran</p>
             <ul className="grid list-disc gap-0.5 pl-5 text-muted-foreground">
               {job.report.checks.map((c) => (
-                <li key={c} className="anywhere">{c}</li>
+                <li key={c} className="anywhere"><InlineText text={c} /></li>
               ))}
             </ul>
           </div>

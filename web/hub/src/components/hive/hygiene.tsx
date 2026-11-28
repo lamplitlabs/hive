@@ -8,7 +8,7 @@ import { Disclosure, EmptyState, Kv, Panel } from "./panel";
 import { Mono, ToneBadge, When, Who } from "./who";
 import { invalidate, useApi, useLiveEvents } from "@/lib/use-api";
 import { andList, num, plural, sizeText, type Tone } from "@/lib/format";
-import { statusWord } from "@/lib/words";
+import { statusWord, loadFailed } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import type { AgentCleanup, BackupStatus, Hygiene, Leftover, StoreEvent, SweptItem } from "@/lib/api";
 import { RunnersSection } from "./runners";
@@ -231,7 +231,7 @@ export function HygienePanel({ project, limit = 30, heading = true }: { project?
   }, [live, q.data, project, limit]);
   const h = q.data;
   const title = heading ? "Cleanup" : undefined;
-  if (!h) return <Panel title={title} icon={BrushCleaningIcon}>{q.error ? <EmptyState>{"The cleanup history didn't load (" + q.error + "). It refreshes on its own every minute."}</EmptyState> : <div className="text-[13px] text-muted-foreground">Loading…</div>}</Panel>;
+  if (!h) return <Panel title={title} icon={BrushCleaningIcon}>{q.error ? <EmptyState>{loadFailed(q.error, "cleanup history")}</EmptyState> : <div className="text-[13px] text-muted-foreground">Loading…</div>}</Panel>;
   const sweep = h.sweep;
   // Scoped to one project the sweep's own items say what came from its checkout;
   // the counts and bytes are then those items', not the whole sweep's.

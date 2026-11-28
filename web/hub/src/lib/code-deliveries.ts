@@ -17,7 +17,7 @@ export function codeDeliveryWindowLabel(d: CodeDeliveriesPayload | undefined, pa
   return window + scope + ": " + many(d.scope.scanned, "merge") + " checked, up to " + n(d.scope.limit) + " at a time";
 }
 
-// The line under the "Code delivered" number on Home and the project page.
+// The line under the "Merged work" number on Home and the project page.
 export function codeDeliveryKpiSub(d: CodeDeliveriesPayload | undefined, loading: boolean, error: string): string {
   if (error && !d) return "Couldn't load";
   if (!d) return loading ? "Loading the latest merges" : "Not loaded yet";
@@ -64,6 +64,31 @@ export function codeDeliveryCoverageText(d: CodeDeliveriesPayload): string {
   if (!d.scope.scanned) bits.push("No merges were found, so there is nothing to count yet.");
   else if (!s.code_deliveries && !s.unknown && d.unavailable.length === 0) bits.push("Every merge here was checked, so zero really means none.");
   return bits.join(" ");
+}
+
+// The note under the page's four number tiles: only what the tiles don't
+// already say - a search that stopped short, merges counted once, and
+// whether a zero is a real zero (TASK-176: the full coverage sentence
+// repeated every tile).
+export function codeDeliveryNote(d: CodeDeliveriesPayload): string {
+  if (codeDeliveryIncompleteWindow(d)) return codeDeliveryCoverageText(d);
+  const s = d.summary;
+  const bits = [];
+  if (s.duplicates) bits.push("Counted " + many(s.duplicates, "repeated merge") + " once.");
+  if (!d.scope.scanned) bits.push("No merges were found, so there is nothing to count yet.");
+  else if (!s.code_deliveries && !s.unknown && d.unavailable.length === 0) bits.push("Every merge here was checked, so zero really means none.");
+  return bits.join(" ");
+}
+
+// The "Not counted" tile's line: how many merges are still being read and
+// how many couldn't be checked, each said once, apart (TASK-176: the tile
+// read "Couldn't check 2" over "1 merge still being read").
+export function codeDeliveryNotCountedSub(d: CodeDeliveriesPayload): string {
+  const pending = Math.min(codeDeliveryPending(d), d.summary.unknown);
+  const unknown = d.summary.unknown - pending;
+  const bits = [pending ? n(pending) + " still being read" : "", unknown ? n(unknown) + " couldn't be checked" : ""].filter(Boolean);
+  if (bits.length) return bits.join(", ");
+  return d.scope.scanned ? "Every merge was checked" : "No merges to check";
 }
 
 // The reason the runner gives a pull request merged on the forge whose

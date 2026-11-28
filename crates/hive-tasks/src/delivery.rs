@@ -127,6 +127,10 @@ pub struct TaskDelivery {
     /// ([`PrState::sha`]): the one the owner's Merge is for.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub head_sha: String,
+    /// The pull request below whose fix the held task waits for (`held`
+    /// with a note "waits for the fix of #N"); 0 otherwise.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub waits_on: i64,
 }
 
 /// Where one of the project's pull requests stands, whatever it carries: a
@@ -168,6 +172,9 @@ pub struct PrState {
     /// When the pull request was opened.
     pub opened_at: String,
     pub can_merge: bool,
+    /// The tasks held until this pull request's fix is on it ("waits for
+    /// the fix of #N"); their count is how many wait on it.
+    pub held: Vec<String>,
 }
 
 impl PrState {
@@ -394,7 +401,40 @@ pub fn pr_states_for(s: &hive_store::Store, project: &str) -> Result<Vec<PrState
         .filter(|p| !p.state.is_empty() && p.head != PR_HEAD)
         .filter(|p| !p.settled() || p.at >= cutoff)
         .collect();
+    let held = held_on_fixes(&conn, project)?;
+    for p in &mut out {
+        p.held = held.get(&p.number).cloned().unwrap_or_default();
+    }
     out.sort_by(|a, b| b.at.cmp(&a.at).then(b.number.cmp(&a.number)));
+    Ok(out)
+}
+
+/// The tasks whose newest delivery event is a hold waiting for the fix of
+/// a pull request below (`waits_on`), by that pull request's number.
+fn held_on_fixes(conn: &rusqlite::Connection, project: &str) -> Result<BTreeMap<i64, Vec<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT json_extract(detail, '$.task'), action, COALESCE(json_extract(detail, '$.waits_on'), 0) \
+         FROM events WHERE subject = ? AND json_valid(detail) \
+         AND action IN ('land.pr', 'land.merged', 'land.pr-closed', 'land.pr-held') \
+         AND json_extract(detail, '$.task') IS NOT NULL ORDER BY seq",
+    )?;
+    let mut newest: BTreeMap<String, (String, i64)> = BTreeMap::new();
+    for row in stmt.query_map(rusqlite::params![project], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2).unwrap_or(0),
+        ))
+    })? {
+        let (task, action, on) = row?;
+        newest.insert(task, (action, on));
+    }
+    let mut out: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for (task, (action, on)) in newest {
+        if action == "land.pr-held" && on != 0 {
+            out.entry(on).or_default().push(task);
+        }
+    }
     Ok(out)
 }
 
@@ -456,15 +496,20 @@ pub struct LandEvent {
 /// as `tries` and waits a growing pause between them); any other hold - a
 /// conflict after the task's one rebase or join ("this one is for you"),
 /// a branch that does not build - stands until the work changes, and
-/// nothing changes the work unless someone is asked (TASK-153). Until a
-/// second join becomes a job (TASK-143) such a hold is the owner's turn.
+/// nothing changes the work unless someone is asked (TASK-153). A repeat
+/// join is a job up to three per task (TASK-143); past that, or when the
+/// same conflict comes back on the same base, the hold comes with one
+/// question to the owner with answers to pick, and is the owner's turn. A
+/// hold that waits for the fix of a pull request below (`waits_fix`) is not.
 pub const HELD_FOR_OWNER: &str = "held_for_owner";
 
 /// The state word of a `land.pr-held` detail: [`HELD_FOR_OWNER`] for a hold
 /// without `tries`, `held` for one the runner tries again.
 pub fn hold_state(detail: &str) -> &'static str {
     let v: serde_json::Value = serde_json::from_str(detail).unwrap_or_default();
-    if v.get("tries").is_some() {
+    // A hold that waits for a fix of the pull request below (`waits_fix`)
+    // lapses by itself when the fix is on it: not the owner's turn.
+    if v.get("tries").is_some() || v.get("waits_fix").is_some() {
         "held"
     } else {
         HELD_FOR_OWNER
@@ -760,6 +805,7 @@ pub fn delivery_for(s: &hive_store::Store, task_id: &str) -> Result<TaskDelivery
             "land.pr-held" if work.waiting > 0 => {
                 d.state = hold_state(&e.detail).into();
                 d.note = field(&e.detail, "note");
+                d.waits_on = field(&e.detail, "waits_on").parse().unwrap_or(0);
                 return Ok(d);
             }
             // Closed unmerged: the task is back in progress; what its next

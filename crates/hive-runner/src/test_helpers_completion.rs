@@ -917,7 +917,14 @@ pub(crate) mod tests {
                 "{name}: summary={:?}",
                 r.str("summary")
             );
-            assert_eq!(j.str("status"), want, "{name}: job={j:?}");
+            // A job cancelled while it was leased ends cancelled, though its
+            // run failed (TASK-182 item c).
+            let want_job = if status == "cancelled" {
+                "cancelled"
+            } else {
+                want
+            };
+            assert_eq!(j.str("status"), want_job, "{name}: job={j:?}");
             assert!(r.str("branch").is_empty(), "{name}: run={r:?}");
             assert!(j.str("branch").is_empty(), "{name}: job={j:?}");
             assert!(

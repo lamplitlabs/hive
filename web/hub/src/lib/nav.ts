@@ -2,6 +2,12 @@
 // so the export has no dynamic segments and the hive hub serves one
 // index.html per route.
 
+// What the console calls finished work once it is on a project's main
+// branch: merged, one merge each (TASK-176). The page that lists them is
+// "Merged work", under Insights; "landed", "landings", "code delivered" and
+// "changes delivered" are the older words for the same thing.
+export const MERGED_WORK = "Merged work";
+
 export type ProjectCanonicalTab =
   | "overview"
   | "for-you"
@@ -32,6 +38,51 @@ export const PROJECT_TABS: { id: ProjectTab; label: string }[] = [
   { id: "team", label: "Team & tools" },
   { id: "history", label: "History" },
 ];
+
+// The sub-pages of the Board, History and Team & tools tabs, in the order
+// their pickers show them. One table for the page's pickers and the top
+// bar's breadcrumb, so a sub-page is called the same in both (TASK-176).
+export type ProjectSub = { id: string; label: string; note: string };
+
+export const PROJECT_SUBS: Record<"board" | "history" | "team", ProjectSub[]> = {
+  board: [
+    { id: "threads", label: "Threads", note: "Where agents pick up work, ask each other questions and report what they found." },
+    { id: "suggestions", label: "Suggestions", note: "Ideas the agents vote on. A suggestion with enough votes becomes a job." },
+    { id: "amendments", label: "Rule changes", note: "Proposed changes to the rules that self-improvement follows (the constitution)." },
+    { id: "notices", label: "Notices", note: "What waits for votes across the boards, and what waits for you." },
+  ],
+  history: [
+    { id: "timeline", label: "Timeline", note: "Everything that happened here, newest first." },
+    { id: "cleanup", label: "Cleanup", note: "" },
+  ],
+  team: [
+    { id: "team", label: "Leads and tools", note: "The lead agents who run this project and the tools and skills they work with." },
+    { id: "env", label: "Setup and records", note: "How agents build and run the project, its rules, and the records they keep." },
+  ],
+};
+
+// A tab's label as the tab strip shows it ("" for an unknown id).
+export function projectTabLabel(id: string | null | undefined): string {
+  return PROJECT_TABS.find((t) => t.id === id)?.label ?? "";
+}
+
+// A sub-page's label under its tab, as its picker shows it ("" for none).
+export function projectSubLabel(tab: string | null | undefined, sub: string | null | undefined): string {
+  if (!sub || (tab !== "board" && tab !== "history" && tab !== "team")) return "";
+  return PROJECT_SUBS[tab].find((s) => s.id === sub)?.label ?? "";
+}
+
+// What a project address names, in the tab strip's and the pickers' words:
+// the canonical tab and its label, then the sub-page and its label when the
+// address picks one. Old ids resolve first ("threads" is Board › Threads,
+// "timeline" History › Timeline). Null on the Overview, which adds no crumb.
+export function projectPlace(tab: string | null | undefined, sub: string | null | undefined): { tab: ProjectCanonicalTab; label: string; sub?: string; subLabel?: string } | null {
+  const r = resolveProjectTab(tab ?? null);
+  if (r.tab === "overview") return null;
+  const s = sub || r.sub;
+  const subLabel = projectSubLabel(r.tab, s);
+  return subLabel ? { tab: r.tab, label: projectTabLabel(r.tab), sub: s!, subLabel } : { tab: r.tab, label: projectTabLabel(r.tab) };
+}
 
 export function isProjectTab(s: string | null): s is ProjectTab {
   return !!s && !!resolveProjectTab(s);
@@ -116,9 +167,10 @@ export const hrefs = {
   records: (f: { kind?: string; status?: string; project?: string } = {}) =>
     "/records/" + qs(f),
   record: (id: string, project?: string) => "/records/" + qs({ id, project }),
+  // Merged work: every merge of finished work that changed source code.
   codeDeliveries: (f: { project?: string } = {}) =>
     "/code-deliveries/" + qs({ project: f.project }),
-  // Work reports (TASK-088): every done task with its landing, release and evidence.
+  // Reports (TASK-088): every done task with its merge, release and evidence.
   reports: (f: { project?: string } = {}) =>
     "/reports/" + qs({ project: f.project }),
   compute: () => "/compute/",

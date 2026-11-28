@@ -25,6 +25,7 @@ import { limitFieldHelp, noRentalWarning } from "@/components/compute/compute-st
 import { COMPUTE_PROVIDERS, settingHelp, settingLabel } from "@/lib/setting-labels";
 import { useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
+import { StripMore } from "@/components/hive/strip-more";
 
 type Icon = React.ComponentType<{ className?: string; strokeWidth?: number; "aria-hidden"?: boolean }>;
 
@@ -424,6 +425,7 @@ function SectionNav({ items, active, stopped }: { items: { id: string; title: st
   return (
     <>
       <nav aria-label="Settings sections" className="sticky top-[calc(3.5rem+1px+env(safe-area-inset-top))] z-30 -mx-4 mb-5 border-b bg-background sm:-mx-6 lg:hidden">
+        <div className="relative">
         <div ref={chips} className="scroll-strip flex gap-1 px-4 py-2 sm:px-6">
           {items.map((n) => (
             <Button
@@ -440,6 +442,8 @@ function SectionNav({ items, active, stopped }: { items: { id: string; title: st
               </a>
             </Button>
           ))}
+        </div>
+          <StripMore strip={chips} className="mx-2" />
         </div>
       </nav>
       <nav aria-label="Settings sections" className="sticky top-6 hidden self-start lg:block">

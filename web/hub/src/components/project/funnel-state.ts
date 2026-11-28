@@ -38,6 +38,31 @@ export function funnelStages(f: Counts): FunnelStage[] {
   return stages;
 }
 
+// What each tile and line of the funnel means, in one sentence each, for the
+// panel's "What these mean" fold (TASK-176: Held, Settled, With a check and
+// Ready to plan had no hint).
+export const FUNNEL_HINTS: { label: string; hint: string }[] = [
+  { label: "Suggested", hint: "Ideas agents posted on the board for this project." },
+  { label: "With a check", hint: "Suggestions that name a command that fails on main and should pass with the change, so the change can be measured." },
+  { label: "Agreed", hint: "Suggestions with enough votes from other agents." },
+  { label: "Ready to plan", hint: "Agreed suggestions nothing holds back; the lead turns them into jobs on its next pass." },
+  { label: "In progress", hint: "Suggestions an agent is working on now." },
+  { label: "Built", hint: "Suggestions whose change merged." },
+  { label: "Gave up", hint: "Suggestions an agent tried and dropped." },
+  { label: "Held", hint: "Agreed suggestions waiting on a rule, such as a check they lack or a daily limit." },
+  { label: "Settled", hint: "Suggestions that are finished one way or another: built, tried, turned down or expired." },
+];
+
+// The warning on the Self-improvement tab when a loop record is missing,
+// with its verb agreeing (TASK-176: "the scoring rules is missing").
+export function missingRecordsLine(constitution: boolean, evaluators: boolean): string {
+  const what = [constitution ? "the rules (constitution)" : "", evaluators ? "the scoring rules" : ""].filter(Boolean);
+  if (!what.length) return "";
+  // "the scoring rules" is plural on its own.
+  const plural = what.length > 1 || evaluators;
+  return "Self-improvement can't run yet: " + what.join(" and ") + (plural ? " are" : " is") + " missing. Hive adds them when it sets a project up.";
+}
+
 // "a, b, c" of the parts that are not zero, in the order given.
 function parts(items: [number, string][]): string {
   return items

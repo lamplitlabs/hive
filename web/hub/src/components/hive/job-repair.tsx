@@ -15,6 +15,7 @@ import { ConfirmDialog } from "./confirm";
 import { ItemCard, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "./item-card";
 import { Disclosure, EmptyState, ErrorNotice, Notice, Panel, SkeletonRows, Stack, Toolbar } from "./panel";
 import { Mono, ProjectLink, ToneBadge, When } from "./who";
+import { loadFailed } from "@/lib/words";
 
 const OUTCOME_WORD: Record<JobRepairResult["outcome"], string> = { requeued: "Queued again", replanned: "Queued with a fix", skipped: "Skipped", error: "Didn't work" };
 
@@ -38,7 +39,7 @@ export function FailedJobsPanel({ project, folded }: { project?: string; folded?
               {registeredProjects(projects.data).map((p) => <SelectItem key={p.slug} value={p.slug}>{p.name || p.slug}</SelectItem>)}
             </SelectContent>
           </Select>
-          {projects.error ? <span role="alert" className="text-xs text-bad">Couldn&apos;t load the project list: {projects.error}</span> : null}
+          {projects.error ? <span role="alert" className="text-xs text-bad">{loadFailed(projects.error, "project list")}</span> : null}
         </div>
       ) : undefined}
     />
@@ -140,7 +141,7 @@ function FailedJobsContent({ project, projectFilter, folded }: { project: string
             <RotateCcwIcon /> {selectedJobs.length ? "Retry " + plural(selectedJobs.length, "job") : "Retry selected"}
           </Button>
         </Toolbar>
-        {view.error ? <ErrorNotice error={view.error} onRetry={() => void refresh()}>Couldn&apos;t load the failed jobs: {view.error}</ErrorNotice> : null}
+        {view.error ? <ErrorNotice error={view.error} what="failed jobs" onRetry={() => void refresh()} /> : null}
         {writeError ? <ErrorNotice>The retry didn&apos;t go through: {writeError} Refresh before trying again; anything that already went through is kept.</ErrorNotice> : null}
         {refreshing || submitting ? <p role="status" className="text-sm text-muted-foreground">{submitting ? "Sending the retry…" : "Checking which jobs can be retried…"}</p> : null}
         {report ? (

@@ -26,7 +26,7 @@ request on GitHub. For that the machine needs three things:
   asks before each use, give the runner a key of its own with
   `hive cred set` ([Credentials](../landing.md#credentials)).
 
-Ask Hive where a project's pull requests will go:
+To see where a project's pull requests will go:
 
 ```bash
 hive land --project my-app --dry-run   # lists the next delivery, pushes nothing
@@ -216,8 +216,8 @@ to no task and no session: merge it with the command of step 5 or on GitHub.
 - The task's line reads *Merged: PR #7.*, the task sits under **Done** on
   **Tasks**, and **Reports** lists it with its pull request.
 - Your checkout's default branch holds the merge: the runner fast-forwards it.
-- **Insights** has a **Code delivered** tile. It opens the list of
-  finished work that changed your source code.
+- **Insights** has a **Merges** tile. It opens **Merged work**, the list
+  of finished work that changed your source code.
 - `hive task list --project my-app` shows `TASK-001` as `done`.
 
 ## When something goes wrong

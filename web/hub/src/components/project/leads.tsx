@@ -17,6 +17,7 @@ import { writes, type Lead, type LeadGap, type LeadInput, type LeadRole, type Le
 import { num, plural } from "@/lib/format";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
+import { loadFailed } from "@/lib/words";
 
 // The seats on a project: one lead per concern (the twelve built-in roles,
 // or a word of the owner's), each sitting at its cadence under its brief.
@@ -71,7 +72,7 @@ export function LeadsPanel({ slug, canDecide = true }: { slug: string; canDecide
       }
     >
       {!d ? (
-        <p className="text-[13px] text-muted-foreground">{q.error ? "The leads didn't load (" + q.error + "). They refresh on their own every minute." : "Loading…"}</p>
+        <p className="text-[13px] text-muted-foreground">{q.error ? loadFailed(q.error, "leads") : "Loading…"}</p>
       ) : (
         <div className="grid gap-4">
           {leads.length ? (

@@ -139,10 +139,13 @@ empty, the pass asks the provider for its model list once and uses its
 default chat model (else its first chat model), and records that name on
 the decision: the call never sends an empty model. The resolved name is
 kept for an hour per store and provider, so the list is not fetched on
-every pass that has asks. A call that errors while that cached default is
-in use drops it, so a default the provider withdraws is looked up again on
-the next pass instead of failing every pass, and keeping the outage open,
-for up to an hour. The prompt
+every pass that has asks. A call on that cached default that the provider
+refuses for good (a provider error that is not retryable) drops it, so a
+default the provider withdraws is looked up again on the next pass instead
+of failing every pass, and keeping the outage open, for up to an hour. The
+pass's own timeout, a rate limit and a network fault keep the name: they
+say nothing about the model, and the list would only name it again. The
+prompt
 (`decide::decide_prompt`) holds:
 
 - what to answer and how: yes, no or pass, as the project's lead would;
@@ -281,9 +284,9 @@ panics back off and a normal pass resets the wait; an outage opened
 without its event gets it later; every write refused and a thread that
 cannot start both say the next pass tries again; the role and the lead
 work from the asks the tick handed them. The third round (TASK-154) adds,
-each failing without its fix: a call error drops the cached default model
-(`a_call_error_drops_the_cached_default_model`); the back-off and a thread
-that cannot start hold no asks from the lead
+each failing without its fix: a call the provider refuses for good drops
+the cached default model (`a_call_error_drops_the_cached_default_model`);
+the back-off and a thread that cannot start hold no asks from the lead
 (`the_back_off_holds_no_asks_from_the_lead`,
 `a_thread_that_cannot_start_holds_no_asks_from_the_lead`); one daemon tick
 reads the asks once for the role and the lead
@@ -295,7 +298,13 @@ default model its session resolved and an agent file's model
 `run.rs`, driving a fake harness). In `run.rs`, a run without a
 model records the default its session resolved, and a run as an agent
 file is started on the file's model; in `hive-provider-copilot`,
-`chat_stops_at_the_callers_deadline_when_the_api_stalls`.
+`chat_stops_at_the_callers_deadline_when_the_api_stalls`. The fourth
+round (TASK-162) adds, each failing without its fix: the pass's timeout and
+a rate limit keep the cached default model, so the list is fetched once
+(`a_timeout_or_a_rate_limit_keeps_the_cached_default_model`); and an ask the
+lead answers while the role is paused gets no call and no `decide.*` event
+from the next pass
+(`an_ask_the_lead_answers_during_the_pause_gets_nothing_from_the_next_pass`).
 `decide_settings_fall_back_to_measure_light_and_the_hub_provider`
 (`hive-store`) covers the settings and their fallbacks.
 

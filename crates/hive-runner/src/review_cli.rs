@@ -50,6 +50,20 @@ struct ShowOut<'a> {
     task: &'a str,
     reasons: &'a [String],
     care: &'a [String],
+    /// What merging the head into the base changes, when the review clone
+    /// holds the head and the merge changes fewer of the forge's `files`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_files: Option<Vec<MergeFile<'a>>>,
+    /// The forge's files the merge leaves as the base has them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    already_on_base: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct MergeFile<'a> {
+    path: &'a str,
+    additions: i64,
+    deletions: i64,
 }
 
 fn store(c: &Context) -> Result<&hive_store::Store> {
@@ -174,7 +188,14 @@ fn need_open(view: &PrView) -> Result<()> {
 }
 
 /// A pull request stacked on another is merged after it, never before:
-/// merging it now would merge it into the branch below, not land it.
+/// merging it now would merge it into the branch below, not land it. The
+/// record can lag the forge - a pull request rebuilt by hand and
+/// retargeted onto the default branch after the one below closed unmerged
+/// still reads as stacked until the delivery's next pass - so before it
+/// refuses it reads the base from the forge: one that targets the default
+/// branch there lands when merged, and goes on (TASK-143; `hive review
+/// merge 299 --by owner` was refused for the closed #298 so). A forge that
+/// cannot be read leaves the record standing.
 fn need_bottom(s: &hive_store::Store, project: &Row, number: i64) -> Result<()> {
     let slug = project.str("slug");
     let def = crate::baseline::default_branch(project.clone());
@@ -186,6 +207,9 @@ fn need_bottom(s: &hive_store::Store, project: &Row, number: i64) -> Result<()> 
     else {
         return Ok(());
     };
+    if read_view(s, project, number).is_ok_and(|view| !def.is_empty() && view.base == def) {
+        return Ok(());
+    }
     Err(hive_cli::errorf(
         2,
         &format!("Pull request #{number} is stacked on {below}"),
@@ -382,8 +406,22 @@ fn show(c: &mut Context, number: i64) -> Result<()> {
     let view = fetch_view(s, &project, number)?;
     let pr = known_pr(s, &slug, number, &view);
     let reasons = review::reasons_for(s, &view);
-    let care = review::care_for(s, &view);
+    let merged = merge_result_here(&project, &view);
+    let care = match &merged {
+        Some(mr) => review::care_for(s, &mr.applied_to(&view)),
+        None => review::care_for(s, &view),
+    };
     if c.json {
+        let merge_files = merged.as_ref().map(|mr| {
+            mr.files
+                .iter()
+                .map(|(p, a, d)| MergeFile {
+                    path: p,
+                    additions: *a,
+                    deletions: *d,
+                })
+                .collect()
+        });
         return hive_cli::write_json(
             &mut c.out,
             &ShowOut {
@@ -393,6 +431,11 @@ fn show(c: &mut Context, number: i64) -> Result<()> {
                 task: &pr.task,
                 reasons: &reasons,
                 care: &care,
+                merge_files,
+                already_on_base: merged
+                    .as_ref()
+                    .map(|mr| mr.already_on_base(&view))
+                    .unwrap_or_default(),
             },
         );
     }
@@ -434,9 +477,23 @@ fn show(c: &mut Context, number: i64) -> Result<()> {
         }
     }
     writeln!(c.out)?;
-    writeln!(c.out, "Files ({}):", view.files.len())?;
-    for (p, a, d) in &view.files {
-        writeln!(c.out, "  {p}  +{a} -{d}")?;
+    match &merged {
+        Some(mr) => {
+            for line in review::merge_result_note(&view, mr) {
+                writeln!(c.out, "{line}")?;
+            }
+            writeln!(c.out)?;
+            writeln!(c.out, "Files of the merge result ({}):", mr.files.len())?;
+            for (p, a, d) in &mr.files {
+                writeln!(c.out, "  {p}  +{a} -{d}")?;
+            }
+        }
+        None => {
+            writeln!(c.out, "Files ({}):", view.files.len())?;
+            for (p, a, d) in &view.files {
+                writeln!(c.out, "  {p}  +{a} -{d}")?;
+            }
+        }
     }
     if !view.body.trim().is_empty() {
         writeln!(c.out)?;
@@ -445,10 +502,33 @@ fn show(c: &mut Context, number: i64) -> Result<()> {
     Ok(())
 }
 
+/// The merge result of the pull request in this clone when `hive review
+/// checkout` put its head here and the forge's file list is not what the
+/// merge changes (a head with two merge bases); None otherwise.
+fn merge_result_here(project: &Row, view: &PrView) -> Option<review::MergeResult> {
+    let dir = clone_dir().ok()?;
+    review::merge_result(project, view, &dir).filter(|mr| mr.narrows(view))
+}
+
 fn diff(c: &mut Context, number: i64) -> Result<()> {
     let project = project_of(c)?;
     let s = store(c)?;
     let slug = project.str("slug");
+    // After the checkout, the head's merge into its base is the change the
+    // review reads; the forge's diff runs from another merge base when the
+    // head has two, and lists what the base already gained (TASK-193).
+    if let Ok(view) = read_view(s, &project, number)
+        && let Some(mr) = merge_result_here(&project, &view)
+    {
+        for line in review::merge_result_note(&view, &mr) {
+            writeln!(c.err, "{line}")?;
+        }
+        write!(c.out, "{}", mr.diff)?;
+        if !mr.diff.is_empty() && !mr.diff.ends_with('\n') {
+            writeln!(c.out)?;
+        }
+        return Ok(());
+    }
     let url = s
         .conn()
         .ok()
@@ -475,7 +555,7 @@ fn checkout(c: &mut Context, number: i64) -> Result<()> {
     let project = project_of(c)?;
     let s = store(c)?;
     let view = fetch_view(s, &project, number)?;
-    let dir = std::env::current_dir()?.display().to_string();
+    let dir = clone_dir()?;
     let sha = match review::checkout_into(s, &project, &view, &dir) {
         Ok(sha) => sha,
         Err(e) => return Err(checkout_failed(c, &project, &view, number, &e)),
@@ -1837,6 +1917,117 @@ mod tests {
         assert!(review::tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW).is_empty());
     }
 
+    /// #8 is stacked on #7's older head and was cut from a newer main, then
+    /// #7 was refreshed with main: the two heads have two merge bases, and
+    /// the forge lists the file main gained as #8's change (#318, TASK-193).
+    /// After the checkout, `show`, `diff` and the queued brief read the merge
+    /// result: #8's own file alone, and the other named as already on the base.
+    #[test]
+    fn review_of_a_stacked_head_with_two_merge_bases_reads_the_merge_result() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, view) = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let commit = |file: &str| {
+            std::fs::write(std::path::Path::new(&repo).join(file), format!("{file}\n")).unwrap();
+            run(&repo, &["git", "add", file]);
+            run(
+                &repo,
+                &["git", "commit", "-q", "-m", &format!("add {file}")],
+            );
+        };
+        run(
+            &repo,
+            &["git", "checkout", "-q", "-b", "hive/worker/JOB-a", "main"],
+        );
+        commit("a.txt");
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        commit("landed.txt");
+        // Cut from the newer main, stacked on #7's older head.
+        run(
+            &repo,
+            &["git", "checkout", "-q", "-b", "hive/worker/JOB-b", "main"],
+        );
+        run(
+            &repo,
+            &["git", "merge", "-q", "--no-edit", "hive/worker/JOB-a"],
+        );
+        commit("b.txt");
+        // #7 refreshed with main: now it holds landed.txt too.
+        run(&repo, &["git", "checkout", "-q", "hive/worker/JOB-a"]);
+        run(&repo, &["git", "merge", "-q", "--no-edit", "main"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        let head = run(&repo, &["git", "rev-parse", "hive/worker/JOB-b"])
+            .trim()
+            .to_string();
+        let bases = run(
+            &repo,
+            &["git", "merge-base", "--all", "hive/worker/JOB-a", &head],
+        );
+        assert_eq!(bases.lines().count(), 2, "{bases}");
+        land_pr(&s, 8, "job", "", "JOB-b");
+        // What the forge lists: the diff from one of the two merge bases.
+        let forge = json!({
+            "number": 8, "title": "Add b", "body": "adds b.txt",
+            "url": "https://github.com/o/r/pull/8", "state": "OPEN",
+            "headRefName": "hive/worker/JOB-b", "headRefOid": head, "baseRefName": "hive/worker/JOB-a",
+            "author": {"login": "hive-bot"}, "additions": 2, "deletions": 0,
+            "files": [{"path": "b.txt", "additions": 1, "deletions": 0}, {"path": "landed.txt", "additions": 1, "deletions": 0}],
+        });
+        std::fs::write(&view, forge.to_string()).unwrap();
+        let (_dir, _sha, _pin) = review_clone(&repo);
+
+        // Before the checkout the clone does not hold the head: the forge's list.
+        let (out, err, code) = invoke(&s, "review", "proj", &["show", "8"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("Files (2):"), "{out}");
+
+        let (out, err, code) = invoke(&s, "review", "proj", &["checkout", "8"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("review/pr-8"), "{out}");
+
+        let (out, err, code) = invoke(&s, "review", "proj", &["show", "8"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("The forge lists 2 files for #8"), "{out}");
+        assert!(
+            out.contains("Files of the merge result (1):\n  b.txt  +1 -0\n"),
+            "{out}"
+        );
+        assert!(out.contains("Already on hive/worker/JOB-a"), "{out}");
+        assert!(out.contains("\n  landed.txt\n"), "{out}");
+
+        let (out, err, code) = invoke(&s, "review", "proj", &["diff", "8"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("diff --git a/b.txt b/b.txt"), "{out}");
+        assert!(!out.contains("landed.txt"), "{out}");
+        assert!(err.contains("landed.txt"), "{err}");
+        assert!(
+            !calls(&log).iter().any(|c| c.starts_with("pr diff")),
+            "the forge's diff was not read: {:?}",
+            calls(&log)
+        );
+
+        // The brief queued for it says the same before any clone holds it.
+        let pr = known_pr(&s, "proj", 8, &review::PrView::from_json(&forge));
+        let job = review::queue_review(
+            &s,
+            &proj,
+            &pr,
+            &review::PrView::from_json(&forge),
+            &[],
+            TEST_NOW,
+        )
+        .unwrap();
+        let brief = job.str("brief");
+        assert!(brief.contains("The forge lists 2 files for #8"), "{brief}");
+        assert!(brief.contains("  landed.txt"), "{brief}");
+        assert!(
+            brief.contains("never hand it to the owner as larger than its title"),
+            "{brief}"
+        );
+    }
+
     #[test]
     fn list_and_show_read_the_open_pull_requests() {
         let _serial = crate::test_helpers::serial();
@@ -1878,11 +2069,49 @@ mod tests {
         assert!(err.contains("Missing pull request number"), "{err}");
     }
 
+    /// The record says #8 is stacked on #7, but on the forge #8 targets
+    /// main (rebuilt by hand after #7 closed unmerged): the owner's merge
+    /// reads that base and merges instead of refusing for #7 (TASK-143).
+    #[test]
+    fn owner_merge_of_a_pull_request_the_forge_has_on_main_is_not_refused_for_the_record() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "task", "TASK-001", "JOB-a");
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            "land.pr",
+            "proj",
+            json!({"project": "proj", "kind": "job", "job": "JOB-b", "number": 8,
+                "url": "https://github.com/o/r/pull/8", "head": "hive/worker/JOB-b",
+                "base": "hive/task/TASK-001", "stack_on": 7, "to": "abc123", "opened": true,
+                "title": "PR 8 title"}),
+        );
+        std::fs::write(
+            &view,
+            view_json(8, "hive/worker/JOB-b", &[("src/a.rs", 5, 2)], "OPEN"),
+        )
+        .unwrap();
+
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "8", "--by", "owner"]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(!err.contains("is stacked on"), "{err}");
+        assert!(
+            calls(&log).iter().any(|c| c == "pr merge 8"),
+            "{:?}",
+            calls(&log)
+        );
+    }
+
     #[test]
     fn merge_refuses_a_stacked_pull_request_and_list_says_what_it_stacks_on() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
-        let (_bin, _path, log, _view) = fake_gh();
+        let (_bin, _path, log, view) = fake_gh();
         let s = new_store();
         let (_proj, _repo, _bare) = push_fixture(&s);
         land_pr(&s, 7, "task", "TASK-001", "JOB-a");
@@ -1898,12 +2127,22 @@ mod tests {
                 "title": "PR 8 title"}),
         );
 
+        // The forge has it on #7's branch too: refused, after one read.
+        let mut on_seven: Value = serde_json::from_str(&view_json(
+            8,
+            "hive/worker/JOB-b",
+            &[("src/a.rs", 5, 2)],
+            "OPEN",
+        ))
+        .unwrap();
+        on_seven["baseRefName"] = json!("hive/task/TASK-001");
+        std::fs::write(&view, on_seven.to_string()).unwrap();
         let (_, err, code) = invoke(&s, "review", "proj", &["merge", "8", "--by", "owner"]);
         assert_eq!(code, 2, "{err}");
         assert!(err.contains("Pull request #8 is stacked on #7"), "{err}");
         assert!(err.contains("#7 must merge first"), "{err}");
         assert!(err.contains("hive review merge 7"), "{err}");
-        assert!(calls(&log).is_empty(), "{:?}", calls(&log));
+        assert_eq!(calls(&log), vec!["pr view 8"]);
         assert!(events(&s, "review.merged").is_empty());
         assert!(events(&s, "review.failed").is_empty());
 

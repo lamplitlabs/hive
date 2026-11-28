@@ -356,7 +356,7 @@ export function Canvas({
       aria-label={label}
       data-canvas
     >
-      <div className="flex min-w-0 items-center gap-1 border-b px-1.5">
+      <div className="relative flex min-w-0 items-center gap-1 border-b px-1.5">
         <div
           ref={strip}
           className="scroll-strip flex min-w-0 flex-1 items-center gap-0.5"
@@ -400,8 +400,10 @@ export function Canvas({
                     closeFromKeyboard(t.id);
                   }}
                   className={cn(
-                    "flex min-w-0 items-center gap-1.5 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md",
-                    iconOnly && "px-1.5",
+                    // The tab's full height takes the tap, and an icon-only tab is
+                    // at least 2.25rem wide, so a finger hits it on a phone.
+                    "flex h-full min-w-0 items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset rounded-md",
+                    iconOnly && "min-w-9 justify-center px-1.5",
                   )}
                   title={t.key || t.label}
                   aria-label={iconOnly ? t.label : undefined}
@@ -435,7 +437,7 @@ export function Canvas({
                     aria-hidden="true"
                     onClick={() => ctl.close(t.id)}
                     className={cn(
-                      "ml-0.5 mr-1 rounded p-0.5 text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground",
+                      "mr-0.5 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground",
                       !on &&
                         "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100",
                     )}
@@ -753,7 +755,7 @@ function Terminal({ entries }: { entries: TerminalEntry[] }) {
       aria-live="polite"
     >
       {!entries.length ? (
-        <p className="text-zinc-500">
+        <p className="text-zinc-400">
           No commands yet. Each command the agent runs shows here with what it
           printed.
         </p>
@@ -763,7 +765,7 @@ function Terminal({ entries }: { entries: TerminalEntry[] }) {
         return (
           <div key={e.n} className="mb-3 min-w-0 last:mb-0">
             {e.title ? (
-              <p className="text-zinc-500 anywhere"># {e.title}</p>
+              <p className="text-zinc-400 anywhere"># {e.title}</p>
             ) : null}
             <p className="flex min-w-0 gap-2">
               <span
@@ -781,14 +783,14 @@ function Terminal({ entries }: { entries: TerminalEntry[] }) {
                 {e.output}
               </pre>
             ) : null}
-            <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-zinc-500">
+            <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-zinc-400">
               {e.running ? (
                 <span className="inline-flex items-center gap-1 text-primary">
                   <LoaderCircleIcon className="size-3 animate-spin" /> running
                 </span>
               ) : exit ? (
                 <span
-                  className={cn(exit.bad ? "text-red-400" : "text-zinc-500")}
+                  className={cn(exit.bad ? "text-red-400" : "text-zinc-400")}
                 >
                   {exit.text}
                 </span>
@@ -946,6 +948,9 @@ function FileTab({
       </div>
       <div
         ref={box}
+        tabIndex={0}
+        role="group"
+        aria-label={path}
         className="scroll-thin max-h-[60dvh] min-h-0 min-w-0 flex-1 overflow-auto bg-background/50 lg:max-h-none"
       >
         {showDiff && df ? (
@@ -987,7 +992,7 @@ function FileTab({
                       data-mark={hit || undefined}
                       className={cn(hit && "bg-ok/[0.1]")}
                     >
-                      <td className="w-[1%] min-w-[3ch] pr-2 pl-2.5 text-right align-top text-muted-foreground/60 select-none tnum">
+                      <td className="w-[1%] min-w-[3ch] pr-2 pl-2.5 text-right align-top text-muted-foreground select-none tnum">
                         {n}
                       </td>
                       <td
@@ -1094,7 +1099,12 @@ function PageTab({ steps, page }: { steps: HarnessStep[]; page: string }) {
           </Button>
         ) : null}
       </div>
-      <div className="scroll-thin max-h-[60dvh] min-h-0 min-w-0 flex-1 overflow-auto bg-background/50 lg:max-h-none">
+      <div
+        tabIndex={0}
+        role="group"
+        aria-label={page}
+        className="scroll-thin max-h-[60dvh] min-h-0 min-w-0 flex-1 overflow-auto bg-background/50 lg:max-h-none"
+      >
         {r?.text ? (
           <pre className="px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
             {r.text}
@@ -1251,6 +1261,9 @@ function ArtifactTab({
         </Button>
       </div>
       <div
+        tabIndex={0}
+        role="group"
+        aria-label={artifact.name}
         className={cn(
           "scroll-thin min-h-0 min-w-0 flex-1 overflow-auto bg-background/50",
           kind === "html" || kind === "pdf"

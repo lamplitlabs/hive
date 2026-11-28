@@ -1956,7 +1956,8 @@ pub(crate) fn run_job(
             // The hook applies the recipe's exports and pins itself, so it
             // is given the bare check inside the lock, touch included, and
             // the memo key beside it.
-            let hook_check = crate::verify_lock::wrap(
+            // The hook queues for the lock behind every run's end check.
+            let hook_check = crate::verify_lock::wrap_hook(
                 s,
                 &project.str("slug"),
                 &check_with_freshen(&project, recipe.as_ref(), &clone, "the clone's"),
@@ -2590,6 +2591,13 @@ pub(crate) fn run_job(
                     ));
                 } else if !project.str("verify_cmd").is_empty() {
                     let mut check_cmd = wrapped_check(s, &project, recipe.as_ref(), &pins, &clone);
+                    // The lock's queue ticket names the run, so the daemon
+                    // does not count a run that waits only for the lock
+                    // against the machine's slots (verify_lock::runs_waiting).
+                    check_cmd = format!(
+                        "export HIVE_VERIFY_RUN={}\n{check_cmd}",
+                        crate::util::shell_quote(&run_id)
+                    );
                     if !hand_target_dir.is_empty() {
                         // The hand's verify verb passes no env: the check
                         // builds where the run's worker and gate did.
@@ -3203,6 +3211,10 @@ pub(crate) fn run_job(
     // job's next run checks them instead of doing the task again. A clone
     // whose commits could not be fetched is not removed.
     let mut stopped_clone_kept = false;
+    // What the stop kept for the job's next run, in words: a stop the owner
+    // asked to requeue (`hive job stop --requeue`) replaces the summary with
+    // its own and says this after it (TASK-182 item b).
+    let mut kept_note = String::new();
     if status == "lost"
         && let Some(kept_base) = check_stopped.clone()
     {
@@ -3239,8 +3251,11 @@ pub(crate) fn run_job(
             };
             crate::unchecked::record(&c, &s.now(), &job.str("id"), &kept);
             unchecked_kept = true;
+            kept_note = format!(
+                "{commits} commit(s) kept on branch {kept_branch}; the job's next run checks and lands them"
+            );
             summary = format!(
-                "{LOST_RUN_SUMMARY} ({}; {commits} commit(s) kept on branch {kept_branch}; the job's next run checks and lands them)",
+                "{LOST_RUN_SUMMARY} ({}; {kept_note})",
                 if summary.contains("during the landing") {
                     "during the landing"
                 } else {
@@ -3270,10 +3285,11 @@ pub(crate) fn run_job(
             };
             crate::unchecked::record(&c, &s.now(), &job.str("id"), &kept);
             stopped_clone_kept = true;
-            summary.push_str(&format!(
-                "; its commits could not be kept on {kept_branch}, so the clone {} is kept for the job's next run",
+            kept_note = format!(
+                "its commits could not be kept on {kept_branch}, so the clone {} is kept for the job's next run",
                 ex.clone()
-            ));
+            );
+            summary.push_str(&format!("; {kept_note}"));
         }
         log.put(&summary);
     }
@@ -3526,10 +3542,15 @@ pub(crate) fn run_job(
         }
         // Stopped by the owner to run again (`hive job stop --requeue`):
         // back to the queue whatever the run ended as, and the stop costs
-        // the job no attempt.
+        // the job no attempt. Work a stop in the end check kept is said
+        // after it: the next run checks and lands it, not the task again.
         _ if status != "done" && owner_stop(&*c, &run_id) == Some(true) => {
             job_status = "queued".into();
-            summary = OWNER_REQUEUE_SUMMARY.to_string();
+            summary = if (unchecked_kept || stopped_clone_kept) && !kept_note.is_empty() {
+                format!("{OWNER_REQUEUE_SUMMARY}; {kept_note}")
+            } else {
+                OWNER_REQUEUE_SUMMARY.to_string()
+            };
             crate::util::exec1(
                 &c,
                 "UPDATE jobs SET attempts = MAX(attempts - 1, 0) WHERE id = ?",
@@ -3590,7 +3611,13 @@ pub(crate) fn run_job(
     // A job itself cancelled while it ran stays cancelled: the board
     // refuses to queue it again.
     if job_status == "queued" && status != "dry-run" && owner_stopped {
-        job_status = if job_cancelled { "cancelled" } else { "failed" }.into();
+        job_status = "failed".into();
+    }
+    // The job cancelled while it was leased ends cancelled whatever the run
+    // ended as, short of done: written as failed it would read on the board
+    // as a failure of the work, not the owner's cancel (TASK-182 item c).
+    if job_cancelled && status != "done" && status != "dry-run" {
+        job_status = "cancelled".into();
     }
     let final_branch = if job_status == "queued" {
         job.str("branch")
@@ -8030,6 +8057,71 @@ mod tests {
         .unwrap()
     }
 
+    /// TASK-182 item d: `hive job stop --requeue` while the run is in its
+    /// end check puts the job back in the queue at no cost of an attempt,
+    /// keeps the finished commits for the next run's check, and the job's
+    /// result says so after the stop's own words (item b) - before, it read
+    /// as a plain requeue, as if the task would be done again.
+    #[test]
+    fn job_stop_requeue_in_the_end_check_keeps_the_work_and_says_so() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (job_id, root, marker) = stalling_check_job(&s, "test");
+        let kept = crate::unchecked::unchecked_branch("aurora", &job_id);
+        let (r, log) = run_until_stopped_in_check(&s, &job_id, &marker, |_| {
+            hive_board::stop_job(&s, &job_id, true, crate::util::HUMAN_AGENT).unwrap();
+        });
+        assert_eq!(r.str("status"), "lost", "run: {r:?}\n{log}");
+        assert!(crate::unchecked::branch_exists(&root, &kept), "{log}");
+        let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
+        assert_eq!(j.str("status"), "queued", "job: {j:?}\n{log}");
+        assert_eq!(j.int("attempts"), 0, "job: {j:?}");
+        assert!(
+            j.str("result").starts_with(OWNER_REQUEUE_SUMMARY),
+            "job: {j:?}"
+        );
+        assert!(
+            j.str("result")
+                .contains(&format!("1 commit(s) kept on branch {kept}")),
+            "job: {j:?}"
+        );
+    }
+
+    /// TASK-182 item d: `hive job stop` without `--requeue` while the run
+    /// is in its end check ends the job, keeps no work for a next run and
+    /// does not put it back in the queue (TASK-169 item 4).
+    #[test]
+    fn job_stop_in_the_end_check_without_requeue_keeps_nothing() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (job_id, root, marker) = stalling_check_job(&s, "test");
+        let kept = crate::unchecked::unchecked_branch("aurora", &job_id);
+        let (r, log) = run_until_stopped_in_check(&s, &job_id, &marker, |_| {
+            hive_board::stop_job(&s, &job_id, false, crate::util::HUMAN_AGENT).unwrap();
+        });
+        assert_eq!(r.str("status"), "failed", "run: {r:?}\n{log}");
+        assert!(
+            r.str("summary").starts_with("cancelled by the owner"),
+            "run: {r:?}"
+        );
+        assert!(!crate::unchecked::branch_exists(&root, &kept), "{log}");
+        let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
+        assert_eq!(j.str("status"), "failed", "job: {j:?}\n{log}");
+        assert_eq!(requeue_events(&s, &job_id), 0, "job: {j:?}");
+        assert!(
+            !j.str("result").contains(OWNER_REQUEUE_SUMMARY),
+            "job: {j:?}"
+        );
+    }
+
     /// TASK-152 item 1: the stop kept the commits in the clone when the
     /// fetch onto the kept branch failed, but wrote nothing down, so the
     /// next run's clone removed them and the task was done again. The next
@@ -8199,6 +8291,8 @@ mod tests {
         assert!(!crate::unchecked::branch_exists(&root, &kept), "{log}");
         let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
         assert_ne!(j.str("status"), "queued", "job: {j:?}\n{log}");
+        // TASK-182 item c: it reads as the owner's cancel, not a failure.
+        assert_eq!(j.str("status"), "cancelled", "job: {j:?}\n{log}");
         assert_eq!(j.int("attempts"), 1, "job: {j:?}");
     }
 

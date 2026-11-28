@@ -668,14 +668,18 @@ impl Handler {
         // A request a limit refused, not yet answered, carries the limit it hit: its row reads
         // "Not rented: ..." with Rent it anyway / Rent it and raise the limit to N / Do not rent
         // (TASK-165 item 4). `refused_today` is what a limit change offers to file again.
+        // The open limit hits of every failed request come in one query (TASK-184 item i), not
+        // two per failed request on every poll.
+        let mut hits = hive_tasks::open_limit_hits(store).unwrap_or_default();
+        let today = store.now().get(..10).unwrap_or_default().to_string();
         let mut refused_today = Vec::new();
         for req in requests.iter_mut() {
             if addition_row_string(&*req, "status") != "failed" {
                 continue;
             }
             let id = addition_row_string(&*req, "id");
-            if let Ok(Some(hit)) = hive_tasks::open_limit_hit(store, &id) {
-                if addition_row_string(&*req, "updated_at").get(..10) == store.now().get(..10) {
+            if let Some(hit) = hits.remove(&id) {
+                if addition_row_string(&*req, "updated_at").get(..10) == Some(today.as_str()) {
                     refused_today.push(Value::String(id));
                 }
                 req.insert("limit_hit".into(), value_from(&hit));
@@ -753,20 +757,63 @@ impl Handler {
                 return;
             }
         };
+        // Rent them now files what the owner was shown (TASK-184 item e): with `ids`, only those
+        // of today's refused requests - one refused after the offer was read waits for its own
+        // answer. Each is filed on its own; one that fails is named in `failed` beside the ones
+        // filed, never an error after some were filed.
+        let only: Option<Vec<String>> = match payload.get("ids") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(ids)) if ids.iter().all(Value::is_string) => Some(
+                ids.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+            ),
+            Some(_) => {
+                write_error(
+                    w,
+                    400,
+                    "Invalid ids".to_string(),
+                    "ids must be a list of request ids, such as [\"CR-012\"].".to_string(),
+                    "Send the ids the offer listed, or no ids for every request refused today."
+                        .to_string(),
+                );
+                return;
+            }
+        };
+        let longest = refused
+            .iter()
+            .filter(|(req, _)| only.as_ref().is_none_or(|ids| ids.contains(&req.id)))
+            .map(|(req, _)| req.hours)
+            .max();
+        if let Some((what, why, fix)) =
+            longest.and_then(|h| crate::machines::old_daemon_refuses_owners(store, h))
+        {
+            write_error(w, 409, what, why, fix);
+            return;
+        }
         let mut filed = Vec::new();
+        let mut requests = Vec::new();
+        let mut failed = Vec::new();
         for (req, _) in refused {
             if !self.project.is_empty() && req.project != self.project {
                 continue;
             }
+            if only.as_ref().is_some_and(|ids| !ids.contains(&req.id)) {
+                continue;
+            }
             match hive_tasks::refile(store, &req.id, false, hive_store::HUMAN_AGENT) {
-                Ok(new) => filed.push(new.id),
-                Err(e) => {
-                    addition_failure(w, e.to_string());
-                    return;
+                Ok(new) => {
+                    filed.push(new.id.clone());
+                    requests.push(json!({"from": req.id, "request": value_from(&new)}));
                 }
+                Err(e) => failed.push(json!({"id": req.id, "error": e.to_string()})),
             }
         }
-        write_json(w, 200, json!({"filed": filed}));
+        write_json(
+            w,
+            200,
+            json!({"filed": filed, "requests": requests, "failed": failed}),
+        );
     }
 
     /// POST compute/<id>/rent {"raise": bool} or compute/<id>/keep-off: the owner's answer on a
@@ -814,6 +861,13 @@ impl Handler {
                 Ok(()) => write_json(w, 200, json!({"request": value_from(&cur)})),
                 Err(e) => addition_failure(w, e.to_string()),
             }
+            return;
+        }
+        // A refused request passes a limit by definition: a daemon of another build would fail
+        // the owner's new one with "cap: ..." (TASK-184 item h).
+        if let Some((what, why, fix)) = crate::machines::old_daemon_refuses_owners(store, cur.hours)
+        {
+            write_error(w, 409, what, why, fix);
             return;
         }
         let raise = matches!(payload.get("raise"), Some(Value::Bool(true)));
@@ -1181,6 +1235,18 @@ impl Handler {
                 "Only pending requests may be approved or denied.".to_string(),
                 "Refresh the compute requests.".to_string(),
             );
+            return;
+        }
+        if action == "approve"
+            && let Some((what, why, fix)) = crate::machines::old_daemon_refuses_owners(
+                store,
+                requests[0]
+                    .get("hours")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(1) as i32,
+            )
+        {
+            write_error(w, 409, what, why, fix);
             return;
         }
         let result = if action == "approve" {

@@ -95,6 +95,50 @@ pub(crate) fn daemon_build_differs(store: &hive_store::Store) -> Option<String> 
     })
 }
 
+/// Why the owner's rental cannot be filed now (TASK-184 item h): it needs the daemon to read
+/// the limits as this build does - the owner's approval lifts them, `none` is no limit - and
+/// the daemon's heartbeat names another build, which fails a request over a limit with
+/// "cap: ..." and reads `none` as 0 when it is older. `None` when the request passes no limit
+/// on the owner's approval and no limit is `none`, or the builds match. `caps` is read before
+/// filing; `hit` is the limit the owner's approval lets it pass.
+pub(crate) fn old_daemon_refuses(
+    store: &hive_store::Store,
+    caps: &hive_tasks::Caps,
+    hit: Option<&hive_tasks::LimitHit>,
+) -> Option<(String, String, String)> {
+    let lifted =
+        caps.max_vms == hive_tasks::NO_LIMIT || caps.max_hours_per_day == hive_tasks::NO_LIMIT;
+    if hit.is_none() && !lifted {
+        return None;
+    }
+    let why = daemon_build_differs(store)?;
+    let what = if hit.is_some() {
+        "a daemon of another build may fail a rental past a limit with \"cap: ...\""
+    } else {
+        "a daemon of another build may read a limit of none as 0 and rent nothing"
+    };
+    Some((
+        "The daemon must run this build first".to_string(),
+        format!(
+            "{}. Nothing was filed: {what}.",
+            why.split(':').next().unwrap_or(&why)
+        ),
+        "Restart Hive (Settings, Restart now) so the daemon runs this build, then ask again."
+            .to_string(),
+    ))
+}
+
+/// [`old_daemon_refuses`] for a rental on the owner's word of `hours`: Rent it anyway, Approve,
+/// Rent them now. Each is the owner's call, which the daemon of this build rents past a limit.
+pub(crate) fn old_daemon_refuses_owners(
+    store: &hive_store::Store,
+    hours: i32,
+) -> Option<(String, String, String)> {
+    let caps = hive_tasks::get_caps(store).ok()?;
+    let hit = caps.limit_hit(hours);
+    old_daemon_refuses(store, &caps, hit.as_ref())
+}
+
 pub(crate) fn real_pairer() -> Pairer {
     Arc::new(|s, m, actor| hive_runner::machines::pair_machine(s, &s.now(), m, actor))
 }
@@ -502,13 +546,24 @@ impl Handler {
             return;
         };
         let _lock = ADDITION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-        let hit = match hive_tasks::get_caps(store) {
-            Ok(caps) => caps.limit_hit(hours as i32),
+        let (caps, hit) = match hive_tasks::get_caps(store) {
+            Ok(caps) => {
+                let hit = caps.limit_hit(hours as i32);
+                (caps, hit)
+            }
             Err(e) => {
                 addition_failure(w, e.to_string());
                 return;
             }
         };
+        // Only a request approved on the spot rents now; one left pending waits for an answer
+        // that is asked again.
+        let owners = self.owners_write(r);
+        let past = hit.as_ref().filter(|_| approve && owners);
+        if approve && let Some((what, why, fix)) = old_daemon_refuses(store, &caps, past) {
+            write_error(w, 409, what, why, fix);
+            return;
+        }
         let req = match hive_tasks::request_compute(
             store,
             &project,
@@ -532,20 +587,35 @@ impl Handler {
         }
         // The on-the-spot approval is the owner's, and the owner's approval lifts the limits; a
         // member who is not the owner, through the front, gets it only under them - over one the
-        // request waits for the owner (PR 314 review).
-        let approve = approve && (self.owners_write(r) || hit.is_none());
-        if approve
-            && req.status == "pending"
-            && let Err(e) = hive_tasks::approve(
+        // request waits for the owner (PR 314 review). The owner's word is written on a request
+        // auto-approve took under the limits too (TASK-184): a second request that fills the
+        // limit before the worker's next pass would otherwise leave this one not rented.
+        let approved = if !approve {
+            Ok(req)
+        } else if owners {
+            hive_tasks::owners_approval(
                 store,
                 &req.id,
                 "asked from the console",
                 hive_store::HUMAN_AGENT,
             )
-        {
-            addition_failure(w, e.to_string());
-            return;
-        }
+        } else if hit.is_none() && req.status == "pending" {
+            hive_tasks::approve(
+                store,
+                &req.id,
+                "asked from the console",
+                hive_store::HUMAN_AGENT,
+            )
+        } else {
+            Ok(req)
+        };
+        let req = match approved {
+            Ok(req) => req,
+            Err(e) => {
+                addition_failure(w, e.to_string());
+                return;
+            }
+        };
         let query = "SELECT id,project,requested_by,size,hours,reason,status,decided_by,executor,note,at,updated_at FROM compute_requests WHERE id=?";
         match self.addition_rows(r, query, vec![SqlValue::Text(req.id.clone())]) {
             Ok(mut rows) if !rows.is_empty() => {
@@ -1127,6 +1197,206 @@ mod tests {
         let (_, listed) = http::additions_request(h, "GET", "/api/v1/compute", "");
         assert_eq!(listed["refused_today"], json!([]));
         assert!(listed["requests"][0].get("limit_hit").is_none());
+    }
+
+    /// TASK-184 item e: Rent them now files the requests the offer listed - `ids` - and no
+    /// other, says which request each new one stands for, and names a failure beside the ones
+    /// filed rather than stop after some were filed; ids that are not a list are refused.
+    #[test]
+    fn rent_them_now_files_the_listed_requests_and_says_what_it_filed() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        let h = http::handler(&s);
+        let hit = hive_tasks::LimitHit {
+            setting: "compute.max_hours_per_day".into(),
+            limit: 24,
+            used: 20,
+            asks: 6,
+            raise_to: 26,
+        };
+        let mut ids = Vec::new();
+        for reason in ["first", "second", "third"] {
+            let r = hive_tasks::request_compute(&s.store, "one", "one-lead", "small", 6, reason)
+                .unwrap();
+            hive_tasks::not_rented(&s.store, &r.id, &hit, "hive").unwrap();
+            ids.push(r.id);
+        }
+        let refile = |body: &str| {
+            http::additions_request(h.clone(), "POST", "/api/v1/compute/refile-today", body)
+        };
+        let (status, result) = refile(r#"{"ids":"CR-001"}"#);
+        assert_eq!(status, 400, "{result:?}");
+        let (status, result) = refile(&json!({"ids": [ids[0], ids[2]]}).to_string());
+        assert_eq!(status, 200, "{result:?}");
+        assert_eq!(
+            result["filed"].as_array().map(Vec::len),
+            Some(2),
+            "{result:?}"
+        );
+        assert_eq!(result["failed"], json!([]));
+        // Newest first, each new request beside the refused one it stands for.
+        assert_eq!(result["requests"][0]["from"], ids[2]);
+        assert_eq!(result["requests"][1]["from"], ids[0]);
+        assert_eq!(result["requests"][1]["request"]["hours"], 6);
+        assert_eq!(result["requests"][1]["request"]["requested_by"], "human");
+        assert_eq!(result["requests"][1]["request"]["status"], "approved");
+        assert_eq!(result["filed"][1], result["requests"][1]["request"]["id"]);
+        // The one the offer did not list still waits for its own answer.
+        assert!(
+            hive_tasks::open_limit_hit(&s.store, &ids[1])
+                .unwrap()
+                .is_some()
+        );
+        let (_, listed) = http::additions_request(h.clone(), "GET", "/api/v1/compute", "");
+        assert_eq!(listed["refused_today"], json!([ids[1]]));
+        // No ids: every request refused today.
+        let (status, result) = refile("{}");
+        assert_eq!(status, 200, "{result:?}");
+        assert_eq!(result["requests"][0]["from"], ids[1]);
+    }
+
+    /// TASK-184 item h: while the daemon runs another build, the owner's rental that passes a
+    /// limit - or any rental while a limit is `none` - is refused before it is filed: an older
+    /// daemon fails it with "cap: ..." or reads `none` as 0. One within numeric limits is filed.
+    #[test]
+    fn a_rental_past_a_limit_waits_for_the_daemon_of_this_build() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        for (k, v) in [
+            ("compute.auto_approve", "1"),
+            ("compute.max_vms", "5"),
+            ("compute.max_hours_per_day", "4"),
+        ] {
+            s.store.set_setting("human", k, v).unwrap();
+        }
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO meta (key, value) VALUES ('daemon', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [json!({"pid": 4242, "at": "2026-11-27T07:00:00Z", "version": "v0.0.1-older", "revision": "0123456789abcdef0123456789abcdef01234567"}).to_string()],
+            )
+            .unwrap();
+        let h = http::handler(&s);
+        let ask = |hours: u32| {
+            http::additions_request(
+                h.clone(),
+                "POST",
+                "/api/v1/compute/executors",
+                &json!({"mode": "request", "project": "one", "size": "small", "hours": hours, "reason": "mine"}).to_string(),
+            )
+        };
+        let (status, result) = ask(6);
+        assert_eq!(status, 409, "{result:?}");
+        assert_eq!(result["error"], "The daemon must run this build first");
+        let why = result["why"].as_str().unwrap_or("");
+        assert!(why.contains("The daemon runs v0.0.1-older"), "{why}");
+        assert!(why.contains("Nothing was filed"), "{why}");
+        assert!(
+            hive_tasks::list_compute(&s.store, "", "")
+                .unwrap()
+                .is_empty()
+        );
+        let (status, result) = ask(2);
+        assert_eq!(status, 201, "within the limits: {result:?}");
+        s.store
+            .set_setting("human", "compute.max_vms", "none")
+            .unwrap();
+        let (status, result) = ask(1);
+        assert_eq!(status, 409, "a limit of none: {result:?}");
+        assert!(
+            result["why"].as_str().unwrap_or("").contains("none as 0"),
+            "{result:?}"
+        );
+        // The owner's other rentals past a limit wait for the same build: Rent it anyway,
+        // Approve, Rent them now - and nothing of theirs is written.
+        s.store
+            .set_setting("human", "compute.max_vms", "5")
+            .unwrap();
+        let refused =
+            hive_tasks::request_compute(&s.store, "one", "one-lead", "small", 3, "big").unwrap();
+        let hit = hive_tasks::get_caps(&s.store)
+            .unwrap()
+            .limit_hit(3)
+            .unwrap();
+        hive_tasks::not_rented(&s.store, &refused.id, &hit, "hive").unwrap();
+        s.store
+            .set_setting("human", "compute.auto_approve", "0")
+            .unwrap();
+        let pending =
+            hive_tasks::request_compute(&s.store, "one", "one-lead", "small", 3, "more").unwrap();
+        assert_eq!(pending.status, "pending");
+        for (path, body) in [
+            (format!("/api/v1/compute/{}/rent", refused.id), "{}"),
+            (
+                format!("/api/v1/compute/{}/approve", pending.id),
+                r#"{"words":"go"}"#,
+            ),
+            ("/api/v1/compute/refile-today".to_string(), "{}"),
+        ] {
+            let (status, result) = http::additions_request(h.clone(), "POST", &path, body);
+            assert_eq!(status, 409, "{path}: {result:?}");
+            assert_eq!(
+                result["error"], "The daemon must run this build first",
+                "{path}"
+            );
+        }
+        assert!(
+            hive_tasks::open_limit_hit(&s.store, &refused.id)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            hive_tasks::get_compute(&s.store, &pending.id)
+                .unwrap()
+                .status,
+            "pending"
+        );
+        // The daemon on this build: Rent it anyway goes through.
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = ? WHERE key = 'daemon'",
+                [json!({"pid": 4242, "at": "2026-11-27T07:00:00Z", "version": hive_cli::version(), "revision": hive_cli::revision()}).to_string()],
+            )
+            .unwrap();
+        let (status, result) = http::additions_request(
+            h.clone(),
+            "POST",
+            &format!("/api/v1/compute/{}/rent", refused.id),
+            "{}",
+        );
+        assert_eq!(status, 201, "{result:?}");
+    }
+
+    /// TASK-184 (PR 314 review item 2a): the owner's request from the console that auto-approve
+    /// took under the limits is the owner's call too, so a limit filled before the worker's pass
+    /// does not leave it not rented.
+    #[test]
+    fn the_owners_console_rental_under_the_limits_is_the_owners_call() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        for (k, v) in [
+            ("compute.auto_approve", "1"),
+            ("compute.max_vms", "none"),
+            ("compute.max_hours_per_day", "24"),
+        ] {
+            s.store.set_setting("human", k, v).unwrap();
+        }
+        let h = http::handler(&s);
+        let (status, result) = http::additions_request(
+            h,
+            "POST",
+            "/api/v1/compute/executors",
+            r#"{"mode":"request","project":"one","size":"small","hours":2,"reason":"mine"}"#,
+        );
+        assert_eq!(status, 201, "{result:?}");
+        let id = result["request"]["id"].as_str().unwrap();
+        let got = hive_tasks::get_compute(&s.store, id).unwrap();
+        assert_eq!(got.status, "approved");
+        assert!(hive_tasks::owners_call(&got), "{got:?}");
     }
 
     #[test]
