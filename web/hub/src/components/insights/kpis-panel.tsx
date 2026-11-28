@@ -24,7 +24,7 @@ const CHART_STORAGE = "hive.home.kpis.chart";
 // The series the chart draws, in a fixed colour slot each (globals.css).
 type BarSeries = { key: Exclude<keyof KpiChartRow, "day" | "label" | "tokens" | "cost">; name: string; color: string };
 const WORK_SERIES: BarSeries[] = [
-  { key: "landings", name: "Landings", color: "var(--series-1)" },
+  { key: "landings", name: "Merges", color: "var(--series-1)" },
   { key: "jobs_done", name: "Jobs done", color: "var(--series-2)" },
   { key: "tasks_done", name: "Tasks done", color: "var(--series-3)" },
   { key: "jobs_failed", name: "Jobs failed", color: "var(--bad)" },
@@ -41,7 +41,7 @@ const BAR_SERIES: Record<Exclude<Lens, "spend">, BarSeries[]> = { work: WORK_SER
 // The cells of the stat strip: what each counts, where it leads and which
 // way is good news. Cost joins only when a provider priced its calls.
 const CELLS: { key: KpiKey; label: string; dir: KpiDirection; href?: string; text?: (n: number) => string; perDay?: boolean }[] = [
-  { key: "landings", label: "Landings", dir: "up-good", href: hrefs.codeDeliveries(), perDay: true },
+  { key: "landings", label: "Merges", dir: "up-good", href: hrefs.codeDeliveries(), perDay: true },
   { key: "jobs_done", label: "Jobs done", dir: "up-good", href: hrefs.harness(), perDay: true },
   { key: "tasks_done", label: "Tasks done", dir: "up-good", href: hrefs.tasks({ status: "done" }), perDay: true },
   { key: "sessions", label: "Agent runs", dir: "neutral", href: hrefs.harness(), perDay: true },
@@ -91,7 +91,7 @@ function Trend({ t }: { t: KpiTrend }) {
 }
 
 // A tile's sparkline. Not on a phone: in a two-column tile it squeezes the
-// label until "Landings" breaks mid-word; the number and its trend carry
+// label until "Merges" breaks mid-word; the number and its trend carry
 // the tile there.
 function spark(values: number[]): React.ReactNode {
   return values.length > 1 ? (
@@ -114,7 +114,7 @@ function cellSub(f: KpiFigure, dir: KpiDirection, range: KpiRange, rest: string)
   );
 }
 
-// What the fleet got done and what it spent, per day: landings, jobs, tasks
+// What the fleet got done and what it spent, per day: merges, jobs, tasks
 // and agent runs (the harness sessions - the hub's "Sessions" page is the
 // chat) with their tokens (and money, when priced), each with
 // a sparkline and a comparison with the window before; under them what it
@@ -189,14 +189,14 @@ export function KpisPanel({ project, height = 200, range: forced }: { project?: 
   if (kpisEmpty(p)) {
     return (
       <Panel title="Over time" icon={TrendingUpIcon} actions={controls}>
-        <EmptyState title="Nothing measured yet" hint="Landings, finished jobs, done tasks, the reviews, findings and vulnerability fixes agents make on their own, and the tokens they spend show up here per day once the runner has done a pass.">
-          No runs, jobs or landings in the last {KPI_RANGE_LABEL[range]}.
+        <EmptyState title="Nothing measured yet" hint="Merges, finished jobs, done tasks, the reviews, findings and vulnerability fixes agents make on their own, and the tokens they spend show up here per day once the runner has done a pass.">
+          No runs, jobs or merges in the last {KPI_RANGE_LABEL[range]}.
         </EmptyState>
       </Panel>
     );
   }
 
-  const caption = lens === "work" ? "Landings, jobs and tasks per day, last " + KPI_RANGE_LABEL[range] : lens === "autonomy" ? "Reviews, findings, vulnerabilities fixed and times the owner was asked per day, last " + KPI_RANGE_LABEL[range] : (priced ? "Tokens and cost" : "Tokens") + " per day, last " + KPI_RANGE_LABEL[range];
+  const caption = lens === "work" ? "Merges, jobs and tasks per day, last " + KPI_RANGE_LABEL[range] : lens === "autonomy" ? "Reviews, findings, vulnerabilities fixed and times the owner was asked per day, last " + KPI_RANGE_LABEL[range] : (priced ? "Tokens and cost" : "Tokens") + " per day, last " + KPI_RANGE_LABEL[range];
   const bars = lens === "spend" ? null : BAR_SERIES[lens];
   return (
     <Panel title="Over time" icon={TrendingUpIcon} actions={controls} contentClassName="pt-0">

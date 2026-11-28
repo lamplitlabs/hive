@@ -80,7 +80,7 @@ test("verify notes read as passed, failed, did not run or unknown", () => {
 });
 
 test("a landing says where the commits went", () => {
-  assert.deepEqual(landingWords(null), { label: "Not landed", tone: "neutral" });
+  assert.deepEqual(landingWords(null), { label: "Not merged", tone: "neutral" });
   assert.deepEqual(landingWords(merged), { label: "Pull request #12 merged", tone: "ok" });
   assert.deepEqual(landingWords(local), { label: "Merged into the default branch", tone: "ok" });
   assert.deepEqual(landingWords(pr), { label: "Pull request #13 open for review", tone: "warn" });
@@ -93,13 +93,13 @@ test("a task's line, badge and tone follow its best landing and release", () => 
   const released = task([job({ landing: local, release: "v5", artifacts_total: 3 }), job({ id: "job-2", landing: merged, release: "v4" })]);
   assert.deepEqual(taskReleases(released), ["v4", "v5"]);
   assert.equal(evidenceCount(released), 3);
-  assert.equal(taskLine(released), "All 2 jobs landed · Released in v4, v5 · 3 evidence files");
+  assert.equal(taskLine(released), "All 2 jobs merged · Released in v4, v5 · 3 evidence files");
   assert.equal(taskBadge(released), "Released");
   assert.equal(taskTone(released), "ok");
 
   const half = task([job({ landing: merged }), job({ id: "job-2" })]);
-  assert.equal(taskLine(half), "1 of 2 jobs landed · Not released yet · No evidence files");
-  assert.equal(taskBadge(half), "Landed");
+  assert.equal(taskLine(half), "1 of 2 jobs merged · Not released yet · No evidence files");
+  assert.equal(taskBadge(half), "Merged");
 
   const review = task([job({ landing: pr, artifacts_total: 1 })]);
   assert.equal(taskLine(review), "Pull request open · 1 evidence file");

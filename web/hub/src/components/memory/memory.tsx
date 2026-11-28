@@ -26,6 +26,7 @@ import { hrefs } from "@/lib/nav";
 import { invalidate, useApi, useNow } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
 import { chosenFile, emptyWords, fileChoices, fileNote, shownEntries, sourceOf, sourceWords, undoNote, type EntrySource, type FileChoice } from "./memory-state";
+import { InlineText } from "@/components/hive/inline-text";
 
 // Memory (spec "Memory"): what the agents kept for later - a Markdown file
 // of dated bullets per project under ~/.hive/memory/, one for the owner
@@ -41,25 +42,6 @@ export const refreshMemory = () => invalidate((p) => p === "memory" || p.startsW
 const SOURCE_ICON: Record<EntrySource, LucideIcon> = { you: UserIcon, agent: BotIcon, session: MessageSquareIcon };
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
-
-// An entry's `code` spans as code, the rest as plain text: agents write
-// memory in Markdown, and raw backticks read as noise.
-function InlineText({ text }: { text: string }) {
-  const parts = text.split(/(`[^`\n]+`)/g);
-  return (
-    <>
-      {parts.map((p, i) =>
-        p.length > 2 && p.startsWith("`") && p.endsWith("`") ? (
-          <code key={i} className="rounded-sm bg-muted px-1 py-px font-mono text-xs">
-            {p.slice(1, -1)}
-          </code>
-        ) : (
-          p.replace(/\*\*([^*]+)\*\*/g, "$1")
-        ),
-      )}
-    </>
-  );
-}
 
 // The writes the page makes, all through the hub's two memory routes (the
 // same ones an agent's `memory remember` / `memory forget` use). There is
@@ -113,9 +95,7 @@ export function MemoryPageClient() {
         }
       />
       {q.error && !q.data ? (
-        <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-          {"The memory files didn't load (" + q.error + "). Check that Hive is running, then try again."}
-        </ErrorNotice>
+        <ErrorNotice error={q.error} what="memory files" onRetry={() => void q.reload()} />
       ) : null}
       {!q.data ? (
         q.error ? null : <SkeletonRows n={5} />
@@ -410,6 +390,9 @@ function EntryRow({
       }
       time={when || undefined}
       className="items-start py-2.5"
+      // Edit and Forget stay in sight: a page for keeping memory tidy
+      // should not hide its two tools until a row is pointed at (TASK-176).
+      actionsVisible
       actions={
         <>
           <Tooltip>
