@@ -1003,6 +1003,29 @@ fn carried_elsewhere(
     start: &str,
     merges: Vec<(String, String, Option<usize>)>,
 ) -> Vec<(String, String, Option<usize>)> {
+    // One job branch that holds every other job branch as an ancestor - a
+    // join's - is the task's work whole: it is merged alone, and the
+    // originals are never merged first to meet the conflict it settled
+    // (TASK-144, 27 November). Read by ancestry before any patch is
+    // compared, so a slow `git cherry` cannot bring the originals back.
+    let jobs: Vec<usize> = (0..merges.len())
+        .filter(|&i| merges[i].2.is_some())
+        .collect();
+    if jobs.len() > 1
+        && let Some(&all) = jobs.iter().rev().find(|&&i| {
+            jobs.iter().all(|&j| {
+                j == i
+                    || merges[j].0 == merges[i].0
+                    || is_ancestor(root, &merges[j].0, &merges[i].0)
+            })
+        })
+    {
+        return merges
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, m)| (m.2.is_none() || i == all).then_some(m))
+            .collect();
+    }
     let mut kept = vec![true; merges.len()];
     for i in 0..merges.len() {
         if merges[i].2.is_none() {
@@ -2863,7 +2886,16 @@ fn rebase_or_hold(
         "{} (job {}) does not merge cleanly onto {onto} with the task's other branches: conflicts in {files}",
         c.branch, c.job
     );
-    match &c.alone {
+    // The build merged one branch of the task alone (one holds the others,
+    // or the rest are carried): there is nothing to join among the task's
+    // branches, whatever git said of it alone, so the conflict is with the
+    // base and that one branch is rebased.
+    let alone = if c.sides.len() == 1 && rt.branches.len() > 1 {
+        &Alone::Conflicts
+    } else {
+        &c.alone
+    };
+    match alone {
         Alone::Clean => return join_or_hold(s, project, rt, key, &c, &note, now),
         Alone::Unknown(git) => {
             let note = format!(
@@ -2909,8 +2941,14 @@ fn rebase_or_hold(
     } else {
         String::new()
     };
+    let holds = match rt.branches.len().saturating_sub(c.sides.len()) {
+        k if k > 0 && c.sides.len() == 1 => format!(
+            " It holds the task's other {k} branches already, so it is the task's work whole: merge it alone, not them."
+        ),
+        _ => String::new(),
+    };
     let brief = format!(
-        "Branch `{branch}` (job {job_id}, commit {short}) is finished work for task {task} ({title}), but it no longer merges onto `{def}`: {files} conflict with what landed on `{def}` after the branch was cut.\n\n\
+        "Branch `{branch}` (job {job_id}, commit {short}) is finished work for task {task} ({title}), but it no longer merges onto `{def}`: {files} conflict with what landed on `{def}` after the branch was cut.{holds}\n\n\
          Start from the current `{def}`{which} and merge the branch into it: `git merge --no-ff {sha}`. {MERGE_RECIPE} \
          Commit on your own branch and leave `{branch}` as it is; the task's pull request opens from your branch once it merges cleanly.\n\n\
          The job's own account of its work:\n\n{result}",
@@ -5024,12 +5062,13 @@ impl From<String> for Rebuild {
 }
 
 /// Rebuilds `head` on `onto`: the branch as the upstream has it, fetched,
-/// its commits past where it forked from `onto.old_below` rebased onto
-/// `onto.sha` in a scratch worktree of the checkout (`git rebase --onto`:
-/// the merge commits that took the stack in go, and so does a patch the
-/// base has already), the upstream's branch pushed there leasing on the
-/// head fetched, and the local branch moved to the result; the worktree
-/// goes whatever happens.
+/// its own history past where it forked from `onto.old_below` built again
+/// on `onto.sha` in a scratch worktree of the checkout - by merging its
+/// merged sides onto the new base (`rebuild_by_merge`), or, when that
+/// cannot be done, by `git rebase --onto` (the merge commits that took the
+/// stack in go, and so does a patch the base has already) - the upstream's
+/// branch pushed there leasing on the head fetched, and the local branch
+/// moved to the result; the worktree goes whatever happens.
 fn rebuild_branch(
     s: &hive_store::Store,
     root: &str,
@@ -5099,7 +5138,25 @@ fn rebuild_branch(
             .map(str::to_string)
             .collect()
     };
-    let mut r = rebase(false);
+    // The branch as it was built: its job branches merged onto the base.
+    // Built so again on the new base, the merge commits - a join's
+    // resolution among them - stay, and the agents' commits are reached
+    // through a merge as they are, never copied under another name
+    // (TASK-151 on 27 November: a rebase replayed the three work commits
+    // one by one into the conflict the join had settled). Only when that
+    // cannot be done - a merged side holds the closed pull request's
+    // commits, or a merge conflicts on the new base - is the branch
+    // rebased as below.
+    let by_merge = rebuild_by_merge(&wt_path, onto, &cut, &was);
+    let mut r = match by_merge {
+        Some(done) => done,
+        None => {
+            let _ = in_wt(&["merge", "--abort"]);
+            let _ = in_wt(&["cherry-pick", "--abort"]);
+            let _ = in_wt(&["checkout", "-q", "-f", "--detach", &was]);
+            rebase(false)
+        }
+    };
     // A branch a join built holds the join's resolutions in merge commits,
     // which a plain rebase drops: it replays the sides one by one into the
     // conflict the join resolved. Such a branch is replayed again with its
@@ -5165,6 +5222,124 @@ fn rebuild_branch(
     push_rev(s, root, up, &tip, head, Some(&was))?;
     let _ = git(&["update-ref", &format!("refs/heads/{head}"), &tip]);
     Ok(Rebuilt { was, tip, own })
+}
+
+/// Builds a branch's own history again on `onto.sha`, the way the task's
+/// branch was built in the first place: walking its first-parent line past
+/// `cut`, each merge's other side is merged onto the new base with the
+/// merge's own message (`git merge --no-ff`), a side already there is
+/// passed over, and a plain commit of the branch itself is picked. Leaves
+/// the worktree on the result and returns git's last word; None when it
+/// cannot be done so - a side holds commits of what is to be dropped
+/// (`onto.old_below` past `onto.sha`), or a merge or a pick conflicts -
+/// and the caller rebases instead.
+fn rebuild_by_merge(
+    wt: &str,
+    onto: &Onto,
+    cut: &str,
+    was: &str,
+) -> Option<hive_hand_core::util::GitResult> {
+    let git = |args: &[&str]| crate::util::git_timeout(wt, Duration::from_secs(300), args);
+    let lines = |args: &[&str]| -> Option<Vec<String>> {
+        let out = git(args);
+        out.ok().then(|| {
+            out.stdout
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+    };
+    let chain = lines(&[
+        "rev-list",
+        "--first-parent",
+        "--reverse",
+        "--parents",
+        &format!("{cut}..{was}"),
+    ])?;
+    // Nothing merged: a rebase does the same.
+    if !chain.iter().any(|l| l.split_whitespace().count() > 2) {
+        return None;
+    }
+    let dropped: std::collections::BTreeSet<String> =
+        lines(&["rev-list", &onto.old_below, &format!("^{}", onto.sha)])?
+            .into_iter()
+            .collect();
+    // The files the dropped commits changed: a resolution of the branch's
+    // own on one of them may hold what is to go.
+    let touched: std::collections::BTreeSet<String> = lines(&[
+        "diff",
+        "--name-only",
+        &format!("{}...{}", onto.sha, onto.old_below),
+    ])?
+    .into_iter()
+    .collect();
+    let mut last = git(&["checkout", "-q", "-f", "--detach", &onto.sha]);
+    if !last.ok() {
+        return None;
+    }
+    let hive = ["-c", "user.name=Hive", "-c", "user.email=hive@localhost"];
+    for line in &chain {
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        let (commit, parents) = (ids[0], &ids[1..]);
+        if parents.len() < 2 {
+            if dropped.contains(commit) {
+                continue;
+            }
+            let mut args = hive.to_vec();
+            args.extend([
+                "cherry-pick",
+                "--allow-empty",
+                "--keep-redundant-commits",
+                commit,
+            ]);
+            last = git(&args);
+            if !last.ok() {
+                return None;
+            }
+            continue;
+        }
+        let message = git(&["log", "-1", "--format=%B", commit]).stdout;
+        for side in &parents[1..] {
+            let new = lines(&["rev-list", side, "^HEAD"])?;
+            if new.is_empty() || new.iter().all(|c| dropped.contains(c)) {
+                continue;
+            }
+            if new.iter().any(|c| dropped.contains(c)) {
+                return None;
+            }
+            let mut args = hive.to_vec();
+            args.extend(["merge", "--no-ff", "-q", "-m", message.trim(), side]);
+            last = git(&args);
+            if !last.ok() {
+                // The conflict the branch's own merge resolved: its
+                // resolution is taken as it is, for files the dropped
+                // commits never touched.
+                let files = lines(&["diff", "--name-only", "--diff-filter=U"])?;
+                if files.is_empty() || files.iter().any(|f| touched.contains(f)) {
+                    return None;
+                }
+                let mut args = vec!["checkout", commit, "--"];
+                args.extend(files.iter().map(String::as_str));
+                if !git(&args).ok() {
+                    return None;
+                }
+                let mut add = vec!["add", "--"];
+                add.extend(files.iter().map(String::as_str));
+                let mut args = hive.to_vec();
+                args.extend(["commit", "-q", "--no-edit"]);
+                if !git(&add).ok() {
+                    return None;
+                }
+                last = git(&args);
+                if !last.ok() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(last)
 }
 
 /// Replays a branch's own change, `cut..was`, onto `onto` as one commit:
@@ -9822,6 +9997,106 @@ exit 0
         assert!(brief.contains("1 more of its branches"), "{brief}");
     }
 
+    /// One branch of a task that holds the others as ancestors - a join's -
+    /// is delivered alone: the build does not merge the originals first and
+    /// meet the conflict the join settled, and when that branch then meets
+    /// the default branch it is one rebase of it, never a join of the
+    /// task's branches or a hold "for you" (TASK-144 on 27 November).
+    #[test]
+    fn a_branch_that_holds_the_task_s_other_branches_is_delivered_alone() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let task = task_with_branches(
+            &s,
+            &proj,
+            &repo,
+            "Add the thing",
+            &["hive/worker/a", "hive/worker/b", "hive/worker/join"],
+        );
+        // `a` and `b` write the same file; the join merged both and settled it.
+        let a_tip = commit_on(&repo, "hive/worker/a", "shared.txt");
+        let b_tip = commit_on(&repo, "hive/worker/b", "shared.txt");
+        run(&repo, &["git", "checkout", "-q", "hive/worker/join"]);
+        run(&repo, &["git", "reset", "-q", "--hard", "main"]);
+        for tip in [&a_tip, &b_tip] {
+            let mut merge = std::process::Command::new("git");
+            merge
+                .args(["merge", "--no-ff", "-q", "-m", "join", tip])
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@x")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@x");
+            let _ = merge.output();
+        }
+        std::fs::write(std::path::Path::new(&repo).join("shared.txt"), "both\n").unwrap();
+        run(&repo, &["git", "add", "-A"]);
+        run(&repo, &["git", "commit", "-q", "-m", "join a and b"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        let join_tip = ref_of(&repo, "refs/heads/hive/worker/join");
+        assert!(is_ancestor(&repo, &a_tip, &join_tip) && is_ancestor(&repo, &b_tip, &join_tip));
+        let join_job = job_row_by_branch(&s, "hive/worker/join");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(!lines.iter().any(|l| l.contains("held")), "{lines:?}");
+        assert_eq!(events(&s, "land.rebase"), 0, "{lines:?}");
+        let head = ref_of(&bare, &format!("refs/heads/{}", task_branch(&task)));
+        // The task branch is the join merged onto main as it is.
+        assert!(is_ancestor(&repo, &join_tip, &head));
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["to"], head);
+
+        // The same task once main moved under the join: the join conflicts
+        // with main, and git reads it as one that merges onto main alone (a
+        // git that misread `merge-tree`, as on 27 November). Its branches
+        // cannot conflict with each other when one holds them all: the one
+        // branch is rebased, never joined or held "for you".
+        let c = Conflict {
+            job: join_job.clone(),
+            branch: "hive/worker/join".into(),
+            sha: join_tip.clone(),
+            files: vec!["shared.txt".into()],
+            base: Base {
+                branch: "main".into(),
+                sha: String::new(),
+                stack_on: 0,
+            },
+            alone: Alone::Clean,
+            sides: vec![2],
+        };
+        let rt = ReadyTask {
+            task: task.clone(),
+            title: "Add the thing".into(),
+            branches: vec![
+                (
+                    job_row_by_branch(&s, "hive/worker/a"),
+                    "hive/worker/a".into(),
+                ),
+                (
+                    job_row_by_branch(&s, "hive/worker/b"),
+                    "hive/worker/b".into(),
+                ),
+                (join_job.clone(), "hive/worker/join".into()),
+            ],
+            open: None,
+            unread: None,
+        };
+        let line = rebase_or_hold(&s, &proj, &rt, "key", c, TEST_NOW);
+        assert!(line.contains("rebases it"), "{line}");
+        let rebase = last_detail(&s, "land.rebase");
+        assert_ne!(rebase["join"], true, "{rebase}");
+        assert_eq!(rebase["job"], join_job);
+        let brief = job_row(&s, rebase["follow_up"].as_str().unwrap()).str("brief");
+        assert!(
+            brief.contains("holds the task's other 2 branches"),
+            "{brief}"
+        );
+    }
+
     /// Branches of one task that each merge onto the base alone but
     /// conflict with each other are one join job's work, even after a
     /// rebase job ran for the task (TASK-129 was held for the owner so).
@@ -10486,7 +10761,7 @@ exit 0
         assert!(
             lines.iter().any(|l| l
                 == &format!(
-                    "task pr proj: #8 rebuilt on main without #7's commits (1 of its own, {dropped} dropped), head now {}; task {second} told",
+                    "task pr proj: #8 rebuilt on main without #7's commits (2 of its own, {dropped} dropped), head now {}; task {second} told",
                     crate::recipe::short(&tip, 12)
                 )),
             "{lines:?}"
@@ -10498,8 +10773,8 @@ exit 0
                 &["git", "rev-list", "--count", &format!("{main}..{tip}")]
             )
             .trim(),
-            "1",
-            "only its own commit on main"
+            "2",
+            "only its own commit on main, merged as it is"
         );
         assert!(
             !crate::util::git_timeout(
@@ -10510,10 +10785,17 @@ exit 0
             .ok(),
             "#7's commits are gone"
         );
+        // The job branch is merged onto main, not copied: its commit is
+        // reached as the worker signed it (TASK-143).
         assert_eq!(
-            run(&repo, &["git", "show", "-s", "--format=%s", &tip]).trim(),
-            run(&repo, &["git", "show", "-s", "--format=%s", &own]).trim(),
-            "the own commit, replayed"
+            run(&repo, &["git", "rev-parse", &format!("{tip}^2")]).trim(),
+            own,
+            "the job branch, merged as it is"
+        );
+        assert_eq!(
+            run(&repo, &["git", "rev-parse", &format!("{tip}^1")]).trim(),
+            main,
+            "onto main"
         );
         assert_eq!(
             ref_of(&repo, &format!("refs/heads/{second_branch}")),
@@ -10525,7 +10807,7 @@ exit 0
         assert_eq!(pr["base"], "main");
         assert_eq!(pr["from"], main);
         assert_eq!(pr["to"], tip);
-        assert_eq!(pr["commits"], 1);
+        assert_eq!(pr["commits"], 2);
         assert_eq!(pr["rebuilt"], true);
         assert_eq!(pr["retargeted_from"], first_branch);
         assert!(pr.get("stack_on").is_none(), "{pr}");
@@ -10664,6 +10946,108 @@ exit 0
         let _ = first;
     }
 
+    /// A stacked task branch is built by merging job branches cut from the
+    /// default branch; when the pull request below closes unmerged, the
+    /// rebuild merges those sides onto the new base again, so the join's
+    /// resolution stays in its merge commit and the agents' commits are
+    /// reached as they are - not replayed one by one into the conflict the
+    /// join settled, nor squashed into one commit under Hive's name
+    /// (TASK-151 on 27 November, TASK-143).
+    #[test]
+    fn a_stacked_pull_request_is_rebuilt_by_merging_its_sides_onto_the_new_base() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let (_first, second, first_head) = stacked_task(&s, &proj, &repo, &bare, &gh);
+        let second_branch = task_branch(&second);
+        let main = bare_ref(&bare, "refs/heads/main");
+        let second_head = bare_ref(&bare, &format!("refs/heads/{second_branch}"));
+        // Two more job branches of the task, cut from main, write the same
+        // file; a join merged them onto #8's head, resolving by hand.
+        run(&repo, &["git", "branch", "-f", "side-x", &main]);
+        run(&repo, &["git", "branch", "-f", "side-y", &main]);
+        let x = commit_on(&repo, "side-x", "joined.txt");
+        let y = commit_on(&repo, "side-y", "joined.txt");
+        run(
+            &repo,
+            &["git", "checkout", "-q", "-B", "join", &second_head],
+        );
+        let merge = |side: &str, msg: &str| {
+            std::process::Command::new("git")
+                .args(["merge", "-q", "--no-ff", "-m", msg, side])
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@x")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@x")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap()
+        };
+        assert!(merge("side-x", "take x").status.success());
+        assert!(
+            !merge("side-y", "take y").status.success(),
+            "the sides must conflict"
+        );
+        std::fs::write(std::path::Path::new(&repo).join("joined.txt"), "x and y\n").unwrap();
+        run(&repo, &["git", "add", "joined.txt"]);
+        run(&repo, &["git", "commit", "-q", "--no-edit"]);
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        run(
+            &repo,
+            &[
+                "git",
+                "push",
+                "-q",
+                "-f",
+                &bare,
+                &format!("join:{second_branch}"),
+            ],
+        );
+
+        gh.set_state(7, "CLOSED");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(events(&s, "land.pr-held"), 0, "{lines:?}");
+        assert_eq!(events(&s, "land.pr-rebuilt"), 1, "{lines:?}");
+        let tip = bare_ref(&bare, &format!("refs/heads/{second_branch}"));
+        assert_eq!(gh.base_of(8), "main");
+        assert_eq!(
+            run(&repo, &["git", "show", &format!("{tip}:joined.txt")]),
+            "x and y\n",
+            "the join's resolution"
+        );
+        for side in [&x, &y, &ref_of(&repo, "refs/heads/hive/worker/c")] {
+            assert!(is_ancestor(&repo, side, &tip), "{side} is reached as it is");
+        }
+        assert!(
+            !is_ancestor(&repo, &first_head, &tip),
+            "#7's commits are gone"
+        );
+        let own = run(
+            &repo,
+            &["git", "rev-list", "--no-merges", &format!("{main}..{tip}")],
+        );
+        assert_eq!(
+            own.lines().count(),
+            3,
+            "the three job commits, no copy: {own}"
+        );
+        let merges = run(
+            &repo,
+            &[
+                "git",
+                "rev-list",
+                "--merges",
+                "--count",
+                &format!("{main}..{tip}"),
+            ],
+        );
+        assert_eq!(merges.trim(), "3", "the merges stay");
+    }
+
     /// A follow-up job on a rebuilt pull request is cut from the rebuilt
     /// head and edits what the first job added; the first job's branch
     /// still holds the commits from before the rebuild. Those are on the
@@ -10683,7 +11067,7 @@ exit 0
         let old_c = ref_of(&repo, "refs/heads/hive/worker/c");
 
         // main moves (another pull request merged), then #7 is closed: #8's
-        // own commit is replayed onto the new main, a new commit.
+        // job branch is merged onto the new main as it is.
         commit_on(&repo, "main", "elsewhere.txt");
         run(&repo, &["git", "push", "-q", "origin", "main"]);
         gh.set_state(7, "CLOSED");
@@ -10693,15 +11077,7 @@ exit 0
             "{lines:?}"
         );
         let rebuilt = bare_ref(&bare, &format!("refs/heads/{second_branch}"));
-        assert!(
-            !crate::util::git_timeout(
-                &repo,
-                Duration::from_secs(10),
-                &["merge-base", "--is-ancestor", &old_c, &rebuilt],
-            )
-            .ok(),
-            "replayed, not kept"
-        );
+        assert!(is_ancestor(&repo, &old_c, &rebuilt), "merged, not copied");
         assert_eq!(
             ref_of(&repo, "refs/heads/hive/worker/c"),
             old_c,
@@ -10734,13 +11110,23 @@ exit 0
             &["git", "merge-base", "--is-ancestor", &d_tip, &pushed],
         );
         assert!(
-            !crate::util::git_timeout(
+            is_ancestor(&repo, &rebuilt, &pushed),
+            "on top of the rebuilt head"
+        );
+        assert_eq!(
+            run(
                 &repo,
-                Duration::from_secs(10),
-                &["merge-base", "--is-ancestor", &old_c, &pushed],
+                &[
+                    "git",
+                    "rev-list",
+                    "--no-merges",
+                    "--count",
+                    &format!("{rebuilt}..{pushed}")
+                ]
             )
-            .ok(),
-            "the commits from before the rebuild are not merged again"
+            .trim(),
+            "1",
+            "the follow-up alone, nothing from before the rebuild merged again"
         );
         assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
     }
