@@ -353,6 +353,11 @@ fn conversation_branches(root: &str, def: &str, now_unix: i64) -> Vec<ChatBranch
         else {
             continue;
         };
+        // What a refused landing kept (`land::refused_work_branch`) is no
+        // conversation's work to deliver: its landing said no.
+        if branch.ends_with(crate::land::REFUSED_SUFFIX) {
+            continue;
+        }
         let cherry =
             crate::util::git_timeout(root, Duration::from_secs(60), &["cherry", def, branch]);
         if !cherry.ok() {

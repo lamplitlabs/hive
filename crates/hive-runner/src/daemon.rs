@@ -903,7 +903,7 @@ pub(crate) fn rentable_jobs(
     let class = crate::class_red::class_of_caps(caps);
     let red = crate::class_red::class_filter_sql(conn, &class, now);
     let (fit, words) = hive_store::needs::sql_fit("j.needs", caps);
-    let (pin, pin_words) = crate::unchecked::pinned_here_sql(local);
+    let (pin, pin_words) = crate::unchecked::pinned_here_sql(conn, local, now);
     let mut vals: Vec<&dyn rusqlite::ToSql> = vec![&since];
     for w in words.iter().chain(&pin_words) {
         vals.push(w);
