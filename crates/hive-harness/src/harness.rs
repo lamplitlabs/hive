@@ -935,11 +935,16 @@ pub enum ChatRequest {
     /// Start a sub-conversation on `text`, titled `title` (empty: from the
     /// text's first line).
     Start { title: String, text: String },
-    /// Send `text` to sub-conversation `id`.
+    /// Send `text` to sub-conversation `id`: into its running turn, read
+    /// before its next step, or as a turn of its own when none runs.
     Send { id: String, text: String },
-    /// Read sub-conversation `id` (its state and what it said), or list
-    /// every sub-conversation when `id` is empty.
+    /// Read sub-conversation `id` (its state, its last steps while a turn
+    /// runs, and what it said), or list every sub-conversation when `id`
+    /// is empty.
     Read { id: String },
+    /// Stop sub-conversation `id`: its turn, its background processes,
+    /// its own sub-conversations; a later `send` reopens it.
+    Stop { id: String },
 }
 
 /// A call the model wants to make that changes the checkout or leaves the
@@ -1056,14 +1061,14 @@ pub fn finish_tool() -> Tool {
 pub fn chat_tool() -> Tool {
     Tool {
         name: CHAT_TOOL.into(),
-        description: "Sub-sessions: a separate agent in a session of its own that the owner can open and steer in the hub, working in your workspace alongside you. `start` gives it a complete brief (it knows nothing of this session) and returns at once with its id; you carry on, and when it finishes its summary arrives here as a message and starts your next turn; you cannot finish until every one you started has reported. `send` steers one that is running or reopens one that finished; `read` shows one's state and replies (no id: lists them all). Use it to split a request with several parts - one sub-session per independent part, running at the same time, each on its own files - and for a part that keeps going while you answer the owner: a long check, a review, a second thing to build. A quick lookup whose answer you need now is the subagent tool instead.".into(),
+        description: "Sub-sessions: a separate agent in a session of its own that the owner can open and steer in the hub, working in your workspace alongside you. `start` gives it a complete brief (it knows nothing of this session) and returns at once with its id; you carry on, and when it finishes its summary arrives here as a message and starts your next turn; you cannot finish until every one you started has reported. `send` steers one: while its turn runs the message reaches it before its next step, marked as yours; a question it waits on takes the message as its answer; one that is idle or finished starts a turn on it. `read` shows one's state, its last steps and when it took them while a turn runs, and its replies (no id: lists them all). `stop` stops one: its turn, the background processes it started, its own sub-sessions; no report follows, and a later `send` reopens it. Use it to split a request with several parts - one sub-session per independent part, running at the same time, each on its own files - and for a part that keeps going while you answer the owner: a long check, a review, a second thing to build. A quick lookup whose answer you need now is the subagent tool instead.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["start", "send", "read"], "description": "start a sub-session, send it a message, or read it"},
+                "action": {"type": "string", "enum": ["start", "send", "read", "stop"], "description": "start a sub-session, send it a message (into its running turn), read it, or stop it"},
                 "text": {"type": "string", "description": "start: the full brief, with the goal, what is already known, and what to report back; send: the message"},
                 "title": {"type": "string", "description": "start: a short title for the hub's list (default: the brief's first line)"},
-                "id": {"type": "string", "description": "send, read: the sub-session's id, as `start` returned it"}
+                "id": {"type": "string", "description": "send, read, stop: the sub-session's id, as `start` returned it"}
             },
             "required": ["action"]
         }),
@@ -3355,6 +3360,10 @@ impl Agent {
             "start" if !text.is_empty() => ChatRequest::Start { title, text },
             "send" if !id.is_empty() && !text.is_empty() => ChatRequest::Send { id, text },
             "read" => ChatRequest::Read { id },
+            "stop" if !id.is_empty() => ChatRequest::Stop { id },
+            "stop" => {
+                return self.tool_error("chat: stop needs id, the sub-session to stop".to_string());
+            }
             "start" => {
                 return self.tool_error(
                     "chat: start needs text, the sub-session's full brief".to_string(),
@@ -3367,7 +3376,7 @@ impl Agent {
             }
             _ => {
                 return self.tool_error(
-                    "chat: action must be start, send or read (a JSON object with a string action)"
+                    "chat: action must be start, send, read or stop (a JSON object with a string action)"
                         .to_string(),
                 );
             }
@@ -3386,6 +3395,7 @@ impl Agent {
             }
             ChatRequest::Read { id } if id.is_empty() => "chat read".to_string(),
             ChatRequest::Read { id } => format!("chat read {id}"),
+            ChatRequest::Stop { id } => format!("chat stop {id}"),
         };
         self.result.steps += 1;
         self.emit(Step {
