@@ -84,7 +84,7 @@ export function Breadcrumbs({ className }: { className?: string }) {
 }
 
 // The desktop top bar (spec "Top bar"): 48 px, sticky, blurred over the
-// page; the breadcrumbs on the left, Ask Hive, the bell, the live dot and
+// page; the breadcrumbs on the left, Ask, the bell, the live dot and
 // the shortcut help on the right. The border shows once the page scrolls.
 export function TopBar({ onHelp }: { onHelp: () => void }) {
   const scrolled = useScrolled();

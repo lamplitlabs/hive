@@ -115,9 +115,7 @@ export function TaskActivityPane({ task, chat, footer, className, jumpOn }: { ta
   if (error && !data)
     return (
       <div className="p-5">
-        <ErrorNotice error={error} onRetry={() => void reload()}>
-          The session didn&apos;t load.
-        </ErrorNotice>
+        <ErrorNotice error={error} what="session" onRetry={() => void reload()} />
       </div>
     );
   if (!data) return <SkeletonRows n={6} className="p-5" />;

@@ -20,3 +20,10 @@ test("workers read as their model and number; codenames, you and the runner as p
   assert.equal(agentName(""), "");
   assert.equal(agentName(undefined), "");
 });
+
+test("a failed load reads one way everywhere (TASK-176)", async () => {
+  const { loadFailed } = await import("./words.ts");
+  assert.equal(loadFailed("HTTP 502", "task list"), "The task list didn't load (HTTP 502). Check that Hive is running, then try again.");
+  assert.equal(loadFailed("timed out."), "This didn't load (timed out). Check that Hive is running, then try again.");
+  assert.equal(loadFailed("", "session list"), "The session list didn't load. Check that Hive is running, then try again.");
+});

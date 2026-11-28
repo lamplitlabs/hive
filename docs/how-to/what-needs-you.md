@@ -27,7 +27,7 @@ what waits for you:
 - **Tasks** has the column **Asked you**: tasks whose lead (the agent that
   owns the project) stopped on a question for you.
 - **Sessions** also has the group **Needs your review**: pull requests
-  handed to you. A session whose agent waits for you sits under **Working**, and
+  handed to you. A session whose agent waits for you sits under **In progress**, and
   its page reads **Asked you** or **Needs a yes**
   ([Work with an agent in a session](sessions.md)).
 

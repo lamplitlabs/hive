@@ -101,8 +101,8 @@ check on the text of each command: a rule, not a barrier
 
 A **job** is one run of an agent. Hive puts its runs into four groups, each
 with a model setting of its own. In **Settings**, under **Harness**, the
-block **Models** has a list for each. A choice is saved as soon as you make
-it.
+block **Models** has a list for each. Pick a model, press **Save** beside
+the list and confirm the change; **Undo** puts the list back.
 
 ![The Harness page of Settings: the model provider, a list for each of the four models, and the limits per run](images/console-settings-harness.webp)
 
@@ -153,8 +153,8 @@ the call. The Anthropic and Gemini providers ignore these settings.
 | `capacity` | **Runs at once on this machine (auto = from its cores and memory)** | `auto` | runs at one time on this machine; `0` keeps it idle | further jobs wait in the queue; while the agents' own jobs fill every slot, one run of your own work may still start |
 
 **Steps per run**, **Minutes per run** and **Model credits per run** are
-under **Settings**, **Harness**, **Limits per run**; a field saves when you
-leave it. The last two rows of the table are under **Settings**, **Limits**,
+under **Settings**, **Harness**, **Limits per run**; type a value, press
+**Save** beside the field and confirm the change. The last two rows of the table are under **Settings**, **Limits**,
 **How much work runs**. From a terminal:
 
 ```bash

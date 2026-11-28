@@ -234,7 +234,7 @@ function ThreadBody({ slug, k, q }: { slug: string; k: string; q: Loaded<ThreadD
   if (error && !data)
     return (
       <PanelState>
-        <ErrorNotice error={error} onRetry={() => void reload()}>{"This thread didn't load (" + error + "). Check that it is on this project's board."}</ErrorNotice>
+        <ErrorNotice error={error} what="thread" onRetry={() => void reload()} />
       </PanelState>
     );
   if (!data)
@@ -294,7 +294,7 @@ function PostBody({ slug, q }: { slug: string; q: Loaded<PostDetail> }) {
   if (error && !p)
     return (
       <PanelState>
-        <ErrorNotice error={error} onRetry={() => void reload()}>{"This post didn't load (" + error + "). It may belong to another project's board; open it from its thread."}</ErrorNotice>
+        <ErrorNotice error={error} what="post" onRetry={() => void reload()} />
       </PanelState>
     );
   if (!p)
