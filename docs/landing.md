@@ -218,8 +218,9 @@ its clone on that commit and commits on top. The landing's identity check
 (ADR-022) then answers only for the commits past the default branch as it
 stands now and past Hive's own `hive/*` branches - never a conversation's
 `hive/chat-*`, which nothing is built on, never a run's kept work
-(`hive/<agent>/<job>-failed`, `-failed-<machine>`, `-unchecked`: commits
-whose check failed, was refused or never ran), and never the branch under
+(`hive/<agent>/<job>-failed`, `-failed-<machine>`, `-unchecked`, and the
+`<branch>-refused` a refused landing keeps its commits on beside the patch:
+commits whose check failed, was refused or never ran), and never the branch under
 check itself. The sibling's commits passed that check when their own branch
 landed, and carry their own run's signature for `hive verify`; the run log
 says `N of the M commit(s) are already on the project's own branches` and
