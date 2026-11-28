@@ -4370,7 +4370,7 @@ fn poll_open(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                 lines.extend(forge_moved_off_stack(
                     s, project, &up, &pr, &state, &listed, now,
                 ));
-                lines.extend(follow_open(s, project, &up, &pr, &state, now))
+                lines.extend(follow_open(s, project, &up, &pr, &state, &listed, now))
             }
             _ => {}
         }
@@ -4494,8 +4494,11 @@ fn forge_moved_off_stack(
 /// once per head sha: a head that conflicts with its base gets the base
 /// merged in and pushed when that merge is clean, else the conflict is
 /// recorded and the origin told; failing checks are recorded and the origin
-/// told. Each follow-up event carries the head sha it was about, so a head
-/// is never acted on twice, and a head the forge has not judged yet
+/// told, and one fix job queued unless the pull request below it fails the
+/// same checks (inherited: only the lowest red pull request gets a job, and
+/// the ones above take its fix in once it is green, [`refresh_inherited`]).
+/// Each follow-up event carries the head sha it was about, so a head is
+/// never acted on twice, and a head the forge has not judged yet
 /// (`UNKNOWN`, or no sha at all from an older gh) waits for the next pass.
 fn follow_open(
     s: &hive_store::Store,
@@ -4503,6 +4506,7 @@ fn follow_open(
     up: &Upstream,
     pr: &Value,
     st: &crate::landing_pr::PrState,
+    listed: &BTreeMap<i64, crate::landing_pr::PrState>,
     now: &str,
 ) -> Vec<String> {
     let slug = project.str("slug");
@@ -4524,14 +4528,162 @@ fn follow_open(
         );
     let checks = !st.failing_checks.is_empty()
         && !followed(&conn, &slug, number, &["land.pr-checks"], &st.head_sha);
+    let cured = if conflict || checks || st.failing_checks.is_empty() {
+        None
+    } else {
+        inherited_cured(&conn, &slug, number, &st.head_sha, listed)
+    };
     drop(conn);
     if conflict {
         lines.push(refresh_pr_branch(s, project, up, pr, st, now));
     }
     if checks {
-        lines.push(note_failing_checks(s, project, up, pr, st, now));
+        let below = below_red(pr, st, listed);
+        lines.push(note_failing_checks(s, project, up, pr, st, below, now));
+    }
+    if let Some(below) = cured {
+        lines.push(refresh_inherited(s, project, up, number, st, below, now));
     }
     lines
+}
+
+/// The pull request `pr` stacks on, when it is open on the forge and fails
+/// every check that fails on `pr`'s head: the red is inherited from it, not
+/// `pr`'s own. Its number and the head the forge judged.
+fn below_red<'a>(
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    listed: &'a BTreeMap<i64, crate::landing_pr::PrState>,
+) -> Option<(i64, &'a crate::landing_pr::PrState)> {
+    let n = pr.get("stack_on").and_then(Value::as_i64).unwrap_or(0);
+    if n == 0 || st.failing_checks.is_empty() {
+        return None;
+    }
+    let below = listed.get(&n).filter(|b| b.state == "OPEN")?;
+    st.failing_checks
+        .iter()
+        .all(|c| below.failing_checks.contains(c))
+        .then_some((n, below))
+}
+
+/// The pull request whose red `number`'s head inherited (the newest
+/// `land.pr-checks` of this head names it, `inherited_from`) once that one
+/// is cured: merged, or open and green at a head other than the red one it
+/// had then (no check failing, none still running). None while it is red
+/// or running, closed unmerged (the stack is rebuilt then, which is a new
+/// head), or once this head was refreshed already.
+fn inherited_cured(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+    head_sha: &str,
+    listed: &BTreeMap<i64, crate::landing_pr::PrState>,
+) -> Option<i64> {
+    if followed(q, slug, number, &["land.pr-refreshed"], head_sha) {
+        return None;
+    }
+    let row = crate::util::query_rows(
+        q,
+        "SELECT detail FROM events WHERE subject = ?1 AND action = 'land.pr-checks' AND json_valid(detail)
+         AND json_extract(detail, '$.number') = ?2 AND json_extract(detail, '$.head_sha') = ?3
+         ORDER BY seq DESC LIMIT 1",
+        &[&slug, &number, &head_sha],
+    )
+    .ok()?
+    .into_iter()
+    .next()?;
+    let d: Value = serde_json::from_str(&row.str("detail")).unwrap_or(Value::Null);
+    let below = d.get("inherited_from").and_then(Value::as_i64).unwrap_or(0);
+    if below == 0 {
+        return None;
+    }
+    let st = listed.get(&below)?;
+    let cured = match st.state.as_str() {
+        "MERGED" => true,
+        "OPEN" => {
+            st.failing_checks.is_empty()
+                && st.pending_checks.is_empty()
+                && !st.head_sha.is_empty()
+                && st.head_sha != field(&d, "below_sha")
+        }
+        _ => false,
+    };
+    cured.then_some(below)
+}
+
+/// The pull request below `number` is green now, and `number`'s head still
+/// shows the red it inherited from it: the forge does not run a pull
+/// request's checks again when its base moves, so its base (as the newest
+/// `land.pr` has it: the pull request below, or the default branch once
+/// that one merged and this was retargeted) is merged into its head and
+/// pushed, as for a conflict (`land.pr-refreshed`, `reason` `checks`), and
+/// the checks run on the new head. A merge that conflicts goes the
+/// conflict's way: recorded and the origin told.
+fn refresh_inherited(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    number: i64,
+    st: &crate::landing_pr::PrState,
+    below: i64,
+    now: &str,
+) -> String {
+    let slug = project.str("slug");
+    let pr = match s
+        .conn()
+        .map_err(|e| e.to_string())
+        .and_then(|c| pr_event(&c, &slug, number))
+    {
+        Ok(Some(pr)) => pr,
+        Ok(None) => return format!("{slug}: pull request #{number} is not known to Hive"),
+        Err(e) => return format!("{slug}: pull request #{number}: {e}"),
+    };
+    let root = project.str("path");
+    let kind = kind_of(&pr);
+    let head = if st.head.is_empty() {
+        field_of(&pr, "head")
+    } else {
+        st.head.clone()
+    };
+    let base = base_branch_of(&pr, up);
+    let short = crate::recipe::short(&st.head_sha, 12);
+    let line = format!(
+        "{kind} pr {slug}: #{number} inherited its failing checks from #{below}, green now"
+    );
+    match merge_base_into_head(s, &root, up, &head, &st.head_sha, base) {
+        Ok(Refreshed::Pushed(tip)) => {
+            let why = json!({"reason": "checks", "below": below});
+            record_refreshed_for(s, project, &pr, &head, &st.head_sha, &tip, base, why, now);
+            format!(
+                "{line}; {base} merged in and pushed, head now {} so the checks run again",
+                crate::recipe::short(&tip, 12)
+            )
+        }
+        Ok(Refreshed::Conflict(files)) => {
+            event(
+                s,
+                now,
+                "land.pr-conflict",
+                &slug,
+                json!({"project": slug, "kind": kind, "number": number, "head": head,
+                    "head_sha": st.head_sha, "base": base, "files": files}),
+            );
+            let files = files.join(", ");
+            let url = field_of(&pr, "url");
+            let told = tell_origin(
+                s,
+                &pr,
+                now,
+                &format!(
+                    "Pull request #{number} ({url}) at {short} carries the failing checks of #{below}, which is green now, \
+                     but {base} does not merge into {head} cleanly: {files}. \
+                     Bring {base} into {head}, resolve the conflicts keeping the intent of both sides, run the project's check and push; the pull request follows the branch."
+                ),
+            );
+            format!("{line}; {base} does not merge in cleanly: {files}{told}")
+        }
+        Err(note) => format!("{line}; not refreshed: {note}"),
+    }
 }
 
 /// Whether one of `actions` was already recorded for pull request `number`
@@ -4575,18 +4727,36 @@ fn record_refreshed(
     base: &str,
     now: &str,
 ) {
+    record_refreshed_for(s, project, pr, head, head_sha, tip, base, json!({}), now);
+}
+
+/// [`record_refreshed`] with what else the `land.pr-refreshed` says: why
+/// the base was merged in when it was not a conflict (`reason` `checks`,
+/// `below`: the pull request whose red the head inherited).
+#[allow(clippy::too_many_arguments)]
+fn record_refreshed_for(
+    s: &hive_store::Store,
+    project: &Row,
+    pr: &Value,
+    head: &str,
+    head_sha: &str,
+    tip: &str,
+    base: &str,
+    why: Value,
+    now: &str,
+) {
     let slug = project.str("slug");
     let root = project.str("path");
     let kind = kind_of(pr);
     let number = number_of(pr);
-    event(
-        s,
-        now,
-        "land.pr-refreshed",
-        &slug,
-        json!({"project": slug, "kind": kind, "number": number, "head": head,
-            "head_sha": head_sha, "new_sha": tip, "base": base}),
-    );
+    let mut refreshed = json!({"project": slug, "kind": kind, "number": number, "head": head,
+        "head_sha": head_sha, "new_sha": tip, "base": base});
+    if let Some(extra) = why.as_object() {
+        for (k, v) in extra {
+            refreshed[k.as_str()] = v.clone();
+        }
+    }
+    event(s, now, "land.pr-refreshed", &slug, refreshed);
     let commits = crate::util::git_timeout(
         &root,
         Duration::from_secs(30),
@@ -4800,16 +4970,32 @@ fn follow_pushed_head(root: &str, up: &Upstream, head: &str, was: &str, tip: &st
     }
 }
 
+/// Fix jobs the delivery queues for the failing checks of one pull request
+/// before it only tells the origin: a fix that left the checks red twice is
+/// not chased by a third (a job per failing run would chase its own pushes).
+const CHECK_FIX_LIMIT: i64 = 2;
+/// Priority of a check's fix job: a reviewer's follow-up's.
+const CHECK_FIX_PRIORITY: i32 = 60;
+
 /// The checks on the pull request's head failed: recorded once for this
-/// head (`land.pr-checks`) and the origin told, so the next job on the work
-/// fixes them. No job is queued here: a new head is judged anew, and a job
-/// per failing run would chase its own pushes.
+/// head (`land.pr-checks`) and the origin told. A red the pull request
+/// inherited from the one it stacks on (`below`, failing the same checks)
+/// is recorded with `inherited_from` and queues nothing: one fix job on the
+/// lowest red pull request serves the stack, and the ones above take it in
+/// once it is green ([`refresh_inherited`]); five stacked pull requests
+/// with one Windows defect cost five fix jobs before this (TASK-189). The
+/// lowest gets one `pr-fix:<slug>:<n>` job (`job` in the event), pushed
+/// onto its head when it finishes whatever else its task waits for, up to
+/// [`CHECK_FIX_LIMIT`] per pull request; a conversation's or an
+/// experiment's pull request gets none (its agent, or its lane, owns it).
+#[allow(clippy::too_many_arguments)]
 fn note_failing_checks(
     s: &hive_store::Store,
     project: &Row,
     up: &Upstream,
     pr: &Value,
     st: &crate::landing_pr::PrState,
+    below: Option<(i64, &crate::landing_pr::PrState)>,
     now: &str,
 ) -> String {
     let slug = project.str("slug");
@@ -4822,25 +5008,139 @@ fn note_failing_checks(
     };
     let url = field_of(pr, "url");
     let short = crate::recipe::short(&st.head_sha, 12);
-    event(
-        s,
-        now,
-        "land.pr-checks",
-        &slug,
-        json!({"project": slug, "kind": kind, "number": number, "head": head,
-            "head_sha": st.head_sha, "base": base_branch_of(pr, up), "checks": st.failing_checks}),
-    );
     let names = st.failing_checks.join(", ");
+    let mut detail = json!({"project": slug, "kind": kind, "number": number, "head": head,
+        "head_sha": st.head_sha, "base": base_branch_of(pr, up), "checks": st.failing_checks});
+    if let Some((n, b)) = below {
+        detail["inherited_from"] = json!(n);
+        detail["below_sha"] = json!(b.head_sha);
+        event(s, now, "land.pr-checks", &slug, detail);
+        let told = tell_origin(
+            s,
+            pr,
+            now,
+            &format!(
+                "Checks are failing on pull request #{number} ({url}) at {short}: {names}. \
+                 They fail the same way on pull request #{n}, which this one stacks on: the failure is inherited, not this work's. \
+                 Plan no fix here: the fix goes onto #{n}, and once #{n} is green Hive merges it into {head} and pushes, so the checks run again."
+            ),
+        );
+        return format!(
+            "{kind} pr {slug}: #{number} checks failing at {short}: {names}; inherited from #{n}, no job{told}"
+        );
+    }
+    let job = if stacks(pr) && field(pr, "conversation").is_empty() {
+        queue_check_fix(s, &slug, pr, st, &head)
+    } else {
+        Err(String::new())
+    };
+    let job_note = match &job {
+        Ok(id) => {
+            detail["job"] = json!(id);
+            format!(" Fix job {id} is queued for it on {head}; plan no other.")
+        }
+        Err(why) if why.is_empty() => {
+            format!(
+                " A fix on {head} is the next job on this work; the pull request follows the branch."
+            )
+        }
+        Err(why) => format!(
+            " {why} A fix on {head} is the next job on this work; the pull request follows the branch."
+        ),
+    };
+    event(s, now, "land.pr-checks", &slug, detail);
     let told = tell_origin(
         s,
         pr,
         now,
         &format!(
-            "Checks are failing on pull request #{number} ({url}) at {short}: {names}. \
-             A fix on {head} is the next job on this work; the pull request follows the branch."
+            "Checks are failing on pull request #{number} ({url}) at {short}: {names}.{job_note}"
         ),
     );
-    format!("{kind} pr {slug}: #{number} checks failing at {short}: {names}{told}")
+    let queued = match &job {
+        Ok(id) => format!("; fix job {id} queued"),
+        Err(_) => String::new(),
+    };
+    format!("{kind} pr {slug}: #{number} checks failing at {short}: {names}{queued}{told}")
+}
+
+/// Queues the fix job for the failing checks of the lowest red pull
+/// request: `improve` on `pr-fix:<slug>:<n>`, so its branch goes onto the
+/// pull request's head on its own (`deliver_fix`). One already queued or
+/// running for the pull request (a reviewer's follow-up too) is that job.
+/// `Err` with the words for the origin when none is queued.
+fn queue_check_fix(
+    s: &hive_store::Store,
+    slug: &str,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    head: &str,
+) -> Result<String, String> {
+    let number = number_of(pr);
+    let source = format!("{}{slug}:{number}", crate::review::FIX_SOURCE_PREFIX);
+    let conn = s
+        .conn()
+        .map_err(|e| format!("No fix job was queued: {e}."))?;
+    let open = crate::util::query_rows(
+        &conn,
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        &[&slug, &source],
+    )
+    .unwrap_or_default();
+    if let Some(row) = open.first() {
+        return Ok(row.str("id"));
+    }
+    let queued = crate::util::query_rows(
+        &conn,
+        "SELECT COUNT(DISTINCT json_extract(detail, '$.job')) AS n FROM events WHERE subject = ? AND action = 'land.pr-checks' AND json_valid(detail)
+         AND json_extract(detail, '$.number') = ? AND COALESCE(json_extract(detail, '$.job'), '') != ''",
+        &[&slug, &number],
+    )
+    .unwrap_or_default()
+    .first()
+    .map(|r| i64::from(r.int("n")))
+    .unwrap_or(0);
+    drop(conn);
+    if queued >= CHECK_FIX_LIMIT {
+        return Err(format!(
+            "Hive queued {queued} fix jobs for the checks of this pull request already and queues no more."
+        ));
+    }
+    let url = field_of(pr, "url");
+    let title = field(pr, "title");
+    let names = st.failing_checks.join(", ");
+    let short = crate::recipe::short(&st.head_sha, 12);
+    let brief = format!(
+        "Run `hive review checkout {number}` first so your work sits on the pull request's head.\n\n\
+         The checks of pull request #{number} ({url}){} fail at {short}: {names}. \
+         The pull requests stacked on it fail the same way and get nothing of their own: fix it here, once, and Hive merges this head into them and pushes, so their checks run again.\n\n\
+         Reproduce the failure with the project's check (or the failing check's own command when it names a platform or a target), \
+         make the smallest fix on top of the pull request's head (`{}` after the checkout), run the project's check, and commit. \
+         Do not rewrite the pull request's history and do not widen its scope; the branch is pushed onto {head} when you finish.",
+        if title.is_empty() {
+            String::new()
+        } else {
+            format!(" - {title} -")
+        },
+        crate::review::review_branch(number),
+    );
+    let (job, _) = crate::jobs::add_job(
+        s,
+        slug.to_string(),
+        "improve".into(),
+        crate::util::trunc(
+            &format!("Make the checks of PR #{number} green: {names}"),
+            160,
+        ),
+        brief,
+        1,
+        CHECK_FIX_PRIORITY,
+        source,
+        ACTOR.into(),
+        true,
+    )
+    .map_err(|e| format!("No fix job could be queued: {e}."))?;
+    Ok(job.str("id"))
 }
 
 /// Tells the pull request's origin what stands in its way: a task through
@@ -7023,6 +7323,21 @@ mod tests {
         tip
     }
 
+    /// The ids of the jobs fixing pull request `n`'s failing checks
+    /// (`pr-fix:proj:<n>`), oldest first.
+    fn fix_jobs(s: &hive_store::Store, n: i64) -> Vec<String> {
+        let conn = s.conn().expect("conn");
+        crate::util::query_rows(
+            &conn,
+            "SELECT id FROM jobs WHERE source = ? ORDER BY created_at, id",
+            &[&format!("pr-fix:proj:{n}")],
+        )
+        .expect("fix jobs")
+        .iter()
+        .map(|r| r.str("id"))
+        .collect()
+    }
+
     /// The messages on `task` whose body has `like` in it.
     fn task_messages(s: &hive_store::Store, task: &str, like: &str) -> i32 {
         count(
@@ -7213,10 +7528,13 @@ mod tests {
             ]),
         );
         let lines = tend_proj(&s, &proj, TEST_NOW);
+        let fix = fix_jobs(&s, 7);
+        assert_eq!(fix.len(), 1, "one fix job for the red check");
         assert!(
             lines.iter().any(|l| l.contains(&format!(
-                "task pr proj: #7 checks failing at {}: build, ci/smoke; task {task} told",
-                crate::recipe::short(&first, 12)
+                "task pr proj: #7 checks failing at {}: build, ci/smoke; fix job {} queued; task {task} told",
+                crate::recipe::short(&first, 12),
+                fix[0]
             ))),
             "{lines:?}"
         );
@@ -7226,6 +7544,11 @@ mod tests {
         assert_eq!(checks["number"], 7);
         assert_eq!(checks["head_sha"], first);
         assert_eq!(checks["checks"], json!(["build", "ci/smoke"]));
+        assert_eq!(checks["job"], fix[0]);
+        assert_eq!(
+            task_messages(&s, &task, &format!("Fix job {} is queued", fix[0])),
+            1
+        );
         assert_eq!(
             task_messages(&s, &task, "Checks are failing on pull request #7"),
             1
@@ -7257,6 +7580,12 @@ mod tests {
         );
         assert_eq!(events(&s, "land.pr-checks"), 2);
         assert_eq!(last_detail(&s, "land.pr-checks")["head_sha"], second);
+        assert_eq!(
+            fix_jobs(&s, 7),
+            fix,
+            "the fix still queued serves the new head too"
+        );
+        assert_eq!(last_detail(&s, "land.pr-checks")["job"], fix[0]);
         assert_eq!(
             task_messages(&s, &task, "Checks are failing on pull request #7"),
             2
@@ -11476,6 +11805,167 @@ exit 0
         assert_eq!(pr["from"], first_head, "counted from the base, not main");
         assert!(tend_proj(s, proj, TEST_NOW).is_empty());
         (first, second, first_head)
+    }
+
+    #[test]
+    fn a_three_pull_request_stack_with_one_red_check_gets_one_fix_job_and_a_refresh() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let (first, second, _) = stacked_task(&s, &proj, &repo, &bare, &gh);
+        let third = task_with_branches(&s, &proj, &repo, "Add a third thing", &["hive/worker/d"]);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{third}: #9 opened on #8 https"))),
+            "{lines:?}"
+        );
+        assert_eq!(gh.base_of(9), task_branch(&second));
+        let queued = "SELECT COUNT(*) AS n FROM jobs WHERE project = 'proj' AND status = 'queued'";
+        let before = count(&s, queued, &[]);
+
+        // One defect at the bottom (#7) fails the same check on all three:
+        // one fix job, on #7; #8 and #9 inherited it and get none.
+        let red = json!([{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}]);
+        for n in [7, 8, 9] {
+            gh.set_checks(n, &red);
+        }
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let fix = fix_jobs(&s, 7);
+        assert_eq!(fix.len(), 1, "{lines:?}");
+        assert!(fix_jobs(&s, 8).is_empty() && fix_jobs(&s, 9).is_empty());
+        assert_eq!(
+            count(&s, queued, &[]),
+            before + 1,
+            "one job in all: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("#7 checks failing")
+                && l.contains(&format!("fix job {} queued", fix[0]))),
+            "{lines:?}"
+        );
+        for (n, below) in [(8, 7), (9, 8)] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains(&format!("#{n} checks failing"))
+                        && l.contains(&format!("inherited from #{below}, no job"))),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(events(&s, "land.pr-checks"), 3);
+        let conn = s.conn().expect("conn");
+        let checks: BTreeMap<i64, Value> = crate::util::query_rows(
+            &conn,
+            "SELECT detail FROM events WHERE action = 'land.pr-checks' ORDER BY seq",
+            &[],
+        )
+        .expect("checks")
+        .iter()
+        .map(|r| serde_json::from_str::<Value>(&r.str("detail")).expect("detail"))
+        .map(|d| (d["number"].as_i64().unwrap_or(0), d))
+        .collect();
+        drop(conn);
+        assert_eq!(checks[&7]["job"], fix[0]);
+        assert!(checks[&7].get("inherited_from").is_none());
+        assert_eq!(checks[&8]["inherited_from"], 7);
+        assert_eq!(checks[&9]["inherited_from"], 8);
+        assert!(checks[&8].get("job").is_none() && checks[&9].get("job").is_none());
+        assert_eq!(
+            task_messages(&s, &first, "Checks are failing on pull request #7"),
+            1
+        );
+        assert_eq!(task_messages(&s, &second, "inherited"), 1);
+        assert_eq!(task_messages(&s, &third, "inherited"), 1);
+
+        // Nothing more while the bottom is red.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(fix_jobs(&s, 7), fix);
+        assert_eq!(events(&s, "land.pr-refreshed"), 0);
+
+        // The fix lands on #7's head and its checks pass: #8 gets #7's head
+        // merged in and pushed, so its checks run again; #9 waits for #8.
+        let head7 = task_branch(&first);
+        run(
+            &repo,
+            &[
+                "git",
+                "branch",
+                "fix7",
+                &bare_ref(&bare, &format!("refs/heads/{head7}")),
+            ],
+        );
+        let fixed = commit_on(&repo, "fix7", "fix.txt");
+        run(
+            &repo,
+            &["git", "push", "-q", &bare, &format!("fix7:{head7}")],
+        );
+        run(&repo, &["git", "branch", "-D", "fix7"]);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}]),
+        );
+        let head8 = task_branch(&second);
+        let red8 = bare_ref(&bare, &format!("refs/heads/{head8}"));
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(
+                |l| l.contains("#8 inherited its failing checks from #7, green now")
+                    && l.contains("merged in and pushed")
+            ),
+            "{lines:?}"
+        );
+        let new8 = bare_ref(&bare, &format!("refs/heads/{head8}"));
+        assert_ne!(new8, red8);
+        run(
+            &repo,
+            &[
+                "git",
+                "fetch",
+                "-q",
+                &bare,
+                &format!("{head8}:refs/test/new8"),
+            ],
+        );
+        run(
+            &repo,
+            &["git", "merge-base", "--is-ancestor", &fixed, &new8],
+        );
+        run(&repo, &["git", "merge-base", "--is-ancestor", &red8, &new8]);
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        let refreshed = last_detail(&s, "land.pr-refreshed");
+        assert_eq!(refreshed["number"], 8);
+        assert_eq!(refreshed["reason"], "checks");
+        assert_eq!(refreshed["below"], 7);
+        assert_eq!(refreshed["head_sha"], red8);
+        assert_eq!(refreshed["new_sha"], new8);
+        assert_eq!(fix_jobs(&s, 7), fix, "still the one job");
+        assert_eq!(count(&s, queued, &[]), before + 1);
+
+        // #8's checks rerun green: #9 is refreshed the same way, once.
+        gh.set_checks(
+            8,
+            &json!([{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}]),
+        );
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(
+                |l| l.contains("#9 inherited its failing checks from #8, green now")
+                    && l.contains("merged in and pushed")
+            ),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-refreshed"), 2);
+        let refreshed = last_detail(&s, "land.pr-refreshed");
+        assert_eq!(refreshed["number"], 9);
+        assert_eq!(refreshed["below"], 8);
+        assert!(fix_jobs(&s, 8).is_empty() && fix_jobs(&s, 9).is_empty());
+        assert_eq!(count(&s, queued, &[]), before + 1, "one job in all");
     }
 
     #[test]
