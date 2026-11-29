@@ -122,6 +122,12 @@ if [ "$sub" = deploy ]; then
   if [ "$left" -gt 0 ]; then
     echo $((left - 1)) > "$STUB/deploy-fails"
     echo "vercel deploy: failed on purpose"
+    # As the real CLI fails: one line says why, then the same error with
+    # its stack for every file still waiting.
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+      echo "Error: Upload aborted"
+      echo "    at uploadList.<computed>.retries (file:///snapshot/chunk.js:26:25788)"
+    done
     exit 1
   fi
   if [ ! -f "$STUB/unreached" ]; then
@@ -330,7 +336,7 @@ check "behind: main is deployed, in order, with the CLI the workflow pins" 0 "sh
   '[ "$order" = "vercel whoami,vercel link,npm ci,npm run,vercel pull,vercel build,vercel deploy," ]' \
   'grep -q "^npx --yes vercel@9.9.9 link --yes --project hive --scope lamplitlabs$" "$stub/calls"' \
   'grep -q "^npx --yes vercel@9.9.9 pull --yes --environment=production$" "$stub/calls"' \
-  'grep -q "^npx --yes vercel@9.9.9 deploy --prebuilt --prod$" "$stub/calls"' \
+  'grep -q "^npx --yes vercel@9.9.9 deploy --prebuilt --prod --archive=tgz$" "$stub/calls"' \
   'grep -q "^$c3 at " "$state/deployed"' \
   '[ -f "$stub/tree-at-build" ] && [ ! -s "$stub/tree-at-build" ]' \
   '[ ! -s "$stub/env-seen" ]' \
@@ -406,7 +412,7 @@ g commit --quiet -am "a quoted pin with a comment"
 g update-ref refs/remotes/origin/main HEAD
 run
 check "a quoted pin with a comment is read as the version" 0 "now, read back" \
-  'grep -q "^npx --yes vercel@8.8.8 deploy --prebuilt --prod$" "$stub/calls"'
+  'grep -q "^npx --yes vercel@8.8.8 deploy --prebuilt --prod --archive=tgz$" "$stub/calls"'
 
 fresh 200 "$c1"
 printf 'env:\n  VERCEL_CLI: latest\n' > "$repo/.github/workflows/deploy-site.yml"
@@ -414,7 +420,7 @@ g commit --quiet -am "a pin that is no version"
 g update-ref refs/remotes/origin/main HEAD
 run
 check "a pin that is no version: the built-in one, and it says so" 0 "could not be read" \
-  'grep -q "^npx --yes vercel@65.14.0 deploy --prebuilt --prod$" "$stub/calls"'
+  'grep -q "^npx --yes vercel@65.14.0 deploy --prebuilt --prod --archive=tgz$" "$stub/calls"'
 
 # What it refuses to deploy, and where.
 
@@ -552,6 +558,9 @@ echo 9 > "$stub/deploy-fails"
 run
 check "the upload fails three times: a note the first time" 0 "the upload failed three times" \
   '[ "$(deploys)" = 3 ]' '[ ! -f "$state/deployed" ]'
+check "a failed upload shows why, each line once and no stack" 0 "failed on purpose" \
+  '[ "$(printf "%s\n" "$out" | grep -c "^Error: Upload aborted$")" = 3 ]' \
+  '! printf "%s\n" "$out" | grep -q "^[[:space:]]*at "'
 run
 check "and red the second time" 1 "the upload failed three times" '[ "$(deploys)" = 6 ]'
 

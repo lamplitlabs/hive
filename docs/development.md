@@ -183,8 +183,11 @@ place of the token. In `web/site` of a clean checkout of `main` that
 passes `npm run check`, set `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` to the
 team's and the project's ids, then run
 `npx vercel pull --yes --environment=production`, `npx vercel build --prod`
-and `npx vercel deploy --prebuilt --prod`. What is uploaded is the build's
-output, not the source.
+and `npx vercel deploy --prebuilt --prod --archive=tgz`. What is uploaded is the build's
+output, not the source. `--archive=tgz` sends that output as one archive:
+without it every file of the build is one upload, and Vercel allows the
+Hobby plan 5,000 uploads a day (`api-upload-free`, counted for the whole
+team, all its projects). Past that, every upload ends in "Upload aborted".
 
 **The site follows main by itself** on a hub whose owner is signed in to
 Vercel (`npx vercel login`) with access to the project. The check
@@ -201,7 +204,8 @@ It deploys `main` in three cases: those paths changed since the commit
 there; the commit there is not on `main`, because someone deployed a
 branch; or this site is there without a `commit.txt`, from a build before
 the check existed. A deploy is the installer's own test when the installer
-changed, `npm run check`, and the three commands above, in the runner's
+changed, `npm run check`, and the three commands above (the upload as one
+archive), in the runner's
 fresh worktree of `main`. Then `/commit.txt` and `/install.sh` are read
 back from the public address.
 
@@ -223,7 +227,8 @@ back from the public address.
   queues one job with the end of the output. Failures are: `npm run check`
   or the installer's test fails on `main`; the build or the upload fails;
   the address still shows another commit, or another installer,
-  afterwards.
+  afterwards. A failed upload shows each line the CLI printed once and
+  without stack frames, so the line that says why is in the job's tail.
 - An address that does not answer, or that answers with another site, is a
   note and not a failure: no commit can fix it. After twelve runs in a row
   without an answer, six hours, the check is red on a machine that
