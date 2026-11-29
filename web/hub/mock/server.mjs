@@ -20,7 +20,11 @@ import { createAutomationsMock } from "./automations.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "api");
+// MOCK_API names another folder of fixtures with the same layout: the console's
+// pictures are taken from a pinned copy of api/ (scripts/console-pictures.mjs).
+const root = process.env.MOCK_API
+  ? normalize(process.env.MOCK_API)
+  : join(dirname(fileURLToPath(import.meta.url)), "api");
 // The job artifact folders under root/jobs/<id>/artifacts, read on demand.
 const jobArtifacts = createJobArtifactsMock({ root });
 const port = Number(process.env.HIVE_HUB_PORT ?? 8787);
@@ -204,6 +208,16 @@ async function init() {
   const suggestions = (await loadJson("suggested.json")).suggestions;
   state.messages = (await loadJson("messages.json")).messages;
   state.compute = await loadJson("compute.json");
+  // A queued job a rented Linux machine cannot run (the rent dialog's preview, TASK-165 item 3).
+  state.jobs = [{ id: "job-20260901T201500Z-a1b2c3", project: "demo-app", status: "queued", needs: "macos,xcode" }];
+  // Two of today's requests a limit refused (TASK-165 item 4), so Settings offers them again.
+  for (const [id, project, by, hours, reason] of [
+    ["CR-004", "demo-lib", "demo-lib-lead", 6, "nightly fuzzing run"],
+    ["CR-005", "demo-app", "nova-12", 4, "full test matrix before the release"],
+  ]) {
+    const limit_hit = { setting: "compute.max_hours_per_day", limit: 12, used: 10, asks: hours, raise_to: 10 + hours };
+    state.compute.requests.push({ id, project, requested_by: by, size: "Standard_B2ms", hours, reason, status: "failed", decided_by: "hive", executor: "", note: mockLimitWords(limit_hit), at: now(), updated_at: now(), limit_hit });
+  }
   state.settings = await loadJson("settings.json");
   state.harness = await loadJson("harness.json");
   state.harnessModels = await loadJson("harness/models.json");
@@ -2508,9 +2522,25 @@ async function handle(req, res) {
       return send(res, 200, { project: body.project, needs: p?.needs || "" });
     }
     if (segs[0] === "compute" && segs.length === 2 && segs[1] === "refile-today") {
+      // TASK-184 item e: only the listed ids (none: every one refused today), newest first; a
+      // failure is named beside the ones filed.
+      if (body.ids !== undefined && !(Array.isArray(body.ids) && body.ids.every((x) => typeof x === "string")))
+        return fail(res, 400, "Invalid ids", "ids must be a list of request ids.", "Send the ids the offer listed.");
       const filed = [];
-      for (const r of state.compute.requests.filter((x) => x.limit_hit)) filed.push(mockRefile(r, false).id);
-      return send(res, 200, { filed });
+      const requests = [];
+      const failed = [];
+      const refused = state.compute.requests.filter((x) => x.limit_hit).reverse();
+      const pick = body.ids === undefined ? refused : body.ids.map((id) => refused.find((x) => x.id === id) || { id, missing: true });
+      for (const r of pick) {
+        if (r.missing) {
+          failed.push({ id: r.id, error: "Compute request " + r.id + " was not refused by a limit today" });
+          continue;
+        }
+        const n = mockRefile(r, false);
+        filed.push(n.id);
+        requests.push({ from: r.id, request: n });
+      }
+      return send(res, 200, { filed, requests, failed });
     }
     if (segs[0] === "compute" && segs.length === 3 && (segs[2] === "rent" || segs[2] === "keep-off")) {
       const r = state.compute.requests.find((x) => x.id === segs[1]);
@@ -2979,6 +3009,13 @@ async function handle(req, res) {
             "reason must be a non-empty string.",
             "Send a JSON object with a valid reason.",
           );
+        // One request asks for 1 to 24 hours, as hive_tasks::request_compute; nothing is raised
+        // for a request that is refused (TASK-184 item c).
+        const askHours = Number(body.hours ?? 4);
+        if (!Number.isInteger(askHours) || askHours < 1)
+          return fail(res, 400, "Invalid hours", "hours must be a whole number of hours, at least 1.", "Send a JSON object with a valid hours.");
+        if (askHours > 24)
+          return fail(res, 400, askHours + " hours is more than one request may ask (24)", "a request asks for at most compute.max_hours_per_day (24) and never more than 24", "ask for 24 hours or fewer");
         // Rent it and raise the limit to N (TASK-165): the limit the request passes goes up.
         if (body.raise === true) {
           const hit = mockLimitHit(Number(body.hours) || 4);
@@ -5992,15 +6029,20 @@ function mockRentalPreview(project, hours) {
   const needs = blocked.map((b) => b.project + " needs " + b.missing.join(", ")).join("; ");
   const fit_words = fits > 0 ? fits + " waiting job(s) can run on it" : blocked.length ? "No waiting job can run on this machine: " + needs : "No job is waiting now";
   const p = state.projects.find((x) => x.slug === project);
-  const os_needs = String(p?.needs || "").split(",").filter((w) => w === "macos" || w === "windows");
+  // A project whose list file sets its needs (`needs_file`, TASK-184 item d) is not offered
+  // the Linux answer: the next read of the file would undo it.
+  const needs_file = p?.needs_file || "";
+  const os_needs = needs_file ? [] : String(p?.needs || "").split(",").filter((w) => w === "macos" || w === "windows");
   const limit = mockLimitHit(hours);
+  const words = os_needs.join(", ");
   return {
-    fit: { fits, waiting: jobs.length, blocked },
+    fit: { fits, waiting: jobs.length, blocked: blocked.map((b) => ({ ...b, red_on: "" })) },
     fit_words,
     limit,
     limit_words: mockLimitWords(limit),
     os_needs,
-    linux_risk: os_needs.length ? project + "'s jobs then run on Linux machines too: work that only builds or passes its check on " + os_needs.join(", ") + " fails there and lands nothing" : "",
+    linux_risk: os_needs.length ? project + "'s jobs then run on every Linux machine, and stay so after this one is released - nothing puts " + words + " back by itself: work that only builds or passes its check on " + words + " fails there and lands nothing. Set it back under Runs on, on the project's page" : "",
+    needs_file,
   };
 }
 

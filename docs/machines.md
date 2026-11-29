@@ -268,7 +268,15 @@ run of Hive's - a console conversation's agent, a job's worker, a schedule's
 script, a harness session (`HIVE_CONVERSATION`, `HIVE_JOB`, `HIVE_SCHEDULE`
 or `HIVE_HARNESS` set), even one typed `--agent human` - is filed under that
 run's name, never as yours, and its `hive compute approve` is not your
-approval. An agent's or the daemon's request stays capped. `0` is a limit of nothing - Hive rents nothing
+approval; the `hive compute approve CR-012` hint is printed to you alone,
+and only when a limit held the request. Every other shell on this machine is
+taken as you: a terminal, a script, or an assistant run outside Hive (no
+`HIVE_*` run variable set) is the owner here, and so is every write the
+console takes on this machine's loopback address - the console asks no
+passkey there. Only the hosted front tells the owner's passkey from a
+member's. An approve dialog says that approving rents past a limit when the
+request passes one, never "within the limits", and reads a lifted limit as
+`no limit`. An agent's or the daemon's request stays capped. `0` is a limit of nothing - Hive rents nothing
 by itself, your own requests still go through - and `none` (also `off` or
 `unlimited`; **No limit** beside the field in Settings) lifts the limit
 altogether; `hive compute list` prints `none` for it. Each field says what
@@ -285,8 +293,18 @@ machine: brain needs macos`, and then asks **Do not rent** (recommended),
 **Rent it anyway**, or **Let project jobs run on Linux** - which drops the
 OS word from the project's needs and its queued jobs, with the risk named:
 work that only builds or passes its check on macOS fails on Linux and lands
-nothing, and a `needs:` line in the project's `.hive/hive.yaml` sets it
-back when it changes.
+nothing, and the change outlasts the rental - nothing puts the word back
+when the machine is released; set it back under **Runs on** on the
+project's page. When the project's `.hive/hive.yaml` has a `needs:` line,
+the answer is not offered - the next read of the file would undo it - and
+the dialog names the file instead. A project whose check is red on the base
+on Linux machines is named as blocked too (`demo's check is red on
+linux/amd64 machines`): the lease gives such a machine none of its code
+jobs. The button that files stays off until the preview has arrived and
+its questions are answered, so nothing is filed before you were asked; if
+the preview cannot be read, the dialog says so and offers **Try again**.
+The request is filed first, then the needs are changed: a request the brain
+refuses (more than 24 hours, the form's most too) changes nothing.
 
 An agent's or the daemon's request a limit refuses is not a failure. Its row
 reads `Not rented: today's limit of 24 hours is used (12 used, this asks
@@ -296,12 +314,23 @@ this asks 1 more)`) under **Waiting for you**, with the same three answers;
 and hours (`POST /api/v1/compute/CR-012/rent`, `{"raise": true}` to raise
 the limit as well), **Do not rent** ends the question (`.../keep-off`).
 After a limit change, Settings offers to rent the requests a limit refused
-today (`POST /api/v1/compute/refile-today`). A raised limit is written only
+today, each listed with its machine size, hours, who asked and the project
+(`POST /api/v1/compute/refile-today` with `{"ids": [...]}`, the ones listed;
+the answer names each new request beside the one it stands for, and any
+that failed by id). A raised limit is written only
 once the request was filed; a request refused before that leaves the limit
 as it was. Through the hosted front these writes - `rent`, `approve`,
 `refile-today`, and the rent dialog's `{"raise": true}` - take the team
 owner's passkey; a member who is not the owner gets 403, and a member's own
-**Extra machine** over a limit waits for the owner's approval.
+**Extra machine** over a limit waits for the owner's approval. A stored
+limit below 0 (only a direct write to the store makes one) reads as `0`,
+never as no limit. While the daemon runs another build than the console,
+**Extra machine** past a limit, or with a limit set to `none` - and so
+**Rent it anyway**, **Approve** and **Rent them now** - is refused before
+anything is written ("The daemon must run this build first"): an older
+daemon fails such a request with `cap: ...` or reads `none` as 0. Restart
+Hive and ask again. The Machines page reads every refused request's limit
+in one query.
 
 A rented machine released unused says why in its row and on the Machines
 page: `Released after 30 idle minutes: no waiting job could run there

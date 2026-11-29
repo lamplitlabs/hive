@@ -26,6 +26,7 @@ import { questionAnswers, type QuestionAnswers } from "@/lib/owner-questions";
 import { useApi } from "@/lib/use-api";
 import { agentName } from "@/lib/words";
 import { cn } from "@/lib/utils";
+import { approveWords, capsUseLine, limitHitOf } from "@/components/compute/compute-state";
 import { forYouRows, HARD_STOP_LABEL, hardStopRows, hardStopWords, type ForYouRow } from "./asks-state";
 import { rowHref } from "./row-href";
 import { GoalProposalCard, GoalProposalRowActions } from "@/components/project/goal-proposal";
@@ -346,8 +347,8 @@ function ComputeActions({ r, caps, register }: { r: ReturnType<typeof useInbox>[
         description={
           <span>
             {agentName(r.requested_by)} asks for one extra machine ({r.size}) for {plural(r.hours, "hour")}
-            {r.reason ? <>: &ldquo;{r.reason.trim()}&rdquo;</> : null}. {caps ? caps.vms_now + " of " + caps.max_vms + " extra machines are in use, " + caps.hours_today + " of " + plural(caps.max_hours_per_day, "hour") + " used today. " : ""}
-            {approve ? "Hive starts it within the limits you set, and removes it when the time is up." : "The agent sees your answer the next time it checks."}
+            {r.reason ? <>: &ldquo;{r.reason.trim()}&rdquo;</> : null}. {caps ? capsUseLine(caps) + " " : ""}
+            {approve ? approveWords(caps ? limitHitOf(caps, r.hours) : null) : "The agent sees your answer the next time it checks."}
           </span>
         }
         action={spec.action}

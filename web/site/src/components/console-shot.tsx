@@ -2,24 +2,31 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CSSProperties, ReactNode } from "react";
 import { Maximize2Icon } from "lucide-react";
-import { docsRoot } from "@/lib/docs";
 import { IMAGE_HEADER_BYTES, imageSize } from "@/lib/image-size";
 import type { ImageSize } from "@/lib/image-size";
-import { docMediaPath } from "@/lib/markdown";
 
-/** The pictures of the console are the docs' own: docs/how-to/images/, which the build copies into the export. */
-const SHOTS_DIR = "how-to/images";
+/**
+ * The pictures of the console the landing page shows: its own copies, in
+ * public/console/, of the 1440 by 900 screens its crops (HERO and STORY in
+ * app/page.tsx) were measured on. The docs' pictures (docs/how-to/images/) are
+ * cut to what each docs page talks about by web/hub/scripts/console-pictures.mjs
+ * and no longer have that shape, so a retake of them never moves a crop here.
+ */
+const SHOTS_DIR = "console";
 
-/** Where the export serves one of those pictures. A name that is no picture of the docs fails the build here. */
+/** Where the export serves one of those pictures. A name that is no picture there fails the build here. */
 export function shotSrc(name: string): string {
-  const src = docMediaPath(`docs/${SHOTS_DIR}/${name}`);
-  if (!src) throw new Error(`${name} is not a picture under docs/${SHOTS_DIR}/`);
-  return src;
+  if (!/^[a-z0-9-]+\.(webp|png)$/.test(name) || !fs.existsSync(path.join(publicDir(), SHOTS_DIR, name))) throw new Error(`${name} is not a picture under public/${SHOTS_DIR}/`);
+  return `/${SHOTS_DIR}/${name}`;
+}
+
+function publicDir(): string {
+  return path.resolve(process.cwd(), "public");
 }
 
 /** The picture's own size, read from the file, so the page keeps its place while it loads whatever shape a retake gives it. */
 export function shotSize(name: string): ImageSize {
-  const file = path.join(docsRoot(), SHOTS_DIR, name);
+  const file = path.join(publicDir(), SHOTS_DIR, name);
   const fd = fs.openSync(file, "r");
   try {
     const head = Buffer.alloc(IMAGE_HEADER_BYTES);
