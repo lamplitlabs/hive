@@ -78,6 +78,7 @@ test("the inbox count includes the proposed goal and the project's share of it",
 test("the card names who proposed it, says what it replaces, and always has a why", () => {
   assert.equal(goalProposer("hive-lead", "hive"), "Project lead");
   assert.equal(goalProposer("hive:goal-draft", "hive"), "Hive");
+  assert.equal(goalProposer("goal-drafter", "hive"), "Hive", "the daemon's drafter (TASK-200)");
   assert.equal(goalProposer("", "hive"), "Hive");
   const v = goalProposalView(goal(), "hive", { text: "Make hive more useful.", source: "generated" });
   assert.equal(v.title, "Hive proposes this goal");
@@ -110,6 +111,17 @@ test("the owner's two answers: accept is recommended with the draft's why; a dra
   const same = goalAnswers(goal(), { text: goal().text, source: "owner" });
   assert.deepEqual(same.options.map((o) => o.recommended), [false, true]);
   assert.match(same.why, /nothing would change/);
+});
+
+test("the hub's Recommended: line decides the pick: Keep current when nothing material changed (TASK-200)", () => {
+  const keep = goalAnswers(goal({ agent: "goal-drafter", by: "Hive", recommend: "no", recommend_why: "Nothing material changed since the goal was set." }), { text: "Make hive more useful.", source: "owner" });
+  assert.deepEqual(keep.options.map((o) => [o.answer, o.recommended]), [["yes", false], ["no", true]]);
+  assert.equal(keep.why, "Nothing material changed since the goal was set");
+  const take = goalAnswers(goal({ recommend: "yes", recommend_why: "Three new tasks point elsewhere." }), { text: "Make hive more useful.", source: "owner" });
+  assert.deepEqual(take.options.map((o) => o.recommended), [true, false]);
+  assert.equal(take.why, "Three new tasks point elsewhere");
+  // An older hub without the field: accept, with the draft's own why.
+  assert.equal(goalAnswers(goal({ recommend: "" }), null).options[0].recommended, true);
 });
 
 test("on the Sessions strip a proposed goal is a goal hard stop with its card open", async () => {

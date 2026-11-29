@@ -456,6 +456,67 @@ mod tests {
         assert_eq!(status, 404);
     }
 
+    fn decide_request(handler: Handler, headers: &[(&str, &str)], body: &str) -> (u16, String) {
+        let h = std::sync::Arc::new(handler);
+        let server = crate::test_helpers::TestServer::start(std::sync::Arc::new(move |w, r| {
+            h.serve_http(w, r)
+        }));
+        let mut req = crate::test_helpers::client()
+            .post(format!("{}/api/v1/decide", server.url))
+            .header("Content-Type", "application/json")
+            .header("X-Hive-Decide", "yes")
+            .body(body.to_string());
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let response = req.send().unwrap();
+        (response.status().as_u16(), response.text().unwrap())
+    }
+
+    /// TASK-200 (4): the decide route asks what the goal route asks before
+    /// a yes on a goal proposal sets the goal: an owner actor in
+    /// X-Hive-Agent and no X-Hive-Job. Another ask keeps the old rule.
+    #[test]
+    fn decide_on_a_goal_proposal_takes_the_goal_routes_headers() {
+        let _serial = crate::test_helpers::serial();
+        let _agent = hive_testutil::setenv("HIVE_AGENT", "");
+        let _job = hive_testutil::setenv("HIVE_JOB", "");
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO posts (id, project, area, thread, kind, agent, date, summary, body, created_at) VALUES ('P-1', 'one', 'goal', 'amend', 'opinion', 'goal-drafter', ?, 'proposed goal: search', 'goal: amend\nMake search correct for every ticket.\n\nWhy: that is what lands.\n\nYes: Accept the drafted goal\nNo: Keep the current goal\nRecommended: Yes - it is new\n', ?)",
+                rusqlite::params![s.now(), s.now()],
+            )
+            .unwrap();
+        let body = r#"{"id":"P-1","answer":"yes","words":"take it"}"#;
+        for headers in [
+            vec![("X-Hive-Agent", "aurora")],
+            vec![("X-Hive-Agent", "human"), ("X-Hive-Job", "job-worker")],
+            vec![("X-Hive-Job", "job-worker")],
+        ] {
+            let (status, text) = decide_request(http::handler(&s), &headers, body);
+            assert_eq!(status, 403, "{headers:?}: {text}");
+            assert!(text.contains("Only the owner"), "{text}");
+        }
+        let decided: i64 = s
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM decisions WHERE post_id = 'P-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(decided, 0, "a refused decide writes nothing");
+        let (status, text) = decide_request(http::handler(&s), &[], body);
+        assert_eq!(status, 200, "{text}");
+        let goal = hive_goals::get(&s, "one").unwrap();
+        assert_eq!(goal.text, "Make search correct for every ticket.");
+        assert_eq!(goal.source, hive_goals::OWNER);
+    }
+
     #[test]
     fn project_goal_api_rejects_invalid_input_without_writes() {
         let _serial = crate::test_helpers::serial();

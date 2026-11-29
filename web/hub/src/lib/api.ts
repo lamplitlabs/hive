@@ -860,9 +860,17 @@ export interface GoalLeadReading {
 export interface GoalProposal {
   post: string;
   agent: string;
+  // Who proposes, in the owner's words ("Hive" for the daemon's drafter);
+  // older hubs omit it.
+  by?: string;
   date: string;
   text: string;
   why: string;
+  // The answer the proposal's own Recommended: line names ("yes" or "no")
+  // and why (TASK-200: a draft that changes nothing material recommends
+  // keeping the goal); empty or missing when it names none.
+  recommend?: string;
+  recommend_why?: string;
 }
 
 export interface GoalReview {
