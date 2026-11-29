@@ -143,8 +143,8 @@ hive settings set review.merge ask   # prints review.merge=ask
 ## 5. Merge it, or send it back
 
 A pull request handed to you reads *Needs your review: PR #7* on the
-task, with the reasons and the reviewer's note, and the task moves to the
-group **Needs your review** on **Sessions**. Merge it in one of three ways:
+task, with the reasons and the reviewer's note, and the task moves to
+**Needs you** on **Sessions**. Merge it in one of three ways:
 
 - Press **Merge** on the task's line, or under its card on **Sessions**,
   and confirm. The console records your wish and the runner merges on its
