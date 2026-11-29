@@ -8,9 +8,10 @@ import type { ImageSize } from "@/lib/image-size";
 /**
  * The pictures of the console the landing page shows: its own copies, in
  * public/console/, of the 1440 by 900 screens its crops (HERO and STORY in
- * app/page.tsx) were measured on. The docs' pictures (docs/how-to/images/) are
- * cut to what each docs page talks about by web/hub/scripts/console-pictures.mjs
- * and no longer have that shape, so a retake of them never moves a crop here.
+ * app/page.tsx) were measured on, taken by `node scripts/console-pictures.mjs
+ * --screens` in web/hub. The docs' pictures (docs/how-to/images/) are cut to
+ * what each docs page talks about by the same script without --screens, so a
+ * retake of them never moves a crop here.
  */
 const SHOTS_DIR = "console";
 

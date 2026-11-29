@@ -8,8 +8,9 @@
 //   node scripts/console-pictures.mjs [--only NAME[,NAME]] [--out DIR] [--screens]
 //
 // --only takes some of the pictures; --out writes them elsewhere than docs/how-to/images
-// (to compare two runs); --screens also writes each page whole at 1440 by 900, as PNG,
-// to measure a crop on.
+// (to compare two runs); --screens takes the landing page's pictures instead
+// (SCREENS in console-shots.mjs: whole pages at 1440 by 900, the sidebar open),
+// into web/site/public/console unless --out names another folder.
 //
 // playwright-core is no dependency of the hub: it is fetched by npx at the
 // version below (PLAYWRIGHT_CORE names a playwright-core folder to use instead).
@@ -27,15 +28,16 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FIXTURE_NOW, pinFixture } from "../mock/pin.mjs";
-import { SHOTS } from "./console-shots.mjs";
+import { SCREENS, SHOTS } from "./console-shots.mjs";
 
 const PLAYWRIGHT_VERSION = "1.66.0-alpha-2026-11-18";
 const here = dirname(fileURLToPath(import.meta.url));
 const hub = join(here, "..");
 const docsImages = join(hub, "..", "..", "docs", "how-to", "images");
+const siteConsole = join(hub, "..", "site", "public", "console");
 
 function args(argv) {
-  const o = { only: null, out: docsImages, screens: false };
+  const o = { only: null, out: null, screens: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--only") o.only = new Set(argv[++i].split(",").map((s) => s.replace(/^console-|\.webp$/g, "")));
@@ -43,6 +45,7 @@ function args(argv) {
     else if (a === "--screens") o.screens = true;
     else throw new Error(`unknown argument ${a}`);
   }
+  o.out ??= o.screens ? siteConsole : docsImages;
   return o;
 }
 
@@ -139,8 +142,9 @@ async function main() {
   const o = args(process.argv.slice(2));
   const { chromium } = await playwright();
   const sharp = createRequire(join(hub, "package.json"))("sharp");
-  const shots = SHOTS.filter((s) => !o.only || o.only.has(s.name));
-  if (o.only && shots.length !== o.only.size) throw new Error(`no such picture: ${[...o.only].filter((n) => !SHOTS.some((s) => s.name === n)).join(", ")}`);
+  const list = o.screens ? SCREENS : SHOTS;
+  const shots = list.filter((s) => !o.only || o.only.has(s.name));
+  if (o.only && shots.length !== o.only.size) throw new Error(`no such picture: ${[...o.only].filter((n) => !list.some((s) => s.name === n)).join(", ")}`);
   const { dir, api } = pinnedFixtures();
   const server = await serve(api);
   const browser = await chromium.launch({ executablePath: browserPath() });
@@ -180,7 +184,6 @@ async function main() {
         document.head.append(s);
       });
       await page.waitForTimeout(200);
-      if (o.screens) await page.screenshot({ path: join(o.out, `screen-${shot.name}.png`), scale: "css" });
       const clip = shot.clip ? await shot.clip(page) : undefined;
       const png = await page.screenshot({ clip, scale: "device", animations: "disabled" });
       const file = join(o.out, `console-${shot.name}.webp`);
