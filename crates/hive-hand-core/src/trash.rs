@@ -228,14 +228,30 @@ mod tests {
         for home in &homes {
             empty_trash_later(home.path());
         }
-        for home in &homes {
-            for _ in 0..400 {
-                if trash_entries(home.path()) == 0 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(25));
+        // The remover runs at background priority (`taskpolicy -b`, `nice`),
+        // so under a loaded machine one home can take longer than any fixed
+        // budget; a clock per home failed the verify with a home still whole
+        // while the remover worked on the ones queued before it. Wait on
+        // progress instead: fail only when no entry of any home goes away for
+        // STALL, which is a remover that stopped, the defect this test is for.
+        const STALL: Duration = Duration::from_secs(60);
+        let left = || -> usize { homes.iter().map(|h| trash_entries(h.path())).sum() };
+        let mut last = left();
+        let mut progressed = std::time::Instant::now();
+        while last > 0 && progressed.elapsed() < STALL {
+            std::thread::sleep(Duration::from_millis(25));
+            let now = left();
+            if now < last {
+                last = now;
+                progressed = std::time::Instant::now();
             }
-            assert_eq!(trash_entries(home.path()), 0, "trash left in {home:?}");
+        }
+        for home in &homes {
+            assert_eq!(
+                trash_entries(home.path()),
+                0,
+                "trash left in {home:?}: no entry removed for {STALL:?}"
+            );
         }
     }
 
