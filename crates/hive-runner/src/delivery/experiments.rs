@@ -164,7 +164,7 @@ fn superseded_by(root: &str, def_sha: &str, head_sha: &str, from: &str) -> Optio
 }
 
 /// The commit's first line, for the comment: `abc123def456 (subject)`.
-fn describe_commit(root: &str, sha: &str) -> String {
+pub(super) fn describe_commit(root: &str, sha: &str) -> String {
     let subject = crate::util::git_timeout(
         root,
         Duration::from_secs(10),

@@ -75,7 +75,10 @@ use crate::util::Row;
 
 pub(crate) mod carry;
 mod experiments;
+mod landed;
 mod merge_check;
+
+pub(crate) use landed::lands_nothing_on_upstream;
 
 pub(crate) const ACTOR: &str = "daemon";
 
@@ -4315,6 +4318,9 @@ fn poll_open(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             BTreeMap::new()
         }
     };
+    // The upstream's default branch, fetched once for the pass when an open
+    // pull request is first judged (`landed::tend_open`).
+    let mut def_tip: Option<String> = None;
     for pr in prs {
         let number = number_of(&pr);
         let state = match listed.get(&number) {
@@ -4347,6 +4353,15 @@ fn poll_open(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                 if experiments::is_experiment(&pr) {
                     let (settled, l) =
                         experiments::tend_open(s, project, &up, &pr, &state, &listed, now);
+                    lines.extend(l);
+                    if settled {
+                        continue;
+                    }
+                } else {
+                    // One whose merge would leave its base unchanged is
+                    // closed as landed here, with no review job (TASK-185).
+                    let (settled, l) =
+                        landed::tend_open(s, project, &up, &pr, &state, &listed, &mut def_tip, now);
                     lines.extend(l);
                     if settled {
                         continue;
@@ -5957,7 +5972,6 @@ fn settle_merged(
     now: &str,
 ) -> String {
     let slug = project.str("slug");
-    let root = project.str("path");
     let number = number_of(pr);
     let kind = kind_of(pr);
     let mut detail = settle_detail(pr, &slug, st);
@@ -5974,6 +5988,45 @@ fn settle_merged(
     } else {
         event(s, now, "land.merged", &slug, detail);
     }
+    let url = if st.url.is_empty() {
+        field_of(pr, "url")
+    } else {
+        st.url.clone()
+    };
+    let merged_at = if st.merged_at.is_empty() {
+        String::new()
+    } else {
+        format!(" at {}", st.merged_at)
+    };
+    line.push_str(&after_merge(
+        s,
+        project,
+        pr,
+        &url,
+        &format!("Pull request #{number} was merged{merged_at}; nothing is left to decide."),
+        now,
+    ));
+    line
+}
+
+/// What follows a pull request's `land.merged`, whether the forge merged
+/// it or the pass closed it as landed (`landed.rs`): its local branches
+/// deleted and its jobs' cleared, its task done, its conversation finished,
+/// the owner's merge question answered with `outcome`, and the checkout's
+/// default branch brought up to the upstream. Returns the notes, each
+/// after a `; `.
+fn after_merge(
+    s: &hive_store::Store,
+    project: &Row,
+    pr: &Value,
+    url: &str,
+    outcome: &str,
+    now: &str,
+) -> String {
+    let slug = project.str("slug");
+    let root = project.str("path");
+    let number = number_of(pr);
+    let mut line = String::new();
     // The local branches go before the jobs forget them: a task's job
     // branches are found through the jobs.
     for note in delete_delivered_branches(s, &slug, &root, pr) {
@@ -5987,26 +6040,10 @@ fn settle_merged(
             line.push_str(&format!(" (status not changed: {e})"));
         }
     }
-    let url = if st.url.is_empty() {
-        field(pr, "url")
-    } else {
-        st.url.as_str()
-    };
     if let Some(note) = finish_conversation(s, pr, number, url, now) {
         line.push_str(&format!("; {note}"));
     }
-    let merged_at = if st.merged_at.is_empty() {
-        String::new()
-    } else {
-        format!(" at {}", st.merged_at)
-    };
-    if let Some(note) = answer_merge_question(
-        s,
-        &slug,
-        number,
-        &format!("Pull request #{number} was merged{merged_at}; nothing is left to decide."),
-        now,
-    ) {
+    if let Some(note) = answer_merge_question(s, &slug, number, outcome, now) {
         line.push_str(&format!("; {note}"));
     }
     // The merge is on the upstream now; the checkout follows it this pass,
@@ -6592,6 +6629,141 @@ mod tests {
         // Settled: no more polls.
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// TASK-185: an open pull request whose change reached the default
+    /// branch another way (here a squash of the same files pushed to the
+    /// upstream main) is closed as landed on the next pass: no review job
+    /// is queued for it, the one already queued is cancelled, the task is
+    /// done and its branch goes.
+    #[test]
+    fn an_open_pull_request_whose_merge_changes_nothing_is_closed_as_landed() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{task}: #7 opened"))),
+            "{lines:?}"
+        );
+        let head = task_branch(&task);
+        let head_sha = bare_ref(&bare, &format!("refs/heads/{head}"));
+
+        // Still a real change: open, followed, not closed.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            !lines.iter().any(|l| l.contains("closed as landed")),
+            "{lines:?}"
+        );
+        assert!(!gh.calls().iter().any(|c| c.starts_with("pr close")));
+        assert!(
+            !lands_nothing_on_upstream(&proj, &head_sha, false),
+            "the review lane still reviews it"
+        );
+
+        // The same files reach the upstream main in a commit of their own.
+        let scratch = std::path::Path::new(&s.home)
+            .join("tmp")
+            .join(format!("squash-{}", uuid::Uuid::new_v4()))
+            .display()
+            .to_string();
+        run(".", &["git", "clone", "-q", &bare, &scratch]);
+        for b in ["hive/worker/a", "hive/worker/b"] {
+            std::fs::write(
+                std::path::Path::new(&scratch).join(format!("{}.txt", b.replace('/', "_"))),
+                format!("{b}\n"),
+            )
+            .unwrap();
+        }
+        run(&scratch, &["git", "add", "-A"]);
+        run(
+            &scratch,
+            &["git", "commit", "-q", "-m", "the same work, squashed"],
+        );
+        run(&scratch, &["git", "push", "-q", "origin", "main"]);
+        let squash = bare_ref(&bare, "refs/heads/main");
+        run(&repo, &["git", "fetch", "-q", "origin"]);
+        assert!(
+            lands_nothing_on_upstream(&proj, &head_sha, false),
+            "the review lane leaves it to the delivery pass"
+        );
+
+        // A review job queued before the squash landed.
+        let (review, _) = hive_board::add_job(
+            &s,
+            hive_board::JobInput {
+                project: proj.str("slug"),
+                kind: crate::review::KIND.into(),
+                title: "Review PR #7".into(),
+                brief: "b".into(),
+                tier: 1,
+                created_by: ACTOR.into(),
+                source: format!("{}proj:7", crate::review::SOURCE_PREFIX),
+                ..Default::default()
+            },
+        )
+        .expect("add review job");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 closed as landed")
+                && l.contains(&format!("review job {} cancelled", review.id))
+                && l.contains("task done")),
+            "{lines:?}"
+        );
+        assert!(
+            gh.calls().iter().any(|c| c.starts_with("pr close 7")),
+            "{:?}",
+            gh.calls()
+        );
+        assert!(
+            gh.close_comment_of(7).contains("Closed by Hive as landed"),
+            "{}",
+            gh.close_comment_of(7)
+        );
+        assert_eq!(status(&s, &task), "done");
+        assert_eq!(job_row(&s, &review.id).str("status"), "cancelled");
+        assert_eq!(events(&s, "land.merged"), 1);
+        let merged = last_detail(&s, "land.merged");
+        assert_eq!(merged["number"], 7);
+        assert_eq!(merged["task"], task);
+        assert_eq!(merged["landed"], "base unchanged");
+        assert_eq!(merged["sha"], squash);
+        assert_eq!(merged["head_sha"], head_sha);
+        let d = hive_tasks::delivery_for(&s, &task).unwrap();
+        assert_eq!(d.state, "merged", "{d:?}");
+        assert_eq!(d.waiting, 0, "the jobs' branches are cleared");
+        assert!(
+            run(".", &["git", "--git-dir", &bare, "branch", "--list", &head])
+                .trim()
+                .is_empty(),
+            "{head} deleted on the remote"
+        );
+        assert_eq!(
+            ref_of(&repo, "refs/heads/main"),
+            squash,
+            "main follows the upstream"
+        );
+
+        // Settled: no more polls, no review queued for it.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(events(&s, "land.merged"), 1);
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) FROM jobs WHERE kind = ? AND status = 'queued'",
+                &[&crate::review::KIND]
+            ),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     /// The owner's merge question for pull request `n`, as
