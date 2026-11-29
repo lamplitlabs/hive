@@ -1586,14 +1586,21 @@ an hour old, so one slow deployment does not hide a failed test suite.
 
 A `failed` or `gave-up` verdict is a `finding` for you on the project's
 `runner/pipeline` thread: which workflow failed, the step that failed in
-each failed job, the last lines of its log (secrets redacted), what the push
+each failed job, the last lines of its log and, above them, the lines that
+start with `error` (a compiler's errors come long before the tail of
+`Checking ...` lines; at most 40 lines or 6 KB, then a line naming the
+command that lists them all; secrets redacted), what the push
 landed, and the command that re-runs the failed jobs (`gh run rerun <id>
 --failed`); `none` is only recorded, since a push that ran nothing broke
 nothing. With `pipeline.watch` at `fix`, the default, a red pipeline also
 queues one fix job for the project (`task`, tier 1, priority 60, source
 `pipeline:<slug>`) whose brief carries the same evidence and the project's
 verify command: a worker takes it like any other job, and its branch is
-delivered as a pull request and watched in turn. A worker has no `gh` of its own, so the brief is
+delivered as a pull request and watched in turn. When the red push was to a
+pull request, the job's clone starts on that pull request's head (the
+default branch does not hold the red code), the brief says so, and while
+the pull request is open the branch is pushed onto it rather than opened as
+a second pull request. A worker has no `gh` of its own, so the brief is
 what it knows of the failure; when GitHub no longer has the failed log
 (HTTP 410 or 404: the repository's log retention passed, or someone deleted
 it) the daemon does not plan a job around a brief with no error in it. It

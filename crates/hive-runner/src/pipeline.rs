@@ -59,6 +59,9 @@ const FIX_TIER: i32 = 1;
 const DETAIL_RUNS: usize = 3;
 const LOG_LINES: usize = 120;
 const LOG_BYTES: usize = 12_000;
+/// Error lines from above the tail the brief carries (`log_errors`).
+const ERROR_LINES: usize = 40;
+const ERROR_BYTES: usize = 6_000;
 const GH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Runs GitHub starts on its own clock against the newest commit; their
 /// failing says nothing about the push.
@@ -142,6 +145,9 @@ pub(crate) struct Push {
     /// The pull request's number when the push went to `hive/landed`; 0
     /// for a push of the branch itself.
     pub number: i64,
+    /// The pull request's head branch, the one pushed, when `number` is
+    /// set: the fix job starts on it (`delivery::carry`).
+    pub pr_head: String,
     pub url: String,
     /// Who pushed the commit when it was not hive: the forge login, or
     /// `someone` when the forge does not say. Empty for hive's own pushes.
@@ -493,6 +499,123 @@ pub(crate) fn log_tail(log: &str) -> String {
     crate::compute::redact_secrets(&tail)
 }
 
+/// What one line of `gh run view --log-failed` says, without the job and
+/// step columns and the runner's timestamp in front of it
+/// (`test (ubuntu)\tcargo check\t2026-11-27T23:40:01.1234567Z error[E0433]: ...`
+/// says `error[E0433]: ...`).
+fn log_message(line: &str) -> &str {
+    let mut m = line;
+    for _ in 0..2 {
+        match m.split_once('\t') {
+            Some((_, rest)) => m = rest,
+            None => break,
+        }
+    }
+    let m = m.trim_start_matches('\u{feff}');
+    let stamped = m.len() > 20
+        && m.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+        && m.as_bytes()[4] == b'-'
+        && m.as_bytes()[10] == b'T';
+    let m = if stamped {
+        m.split_once(' ').map_or("", |(_, rest)| rest)
+    } else {
+        m
+    };
+    m.trim_start()
+}
+
+/// Whether a log line reports an error: its message starts with `error`
+/// (`error[E0433]: ...`, `error: could not compile ...`).
+fn error_line(line: &str) -> bool {
+    let m = log_message(line);
+    m.starts_with("error") && !m[5..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The lines of a failed-steps log that start with `error` - each with the
+/// `-->` line that places it - which the tail (`log_tail`) does not carry:
+/// a compiler's `error[...]` sits above the rest of the build's output, and
+/// the last lines of a failed `cargo check` were seven `Checking ...` lines
+/// (TASK-179, PR #320). Bounded, repeats dropped, secrets redacted; empty
+/// when the tail holds every one.
+pub(crate) fn log_errors(log: &str, tail: &str) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut bytes = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if !error_line(line) {
+            continue;
+        }
+        let mut entry = vec![log_message(line).trim_end().to_string()];
+        if let Some(next) = lines.get(i + 1)
+            && log_message(next).starts_with("-->")
+        {
+            entry.push(format!("  {}", log_message(next).trim_end()));
+        }
+        let entry = crate::compute::redact_secrets(&entry.join("\n"));
+        let first = entry.lines().next().unwrap_or_default().to_string();
+        if tail.contains(first.as_str()) || !seen.insert(entry.clone()) {
+            continue;
+        }
+        if out.len() >= ERROR_LINES || bytes + entry.len() > ERROR_BYTES {
+            out.push(
+                "... and more: `gh run view RUN_ID --log-failed | grep error` lists them all"
+                    .to_string(),
+            );
+            break;
+        }
+        bytes += entry.len();
+        out.push(entry);
+    }
+    out.join("\n")
+}
+
+/// One failed run as the brief and the finding tell it: its failed jobs
+/// and steps, the lines of the log that start with `error` above the tail,
+/// and the tail.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Failure {
+    pub run: Run,
+    pub steps: Vec<String>,
+    pub errors: String,
+    pub log: String,
+}
+
+impl Failure {
+    /// The jobs, the error lines and the last lines, each under its
+    /// heading; `sep` follows the workflow's name (` -` in the brief, `,`
+    /// in the finding).
+    fn text(&self, sep: &str) -> String {
+        let indent = |t: &str| {
+            t.lines()
+                .map(|l| format!("    {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let w = &self.run.workflow;
+        let mut b = String::new();
+        if !self.steps.is_empty() {
+            b.push_str(&format!(
+                "\n{w}{sep} failed jobs and steps:\n\n{}\n",
+                indent(&self.steps.join("\n"))
+            ));
+        }
+        if !self.errors.is_empty() {
+            b.push_str(&format!(
+                "\n{w}{sep} lines of the failed steps that start with `error`, from above the last lines:\n\n{}\n",
+                indent(&self.errors)
+            ));
+        }
+        if !self.log.is_empty() {
+            b.push_str(&format!(
+                "\n{w}{sep} last lines of the failed steps:\n\n{}\n",
+                indent(&self.log)
+            ));
+        }
+        b
+    }
+}
+
 /// The pushes of `slug` the daemon made within the window and has not
 /// judged, oldest first.
 pub(crate) fn pending(
@@ -538,6 +661,11 @@ pub(crate) fn pending(
                     d.get("number").and_then(Value::as_i64).unwrap_or(0)
                 } else {
                     0
+                },
+                pr_head: if e.str("action") == "land.pr" {
+                    text(&d, "head")
+                } else {
+                    String::new()
                 },
                 url: text(&d, "url"),
                 by: String::new(),
@@ -1379,6 +1507,9 @@ impl Pass<'_> {
         d.insert("branch".into(), json!(push.branch));
         if push.number > 0 {
             d.insert("number".into(), json!(push.number));
+            if !push.pr_head.is_empty() {
+                d.insert("pr_head".into(), json!(push.pr_head));
+            }
         }
         if push.head() {
             d.insert("head".into(), json!(true));
@@ -1747,28 +1878,8 @@ impl Pass<'_> {
         if !running.is_empty() {
             body.push_str(&format!("\nStill running: {}.\n", names(&running)));
         }
-        for (run, steps, log) in &details {
-            if !steps.is_empty() {
-                body.push_str(&format!(
-                    "\n{}, failed jobs and steps:\n\n{}\n",
-                    run.workflow,
-                    steps
-                        .iter()
-                        .map(|l| format!("    {l}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ));
-            }
-            if !log.is_empty() {
-                body.push_str(&format!(
-                    "\n{}, last lines of the failed steps:\n\n{}\n",
-                    run.workflow,
-                    log.lines()
-                        .map(|l| format!("    {l}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ));
-            }
+        for f in &details {
+            body.push_str(&f.text(","));
         }
         body.push_str(&log_notes);
         if !landed.is_empty() {
@@ -1824,13 +1935,10 @@ impl Pass<'_> {
         true
     }
 
-    /// The failed jobs' steps and the log tail of the first failed runs,
-    /// and beside them the runs whose log could not be read, with the error.
-    #[allow(clippy::type_complexity)]
-    fn failure_details(
-        &self,
-        failed: &[&Run],
-    ) -> (Vec<(Run, Vec<String>, String)>, Vec<(Run, String)>) {
+    /// The failed jobs' steps, the error lines and the log tail of the
+    /// first failed runs, and beside them the runs whose log could not be
+    /// read, with the error.
+    fn failure_details(&self, failed: &[&Run]) -> (Vec<Failure>, Vec<(Run, String)>) {
         let mut unread = Vec::new();
         let details = failed
             .iter()
@@ -1845,20 +1953,28 @@ impl Pass<'_> {
                 )
                 .map(|b| failed_steps(&b))
                 .unwrap_or_default();
-                let log = match (self.gh)(
+                let (errors, log) = match (self.gh)(
                     &Ask::Log {
                         repo: self.repo,
                         id: r.id,
                     },
                     self.watch.user(),
                 ) {
-                    Ok(l) => log_tail(&l),
+                    Ok(l) => {
+                        let tail = log_tail(&l);
+                        (log_errors(&l, &tail), tail)
+                    }
                     Err(e) => {
                         unread.push(((*r).clone(), e));
-                        String::new()
+                        (String::new(), String::new())
                     }
                 };
-                ((*r).clone(), steps, log)
+                Failure {
+                    run: (*r).clone(),
+                    steps,
+                    errors,
+                    log,
+                }
             })
             .collect();
         (details, unread)
@@ -1901,7 +2017,7 @@ fn fix_brief(
     failed: &[&Run],
     passed: &[&Run],
     running: &[&Run],
-    details: &[(Run, Vec<String>, String)],
+    details: &[Failure],
     log_notes: &str,
     landed: &str,
     verify_cmd: &str,
@@ -1933,28 +2049,8 @@ fn fix_brief(
             names(running)
         ));
     }
-    for (run, steps, log) in details {
-        if !steps.is_empty() {
-            b.push_str(&format!(
-                "\n{} - failed jobs and steps:\n\n{}\n",
-                run.workflow,
-                steps
-                    .iter()
-                    .map(|l| format!("    {l}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ));
-        }
-        if !log.is_empty() {
-            b.push_str(&format!(
-                "\n{} - last lines of the failed steps:\n\n{}\n",
-                run.workflow,
-                log.lines()
-                    .map(|l| format!("    {l}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ));
-        }
+    for f in details {
+        b.push_str(&f.text(" -"));
     }
     b.push_str(log_notes);
     if !landed.is_empty() {
@@ -1965,6 +2061,14 @@ fn fix_brief(
             "\nThe push was not hive's ({} made it), but hive looks after {slug}'s default branch, so the red pipeline is yours to make green. Your clone holds that commit: `git log -1 {}` shows it.\n",
             push.who(),
             push.short()
+        ));
+    }
+    if push.number > 0 && !push.pr_head.is_empty() {
+        b.push_str(&format!(
+            "\nThe red commit is the head of pull request #{n}, not the default branch: your clone starts on `{head}` at {short} (`git log -1` shows it). Commit your fix on top of it and leave its history as it is; the delivery pushes your branch onto pull request #{n}.\n",
+            n = push.number,
+            head = push.pr_head,
+            short = push.short()
         ));
     }
     b.push_str(&format!(
@@ -2440,11 +2544,195 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(events(&s, "pipeline.failed")[0]["number"], 7);
-        let brief = jobs(&s)[0].str("brief");
+        assert_eq!(events(&s, "pipeline.failed")[0]["pr_head"], "hive/landed");
+        let job = &jobs(&s)[0];
+        let brief = job.str("brief");
         assert!(
             brief.contains("to pull request #7 of o/r (1 commit, https://github.com/o/r/pull/7)"),
             "{brief}"
         );
+        assert!(
+            brief.contains("your clone starts on `hive/landed` at 8f377827f6c6"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("the delivery pushes your branch onto pull request #7"),
+            "{brief}"
+        );
+
+        // The job's clone starts on the pull request's head, not on the
+        // default branch that does not hold the red code (TASK-179).
+        let root = must_rows(
+            &s.conn().unwrap(),
+            "SELECT path FROM projects WHERE slug = 'proj'",
+            &[],
+        )[0]
+        .str("path");
+        let git = |args: &[&str]| crate::util::git(&root, args);
+        assert!(git(&["branch", "hive/landed"]).ok());
+        let head = git(&["rev-parse", "hive/landed"]).stdout.trim().to_string();
+        let def = git(&["symbolic-ref", "--short", "HEAD"])
+            .stdout
+            .trim()
+            .to_string();
+        let plan = crate::delivery::carry::plan_for_job(&s, "proj", &job.str("id"), &root, &def);
+        assert_eq!(plan.start, "hive/landed", "{plan:?}");
+        assert_eq!(
+            plan.branches,
+            [(
+                "hive/landed".to_string(),
+                "refs/heads/hive/landed".to_string()
+            )],
+            "the red commit is not in the checkout, so the branch is carried at its ref ({head})"
+        );
+    }
+
+    /// A fix job of the default branch's pipeline starts from the default
+    /// branch: nothing is carried.
+    #[test]
+    fn a_default_branch_fix_job_carries_nothing() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let (gh, _) = gh(vec![run("CI", "push", "completed", "failure", 11)]);
+        tend_pipeline_with(&s, "proj", NOW, "daemon", &*gh);
+        let job = &jobs(&s)[0];
+        assert!(!job.str("brief").contains("your clone starts on"));
+        let root = must_rows(
+            &s.conn().unwrap(),
+            "SELECT path FROM projects WHERE slug = 'proj'",
+            &[],
+        )[0]
+        .str("path");
+        let plan = crate::delivery::carry::plan_for_job(&s, "proj", &job.str("id"), &root, "main");
+        assert!(plan.is_empty() && plan.start.is_empty(), "{plan:?}");
+    }
+
+    /// A failed `cargo check` as `gh run view --log-failed` prints it: the
+    /// two `error[...]` lines high up, then a long run of `Checking ...`
+    /// lines that fill the tail (TASK-179, PR #320 on the Windows check).
+    fn cargo_check_log() -> String {
+        let col = "cargo check (windows)\tcargo check\t2026-11-27T23:40:01.1234567Z ";
+        let mut l = vec![format!("{col}   Compiling hive-store v0.1.0")];
+        l.push(format!(
+            "{col}error[E0433]: failed to resolve: could not find `unix` in `os`"
+        ));
+        l.push(format!("{col}  --> crates/hive-runner/src/run.rs:8123:22"));
+        l.push(format!("{col}   |"));
+        l.push(format!(
+            "{col}error[E0599]: no function or associated item named `from_mode` found"
+        ));
+        l.push(format!("{col}  --> crates/hive-runner/src/run.rs:8124:45"));
+        // The same error again (a second target) is told once.
+        l.push(format!(
+            "{col}error[E0433]: failed to resolve: could not find `unix` in `os`"
+        ));
+        l.push(format!("{col}  --> crates/hive-runner/src/run.rs:8123:22"));
+        l.push(format!("{col}errors_seen: 2 (not an error line)"));
+        for i in 0..200 {
+            l.push(format!("{col}    Checking crate-{i} v0.1.0"));
+        }
+        l.push(format!(
+            "{col}error: could not compile `hive-runner` (lib test) due to 2 previous errors"
+        ));
+        l.join("\n")
+    }
+
+    #[test]
+    fn the_brief_carries_the_error_lines_above_the_tail() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let (gh, _) = gh_answering(
+            vec![run("Windows", "push", "completed", "failure", 31)],
+            head_json(SHA, "hive-bot", "2026-10-31T09:50:00Z"),
+            Ok(cargo_check_log()),
+            Ok(String::new()),
+        );
+        tend_pipeline_with(&s, "proj", NOW, "daemon", &*gh);
+        let brief = jobs(&s)[0].str("brief");
+        let errors = brief
+            .split_once("Windows - lines of the failed steps that start with `error`, from above the last lines:")
+            .unwrap_or_else(|| panic!("no error section: {brief}"))
+            .1;
+        let (errors, tail) = errors
+            .split_once("Windows - last lines of the failed steps:")
+            .unwrap_or_else(|| panic!("no tail after the errors: {brief}"));
+        assert!(
+            errors.contains(
+                "    error[E0433]: failed to resolve: could not find `unix` in `os`\n      --> crates/hive-runner/src/run.rs:8123:22"
+            ),
+            "{errors}"
+        );
+        assert!(
+            errors.contains(
+                "    error[E0599]: no function or associated item named `from_mode` found"
+            ),
+            "{errors}"
+        );
+        assert_eq!(errors.matches("error[E0433]").count(), 1, "{errors}");
+        assert!(!errors.contains("errors_seen"), "{errors}");
+        assert!(
+            !errors.contains("could not compile"),
+            "a line the tail carries is not repeated: {errors}"
+        );
+        assert!(
+            !errors.contains("2026-11-27T23:40"),
+            "timestamps dropped: {errors}"
+        );
+        assert!(tail.contains("Checking crate-199"), "{tail}");
+        assert!(tail.contains("could not compile `hive-runner`"), "{tail}");
+        // The owner's finding carries them too.
+        let body = posts(&s)[0].str("body");
+        assert!(
+            body.contains("Windows, lines of the failed steps that start with `error`")
+                && body.contains("error[E0599]"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_log_whose_tail_holds_every_error_adds_no_error_section() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let (gh, _) = gh(vec![run("CI", "push", "completed", "failure", 11)]);
+        tend_pipeline_with(&s, "proj", NOW, "daemon", &*gh);
+        let brief = jobs(&s)[0].str("brief");
+        assert!(!brief.contains("start with `error`"), "{brief}");
+    }
+
+    #[test]
+    fn log_errors_are_bounded_and_redacted() {
+        assert_eq!(
+            log_message("job\tstep\t2026-11-27T23:40:01.1234567Z error: x"),
+            "error: x"
+        );
+        assert_eq!(log_message("error: plain"), "error: plain");
+        assert!(error_line("j\ts\terror[E0433]: a"));
+        assert!(error_line("j\ts\terror: a"));
+        assert!(!error_line("j\ts\terror_level=3"));
+        assert!(!error_line("j\ts\terrors: 3"));
+        assert!(!error_line("j\ts\tsome error: here"));
+        let many = (0..100)
+            .map(|i| format!("j\ts\terror[E{i:04}]: number {i}"))
+            .chain(std::iter::once(
+                "j\ts\terror: token ghp_abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
+            ))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let out = log_errors(&many, "");
+        assert_eq!(out.lines().count(), ERROR_LINES + 1, "{out}");
+        assert!(
+            out.lines().last().unwrap().starts_with("... and more"),
+            "{out}"
+        );
+        let secret = log_errors(
+            "j\ts\terror: token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "",
+        );
+        assert!(
+            !secret.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+            "{secret}"
+        );
+        assert!(secret.starts_with("error: token"), "{secret}");
     }
 
     #[test]

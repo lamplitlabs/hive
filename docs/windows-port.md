@@ -311,6 +311,12 @@ It runs no test: too many do not pass yet
 ([What the real target says](#what-the-real-target-says)). A crate can be
 added to a `cargo test` step there as its tests turn green.
 
+The project's own check runs the emulated compile too:
+`scripts/verify-check.sh` runs `check-not-unix.sh --all --all-targets`, or
+only the crates it checks when narrowed to a change, so a unix-only call in
+a test fails the commit's verify instead of first showing on the pull
+request.
+
 The runner watches the runs its own pushes set off, so a red run on a pull
 request Hive opened becomes a finding and one fix job
 ([Pipelines](landing.md#pipelines-what-a-push-set-running-on-github)). The

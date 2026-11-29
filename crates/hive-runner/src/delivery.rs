@@ -326,6 +326,25 @@ fn fix_number(source: &str) -> Option<i64> {
         .ok()
 }
 
+/// The pull request a pipeline fix job (`pipeline:<slug>`) was planned
+/// on, while it is still open: the job's clone started on that pull
+/// request's head (`carry::pipeline_base`), so its branch is pushed onto
+/// that pull request like a `pr-fix` job's, not opened as a second pull
+/// request that carries the first one's commits again. `None` for a fix of
+/// the default branch's pipeline, and once the pull request is merged or
+/// closed (the branch then goes as a pull request of its own).
+fn pipeline_fix_of(conn: &rusqlite::Connection, slug: &str, job: &Row) -> Option<i64> {
+    if !job
+        .str("source")
+        .starts_with(crate::pipeline::SOURCE_PREFIX)
+    {
+        return None;
+    }
+    let base = carry::pipeline_base(conn, slug, &job.str("id"));
+    let n = number_of(&base);
+    (n > 0 && open_prs(conn, slug).iter().any(|pr| number_of(pr) == n)).then_some(n)
+}
+
 /// Whether a done job's branch is delivered on its own: task work goes with
 /// its task, review jobs never produce a branch, experiments go through the
 /// experiment lane once measured.
@@ -349,7 +368,8 @@ fn ready_work(s: &hive_store::Store, project: &Row, now: &str) -> Ready {
             if !delivered_alone(&job) {
                 continue;
             }
-            let fix_of = fix_number(&job.str("source"));
+            let fix_of =
+                fix_number(&job.str("source")).or_else(|| pipeline_fix_of(&conn, &slug, &job));
             ready.jobs.push(ReadyJob { job, fix_of });
         }
     }
@@ -7312,6 +7332,69 @@ mod tests {
         assert_eq!(job_row(&s, &id).str("branch"), "");
         assert_eq!(job_row(&s, &fix_id).str("branch"), "");
         assert_eq!(ref_of(&repo, "refs/heads/main"), fix_tip);
+    }
+
+    /// A pipeline fix job planned on a pull request's push started on that
+    /// pull request's head (`carry::pipeline_base`), so its branch is pushed
+    /// onto that pull request, not opened as a second one (TASK-190).
+    #[test]
+    fn a_pipeline_fix_of_a_pull_request_pushes_onto_it() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let job = push_branch(&s, &proj, &repo, "hive/worker/a");
+        let id = job.str("id");
+        exec1(
+            &s,
+            "UPDATE jobs SET kind = 'suggestion' WHERE id = ?",
+            &[&id],
+        );
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.head_of(7), "hive/worker/a");
+        let red = bare_ref(&bare, "refs/heads/hive/worker/a");
+
+        // The pipeline went red on #7's push and its fix job built on the
+        // head.
+        let fix = push_branch(&s, &proj, &repo, "hive/fixer/p");
+        let fix_id = fix.str("id");
+        run(
+            &repo,
+            &["git", "branch", "-f", "hive/fixer/p", "hive/worker/a"],
+        );
+        let fix_tip = commit_on(&repo, "hive/fixer/p", "fix.txt");
+        exec1(
+            &s,
+            "UPDATE jobs SET kind = 'task', source = 'pipeline:proj' WHERE id = ?",
+            &[&fix_id],
+        );
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            "pipeline.failed",
+            "proj",
+            json!({"project": "proj", "sha": red, "number": 7, "pr_head": "hive/worker/a", "job": fix_id}),
+        );
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(
+            lines,
+            [format!(
+                "fix pr proj {fix_id}: #7 updated with 1 commit from hive/fixer/p https://github.com/o/r/pull/7"
+            )]
+        );
+        assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/a"), fix_tip);
+        assert_eq!(last_detail(&s, "land.pr")["fix"], fix_id);
+        assert_eq!(
+            gh.calls()
+                .iter()
+                .filter(|c| c.starts_with("pr create"))
+                .count(),
+            1,
+            "no second pull request"
+        );
     }
 
     /// A conversation row at `id`, as the hub would have made it, so the
