@@ -164,8 +164,37 @@ export function RowHead({ s, title, badge, children }: { s: Setting; title?: Rea
 // the text. Saving is confirmed, then POST /api/v1/settings.
 type SettingLabels = { on?: string; off?: string; choices?: Record<string, string> };
 
-const INVALIDATES = (p: string) => p.startsWith("settings") || p.startsWith("runner") || p.startsWith("compute") || p.startsWith("events") || p.startsWith("org");
+const INVALIDATES = (p: string) => p.startsWith("settings") || p.startsWith("harness") || p.startsWith("runner") || p.startsWith("compute") || p.startsWith("events") || p.startsWith("org");
 const SAVED_NOTE = "Hive saves it right away and records that you changed it. The runner uses the new value from its next pass.";
+
+// The one way a setting is saved (TASK-176): the owner changes the field,
+// presses Save beside it (or Enter, or flips a switch), and this dialog
+// says what changes before it writes. Every section of Settings, Harness
+// included, goes through it. `pending` is the value to write; null keeps it
+// closed. `change` is the sentence saying from what to what.
+export function SettingSaveDialog({ name, label, pending, onClose, change, warning }: { name: string; label: string; pending: string | null; onClose: () => void; change: React.ReactNode; warning?: string }) {
+  return (
+    <ConfirmDialog
+      open={pending !== null}
+      onOpenChange={(o) => !o && onClose()}
+      title={<>Change &ldquo;{label}&rdquo;?</>}
+      description={
+        <span className="grid gap-2">
+          <span className="block">{change}</span>
+          {warning ? <span className="block text-warn">{warning}</span> : null}
+          <span className="block">{SAVED_NOTE}</span>
+          <span className="block text-xs text-muted-foreground">
+            Setting <span className="font-mono">{name}</span>
+          </span>
+        </span>
+      }
+      action="Save"
+      success={label + " saved."}
+      onConfirm={() => writes.setSetting(name, pending ?? "")}
+      invalidates={INVALIDATES}
+    />
+  );
+}
 
 export function SettingRow({ s, canEdit, labels, title, warn, note }: { s: Setting; canEdit: boolean; labels?: SettingLabels; title?: React.ReactNode; warn?: (value: string) => string; note?: (value: string) => string }) {
   const [draftState, setDraftState] = useState({ name: s.name, value: s.value, draft: s.value });
@@ -274,34 +303,23 @@ export function SettingRow({ s, canEdit, labels, title, warn, note }: { s: Setti
           </p>
         ) : null}
       </div>
-      <ConfirmDialog
-        open={pending !== null}
-        onOpenChange={(o) => !o && setPending(null)}
-        title={<>Change &ldquo;{named}&rdquo;?</>}
-        description={
-          <span className="grid gap-2">
-            <span className="block">
-              {isSwitch ? (
-                <>Turn it {pending === "1" ? "on" : "off"}{(pending === "1" ? labels?.on : labels?.off) ? <>: {pending === "1" ? labels?.on : labels?.off}</> : null}.</>
-              ) : secret ? (
-                pending ? (s.value ? "Replace the private value. It is never shown here." : "Set the private value. It is never shown here.") : "Clear the private value."
-              ) : (
-                <>
-                  From <Mono>{show(s.value)}</Mono> to <Mono>{show(pending ?? "")}</Mono>.
-                </>
-              )}
-            </span>
-            {pendingWarning ? <span className="block text-warn">{pendingWarning}</span> : null}
-            <span className="block">{SAVED_NOTE}</span>
-            <span className="block text-xs text-muted-foreground">
-              Setting <span className="font-mono">{s.name}</span>
-            </span>
-          </span>
+      <SettingSaveDialog
+        name={s.name}
+        label={named}
+        pending={pending}
+        onClose={() => setPending(null)}
+        change={
+          isSwitch ? (
+            <>Turn it {pending === "1" ? "on" : "off"}{(pending === "1" ? labels?.on : labels?.off) ? <>: {pending === "1" ? labels?.on : labels?.off}</> : null}.</>
+          ) : secret ? (
+            pending ? (s.value ? "Replace the private value. It is never shown here." : "Set the private value. It is never shown here.") : "Clear the private value."
+          ) : (
+            <>
+              From <Mono>{show(s.value)}</Mono> to <Mono>{show(pending ?? "")}</Mono>.
+            </>
+          )
         }
-        action="Save"
-        success={settingLabel(s.name) + " saved."}
-        onConfirm={() => writes.setSetting(s.name, pending ?? "")}
-        invalidates={INVALIDATES}
+        warning={pendingWarning}
       />
     </div>
   );

@@ -115,10 +115,10 @@ test("chart rows carry a short UTC day label, a tokens total and the autonomy co
   assert.deepEqual(kpiChartRows([old])[0], { day: "2026-09-06", label: "Sep 6", landings: 0, jobs_done: 0, jobs_failed: 0, tasks_done: 0, sessions: 0, tokens: 0, cost: 0, reviews: 0, findings: 0, vuln_fixes: 0, owner_asks: 0 });
 });
 
-test("the summary line names the window's landings and tokens", () => {
-  assert.equal(kpiSummaryLine(payload, "7d"), "77 landings, 7.7K tokens in 7 days");
-  assert.equal(kpiSummaryLine({ series: [day("2026-09-07", { landings: 1 })] }, "7d"), "1 landing, 0 tokens in 7 days");
-  assert.equal(kpiSummaryLine(null, "30d"), "0 landings, 0 tokens in 30 days");
+test("the summary line names the window's merges and tokens", () => {
+  assert.equal(kpiSummaryLine(payload, "7d"), "77 merges, 7.7K tokens in 7 days");
+  assert.equal(kpiSummaryLine({ series: [day("2026-09-07", { landings: 1 })] }, "7d"), "1 merge, 0 tokens in 7 days");
+  assert.equal(kpiSummaryLine(null, "30d"), "0 merges, 0 tokens in 30 days");
 });
 
 test("an all-zero payload is empty, a missing one too", () => {

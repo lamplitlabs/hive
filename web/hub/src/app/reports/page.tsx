@@ -9,6 +9,7 @@ import { ProjectAvatar } from "@/components/hive/avatar";
 import { SkeletonPage } from "@/components/hive/panel";
 import { registeredProjects, type Org } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
+import { loadFailed } from "@/lib/words";
 
 export default function WorkReportsPage() {
   return (
@@ -38,8 +39,8 @@ function WorkReportsScreen() {
   return (
     <>
       <PageHeader
-        title="Work reports"
-        subtitle="Every finished task: what landed, in which release, and the evidence"
+        title="Reports"
+        subtitle="Every finished task: what merged, in which release, and the evidence"
         action={
           <div className="flex items-center gap-2">
             <Select value={project || "__all"} onValueChange={(v) => setProject(v === "__all" ? "" : v)}>
@@ -58,7 +59,7 @@ function WorkReportsScreen() {
                 ))}
               </SelectContent>
             </Select>
-            {org.error ? <span role="alert" className="text-[13px] text-status-failed">{"The project list didn't load: " + org.error}</span> : null}
+            {org.error ? <span role="alert" className="text-[13px] text-status-failed">{loadFailed(org.error, "project list")}</span> : null}
           </div>
         }
       />

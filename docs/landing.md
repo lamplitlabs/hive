@@ -218,8 +218,9 @@ its clone on that commit and commits on top. The landing's identity check
 (ADR-022) then answers only for the commits past the default branch as it
 stands now and past Hive's own `hive/*` branches - never a conversation's
 `hive/chat-*`, which nothing is built on, never a run's kept work
-(`hive/<agent>/<job>-failed`, `-failed-<machine>`, `-unchecked`: commits
-whose check failed, was refused or never ran), and never the branch under
+(`hive/<agent>/<job>-failed`, `-failed-<machine>`, `-unchecked`, and the
+`<branch>-refused` a refused landing keeps its commits on beside the patch:
+commits whose check failed, was refused or never ran), and never the branch under
 check itself. The sibling's commits passed that check when their own branch
 landed, and carry their own run's signature for `hive verify`; the run log
 says `N of the M commit(s) are already on the project's own branches` and
@@ -444,7 +445,21 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   (`checks`) and the origin is told the same way, once for this head: *checks
   are failing on pull request #N at <sha>: names; a fix on the branch is the
   next job on this work*. A new head is judged anew and told anew; a run
-  still in progress, or green, is no news.
+  still in progress, or green, is no news. The pull request gets one fix
+  job (`improve` on `pr-fix:<slug>:<N>`, recorded as `job`): its branch is
+  pushed onto the head on its own, without waiting for the task's other
+  jobs. A fix job still queued or running serves a new head too, and after
+  two fix jobs the origin is only told. A red **inherited** from the pull
+  request below (the one it stacks on fails every check that fails here) is
+  recorded with `inherited_from` and told as inherited, and it queues
+  nothing: a stack of five with one defect at the bottom gets one job, on
+  the lowest red pull request. Once the one below is green, the head of the
+  one above takes in its base and is pushed (`land.pr-refreshed` with
+  `reason: checks` and `below`) so its checks run again. A conflict there
+  is recorded as `land.pr-conflict`. While a head's red is Hive's to fix,
+  the reviewer queues no review of it. A review whose merge was refused for
+  that red is no `review.failed`, and changes the reviewer asks for go to
+  the fix job in place of a second one.
 - **Anything else open** - nothing; where the review stands is the
   reviewer's ([The reviewer](review.md)).
 
@@ -544,9 +559,9 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | Event | When | Detail |
 | --- | --- | --- |
 | `land.pr` | a pull request opened, updated or moved onto another base | `project`, `kind` (`task`, `job`, `experiment`, `proposed`), `number`, `url`, `title`, `head`, `base`, `remote`, `from`, `to`, `commits`, `jobs`, `opened`; the ids: `task`, `job`, `experiment` with `archive` and `run_id`, `conversation`; `stack_on` (the pull request `base` is the head of) when it is stacked; `fix` (the follow-up job) when a follow-up was pushed onto it; `refreshed` true when the pass merged the base into the head; `retargeted_from` (the old base) when the pull request below merged or closed; `forge_base` true when the forge had already moved it off a closed stack (rebuilt by hand) and the pass recorded that |
-| `land.pr-refreshed` | an open pull request conflicted with its base and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base` |
+| `land.pr-refreshed` | an open pull request conflicted with its base, or inherited a red check from the pull request below that is green now, and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base`; for an inherited red `reason` (`checks`) and `below` |
 | `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged) |
-| `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names) |
+| `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is) |
 | `land.merged` | the poll found the pull request merged | `project`, `kind`, `number`, `url`, `head`, `base`, `jobs`, `merged_at`, the same ids |
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |
@@ -565,7 +580,7 @@ reviewer](review.md#events). Older stores hold the events of the local flow -
 `land.failed-verify`, `land.deferred`, `land.conflict` - as history; only a
 project without an upstream writes `land.landed` now. The goal review counts
 `land.landed` and `land.merged` alike ([Goal review](board.md#goal-review-how-far-the-work-has-moved-it)), and so does the
-code-delivery report (the hub's Code delivered), which reads a pull
+code-delivery report (the hub's Merged work), which reads a pull
 request's changed files from its `land.evidence`; a merge whose
 `land.evidence` is not written yet shows as still being read, never as
 zero. The loop report's landing counts still read `land.landed` only, so for
@@ -1585,14 +1600,21 @@ an hour old, so one slow deployment does not hide a failed test suite.
 
 A `failed` or `gave-up` verdict is a `finding` for you on the project's
 `runner/pipeline` thread: which workflow failed, the step that failed in
-each failed job, the last lines of its log (secrets redacted), what the push
+each failed job, the last lines of its log and, above them, the lines that
+start with `error` (a compiler's errors come long before the tail of
+`Checking ...` lines; at most 40 lines or 6 KB, then a line naming the
+command that lists them all; secrets redacted), what the push
 landed, and the command that re-runs the failed jobs (`gh run rerun <id>
 --failed`); `none` is only recorded, since a push that ran nothing broke
 nothing. With `pipeline.watch` at `fix`, the default, a red pipeline also
 queues one fix job for the project (`task`, tier 1, priority 60, source
 `pipeline:<slug>`) whose brief carries the same evidence and the project's
 verify command: a worker takes it like any other job, and its branch is
-delivered as a pull request and watched in turn. A worker has no `gh` of its own, so the brief is
+delivered as a pull request and watched in turn. When the red push was to a
+pull request, the job's clone starts on that pull request's head (the
+default branch does not hold the red code), the brief says so, and while
+the pull request is open the branch is pushed onto it rather than opened as
+a second pull request. A worker has no `gh` of its own, so the brief is
 what it knows of the failure; when GitHub no longer has the failed log
 (HTTP 410 or 404: the repository's log retention passed, or someone deleted
 it) the daemon does not plan a job around a brief with no error in it. It

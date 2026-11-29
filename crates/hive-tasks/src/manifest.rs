@@ -922,6 +922,17 @@ pub fn present_manifests(repo: &str, branch: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The list file that sets `slug`'s needs on its default branch: its path, when the file read
+/// there holds a `needs:` key (an empty list too). A change of the project's needs in the store
+/// lasts only until that file is next synced, so the console does not offer one (TASK-184
+/// item d). `None` when the project has no checkout here, no list file, or no `needs:` in it.
+pub fn file_needs(s: &hive_store::Store, slug: &str) -> Option<String> {
+    let (repo, branch, _) = repo_of(s, slug).ok()??;
+    let present = present_manifests(&repo, &branch);
+    let (path, text) = read_manifest(&repo, &branch, &present).ok()??;
+    parse(&text).ok()?.needs.map(|_| path)
+}
+
 /// The problem of each list file that is present but not read, because an
 /// earlier one of [`MANIFEST_PATHS`] is.
 pub fn unread_manifests(present: &[&str]) -> Vec<String> {

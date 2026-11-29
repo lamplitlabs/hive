@@ -742,6 +742,9 @@ pub(crate) fn review_brief(
     b.push(format!(
         "4. `hive review diff {n}` and read the whole diff as a reviewer: does it do what the title and body say, is it correct, is it tested, does it touch anything the body does not explain (secrets, deletions, paths outside its scope), does it break a convention the README or an ADR states."
     ));
+    b.push(format!(
+        "   After the checkout, `hive review show {n}` and `hive review diff {n}` read the merge result (`git merge-tree --write-tree` of the base and the head): when the merge changes fewer of the files the forge lists, they say so and name the files already on the base. Those are not this pull request's change - a stacked or refreshed head with two merge bases makes the forge list them - so judge the merge result alone, and never hand it to the owner as larger than its title for files the base already holds."
+    ));
     b.push("5. Exactly ONE verdict command:".into());
     if reasons.is_empty() {
         b.push(format!(
@@ -971,14 +974,25 @@ pub(crate) fn queue_review(
     } else {
         &view.title
     };
-    let brief = review_brief(
+    // A head with two merge bases (stacked, refreshed) makes the forge list
+    // files the base already holds: the size rule and the brief read what
+    // the merge would change (TASK-193).
+    let merged = merge_result_at_root(project, view).filter(|mr| mr.narrows(view));
+    let sized = merged
+        .as_ref()
+        .map_or_else(|| view.clone(), |mr| mr.applied_to(view));
+    let mut brief = review_brief(
         &slug,
         pr,
         view,
         reasons,
-        &care_for(s, view),
+        &care_for(s, &sized),
         &verify_cmd_of(s, &slug),
     );
+    if let Some(mr) = &merged {
+        brief.push_str("\n\n");
+        brief.push_str(&merge_result_note(view, mr).join("\n"));
+    }
     let (job, _) = crate::jobs::add_job(
         s,
         slug.clone(),
@@ -2644,6 +2658,26 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
             // recorded it yet: that poll owns the bookkeeping.
             continue;
         }
+        if crate::delivery::lands_nothing_on_upstream(project, &view.head_sha, view.is_draft) {
+            // Its merge would leave the default branch as it is: the
+            // delivery pass closes it as landed, no review needed
+            // (TASK-185).
+            lines.push(format!(
+                "review {slug}: #{} not queued: its merge leaves {def} unchanged, so the delivery pass closes it as landed",
+                pr.number
+            ));
+            continue;
+        }
+        if !view.failing_checks.is_empty()
+            && red_check_owned(&conn, &slug, pr.number, &view.head_sha)
+        {
+            lines.push(format!(
+                "review {slug}: #{} has failing checks ({}) that Hive is fixing: reviewed once they are green",
+                pr.number,
+                view.failing_checks.join(", ")
+            ));
+            continue;
+        }
         let reasons = reasons_for(s, &view);
         match queue_review(s, project, pr, &view, &reasons, now) {
             Ok(job) => lines.push(format!(
@@ -2688,6 +2722,21 @@ fn settle_finished(
     )
     .is_empty()
     {
+        return None;
+    }
+    // A review that ended on a red check Hive is already fixing (the merge
+    // was refused for it) is no review without a verdict: the fix's push
+    // is a new head, reviewed anew.
+    let queued_sha = crate::util::query_rows(
+        conn,
+        "SELECT COALESCE(json_extract(detail, '$.sha'), '') AS sha FROM events WHERE seq = ?",
+        &[&queued_seq],
+    )
+    .unwrap_or_default()
+    .first()
+    .map(|r| r.str("sha"))
+    .unwrap_or_default();
+    if red_check_owned(conn, slug, pr.number, &queued_sha) {
         return None;
     }
     let result = job.str("result");
@@ -2796,6 +2845,47 @@ pub(crate) fn hand_to_owner(
     post
 }
 
+/// Whether the failing checks of pull request `number` at head `sha` are
+/// Hive's to fix already (`land.pr-checks` of that head with a fix `job`,
+/// or `inherited_from` the pull request below, whose fix reaches this one
+/// as a refresh): nothing about that red waits on a review.
+pub(crate) fn red_check_owned(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+    sha: &str,
+) -> bool {
+    !sha.is_empty()
+        && !crate::util::query_rows(
+            q,
+            "SELECT seq FROM events WHERE subject = ? AND action = 'land.pr-checks' AND json_valid(detail)
+             AND json_extract(detail, '$.number') = ? AND json_extract(detail, '$.head_sha') = ?
+             AND (COALESCE(json_extract(detail, '$.job'), '') != '' OR COALESCE(json_extract(detail, '$.inherited_from'), 0) != 0)
+             LIMIT 1",
+            &[&slug, &number, &sha],
+        )
+        .unwrap_or_default()
+        .is_empty()
+}
+
+/// The job fixing pull request `number`'s failing checks
+/// (`pr-fix:<slug>:<number>`, queued by the delivery for a red check) while
+/// it is queued or running.
+fn open_check_fix(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+) -> Option<Row> {
+    crate::util::query_rows(
+        q,
+        "SELECT * FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') ORDER BY created_at, id LIMIT 1",
+        &[&slug, &format!("{FIX_SOURCE_PREFIX}{slug}:{number}")],
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .next()
+}
+
 /// The follow-up job after a `changes` verdict: a task pull request gets a
 /// `task` job on the task's source (the delivery folds its branch into the
 /// task's pull request); any other kind gets an `improve` job on
@@ -2816,6 +2906,28 @@ pub(crate) fn queue_follow_up(
     } else {
         &view.title
     };
+    // A job fixing the pull request's failing checks is queued or running
+    // already: the reviewer's changes go to it, not to a second job (a red
+    // check asked for twice became two fixes of one line). A queued one
+    // carries the note in its brief; a running one is the one at work.
+    if let Some(open) = s.conn().ok().and_then(|c| open_check_fix(&c, &slug, n)) {
+        if open.str("status") == "queued"
+            && let Ok(conn) = s.conn()
+        {
+            crate::util::exec1(
+                &conn,
+                "UPDATE jobs SET brief = brief || ? WHERE id = ? AND status = 'queued'",
+                &[
+                    &format!(
+                        "\n\nThe reviewer of pull request #{n} asked for these changes too:\n\n{}",
+                        note.trim()
+                    ),
+                    &open.str("id"),
+                ],
+            );
+        }
+        return Ok(open);
+    }
     let (kind, source, dedupe) = if pr.kind == "task" && !pr.task.is_empty() {
         ("task", format!("task:{}", pr.task), false)
     } else {
@@ -3133,6 +3245,232 @@ fn upstream_url(project: &Row, _pr_url: &str) -> String {
 
 fn short(sha: &str) -> &str {
     if sha.len() > 12 { &sha[..12] } else { sha }
+}
+
+/// What merging a pull request's head into its base changes, read from
+/// objects in the review clone (`git merge-tree --write-tree BASE HEAD`,
+/// then the diff of the base against that tree). The forge lists the
+/// change from one merge base of the two; a head with two of them (stacked
+/// on a pull request that was refreshed, or cut from a newer default
+/// branch than its base holds) lists files the base already gained as the
+/// pull request's own (#318 showed ~30 of them, TASK-193). The merge
+/// result is what the merge would really change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MergeResult {
+    /// The base commit merged into.
+    pub base_sha: String,
+    /// (path, additions, deletions) of every file the merge changes.
+    pub files: Vec<(String, i64, i64)>,
+    /// `git diff BASE MERGED`.
+    pub diff: String,
+}
+
+impl MergeResult {
+    /// The paths the forge lists that the merge leaves as they are on the
+    /// base: already there, not this pull request's change.
+    pub(crate) fn already_on_base(&self, view: &PrView) -> Vec<String> {
+        view.files
+            .iter()
+            .map(|(p, _, _)| p)
+            .filter(|p| !self.files.iter().any(|(m, _, _)| m == *p))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the merge result narrows the forge's file list: every file
+    /// it changes is one the forge lists, and the forge lists more. Only
+    /// then is it read instead of the forge's list; a merge result with a
+    /// file the forge does not list means the checkout's base is behind
+    /// the forge's, and the forge is right.
+    pub(crate) fn narrows(&self, view: &PrView) -> bool {
+        self.files
+            .iter()
+            .all(|(m, _, _)| view.files.iter().any(|(p, _, _)| p == m))
+            && !self.already_on_base(view).is_empty()
+    }
+
+    /// The view with the merge result's files and line counts, for the
+    /// size rule: files already on the base are not read.
+    pub(crate) fn applied_to(&self, view: &PrView) -> PrView {
+        PrView {
+            files: self.files.clone(),
+            additions: self.files.iter().map(|f| f.1).sum(),
+            deletions: self.files.iter().map(|f| f.2).sum(),
+            ..view.clone()
+        }
+    }
+}
+
+/// The ref a review clone holds the pull request's base at.
+fn review_base_ref(number: i64) -> String {
+    format!("refs/review/pr-{number}-base")
+}
+
+/// The merge result of the pull request in `dir`, the review clone `hive
+/// review checkout` put on `review/pr-N`: None when the clone does not
+/// hold the head the forge reports (no checkout yet), the base cannot be
+/// fetched from the project's checkout, or the head does not merge clean.
+/// The base is the newest of the project checkout's `<base>` and its
+/// remote-tracking refs of it.
+pub(crate) fn merge_result(project: &Row, view: &PrView, dir: &str) -> Option<MergeResult> {
+    let git = |args: &[&str]| crate::util::git_timeout(dir, Duration::from_secs(60), args);
+    let head = git(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{}", review_branch(view.number)),
+    ]);
+    let head = head.stdout.trim().to_string();
+    if head.is_empty() || (!view.head_sha.is_empty() && head != view.head_sha) {
+        return None;
+    }
+    let root = project.str("path");
+    if root.is_empty() || view.base.is_empty() {
+        return None;
+    }
+    let base_ref = newest_base_ref(&root, &view.base)?;
+    let dest = review_base_ref(view.number);
+    if !git(&[
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        &root,
+        &format!("+{base_ref}:{dest}"),
+    ])
+    .ok()
+    {
+        return None;
+    }
+    let base_sha = git(&["rev-parse", "--verify", "--quiet", &dest])
+        .stdout
+        .trim()
+        .to_string();
+    if base_sha.is_empty() {
+        return None;
+    }
+    merge_of(dir, &base_sha, &head)
+}
+
+/// The merge result read in the project's own checkout, without moving a
+/// ref there (`merge-tree` adds the merged tree's objects, nothing else): for the brief of
+/// a review queued before any clone holds the head. None when the
+/// checkout lacks the head commit or the merge does not come out clean.
+pub(crate) fn merge_result_at_root(project: &Row, view: &PrView) -> Option<MergeResult> {
+    let root = project.str("path");
+    if root.is_empty() || view.base.is_empty() || view.head_sha.is_empty() {
+        return None;
+    }
+    let have = crate::util::git_timeout(
+        &root,
+        Duration::from_secs(10),
+        &["cat-file", "-e", &format!("{}^{{commit}}", view.head_sha)],
+    );
+    if !have.ok() {
+        return None;
+    }
+    let base_ref = newest_base_ref(&root, &view.base)?;
+    let base_sha = crate::util::git_timeout(
+        &root,
+        Duration::from_secs(10),
+        &["rev-parse", "--verify", "--quiet", &base_ref],
+    )
+    .stdout
+    .trim()
+    .to_string();
+    if base_sha.is_empty() {
+        return None;
+    }
+    merge_of(&root, &base_sha, &view.head_sha)
+}
+
+/// `git merge-tree --write-tree BASE HEAD` in `dir` and the diff of the
+/// base against the tree it writes; None on a conflict or any git error.
+fn merge_of(dir: &str, base_sha: &str, head: &str) -> Option<MergeResult> {
+    let git = |args: &[&str]| crate::util::git_timeout(dir, Duration::from_secs(60), args);
+    let merged = git(&["merge-tree", "--write-tree", base_sha, head]);
+    if !merged.ok() {
+        return None;
+    }
+    let tree = merged.stdout.lines().next()?.trim().to_string();
+    let numstat = git(&["diff", "--numstat", "--no-renames", base_sha, &tree]);
+    let diff = git(&["diff", "--no-renames", base_sha, &tree]);
+    if !numstat.ok() || !diff.ok() {
+        return None;
+    }
+    let files = numstat
+        .stdout
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let a = f.next()?.parse().unwrap_or(0);
+            let d = f.next()?.parse().unwrap_or(0);
+            Some((f.next()?.to_string(), a, d))
+        })
+        .collect();
+    Some(MergeResult {
+        base_sha: base_sha.to_string(),
+        files,
+        diff: diff.stdout,
+    })
+}
+
+/// The project checkout's ref of branch `base` that holds every other one
+/// (`refs/heads/<base>` or a `refs/remotes/<remote>/<base>`): the daemon
+/// may have pushed a refreshed base by url, ahead of the local branch.
+/// The local branch when none holds the rest.
+fn newest_base_ref(root: &str, base: &str) -> Option<String> {
+    let git = |args: &[&str]| crate::util::git_timeout(root, Duration::from_secs(10), args);
+    let listed = git(&[
+        "for-each-ref",
+        "--format=%(refname)",
+        &format!("refs/heads/{base}"),
+        "refs/remotes/",
+    ]);
+    let refs: Vec<String> = listed
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|name| {
+            *name == format!("refs/heads/{base}")
+                || name
+                    .strip_prefix("refs/remotes/")
+                    .and_then(|r| r.split_once('/'))
+                    .is_some_and(|(_, b)| b == base)
+        })
+        .map(str::to_string)
+        .collect();
+    let holds_all = |r: &String| {
+        refs.iter()
+            .all(|o| o == r || git(&["merge-base", "--is-ancestor", o, r]).ok())
+    };
+    refs.iter()
+        .find(|r| holds_all(r))
+        .or_else(|| refs.iter().find(|r| r.starts_with("refs/heads/")))
+        .or(refs.first())
+        .cloned()
+}
+
+/// The note `hive review show`/`diff` print when the forge's file list is
+/// not the merge result's.
+pub(crate) fn merge_result_note(view: &PrView, mr: &MergeResult) -> Vec<String> {
+    let mut lines = vec![format!(
+        "The forge lists {} files for #{}, but merging its head into {} ({}) changes {}: the forge reads the change from another merge base (a stacked or refreshed head). Judge the merge result; it is what lands.",
+        view.files.len(),
+        view.number,
+        view.base,
+        short(&mr.base_sha),
+        mr.files.len()
+    )];
+    let already = mr.already_on_base(view);
+    if !already.is_empty() {
+        lines.push(format!(
+            "Already on {}, not this pull request's change ({}):",
+            view.base,
+            already.len()
+        ));
+        lines.extend(already.into_iter().map(|p| format!("  {p}")));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -4011,6 +4349,108 @@ mod tests {
         assert!(events(&s, "review.failed").is_empty());
         assert!(events(&s, "review.owner").is_empty());
         assert_eq!(jobs_of(&s, "review").len(), 4, "a fourth review is queued");
+    }
+
+    /// TASK-189: a red check Hive is fixing (a `land.pr-checks` of the
+    /// head naming its fix job) queues no review, a review that ended on it
+    /// (its merge refused for the red) is no `review.failed`, and changes
+    /// asked for meanwhile go to that fix job, not to a second one.
+    #[test]
+    fn a_red_check_hive_is_fixing_waits_for_its_fix_not_for_a_review() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        let tend = |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
+        let red = |v: &mut Value| {
+            v["statusCheckRollup"] = json!([{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}]);
+        };
+
+        // Reviewed while green; the review ends with its merge refused for
+        // a check that went red, and the delivery queued its fix.
+        tend(&s);
+        let review = jobs_of(&s, "review")[0].str("id");
+        view_with(&view, red);
+        let (fix, _) = crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "improve".into(),
+            "Make the checks of PR #7 green: build".into(),
+            "brief".into(),
+            1,
+            60,
+            format!("{FIX_SOURCE_PREFIX}proj:7"),
+            "daemon".into(),
+            true,
+        )
+        .unwrap();
+        let fix = fix.str("id");
+        event(
+            &s,
+            TEST_NOW,
+            "daemon",
+            "land.pr-checks",
+            "proj",
+            json!({"project": "proj", "kind": "job", "number": 7, "head": "hive/worker/JOB-a",
+                "head_sha": "abc123", "checks": ["build"], "job": fix}),
+        );
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done', result = 'SUMMARY: blocked: merge refused, pull request #7 has failing checks' WHERE id = ?",
+            &[&review],
+        );
+        let lines = tend(&s);
+        assert!(events(&s, "review.failed").is_empty(), "{lines:?}");
+        assert_eq!(
+            jobs_of(&s, "review").len(),
+            1,
+            "no review of a red head: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains(
+                "#7 has failing checks (build) that Hive is fixing: reviewed once they are green"
+            )),
+            "{lines:?}"
+        );
+
+        // Changes asked for while the fix is queued join its brief.
+        let conn = s.conn().unwrap();
+        let (pr, _) = pr_state(&conn, "proj", 7).unwrap();
+        drop(conn);
+        let mut v = view_value(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)]);
+        red(&mut v);
+        let pv = PrView::from_json(&v);
+        let job = request_changes(
+            &s,
+            &proj,
+            &pr,
+            &pv,
+            "Rename the helper.",
+            "reviewer",
+            TEST_NOW,
+        )
+        .unwrap();
+        assert_eq!(job.str("id"), fix, "the fix job takes the changes");
+        let fixes = crate::util::must_rows(
+            &*s.conn().unwrap(),
+            "SELECT id, brief FROM jobs WHERE source = ?",
+            &[&format!("{FIX_SOURCE_PREFIX}proj:7")],
+        );
+        assert_eq!(fixes.len(), 1, "no second job for one red check");
+        assert!(fixes[0].str("brief").contains("Rename the helper."));
+        assert_eq!(events(&s, "review.changes")[0]["follow_up"], fix);
+
+        // A new head (the fix pushed) that is green is reviewed again.
+        view_with(&view, |v| v["headRefOid"] = json!("def456"));
+        exec1(&s, "UPDATE jobs SET status = 'done' WHERE id = ?", &[&fix]);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        let lines = tend(&s);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 queued for review")),
+            "{lines:?}"
+        );
     }
 
     #[test]

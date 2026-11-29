@@ -215,3 +215,12 @@ export const TERMS = {
   commons: { word: "shared board", term: "commons", hint: "The board for work that touches more than one project." },
   landing: { word: "merging", term: "landing", hint: "Merging an agent's finished, verified branch into the project's default branch." },
 } as const;
+
+// One wording for a list or page that failed to load (TASK-176): what
+// didn't load, the reason in brackets, and the one thing to check. Every
+// <ErrorNotice> without its own words says it this way; `what` names the
+// thing ("task list", "memory files"), and without it the notice says "This".
+export function loadFailed(error?: string | null, what?: string): string {
+  const reason = (error || "").trim().replace(/[.\s]+$/, "");
+  return (what ? "The " + what : "This") + " didn't load" + (reason ? " (" + reason + ")" : "") + ". Check that Hive is running, then try again.";
+}
