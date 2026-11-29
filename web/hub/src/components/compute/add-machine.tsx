@@ -20,7 +20,7 @@ import { errorText, writes, type AddMachineInput, type Compute, type ComputeCaps
 import { rel } from "@/lib/format";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
-import { ANY_PROJECT, ANY_PROJECT_WORD, choiceLabel, fitChoices, limitChoices, requestProject, requestProjectHint, type RentalPreview, type RentChoice } from "./compute-state";
+import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, choiceLabel, fitChoices, limitChoices, needsFileNote, rentReady, rentSteps, requestHoursOk, requestProject, requestProjectHint, type RentalPreview, type RentChoice } from "./compute-state";
 import { TUNNEL_LOGIN, joinTunnelLines, parseJoinAddress } from "./join-address";
 
 // Adding a machine from the console, as a few short steps instead of a
@@ -212,7 +212,7 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
   const chosenProject = project || (active.length === 1 ? active[0]!.slug : "");
   const projectName = (s: string) => active.find((p) => p.slug === s)?.name;
   const hoursN = Number(hours);
-  const hoursOk = Number.isInteger(hoursN) && hoursN >= 1 && hoursN <= 72;
+  const hoursOk = requestHoursOk(hoursN);
   const sizes = SIZES[provider];
   const sizeValue = exact.trim() || (size && sizes ? sizes[size] : "");
   const full = caps ? caps.max_vms >= 0 && caps.vms_now >= caps.max_vms : false;
@@ -226,6 +226,9 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
   const askLimit = !!limitAsk && (!fitAsk || (fitAnswer !== "" && fitAnswer !== "keep-off"));
   const keptOff = (fitAsk && fitAnswer === "keep-off") || (askLimit && limitAnswer === "keep-off");
   const unanswered = mode === "request" && ((!!fitAsk && !fitAnswer) || (askLimit && !limitAnswer));
+  // Nothing is filed before the preview's questions were asked (TASK-184 item b).
+  const ready = mode !== "request" || rentReady({ loaded: !!preview, failed: !!previewQ.error && !preview, unanswered });
+  const needsNote = preview && fitAsk ? needsFileNote(preview, requestProject(chosenProject, projectName)) : "";
 
   const steps = STEPS[mode];
   const go = (s: Step) => {
@@ -288,15 +291,25 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
         const r = (await writes.addMachine({ mode: "register", ssh: address.trim(), probe, ...common() } as AddMachineInput)) as MachineAdded;
         setDone({ kind: "register", r });
       } else {
-        if (keptOff) {
+        const steps = rentSteps({ fit: keptOff ? "keep-off" : fitAnswer, limit: limitAnswer });
+        if (!steps.length) {
           close();
           return;
         }
-        if (fitAnswer === "linux") await writes.letProjectRunOnLinux(chosenProject);
+        // File first (TASK-184 item c): a request the brain refuses leaves the limit and the
+        // project's needs as they were. The raise goes with the request and is written only
+        // once it is filed; the needs change follows the filed request.
         const raise = askLimit && limitAnswer === "raise";
         const r = (await writes.addMachine({ mode: "request", project: chosenProject, size: sizeValue, hours: hoursN, reason: reason.trim(), approve, ...(raise ? { raise: true } : {}) })) as { request: ComputeRequest };
         setDone({ kind: "request", r: r.request });
         invalidate((p) => p.startsWith("events"));
+        if (steps.includes("linux")) {
+          try {
+            await writes.letProjectRunOnLinux(chosenProject);
+          } catch (e) {
+            showApiError(e, "The machine was requested, but the project's needs were not changed");
+          }
+        }
       }
       refreshMachines();
       go("done");
@@ -400,20 +413,21 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
       </Button>
     );
   } else if (step === "details") {
-    why = !chosenProject ? "Pick a project, or Any project." : !hoursOk ? "Hours: 1 to 72." : !reason.trim() ? "Say why in one line." : "";
+    why = !chosenProject ? "Pick a project, or Any project." : !hoursOk ? "Hours: 1 to " + MAX_REQUEST_HOURS + "." : !reason.trim() ? "Say why in one line." : "";
     next = (
       <Button onClick={() => go("review")} disabled={!!why}>
         Continue <ArrowRightIcon />
       </Button>
     );
-  } else if (step === "review")
+  } else if (step === "review") {
+    if (mode === "request" && !busy && !ready) why = !preview ? (previewQ.error ? "Hive could not look at the waiting jobs yet." : "Looking at the waiting jobs...") : "Answer the question above.";
     next = (
-      <Button onClick={() => void submit()} disabled={busy || unanswered}>
+      <Button onClick={() => void submit()} disabled={busy || !ready}>
         {busy ? <Loader2Icon className="animate-spin" /> : mode === "request" ? <CloudIcon /> : mode === "pair" ? <KeyRoundIcon /> : <ServerIcon />}
         {mode === "pair" ? "Set it up" : mode === "register" ? "Add it" : keptOff ? "Close, rent nothing" : approve ? "Start a machine" : "Ask for a machine"}
       </Button>
     );
-  else next = <Button onClick={close}>{running?.status === "running" ? "Close, it keeps going" : "Done"}</Button>;
+  } else next = <Button onClick={close}>{running?.status === "running" ? "Close, it keeps going" : "Done"}</Button>;
 
   const prev = back();
   return (
@@ -595,7 +609,7 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
 
         {step === "details" ? (
           <div className="grid gap-4">
-            {full ? <Notice tone="warn">Every machine the limits allow is up already. The request waits until one stops, or raise the limit in Settings.</Notice> : null}
+            {full ? <Notice tone="warn">Every machine the limits allow is up already. Agents and the daemon wait until one stops; your own request rents past the limit, and the review asks you first.</Notice> : null}
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_8rem]">
               <div className="grid gap-1.5">
                 <Label htmlFor="request-project">For project</Label>
@@ -617,7 +631,7 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="request-hours">Hours</Label>
-                <Input id="request-hours" type="number" min={1} max={72} inputMode="numeric" value={hours} onChange={(e) => setHours(e.target.value)} aria-invalid={!hoursOk || undefined} />
+                <Input id="request-hours" type="number" min={1} max={MAX_REQUEST_HOURS} inputMode="numeric" value={hours} onChange={(e) => setHours(e.target.value)} aria-invalid={!hoursOk || undefined} />
                 <p className={hint}>Then it stops.</p>
               </div>
             </div>
@@ -698,8 +712,22 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
               </label>
             ) : (
               <>
-              {preview ? <p className="text-sm font-medium">{preview.fit_words}</p> : previewQ.error ? null : <p className={hint}>Looking at the waiting jobs...</p>}
+              {preview ? (
+                <p className="text-sm font-medium">{preview.fit_words}</p>
+              ) : previewQ.error ? (
+                <Notice tone="warn">
+                  <span className="flex flex-wrap items-center gap-3">
+                    <span>Hive could not look at the waiting jobs, so nothing is filed yet: {previewQ.error}</span>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void previewQ.reload()}>
+                      <RefreshCwIcon /> Try again
+                    </Button>
+                  </span>
+                </Notice>
+              ) : (
+                <p className={hint}>Looking at the waiting jobs...</p>
+              )}
               {fitAsk ? <RentQuestion label="No waiting job can run on it" choices={fitAsk} value={fitAnswer} onChange={setFitAnswer} /> : null}
+              {needsNote ? <p className={hint}>{needsNote}</p> : null}
               {askLimit && limitAsk ? (
                 <>
                   <p className="text-sm">{preview!.limit_words.replace(/^Not rented: /, "Over a limit: ")}. Limits bound what agents and the daemon rent; your own request goes through.</p>
