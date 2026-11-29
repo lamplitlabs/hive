@@ -128,10 +128,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useFollowEnd } from "@/lib/follow-end";
 import { logoFor } from "@/lib/logos";
 import { pendingChoices } from "@/lib/pending-question";
-import { BackButton, Pane, Split } from "@/components/chat/split";
+import { BackButton, Pane, PHONE_DOCK, Split } from "@/components/chat/split";
 import { useWorkPanel } from "@/components/chat/use-work-panel";
+import { holdTitle } from "@/components/shell/hold-title";
 import { MicButton, useDictation } from "@/components/chat/mic";
 import { TaskView } from "@/components/chat/task-view";
 import {
@@ -303,7 +305,7 @@ function moodOf(c: Conversation, live?: ConversationLive | null): Mood {
   if (pr) return pr;
   if (c.waiting_to_land && !c.pr) return WAITING_FOR_PR;
   if (status === "closed")
-    return { word: "Finished", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
+    return { word: "Done", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
   if (status === "ended")
     return {
       word: "Session ended",
@@ -1331,9 +1333,8 @@ export function ChatPageClient() {
   // The tab says when an agent waits on you, even from another window
   // (the shell names the page; this only adds the count).
   useEffect(() => {
-    if (typeof document === "undefined") return;
     const base = "Sessions · Hive";
-    document.title = attention ? `(${attention}) ${base}` : base;
+    return holdTitle(attention ? `(${attention}) ${base}` : base, [base]);
   }, [attention]);
 
   // An older hub has no /chat routes (404) or no conversations table (503).
@@ -1349,18 +1350,17 @@ export function ChatPageClient() {
       <code>hive update</code>) and restart the hub.
     </Notice>
   ) : list.error && !list.data ? (
-    <ErrorNotice error={list.error} onRetry={() => void list.reload()}>
-      The session list did not load.
-    </ErrorNotice>
+    <ErrorNotice error={list.error} what="session list" onRetry={() => void list.reload()} />
   ) : null;
 
   // An open conversation or task takes the whole page: no list column
   // beside it ("All sessions" goes back), the transcript at a reading width
   // and its work panel only when shown. The window's height is its own, so
-  // the composer stays on screen.
+  // the composer stays on screen: the window less the top bar and the
+  // page's bottom padding, so nothing runs past it (TASK-171).
   if (opened)
     return (
-      <div className="grid min-w-0 gap-4 pt-3 lg:flex lg:h-[calc(100dvh-3rem)] lg:min-h-[34rem] lg:flex-col">
+      <div className="grid min-w-0 gap-4 pt-3 lg:flex lg:h-[calc(100dvh-var(--topbar-h)-1rem)] lg:min-h-[34rem] lg:flex-col">
         {notices}
         <Split list={null} fill>
           {task ? (
@@ -1577,7 +1577,7 @@ function SessionInbox({
               id="inbox-done"
               aria-expanded={doneOpen}
               onClick={() => setShowDone(!doneOpen)}
-              className="inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="tap-target inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ChevronRightIcon
                 aria-hidden
@@ -1592,7 +1592,7 @@ function SessionInbox({
             {doneOpen ? (
               <button
                 type="button"
-                className="ml-auto text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                className="tap-target ml-auto text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                 onClick={onToggleArchived}
               >
                 {showArchived ? "Hide archived" : "Show archived"}
@@ -1842,7 +1842,7 @@ const STARTERS: { icon: LucideIcon; label: string; text: string }[] = [
   {
     icon: SparklesIcon,
     label: "Review this week",
-    text: "Review what landed this week and tell me what looks risky.",
+    text: "Review what merged this week and tell me what looks risky.",
   },
 ];
 
@@ -2104,6 +2104,7 @@ function NewConversation({
             <Button
               type="button"
               className="rounded-full"
+              data-testid="new-start"
               onClick={() => void start()}
               disabled={!canStart}
               title="Start (⌘↵)"
@@ -2443,9 +2444,7 @@ function ConversationView({
         main={
           <div className="grid gap-3">
             <BackButton onBack={onBack} />
-            <ErrorNotice error={error} onRetry={() => void pull()}>
-              This session did not load.
-            </ErrorNotice>
+            <ErrorNotice error={error} what="session" onRetry={() => void pull()} />
           </div>
         }
       />
@@ -2535,8 +2534,6 @@ function ConversationBody({
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(c.title);
   const [showWork, setShowWork] = useWorkPanel();
-  const [stick, setStick] = useState(true);
-  const scroller = useRef<HTMLDivElement | null>(null);
   const models = useApi<HarnessModelsResponse>("harness/models", {
     refresh: 60000,
   });
@@ -2613,12 +2610,11 @@ function ConversationBody({
     (live.pending?.id ?? 0) +
     ":" +
     (d.steps[d.sessionId]?.length ?? 0);
-  useEffect(() => {
-    // The transcript's own box scrolls, not the page: scrollIntoView on
-    // an end marker would also pull every overflowing ancestor along.
-    const el = scroller.current;
-    if (stick && el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [lastKey, stick]);
+  // The transcript's own box scrolls, not the page: scrollIntoView on an
+  // end marker would also pull every overflowing ancestor along. It also
+  // follows the box resizing and the lines rewrapping (the canvas opening
+  // beside it), so the session opens at its newest message (TASK-171).
+  const { box: followBox, content: followContent, away, onScroll: onFollowScroll, jump } = useFollowEnd(lastKey);
 
   const act = async (
     what: string,
@@ -2708,7 +2704,7 @@ function ConversationBody({
         }
       />
       <label
-        className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground"
+        className="tap-target flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground"
         title={
           live.auto_approve
             ? "Tools run without asking"
@@ -2734,7 +2730,7 @@ function ConversationBody({
       </label>
       <label
         className={cn(
-          "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors",
+          "tap-target flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors",
           sealed
             ? "border-lock bg-lock/10 text-lock"
             : "border-border/70 bg-background/60 text-muted-foreground",
@@ -3104,11 +3100,8 @@ function ConversationBody({
           className="pointer-events-none absolute inset-x-0 top-0 z-10 h-8 bg-gradient-to-b from-card to-transparent"
         />
         <div
-          ref={scroller}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
-          }}
+          ref={followBox}
+          onScroll={onFollowScroll}
           className={cn(
             "relative max-h-[calc(100dvh-24rem)] min-h-[20rem] min-w-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-6 lg:max-h-none lg:min-h-0",
             sealed && "lockdown-field",
@@ -3117,6 +3110,7 @@ function ConversationBody({
           aria-live="polite"
           aria-label="Transcript"
         >
+          <div ref={followContent} className="min-w-0">
           <Transcript d={d} loadSession={loadSession} />
           {running || live.status === "waiting" ? (
             <LiveTurn d={d} waiting={waiting} />
@@ -3167,11 +3161,12 @@ function ConversationBody({
               ))}
             </ul>
           ) : null}
+          </div>
         </div>
-        {!stick ? (
+        {away ? (
           <button
             type="button"
-            onClick={() => setStick(true)}
+            onClick={jump}
             className="pop absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border bg-card px-3 py-1 text-xs font-medium shadow-pop hover:bg-muted/60"
           >
             <ChevronDownIcon className="mr-1 inline size-3" aria-hidden /> Jump
@@ -3285,7 +3280,7 @@ function Transcript({
   if (!d.messages.length && !d.sent.length) {
     return (
       <EmptyState
-        icon={<HiveMascot mood="busy" size={56} decorative />}
+        icon={<LoaderCircleIcon className="size-[18px] animate-spin motion-reduce:animate-none" />}
         hint="The first reply appears here."
       >
         Starting up…
@@ -4125,7 +4120,7 @@ function Composer({
   const uploading = busy.startsWith("upload");
   return (
     <form
-      className="grid min-w-0 shrink-0 gap-1.5"
+      className={cn("grid min-w-0 shrink-0 gap-1.5", PHONE_DOCK)}
       onSubmit={(e) => {
         e.preventDefault();
         void send();

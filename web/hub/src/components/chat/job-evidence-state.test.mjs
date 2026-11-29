@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { register } from "node:module";
 
-import {
+// job-evidence-state.ts imports lib/words extensionless, the way Next
+// resolves it; the hub's test loader resolves it here.
+register("../project/tsx-test-loader.mjs", import.meta.url);
+
+const {
   defaultEvidenceFile,
   evidenceEmptyText,
   hasJobEvidence,
@@ -18,7 +23,7 @@ import {
   REPORT_WORD,
   reportTip,
   shortTitle,
-} from "./job-evidence-state.ts";
+} = await import("./job-evidence-state.ts");
 
 test("a job's evidence count comes from the task detail and tolerates its absence", () => {
   assert.equal(jobEvidenceCount(undefined), 0);
@@ -93,7 +98,7 @@ test("the selection survives a refresh while its file is still listed", () => {
 
 test("an empty folder and a failed listing read differently", () => {
   assert.match(evidenceEmptyText(""), /left no files/);
-  assert.match(evidenceEmptyText("HTTP 404"), /did not load \(HTTP 404\)/);
+  assert.match(evidenceEmptyText("HTTP 404"), /The files didn't load \(HTTP 404\)/);
 });
 
 test("the report link shows only for a folder that holds the before/after page", () => {

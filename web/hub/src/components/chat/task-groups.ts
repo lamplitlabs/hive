@@ -156,7 +156,10 @@ export function taskMoodOf(t: TaskState): Mood {
     if (t.status === "done") return { word: "Done", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
     return { word: "Cancelled", tone: "neutral", pip: "asleep", dot: "bg-muted-foreground/40" };
   }
-  if (t.working) return { word: "Working", tone: "run", pip: "busy", dot: "bg-primary" };
+  // A task reads as its Tasks-board column ("In progress"), spinning while an
+  // agent is at it; "Working" is a session's or a step's word (TASK-176: the
+  // same task read "In progress" on the board and "Working" here).
+  if (t.working) return { word: "In progress", tone: "run", pip: "busy", dot: "bg-primary" };
   if (pr) return pr;
   if (t.waiting_for_pr) return WAITING_FOR_PR;
   if (t.status === "open") return { word: t.lead ? "Starting" : "New", tone: "ok", pip: "curious", dot: "bg-ok" };

@@ -66,7 +66,7 @@ export const SESSION_STATE_WORD: Record<SessionState, string> = {
   working: "Working",
   asks: "Asked you",
   stopped: "Stopped by a restart",
-  done: "Finished",
+  done: "Done",
   open: "Open",
 };
 

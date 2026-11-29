@@ -271,7 +271,7 @@ pub(crate) fn lead_brief(
     b.push_str(&format!("## What to do\n\n\
 1. For each task: read `hive task show <id>` (brief, revisions, messages, jobs so far) and the owner's messages above.\n\
 2. Reply to the owner with `hive msg send --project {slug} --task <id> \"...\"` (or `hive task reply <id> \"...\"`; `hive msg send --project {slug} \"...\"` for the project as a whole): what you understood, what you will do, and any question only the owner can answer. Short and concrete. When the owner has to decide, offer two to four answers to tap - the owner never types an answer, so a question without them is refused: `--choice \"<your recommendation> - what it does\" --choice \"<the alternative> - what it does\" --recommend \"<your recommendation>\"` (exactly one recommended; a plain label is sent back as the owner's reply; `LABEL=done` closes the task, `LABEL=amend` opens the brief). When you cannot name the answers, the question is not ready for the owner: find out more, or decide it yourself. Never repeat a question the owner has not answered yet.\n\
-3. Break each task into jobs a worker can finish in one run and verify with the project's own checks: `hive job add --project {slug} --kind task --source task:<id> --title \"...\" --brief \"...\" [--tier 0|1] --priority <the task's priority>`. Few, whole jobs: one task is one or two jobs that each finish a whole slice with its tests, not a chain of five - every job lands separately and each landing runs the project's verify. When one task needs several jobs, the first takes `--source task:<id>` and the rest `--source task:<id>:<label>` (`hive job add` keeps one open job per source); all of them count as the task's jobs. Every task gets its own job: never fold two tasks into one job - a task is known to be planned only by a job whose source names it (or whose brief names it on a `Covers: <id>, <id>` line), so the task a merged job does not name sits planned with nothing behind it; when one change truly does two tasks, queue it under the first task's source and write `Covers: <the other task ids>` on a line of its brief so every task it covers moves with it and closes when it lands; when two tasks touch the same code, queue one job per task and keep the second waiting on the first (or say in the second's brief what the first lands). The brief says exactly what to change, where, and how the worker proves it; the task's priority is the jobs' priority, so urgent work runs first. Queue independent, non-overlapping changes together; keep dependent changes in one job or wait for the prerequisite to land. Slice vertically, never by layer: the first job makes the thinnest path work end to end (the control, its route, the store call, what the model or the user sees) with a test that walks the whole path, and the next jobs widen it; a UI job, a store job and one job per provider each pass their own tests and leave the join to nobody - six such slices once landed with the owner's picture never reaching the model. Once every job of a split task has landed, the daemon queues one more (`task:<id>:accept`) that checks the whole against the ask on the default branch before the owner is asked; when it ends `blocked: missing ...`, that comes back to you as a failed job to plan. A `task:` source must name an open task of `{slug}`: `hive job add` refuses a source that names no task (`task:126:followups`) and a task that is done or cancelled, because a task's work is delivered only in that task's pull request and a closed task gets none. Follow-ups of a finished task - a reviewer's remark after its pull request merged, a fix found later - are a new task: `hive task new --project {slug} --title \"...\" --brief \"Follow-up of <id>: ...\"`, then its jobs under `task:<the new id>`; never reopen or reuse the finished one. Reuse active jobs and claims instead of asking two workers to repair the same cause. Do not create jobs for a task whose open questions the owner has not answered - ask instead (once). A missing tool, dependency or fixture in a worker clone is not a reason to park a task: queue the job with the gap written into its brief and let the worker report what it could not verify - the owner asked that nothing wait on a human that agents can do.\n\
+3. Break each task into jobs a worker can finish in one run and verify with the project's own checks: `hive job add --project {slug} --kind task --source task:<id> --title \"...\" --brief \"...\" [--tier 0|1] --priority <the task's priority>`. Few, whole jobs: one task is one or two jobs that each finish a whole slice with its tests, not a chain of five - every job lands separately and each landing runs the project's verify. When one task needs several jobs, the first takes `--source task:<id>` and the rest `--source task:<id>:<label>` (`hive job add` keeps one open job per source); all of them count as the task's jobs. Every task gets its own job: never fold two tasks into one job - a task is known to be planned only by a job whose source names it (or whose brief names it on a `Covers: <id>, <id>` line), so the task a merged job does not name sits planned with nothing behind it; when one change truly does two tasks, queue it under the first task's source and write `Covers: <the other task ids>` on a line of its brief so every task it covers moves with it and closes when it lands; when a job re-lands, ports or replaces earlier jobs of the same task (their work redone on the current default branch), write `Supersedes: <their job ids>` on a line of its brief so delivery leaves their branches out of the task's merge; when two tasks touch the same code, queue one job per task and keep the second waiting on the first (or say in the second's brief what the first lands). The brief says exactly what to change, where, and how the worker proves it; the task's priority is the jobs' priority, so urgent work runs first. Queue independent, non-overlapping changes together; keep dependent changes in one job or wait for the prerequisite to land. Slice vertically, never by layer: the first job makes the thinnest path work end to end (the control, its route, the store call, what the model or the user sees) with a test that walks the whole path, and the next jobs widen it; a UI job, a store job and one job per provider each pass their own tests and leave the join to nobody - six such slices once landed with the owner's picture never reaching the model. Once every job of a split task has landed, the daemon queues one more (`task:<id>:accept`) that checks the whole against the ask on the default branch before the owner is asked; when it ends `blocked: missing ...`, that comes back to you as a failed job to plan. A `task:` source must name an open task of `{slug}`: `hive job add` refuses a source that names no task (`task:126:followups`) and a task that is done or cancelled, because a task's work is delivered only in that task's pull request and a closed task gets none. Follow-ups of a finished task - a reviewer's remark after its pull request merged, a fix found later - are a new task: `hive task new --project {slug} --title \"...\" --brief \"Follow-up of <id>: ...\"`, then its jobs under `task:<the new id>`; never reopen or reuse the finished one. Reuse active jobs and claims instead of asking two workers to repair the same cause. Do not create jobs for a task whose open questions the owner has not answered - ask instead (once). A missing tool, dependency or fixture in a worker clone is not a reason to park a task: queue the job with the gap written into its brief and let the worker report what it could not verify - the owner asked that nothing wait on a human that agents can do.\n\
 4. Set `hive task status <id> planned` once its jobs exist, and only then: the daemon sends a planned task that no job names back to you (`unplanned`), and to the owner in review when it happens again. Tell the owner \"queued\" only for jobs you queued.\n\
 5. A parked task (open, no jobs since your last run): re-check the blocker yourself now - environments change (`hive env show --project {slug}`, the clone in front of you) - and plan the jobs when it is gone. When the only blocker is an answer the owner alone can give, queue nothing and end with `SUMMARY: waiting on the owner: <the question>`; the daemon wakes you again on the owner's next message or amendment, and on a schedule that doubles each time. A blocker you can check yourself - a decision record not yet merged or accepted, a branch not yet landed, an environment still missing - is never a reason to put a task in review: review is for a decision the owner alone can take, and the hub shows every review as *waits for your decision*. A task you did send to review (`held` below) comes back to you on the same doubling schedule: re-check the blocker, and when it is gone put the task back with `hive task status <id> in_progress` and plan it; when it stands, say so in one message with `--choice` answers the owner can tap, one of them `--recommend`ed.\n\
 6. A task whose jobs failed and none runs: read each failure (`hive task show <id>` lists the results), then queue a corrected job - smaller, or another approach. Inspect the evidence and try to resolve an ordinary blocker yourself; ask a relevant peer for a focused diagnosis when useful. Fix a shared prerequisite once before retrying its dependents, and do not duplicate a recovery already queued by the daemon. When the failure is a decision only the owner can take, `hive task status <id> review` and tell the owner why in one message that carries the answers to pick (`--choice`) - a review without answers to pick gets them from the daemon in your name, so write them yourself; a task with three failed jobs goes to review by itself, with the choices to carry on, close, or change it. The owner's next message on a task in review puts it back in progress and wakes you: act on the answer. When the owner's task has landed, the daemon asks the owner in the chat whether it is what they wanted; an answer of \"Not what I meant\" (or words to that effect) means: read the brief against what landed, say in one message what you will change, and queue it - when you cannot tell what is missing, ask one question that carries the answers to pick.\n"));
@@ -594,10 +594,29 @@ pub(crate) const COVERS_LINE: &str = "Covers:";
 
 /// The task ids a job's brief names on its [`COVERS_LINE`] lines.
 pub(crate) fn covered_tasks(brief: &str) -> Vec<String> {
+    ids_on_lines(brief, COVERS_LINE)
+}
+
+/// The line by which a job says it re-lands, ports or replaces earlier jobs
+/// of its task: `Supersedes: job-..., job-...`, in its brief (the lead
+/// writes it when it queues the job) or in its result (the worker writes
+/// it when it finds it redid them). The task's build leaves the branches
+/// of the jobs it names out of the merge (TASK-143: TASK-117's three
+/// branches of 22 November conflicted with the re-land of 26 November).
+pub(crate) const SUPERSEDES_LINE: &str = "Supersedes:";
+
+/// The job ids `text` names on its [`SUPERSEDES_LINE`] lines.
+pub(crate) fn superseded_jobs(text: &str) -> Vec<String> {
+    ids_on_lines(text, SUPERSEDES_LINE)
+}
+
+/// The ids named on the lines of `text` that start with `prefix`, after
+/// an optional list bullet; commas, spaces and backticks separate them.
+fn ids_on_lines(text: &str, prefix: &str) -> Vec<String> {
     let mut ids = Vec::new();
-    for line in brief.lines() {
+    for line in text.lines() {
         let line = line.trim().trim_start_matches(['-', '*', ' ']);
-        let Some(rest) = line.strip_prefix(COVERS_LINE) else {
+        let Some(rest) = line.strip_prefix(prefix) else {
             continue;
         };
         for word in rest.split(|c: char| c == ',' || c.is_whitespace()) {
@@ -926,6 +945,7 @@ pub(crate) fn lead_due(
         }
         due.push(DueTask { detail: format!("{} {} failed and none runs: {}. Re-plan it: queue a corrected job, or send it to review with the reason when only the owner can decide.", tally.failed, plural(tally.failed, "job"), tally.details.join("; ")), why: "failed".into(), task: t });
     }
+    owner_changed_due(s, &slug, &lead, &mut due)?;
     due.sort_by(|a, b| {
         b.task
             .priority
@@ -954,6 +974,152 @@ pub(crate) fn lead_due(
         }
     }
     Ok((owner, due, Some(a)))
+}
+
+/// The reason a planned, running or reviewed task is due again: the owner
+/// amended it or wrote on it after the lead's last sitting was queued.
+pub(crate) const OWNER_CHANGED_WHY: &str = "owner-changed";
+
+/// What changed on task `task_id` after event `since` (for the lead, the
+/// seq of its last sitting's `job.add`): its amendments by anyone but
+/// `skip_amender` (the lead does not wake for its own) as `rev N` with who
+/// wrote it when not the owner and the note, and the ids of the owner's
+/// messages on it, oldest first.
+pub(crate) fn owner_changes_after(
+    conn: &(impl crate::util::Querier + ?Sized),
+    task_id: &str,
+    since: i64,
+    skip_amender: &str,
+) -> (Vec<String>, Vec<String>) {
+    let (mut revs, mut msgs) = (Vec::new(), Vec::new());
+    for r in crate::util::must_rows(
+        conn,
+        "SELECT seq, actor, action, subject, detail FROM events WHERE action = 'task.amended' AND subject = ?3 AND seq > ?1 AND actor != ?4 UNION ALL SELECT seq, actor, action, subject, detail FROM events WHERE action = 'message.sent' AND actor = ?2 AND seq > ?1 AND json_valid(detail) AND json_extract(detail, '$.task_id') = ?3 AND COALESCE(json_extract(detail, '$.job_id'), '') = '' ORDER BY seq",
+        &[&since, &crate::util::HUMAN_AGENT, &task_id, &skip_amender],
+    ) {
+        if r.str("action") == "message.sent" {
+            msgs.push(r.str("subject"));
+            continue;
+        }
+        let d = crate::util::json_map(&r.str("detail"));
+        let mut rev = format!("rev {}", d.get("rev").and_then(|v| v.as_i64()).unwrap_or(0));
+        if r.str("actor") != crate::util::HUMAN_AGENT {
+            rev.push_str(&format!(" by {}", r.str("actor")));
+        }
+        let note = d
+            .get("note")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        revs.push(if note.is_empty() {
+            rev
+        } else {
+            format!("{rev} ({})", trunc(&note, 120))
+        });
+    }
+    (revs, msgs)
+}
+
+/// The words for what [`owner_changes_after`] found: "the task was
+/// amended (rev 3 (note)) and the owner wrote on it (message M)".
+pub(crate) fn changes_said(revs: &[String], msgs: &[String]) -> String {
+    let mut what = Vec::new();
+    if !revs.is_empty() {
+        what.push(format!("the task was amended ({})", revs.join(", ")));
+    }
+    if !msgs.is_empty() {
+        what.push(format!(
+            "the owner wrote on it (message {})",
+            msgs.join(", ")
+        ));
+    }
+    what.join(" and ")
+}
+
+/// Adds to `due` each planned, in-progress or reviewed task of `slug`
+/// amended (by anyone but `lead`) or written on by the owner after the
+/// lead's last sitting was queued: an amendment leaves the status alone and
+/// only notes itself on queued jobs, so before this the lead never re-read
+/// it and a running job worked to the old revision. The lead re-briefs, replaces or leaves the job. A task
+/// already due for another reason gets the change added to its detail. The
+/// owner's words alone make a task due only while a job of it is queued or
+/// running: they reach the lead as unread messages anyway.
+fn owner_changed_due(
+    s: &hive_store::Store,
+    slug: &str,
+    lead: &str,
+    due: &mut Vec<DueTask>,
+) -> anyhow::Result<()> {
+    let conn = s.conn()?;
+    let sitting = must_one(
+        &conn,
+        "SELECT id FROM jobs WHERE project = ? AND kind = ? AND source NOT LIKE 'lead-role:%' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        &[&slug, &LEAD_KIND],
+    )
+    .str("id");
+    if sitting.is_empty() {
+        // No sitting yet: an open task is due as new anyway.
+        return Ok(());
+    }
+    let since = must_one(
+        &conn,
+        "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE action = 'job.add' AND subject = ?",
+        &[&sitting],
+    )
+    .int("seq") as i64;
+    for status in ["planned", "in_progress", "review"] {
+        for t in hive_tasks::list(s, slug, status)? {
+            let (revs, msgs) = owner_changes_after(&*conn, &t.id, since, lead);
+            if revs.is_empty() && msgs.is_empty() {
+                continue;
+            }
+            let active = task_jobs(s, &t)?
+                .into_iter()
+                .filter(|j| j.status == "queued" || j.status == "leased")
+                .collect::<Vec<_>>();
+            // The owner's words alone already reach the lead as unread
+            // messages; they make the task due only while a job of it is
+            // in flight, so the lead decides that job's fate with them.
+            if revs.is_empty() && active.is_empty() {
+                continue;
+            }
+            let what = changes_said(&revs, &msgs);
+            if let Some(d) = due.iter_mut().find(|d| d.task.id == t.id) {
+                d.detail.push_str(&format!(
+                    " Also, since your last sitting {what}: read `hive task show {}` first.",
+                    t.id
+                ));
+                continue;
+            }
+            let jobs = active
+                .into_iter()
+                .map(|j| {
+                    let state = if j.status == "leased" {
+                        "running"
+                    } else {
+                        "queued"
+                    };
+                    format!("{} ({state})", j.id)
+                })
+                .collect::<Vec<_>>();
+            let work = if jobs.is_empty() {
+                "no job of it is queued or running".to_string()
+            } else {
+                format!("its jobs {}", jobs.join(", "))
+            };
+            due.push(DueTask {
+                detail: format!(
+                    "changed while {}: since your last sitting {what}; {work}. Read `hive task show {id}` and decide: leave the job when the change does not touch it (a queued job already carries a note to re-read the task), replace it when it does (`hive job stop JOB` and queue a corrected job with `--source task:{id}`), or queue the extra work the new revision asks for. A running job is told at its next carry-on only.",
+                    t.status.replace('_', " "),
+                    id = t.id
+                ),
+                why: OWNER_CHANGED_WHY.into(),
+                task: t,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Workers' reports the lead has not read: one per finished job of an open
@@ -1699,7 +1865,10 @@ pub(crate) fn tend_lead_with(
                 json!({"job": job.str("id"), "why": t.why}),
             );
         }
+        // A failed task's job_id stays its worker's; so does that of a task
+        // whose work goes on while the lead re-reads the owner's change.
         if t.why != "failed"
+            && t.why != OWNER_CHANGED_WHY
             && let Err(e) = hive_tasks::set_lead(s, &t.task.id, &lead.name, &job.str("id"), &actor)
         {
             lines.push(format!(
@@ -3034,6 +3203,119 @@ mod tests {
         )
     }
 
+    /// TASK-196: the owner amends a task the lead already planned; its
+    /// status stays planned, so before this the lead never re-read it.
+    #[test]
+    fn a_planned_task_the_owner_amends_after_planning_is_due_for_the_lead() {
+        let _serial = serial();
+        let s = new_store();
+        new_repo(&s);
+        ensure_lead(&s, "proj".into()).unwrap();
+        let t = hive_tasks::new(
+            &s,
+            "proj",
+            "Rename",
+            "rename it",
+            50,
+            crate::util::HUMAN_AGENT,
+        )
+        .expect("task");
+        let sitting = |n: i32| -> Row {
+            let (lead, _) = crate::jobs::add_job(
+                &s,
+                "proj".into(),
+                LEAD_KIND.into(),
+                "Lead: plan".into(),
+                "plan".into(),
+                0,
+                LEAD_JOB_PRIORITY,
+                format!("lead:proj:{n}"),
+                "daemon".into(),
+                true,
+            )
+            .expect("lead job");
+            crate::util::exec1(
+                &*s.conn().unwrap(),
+                "UPDATE jobs SET status = 'done', finished_at = ?, result = 'SUMMARY: planned' WHERE id = ?",
+                &[&TEST_NOW, &lead.str("id")],
+            );
+            lead
+        };
+        let lead = sitting(1);
+        hive_tasks::set_lead(&s, &t.id, "proj-lead", &lead.str("id"), "daemon").unwrap();
+        let work = task_job(&s, "Rename it", &format!("task:{}", t.id));
+        hive_tasks::set_status(&s, &t.id, "planned", "proj-lead").unwrap();
+        let due_of = |s: &hive_store::Store| {
+            let (_, due, _) =
+                lead_due(s, "proj".into(), "proj-lead".into(), TEST_NOW.into()).unwrap();
+            due.into_iter().find(|d| d.task.id == t.id)
+        };
+        assert!(due_of(&s).is_none(), "planned and untouched: not due");
+
+        // The lead's own amendment does not wake it.
+        hive_tasks::amend(&s, &t.id, "", "", "lead note", "proj-lead").unwrap();
+        assert!(due_of(&s).is_none(), "the lead's own amendment is not due");
+
+        // The owner amends it after planning: due, whatever its status.
+        hive_tasks::amend(
+            &s,
+            &t.id,
+            "",
+            "rename it and the menu",
+            "and the menu",
+            "human",
+        )
+        .unwrap();
+        let d = due_of(&s).expect("amended planned task is due");
+        assert_eq!(d.why, OWNER_CHANGED_WHY);
+        assert_eq!(d.task.status, "planned");
+        assert!(d.detail.contains("rev 3 (and the menu)"), "{}", d.detail);
+        assert!(!d.detail.contains("rev 2"), "{}", d.detail);
+        assert!(
+            d.detail.contains(&format!("{} (queued)", work.str("id"))),
+            "{}",
+            d.detail
+        );
+        assert!(
+            d.detail.contains(&format!("hive task show {}", t.id)),
+            "{}",
+            d.detail
+        );
+
+        // The owner writes on it too: named beside the amendment.
+        let m = hive_tasks::send_message(&s, "proj", &t.id, "human", "the menu first").unwrap();
+        let d = due_of(&s).expect("still due");
+        assert!(d.detail.contains(&m.id), "{}", d.detail);
+
+        // The lead's next sitting read it: not due again.
+        sitting(2);
+        assert!(due_of(&s).is_none(), "a later sitting has seen the change");
+
+        // Once in progress, a word from the owner alone brings it back.
+        hive_tasks::set_status(&s, &t.id, "in_progress", "daemon").unwrap();
+        hive_tasks::send_message(&s, "proj", &t.id, "human", "also the icon").unwrap();
+        let d = due_of(&s).expect("owner wrote on an in-progress task");
+        assert_eq!(d.why, OWNER_CHANGED_WHY);
+        assert!(d.detail.contains("the owner wrote on it"), "{}", d.detail);
+        assert!(!d.detail.contains("was amended"), "{}", d.detail);
+
+        // With no job in flight a word alone reaches the lead as an unread
+        // message, not as a due task; an amendment still does.
+        crate::util::exec1(
+            &*s.conn().unwrap(),
+            "UPDATE jobs SET status = 'done', finished_at = ? WHERE id = ?",
+            &[&TEST_NOW, &work.str("id")],
+        );
+        assert!(due_of(&s).is_none(), "a word with no job in flight");
+        hive_tasks::amend(&s, &t.id, "", "rename all three", "and the icon", "human").unwrap();
+        let d = due_of(&s).expect("amended with no job in flight");
+        assert!(
+            d.detail.contains("no job of it is queued or running"),
+            "{}",
+            d.detail
+        );
+    }
+
     /// TASK-068: a lead folded a second task into the first task's job and
     /// marked both planned; no job named the second, so tending skipped it
     /// and it sat planned for a day. Now it goes back to the lead, and to
@@ -3202,6 +3484,17 @@ mod tests {
         );
         assert!(covered_tasks("Covers nothing").is_empty());
         assert!(!covered_tasks("Covers: TASK-0121").contains(&"TASK-012".to_string()));
+    }
+
+    #[test]
+    fn a_supersedes_line_names_jobs() {
+        assert_eq!(
+            superseded_jobs(
+                "re-land it\nSupersedes: job-a, job-b\n- Supersedes: `job-c`.\nnot Supersedes: job-z"
+            ),
+            vec!["job-a", "job-b", "job-c"]
+        );
+        assert!(superseded_jobs("Covers: TASK-1").is_empty());
     }
 
     #[test]

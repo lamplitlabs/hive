@@ -45,7 +45,7 @@ import {
   reportJob,
 } from "@/components/chat/job-evidence-state";
 import { MicButton, useDictation } from "@/components/chat/mic";
-import { BackButton, Pane } from "@/components/chat/split";
+import { BackButton, Pane, PHONE_DOCK } from "@/components/chat/split";
 import { useWorkPanel } from "@/components/chat/use-work-panel";
 import {
   TONE_TEXT,
@@ -154,10 +154,9 @@ export function TaskView({
             <BackButton onBack={onBack} />
             <ErrorNotice
               error={detail.error}
+              what="task"
               onRetry={() => void detail.reload()}
-            >
-              This task did not load.
-            </ErrorNotice>
+            />
           </div>
         }
       />
@@ -719,7 +718,7 @@ function TaskComposer({
   };
   return (
     <form
-      className="grid min-w-0 shrink-0 gap-1.5"
+      className={cn("grid min-w-0 shrink-0 gap-1.5", PHONE_DOCK)}
       onSubmit={(e) => {
         e.preventDefault();
         void send();

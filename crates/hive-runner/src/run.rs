@@ -34,6 +34,10 @@ const STEP_BUDGET_HELD_SUMMARY: &str = "stopped at the step budget";
 struct HeldResume {
     session: hive_store::HarnessSession,
     base: String,
+    /// What the owner did to the job's task since the held run started
+    /// (amended it, wrote on it), as the line the continuation opens with
+    /// after its own words; empty when nothing changed.
+    owner_changes: String,
 }
 
 /// The held session the run of `job` by `agent` can carry on, when one is
@@ -96,15 +100,79 @@ fn resumable_held_run(
         );
         return None;
     }
+    let owner_changes = owner_changes_since_run(s, job_id, &held.run_id);
     Some(HeldResume {
         session: held,
         base,
+        owner_changes,
     })
+}
+
+/// The line a carried-on run reads when the owner amended the task of
+/// `job_id` or wrote on it after run `held_run` started: the brief in the
+/// carried conversation is the old revision, and a queued job's brief note
+/// (`hive_tasks::amend`) never reaches a conversation already under way.
+/// Empty when the job is not a task's or nothing changed.
+fn owner_changes_since_run(s: &hive_store::Store, job_id: &str, held_run: &str) -> String {
+    let Ok(c) = s.conn() else {
+        return String::new();
+    };
+    let source =
+        crate::util::must_one(&c, "SELECT source FROM jobs WHERE id = ?", &[&job_id]).str("source");
+    let task = crate::compute::task_of_source(&source).to_string();
+    if task.is_empty() {
+        return String::new();
+    }
+    // From the held run's own start event; a run that wrote none (an older
+    // store) counts from its recorded start time.
+    let mut since = crate::util::must_one(
+        &c,
+        "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE action = 'run.start' AND subject = ?",
+        &[&held_run],
+    )
+    .int("seq") as i64;
+    if since == 0 {
+        let started =
+            crate::util::must_one(&c, "SELECT started_at FROM runs WHERE id = ?", &[&held_run])
+                .str("started_at");
+        if started.is_empty() {
+            return String::new();
+        }
+        since = crate::util::must_one(
+            &c,
+            "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE at < ?",
+            &[&started],
+        )
+        .int("seq") as i64;
+    }
+    let (revs, msgs) = crate::lead::owner_changes_after(&*c, &task, since, "");
+    owner_changes_line(&task, &revs, &msgs)
+}
+
+/// The words of [`owner_changes_since_run`]: `revs` as `rev N (note)`,
+/// `msgs` the owner's message ids.
+fn owner_changes_line(task: &str, revs: &[String], msgs: &[String]) -> String {
+    if revs.is_empty() && msgs.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Meanwhile, on task {task}, {}: the brief above is no longer the whole story. Run `hive task show {task}` before going on and work to its newest revision and messages; when they take back what you did, change it, and when they ask for more than this job can hold, say so in your report.",
+        crate::lead::changes_said(revs, msgs)
+    )
 }
 
 /// The opening message of a run that carries a held run on; the brief is
 /// already in the carried conversation, so this is what changed since.
 fn continuation_message(run_id: &str, held: &HeldResume, clone: &str) -> String {
+    let opening = continuation_opening(run_id, held, clone);
+    if held.owner_changes.is_empty() {
+        opening
+    } else {
+        format!("{opening}\n\n{}", held.owner_changes)
+    }
+}
+
+fn continuation_opening(run_id: &str, held: &HeldResume, clone: &str) -> String {
     if held.session.error.starts_with(STEP_BUDGET_HELD_REASON) {
         return format!(
             "Your earlier session {} ({} steps), whose conversation is above, stopped at the step budget before the task was finished; this is run {run_id}, carrying it on with a fresh step budget - the only continuation this job gets. The checkout at {clone} is the same one, with the commits you made and your uncommitted edits; a command that was running when you stopped did not finish, so run it again. Read a file again before relying on what you saw of it, do not start over and do not widen the scope: finish the task from where it stands with the same report rules - the targeted check, the commit, the SUMMARY line - and commit what passes before the budget notice comes, so finished work lands even if the rest does not.",
@@ -1888,7 +1956,8 @@ pub(crate) fn run_job(
             // The hook applies the recipe's exports and pins itself, so it
             // is given the bare check inside the lock, touch included, and
             // the memo key beside it.
-            let hook_check = crate::verify_lock::wrap(
+            // The hook queues for the lock behind every run's end check.
+            let hook_check = crate::verify_lock::wrap_hook(
                 s,
                 &project.str("slug"),
                 &check_with_freshen(&project, recipe.as_ref(), &clone, "the clone's"),
@@ -2522,6 +2591,13 @@ pub(crate) fn run_job(
                     ));
                 } else if !project.str("verify_cmd").is_empty() {
                     let mut check_cmd = wrapped_check(s, &project, recipe.as_ref(), &pins, &clone);
+                    // The lock's queue ticket names the run, so the daemon
+                    // does not count a run that waits only for the lock
+                    // against the machine's slots (verify_lock::runs_waiting).
+                    check_cmd = format!(
+                        "export HIVE_VERIFY_RUN={}\n{check_cmd}",
+                        crate::util::shell_quote(&run_id)
+                    );
                     if !hand_target_dir.is_empty() {
                         // The hand's verify verb passes no env: the check
                         // builds where the run's worker and gate did.
@@ -3135,6 +3211,10 @@ pub(crate) fn run_job(
     // job's next run checks them instead of doing the task again. A clone
     // whose commits could not be fetched is not removed.
     let mut stopped_clone_kept = false;
+    // What the stop kept for the job's next run, in words: a stop the owner
+    // asked to requeue (`hive job stop --requeue`) replaces the summary with
+    // its own and says this after it (TASK-182 item b).
+    let mut kept_note = String::new();
     if status == "lost"
         && let Some(kept_base) = check_stopped.clone()
     {
@@ -3171,8 +3251,11 @@ pub(crate) fn run_job(
             };
             crate::unchecked::record(&c, &s.now(), &job.str("id"), &kept);
             unchecked_kept = true;
+            kept_note = format!(
+                "{commits} commit(s) kept on branch {kept_branch}; the job's next run checks and lands them"
+            );
             summary = format!(
-                "{LOST_RUN_SUMMARY} ({}; {commits} commit(s) kept on branch {kept_branch}; the job's next run checks and lands them)",
+                "{LOST_RUN_SUMMARY} ({}; {kept_note})",
                 if summary.contains("during the landing") {
                     "during the landing"
                 } else {
@@ -3202,10 +3285,11 @@ pub(crate) fn run_job(
             };
             crate::unchecked::record(&c, &s.now(), &job.str("id"), &kept);
             stopped_clone_kept = true;
-            summary.push_str(&format!(
-                "; its commits could not be kept on {kept_branch}, so the clone {} is kept for the job's next run",
+            kept_note = format!(
+                "its commits could not be kept on {kept_branch}, so the clone {} is kept for the job's next run",
                 ex.clone()
-            ));
+            );
+            summary.push_str(&format!("; {kept_note}"));
         }
         log.put(&summary);
     }
@@ -3458,10 +3542,15 @@ pub(crate) fn run_job(
         }
         // Stopped by the owner to run again (`hive job stop --requeue`):
         // back to the queue whatever the run ended as, and the stop costs
-        // the job no attempt.
+        // the job no attempt. Work a stop in the end check kept is said
+        // after it: the next run checks and lands it, not the task again.
         _ if status != "done" && owner_stop(&*c, &run_id) == Some(true) => {
             job_status = "queued".into();
-            summary = OWNER_REQUEUE_SUMMARY.to_string();
+            summary = if (unchecked_kept || stopped_clone_kept) && !kept_note.is_empty() {
+                format!("{OWNER_REQUEUE_SUMMARY}; {kept_note}")
+            } else {
+                OWNER_REQUEUE_SUMMARY.to_string()
+            };
             crate::util::exec1(
                 &c,
                 "UPDATE jobs SET attempts = MAX(attempts - 1, 0) WHERE id = ?",
@@ -3522,7 +3611,13 @@ pub(crate) fn run_job(
     // A job itself cancelled while it ran stays cancelled: the board
     // refuses to queue it again.
     if job_status == "queued" && status != "dry-run" && owner_stopped {
-        job_status = if job_cancelled { "cancelled" } else { "failed" }.into();
+        job_status = "failed".into();
+    }
+    // The job cancelled while it was leased ends cancelled whatever the run
+    // ended as, short of done: written as failed it would read on the board
+    // as a failure of the work, not the owner's cancel (TASK-182 item c).
+    if job_cancelled && status != "done" && status != "dry-run" {
+        job_status = "cancelled".into();
     }
     let final_branch = if job_status == "queued" {
         job.str("branch")
@@ -6112,6 +6207,134 @@ mod tests {
         );
     }
 
+    /// A join onto a stacked base (TASK-183 item a): the base is the head of
+    /// the pull request the task stacks on, and the project's checkout holds
+    /// it only as the upstream's (`refs/remotes/origin/<base>`, as delivery
+    /// fetched it). The worker starts from the base its clone carries and
+    /// merges the job branches; the landing answers for the merges and the
+    /// job commits they bring - the base's commits are not this run's, and
+    /// are not counted or refused as if they were.
+    #[test]
+    fn a_join_onto_a_base_only_the_upstream_has_lands_its_merges() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (_proj, root) = new_repo(&s);
+        join(&s, "aurora");
+        let git = |args: &[&str]| -> String {
+            let mut argv = vec!["git", "-c", "commit.gpgsign=false"];
+            argv.extend_from_slice(args);
+            run(&root, &argv).trim().to_string()
+        };
+        let commit_on = |branch: &str, from: &str, file: &str| -> String {
+            git(&["checkout", "-q", "-b", branch, from]);
+            std::fs::write(
+                std::path::Path::new(&root).join(file),
+                format!("{branch}\n"),
+            )
+            .unwrap();
+            git(&["add", file]);
+            git(&["commit", "-q", "-m", file]);
+            let sha = git(&["rev-parse", "HEAD"]);
+            git(&["checkout", "-q", "main"]);
+            sha
+        };
+        // The job branches were cut from main, as every job's clone is; the
+        // base (the stacked pull request's head) is not on any of them.
+        let base_name = "hive/task-TASK-117";
+        let base = commit_on(base_name, "main", "base.txt");
+        git(&[
+            "update-ref",
+            &format!("refs/remotes/origin/{base_name}"),
+            &base,
+        ]);
+        git(&["branch", "-q", "-D", base_name]);
+        let branches = ["hive/zephyr-95/job-a", "hive/yarrow-95/job-b"];
+        let shas: Vec<String> = branches
+            .iter()
+            .enumerate()
+            .map(|(i, b)| commit_on(b, "main", &format!("part{i}.txt")))
+            .collect();
+        // main moved on after the base was cut: the run's base is still the
+        // base, not main.
+        let main_tip = commit_on("later", "main", "later.txt");
+        git(&["checkout", "-q", "main"]);
+        git(&["merge", "-q", "--ff-only", &main_tip]);
+        git(&["branch", "-q", "-D", "later"]);
+        let (job, _) = crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "task".into(),
+            "Join the branches of TASK-149 onto hive/task-TASK-117".into(),
+            "merge both branches onto the base".into(),
+            1,
+            0,
+            "test".into(),
+            crate::util::HUMAN_AGENT.into(),
+            false,
+        )
+        .unwrap();
+        let c = s.conn().unwrap();
+        crate::util::event_at(
+            &c,
+            &s.now(),
+            "daemon",
+            "land.rebase",
+            "proj",
+            serde_json::json!({
+                "project": "proj", "task": "TASK-149", "job": "job-b", "branch": branches[1],
+                "sha": shas[1], "files": ["x"], "follow_up": job.str("id"),
+                "base": base_name, "base_sha": base, "join": true,
+                "jobs": ["job-a", "job-b"], "branches": branches, "shas": shas,
+            }),
+        );
+        drop(c);
+        let job = crate::jobs::lease_job(
+            &s,
+            "aurora".into(),
+            TEST_NOW.into(),
+            crate::jobs::LeaseOpts {
+                job_id: job.str("id"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let worker = format!(
+            "git checkout -q {base_name} && \
+             git merge -q --no-ff -m 'Join job a.' {a} && git merge -q --no-ff -m 'Join job b.' {b} && echo 'SUMMARY: joined both'",
+            a = shas[0],
+            b = shas[1],
+        );
+        let r = run_job(
+            &s,
+            job,
+            "aurora",
+            TEST_NOW,
+            RunOpts {
+                worker_cmd: format!("sh -c {}", crate::util::shell_quote(&worker)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let log_text = std::fs::read_to_string(r.str("log")).unwrap_or_default();
+        assert_eq!(r.str("status"), "done", "run: {r:?}\n{log_text}");
+        // The two merges and the two job commits they bring; neither the
+        // base's commit nor main's later one.
+        assert_eq!(r.int("commits"), 4, "the merges and the parts alone: {r:?}");
+        assert_eq!(r.str("base"), base, "the run's base is the carried base");
+        let landed = r.str("branch");
+        assert!(!landed.is_empty(), "run: {r:?}");
+        for sha in &shas {
+            assert!(
+                crate::util::git(&root, &["merge-base", "--is-ancestor", sha, &landed]).ok(),
+                "{sha} is on {landed}"
+            );
+        }
+    }
+
     /// The reviewer's clone stands on the pull request's head after
     /// A commit the identity check refuses (here: no trailers) is still the
     /// worker's work: it is kept on the job's -failed branch, as after a
@@ -7834,6 +8057,71 @@ mod tests {
         .unwrap()
     }
 
+    /// TASK-182 item d: `hive job stop --requeue` while the run is in its
+    /// end check puts the job back in the queue at no cost of an attempt,
+    /// keeps the finished commits for the next run's check, and the job's
+    /// result says so after the stop's own words (item b) - before, it read
+    /// as a plain requeue, as if the task would be done again.
+    #[test]
+    fn job_stop_requeue_in_the_end_check_keeps_the_work_and_says_so() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (job_id, root, marker) = stalling_check_job(&s, "test");
+        let kept = crate::unchecked::unchecked_branch("aurora", &job_id);
+        let (r, log) = run_until_stopped_in_check(&s, &job_id, &marker, |_| {
+            hive_board::stop_job(&s, &job_id, true, crate::util::HUMAN_AGENT).unwrap();
+        });
+        assert_eq!(r.str("status"), "lost", "run: {r:?}\n{log}");
+        assert!(crate::unchecked::branch_exists(&root, &kept), "{log}");
+        let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
+        assert_eq!(j.str("status"), "queued", "job: {j:?}\n{log}");
+        assert_eq!(j.int("attempts"), 0, "job: {j:?}");
+        assert!(
+            j.str("result").starts_with(OWNER_REQUEUE_SUMMARY),
+            "job: {j:?}"
+        );
+        assert!(
+            j.str("result")
+                .contains(&format!("1 commit(s) kept on branch {kept}")),
+            "job: {j:?}"
+        );
+    }
+
+    /// TASK-182 item d: `hive job stop` without `--requeue` while the run
+    /// is in its end check ends the job, keeps no work for a next run and
+    /// does not put it back in the queue (TASK-169 item 4).
+    #[test]
+    fn job_stop_in_the_end_check_without_requeue_keeps_nothing() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (job_id, root, marker) = stalling_check_job(&s, "test");
+        let kept = crate::unchecked::unchecked_branch("aurora", &job_id);
+        let (r, log) = run_until_stopped_in_check(&s, &job_id, &marker, |_| {
+            hive_board::stop_job(&s, &job_id, false, crate::util::HUMAN_AGENT).unwrap();
+        });
+        assert_eq!(r.str("status"), "failed", "run: {r:?}\n{log}");
+        assert!(
+            r.str("summary").starts_with("cancelled by the owner"),
+            "run: {r:?}"
+        );
+        assert!(!crate::unchecked::branch_exists(&root, &kept), "{log}");
+        let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
+        assert_eq!(j.str("status"), "failed", "job: {j:?}\n{log}");
+        assert_eq!(requeue_events(&s, &job_id), 0, "job: {j:?}");
+        assert!(
+            !j.str("result").contains(OWNER_REQUEUE_SUMMARY),
+            "job: {j:?}"
+        );
+    }
+
     /// TASK-152 item 1: the stop kept the commits in the clone when the
     /// fetch onto the kept branch failed, but wrote nothing down, so the
     /// next run's clone removed them and the task was done again. The next
@@ -8003,6 +8291,8 @@ mod tests {
         assert!(!crate::unchecked::branch_exists(&root, &kept), "{log}");
         let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
         assert_ne!(j.str("status"), "queued", "job: {j:?}\n{log}");
+        // TASK-182 item c: it reads as the owner's cancel, not a failure.
+        assert_eq!(j.str("status"), "cancelled", "job: {j:?}\n{log}");
         assert_eq!(j.int("attempts"), 1, "job: {j:?}");
     }
 
@@ -8443,6 +8733,7 @@ mod tests {
                 ..Default::default()
             },
             base: "abc".into(),
+            owner_changes: String::new(),
         };
         let opening = continuation_message("run-next", &held, "/work/job-x");
         assert!(
@@ -8465,10 +8756,100 @@ mod tests {
                 ..Default::default()
             },
             base: "abc".into(),
+            owner_changes: String::new(),
         };
         let opening = continuation_message("run-next", &restart, "/work/job-x");
         assert!(opening.contains("restarted for an update"), "{opening}");
         assert!(!opening.contains("step budget before"), "{opening}");
+    }
+
+    #[test]
+    fn a_continuation_names_the_owners_amendment_and_words_since_the_held_run() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_repo(&s);
+        let c = s.conn().unwrap();
+        let t = hive_tasks::new(&s, "proj", "Rename", "rename it", 50, "human").unwrap();
+        hive_tasks::amend(&s, &t.id, "", "rename it twice", "before the run", "human").unwrap();
+        let (job, _) = crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "task".into(),
+            "Rename it".into(),
+            "do it".into(),
+            1,
+            50,
+            format!("task:{}", t.id),
+            "proj-lead".into(),
+            false,
+        )
+        .unwrap();
+        let job_id = job.str("id");
+        crate::util::exec1(
+            &c,
+            "INSERT INTO runs (id, job_id, agent, project, started_at, status) VALUES ('run-held', ?, 'aurora', 'proj', ?, 'held')",
+            &[&job_id, &TEST_NOW],
+        );
+        crate::util::event_at(
+            &c,
+            TEST_NOW,
+            "aurora",
+            "run.start",
+            "run-held",
+            json!({"job": job_id}),
+        );
+        let held = |owner_changes: String| HeldResume {
+            session: hive_store::HarnessSession {
+                id: "h-r".into(),
+                steps: 12,
+                error: "held: the runner restarts and the next run carries on from here".into(),
+                ..Default::default()
+            },
+            base: "abc".into(),
+            owner_changes,
+        };
+        // Nothing since the run started: the opening says nothing of it.
+        let quiet = owner_changes_since_run(&s, &job_id, "run-held");
+        assert_eq!(quiet, "");
+        let opening = continuation_message("run-next", &held(quiet), "/work/job-x");
+        assert!(!opening.contains("Meanwhile"), "{opening}");
+
+        // The owner amends the task and writes on it while the run is held.
+        hive_tasks::amend(
+            &s,
+            &t.id,
+            "",
+            "rename it and the menu",
+            "and the menu",
+            "human",
+        )
+        .unwrap();
+        let m = hive_tasks::send_message(&s, "proj", &t.id, "human", "menu first").unwrap();
+        let changes = owner_changes_since_run(&s, &job_id, "run-held");
+        let opening = continuation_message("run-next", &held(changes), "/work/job-x");
+        assert!(opening.contains("restarted for an update"), "{opening}");
+        assert!(
+            opening.contains(&format!(
+                "on task {}, the task was amended (rev 3 (and the menu))",
+                t.id
+            )),
+            "{opening}"
+        );
+        assert!(!opening.contains("rev 2"), "{opening}");
+        assert!(opening.contains(&m.id), "{opening}");
+        assert!(
+            opening.contains(&format!("hive task show {}", t.id)),
+            "{opening}"
+        );
+
+        // A job that is no task's has nothing to say.
+        assert_eq!(owner_changes_since_run(&s, "job-none", "run-held"), "");
+        // A word alone names the task it was written on.
+        let line = owner_changes_line("TASK-9", &[], &["msg-1".into()]);
+        assert!(
+            line.contains("on task TASK-9, the owner wrote on it (message msg-1)"),
+            "{line}"
+        );
     }
 
     /// A held session of `job` by `agent` from run `run`, with the

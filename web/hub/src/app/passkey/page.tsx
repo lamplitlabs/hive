@@ -102,7 +102,7 @@ export default function PasskeyPage() {
         </Panel>
         <p className="text-sm text-muted-foreground">
           No passkey on this device yet?{" "}
-          <Link href="/passkey/register/" className="text-link underline-offset-4 hover:underline">
+          <Link href="/passkey/register/" className="text-link underline underline-offset-4 hover:decoration-2">
             Register one
           </Link>{" "}
           and give the owner the line it shows.

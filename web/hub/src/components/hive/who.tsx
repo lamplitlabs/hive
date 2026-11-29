@@ -121,7 +121,7 @@ export function AuthorBadge({ author }: { author: string }) {
 
 export function ProjectLink({ slug, className }: { slug: string; className?: string }) {
   return (
-    <Link href={hrefs.project(slug)} className={cn("inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline", className)}>
+    <Link href={hrefs.project(slug)} className={cn("tap-target inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline", className)}>
       {slug}
     </Link>
   );

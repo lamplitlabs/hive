@@ -46,6 +46,8 @@ import { AwakeTheme } from "./awake";
 import { BottomBar } from "./bottom-bar";
 import { CommandPaletteHost, setPaletteOpen } from "./command-palette";
 import { CrumbsProvider, useCurrentCrumbs } from "./crumbs";
+import { documentTitle } from "./crumbs-state";
+import { holdTitle } from "./hold-title";
 import { NAV_ICON } from "./nav-icons";
 import {
   machineName,
@@ -631,11 +633,11 @@ function SidebarProjects({ onAdd }: { onAdd: () => void }) {
 // from its crumbs, so tabs, history and screen readers can tell pages apart.
 function DocumentTitle() {
   const crumbs = useCurrentCrumbs();
-  const last = crumbs[crumbs.length - 1];
-  const name = last && last.href !== "/" ? last.label : "";
-  useEffect(() => {
-    document.title = name ? name + " · Hive" : "Hive";
-  }, [name]);
+  const wanted = documentTitle(crumbs);
+  // On a fresh load Next writes the layout's metadata title ("Hive") into
+  // <title> just after this effect ran, and the tab kept saying "Hive";
+  // holdTitle puts the page's name back.
+  useEffect(() => holdTitle(wanted), [wanted]);
   return null;
 }
 
@@ -704,7 +706,7 @@ function Sidebar({ pathname }: { pathname: string }) {
         </Suspense>
         <SearchRow />
       </div>
-      <div ref={navBox} className="scroll-thin scroll-fade-y flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pt-1 pb-4 collapsed:items-center collapsed:gap-3 collapsed:px-2">
+      <div ref={navBox} className="scroll-thin scroll-shade-y flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pt-1 pb-4 collapsed:items-center collapsed:gap-3 collapsed:px-2">
         <NavGroups
           pathname={pathname}
           projects={

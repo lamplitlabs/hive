@@ -211,11 +211,7 @@ export function AutomationsPageClient() {
 
       <div className="grid min-w-0 gap-6">
         {q.error && !q.data ? (
-          <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-            {"The automations didn't load (" +
-              q.error +
-              "). Check that Hive is running, then try again."}
-          </ErrorNotice>
+          <ErrorNotice error={q.error} what="automations" onRetry={() => void q.reload()} />
         ) : null}
         {!q.data && !q.error ? (
           <SkeletonRows n={4} />
@@ -242,7 +238,6 @@ export function AutomationsPageClient() {
             <ProjectGroup
               key={p.slug}
               p={p}
-              single={shown.length === 1}
               onAdd={() => setAdding(p.slug)}
               onEdit={setEditing}
             />
@@ -332,12 +327,10 @@ type Card =
 // the ended ones folded away at the end.
 function ProjectGroup({
   p,
-  single,
   onAdd,
   onEdit,
 }: {
   p: AutomationProject;
-  single: boolean;
   onAdd: () => void;
   onEdit: (t: EditTarget) => void;
 }) {
@@ -360,7 +353,7 @@ function ProjectGroup({
   return (
     <section className="grid min-w-0 gap-3" aria-label={p.name || p.slug}>
       <SectionHeading
-        as={single ? "h2" : "h3"}
+        as="h2"
         count={live.length}
         note={<FileLine p={p} />}
         action={
@@ -369,7 +362,7 @@ function ProjectGroup({
           </Button>
         }
       >
-        <Link href={hrefs.project(p.slug)} className="hover:underline">
+        <Link href={hrefs.project(p.slug)} className="hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-9 pointer-coarse:items-center">
           {p.name || p.slug}
         </Link>
       </SectionHeading>
@@ -972,9 +965,7 @@ function HistoryPanel({ s }: { s: AutomationSchedule }) {
         </DialogDescription>
       </DialogHeader>
       {q.error && !q.data ? (
-        <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-          {"The history didn't load (" + q.error + ")."}
-        </ErrorNotice>
+        <ErrorNotice error={q.error} what="history" onRetry={() => void q.reload()} />
       ) : !q.data ? (
         <SkeletonRows n={5} />
       ) : (
@@ -1821,7 +1812,9 @@ function AutomationForm({
           </Disclosure>
         </aside>
       </div>
-      <DialogFooter className="items-center gap-2 sm:justify-between">
+      {/* The footer stays in sight while the form scrolls under it (the dialog
+          is the scroller), like every other dialog's closing buttons. */}
+      <DialogFooter className="sticky bottom-0 z-10 items-center gap-2 bg-[color-mix(in_oklab,var(--muted)_50%,var(--popover))] sm:justify-between">
         <Button variant="ghost" onClick={close} disabled={!!busy}>
           Cancel
         </Button>

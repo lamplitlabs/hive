@@ -74,13 +74,13 @@ test("topThreads puts threads with open asks first, then the latest, capped", ()
 });
 
 test("healthLines say the three things in plain words", () => {
-  assert.deepEqual(healthLines({ branch: "main", lastLanded: "2 days ago", machines: 2, delivered: 14 }), { repository: "On main, last landed 2 days ago", machines: "Runs on 2 machines", delivered: "14 code deliveries" });
-  assert.deepEqual(healthLines({ branch: "", lastLanded: null, machines: 0, needsWords: true, delivered: 0 }), { repository: "Branch unknown, nothing landed yet", machines: "No machine fits its needs", delivered: "No code delivered yet" });
-  assert.deepEqual(healthLines({ branch: "main", machines: null, delivered: "…" }), { repository: "On main, nothing landed yet", machines: "Machines: checking", delivered: "Code delivered: counting" });
+  assert.deepEqual(healthLines({ branch: "main", lastLanded: "2 days ago", machines: 2, delivered: 14 }), { repository: "On main, last merge 2 days ago", machines: "Runs on 2 machines", delivered: "14 merges with code" });
+  assert.deepEqual(healthLines({ branch: "", lastLanded: null, machines: 0, needsWords: true, delivered: 0 }), { repository: "Branch unknown, nothing merged yet", machines: "No machine fits its needs", delivered: "No work merged yet" });
+  assert.deepEqual(healthLines({ branch: "main", machines: null, delivered: "…" }), { repository: "On main, nothing merged yet", machines: "Machines: checking", delivered: "Merged work: counting" });
   assert.equal(healthLines({ machines: 1, delivered: 1 }).machines, "Runs on 1 machine");
   assert.equal(healthLines({ machines: 0, delivered: 1 }).machines, "No machine runs it");
-  assert.equal(healthLines({ delivered: 1 }).delivered, "1 code delivery");
-  assert.equal(healthLines({ delivered: "—" }).delivered, "Code delivered: not counted yet");
+  assert.equal(healthLines({ delivered: 1 }).delivered, "1 merge with code");
+  assert.equal(healthLines({ delivered: "—" }).delivered, "Merged work: not counted yet");
 });
 
 test("tabCountLabel reads a count for a screen reader", () => {

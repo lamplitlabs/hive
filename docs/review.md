@@ -356,7 +356,7 @@ with the follow-up's id; the verdict is `review.changes` with the job id in
 
 A pull request handed to you is **Needs your review** in the hub: on the
 task's delivery line (*Needs your review: PR #n — <reasons>. <the review>*),
-and at the top of the Sessions page's list in a group of its own
+and at the top of the Sessions page's list, under **Needs you**
 ([Sessions](console.md#sessions)), under the card of the task or the session
 it belongs to, with a link to the pull request and a **Merge** button. A pull
 request that belongs to neither (a job's own, or a branch proposed with

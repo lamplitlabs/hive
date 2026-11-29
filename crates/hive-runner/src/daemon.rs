@@ -185,6 +185,47 @@ pub(crate) fn restart_hold_on(s: &hive_store::Store) -> bool {
 /// hours, ten self-updates in three days waited 0.2 to 4.3 hours each with
 /// nothing dispatched, twelve hours in all, and the owner's asks to restart
 /// now went unheard in that wait.
+/// The runs in flight per machine, less a local run whose end check waits
+/// only for this machine's verify lock (TASK-143 item 4): its worker is
+/// gone and the lock, not a slot, is what it waits for, so another job may
+/// start meanwhile.
+pub(crate) fn slots_busy(
+    s: &hive_store::Store,
+    inflight: &BTreeMap<String, Dispatch>,
+) -> BTreeMap<String, i32> {
+    let waiting = crate::verify_lock::runs_waiting(&s.home);
+    // The dispatch knows its job; the lock's ticket names the run.
+    let jobs: std::collections::BTreeSet<String> = if waiting.is_empty() {
+        Default::default()
+    } else {
+        s.conn()
+            .ok()
+            .map(|conn| {
+                waiting
+                    .iter()
+                    .filter_map(|run| {
+                        crate::util::query_rows(
+                            &*conn,
+                            "SELECT job_id FROM runs WHERE id = ? AND status = 'running'",
+                            &[run],
+                        )
+                        .ok()
+                        .and_then(|r| r.first().map(|r| r.str("job_id")))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut busy = BTreeMap::new();
+    for d in inflight.values() {
+        if d.slot == crate::executor::LOCAL_EXECUTOR && jobs.contains(&d.job.str("id")) {
+            continue;
+        }
+        *busy.entry(d.slot.clone()).or_insert(0) += 1;
+    }
+    busy
+}
+
 pub(crate) fn hold_for_restart(s: &hive_store::Store, inflight: usize) -> Vec<String> {
     let held = hold_runs_in_flight(s);
     let heard = held.iter().filter(|(_, n)| *n > 0).count();
@@ -519,6 +560,11 @@ pub(crate) fn daemon_heartbeat(
     }
     if let Some(scripts) = scripts {
         beat["scripts"] = scripts;
+    }
+    // What the self-update's due build waits for and since when, so `hive
+    // status` says it (TASK-198); absent while no build is due.
+    if let Some(update) = crate::selfupdate::beat() {
+        beat["self_update"] = update;
     }
     // The keep-awake hold and the last sleep noticed (awake.rs), once the
     // loop has ticked; the console reads both from here.
@@ -898,7 +944,7 @@ pub(crate) fn rentable_jobs(
     let class = crate::class_red::class_of_caps(caps);
     let red = crate::class_red::class_filter_sql(conn, &class, now);
     let (fit, words) = hive_store::needs::sql_fit("j.needs", caps);
-    let (pin, pin_words) = crate::unchecked::pinned_here_sql(local);
+    let (pin, pin_words) = crate::unchecked::pinned_here_sql(conn, local, now);
     let mut vals: Vec<&dyn rusqlite::ToSql> = vec![&since];
     for w in words.iter().chain(&pin_words) {
         vals.push(w);
@@ -2731,10 +2777,7 @@ pub(crate) fn daemon(
                 projects: chore_projects.take(),
             });
             stages.mark("chores");
-            let mut busy = BTreeMap::new();
-            for d in inflight.values() {
-                *busy.entry(d.slot.clone()).or_insert(0) += 1;
-            }
+            let busy = slots_busy(s, &inflight);
             // The login gate: with the native harness and no sign-in here, this machine's slots stay
             // closed rather than launching workers that die at once (see `login_gate`).
             let gate = (crate::login_gate::LOGIN_GATE
