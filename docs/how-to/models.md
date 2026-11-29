@@ -104,7 +104,7 @@ with a model setting of its own. In **Settings**, under **Harness**, the
 block **Models** has a list for each. Pick a model, press **Save** beside
 the list and confirm the change; **Undo** puts the list back.
 
-![The Harness page of Settings: the model provider, a list for each of the four models, and the limits per run](images/console-settings-harness.webp)
+![The Harness page of Settings: the model provider it is signed in to, and a list for each of the models agents use](images/console-settings-harness.webp)
 
 | In the console | Setting | The runs it serves | While it is empty |
 | --- | --- | --- | --- |
