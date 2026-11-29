@@ -531,16 +531,23 @@ framed note in the parent's transcript with a link to it - *replied*,
 *finished* with its summary, *asks you* with the question and its choices, *is
 blocked*, *stopped*, *ended its session* - and the note wakes the parent's
 agent (reopening it if it had finished) so it can read the report and answer,
-steer the child (`send`) or read its last messages (`read`); a parent's steer
-shows in the child on the right as *From <parent>* and answers a question the
-child was asking if one waits. Each report carries the time it was written, and
+steer the child (`send`), read it (`read`) or stop it (`stop`). A parent's
+`send` reaches a child whose turn runs before that turn's next step, as your
+own steer does, and shows in the child on the right as *From <parent>*, marked
+as steered; it answers a question the child was asking if one waits, and starts
+a turn when none runs. `read` on a running child names when it last took a step
+and the titles of its last five steps (so does `hive session show`), since its
+transcript stays empty until it replies. `stop` stops the child's turn, the
+background processes it started and its own sub-sessions, and leaves it
+*stopped by the session that started it* with no report back; a later `send`
+reopens it. Each report carries the time it was written, and
 reports that waited behind the parent's turn reach its agent together, oldest
 first, in one turn (a finished parent reopens once for all of them). A
 sub-session's turn stopped with `hive harness cancel` on its session (what a
 parent's agent uses) stops that turn only: the child's note and the report
-name `hive harness cancel` rather than your **Stop**, the messages queued
-behind it are noted as never sent, as **Stop** leaves them, and the next
-message runs. Two levels deep at most and eight open
+name `hive harness cancel` rather than your **Stop**, the messages sent into
+it that it had not read yet are noted as never sent, as **Stop** leaves them,
+and the next message runs. Two levels deep at most and eight open
 sub-sessions to a parent by default - `chat.sub_depth` and `chat.sub_open`
 under Settings, `0` lifting a cap (each level is a paid session, and each open
 sub-session a live one in the parent's worktree, so the defaults stay); an
