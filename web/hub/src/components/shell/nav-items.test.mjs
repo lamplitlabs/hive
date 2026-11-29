@@ -49,7 +49,7 @@ test("each item matches its own route and nothing else's", () => {
     }
   }
   assert.equal(activeItem("/records/")?.label, "Records");
-  assert.equal(activeItem("/code-deliveries/")?.label, "Records", "code deliveries live under Records");
+  assert.equal(activeItem("/code-deliveries/")?.label, "Insights", "merged work lives under Insights");
   assert.equal(activeItem("/reports/")?.label, "Reports");
   assert.equal(activeItem("/reports/?project=demo-app")?.label, "Reports");
   assert.equal(activeItem("/settings/")?.label, "Settings");

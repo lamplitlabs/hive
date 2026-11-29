@@ -141,10 +141,9 @@ export function TaskView({
             <BackButton onBack={onBack} />
             <ErrorNotice
               error={detail.error}
+              what="task"
               onRetry={() => void detail.reload()}
-            >
-              This task did not load.
-            </ErrorNotice>
+            />
           </div>
         }
       />

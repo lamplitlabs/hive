@@ -175,13 +175,14 @@ export function kpiChartRows(rows: KpiDay[]): KpiChartRow[] {
   }));
 }
 
-// The panel's summary line: "126 landings, 1.8B tokens in 7 days".
+// The panel's summary line: "126 merges, 1.8B tokens in 7 days" (the
+// `landings` field counts merged work; TASK-176 calls it a merge).
 export function kpiSummaryLine(p: Pick<KpisPayload, "series"> | null | undefined, range: KpiRange): string {
   const days = KPI_RANGE_DAYS[range];
   const w = kpiWindow(p, days);
   const landings = sum(w, "landings");
   const tokens = sum(w, "prompt_tokens") + sum(w, "completion_tokens");
-  return landings.toLocaleString("en-US") + (landings === 1 ? " landing" : " landings") + ", " + tokensText(tokens) + " tokens in " + KPI_RANGE_LABEL[range];
+  return landings.toLocaleString("en-US") + (landings === 1 ? " merge" : " merges") + ", " + tokensText(tokens) + " tokens in " + KPI_RANGE_LABEL[range];
 }
 
 const count = (n: number, one: string, many: string): string => n.toLocaleString("en-US") + " " + (n === 1 ? one : many);

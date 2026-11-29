@@ -151,11 +151,11 @@ export function systemLine(item: ActivityItem): string {
     case "land":
       switch (item.what) {
         case "landed":
-          return "Hive landed the work on the main branch" + (item.status ? " (" + item.status.slice(0, 12) + ")" : "") + ".";
+          return "Hive merged the work into the main branch" + (item.status ? " (" + item.status.slice(0, 12) + ")" : "") + ".";
         case "pushed":
           return "Hive pushed the main branch to the remote.";
         case "pr":
-          return "Hive put the landed work on a pull request" + (item.status ? " (" + item.status + ")" : "") + (item.text ? ": " + item.text : "") + ".";
+          return "Hive put the finished work on a pull request" + (item.status ? " (" + item.status + ")" : "") + (item.text ? ": " + item.text : "") + ".";
         case "pr-asked":
           return (isOwnerName(item.who) ? "You" : item.who || "Someone") + " asked for a pull request.";
         case "pr-answered":
@@ -165,15 +165,15 @@ export function systemLine(item: ActivityItem): string {
         case "merged":
           return "The task's pull request was merged" + (item.status ? " (" + item.status + ")" : "") + ".";
         case "held":
-          return "Hive held the landing" + (item.text ? ": " + item.text : "") + ".";
+          return "Hive held the merge" + (item.text ? ": " + item.text : "") + ".";
         case "deferred":
-          return "Hive put the landing aside for now" + (item.text ? ": " + item.text : "") + ".";
+          return "Hive put the merge aside for now" + (item.text ? ": " + item.text : "") + ".";
         case "conflict":
-          return "The landing hit a conflict" + (item.text ? ": " + item.text : "") + ".";
+          return "The merge hit a conflict" + (item.text ? ": " + item.text : "") + ".";
         case "resumed":
-          return "Hive resumed the landings.";
+          return "Hive resumed merging.";
         default:
-          return "Landing: " + item.what.replace(/[_-]+/g, " ") + (item.text ? " \u2014 " + item.text : "") + ".";
+          return "Merge: " + item.what.replace(/[_-]+/g, " ") + (item.text ? " \u2014 " + item.text : "") + ".";
       }
     case "run":
       if (item.what === "started") return (item.who || "An agent") + " started on \u201c" + (item.title || "a step") + "\u201d.";

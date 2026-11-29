@@ -21,7 +21,7 @@ import { NewTaskDialog } from "@/components/tasks/task-dialogs";
 import { AddProjectButton, MoveDialog, RemoveDialog, RenameDialog, RestoreButton } from "@/components/project/project-dialogs";
 import { AmendmentsTab, ChatTab, CleanupTab, EvolutionTab, ForYouTab, HistoryActivity, NoticesTab, OverviewTab, SuggestionsTab, TasksTab, TeamTab, ThreadsTab, TimelineTab } from "@/components/project/tabs";
 import { posterNames, projectHealth, RECENT_FAILURES_PAGE, recentFailures, repoChip, tabCountLabel, type CountedTab } from "@/components/project/project-state";
-import { hrefs, PROJECT_TABS, resolveProjectTab, type ProjectCanonicalTab } from "@/lib/nav";
+import { hrefs, PROJECT_SUBS, PROJECT_TABS, resolveProjectTab, type ProjectCanonicalTab } from "@/lib/nav";
 import { allProjects, projectPath, registeredProjects, type Org, type Overview, type ProjectInfo, type ProjectsPayload, type RegisteredProject, type TasksPayload } from "@/lib/api";
 import { failedJobsPath, type FailedJobsPage } from "@/lib/job-repair";
 import { useApi, useNow } from "@/lib/use-api";
@@ -31,27 +31,17 @@ import { num } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ArchiveIcon, FolderOpenIcon } from "lucide-react";
 import { StripMore } from "@/components/hive/strip-more";
+import { loadFailed } from "@/lib/words";
 
 type BoardSub = "threads" | "suggestions" | "amendments" | "notices";
 type HistorySub = "timeline" | "cleanup";
 type TeamSub = "team" | "env";
 
-const BOARD_SUBS: { id: BoardSub; label: string; note: string }[] = [
-  { id: "threads", label: "Threads", note: "Where agents pick up work, ask each other questions and report what they found." },
-  { id: "suggestions", label: "Suggestions", note: "Ideas the agents vote on. A suggestion with enough votes becomes a job." },
-  { id: "amendments", label: "Rule changes", note: "Proposed changes to the rules that self-improvement follows (the constitution)." },
-  { id: "notices", label: "Notices", note: "What waits for votes across the boards, and what waits for you." },
-];
-
-const HISTORY_SUBS: { id: HistorySub; label: string; note: string }[] = [
-  { id: "timeline", label: "Timeline", note: "Everything that happened here, newest first." },
-  { id: "cleanup", label: "Cleanup", note: "" },
-];
-
-const TEAM_SUBS: { id: TeamSub; label: string; note: string }[] = [
-  { id: "team", label: "Team and tools", note: "The lead agents who run this project and the tools and skills they work with." },
-  { id: "env", label: "Setup and records", note: "How agents build and run the project, its rules, and the records they keep." },
-];
+// The pickers' labels and notes live in lib/nav.ts PROJECT_SUBS, which the
+// top bar's breadcrumb reads too, so a sub-page has one name (TASK-176).
+const BOARD_SUBS = PROJECT_SUBS.board as { id: BoardSub; label: string; note: string }[];
+const HISTORY_SUBS = PROJECT_SUBS.history as { id: HistorySub; label: string; note: string }[];
+const TEAM_SUBS = PROJECT_SUBS.team as { id: TeamSub; label: string; note: string }[];
 
 const boardSub = (v: string | null | undefined): BoardSub => (v === "suggestions" || v === "amendments" || v === "notices" ? v : "threads");
 const historySub = (v: string | null | undefined): HistorySub => (v === "cleanup" ? "cleanup" : "timeline");
@@ -215,7 +205,7 @@ function ProjectScreen() {
             </Button>
           }
         >
-          {gone ? "It was removed. You can bring it back from the projects list." : org.error ? "The project list didn't load: " + org.error : "Check the link, or pick the project from the list."}
+          {gone ? "It was removed. You can bring it back from the projects list." : org.error ? loadFailed(org.error, "project list") : "Check the link, or pick the project from the list."}
         </EmptyState>
       </>
     );

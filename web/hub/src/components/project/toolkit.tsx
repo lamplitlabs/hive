@@ -17,6 +17,7 @@ import { plural } from "@/lib/format";
 import { DEFAULT_OPTIONS, TRANSPORT_SHORT, type McpForm, type SkillForm } from "@/lib/mcp";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi } from "@/lib/use-api";
+import { loadFailed } from "@/lib/words";
 
 // The toolkit: what a project's checkout asks for and does not have yet - a
 // tool connection (an MCP server) for a service its manifests name, a skill
@@ -42,7 +43,7 @@ export function ToolkitPanel({ slug, canDecide = true }: { slug: string; canDeci
   return (
     <Panel title="Toolkit" icon={PlugZapIcon} actions={summary ? <span>{summary}</span> : null}>
       {!d ? (
-        <p className="text-[13px] text-muted-foreground">{q.error ? "The toolkit didn't load (" + q.error + "). It refreshes on its own every two minutes." : "Reading the checkout…"}</p>
+        <p className="text-[13px] text-muted-foreground">{q.error ? loadFailed(q.error, "toolkit") : "Reading the checkout…"}</p>
       ) : count === 0 ? (
         <div className="grid gap-2">
           <p className="text-sm leading-relaxed text-muted-foreground">

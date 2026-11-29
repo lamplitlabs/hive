@@ -135,7 +135,7 @@ through it.
 - **Records** holds what Hive keeps in writing: decisions, plans, guides,
   each project's constitution and the archive of the self-improvement
   loop.
-- **Reports** lists every finished task with what landed and the evidence
+- **Reports** lists every finished task with what merged and the evidence
   the agent left.
 - **Memory** shows the files that hold what agents remember from one run
   to the next.

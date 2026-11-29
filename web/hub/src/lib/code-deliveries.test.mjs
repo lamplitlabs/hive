@@ -153,3 +153,15 @@ test("payload to displayed state: a checked zero names what was left out", () =>
   assert.equal(codeDeliveryEmptyState(payload({ scope: { scanned: 0, has_more: true, next_before: 9 } })).kind, "incomplete");
   assert.equal(codeDeliveryEmptyState(payload({ summary: { unknown: 1 }, unavailable: [{ event_seq: 1, project: "p", at: "", reason: "legacy" }] })).kind, "unknown");
 });
+
+test("the note under the tiles says only what the tiles don't (TASK-176)", async () => {
+  const { codeDeliveryNote, codeDeliveryNotCountedSub } = await import("./code-deliveries.ts");
+  const d = payload({ summary: { unknown: 2, docs_only: 1, non_code: 1, duplicates: 1 } });
+  const note = codeDeliveryNote(d);
+  assert.doesNotMatch(note, /Left out|couldn't be checked|still being read|Checked \d/);
+  assert.match(note, /Counted 1 repeated merge once\./);
+  assert.match(codeDeliveryNote(payload()), /zero really means none/);
+  const pending = payload({ summary: { unknown: 2 }, unavailable: [{ event_seq: 3, project: "demo", at: "2026-09-01T00:00:00Z", reason: CODE_DELIVERY_PENDING_REASON }] });
+  assert.equal(codeDeliveryNotCountedSub(pending), "1 still being read, 1 couldn't be checked");
+  assert.equal(codeDeliveryNotCountedSub(payload()), "Every merge was checked");
+});

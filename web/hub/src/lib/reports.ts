@@ -39,7 +39,7 @@ export function verifyState(note: string): { text: string; tone: ReportTone } | 
 
 // Where a job's commits went, in words.
 export function landingWords(l: WorkReportLanding | null | undefined): { label: string; tone: ReportTone } {
-  if (!l) return { label: "Not landed", tone: "neutral" };
+  if (!l) return { label: "Not merged", tone: "neutral" };
   const pr = l.number > 0 ? "Pull request #" + l.number : "Pull request";
   switch (l.action) {
     case "land.merged":
@@ -49,7 +49,7 @@ export function landingWords(l: WorkReportLanding | null | undefined): { label: 
     case "land.pr":
       return { label: pr + " open for review", tone: "warn" };
     default:
-      return { label: "Landing " + l.action.replace(/^land\./, ""), tone: "neutral" };
+      return { label: "Merge " + l.action.replace(/^land\./, ""), tone: "neutral" };
   }
 }
 
@@ -75,9 +75,9 @@ export function taskLine(t: WorkReport): string {
   const done = t.jobs.filter(landed).length;
   const open = t.jobs.filter((j) => j.landing?.action === "land.pr").length;
   if (!t.jobs.length) bits.push("No jobs recorded");
-  else if (done) bits.push(done === t.jobs.length ? (done === 1 ? "Landed" : "All " + done + " jobs landed") : done + " of " + many(t.jobs.length, "job") + " landed");
+  else if (done) bits.push(done === t.jobs.length ? (done === 1 ? "Merged" : "All " + done + " jobs merged") : done + " of " + many(t.jobs.length, "job") + " merged");
   else if (open) bits.push(open === 1 ? "Pull request open" : many(open, "pull request") + " open");
-  else bits.push("Nothing landed");
+  else bits.push("Nothing merged");
   const rel = taskReleases(t);
   bits.push(rel.length ? "Released in " + rel.join(", ") : done ? "Not released yet" : "");
   const ev = evidenceCount(t);
@@ -95,7 +95,7 @@ export function taskTone(t: WorkReport): ReportTone {
 
 export function taskBadge(t: WorkReport): string {
   if (taskReleases(t).length) return "Released";
-  if (t.jobs.some(landed)) return "Landed";
+  if (t.jobs.some(landed)) return "Merged";
   if (t.jobs.some((j) => j.landing?.action === "land.pr")) return "In review";
   return "Done";
 }
@@ -170,6 +170,6 @@ export function reportsEmpty(d: WorkReportsPayload, shown: number): { title: str
   const where = d.scope.project ? " in " + d.scope.project : "";
   return {
     title: "No finished work yet",
-    body: "No task" + where + " is done yet. When agents finish a task, its report shows up here: what landed, in which release, and the evidence they left.",
+    body: "No task" + where + " is done yet. When agents finish a task, its report shows up here: what merged, in which release, and the evidence they left.",
   };
 }

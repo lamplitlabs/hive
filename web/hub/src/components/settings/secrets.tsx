@@ -29,9 +29,7 @@ export function SecretsSection({ canEdit }: { canEdit: boolean }) {
     <div className="grid min-w-0 gap-3 rounded-lg border bg-card p-4">
       <p className="text-[13px] leading-relaxed text-muted-foreground">{q.data ? vaultNote(list.length) : "Loading the vault…"}</p>
       {q.error && !q.data ? (
-        <ErrorNotice error={q.error} onRetry={() => void q.reload()}>
-          {"The secrets didn't load (" + q.error + "). Check that Hive is running, then try again."}
-        </ErrorNotice>
+        <ErrorNotice error={q.error} what="secrets" onRetry={() => void q.reload()} />
       ) : null}
       {list.length ? (
         <ul className="grid min-w-0 divide-y rounded-md border" aria-label="Secrets in the team vault">
