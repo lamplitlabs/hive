@@ -701,6 +701,29 @@ variant that did not compile printed 1001. Three runs of `daemon::` in
 hive-runner took 23 minutes on a loaded host, so a card that touches
 `daemon.rs` pays that once per tree. `hive evolve measure --ref HEAD` (no
 diff scope) scored it `0.5000` (raw 1).
+The last 20 cycles improved 3 times (15%), and none of the fixtures sees
+how long the tests run, though a slow suite is what holds a card back:
+SCHED-015's whole-suite check took 362 s, 471 s, 1104 s and then timed out at
+20 minutes on 2026-11-27, and an experiment branch waited a day for its
+landing measurement on `context deadline exceeded`. A card that drops a
+sleep or a polling loop from a test, or makes a slow test fast, tied with its
+base. `behaviour-crate-tests-time` (RSI sitting 39, metric, weight 2, lower is
+better) builds the changed crates' tests as the repeat fixture does (a
+writable copy under `HIVE_MEASURE_SCRATCH`, its own target dir
+`$CARGO_TARGET_DIR/crate-tests-time`), runs the changed modules' tests
+(`-- MODULE::`, a changed `MOD_tests.rs` counting for `MOD.rs`) twice, and
+keeps the faster run's sum of the `finished in Ns` times on cargo's
+`test result` lines. It prints ten plus the tenths of a second, so timing
+noise under a tenth does not move it. Each failed test adds 600 s, a crash
+with no failure counted adds 600 s, and a build that fails adds 100000 s. A
+diff with no crate source prints 10 on both trees. In the toy pair, the
+base ran `crates/hive-tasks/src/leads.rs`'s tests in 1.4 s (raw 14); a
+variant adding a test that sleeps 2 s scored raw 31 (`0.0312` against
+`0.0667` with no base tree). Under a real experiment the base tree's count
+sets the scale, so the base scores `0.5` and the slower variant about
+`0.31`. `hive evolve measure --ref HEAD` (no diff scope) scored it `0.0909`
+(raw 10 at scale 1): with no changed crate it reads a constant, and in an
+experiment the base's count replaces the scale.
 A diff made of lock files alone (`Cargo.lock`, `pnpm-lock.yaml`,
 `package-lock.json`, `yarn.lock`) is not measured: the variant takes the base's
 numbers, is archived `neutral` with the reason `lockfile-only`, and still

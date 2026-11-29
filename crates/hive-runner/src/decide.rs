@@ -2103,8 +2103,9 @@ mod tests {
         decide_pass(&s, "proj", TEST_NOW);
         assert_eq!(decision(&s, &first).str("decided_model"), "kept-default");
         assert_eq!(calls(&s).list_calls, 1);
-        // The call outlasts the pass's timeout.
-        fake(&s, |f| f.stall_ms = 1500);
+        // The call outlasts the pass's timeout by a wide margin, so a
+        // loaded machine cannot answer it inside the second.
+        fake(&s, |f| f.stall_ms = 4000);
         let late = ask(&s, "kept-late");
         let lines = decide_pass(&s, "proj", TEST_NOW);
         assert_left_to_lead(&s, &late);

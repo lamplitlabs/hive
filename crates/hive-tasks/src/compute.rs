@@ -142,12 +142,15 @@ pub fn list_compute(
 pub const NO_LIMIT: i32 = -1;
 
 /// One of the two rental limits as [`Caps`] carries it: the setting's number, or [`NO_LIMIT`].
+/// A negative stored number (only a direct store write gets one: the settings write refuses
+/// it) reads as 0, a limit of nothing - never as [`NO_LIMIT`], which only the words lift
+/// (TASK-184 item g).
 fn limit_setting(s: &hive_store::Store, key: &str) -> i32 {
     let raw = s.setting(key, "");
     if hive_store::NONE_WORDS.contains(&raw.trim().to_ascii_lowercase().as_str()) {
         return NO_LIMIT;
     }
-    i32::try_from(s.setting_int(key)).unwrap_or(i32::MAX)
+    i32::try_from(s.setting_int(key).max(0)).unwrap_or(i32::MAX)
 }
 
 /// A limit as the CLI prints it: its number, or `none` for [`NO_LIMIT`].
@@ -307,17 +310,45 @@ pub fn open_limit_hit(s: &hive_store::Store, id: &str) -> Result<Option<LimitHit
     Ok(detail.and_then(|d| serde_json::from_str(&d).ok()))
 }
 
+/// [`open_limit_hit`] for every failed request at once, by id: one query, however many failed
+/// requests the store holds (TASK-184 item i - `GET /api/v1/compute` ran two per failed
+/// request on every poll, about 0.2 s with 11,100 of them).
+pub fn open_limit_hits(
+    s: &hive_store::Store,
+) -> Result<std::collections::HashMap<String, LimitHit>> {
+    let conn = s.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT c.id, (SELECT e.detail FROM events e WHERE e.subject = c.id AND e.action = ?1 ORDER BY e.seq DESC LIMIT 1) \
+         FROM compute_requests c WHERE c.status = 'failed' \
+         AND EXISTS (SELECT 1 FROM events e WHERE e.subject = c.id AND e.action = ?1) \
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = c.id AND e.action IN (?2, ?3))",
+    )?;
+    let rows = stmt.query_map(
+        params![NOT_RENTED_EVENT, REFILED_EVENT, KEPT_OFF_EVENT],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+    )?;
+    let mut out = std::collections::HashMap::new();
+    for row in rows {
+        let (id, detail) = row?;
+        if let Some(hit) = detail.and_then(|d| serde_json::from_str::<LimitHit>(&d).ok()) {
+            out.insert(id, hit);
+        }
+    }
+    Ok(out)
+}
+
 /// The requests a limit refused on the UTC day of `now` that the owner has not answered yet,
 /// newest first: what a limit change offers to file again.
 pub fn refused_today(s: &hive_store::Store) -> Result<Vec<(ComputeRequest, LimitHit)>> {
     let now = s.now();
     let today = now.get(..10).unwrap_or(&now).to_string();
+    let mut hits = open_limit_hits(s)?;
     let mut out = Vec::new();
     for r in list_compute(s, "", "failed")? {
         if r.updated_at.get(..10) != Some(today.as_str()) {
             continue;
         }
-        if let Some(hit) = open_limit_hit(s, &r.id)? {
+        if let Some(hit) = hits.remove(&r.id) {
             out.push((r, hit));
         }
     }
@@ -354,16 +385,14 @@ pub fn refile(s: &hive_store::Store, id: &str, raise: bool, actor: &str) -> Resu
     if raise {
         raise_limit(s, &hit, actor)?;
     }
-    let new = if new.status == "pending" {
-        approve(
-            s,
-            &new.id,
-            &format!("rented anyway after {}", cur.id),
-            actor,
-        )?
-    } else {
-        new
-    };
+    // The owner's word, also on a request auto-approve took under the limits: a batch of
+    // "Rent them now" that straddles a limit is rented whole (TASK-184).
+    let new = owners_approval(
+        s,
+        &new.id,
+        &format!("rented anyway after {}", cur.id),
+        actor,
+    )?;
     let tx = s.begin()?;
     tx.event(
         actor,
@@ -721,6 +750,47 @@ pub fn approve(
     actor: &str,
 ) -> Result<ComputeRequest> {
     decide_compute(s, id, words, actor, true)
+}
+
+/// The owner's word to start a machine the owner asked for (the console's Start a machine, Rent
+/// it anyway, Rent them now): a pending request is approved by `owner`; one `compute.auto_approve`
+/// approved as "hive" under the limits gets the owner's name in `decided_by` too, so a limit
+/// that fills before the worker's next pass does not refuse it (TASK-184, review of PR 314
+/// item 2a: two owner requests straddling a limit, and only the one over it was rented). Any
+/// other request is returned as it is.
+pub fn owners_approval(
+    s: &hive_store::Store,
+    id: &str,
+    words: &str,
+    owner: &str,
+) -> Result<ComputeRequest> {
+    let owner = if owner.is_empty() {
+        hive_store::HUMAN_AGENT
+    } else {
+        owner
+    };
+    let cur = get_compute(s, id)?;
+    if cur.status == "pending" {
+        return approve(s, id, words, owner);
+    }
+    if cur.status != "approved" || owners_call(&cur) || !hive_store::human_actor(owner) {
+        return Ok(cur);
+    }
+    let tx = s.begin()?;
+    let changed = tx.execute(
+        "UPDATE compute_requests SET decided_by = ?, updated_at = ? WHERE id = ? AND status = 'approved'",
+        params![owner, s.now(), id],
+    )?;
+    if changed > 0 {
+        tx.event(
+            owner,
+            "compute.owner-approved",
+            id,
+            hive_store::Detail::json(json!({"words": words, "was": cur.decided_by}))?,
+        )?;
+    }
+    tx.commit()?;
+    get_compute(s, id)
 }
 
 pub fn deny(s: &hive_store::Store, id: &str, words: &str, actor: &str) -> Result<ComputeRequest> {

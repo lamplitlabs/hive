@@ -106,3 +106,19 @@ test("ruleLine follows the two evolve settings", () => {
   assert.equal(ruleLine({ require_check: false, check_skips_quorum: false }), "Suggestions without a check become work too");
   assert.equal(ruleLine({ require_check: false, check_skips_quorum: true }), "Suggestions without a check become work too; a check skips the vote count");
 });
+
+test("the missing-records line agrees in number (TASK-176)", async () => {
+  const { missingRecordsLine } = await import("./funnel-state.ts");
+  assert.match(missingRecordsLine(false, true), /the scoring rules are missing\./);
+  assert.match(missingRecordsLine(true, false), /the rules \(constitution\) is missing\./);
+  assert.match(missingRecordsLine(true, true), /the rules \(constitution\) and the scoring rules are missing\./);
+  assert.equal(missingRecordsLine(false, false), "");
+});
+
+test("every funnel tile and line has a hint (TASK-176)", async () => {
+  const { FUNNEL_HINTS, funnelStages } = await import("./funnel-state.ts");
+  const hinted = new Set(FUNNEL_HINTS.map((h) => h.label));
+  const stages = funnelStages({ posted: 1, checked: 1, needs_votes: 0, eligible: 1, plannable: 1, in_flight: 1, blocked: 0, built: 1, tried: 1 });
+  for (const s of stages) assert.ok(hinted.has(s.label), s.label);
+  assert.ok(hinted.has("Held") && hinted.has("Settled"));
+});

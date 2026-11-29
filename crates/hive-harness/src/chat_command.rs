@@ -140,6 +140,14 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             if !row.cwd.is_empty() {
                 writeln!(c.out, "cwd {}", row.cwd)?;
             }
+            // A running turn shows what it is doing: its transcript stays
+            // empty until it replies.
+            if matches!(row.status.as_str(), "running" | "waiting") {
+                let steps = crate::conversation::recent_steps(&s, &row.session_id);
+                if !steps.is_empty() {
+                    writeln!(c.out, "{steps}")?;
+                }
+            }
             if row.lockdown {
                 writeln!(
                     c.out,

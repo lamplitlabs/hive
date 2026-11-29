@@ -360,9 +360,10 @@ pub(crate) fn accepted_refs(root: &str, default_branch: &str, ref_: &str) -> Vec
         .collect()
 }
 /// Whether `ref_` (`refs/heads/hive/<agent>/<job>-failed`, the
-/// `-failed-<machine>` a kept clone is fetched to beside it, or
-/// `<job>-unchecked`) holds a run's kept work: commits whose check failed,
-/// was refused or never ran. They never passed the identity check, so a
+/// `-failed-<machine>` a kept clone is fetched to beside it,
+/// `<job>-unchecked`, or the `<job>-refused` a refused landing keeps,
+/// `land::refused_work_branch`) holds a run's kept work: commits whose check
+/// failed, was refused or never ran. They never passed the identity check, so a
 /// landing answers for them even when a worker built on them (review of
 /// PR 299).
 pub(crate) fn is_kept_work_ref(ref_: &str) -> bool {
@@ -375,6 +376,7 @@ pub(crate) fn is_kept_work_ref(ref_: &str) -> bool {
     job.ends_with("-failed")
         || job.contains("-failed-")
         || job.ends_with(crate::unchecked::UNCHECKED_SUFFIX)
+        || job.ends_with(crate::land::REFUSED_SUFFIX)
 }
 /// How many commits `base..ref_` adds past `accepted`: the ones this run
 /// answers for. Zero when git cannot say.

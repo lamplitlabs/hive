@@ -15,7 +15,7 @@ import { DocText } from "@/components/hive/doc-text";
 import { Disclosure, ErrorNotice, Notice } from "@/components/hive/panel";
 import { BrandLogo } from "@/components/hive/logo";
 import { Mono, ToneBadge } from "@/components/hive/who";
-import { EMPTY_CHOICE, SettingKey } from "@/components/settings/setting-row";
+import { EMPTY_CHOICE, SettingKey, SettingSaveDialog } from "@/components/settings/setting-row";
 import { connectedWords, ProviderGlyph, ProviderWizard } from "@/components/settings/provider-wizard";
 import { contextChip, modelFamily } from "@/components/settings/settings-state";
 import { errorText, writes, type HarnessModel, type HarnessModelsResponse, type HarnessPrompt, type HarnessProviderInfo, type HarnessStatus, type Runner, type Setting } from "@/lib/api";
@@ -78,13 +78,6 @@ function ModelLogo({ m }: { m: HarnessModel }) {
   return id ? <BrandLogo id={id} size={16} className="text-muted-foreground" /> : null;
 }
 
-function saveSetting(name: string, value: string) {
-  return writes.setSetting(name, value).then(() => {
-    invalidate("harness");
-    invalidate("settings");
-  });
-}
-
 function sourceText(source: string): { label: string; borrowed: boolean } {
   const s = source.trim().toLowerCase();
   if (s === "device login") return { label: "Signed in here", borrowed: false };
@@ -138,14 +131,42 @@ export function plainLogin(text: string, signedIn: boolean): string {
   return /[.!?]$/.test(say) ? say : say + ".";
 }
 
+// A Harness field's draft: what the owner has picked or typed but not saved.
+// It follows the saved value until the owner changes it, and again once the
+// saved value moves (a save here or anywhere else).
+function useDraft(saved: string) {
+  const [state, setState] = useState({ saved, draft: saved });
+  const draft = state.saved === saved ? state.draft : saved;
+  return [draft, (v: string) => setState({ saved, draft: v })] as const;
+}
+
+// Save and Undo beside a Harness field, the same buttons a Settings row has
+// (setting-row.tsx): one way to save a setting everywhere (TASK-176).
+function SaveButtons({ dirty, label, onSave, onUndo, disabled }: { dirty: boolean; label: string; onSave: () => void; onUndo: () => void; disabled?: boolean }) {
+  return (
+    <>
+      <Button size="sm" className="h-9" variant={dirty ? "default" : "outline"} disabled={disabled || !dirty} onClick={onSave}>
+        Save
+      </Button>
+      {dirty ? (
+        <Button size="sm" className="h-9" variant="ghost" onClick={onUndo} aria-label={"Undo the change to " + label}>
+          <RotateCcwIcon /> Undo
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 function ModelSelect({ name, label, note, current, models, disabled }: { name: "worker_model" | "light_model" | "measure_model" | "ask.model"; label: string; note: string; current: string; models: HarnessModel[]; disabled?: boolean }) {
-  const [custom, setCustom] = useState(current);
+  const [draft, setDraft] = useDraft(current);
+  const [pending, setPending] = useState<string | null>(null);
   const ids = new Set(models.map((m) => m.id));
   // The light, measuring and Ask models fall back to another one when empty.
   const sameAs = name === "light_model" || name === "measure_model" ? "Same as the main model" : name === "ask.model" ? "Same as the light model" : null;
-  const selectValue = sameAs && !current ? SAME_MODEL : ids.has(current) ? current : "__custom__";
+  const selectValue = sameAs && !draft ? SAME_MODEL : ids.has(draft) ? draft : "__custom__";
+  const words = (v: string) => (v ? modelLabel(models.find((m) => m.id === v) ?? { id: v, name: "" } as HarnessModel) : sameAs ?? "the default model");
   // The closed picker shows the model's logo and name only; ids and badges stay in the list.
-  const known = models.find((m) => m.id === current);
+  const known = models.find((m) => m.id === draft);
   const shown =
     selectValue === SAME_MODEL && sameAs ? (
       sameAs
@@ -155,28 +176,17 @@ function ModelSelect({ name, label, note, current, models, disabled }: { name: "
         <span className="truncate">{modelLabel(known)}</span>
       </span>
     ) : (
-      current || "The default model"
+      draft || "The default model"
     );
   // Typing an id is the rare path: folded unless the current model isn't in the list, or there is no list.
   const [typing, setTyping] = useState<boolean | null>(null);
-  const typeOpen = typing ?? ((!!current && !known) || models.length === 0);
-  const save = (value: string) => {
-    const v = value === SAME_MODEL ? "" : value;
-    const id = toast.loading("Saving the " + label.toLowerCase() + "…");
-    saveSetting(name, v)
-      .then(() => toast.success(label + " saved.", { id }))
-      .catch((e: unknown) => {
-        toast.dismiss(id);
-        const t = errorText(e);
-        toast.error(t.error, { description: [t.why, t.fix].filter(Boolean).join(" ") });
-      });
-  };
+  const typeOpen = typing ?? ((!!current && !models.some((m) => m.id === current)) || models.length === 0);
+  const dirty = draft.trim() !== current;
   return (
     <div className="grid min-w-0 content-start gap-1.5">
       <Label id={"model-" + name}>{label}</Label>
-      <p className="text-[13px] leading-snug text-muted-foreground">{note}</p>
-      <Select value={selectValue} onValueChange={save} disabled={disabled}>
-        <SelectTrigger className="w-full" aria-labelledby={"model-" + name}>
+      <Select value={selectValue} onValueChange={(v) => setDraft(v === SAME_MODEL ? "" : v === "__custom__" ? draft : v)} disabled={disabled}>
+        <SelectTrigger className="h-9 w-full" aria-labelledby={"model-" + name}>
           <SelectValue>{shown}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -203,20 +213,24 @@ function ModelSelect({ name, label, note, current, models, disabled }: { name: "
               </SelectItem>
             );
           })}
-          {!ids.has(current) && current ? <SelectItem value="__custom__">{current}</SelectItem> : null}
+          {!ids.has(draft) && draft ? <SelectItem value="__custom__">{draft}</SelectItem> : null}
         </SelectContent>
       </Select>
+      <div className="flex flex-wrap items-center gap-2">
+        <SaveButtons dirty={dirty} label={label} onSave={() => setPending(draft.trim())} onUndo={() => setDraft(current)} disabled={disabled} />
+      </div>
+      <p className="text-[13px] leading-snug text-muted-foreground">{note}</p>
       <Disclosure summary="Type a model id" open={typeOpen} onToggle={setTyping} contentClassName="grid gap-1.5">
         <Input
           aria-label={label + ": type a model id"}
-          value={custom}
-          onChange={(e) => setCustom(e.target.value)}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") save(custom.trim());
-            if (e.key === "Escape") setCustom(current);
-          }}
-          onBlur={() => {
-            if (custom.trim() !== current) save(custom.trim());
+            if (e.key === "Enter" && dirty) {
+              e.preventDefault();
+              setPending(draft.trim());
+            }
+            if (e.key === "Escape") setDraft(current);
           }}
           placeholder="For example claude-sonnet-4.5"
           className="w-full font-mono text-[13px]"
@@ -224,57 +238,85 @@ function ModelSelect({ name, label, note, current, models, disabled }: { name: "
         />
         <KeyName name={name} />
       </Disclosure>
+      <SettingSaveDialog
+        name={name}
+        label={label}
+        pending={pending}
+        onClose={() => setPending(null)}
+        change={
+          <>
+            From <Mono>{words(current)}</Mono> to <Mono>{words(pending ?? "")}</Mono>.
+          </>
+        }
+      />
     </div>
   );
 }
 
 // An on/off choice setting of the harness (repository instructions, MCP
-// tools) as a switch that saves as soon as it flips.
-function OnOffSwitch({ s, onSave }: { s: Setting; onSave: (name: string, value: string) => void }) {
+// tools) as a switch; flipping it asks first, the way a Settings switch does.
+function OnOffSwitch({ s }: { s: Setting }) {
   const on = s.value !== "off";
+  const [pending, setPending] = useState<string | null>(null);
+  const label = settingLabel(s.name);
   return (
     <div className="grid gap-1.5">
       <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Switch id={"sw-" + s.name} checked={on} onCheckedChange={(v) => onSave(s.name, v ? "on" : "off")} aria-label={settingLabel(s.name)} />
+        <Switch id={"sw-" + s.name} checked={on} onCheckedChange={(v) => setPending(v ? "on" : "off")} aria-label={label} />
         <label htmlFor={"sw-" + s.name} className="text-sm font-medium text-foreground">
-          {settingLabel(s.name)}
+          {label}
         </label>
         <KeyName name={s.name} />
       </div>
       <p className="text-[13px] leading-snug text-muted-foreground">
         <DocText>{settingHelp(s.name, s.description)}</DocText>
       </p>
+      <SettingSaveDialog name={s.name} label={label} pending={pending} onClose={() => setPending(null)} change={<>Turn it {pending === "on" ? "on" : "off"}.</>} />
     </div>
   );
 }
 
-function ChoiceSelect({ s, onSave, labels, note }: { s: Setting; onSave: (name: string, value: string) => void; labels?: Record<string, string>; note?: string }) {
+// A choice setting: pick, then Save. The note (or the help) sits under the
+// picker, so pickers side by side start on one line (TASK-176: notes of one
+// to four lines above them put four selects at four heights).
+function ChoiceSelect({ s, labels, note }: { s: Setting; labels?: Record<string, string>; note?: string }) {
   const choices = s.choices ?? [];
-  const value = choices.includes(s.value) ? s.value : s.default;
+  const saved = choices.includes(s.value) ? s.value : s.default;
+  const [draft, setDraft] = useDraft(saved);
+  const [pending, setPending] = useState<string | null>(null);
+  const label = settingLabel(s.name);
+  const show = (v: string) => labels?.[v] ?? (v || "Empty");
   return (
     <div className="grid min-w-0 content-start gap-1.5">
-      <Label id={"choice-" + s.name}>{settingLabel(s.name)}</Label>
-      {note ? <p className="text-[13px] leading-snug text-muted-foreground">{note}</p> : null}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Select value={value || EMPTY_CHOICE} onValueChange={(v) => onSave(s.name, v === EMPTY_CHOICE ? "" : v)}>
-          <SelectTrigger className={note ? "w-full" : "w-56 max-w-full"} aria-labelledby={"choice-" + s.name}>
+      <Label id={"choice-" + s.name}>{label}</Label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={draft || EMPTY_CHOICE} onValueChange={(v) => setDraft(v === EMPTY_CHOICE ? "" : v)}>
+          <SelectTrigger className={cn("h-9", note ? "w-full" : "w-64 max-w-full")} aria-labelledby={"choice-" + s.name}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {choices.map((c) => (
               <SelectItem key={c || EMPTY_CHOICE} value={c || EMPTY_CHOICE}>
-                {labels?.[c] ?? (c || "Empty")}
+                {show(c)}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        <SaveButtons dirty={draft !== saved} label={label} onSave={() => setPending(draft)} onUndo={() => setDraft(saved)} />
         {note ? null : <KeyName name={s.name} />}
       </div>
-      {note ? null : (
-        <p className="text-[13px] leading-snug text-muted-foreground">
-          <DocText>{settingHelp(s.name, s.description)}</DocText>
-        </p>
-      )}
+      <p className="text-[13px] leading-snug text-muted-foreground">{note ?? <DocText>{settingHelp(s.name, s.description)}</DocText>}</p>
+      <SettingSaveDialog
+        name={s.name}
+        label={label}
+        pending={pending}
+        onClose={() => setPending(null)}
+        change={
+          <>
+            From <Mono>{show(saved)}</Mono> to <Mono>{show(pending ?? "")}</Mono>.
+          </>
+        }
+      />
     </div>
   );
 }
@@ -298,94 +340,80 @@ const REASONING_LABELS: Record<string, string> = {
 const ROLE_REASONING_LABELS: Record<string, string> = { "": "Same as the reasoning effort setting", ...REASONING_LABELS };
 const MEASURE_REASONING_LABELS: Record<string, string> = { ...ROLE_REASONING_LABELS, "": "Same as the main effort" };
 
+// A number or text setting of the harness: type, then Save (or Enter); the
+// same dialog as every Settings row says what changes before it writes.
 function LimitInput({ s }: { s: Setting }) {
-  const [draftState, setDraftState] = useState({ name: s.name, value: s.value, draft: s.value });
+  return <FieldInput s={s} numeric />;
+}
+
+function TextInput({ s, placeholder }: { s: Setting; placeholder?: string }) {
+  return <FieldInput s={s} placeholder={placeholder} />;
+}
+
+function FieldInput({ s, numeric, placeholder }: { s: Setting; numeric?: boolean; placeholder?: string }) {
+  const [draft, setDraft] = useDraft(s.value);
+  const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const draft = draftState.name === s.name && draftState.value === s.value ? draftState.draft : s.value;
-  const setDraft = (value: string) => setDraftState({ name: s.name, value: s.value, draft: value });
+  const label = settingLabel(s.name);
+  const next = draft.trim();
+  const dirty = next !== s.value.trim();
   // A budget that may be lifted ("count-or-none") takes none, off or unlimited too.
-  const noneWord = (s.kind as string) === "count-or-none" && /^(none|off|unlimited)$/i.test(draft.trim());
-  const save = () => {
-    if (draft === s.value) return;
-    if (!noneWord && (s.kind === "number" ? !/^\d+(\.\d+)?$/.test(draft) : !/^\d+$/.test(draft))) {
+  const noneWord = (s.kind as string) === "count-or-none" && /^(none|off|unlimited)$/i.test(next);
+  const ask = () => {
+    if (!dirty) return;
+    if (numeric && !noneWord && (s.kind === "number" ? !/^\d+(\.\d+)?$/.test(next) : !/^\d+$/.test(next))) {
       setError(s.kind === "number" ? "Enter a number." : (s.kind as string) === "count-or-none" ? "Enter digits, or none." : "Enter digits only.");
       return;
     }
-    if (!noneWord && s.min !== null && Number(draft) < s.min) {
+    if (numeric && !noneWord && s.min !== null && Number(next) < s.min) {
       setError("Enter " + s.min + " or more.");
       return;
     }
     setError("");
-    saveSetting(s.name, draft)
-      .then(() => toast.success(settingLabel(s.name) + " saved."))
-      .catch((e: unknown) => {
-        const t = errorText(e);
-        setError([t.error, t.why, t.fix].filter(Boolean).join(" "));
-      });
+    setPending(next);
   };
   return (
     <div className="grid min-w-0 content-start gap-1.5">
-      <Label htmlFor={"harness-" + s.name}>{settingLabel(s.name)}</Label>
-      <Input
-        id={"harness-" + s.name}
-        value={draft}
-        inputMode={s.kind === "number" ? "decimal" : (s.kind as string) === "count-or-none" ? undefined : "numeric"}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={save}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") save();
-          if (e.key === "Escape") setDraft(s.value);
-        }}
-        aria-invalid={!!error}
-        aria-describedby={"harness-" + s.name + "-help"}
-        className="w-32 tnum"
-      />
+      <Label htmlFor={"harness-" + s.name}>{label}</Label>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Input
+          id={"harness-" + s.name}
+          value={draft}
+          placeholder={placeholder}
+          inputMode={!numeric ? undefined : s.kind === "number" ? "decimal" : (s.kind as string) === "count-or-none" ? undefined : "numeric"}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setError("");
+          }}
+          onKeyDown={(e) => {
+            // preventDefault: the dialog focuses its button at once and the same keypress would activate it.
+            if (e.key === "Enter") {
+              e.preventDefault();
+              ask();
+            }
+            if (e.key === "Escape") setDraft(s.value);
+          }}
+          aria-invalid={!!error}
+          aria-describedby={"harness-" + s.name + "-help"}
+          className={numeric ? "h-9 w-28 shrink-0 tnum" : "h-9 min-w-0 max-w-xl flex-1 font-mono text-[13px]"}
+        />
+        <SaveButtons dirty={dirty} label={label} onSave={ask} onUndo={() => { setDraft(s.value); setError(""); }} />
+      </div>
       <p id={"harness-" + s.name + "-help"} className={cn("text-[13px] leading-snug", error ? "text-bad" : "text-muted-foreground")}>
         {error || <DocText>{settingHelp(s.name, s.description)}</DocText>}
       </p>
       <KeyName name={s.name} />
-    </div>
-  );
-}
-
-// A free-text setting (the fetch tool's allowed hosts) that saves on blur
-// or Enter, like a limit does.
-function TextInput({ s, placeholder }: { s: Setting; placeholder?: string }) {
-  const [draftState, setDraftState] = useState({ name: s.name, value: s.value, draft: s.value });
-  const [error, setError] = useState("");
-  const draft = draftState.name === s.name && draftState.value === s.value ? draftState.draft : s.value;
-  const setDraft = (value: string) => setDraftState({ name: s.name, value: s.value, draft: value });
-  const save = () => {
-    if (draft.trim() === s.value.trim()) return;
-    setError("");
-    saveSetting(s.name, draft.trim())
-      .then(() => toast.success(settingLabel(s.name) + " saved."))
-      .catch((e: unknown) => {
-        const t = errorText(e);
-        setError([t.error, t.why, t.fix].filter(Boolean).join(" "));
-      });
-  };
-  return (
-    <div className="grid min-w-0 content-start gap-1.5">
-      <Label htmlFor={"harness-" + s.name}>{settingLabel(s.name)}</Label>
-      <Input
-        id={"harness-" + s.name}
-        value={draft}
-        placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={save}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") save();
-          if (e.key === "Escape") setDraft(s.value);
-        }}
-        aria-invalid={!!error}
-        aria-describedby={"harness-" + s.name + "-help"}
-        className="max-w-xl font-mono text-[13px]"
+      <SettingSaveDialog
+        name={s.name}
+        label={label}
+        pending={pending}
+        onClose={() => setPending(null)}
+        change={
+          <>
+            From <Mono>{s.value || "empty"}</Mono> to <Mono>{pending || "empty"}</Mono>.
+          </>
+        }
       />
-      <p id={"harness-" + s.name + "-help"} className={cn("text-[13px] leading-snug", error ? "text-bad" : "text-muted-foreground")}>
-        {error || <DocText>{settingHelp(s.name, s.description)}</DocText>}
-      </p>
-      <KeyName name={s.name} />
     </div>
   );
 }
@@ -638,16 +666,6 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
   const currentModels = models.data?.models ?? [];
   const modelError = models.error && !models.data ? models.error : "";
 
-  const saveChoice = (name: string, value: string) => {
-    const id = toast.loading("Saving " + settingLabel(name).toLowerCase() + "…");
-    saveSetting(name, value)
-      .then(() => toast.success(settingLabel(name) + " saved.", { id }))
-      .catch((e: unknown) => {
-        toast.dismiss(id);
-        const t = errorText(e);
-        toast.error(t.error, { description: [t.why, t.fix].filter(Boolean).join(" ") });
-      });
-  };
 
   return (
     <div className={cn("min-w-0 overflow-hidden rounded-lg border bg-card", className)}>
@@ -661,7 +679,7 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
         <>
           <ProviderBlock h={d} runner={runner.data} expired={expired} commands={commands} onReload={() => void h.reload()} />
 
-          <Block title="Models" note="Which models agents use. A change saves as soon as you pick it.">
+          <Block title="Models" note="Which models agents use. Pick one, then Save; Hive asks before it changes.">
             {modelError && (!signedIn || expired) ? (
               <p className="text-[13px] text-muted-foreground">Connect {providerInfo(d.provider.name, d.provider.label).title} above to pick from its model list. Until then you can type a model id.</p>
             ) : modelError ? (
@@ -689,7 +707,6 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
                   <ChoiceSelect
                     key={s.name}
                     s={s}
-                    onSave={saveChoice}
                     labels={s.name === "measure_reasoning" ? MEASURE_REASONING_LABELS : ROLE_REASONING_LABELS}
                     note={s.name === "worker_reasoning" ? "How hard the main model thinks on the coding work." : s.name === "light_reasoning" ? "How hard the light model thinks on the smaller jobs." : "How hard the measuring model thinks; a change measures every baseline again."}
                   />
@@ -698,7 +715,7 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
             ) : null}
           </Block>
 
-          <Block title="Limits per run" note="A run stops when it reaches any of these. Each one saves when you leave the field.">
+          <Block title="Limits per run" note="A run stops when it reaches any of these. Change one, then Save.">
             <div className="grid gap-5 sm:grid-cols-3">{budgets.map((s) => <LimitInput key={s.name} s={s} />)}</div>
           </Block>
 
@@ -714,15 +731,15 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
               {toggles.length ? (
                 <div className="grid gap-4 sm:grid-cols-2">
                   {toggles.map((s) => (
-                    <OnOffSwitch key={s.name} s={s} onSave={saveChoice} />
+                    <OnOffSwitch key={s.name} s={s} />
                   ))}
                 </div>
               ) : null}
               {fetchAllow ? <TextInput s={fetchAllow} placeholder="docs.rs, *.rust-lang.org" /> : null}
-              {webSearch ? <ChoiceSelect s={webSearch} onSave={saveChoice} labels={WEB_SEARCH_LABELS} /> : null}
+              {webSearch ? <ChoiceSelect s={webSearch} labels={WEB_SEARCH_LABELS} /> : null}
               {denyTools ? <TextInput s={denyTools} placeholder="bash(rm -rf *), read(.env*), write(*.lock)" /> : null}
               {allowTools ? <TextInput s={allowTools} placeholder="bash(git *), bash(cargo *), edit(src/*)" /> : null}
-              {reasoning ? <ChoiceSelect s={reasoning} onSave={saveChoice} labels={REASONING_LABELS} /> : null}
+              {reasoning ? <ChoiceSelect s={reasoning} labels={REASONING_LABELS} /> : null}
               <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">{limits.map((s) => <LimitInput key={s.name} s={s} />)}</div>
             </>
           </Disclosure>

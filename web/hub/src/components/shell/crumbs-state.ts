@@ -1,8 +1,11 @@
 // Breadcrumbs for the top bar (spec "Top bar": "demo-app › Board › Rate limit
 // fixtures", each part a link). A page sets its own through useCrumbs; when
 // it sets none the shell derives a sensible default from the route here.
-// Pure and self-contained (no runtime imports), so node --test can load it:
-// the shell passes the nav items in as `pages`.
+// Pure: its one runtime import is lib/nav.ts, which imports nothing, so
+// node --test loads it through the hub's test loader; the shell passes the
+// nav items in as `pages`.
+
+import { MERGED_WORK, projectPlace } from "../../lib/nav";
 
 export type Crumb = { label: string; href?: string };
 
@@ -22,27 +25,6 @@ function projectName(slug: string, projects: CrumbProject[]): string {
   const name = (p?.name || "").trim();
   return name || slug;
 }
-
-// The project page's tabs and their sub-pages, as the `tab`/`sub` params
-// name them (lib/nav.ts resolves the aliases the same way). Overview is the
-// project itself and adds no crumb.
-const TAB_LABEL: Record<string, string> = {
-  "for-you": "For you",
-  work: "Work",
-  tasks: "Work",
-  chat: "Work",
-  board: "Board",
-  threads: "Threads",
-  suggestions: "Suggestions",
-  amendments: "Amendments",
-  notices: "Notices",
-  proposals: "Board",
-  evolution: "Self-improvement",
-  history: "History",
-  timeline: "Timeline",
-  team: "Team",
-  env: "Environment",
-};
 
 const enc = encodeURIComponent;
 
@@ -66,10 +48,14 @@ export function defaultCrumbs(pathname: string, search: URLSearchParams, project
     const slug = search.get("slug") || "";
     if (!slug) return [{ label: "Projects", href: "/" }];
     const crumbs: Crumb[] = [{ label: projectName(slug, projects), href: projectHref(slug) }];
-    const tab = search.get("tab");
-    const sub = search.get("sub");
-    const label = (sub && TAB_LABEL[sub]) || (tab && TAB_LABEL[tab]) || null;
-    if (label) crumbs.push({ label, href: projectHref(slug, tab, sub) });
+    // The tab as its strip names it, then the sub-page as its picker names
+    // it when the address picks one (lib/nav.ts PROJECT_TABS, PROJECT_SUBS):
+    // one name for each place, in the page and in the bar.
+    const place = projectPlace(search.get("tab"), search.get("sub"));
+    if (place) {
+      crumbs.push({ label: place.label, href: projectHref(slug, place.tab) });
+      if (place.sub && place.subLabel) crumbs.push({ label: place.subLabel, href: projectHref(slug, place.tab, place.sub) });
+    }
     if (search.get("thread")) crumbs.push({ label: "Thread" });
     else if (search.get("post")) crumbs.push({ label: "Post" });
     return crumbs;
@@ -77,8 +63,8 @@ export function defaultCrumbs(pathname: string, search: URLSearchParams, project
 
   if (path === "/code-deliveries/") {
     return [
-      { label: "Records", href: "/records/" },
-      { label: "Code delivered", href: "/code-deliveries/" },
+      { label: "Insights", href: "/insights/" },
+      { label: MERGED_WORK, href: "/code-deliveries/" },
     ];
   }
 

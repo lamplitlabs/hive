@@ -246,14 +246,59 @@ pub(crate) fn pending_sql() -> String {
 /// `jobs::owner_work_queued_here`). A job this machine cannot run is not
 /// pinned: its kept work would wait for a lease that never comes here, so a
 /// hand takes it and does the task again rather than never (TASK-152 review).
-pub(crate) fn pinned_here_sql(local: &Row) -> (String, Vec<String>) {
-    let (fit, words) = hive_store::needs::sql_fit("j.needs", &crate::executor::caps(local));
+/// Nor is it pinned where no code runs here (TASK-182 item a): a machine
+/// with no slots (`workers` 0, `capacity 0`), a brain that takes no code
+/// (`brain.code none`, which leases only `jobs::NO_CODE_KINDS` here), or a
+/// project this machine was found unfit for (`recipe::unfit_projects`,
+/// which the lease's own fit check and the owner's queue pass) - each would
+/// keep the job off a hand while no lease here ever comes.
+pub(crate) fn pinned_here_sql(
+    q: &(impl crate::util::Querier + ?Sized),
+    local: &Row,
+    now: &str,
+) -> (String, Vec<String>) {
+    if local.int("workers") <= 0 {
+        return ("0".to_string(), Vec::new());
+    }
+    let (fit, mut words) = hive_store::needs::sql_fit("j.needs", &crate::executor::caps(local));
     let reserved = if crate::executor::reserved(local) {
         " AND j.needs != ''"
     } else {
         ""
     };
-    (format!("({} AND {fit}{reserved})", pending_sql()), words)
+    let brain_code = crate::util::must_one(
+        q,
+        "SELECT value FROM settings WHERE name = ?",
+        &[&crate::jobs::BRAIN_CODE_SETTING],
+    )
+    .str("value");
+    let no_code = if brain_code
+        .trim()
+        .eq_ignore_ascii_case(crate::jobs::BRAIN_CODE_NONE)
+    {
+        format!(" AND j.kind IN ({})", crate::jobs::no_code_kinds_sql())
+    } else {
+        String::new()
+    };
+    let unfit: Vec<String> = crate::recipe::unfit_projects(q, crate::executor::LOCAL_EXECUTOR, now)
+        .into_keys()
+        .collect();
+    let fit_project = if unfit.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " AND j.project NOT IN ({})",
+            vec!["?"; unfit.len()].join(", ")
+        )
+    };
+    words.extend(unfit);
+    (
+        format!(
+            "({} AND {fit}{reserved}{no_code}{fit_project})",
+            pending_sql()
+        ),
+        words,
+    )
 }
 
 /// The amendments of the job's task written after its work was kept: the
