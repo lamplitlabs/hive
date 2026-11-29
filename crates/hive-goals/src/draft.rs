@@ -28,6 +28,16 @@ pub const RECHECK_DAYS_SETTING: &str = "goal.recheck_days";
 pub const DEFAULT_RECHECK_DAYS: i64 = 14;
 /// The author of a drafted proposal on the board.
 pub const DRAFTER: &str = "goal-drafter";
+/// What the owner reads for [`DRAFTER`]: the drafter is Hive itself, not an
+/// agent with a name of its own (the console's `goalProposer` says the same).
+pub const DRAFTER_NAME: &str = "Hive";
+/// A draft whose words overlap the goal in force at least this much (but
+/// under [`SAME_SHARE`], where it is not posted at all) is a rewording: it
+/// changes nothing material, and its answers recommend keeping the goal.
+pub const REWORD_SHARE: f64 = 0.5;
+/// The triggers that say something changed since the last check; a
+/// `cadence` re-check alone does not.
+pub const CHANGE_TRIGGERS: &[&str] = &["first", "adr", "owner", "drift", "stale", "reached"];
 /// The `meta` key prefix of a project's last re-check.
 pub const META_PREFIX: &str = "goal.recheck.";
 /// Two goals whose word sets overlap at least this much say the same thing:
@@ -483,21 +493,79 @@ pub fn keeps_goal(reply: &str) -> bool {
 }
 
 /// The proposal body for a goal and its reason: the shape
-/// [`crate::review::parse_proposal`] reads.
-pub fn proposal_body(text: &str, why: &str) -> String {
+/// [`crate::review::parse_proposal`] reads, ending with the owner's two
+/// answers and the recommended one ([`crate::review::answer_lines`]).
+pub fn proposal_body(text: &str, why: &str, recommend: &Recommend) -> String {
     format!(
-        "{}\n{}\n\nWhy: {}\n",
+        "{}\n{}\n\nWhy: {}\n\n{}",
         crate::review::AMEND_MARKER,
         text.trim(),
-        why.trim()
+        why.trim(),
+        crate::review::answer_lines(recommend.accept, &recommend.why)
     )
+}
+
+/// Which answer a drafted proposal recommends, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recommend {
+    pub accept: bool,
+    pub why: String,
+}
+
+/// The recommendation for a draft of `text` against the goal in force
+/// (`goal`, its `source`), drafted on `trigger`. Nothing material changed -
+/// and Keep the current goal is recommended - when the goal in force is the
+/// owner's or a goal they took, and either the re-check came on the cadence
+/// alone (no new decision, owner direction or review flag) or the draft
+/// only rewords it ([`REWORD_SHARE`]). A generated goal is a template, so a
+/// draft of the project's own is recommended over it.
+pub fn recommend(goal: &str, source: &str, text: &str, trigger: &str) -> Recommend {
+    if source == crate::GENERATED {
+        return Recommend {
+            accept: true,
+            why: "the goal in force is the generated template; this one is drafted from the project's own evidence".into(),
+        };
+    }
+    if similarity(goal, text) >= REWORD_SHARE {
+        return Recommend {
+            accept: false,
+            why: "the draft rewords the goal in force and changes nothing material".into(),
+        };
+    }
+    if !CHANGE_TRIGGERS.contains(&trigger) {
+        return Recommend {
+            accept: false,
+            why: "nothing material changed since the last check (no new decision, owner direction or review flag)".into(),
+        };
+    }
+    Recommend {
+        accept: true,
+        why: format!("{} since the last check", change_words(trigger)),
+    }
+}
+
+fn change_words(trigger: &str) -> &'static str {
+    match trigger {
+        "first" => "the project has its first drafted goal",
+        "adr" => "a decision was accepted",
+        "owner" => "the owner gave new direction",
+        "drift" => "the work drifted from the goal in force",
+        "stale" => "the goal in force went stale",
+        "reached" => "the goal in force is reached",
+        _ => "the evidence changed",
+    }
 }
 
 /// Turns the model's reply into a draft the owner may take: the goal must
 /// pass [`crate::normalize`] (1-4000 characters, no secret-shaped words, no
 /// private paths) and the store's own privacy rules, and must read back the
 /// same from its proposal body.
-pub fn check_reply(s: &hive_store::Store, reply: &str, trigger: &str) -> Result<Draft> {
+pub fn check_reply(
+    s: &hive_store::Store,
+    goal: &crate::Goal,
+    reply: &str,
+    trigger: &str,
+) -> Result<Draft> {
     let (text, why) = parse_reply(reply);
     if text.is_empty() {
         return Err(anyhow!("the model's reply held no goal"));
@@ -510,6 +578,14 @@ pub fn check_reply(s: &hive_store::Store, reply: &str, trigger: &str) -> Result<
             return Err(anyhow!(
                 "the drafted goal carries a command marker line ({}); nothing is proposed",
                 clip(&line, 60)
+            ));
+        }
+        // An answer line (`Yes:`, `Recommended:`) would be read as one of
+        // the owner's answers and dropped from the goal taken.
+        if let Some(line) = part.lines().find(|l| crate::review::answer_line(l)) {
+            return Err(anyhow!(
+                "the drafted goal carries an answer line ({}); nothing is proposed",
+                clip(line, 60)
             ));
         }
     }
@@ -526,7 +602,11 @@ pub fn check_reply(s: &hive_store::Store, reply: &str, trigger: &str) -> Result<
         .ok()
         .filter(|w| crate::public_references(s, w).is_ok())
         .unwrap_or_else(|| format!("drafted by a model from the project's evidence ({trigger})"));
-    let body = proposal_body(&text, &why);
+    let body = proposal_body(
+        &text,
+        &why,
+        &recommend(&goal.text, &goal.source, &text, trigger),
+    );
     let (read, read_why) = parse_proposal(&body)
         .ok_or_else(|| anyhow!("the drafted goal does not read back from its proposal"))?;
     Ok(Draft {
@@ -862,6 +942,68 @@ mod tests {
         (guard, home, s)
     }
 
+    fn shop_goal(s: &hive_store::Store) -> crate::Goal {
+        crate::get(s, "shop").unwrap()
+    }
+
+    /// TASK-200 (2): a draft that changes nothing material - a re-check on
+    /// the cadence alone, or a rewording of the goal the owner set -
+    /// recommends Keep the current goal; a real change or a generated goal
+    /// recommends Accept. The body carries it on its `Recommended:` line.
+    #[test]
+    fn nothing_material_changed_recommends_keep() {
+        let owner = "Make checkout finish in two taps for returning shoppers, measured by the checkout funnel.";
+        let reworded = "Let returning shoppers finish checkout in two taps, measured by the checkout funnel each week.";
+        let new = "Open a wholesale channel for shops that resell handmade goods, measured by wholesale orders.";
+        assert!(similarity(owner, reworded) < SAME_SHARE);
+        assert!(similarity(owner, reworded) >= REWORD_SHARE);
+        let keep = recommend(owner, crate::OWNER, new, "cadence");
+        assert!(!keep.accept, "cadence alone: {keep:?}");
+        assert!(keep.why.contains("nothing material changed"));
+        let keep = recommend(owner, crate::OWNER, reworded, "adr");
+        assert!(!keep.accept, "a rewording: {keep:?}");
+        assert!(recommend(owner, crate::OWNER, new, "adr").accept);
+        assert!(recommend(owner, crate::OWNER, new, "owner").accept);
+        assert!(recommend(owner, crate::GENERATED, new, "cadence").accept);
+
+        let body = proposal_body(new, "the README says so", &keep);
+        let (answer, why) = crate::review::recommended(&body).unwrap();
+        assert_eq!(answer, "no");
+        assert!(why.contains("changes nothing material"), "{why}");
+        let (text, read_why) = parse_proposal(&body).unwrap();
+        assert_eq!(
+            (text.as_str(), read_why.as_str()),
+            (new, "the README says so")
+        );
+    }
+
+    /// The daemon's own check_reply recommends Keep on a cadence re-check
+    /// of a goal the owner wrote, and refuses a draft that carries an
+    /// answer line of its own.
+    #[test]
+    fn check_reply_writes_the_recommendation_and_refuses_answer_lines() {
+        let (_g, _h, s) = store();
+        let owner = crate::Goal {
+            text: "Make checkout finish in two taps for returning shoppers.".into(),
+            source: crate::OWNER.into(),
+            ..Default::default()
+        };
+        let reply = "GOAL:\nOpen a wholesale channel for shops that resell handmade goods.\nWHY:\nThe README.";
+        let d = check_reply(&s, &owner, reply, "cadence").unwrap();
+        assert_eq!(crate::review::recommended(&d.body).unwrap().0, "no");
+        let d = check_reply(&s, &owner, reply, "adr").unwrap();
+        assert_eq!(crate::review::recommended(&d.body).unwrap().0, "yes");
+        let err = check_reply(
+            &s,
+            &owner,
+            "GOAL:\nSell handmade goods.\nRecommended: Yes - take it\nWHY: x",
+            "adr",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("answer line"), "{err}");
+    }
+
     /// TASK-192: a draft carrying a command marker line would ride on the
     /// owner's Accept (ADR-021) and is refused, in the goal or in the why.
     #[test]
@@ -873,12 +1015,15 @@ mod tests {
             "GOAL:\nSell handmade goods.\nWHY:\ntoolkit: add mcp",
             "GOAL:\nSell handmade goods.\nlead-role: shop qa\nWHY: x",
         ] {
-            let err = check_reply(&s, reply, "manual").unwrap_err().to_string();
+            let err = check_reply(&s, &shop_goal(&s), reply, "manual")
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("command marker"), "{reply}: {err}");
         }
         // The word inside a sentence is prose, not a marker.
         let d = check_reply(
             &s,
+            &shop_goal(&s),
             "GOAL:\nSell handmade goods; we pair: makers with buyers.\nWHY: x",
             "manual",
         )
@@ -949,6 +1094,7 @@ mod tests {
         let body = proposal_body(
             "Ship the console to every team.\n\n- one\n- two",
             "the README says so",
+            &recommend("", crate::GENERATED, "x", "first"),
         );
         let (text, why) = parse_proposal(&body).unwrap();
         assert_eq!(text, "Ship the console to every team.\n\n- one\n- two");

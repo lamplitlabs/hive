@@ -146,7 +146,7 @@ pub(crate) fn propose(s: &hive_store::Store, slug: &str, trigger: &str) -> Resul
         record(s, slug, trigger, &out);
         return Ok(out);
     }
-    let d = draft::check_reply(s, &reply, trigger)?;
+    let d = draft::check_reply(s, &ev.goal, &reply, trigger)?;
     let mut out = Outcome {
         project: slug.to_string(),
         trigger: trigger.to_string(),
@@ -182,7 +182,7 @@ pub(crate) fn propose(s: &hive_store::Store, slug: &str, trigger: &str) -> Resul
                     thread: hive_goals::review::AMEND_THREAD.into(),
                     summary: format!("proposed goal: {}", gist(&d.text)),
                     body: d.body.clone(),
-                    agent: crate::board::actor_agent(s, draft::DRAFTER.to_string()),
+                    agent: Some(Box::new(drafter_agent())),
                     date: now.clone(),
                     extra,
                     ..Default::default()
@@ -194,6 +194,18 @@ pub(crate) fn propose(s: &hive_store::Store, slug: &str, trigger: &str) -> Resul
     }
     record(s, slug, trigger, &out);
     Ok(out)
+}
+
+/// The drafter as the board shows it: posted as [`draft::DRAFTER`] with the
+/// display name [`draft::DRAFTER_NAME`] ("Hive"), so the board, the hub
+/// and `hive goal` say who proposes in the owner's words (TASK-200).
+pub(crate) fn drafter_agent() -> hive_store::Agent {
+    hive_store::Agent {
+        name: draft::DRAFTER.to_string(),
+        display: draft::DRAFTER_NAME.to_string(),
+        sessions: vec![],
+        ..Default::default()
+    }
 }
 
 /// The `goal.draft` event of one outcome. A store that refuses the write
@@ -277,18 +289,45 @@ pub(crate) fn recheck(
     }
 }
 
-/// The daemon's full pass: for each active project whose goal is due a
+/// At most this many projects' signals are gathered on one daemon pass:
+/// each costs a handful of store queries and a full goal review, so a store
+/// with many projects is read a slice at a time ([`GATHER_CURSOR`] carries
+/// the place over to the next pass).
+pub(crate) const GATHER_PER_PASS: usize = 4;
+/// At most this many drafting side-calls start on one pass: due projects
+/// are staggered over passes (after an upgrade every project is due its
+/// first draft at once), and the rest wait their turn.
+pub(crate) const DRAFTS_PER_PASS: usize = 1;
+/// At most this many drafting side-calls run at once, across passes. With
+/// [`DRAFT_TIMEOUT`] and [`DRAFT_TOKENS`] this bounds the spend.
+pub(crate) const MAX_INFLIGHT: usize = 2;
+
+/// The last project whose signals a pass gathered: the next pass starts
+/// after it, so every project gets its turn under [`GATHER_PER_PASS`].
+static GATHER_CURSOR: LazyLock<parking_lot::Mutex<String>> = LazyLock::new(Default::default);
+
+/// The daemon's full pass: for the active projects whose goal is due a
 /// re-draft (`goal.recheck_days`, an accepted ADR, the owner's direction, a
-/// review flag, or the first draft once onboarding is over), starts one
-/// draft in the background. Returns the lines the drafts finished since the
-/// last pass.
+/// review flag, or the first draft once onboarding is over), starts drafts
+/// in the background - [`DRAFTS_PER_PASS`] at most, [`MAX_INFLIGHT`] at
+/// once - after gathering at most [`GATHER_PER_PASS`] projects' signals.
+/// Returns the lines the drafts finished since the last pass.
 pub(crate) fn tend_goal_drafts(s: &hive_store::Store, now: String) -> Vec<String> {
     let mut lines = std::mem::take(&mut *LINES.lock());
     let days = s.setting_int(draft::RECHECK_DAYS_SETTING);
     if days <= 0 {
         return lines;
     }
-    for slug in due_projects(s, &now, days) {
+    let room = MAX_INFLIGHT
+        .saturating_sub(INFLIGHT.lock().len())
+        .min(DRAFTS_PER_PASS);
+    if room == 0 {
+        return lines;
+    }
+    let after = GATHER_CURSOR.lock().clone();
+    let pass = due_within(s, &now, days, &after, GATHER_PER_PASS, room);
+    *GATHER_CURSOR.lock() = pass.last;
+    for slug in pass.due {
         let (trigger, sig) = slug.1;
         let slug = slug.0;
         if !INFLIGHT.lock().insert(slug.clone()) {
@@ -323,13 +362,44 @@ pub(crate) fn tend_goal_drafts(s: &hive_store::Store, now: String) -> Vec<String
 /// project whose proposed goal still waits for the owner is not: a second
 /// draft would pile up beside it, and the owner's answer to the first is
 /// what the next draft should start from.
+#[cfg(test)]
 pub(crate) fn due_projects(
     s: &hive_store::Store,
     now: &str,
     days: i64,
 ) -> Vec<(String, (String, draft::Signals))> {
+    due_within(s, now, days, "", usize::MAX, usize::MAX).due
+}
+
+/// What one pass found: the due projects and the last project it gathered.
+pub(crate) struct DuePass {
+    pub due: Vec<(String, (String, draft::Signals))>,
+    /// The last project whose signals were gathered (the next pass starts
+    /// after it); empty when the pass went through to the end of the list.
+    pub last: String,
+    /// How many projects' signals were gathered.
+    pub gathered: usize,
+}
+
+/// [`due_projects`] with the pass's bounds: the projects after `after` in
+/// slug order (wrapping round), at most `gather` of them read for signals,
+/// stopping once `want` are due. A resting project, one in flight or one
+/// whose proposal waits costs no gathering.
+pub(crate) fn due_within(
+    s: &hive_store::Store,
+    now: &str,
+    days: i64,
+    after: &str,
+    gather: usize,
+    want: usize,
+) -> DuePass {
+    let mut pass = DuePass {
+        due: Vec::new(),
+        last: String::new(),
+        gathered: 0,
+    };
     let Ok(conn) = s.conn() else {
-        return Vec::new();
+        return pass;
     };
     let slugs: Vec<String> = crate::util::must_rows(
         &conn,
@@ -340,20 +410,33 @@ pub(crate) fn due_projects(
     .map(|r| r.str("slug"))
     .collect();
     drop(conn);
-    slugs
-        .into_iter()
-        .filter_map(|slug| {
-            let state = draft::load_state(s, &slug);
-            if draft::resting(state.as_ref(), now, days) {
-                return None;
-            }
-            if hive_goals::review::pending(s, &slug).is_some() {
-                return None;
-            }
-            let sig = draft::signals(s, &slug);
-            draft::trigger(state.as_ref(), &sig, now, days).map(|t| (slug, (t, sig)))
-        })
-        .collect()
+    let split = slugs.partition_point(|x| x.as_str() <= after);
+    let ordered = slugs[split..].iter().chain(slugs[..split].iter());
+    let inflight = INFLIGHT.lock().clone();
+    for slug in ordered {
+        if pass.due.len() >= want || pass.gathered >= gather {
+            return pass;
+        }
+        if inflight.contains(slug) {
+            continue;
+        }
+        let state = draft::load_state(s, slug);
+        if draft::resting(state.as_ref(), now, days) {
+            continue;
+        }
+        if hive_goals::review::pending(s, slug).is_some() {
+            continue;
+        }
+        let sig = draft::signals(s, slug);
+        pass.gathered += 1;
+        pass.last = slug.clone();
+        if let Some(t) = draft::trigger(state.as_ref(), &sig, now, days) {
+            pass.due.push((slug.clone(), (t, sig)));
+        }
+    }
+    // The whole list was read: the next pass starts from the top.
+    pass.last.clear();
+    pass
 }
 
 #[cfg(test)]
@@ -643,6 +726,199 @@ mod tests {
         );
         assert_eq!(proposals(&s).len(), 1);
     }
+    /// TASK-200 (1): one pass gathers at most GATHER_PER_PASS projects'
+    /// signals and starts at most DRAFTS_PER_PASS side-calls; the cursor
+    /// gives the next pass the projects after it, so every one gets a turn.
+    #[test]
+    fn a_pass_gathers_and_drafts_a_bounded_slice() {
+        let _g = serial();
+        let slugs = ["a1", "a2", "a3", "a4", "a5", "a6"];
+        let s = store_with_projects(&slugs);
+        let now = s.now();
+        let first = due_within(&s, &now, 14, "", GATHER_PER_PASS, usize::MAX);
+        assert_eq!(first.gathered, GATHER_PER_PASS);
+        assert_eq!(
+            first.due.len(),
+            GATHER_PER_PASS,
+            "every project is due its first draft"
+        );
+        assert_eq!(first.last, "a4");
+        let next = due_within(&s, &now, 14, &first.last, GATHER_PER_PASS, usize::MAX);
+        let names: Vec<_> = next.due.iter().map(|d| d.0.as_str()).collect();
+        assert_eq!(names, ["a5", "a6", "a1", "a2"], "wraps round after the end");
+        // Wanting one draft stops the gathering at the first due project.
+        let one = due_within(&s, &now, 14, "a2", GATHER_PER_PASS, DRAFTS_PER_PASS);
+        assert_eq!(one.gathered, 1);
+        assert_eq!(one.due[0].0, "a3");
+        // A whole list read leaves no cursor.
+        let all = due_within(&s, &now, 14, "", usize::MAX, usize::MAX);
+        assert_eq!(all.due.len(), slugs.len());
+        assert!(all.last.is_empty());
+
+        // The daemon pass: one call per pass, never more than MAX_INFLIGHT.
+        set_setting(&s, draft::RECHECK_DAYS_SETTING, "14");
+        let started = Arc::new(Mutex::new(Vec::<String>::new()));
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let prev = set_draft_call(Arc::new({
+            let started = started.clone();
+            let gate = gate.clone();
+            move |_s, _m, _sys, user| {
+                started
+                    .lock()
+                    .unwrap()
+                    .push(user.lines().next().unwrap_or("").to_string());
+                let (open, cv) = &*gate;
+                let mut o = open.lock().unwrap();
+                while !*o {
+                    o = cv.wait(o).unwrap();
+                }
+                anyhow::bail!("not signed in")
+            }
+        }));
+        *GATHER_CURSOR.lock() = String::new();
+        let wait_started = |n: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while started.lock().unwrap().len() < n && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            started.lock().unwrap().len()
+        };
+        tend_goal_drafts(&s, now.clone());
+        assert_eq!(wait_started(1), 1);
+        assert_eq!(INFLIGHT.lock().len(), DRAFTS_PER_PASS);
+        tend_goal_drafts(&s, now.clone());
+        assert_eq!(wait_started(2), 2);
+        tend_goal_drafts(&s, now.clone());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            INFLIGHT.lock().len(),
+            MAX_INFLIGHT,
+            "no third call while two run"
+        );
+        assert_eq!(started.lock().unwrap().len(), MAX_INFLIGHT);
+        let (open, cv) = &*gate;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !INFLIGHT.lock().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        set_draft_call(prev);
+        *GATHER_CURSOR.lock() = String::new();
+        LINES.lock().clear();
+        let who = started.lock().unwrap().clone();
+        assert!(
+            who[0].contains("(a1)") && who[1].contains("(a2)"),
+            "{who:?}"
+        );
+    }
+
+    /// TASK-200 (2): a cadence re-check of the goal the owner set changed
+    /// nothing material, so its proposal recommends Keep the current goal;
+    /// a draft brought by a newly accepted decision recommends Accept.
+    #[test]
+    fn a_cadence_draft_of_the_owners_goal_recommends_keep() {
+        let _g = serial();
+        let s = goal_store();
+        hive_goals::set(&s, "shop", GOAL_B, hive_store::HUMAN_AGENT).unwrap();
+        let answer = Arc::new(Mutex::new(reply(GOAL_A)));
+        let _f = fake(answer);
+        let out = propose(&s, "shop", "cadence").unwrap();
+        assert_eq!(out.status, draft::PROPOSED, "{out:?}");
+        let p = hive_goals::review::pending(&s, "shop").unwrap();
+        assert_eq!(p.recommend, "no", "{p:?}");
+        assert!(
+            p.recommend_why.contains("nothing material changed"),
+            "{p:?}"
+        );
+        assert_eq!(p.text, GOAL_A, "the answer lines are not part of the goal");
+        hive_board::decide(&s, &out.post, "no", "", hive_store::HUMAN_AGENT).unwrap();
+        let answer = Arc::new(Mutex::new(reply(
+            "Sell handmade goods to returning customers through one checkout, measured by repeat orders.",
+        )));
+        let _f2 = fake(answer);
+        let out = propose(&s, "shop", "adr").unwrap();
+        assert_eq!(out.status, draft::PROPOSED, "{out:?}");
+        let p = hive_goals::review::pending(&s, "shop").unwrap();
+        assert_eq!(p.recommend, "yes", "{p:?}");
+    }
+
+    /// TASK-200 (3): the board, the review and the hub read the drafter as
+    /// "Hive", not `goal-drafter`.
+    #[test]
+    fn the_drafter_reads_as_hive() {
+        let _g = serial();
+        let s = goal_store();
+        let _f = fake(Arc::new(Mutex::new(reply(GOAL_A))));
+        let out = propose(&s, "shop", "first").unwrap();
+        let name: String = s
+            .conn()
+            .unwrap()
+            .query_row("SELECT name FROM posts WHERE id = ?", [&out.post], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, draft::DRAFTER_NAME);
+        let r = hive_goals::review::review(&s, "shop").unwrap();
+        let p = r.proposal.clone().unwrap();
+        assert_eq!(p.agent, draft::DRAFTER);
+        assert_eq!(p.by, "Hive");
+        assert!(
+            r.advice[0].text.starts_with("Hive proposes a new goal"),
+            "{:?}",
+            r.advice
+        );
+        assert!(hive_goals::review::render(&r).contains("proposed goal (Hive, "));
+    }
+
+    /// TASK-200 (4): a drafted proposal's answers are the ones decide.rs
+    /// reads (`ask_meanings` for the role's "Yes means / No means"), the
+    /// hub reads (`ask_options`: two answers, one recommended), and it stays
+    /// the owner's: the decide role never takes it.
+    #[test]
+    fn the_proposal_answers_match_the_decide_role() {
+        let _g = serial();
+        let s = goal_store();
+        let _f = fake(Arc::new(Mutex::new(reply(GOAL_A))));
+        let out = propose(&s, "shop", "first").unwrap();
+        let body: String = s
+            .conn()
+            .unwrap()
+            .query_row("SELECT body FROM posts WHERE id = ?", [&out.post], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let (yes, no) = crate::lead::ask_meanings(&body);
+        assert_eq!(yes, hive_goals::review::ACCEPT_LABEL);
+        assert_eq!(no, hive_goals::review::KEEP_LABEL);
+        let opts = hive_board::ask_options(&body);
+        assert!(opts.ready(), "{opts:?}");
+        assert_eq!(opts.recommended().unwrap().answer, "yes");
+        assert!(opts.options.iter().all(|o| !o.answer.is_empty()));
+        // Every label fits what decide.rs reads as an answer's meaning.
+        assert!(yes.len() <= 40 && no.len() <= 40);
+        // A hard stop: never the decide role's, whatever the summary says.
+        assert!(!hive_board::hard_stop_ask("opinion", "proposed goal: x", &body).is_empty());
+        let ask = crate::decide::DecideAsk {
+            id: out.post.clone(),
+            kind: "opinion".into(),
+            area: "goal".into(),
+            thread: "amend".into(),
+            agent: draft::DRAFTER.into(),
+            summary: "proposed goal".into(),
+            body: body.clone(),
+        };
+        let prompt = crate::decide::decide_prompt(&s, &ask);
+        assert!(
+            prompt.contains("Yes means: Accept the drafted goal"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("No means: Keep the current goal"),
+            "{prompt}"
+        );
+    }
+
     /// TASK-192 fix 1: a draft that carries a command marker (`pair: box`)
     /// is refused before any post: the owner's Accept would otherwise
     /// authorize that command for any agent (ADR-021). The prompt tells the
