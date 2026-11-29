@@ -21,10 +21,13 @@ function textOf(node: HastNode | undefined): string {
 // and a screen reader gets its words.
 // A body shown in a box that scrolls gives `label`: the box then takes the
 // keyboard's focus (arrows and Page Down scroll it) and names itself.
-export function Markdown({ source, className, label }: { source: string; className?: string; label?: string }) {
+// `compact` is for a record shown inside a card: its headings stay smaller
+// than the card's own title (TASK-176: 20 and 18 px headings under a 16 px
+// card title).
+export function Markdown({ source, className, label, compact }: { source: string; className?: string; label?: string; compact?: boolean }) {
   if (!source?.trim()) return <p className={cn("text-sm text-muted-foreground", className)}>No text yet.</p>;
   return (
-    <div className={cn("prose-hive", className)} {...(label ? { tabIndex: 0, role: "group", "aria-label": label } : {})}>
+    <div className={cn("prose-hive", compact && "prose-compact", className)} {...(label ? { tabIndex: 0, role: "group", "aria-label": label } : {})}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         skipHtml

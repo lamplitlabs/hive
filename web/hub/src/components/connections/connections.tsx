@@ -210,6 +210,7 @@ export function ConnectionsPageClient() {
               <SkeletonRows n={3} />
             ) : serverRows.length === 0 ? (
               <EmptyState
+                icon={<PlugZapIcon className="size-[18px]" />}
                 title="No tool connection yet"
                 action={
                   <Button onClick={() => setAddMcp(true)}>
@@ -255,6 +256,7 @@ export function ConnectionsPageClient() {
               <SkeletonRows n={3} />
             ) : skillRows.length === 0 ? (
               <EmptyState
+                icon={<BookOpenIcon className="size-[18px]" />}
                 title="No skill yet"
                 action={
                   <Button variant="outline" onClick={() => setAddSkill(true)}>

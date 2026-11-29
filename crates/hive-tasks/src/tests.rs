@@ -7330,6 +7330,201 @@ fn only_the_owners_terminal_approval_lifts_a_limit() {
     let _ = crate::hands::set_hands_binary_probe(old);
 }
 
+/// TASK-184 item d: the list file that sets a project's needs is named, so the console says a
+/// store change would not last instead of offering it; no file, or a file without `needs:`,
+/// names nothing.
+#[test]
+fn the_list_file_that_sets_the_needs_is_named() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    assert_eq!(manifest::file_needs(&s, "demo"), None, "no checkout");
+    let dir = script_repo(&s);
+    commit_files(&dir, &[(".hive/hive.yaml", "schedules: []\n")], "no key");
+    assert_eq!(manifest::file_needs(&s, "demo"), None);
+    commit_files(&dir, &[(".hive/hive.yaml", "needs: [macos]\n")], "needs");
+    assert_eq!(
+        manifest::file_needs(&s, "demo").as_deref(),
+        Some(".hive/hive.yaml")
+    );
+    commit_files(&dir, &[(".hive/hive.yaml", "needs: []\n")], "empty");
+    assert_eq!(
+        manifest::file_needs(&s, "demo").as_deref(),
+        Some(".hive/hive.yaml"),
+        "an empty list sets the needs too"
+    );
+}
+
+/// TASK-184 item g: a negative limit written straight into the store reads as 0 - a limit of
+/// nothing - never as "none", which only the words lift.
+#[test]
+fn a_negative_stored_limit_reads_as_zero() {
+    let s = new_store();
+    for (k, v) in [
+        ("compute.max_vms", "-1"),
+        ("compute.max_hours_per_day", "-7"),
+    ] {
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO settings (name, value, updated_at, updated_by) VALUES (?1, ?2, '2026-11-27T00:00:00Z', 'test') \
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                rusqlite::params![k, v],
+            )
+            .unwrap();
+    }
+    let caps = get_caps(&s).unwrap();
+    assert_eq!((caps.max_vms, caps.max_hours_per_day), (0, 0));
+    assert_ne!(limit_words(caps.max_vms), "none");
+    assert!(caps.limit_hit(1).is_some(), "a limit of 0 refuses");
+}
+
+/// TASK-184 item i: every failed request's open limit hit comes from one query, and it agrees
+/// with [`open_limit_hit`] request by request - answered ones and other failures left out.
+#[test]
+fn open_limit_hits_agree_with_one_request_at_a_time() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    s.set_setting("human", "compute.max_hours_per_day", "8")
+        .unwrap();
+    let hit = LimitHit {
+        setting: "compute.max_hours_per_day".into(),
+        limit: 8,
+        used: 6,
+        asks: 4,
+        raise_to: 10,
+    };
+    let ids: Vec<String> = (0..4)
+        .map(|n| {
+            request_compute(
+                &s,
+                "demo",
+                "demo-lead",
+                "Standard_B2ms",
+                4,
+                &format!("r{n}"),
+            )
+            .unwrap()
+            .id
+        })
+        .collect();
+    for id in &ids[..3] {
+        not_rented(&s, id, &hit, "hive").unwrap();
+    }
+    keep_off(&s, &ids[2], "human").unwrap();
+    let hits = open_limit_hits(&s).unwrap();
+    for id in &ids {
+        assert_eq!(
+            hits.get(id).cloned(),
+            open_limit_hit(&s, id).unwrap(),
+            "{id}"
+        );
+    }
+    assert_eq!(hits.len(), 2);
+    assert_eq!(refused_today(&s).unwrap().len(), 2);
+}
+
+/// TASK-184 (PR 314 review item 2a): the owner's word on a request auto-approve already took
+/// under the limits makes it the owner's call, so a limit that fills before the worker's pass
+/// does not refuse it; a run's name changes nothing.
+#[test]
+fn the_owners_approval_also_takes_a_request_hive_approved() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    for (k, v) in [("compute.auto_approve", "1"), ("compute.max_vms", "none")] {
+        s.set_setting("human", k, v).unwrap();
+    }
+    s.set_setting("human", "compute.max_hours_per_day", "24")
+        .unwrap();
+    let r = request_compute(&s, "demo", "human", "Standard_B2ms", 2, "mine").unwrap();
+    assert_eq!(r.status, "approved");
+    assert!(!owners_call(&r), "auto-approve is hive's word");
+    let same = owners_approval(&s, &r.id, "go", "job-20261127T120000Z-abc123").unwrap();
+    assert!(!owners_call(&same), "a run is not the owner");
+    let got = owners_approval(&s, &r.id, "go", "human").unwrap();
+    assert_eq!(got.status, "approved");
+    assert!(owners_call(&got), "{got:?}");
+    s.set_setting("human", "compute.auto_approve", "0").unwrap();
+    let pending = request_compute(&s, "demo", "demo-lead", "Standard_B2ms", 2, "more").unwrap();
+    assert_eq!(pending.status, "pending");
+    let got = owners_approval(&s, &pending.id, "go", "human").unwrap();
+    assert_eq!(got.status, "approved");
+    assert!(owners_call(&got));
+}
+
+/// TASK-184 item f: the `hive compute approve` hint is the owner's alone and only when a limit
+/// held the request - a worker that followed it would approve nothing past a limit and close
+/// the owner's proposal - and it names the limit in plain words.
+#[test]
+fn the_approve_hint_is_the_owners_and_only_past_a_limit() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    for (k, v) in [
+        ("compute.auto_approve", "1"),
+        ("compute.max_vms", "0"),
+        ("compute.max_hours_per_day", "none"),
+    ] {
+        s.set_setting("human", k, v).unwrap();
+    }
+    let old = crate::hands::set_hands_binary_probe(None);
+    let mut clean = Vec::new();
+    for key in [
+        "HIVE_CONVERSATION",
+        "HIVE_JOB",
+        "HIVE_SCHEDULE",
+        "HIVE_HARNESS",
+        "HIVE_AGENT",
+    ] {
+        clean.push(hive_testutil::unsetenv(key));
+    }
+    let ask = |c: &mut _| {
+        run_cmd(
+            c,
+            "compute",
+            &[
+                "request",
+                "--size",
+                "Standard_B2ms",
+                "--hours",
+                "2",
+                "--reason",
+                "build",
+            ],
+        )
+        .unwrap();
+    };
+    // A job's worker over the limit: pending, no hint.
+    {
+        let _job = hive_testutil::setenv("HIVE_JOB", "job-20261127T120000Z-abc123");
+        let (mut c, out) = ctx_for(&s, "", "demo", false);
+        ask(&mut c);
+        let said = out.string();
+        assert!(said.contains("CR-001 pending"), "{said}");
+        assert!(said.contains("waits for the owner"), "{said}");
+        assert!(!said.contains("hive compute approve"), "{said}");
+    }
+    // The owner over the limit: the hint, naming the limit.
+    let (mut c, out) = ctx_for(&s, "", "demo", false);
+    ask(&mut c);
+    let said = out.string();
+    assert!(
+        said.contains(
+            "CR-002 pending: Standard_B2ms for 2h - the limit of extra machines at once is 0"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("hive compute approve CR-002"), "{said}");
+    // The owner under the limits with auto-approve off: pending for the owner, no hint.
+    s.set_setting("human", "compute.max_vms", "none").unwrap();
+    s.set_setting("human", "compute.auto_approve", "0").unwrap();
+    let (mut c, out) = ctx_for(&s, "", "demo", false);
+    ask(&mut c);
+    let said = out.string();
+    assert!(said.contains("CR-003 pending"), "{said}");
+    assert!(!said.contains("hive compute approve"), "{said}");
+    drop(clean);
+    let _ = crate::hands::set_hands_binary_probe(old);
+}
+
 /// TASK-165 items 2 and 4: `none` is its own choice - no limit at all - while 0 rents nothing;
 /// a limit refusal reads "Not rented: today's limit of 24 hours is used (12 used, this asks
 /// 13)", never "Failed".

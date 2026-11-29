@@ -1307,20 +1307,44 @@ pub struct RentalFit {
     pub blocked: Vec<BlockedProject>,
 }
 
-/// A project whose waiting jobs a machine cannot run, and what they need that it lacks.
+/// A project whose waiting jobs a machine cannot run, and what they need that it lacks. `red_on`
+/// names the machine's class (`linux/amd64`) when the lease keeps the project's code jobs off it
+/// because its check is red on the base there (`class_red`, TASK-184 item a); empty otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct BlockedProject {
     pub project: String,
     pub jobs: usize,
     pub missing: Vec<String>,
+    pub red_on: String,
+}
+
+impl BlockedProject {
+    /// "brain needs macos", "demo's check is red on linux/amd64 machines", or both.
+    pub fn words(&self) -> String {
+        let red = format!("its check is red on {} machines", self.red_on);
+        match (self.missing.is_empty(), self.red_on.is_empty()) {
+            (false, true) => format!("{} needs {}", self.project, self.missing.join(", ")),
+            (true, false) => format!(
+                "{}'s check is red on {} machines",
+                self.project, self.red_on
+            ),
+            (false, false) => format!(
+                "{} needs {} and {red}",
+                self.project,
+                self.missing.join(", ")
+            ),
+            (true, true) => self.project.clone(),
+        }
+    }
 }
 
 impl RentalFit {
-    /// "brain needs macos; ios needs macos, xcode": what keeps the waiting jobs off the machine.
+    /// "brain needs macos; ios needs macos, xcode; demo's check is red on linux/amd64
+    /// machines": what keeps the waiting jobs off the machine.
     pub fn needs_words(&self) -> String {
         self.blocked
             .iter()
-            .map(|b| format!("{} needs {}", b.project, b.missing.join(", ")))
+            .map(BlockedProject::words)
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -1361,7 +1385,10 @@ impl RentalFit {
 }
 
 /// [`RentalFit`] for a machine offering `caps` that serves `project` (every project for
-/// `hive_tasks::ANY_PROJECT` or an empty one).
+/// `hive_tasks::ANY_PROJECT` or an empty one). A code job of a project whose check is red on
+/// the base on the machine's class does not fit: the lease keeps it off every machine of that
+/// class (`class_red::class_filter_sql`), so the preview and the idle release name the project
+/// as blocked rather than count a job the machine never gets (TASK-184 item a).
 pub(crate) fn rental_fit(
     s: &hive_store::Store,
     project: &str,
@@ -1371,10 +1398,12 @@ pub(crate) fn rental_fit(
         return RentalFit::default();
     };
     let any = project.is_empty() || project == hive_tasks::ANY_PROJECT;
+    let class = crate::class_red::class_of_caps(caps);
+    let red = crate::class_red::class_filter_sql(&conn, &class, &s.now());
     let rows = crate::util::must_rows(
         &conn,
         &format!(
-            "SELECT j.project, j.needs FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND j.kind IN ({}) AND (? OR j.project = ?) AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN runs r ON r.id = h.run_id WHERE h.job_id = j.id AND h.status = 'held' AND r.executor = '{}') ORDER BY j.created_at",
+            "SELECT j.project, j.needs, CASE WHEN 1{red} THEN 0 ELSE 1 END AS red FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND j.kind IN ({}) AND (? OR j.project = ?) AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN runs r ON r.id = h.run_id WHERE h.job_id = j.id AND h.status = 'held' AND r.executor = '{}') ORDER BY j.created_at",
             crate::jobs::work_kinds_sql(),
             crate::executor::LOCAL_EXECUTOR
         ),
@@ -1386,7 +1415,8 @@ pub(crate) fn rental_fit(
     };
     for r in rows {
         let missing = hive_store::needs::missing(&r.str("needs"), caps);
-        if missing.is_empty() {
+        let kept_off = r.int("red") != 0;
+        if missing.is_empty() && !kept_off {
             fit.fits += 1;
             continue;
         }
@@ -1403,6 +1433,9 @@ pub(crate) fn rental_fit(
         };
         let b = &mut fit.blocked[i];
         b.jobs += 1;
+        if kept_off {
+            b.red_on = class.clone();
+        }
         for w in missing {
             if !b.missing.contains(&w) {
                 b.missing.push(w);
@@ -1440,9 +1473,14 @@ pub struct RentalPreview {
     pub limit: Option<hive_tasks::LimitHit>,
     pub limit_words: String,
     /// The OS words the project's own needs carry (`macos`) that a rented Linux machine lacks:
-    /// what "Let project jobs run on Linux" would drop.
+    /// what "Let project jobs run on Linux" would drop. Empty when the project's list file sets
+    /// its needs ([`RentalPreview::needs_file`]): the answer is not offered then.
     pub os_needs: Vec<String>,
     pub linux_risk: String,
+    /// The project's list file (`.hive/hive.yaml`) when its `needs:` sets the project's needs:
+    /// a change in the store would last only until the file is next read, so "Let project jobs
+    /// run on Linux" is not offered and the file is named instead (TASK-184 item d).
+    pub needs_file: String,
 }
 
 pub fn rental_preview(s: &hive_store::Store, project: &str, hours: i32) -> RentalPreview {
@@ -1466,15 +1504,24 @@ pub fn rental_preview(s: &hive_store::Store, project: &str, hours: i32) -> Renta
             })
             .unwrap_or_default()
     };
-    let os_needs: Vec<String> = hive_store::needs::stored(&needs)
+    let mut os_needs: Vec<String> = hive_store::needs::stored(&needs)
         .into_iter()
         .filter(|w| hive_store::needs::OS_WORDS.contains(&w.as_str()) && !caps.contains(w))
         .collect();
+    let needs_file = if os_needs.is_empty() {
+        String::new()
+    } else {
+        hive_tasks::manifest::file_needs(s, project).unwrap_or_default()
+    };
+    if !needs_file.is_empty() {
+        os_needs.clear();
+    }
+    // The change is the project's, not the rental's (TASK-184 item d): it outlasts the machine.
     let linux_risk = if os_needs.is_empty() {
         String::new()
     } else {
         format!(
-            "{project}'s jobs then run on Linux machines too: work that only builds or passes its check on {} fails there and lands nothing, and a project file that says `needs: {}` sets it back when it changes",
+            "{project}'s jobs then run on every Linux machine, and stay so after this one is released - nothing puts {} back by itself: work that only builds or passes its check on {} fails there and lands nothing. Set it back under Runs on, on the project's page",
             os_needs.join(", "),
             os_needs.join(", ")
         )
@@ -1486,6 +1533,7 @@ pub fn rental_preview(s: &hive_store::Store, project: &str, hours: i32) -> Renta
         limit,
         os_needs,
         linux_risk,
+        needs_file,
     }
 }
 
@@ -1498,6 +1546,12 @@ pub fn let_project_run_on_linux(
     actor: &str,
 ) -> Result<String> {
     let preview = rental_preview(s, project, 1);
+    if !preview.needs_file.is_empty() {
+        anyhow::bail!(
+            "{project}'s needs come from {}: change `needs:` there, since a change here would last only until the file is next read",
+            preview.needs_file
+        );
+    }
     if preview.os_needs.is_empty() {
         return Ok(String::new());
     }

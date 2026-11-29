@@ -16,7 +16,7 @@ import { plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
-import { statusWord } from "@/lib/words";
+import { statusWord, loadFailed } from "@/lib/words";
 
 // Where a project's jobs run. A project says what kind of machine its work
 // needs in a few words - macos and xcode for an iOS app, linux and gpu for a
@@ -62,7 +62,7 @@ export function MachinesPanel({ slug, canDecide = true }: { slug: string; canDec
       }
     >
       {!d ? (
-        <p className="text-[13px] text-muted-foreground">{q.error ? "The machines didn't load (" + q.error + "). This refreshes on its own." : "Asking the machines…"}</p>
+        <p className="text-[13px] text-muted-foreground">{q.error ? loadFailed(q.error, "machines") : "Asking the machines…"}</p>
       ) : (
         <div className="grid gap-3">
           <p className="text-sm leading-relaxed anywhere">

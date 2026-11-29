@@ -171,7 +171,7 @@ enum MainMenu {
         }
         menu.addItem(.separator())
         menu.addItem(item("Decisions Only You Can Make", #selector(ConsoleWindowController.showForYou(_:))))
-        menu.addItem(item("Code Delivered", #selector(ConsoleWindowController.goToRoute(_:)), represented: "/code-deliveries/"))
+        menu.addItem(item("Merged Work", #selector(ConsoleWindowController.goToRoute(_:)), represented: "/code-deliveries/"))
         menu.addItem(.separator())
         // The page answers ⌘K and ⌘J itself first (the web view is offered
         // key equivalents before the menu); these items are the way in from
