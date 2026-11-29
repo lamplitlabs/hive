@@ -221,6 +221,19 @@ impl Handler {
             .unwrap_or("")
             .trim()
             .to_string();
+        // A goal proposal's yes sets the project goal: the route asks what
+        // the goal route asks (project_goal.rs) - an owner actor in
+        // X-Hive-Agent and no X-Hive-Job - before anything is decided.
+        if goal_proposal_post(store, &id) && !goal_decider(store, r) {
+            crate::server::write_error(
+                w,
+                403,
+                "Only the owner can decide a proposed project goal".into(),
+                "An agent or worker cannot set or reset project direction.".into(),
+                "Use an owner session.".into(),
+            );
+            return;
+        }
         let decided = if option.is_empty() {
             hive_board::decide(store, &id, &answer, &words, hive_store::HUMAN_AGENT)
         } else {
@@ -860,6 +873,25 @@ fn status_rank(row: &JsonMap) -> i32 {
         "pruned" => 3,
         _ => 9,
     }
+}
+
+/// Whether post `id` is a proposed project goal (`goal/amend`, first line
+/// `goal: amend`): a yes on it sets the goal.
+fn goal_proposal_post(store: &hive_store::Store, id: &str) -> bool {
+    matches!(
+        hive_board::post_by_id(store, id),
+        Ok(Some(p)) if p.area == hive_goals::review::AREA && hive_goals::review::is_proposal(&p.body)
+    )
+}
+
+/// Whether the request may decide a goal proposal: the goal route's rule
+/// (an owner actor, no job), read from the same headers.
+fn goal_decider(store: &hive_store::Store, r: &crate::httpx::Request) -> bool {
+    let mut actor = r.header("X-Hive-Agent");
+    if actor.is_empty() {
+        actor = hive_store::HUMAN_AGENT.to_string();
+    }
+    hive_goals::require_owner(&store.home, &actor).is_ok() && r.header("X-Hive-Job").is_empty()
 }
 
 #[cfg(test)]
