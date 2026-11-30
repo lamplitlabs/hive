@@ -42,6 +42,10 @@ function showClipped(trigger: HTMLElement) {
   else trigger.removeAttribute("title")
 }
 
+// An icon written straight into an item (a bare svg) keeps to the line of
+// its words in the trigger. The base styles make every svg a block, and as
+// a block it took a line of its own: the words dropped to a second line and
+// past the trigger's lower edge ("Let the agent decide", "One agent").
 function SelectTrigger({
   className,
   size = "default",
@@ -68,7 +72,7 @@ function SelectTrigger({
         onFocus?.(e)
       }}
       className={cn(
-        "flex w-fit items-center justify-between gap-2 rounded-lg border border-input bg-card py-2 pr-2.5 pl-3 text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow] duration-150 ease-out-soft outline-none select-none enabled:hover:border-[color-mix(in_oklch,var(--foreground)_22%,var(--input))] focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-muted-foreground data-[size=default]:h-9 data-[size=sm]:h-8 data-[size=sm]:rounded-md *:data-[slot=select-value]:block *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate [&_[data-slot=select-value]>*]:align-middle [&_[data-slot=select-value]>*:not(:last-child)]:mr-1.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex w-fit items-center justify-between gap-2 rounded-lg border border-input bg-card py-2 pr-2.5 pl-3 text-sm whitespace-nowrap transition-[color,background-color,border-color,box-shadow] duration-150 ease-out-soft outline-none select-none enabled:hover:border-[color-mix(in_oklch,var(--foreground)_22%,var(--input))] focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-muted-foreground data-[size=default]:h-9 data-[size=sm]:h-8 data-[size=sm]:rounded-md *:data-[slot=select-value]:block *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate [&_[data-slot=select-value]>*]:align-middle [&_[data-slot=select-value]>svg]:inline-block [&_[data-slot=select-value]>*:not(:last-child)]:mr-1.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       {...props}
