@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiError, api, chatAttachments, isChatImage } from "./api.ts";
+import { ApiError, api, apiConditional, chatAttachments, isChatImage, settle, tagToSend } from "./api.ts";
 
 function fakeFetch(status, body) {
   return async () =>
@@ -70,4 +70,78 @@ test("chatAttachments keeps only well-formed entries from a message's extras", (
   const good = { name: "shot.png", size: 4, modified: "2026-10-25T00:00:00Z" };
   const list = chatAttachments({ id: "m1", role: "user", content: "", at: "", extra: { attachments: [good, { size: 4 }, "nope", null] } });
   assert.deepEqual(list, [good]);
+});
+
+// TASK-210: the task screen's poll names the version it holds and keeps it
+// when the hub answers 304.
+test("apiConditional sends the held tag and reads a 304 as unchanged", async () => {
+  const saved = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (href, init) => {
+    const tag = new Headers(init?.headers).get("If-None-Match") ?? "";
+    seen.push({ href, tag });
+    if (tag === '"v1"') return new Response(null, { status: 304, headers: { ETag: '"v1"' } });
+    return new Response(JSON.stringify({ task: { id: "TASK-1", title: "Impressum" } }), {
+      status: 200,
+      headers: { "Content-Type": "application/json", ETag: '"v1"' },
+    });
+  };
+  try {
+    const first = await apiConditional("tasks/TASK-1");
+    assert.equal(first.same, false);
+    assert.equal(first.tag, '"v1"');
+    assert.equal(first.data.task.title, "Impressum");
+    assert.equal(seen[0].tag, "", "the first load asks for the whole reply");
+
+    const again = await apiConditional("tasks/TASK-1", first.tag);
+    assert.deepEqual(again, { same: true, tag: '"v1"' });
+    assert.equal(seen[1].href, "/api/v1/tasks/TASK-1");
+    assert.equal(seen[1].tag, '"v1"');
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+test("apiConditional takes a changed reply and its new tag; an untagged route stays plain", async () => {
+  const saved = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ n: 2 }), {
+      status: 200,
+      headers: { "Content-Type": "application/json", ETag: '"v2"' },
+    });
+  try {
+    assert.deepEqual(await apiConditional("tasks/TASK-1", '"v1"'), { same: false, tag: '"v2"', data: { n: 2 } });
+  } finally {
+    globalThis.fetch = saved;
+  }
+  globalThis.fetch = async () => new Response(JSON.stringify({ n: 3 }), { status: 200 });
+  try {
+    assert.deepEqual(await apiConditional("org"), { same: false, tag: "", data: { n: 3 } });
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+test("apiConditional still throws the hub's error on a failed poll", async () => {
+  const saved = globalThis.fetch;
+  globalThis.fetch = fakeFetch(400, JSON.stringify({ error: "No task TASK-9" }));
+  try {
+    await assert.rejects(apiConditional("tasks/TASK-9", '"v1"'), (e) => e instanceof ApiError && e.status === 400);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+test("settle keeps the very same data on 304 and takes new data on 200", () => {
+  const held = { data: { task: { id: "TASK-1" } }, tag: '"v1"' };
+  assert.equal(tagToSend(held), '"v1"');
+  const kept = settle(held, { same: true, tag: '"v1"' });
+  assert.equal(kept.data, held.data, "same object: nothing re-renders for an unchanged poll");
+  assert.equal(kept.tag, '"v1"');
+  const next = settle(held, { same: false, tag: '"v2"', data: { task: { id: "TASK-1", title: "new" } } });
+  assert.equal(next.data.task.title, "new");
+  assert.equal(next.tag, '"v2"');
+  // An empty cache never asks "changed since?", and a stray 304 leaves it empty.
+  assert.equal(tagToSend({ data: undefined, tag: '"v1"' }), "");
+  assert.deepEqual(settle({ data: undefined, tag: "" }, { same: true, tag: '"v1"' }), { data: undefined, tag: "" });
 });

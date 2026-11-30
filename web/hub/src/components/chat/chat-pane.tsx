@@ -20,7 +20,8 @@ import { cn } from "@/lib/utils";
 import { fmtDate, type Tone } from "@/lib/format";
 import { choiceLook, orderChoices } from "@/lib/message-choices";
 import { hrefs } from "@/lib/nav";
-import { writes, type LeadWork, type Message, type MessageChoice, type Task, type TaskJob } from "@/lib/api";
+import { writes, type LeadWork, type Message, type MessageChoice, type MessageTask, type Task, type TaskJob } from "@/lib/api";
+import { aboutTasks, takesAnswer } from "./about-tasks";
 import { invalidate, useNow } from "@/lib/use-api";
 import { Ago } from "@/components/tasks/task-work";
 import { isOwner, isReport, taskMessageLine, taskMessageState } from "@/lib/task-message-status";
@@ -188,7 +189,10 @@ export interface Earlier {
   onMore: () => Promise<void>;
 }
 
-export function ChatPane({ project, taskId, task, messages, tasks, jobs, lead, leadWork, embedded, className, earlier }: { project: string; taskId?: string | null; task?: Task; messages: Message[]; tasks?: Task[]; jobs?: TaskJob[]; lead?: string; leadWork?: LeadWork | null; embedded?: boolean; className?: string; earlier?: Earlier }) {
+// `tasks` are the tasks loaded whole (the open ones: an answer can amend
+// their brief); `about` is what the hub names beside the messages, the title
+// and the status of every task they are about, finished ones included.
+export function ChatPane({ project, taskId, task, messages, tasks, about, jobs, lead, leadWork, embedded, className, earlier }: { project: string; taskId?: string | null; task?: Task; messages: Message[]; tasks?: Task[]; about?: MessageTask[]; jobs?: TaskJob[]; lead?: string; leadWork?: LeadWork | null; embedded?: boolean; className?: string; earlier?: Earlier }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [amending, setAmending] = useState<Task | null>(null);
@@ -209,7 +213,8 @@ export function ChatPane({ project, taskId, task, messages, tasks, jobs, lead, l
     if (task) m.set(task.id, task);
     return m;
   }, [tasks, task]);
-  const titles = useMemo(() => new Map([...byId.values()].map((t) => [t.id, t.title])), [byId]);
+  const known = useMemo(() => aboutTasks(about, [...byId.values()]), [about, byId]);
+  const titles = useMemo(() => new Map([...known.values()].map((t) => [t.id, t.title])), [known]);
   const jobById = useMemo(() => new Map((jobs ?? []).map((j) => [j.id, j])), [jobs]);
   // The newest message of each task that is a word in the conversation:
   // choices are live only there, and only while the task is still open - an
@@ -290,7 +295,7 @@ export function ChatPane({ project, taskId, task, messages, tasks, jobs, lead, l
     try {
       if (c.action === "done") {
         await writes.setTaskStatus(m.task_id, "done", c.label);
-        toast.success("Closed " + (t?.title || m.task_id) + ".", { id, duration: 3000 });
+        toast.success("Closed " + (titles.get(m.task_id) || m.task_id) + ".", { id, duration: 3000 });
       } else {
         await writes.sendMessage(project, c.label, m.task_id);
         toast.success("Answered. " + sentenceStart(lead || "the lead agent") + " carries on.", { id, duration: 3000 });
@@ -385,7 +390,7 @@ export function ChatPane({ project, taskId, task, messages, tasks, jobs, lead, l
                             <Markdown source={m.body} className="[&>:last-child]:mb-0" />
                           </div>
                           {human && lastOwnerOf.get(g.key) === m.id ? <DeliveryLine m={m} later={g.items.slice(i + 1)} lead={lead} work={leadWork} /> : null}
-                          {!human && m.task_id && m.choices?.length && lastOfTask.get(m.task_id) === m.id && isOpen(byId.get(m.task_id)) ? (
+                          {!human && m.task_id && m.choices?.length && lastOfTask.get(m.task_id) === m.id && takesAnswer(known.get(m.task_id)) ? (
                             <div className="mt-2 flex max-w-full flex-wrap gap-2 px-1" role="group" aria-label="Answers to pick">
                               {orderChoices(m.choices).map((c, ci, all) => {
                                 const t = byId.get(m.task_id!);
@@ -481,8 +486,3 @@ function TypingDots({ className }: { className?: string }) {
     </span>
   );
 }
-
-// Choices stay live while the task can still take the answer. Without the
-// task at hand (an older hub, a project-wide chat without the list) the
-// answer is still offered: the lead asked, and a reply never hurts.
-const isOpen = (t?: Task) => !t || (t.status !== "done" && t.status !== "cancelled");

@@ -9,7 +9,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rosterScenarios } from "./roster.mjs";
-import { taskDetailScenario, taskScenarios, taskWorkFocus } from "./tasks.mjs";
+import { messageTasks, taskDetailScenario, taskList, taskScenarios, taskWorkFocus } from "./tasks.mjs";
 import { createJobRepairMock } from "./job-repair.mjs";
 import { createJobArtifactsMock } from "./job-artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
@@ -789,6 +789,9 @@ function freshen(path, body) {
       if (Array.isArray(out[k])) out[k] = k === "projects" ? out[k].filter((p) => fresh.projects.has(p.slug)) : [];
     // compute's counts of past requests (TASK-204) go with the emptied rows.
     if ("past_total" in out) Object.assign(out, { past_total: 0, past_failed: 0 }, "has_more" in out ? { has_more: false, next_before: null } : {});
+    // The task list also says how many tasks each status holds: none yet.
+    if (path === "tasks" && out.counts)
+      Object.assign(out, { counts: Object.fromEntries(Object.keys(out.counts).map((k) => [k, 0])), total: 0, has_more: false, next_before: null });
     return out;
   }
   return body;
@@ -4475,21 +4478,15 @@ async function handle(req, res) {
     return send(res, r.status, r.body);
   }
   if (segs[0] === "tasks" && segs.length === 1) {
-    const p = q.get("project");
-    const st = q.get("status");
     const details = Object.fromEntries(
       state.tasks.map((t) => [t.id, t._detail]),
     );
-    const tasks = taskScenarios(
-      {
-        tasks: state.tasks.filter(
-          (t) => (!p || t.project === p) && (!st || t.status === st),
-        ),
-      },
-      now(),
-      details,
-    ).tasks;
-    return send(res, 200, { tasks: tasks.map(strip) });
+    const r = taskList(
+      taskScenarios({ tasks: state.tasks }, now(), details).tasks,
+      q,
+    );
+    if (r.status !== 200) return send(res, r.status, r.body);
+    return send(res, 200, { ...r.body, tasks: r.body.tasks.map(strip) });
   }
   if (segs[0] === "tasks" && segs.length === 2 && segs[1] === "lifecycle") {
     const p = q.get("project");
@@ -4549,11 +4546,15 @@ async function handle(req, res) {
     const t = q.get("task");
     // TASK-206: the latest 100 in the order they were written; `before`
     // and `since` name a message id, as the hub's do.
-    const paged = pageMessages(
-      state.messages.filter((m) => (!p || m.project === p) && (!t || m.task_id === t)),
-      q,
-    );
-    return send(res, paged.status, paged.status === 200 ? { ...paged.body, lead_work: null } : paged.body);
+    // tasks names the tasks of every message matched, not only this page's.
+    const matched = state.messages.filter((m) => (!p || m.project === p) && (!t || m.task_id === t));
+    const paged = pageMessages(matched, q);
+    if (paged.status !== 200) return send(res, paged.status, paged.body);
+    return send(res, 200, {
+      ...paged.body,
+      tasks: messageTasks(state.tasks, matched, p, t),
+      lead_work: null,
+    });
   }
   // TASK-204: what still matters plus the past counts, or with past=1 a page of the past ones
   // (mock/compute.mjs, as crates/hive-hub/src/compute_list.rs). Removed machines are left out.

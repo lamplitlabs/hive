@@ -100,6 +100,48 @@ export function api<T>(path: string, init?: RequestInit): Promise<T> {
   return sendApi(path, init).then((r) => readJson<T>(r));
 }
 
+// A GET that names the version it already holds (TASK-210). The hub tags
+// the replies a screen polls (the task detail) with an ETag; asked again
+// with that tag in If-None-Match it answers 304 and no body when nothing
+// changed. `same` then means: keep what you have. A route without tags
+// answers 200 every time, so this is safe to use for any path.
+export type Conditional<T> =
+  | { same: true; tag: string }
+  | { same: false; tag: string; data: T };
+
+export async function apiConditional<T>(
+  path: string,
+  tag = "",
+): Promise<Conditional<T>> {
+  const r = await sendApi(
+    path,
+    tag ? { headers: { "If-None-Match": tag } } : undefined,
+  );
+  if (tag && r.status === 304) return { same: true, tag };
+  const data = await readJson<T>(r);
+  return { same: false, tag: r.headers.get("ETag") ?? "", data };
+}
+
+// What a cache holds after a conditional reply: on 304 the very same data
+// object (so nothing that renders it sees a change) and its tag; on 200
+// the new data and the tag it came with.
+export interface Held<T> {
+  data: T | undefined;
+  tag: string;
+}
+
+export function settle<T>(held: Held<T>, got: Conditional<T>): Held<T> {
+  if (got.same && held.data !== undefined) return held;
+  if (got.same) return { data: undefined, tag: "" };
+  return { data: got.data, tag: got.tag };
+}
+
+// The tag to send with the next poll: only a cache that holds data may ask
+// "changed since?", or a 304 would leave it with nothing to show.
+export function tagToSend<T>(held: Held<T>): string {
+  return held.data !== undefined ? held.tag : "";
+}
+
 export function apiHref(path: string): string {
   return "/api/v1/" + path.replace(/^\/+/, "");
 }
@@ -3033,8 +3075,38 @@ export interface TaskActivityMeta {
   now: string;
 }
 
+// GET /tasks (crates/hive-hub/src/task_list.rs): the rows newest change
+// first, and how many tasks each status holds in the project asked for,
+// whatever status, q, limit and before narrowed the rows to.
 export interface TasksPayload {
   tasks: Task[];
+  counts: Record<TaskStatus, number>;
+  total: number; // rows matching project, status and q, whatever the page
+  has_more: boolean;
+  next_before: string | null; // send back as `before` for the next page
+}
+
+// A status of the list route: one task status, or a group. `active` is
+// every status but done and cancelled; `closed` is those two.
+export type TaskScope = TaskStatus | "active" | "closed";
+
+// The list route's path. Nothing given asks for every task, which grows
+// with every task ever finished: a page asks for `active`, and for the
+// finished ones a page at a time when the owner wants them.
+export function tasksPath({
+  project,
+  status,
+  q,
+  limit,
+  before,
+}: {
+  project?: string | null;
+  status?: TaskScope | null;
+  q?: string | null;
+  limit?: number;
+  before?: string | null;
+} = {}): string {
+  return "tasks" + query({ project, status, q: q?.trim(), limit, before });
 }
 
 // Where work stands in the lifecycle of docs/sdlc.md (TASK-141). The phase
@@ -3263,6 +3335,14 @@ export function workReportsPath({ project, limit, before }: { project?: string |
   return "reports" + query({ project, limit, before });
 }
 
+// A task as GET /messages names it: what the chat needs to title the part of
+// the conversation about it and to know whether it still takes an answer.
+export interface MessageTask {
+  id: string;
+  title: string;
+  status: TaskStatus;
+}
+
 export interface MessagesPayload extends MessagesMeta {
   messages: Message[];
 }
@@ -3271,6 +3351,10 @@ export interface MessagesPayload extends MessagesMeta {
 // reading order; `has_more` and `next_before` (the `before` of the page
 // back) while older ones are left; `since=<id>` is what came after one.
 export interface MessagesMeta {
+  // The tasks the messages are about (all of them, not only this page's),
+  // and the one asked for with `task=` even before anybody wrote in it. An
+  // older hub omits it.
+  tasks?: MessageTask[];
   lead_work?: LeadWork | null;
   has_more?: boolean;
   next_before?: string | null;
