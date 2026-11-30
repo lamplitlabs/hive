@@ -114,26 +114,34 @@ const click = (name) => async (page) => {
   await page.locator('[role="dialog"]').first().waitFor({ state: "visible" });
 };
 
+// An open session or task hides its work panel until "Show work" in its header is pressed.
+const showWork = async (page) => {
+  await page.getByRole("button", { name: "Show work" }).first().click();
+  await page.locator('main aside[aria-label="Work of this session"]').first().waitFor({ state: "visible" });
+};
+
 export const SHOTS = [
   // console-tour.md, Sessions first; console.md
   { name: "sessions", path: "/chat/", ready: "#hard-stops", clip: column() },
   // console-tour.md, Tasks; console.md. At 1024 the board's four columns stand two by two.
   { name: "tasks", path: "/tasks/", ready: "#col-done", clip: column("#col-done") },
-  // console-tour.md, Sessions: a session's steps and the work beside them (the list is cut off at the left).
+  // console-tour.md, Sessions: a session's steps and, after Show work, the work beside them.
+  // An open session takes the whole page, so the window is the narrowest (1024):
+  // the transcript and the work panel then fill about the column the others are cut to.
   {
     name: "session",
     path: "/chat/?id=chat-20261018T091500-a1b2c3",
-    viewport: { width: 1240, height: 900 },
-    ready: 'main aside[aria-label="Work of this session"]',
-    clip: (page) => region(page, ["main section:has(> header)", 'main aside[aria-label="Work of this session"]'], { pad: 8, top: 108, bottom: 892 }),
+    ready: "main section:has(> header)",
+    act: showWork,
+    clip: (page) => region(page, ["main section:has(> header)", 'main aside[aria-label="Work of this session"]'], { pad: 8, top: 48, bottom: 892 }),
   },
-  // console-tour.md: a task open in Sessions.
+  // console-tour.md: a task open in Sessions, its work shown the same way.
   {
     name: "task",
     path: "/chat/?task=TASK-002",
-    viewport: { width: 1280, height: 900 },
-    ready: 'main aside[aria-label="Work of this session"]',
-    clip: (page) => region(page, ["main section:has(> header)", 'main aside[aria-label="Work of this session"]'], { pad: 8, top: 108, bottom: 892 }),
+    ready: "main section:has(> header)",
+    act: showWork,
+    clip: (page) => region(page, ["main section:has(> header)", 'main aside[aria-label="Work of this session"]'], { pad: 8, top: 48, bottom: 892 }),
   },
   // console-tour.md, A project's page
   { name: "project", path: "/project/?slug=demo-app", ready: "#goal", clip: column() },
