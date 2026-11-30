@@ -5,7 +5,7 @@ import { SetupCard } from "@/components/sessions/setup-card";
 import { attentionRows, isFirstRun, type AttentionDaemon, type SetupSnapshot } from "@/components/sessions/sessions-state";
 import { HiveMascot } from "@/components/hive/mascots";
 import { useInbox } from "@/components/hive/inbox";
-import { registeredProjects, type HarnessStatus, type Org, type ServicePayload, type TasksPayload } from "@/lib/api";
+import { registeredProjects, type HarnessStatus, type Org, type ServicePayload } from "@/lib/api";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 
@@ -64,7 +64,6 @@ export function useStartBlock(): string {
 // screen cost no second request.
 function useSessionsState() {
   const org = useApi<Org>("org");
-  const tasks = useApi<TasksPayload>("tasks");
   const service = useApi<ServicePayload>("service", { refresh: 60000 });
   // The setup card needs the whole harness status to open the provider wizard.
   const harness = useApi<HarnessStatus>("harness", { refresh: 60000 });
@@ -106,5 +105,5 @@ function useSessionsState() {
         },
       ).filter((row) => !firstRun || row.fix.kind === "retry")
     : [];
-  return { org, tasks, service: service.data, harness, inbox, daemon, setup, firstRun, attention };
+  return { org, service: service.data, harness, inbox, daemon, setup, firstRun, attention };
 }

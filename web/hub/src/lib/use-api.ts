@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, errorText, type StoreEvent } from "./api";
-import { appendSince, type Feed, fromLatest, mergeLatest, pageOf, prependEarlier, sinceOf, withParam } from "./feed";
+import { appendSince, type Feed, fromLatest, keepNamed, mergeLatest, pageOf, prependEarlier, sinceOf, withParam } from "./feed";
 import { Coalescer, touchedBy } from "./refresh";
 
 // A small SWR-style cache: one entry per API path, shared by every component
@@ -41,6 +41,9 @@ export interface FeedSpec<T> {
   id: (row: T) => string;
   since: boolean;
   older?: (row: T, first: T) => boolean;
+  // A list in the meta each answer fills for its own rows only (the tasks
+  // the returned messages are about): kept across polls and earlier pages.
+  keep?: string;
 }
 
 const cache = new Map<string, Entry>();
@@ -71,7 +74,8 @@ function run(e: Entry, path: string): Promise<void> {
         // A "Show earlier" page that landed while this ran was laid onto
         // e.data already, so the merge reads it there, not from `held`.
         const now = e.data as Feed<unknown> | undefined;
-        e.data = !now ? fromLatest(page) : since ? appendSince(now, page, spec.id, spec.older) : mergeLatest(now, page, spec.id);
+        const next = !now ? fromLatest(page) : since ? appendSince(now, page, spec.id, spec.older) : mergeLatest(now, page, spec.id);
+        e.data = spec.keep && now && !page.reset ? { ...next, meta: keepNamed(now.meta, next.meta, spec.keep) } : next;
       } else {
         e.data = data;
       }
@@ -127,7 +131,11 @@ export function loadEarlier(path: string): Promise<void> {
   const p = api<unknown>(withParam(path, "before", held.nextBefore))
     .then((data) => {
       const cur = e.data as Feed<unknown> | undefined;
-      if (cur) e.data = prependEarlier(cur, pageOf<unknown>(data, spec.key), spec.id);
+      if (cur) {
+        const page = pageOf<unknown>(data, spec.key);
+        const next = prependEarlier(cur, page, spec.id);
+        e.data = spec.keep ? { ...next, meta: keepNamed(page.meta, cur.meta, spec.keep) } : next;
+      }
       e.error = "";
     })
     .catch((err: unknown) => {
@@ -208,7 +216,7 @@ export function useApi<T>(path: string | null, opts: { refresh?: number | false 
 }
 
 // The feeds of TASK-206, one spec each so every reader of a path agrees.
-export const MESSAGE_FEED: FeedSpec<{ id: string }> = { key: "messages", id: (m) => m.id, since: true };
+export const MESSAGE_FEED: FeedSpec<{ id: string }> = { key: "messages", id: (m) => m.id, since: true, keep: "tasks" };
 export const POST_FEED: FeedSpec<{ id: string }> = { key: "posts", id: (p) => p.id, since: false };
 export const ACTIVITY_FEED: FeedSpec<{ id: string; at: string }> = { key: "items", id: (i) => i.id, since: true, older: (r, first) => r.at < first.at };
 

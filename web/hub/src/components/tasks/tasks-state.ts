@@ -1,6 +1,7 @@
 // The Tasks page's logic without its markup, so node --test can read it:
 // which board column a task sits in, which arrow its priority gets, the
-// progress ring's dash, the list's sort and the New task review line.
+// progress ring's dash, the list's sort, the New task review line, and
+// which finished tasks a view asks the hub for (none until the owner asks).
 
 export type TaskColumn = "planned" | "in_progress" | "review" | "done";
 
@@ -94,4 +95,87 @@ export function reviewLine(input: { priorityWord: string; project: string; lead?
 export function wantsNewTask(param: string | null | undefined): boolean {
   if (param === null || param === undefined) return false;
   return param !== "0" && param !== "false" && param !== "";
+}
+
+// ----- finished tasks: hidden until asked for --------------------------------
+// Done and cancelled tasks only pile up, so no view loads them by itself:
+// the hub lists the open ones (`status=active`) with a count per status, and
+// the finished ones come a page at a time once the owner asks - by pressing
+// Show finished, by picking Done, Cancelled or All, or by typing a search.
+
+// What a view asks the hub's list for beyond the open tasks: `done`,
+// `cancelled`, both (`closed`), or nothing. Under Open the board offers the
+// done ones (its Done column never held cancelled tasks); Phases has a
+// Cancelled column beside Done and offers both.
+export type FinishedScope = "done" | "cancelled" | "closed";
+
+export function finishedScope(input: { status: string; view: "board" | "list" | "phases"; shown: boolean; text: string }): FinishedScope | null {
+  const status = input.status || "active";
+  if (status === "done" || status === "cancelled") return status;
+  if (status === "all") return "closed";
+  // Planned, In progress, Asked you: live work only.
+  if (status !== "active") return null;
+  // The list under Open lists open tasks; Done and All are one pick away.
+  if (input.view === "list") return null;
+  if (!input.shown && !input.text.trim()) return null;
+  return input.view === "phases" ? "closed" : "done";
+}
+
+// How many tasks a status filter stands for, from the hub's count per status
+// (`counts` of GET /tasks): `active` is everything not closed, `closed` is
+// done and cancelled, `all` is every task.
+export function countOf(counts: Partial<Record<string, number>> | undefined, filter: string): number {
+  if (!counts) return 0;
+  const n = (s: string) => counts[s] ?? 0;
+  if (filter === "all") return Object.values(counts).reduce((a: number, b) => a + (b ?? 0), 0);
+  if (!filter || filter === "active") return n("open") + n("planned") + n("in_progress") + n("review");
+  if (filter === "closed") return n("done") + n("cancelled");
+  return n(filter);
+}
+
+// The hub's order: the task that changed last comes first; two that changed
+// in the same second go by id, the later one first.
+export function newestFirst(a: { id: string; updated_at: string }, b: { id: string; updated_at: string }): number {
+  if (a.updated_at !== b.updated_at) return a.updated_at < b.updated_at ? 1 : -1;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
+// The pages of a list as one, newest first, each task once. A task that
+// finished between two reads can sit on two pages; the first page given
+// (the freshest read) says what it looks like.
+export function mergePages<T extends { id: string; updated_at: string }>(pages: T[][]): T[] {
+  const seen = new Map<string, T>();
+  for (const page of pages) for (const t of page) if (!seen.has(t.id)) seen.set(t.id, t);
+  return [...seen.values()].sort(newestFirst);
+}
+
+// The hub's search (`q`): one piece of text found in the id, the title or
+// the brief, whatever its case. The page applies the same rule to the rows
+// it already holds, so typing narrows them at once.
+export function matchesText(t: { id: string; title: string; brief?: string }, text: string): boolean {
+  const words = text.trim().toLowerCase();
+  if (!words) return true;
+  return t.id.toLowerCase().includes(words) || t.title.toLowerCase().includes(words) || (t.brief || "").toLowerCase().includes(words);
+}
+
+// The line under a list that is not whole: "20 of 181 shown", or with what
+// the rows are where the place does not say: "20 of 181 finished tasks shown".
+export function shownLine(shown: number, total: number, what = ""): string {
+  if (total <= shown) return "";
+  return shown + " of " + total + (what ? " " + what : "") + " shown";
+}
+
+// What the rows under Done and Cancelled together are called: "finished
+// tasks" reads as done ones, so a project with cancelled tasks names both.
+export function closedWord(counts: Partial<Record<string, number>> | undefined): string {
+  return (counts?.cancelled ?? 0) > 0 ? "finished and cancelled tasks" : "finished tasks";
+}
+
+// "1 finished task is hidden." - what stands where finished tasks would.
+// Where cancelled tasks have a place of their own (Phases) they are named
+// apart: "35 finished and 6 cancelled tasks are hidden."
+export function hiddenLine(done: number, cancelled = 0): string {
+  if (!cancelled) return (done === 1 ? "1 finished task is" : done + " finished tasks are") + " hidden.";
+  if (!done) return (cancelled === 1 ? "1 cancelled task is" : cancelled + " cancelled tasks are") + " hidden.";
+  return done + " finished and " + cancelled + " cancelled tasks are hidden.";
 }
