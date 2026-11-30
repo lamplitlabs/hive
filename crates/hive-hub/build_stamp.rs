@@ -195,9 +195,14 @@ fn main() {{
             .map(|e| e.path().join("out").join(OUT_DIR_RECORD))
             .find(|p| p.is_file())
             .expect("the build script's OUT_DIR record");
+        // Cargo hands the build script a resolved CARGO_MANIFEST_DIR, while
+        // the temp dir may be spelled through a symlink (macOS /var is
+        // /private/var), so compare both sides resolved; canonicalize on
+        // both gives one form on Windows (\\?\) too.
+        let recorded = std::fs::read_to_string(record).unwrap();
         assert_eq!(
-            std::fs::read_to_string(record).unwrap().trim(),
-            second.display().to_string(),
+            std::fs::canonicalize(recorded.trim()).unwrap(),
+            std::fs::canonicalize(&second).unwrap(),
             "OUT_DIR names the clone the console was last built for"
         );
 
