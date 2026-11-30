@@ -261,7 +261,11 @@ approves your request once you answered its dialog, and a request you approve
 (`hive compute approve`, Approve or **Rent it anyway** on the Machines page)
 is rented whatever the limits say. Who filed a request does not lift them:
 over a limit every request waits for your approval, yours too, and
-`compute.auto_approve` approves only a request under them. So
+`compute.auto_approve` approves only a request under them.
+`compute.budget_credits` is not one of these limits: it is recorded and shown
+(`hive compute list` prints it on its `caps:` line, the Machines page as
+**Budget N credits (not enforced yet)**), but nothing holds a request or a
+machine to it yet. So
 `hive compute request` typed by you over a limit prints `CR-012 pending: ...`
 and one `hive compute approve CR-012` rents it. A request or approval from a
 run of Hive's - a console conversation's agent, a job's worker, a schedule's
