@@ -49,8 +49,8 @@ import { cn } from "@/lib/utils";
 import { num, plural, rel, sentence } from "@/lib/format";
 import { agentName, statusWord, threadName } from "@/lib/words";
 import { codeDeliveryKpiState } from "@/lib/code-deliveries";
-import { codeDeliveriesPath, type CodeDeliveriesPayload, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type MessagesPayload, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type Task, type TasksPayload, type ThreadRow, type Timeline } from "@/lib/api";
-import { useApi, type Loaded } from "@/lib/use-api";
+import { codeDeliveriesPath, type CodeDeliveriesPayload, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type Message, type MessagesMeta, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type Task, type TasksPayload, type ThreadRow, type Timeline } from "@/lib/api";
+import { MESSAGE_FEED, useApi, useFeed, type Loaded } from "@/lib/use-api";
 
 function Wait<T>({ q, rows = 5, children }: { q: Loaded<T>; rows?: number; children: (d: T) => React.ReactNode }) {
   if (q.error && !q.data) return <ErrorNotice error={q.error} onRetry={() => void q.reload()} />;
@@ -603,7 +603,9 @@ export function TasksTab({ slug, onOpen, activeId }: { slug: string; onOpen: (id
 // ----- chat -----------------------------------------------------------------
 
 export function ChatTab({ slug, taskId, onPickTask }: { slug: string; taskId: string | null; onPickTask: (id: string | null) => void }) {
-  const msgs = useApi<MessagesPayload>("messages?project=" + encodeURIComponent(slug) + (taskId ? "&task=" + encodeURIComponent(taskId) : ""), { refresh: 8000 });
+  // TASK-206: the latest 100 messages; a poll asks only for what came
+  // since the newest one, and "Show earlier messages" adds the page before.
+  const msgs = useFeed<Message, MessagesMeta>("messages?project=" + encodeURIComponent(slug) + (taskId ? "&task=" + encodeURIComponent(taskId) : ""), MESSAGE_FEED, { refresh: 8000 });
   const tasks = useApi<TasksPayload>("tasks?project=" + encodeURIComponent(slug));
   const lead = (tasks.data?.tasks ?? []).find((t) => t.lead)?.lead || slug + "-lead";
   const scoped = taskId ? (tasks.data?.tasks ?? []).find((t) => t.id === taskId) : undefined;
@@ -636,7 +638,7 @@ export function ChatTab({ slug, taskId, onPickTask }: { slug: string; taskId: st
           </Button>
         ) : null}
       </Toolbar>
-      {msgs.error && !msgs.data ? <ErrorNotice error={msgs.error} onRetry={() => void msgs.reload()} /> : msgs.data === undefined ? <SkeletonRows n={6} /> : <ChatPane project={slug} taskId={taskId} messages={msgs.data.messages} tasks={tasks.data?.tasks} lead={lead} leadWork={msgs.data.lead_work} />}
+      {msgs.error && !msgs.data ? <ErrorNotice error={msgs.error} onRetry={() => void msgs.reload()} /> : msgs.data === undefined ? <SkeletonRows n={6} /> : <ChatPane project={slug} taskId={taskId} messages={msgs.data.rows} tasks={tasks.data?.tasks} lead={lead} leadWork={msgs.data.meta.lead_work} earlier={{ more: msgs.data.hasMore, busy: msgs.earlier, onMore: msgs.loadEarlier }} />}
     </div>
   );
 }
