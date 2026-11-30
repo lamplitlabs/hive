@@ -724,6 +724,21 @@ sets the scale, so the base scores `0.5` and the slower variant about
 `0.31`. `hive evolve measure --ref HEAD` (no diff scope) scored it `0.0909`
 (raw 10 at scale 1): with no changed crate it reads a constant, and in an
 experiment the base's count replaces the scale.
+Every metric fixture above reads the brain's own source or tests, and none
+reads what a second machine gets. The project goal keeps paired or rented
+machines "small hands", and ADR-070 rule 1 keeps the brain out of
+`hive-hand`. `scripts/check-hand-deps.sh deps` (a step of
+`scripts/verify-check.sh`) holds that line and prints how many crates the
+hand links. `behaviour-hand-crates` (RSI sitting 40, metric, weight 1, lower
+is better, scale 42) reads that count from the check's own output
+(`hive-hand links none of the brain (N crates)`), and prints 1000 when the
+check fails or prints no count. At `3f37ae31` the hand linked 42 crates and
+`hive evolve measure --ref HEAD` scored it `0.5000` (raw 42) in under a
+second. In a toy worktree, adding `sha2` to `hive-hand-core` scored raw 51
+(`0.4516`), and adding `hive-store` to `hive-hand` failed the check (raw
+1000, `0.0403`). A card that takes a dependency out of the hand scores above
+`0.5`. The fixture does not read `HIVE_MEASURE_CHANGED`, so outside the hand
+it ties.
 A diff made of lock files alone (`Cargo.lock`, `pnpm-lock.yaml`,
 `package-lock.json`, `yarn.lock`) is not measured: the variant takes the base's
 numbers, is archived `neutral` with the reason `lockfile-only`, and still

@@ -324,7 +324,7 @@ const HELP: Record<string, string> = {
   "compute.max_vms": "How many extra machines agents and the daemon may have at once. 0 - Hive rents nothing by itself; No limit lifts it. Your own requests are never refused by it.",
   "compute.max_hours_per_day": "How many machine hours agents and the daemon may rent per day. 0 - Hive rents nothing by itself; No limit lifts it. Your own requests are never refused by it.",
   "compute.auto_approve": "Whether a request within these limits starts without asking you first.",
-  "compute.budget_credits": "How many model credits the extra machines may spend per day together. 0 means no limit.",
+  "compute.budget_credits": "A number you can record for the model credits the extra machines may spend per day. It is shown but not enforced yet.",
   "compute.self_heal": "Whether Hive may give a machine a fresh login when it refuses the old one.",
   "compute.self_retire": "Whether Hive may stop a machine it created that keeps refusing to log in, then delete it later.",
   "compute.retire_grace_hours": "How long a retired machine stays stopped before it is deleted. Starting it again in time keeps it.",
