@@ -40,7 +40,7 @@ the list of keyboard shortcuts (press `?`).
 
 ## Sessions first
 
-![Sessions: the decisions only you can make, each with its buttons and the answer Hive recommends](images/console-sessions.webp)
+![Sessions: Welcome back, a box to tell an agent what you need with Start and Options, then Needs you: the seven decisions only you can make, folded behind Review, and the tasks waiting on you](images/console-sessions.webp)
 
 The console opens on **Sessions**, with a greeting and one box: what
 should your agents work on? Type it, pick the project and press **Start**;
@@ -83,7 +83,7 @@ your decision. [Give a task and steer it](tasks.md) covers the whole path.
 
 ## Sessions
 
-![A session in lockdown: the agent's last steps, and beside them its branch, its commits and the files it changed](images/console-session.webp)
+![A session in lockdown with its work shown: the agent's last steps and a sub-session's result, and beside them the Changes tab with its branch, its commits and the files it changed](images/console-session.webp)
 
 A session is a conversation with one agent that works while you watch.
 **New session** starts one: you write what you want, pick a project (or
@@ -103,7 +103,7 @@ A session is a conversation with one agent that works while you watch.
 A task opens in the same page. Its steps appear as sessions under the
 task, and you can write to the lead while they run.
 
-![A task open in Sessions: why it is held for you, the agent working on it, and a web page the agent read](images/console-task.webp)
+![A task open in Sessions with its work shown: why it is held for you, the agent working on it, and beside them a web page the agent read](images/console-task.webp)
 
 [Work with an agent in a session](sessions.md) has the details.
 
@@ -155,7 +155,7 @@ through it.
 **Runs** lists every agent run: the project, the agent, the model, how
 many steps it took and how it ended. Open a run to read it step by step.
 
-![The Machines page: this machine with its agent slots, two things waiting for you, and the extra machine in use](images/console-machines.webp)
+![The Machines page: this machine with its agent slots, and four things waiting for you: a clean-up question and three asks for an extra machine, two of them not rented because today's limit is used](images/console-machines.webp)
 
 **Machines** shows where agents run: this machine, the machines you
 paired, and requests from agents for an extra machine. **Add a machine**
@@ -179,20 +179,21 @@ over 7, 30 or 90 days.
 
 ## Settings
 
-![The Settings page: the sections on the left, the Danger zone with Pause all work, and your name](images/console-settings.webp)
+![The Settings page: General, Appearance, Harness and Secrets on the left with Advanced folded under them, and your name and whether you are here or away](images/console-settings.webp)
 
 **Settings** is in your row at the foot of the sidebar. It shows one
-section at a time: **General**, **Appearance**, **Harness**, **Secrets**,
-**Limits**, **Machines**, **Git**, **Self-improvement**, **This machine**,
-**Provider addresses** and **Other**. The search box finds a setting by
-its name, by what it does or by its key.
+section at a time: **General**, **Appearance**, **Harness** and
+**Secrets**, then, folded under **Advanced**, **Limits**, **Machines**,
+**Git**, **Self-improvement**, **This machine**, **Provider addresses** and
+**Other**. The search box finds a setting by its name, by what it does or
+by its key, in every section.
 
 Two things are worth finding on the first day:
 
-- **Pause all work**, in the **Danger zone** at the top of **General**,
-  stops the runner: no new job starts, and runs already going are left to
-  finish. A session you have open keeps working. It is the same switch as
-  `hive stop` ([Set the rules agents work under](rules.md)).
+- **Pause all work**, in the **Danger zone** at the foot of **General**
+  (at its top while work is paused), stops the runner: no new job starts,
+  and runs already going are left to finish. A session you have open
+  keeps working. It is the same switch as `hive stop` ([Set the rules agents work under](rules.md)).
 - **Harness** holds the model provider, the models and the limits of a
   run ([Choose models and set budgets](models.md)).
 

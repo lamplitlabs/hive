@@ -153,7 +153,7 @@ under **Asked you**, and a pull request handed to you on **Sessions** under
 **Needs you**. [Notifications](#notifications) can tell you, with a
 sound, the moment a new ask arrives.
 
-![Sessions with the hard-stop asks, each with its buttons and the answer Hive recommends](how-to/images/console-sessions.webp)
+![Sessions: Welcome back, a box to tell an agent what you need, then Needs you with the seven hard-stop decisions folded behind Review and the tasks waiting on you](how-to/images/console-sessions.webp)
 
 ## Insights
 
@@ -844,7 +844,7 @@ lead.
 
 ## Machines
 
-![The Machines page: this machine with its agent slots, two things waiting for you, and the extra machine in use](how-to/images/console-machines.webp)
+![The Machines page: this machine with its agent slots, and four things waiting for you: a clean-up question and three asks for an extra machine, two of them not rented because today's limit is used](how-to/images/console-machines.webp)
 
 Every machine that runs agents (`/compute/`), with what it offers (`macos arm64
 xcode docker`; *Reserved* when it is kept for the work that needs it,
