@@ -188,7 +188,8 @@ export const providerWord = (p?: string | null) => (p ? (PROVIDER[p.toLowerCase(
 const limitText = (n: number) => (n < 0 ? "no limit" : n === 0 ? "0 - Hive rents nothing" : num(n));
 
 // The limits every request must fit (spec "Machines" - Limits): one card
-// with two meters, machines in use and hours today, and the budget line.
+// with two meters, machines in use and hours today, and the budget line
+// (compute.budget_credits is recorded and shown, not enforced yet).
 // They are changed in Settings, linked at the end.
 export function CapsPanel({ caps }: { caps: ComputeCaps }) {
   const auto = caps.auto_approve === true || caps.auto_approve === 1;
@@ -200,7 +201,7 @@ export function CapsPanel({ caps }: { caps: ComputeCaps }) {
         <Meter label="Hours today" pct={caps.max_hours_per_day < 0 ? null : meterPercent(caps.hours_today, caps.max_hours_per_day)} text={num(caps.hours_today) + " of " + limitText(caps.max_hours_per_day) + (full ? " · none left for agents" : "")} title="Machine hours agents and the daemon may use per day; your own requests are never refused by it" />
       </div>
       <p className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-        <span className="text-foreground">{"Budget " + num(caps.budget_credits) + " credits"}</span>
+        <span className="text-foreground" title="Recorded and shown here and by hive compute list; nothing enforces it yet">{"Budget " + num(caps.budget_credits) + " credits (not enforced yet)"}</span>
         <span title={caps.provider || undefined}>{providerWord(caps.provider) || "No cloud provider yet"}</span>
         <span>{auto ? "Auto-approve on" : "Every request waits for you"}</span>
         <Link className="ml-auto font-medium text-link underline-offset-2 hover:underline" href={hrefs.settings("compute")}>

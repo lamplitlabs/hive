@@ -2587,4 +2587,51 @@ mod tests {
         assert!(g["hold"].is_null(), "{g}");
         assert_eq!(g["owner_turn"], false);
     }
+
+    // TASK-158 was done and its work on main, yet its list entry said
+    // "Merge conflict" for days: a rebase step finished with its branch
+    // still set (merged by hand, never by a landing), so the step read as
+    // waiting and the old "No commits between" hold as the owner's turn. A
+    // finished task waits on no hold (TASK-202).
+    #[test]
+    fn a_done_task_with_a_landed_step_still_naming_its_branch_shows_no_hold() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        additions_project(&ts, "one");
+        let h = handler(&ts);
+        let task = hive_tasks::new(&ts, "one", "Ship the spec", "the brief", 10, "human").unwrap();
+        let conn = ts.conn().unwrap();
+        conn.execute(
+            "UPDATE tasks SET status='done', lead='one-lead' WHERE id=?",
+            [&task.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, project, kind, title, source, status, lease_agent, created_at, branch) VALUES \
+             ('job-r', 'one', 'task', 'Rebase it', ?1, 'done', 'cinder', '2026-10-31T10:03:00Z', 'hive/cinder/job-r')",
+            [format!("task:{}", task.id)],
+        )
+        .unwrap();
+        drop(conn);
+        hive_bus::emit(
+            &ts.store,
+            "daemon",
+            "land.pr-held",
+            "one",
+            json!({"project": "one", "task": task.id,
+                "note": "nothing to open a pull request for: gh pr create failed: No commits between hive/task-TASK-186 and hive/task-TASK-158"})
+            .to_string(),
+        )
+        .unwrap();
+        let (code, body, raw) = call(&h, "GET", "/api/v1/chat", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        let g = &body["tasks"].as_array().unwrap()[0];
+        assert_eq!(g["id"], task.id);
+        assert!(g["hold"].is_null(), "{g}");
+        assert_eq!(g["owner_turn"], false, "{g}");
+        let d = hive_tasks::delivery_for(&ts.store, &task.id).unwrap();
+        assert_ne!(d.state, hive_tasks::HELD_FOR_OWNER, "{d:?}");
+        let l = hive_tasks::lifecycle_for(&ts.store, &task.id).unwrap();
+        assert_ne!(l.waits_on, hive_tasks::WaitsOn::Owner, "{l:?}");
+    }
 }

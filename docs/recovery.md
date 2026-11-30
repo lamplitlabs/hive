@@ -878,7 +878,9 @@ it, and the card waits on the Proposals page for you. The same holds for a
 proposal that names a spend setting (`compute.auto_approve`,
 `compute.budget_credits`, `compute.max_vms`, `compute.max_hours_per_day`):
 changing the pre-authorization is money, so the lead's answer is refused and
-the card keeps waiting for you. Only you can flip the
+the card keeps waiting for you (`compute.budget_credits` is in the list
+although it is only recorded and shown by `hive compute list`, not enforced
+yet). Only you can flip the
 setting: an agent's `hive settings set owner.presence away` is refused, and
 an `away` written by anything but a human (the CLI without `HIVE_AGENT`, or
 the console) is treated as `present`. `hive settings set owner.presence

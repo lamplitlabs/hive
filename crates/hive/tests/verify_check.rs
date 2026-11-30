@@ -44,3 +44,21 @@ fn the_verify_pool_has_a_floor_and_an_override() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A commit that touches web/site runs the site's tests in the pre-commit
+/// gate, before cargo, and is refused when they fail. The script runs the
+/// check against fake npm and cargo in a scratch tree, so it builds nothing.
+#[test]
+fn a_site_change_runs_the_site_tests_before_cargo() {
+    let out = Command::new("sh")
+        .arg(root().join("scripts/tests/verify-check-site-test.sh"))
+        .current_dir(root())
+        .output()
+        .expect("run scripts/tests/verify-check-site-test.sh");
+    assert!(
+        out.status.success(),
+        "scripts/tests/verify-check-site-test.sh failed:\n\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
