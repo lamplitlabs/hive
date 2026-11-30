@@ -77,6 +77,7 @@ pub(crate) mod carry;
 mod experiments;
 mod landed;
 mod merge_check;
+mod stale;
 
 pub(crate) use landed::lands_nothing_on_upstream;
 
@@ -122,6 +123,7 @@ pub(crate) fn tend_project(s: &hive_store::Store, p: &Row, now: &str) -> Vec<Str
     }
     lines.extend(poll_open(s, p, now));
     lines.extend(backfill_merge_evidence(s, p, now));
+    lines.extend(stale::sweep(s, p, now));
     lines.extend(deliver(s, p, now));
     if let Some(line) = crate::forge::sync_default_from_upstream(s, p, ACTOR, now, false) {
         lines.push(line);
@@ -1578,6 +1580,16 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             Err(TaskFault::Broken(b)) => {
                 lines.push(merge_check::fix_or_hold(s, project, rt, &key, *b, now))
             }
+            Err(TaskFault::Other(why))
+                if stale::forge_says_landed(&why.note, &up.remote_branch) =>
+            {
+                let landed = stale::forge_landed(s, project, &up, &rt.branches, now);
+                if landed.is_empty() {
+                    hold(s, now, &slug, json!({"task": task, "work": key}), &why.note);
+                    lines.push(format!("task pr {slug} {task}: held: {}", why.note));
+                }
+                lines.extend(landed);
+            }
             Err(TaskFault::Other(why)) => {
                 let mut held = json!({"task": task, "work": key});
                 if let Some(sha) = &why.pushed {
@@ -1684,6 +1696,17 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         };
         match res {
             Ok(line) => lines.push(line),
+            Err(note)
+                if rj.fix_of.is_none() && stale::forge_says_landed(&note, &up.remote_branch) =>
+            {
+                let landed =
+                    stale::forge_landed(s, project, &up, &[(id.clone(), branch.clone())], now);
+                if landed.is_empty() {
+                    hold(s, now, &slug, json!({"job": id, "work": key}), &note);
+                    lines.push(format!("job pr {slug} {id}: held: {note}"));
+                }
+                lines.extend(landed);
+            }
             Err(note) => {
                 hold(s, now, &slug, json!({"job": id, "work": key}), &note);
                 lines.push(format!("job pr {slug} {id}: held: {note}"));
@@ -4829,29 +4852,143 @@ fn refresh_pr_branch(
             )
         }
         Ok(Refreshed::Conflict(files)) => {
-            event(
-                s,
-                now,
-                "land.pr-conflict",
-                &slug,
-                json!({"project": slug, "kind": kind, "number": number, "head": head,
-                    "head_sha": st.head_sha, "base": base, "files": files}),
-            );
+            let mut detail = json!({"project": slug, "kind": kind, "number": number, "head": head,
+                "head_sha": st.head_sha, "base": base, "files": files});
+            // A pull request onto the default branch that stacks gets one
+            // job that merges the base in and resolves the conflict, per
+            // head, up to `CONFLICT_FIX_LIMIT`: before this the task was
+            // told and the pull request stood CONFLICTING until someone
+            // planned the fix (#359, 30 November). A conversation's is its
+            // agent's to resolve; a stacked one's base is not in a job's
+            // clone, so its origin is told as before.
+            let job =
+                if stacks(pr) && field(pr, "conversation").is_empty() && base == up.remote_branch {
+                    queue_conflict_fix(s, &slug, pr, &head, base, &st.head_sha, &files)
+                } else {
+                    Err(String::new())
+                };
+            if let Ok(id) = &job {
+                detail["job"] = json!(id);
+            }
+            event(s, now, "land.pr-conflict", &slug, detail);
             let files = files.join(", ");
+            let next = match &job {
+                Ok(id) => format!(
+                    "Fix job {id} is queued to bring {base} into {head} and resolve them; plan no other."
+                ),
+                Err(why) => format!(
+                    "{}Bring {base} into {head}, resolve the conflicts keeping the intent of both sides, run the project's check and push; the pull request follows the branch.",
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{why} ")
+                    }
+                ),
+            };
             let told = tell_origin(
                 s,
                 pr,
                 now,
                 &format!(
                     "Pull request #{number} ({url}) conflicts with {base} at {short}: {files}. \
-                     {base} moved after {head} was pushed and does not merge in cleanly. \
-                     Bring {base} into {head}, resolve the conflicts keeping the intent of both sides, run the project's check and push; the pull request follows the branch."
+                     {base} moved after {head} was pushed and does not merge in cleanly. {next}"
                 ),
             );
-            format!("{line}: {files}; {base} does not merge in cleanly{told}")
+            let queued = match &job {
+                Ok(id) => format!("; fix job {id} queued"),
+                Err(_) => String::new(),
+            };
+            format!("{line}: {files}; {base} does not merge in cleanly{queued}{told}")
         }
         Err(note) => format!("{line}; not refreshed: {note}"),
     }
+}
+
+/// Fix jobs the delivery queues for one pull request's conflicts with its
+/// base before it only tells the origin: a fix whose head conflicted again
+/// twice is not chased by a third.
+const CONFLICT_FIX_LIMIT: i64 = 2;
+
+/// Queues the job that brings `base` into pull request `pr`'s head and
+/// resolves the conflicts: `improve` on `pr-fix:<slug>:<n>`, so its branch
+/// goes onto the pull request's head on its own (`deliver_fix`), as a
+/// check's fix does. One already queued or running for the pull request
+/// is that job. `Err` with the words for the origin when none is queued.
+fn queue_conflict_fix(
+    s: &hive_store::Store,
+    slug: &str,
+    pr: &Value,
+    head: &str,
+    base: &str,
+    head_sha: &str,
+    files: &[String],
+) -> Result<String, String> {
+    let number = number_of(pr);
+    let source = format!("{}{slug}:{number}", crate::review::FIX_SOURCE_PREFIX);
+    let conn = s
+        .conn()
+        .map_err(|e| format!("No fix job could be queued: {e}."))?;
+    let open = crate::util::query_rows(
+        &conn,
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        &[&slug, &source],
+    )
+    .map_err(|e| format!("No fix job could be queued: {e}."))?;
+    if let Some(row) = open.first() {
+        return Ok(row.str("id"));
+    }
+    let queued = crate::util::query_rows(
+        &conn,
+        "SELECT COUNT(DISTINCT json_extract(detail, '$.job')) AS n FROM events WHERE subject = ? AND action = 'land.pr-conflict' AND json_valid(detail)
+         AND json_extract(detail, '$.number') = ? AND COALESCE(json_extract(detail, '$.job'), '') != ''",
+        &[&slug, &number],
+    )
+    .map_err(|e| format!("No fix job could be queued: {e}."))?
+    .first()
+    .map(|r| i64::from(r.int("n")))
+    .unwrap_or(0);
+    drop(conn);
+    if queued >= CONFLICT_FIX_LIMIT {
+        return Err(format!(
+            "Hive queued {queued} jobs for the conflicts of this pull request already and queues no more."
+        ));
+    }
+    let url = field_of(pr, "url");
+    let title = field(pr, "title");
+    let short = crate::recipe::short(head_sha, 12);
+    let brief = format!(
+        "Run `hive review checkout {number}` first so your work sits on the pull request's head.\n\n\
+         Pull request #{number} ({url}){} conflicts with {base} at {short}: {}. \
+         {base} moved after {head} was pushed, and merging it in does not go cleanly.\n\n\
+         Merge {base} into the pull request's head (`{}` after the checkout): `git merge {base}`. \
+         Resolve each conflict keeping the intent of both sides - what {base} changed stays, and what the pull request adds still works on top of it. \
+         Run the project's check and commit the merge. \
+         Do not rewrite the pull request's history and do not widen its scope; the branch is pushed onto {head} when you finish.",
+        if title.is_empty() {
+            String::new()
+        } else {
+            format!(" - {title} -")
+        },
+        files.join(", "),
+        crate::review::review_branch(number),
+    );
+    let (job, _) = crate::jobs::add_job(
+        s,
+        slug.to_string(),
+        "improve".into(),
+        crate::util::trunc(
+            &format!("Resolve the conflicts of PR #{number} with {base}"),
+            160,
+        ),
+        brief,
+        1,
+        CHECK_FIX_PRIORITY,
+        source,
+        ACTOR.into(),
+        true,
+    )
+    .map_err(|e| format!("No fix job could be queued: {e}."))?;
+    Ok(job.str("id"))
 }
 
 /// Merges the upstream's base into the pull request's head in a scratch
@@ -7469,13 +7606,27 @@ mod tests {
         move_base_on_forge(&repo, &bare, "hive_worker_a.txt");
         gh.set_mergeable(7, "CONFLICTING");
         let lines = tend_proj(&s, &proj, TEST_NOW);
+        // One pass queues one job to bring main in and resolve it
+        // (TASK-202), on the pull request's fix source so its branch goes
+        // onto the head.
+        let fix = fix_jobs(&s, 7);
+        assert_eq!(fix.len(), 1, "one fix job for the conflict: {lines:?}");
         assert!(
             lines.iter().any(|l| l.contains(&format!(
-                "task pr proj: #7 conflicts with main at {}: hive_worker_a.txt; main does not merge in cleanly; task {task} told",
-                crate::recipe::short(&first, 12)
+                "task pr proj: #7 conflicts with main at {}: hive_worker_a.txt; main does not merge in cleanly; fix job {} queued; task {task} told",
+                crate::recipe::short(&first, 12),
+                fix[0]
             ))),
             "{lines:?}"
         );
+        let job = job_row(&s, &fix[0]);
+        assert_eq!(job.str("kind"), "improve");
+        assert_eq!(job.str("status"), "queued");
+        assert!(
+            job.str("brief").contains("hive review checkout 7"),
+            "{job:?}"
+        );
+        assert!(job.str("brief").contains("hive_worker_a.txt"), "{job:?}");
         assert_eq!(
             bare_ref(&bare, &format!("refs/heads/{head}")),
             first,
@@ -7490,8 +7641,13 @@ mod tests {
         assert_eq!(conflict["head_sha"], first);
         assert_eq!(conflict["base"], "main");
         assert_eq!(conflict["files"], json!(["hive_worker_a.txt"]));
+        assert_eq!(conflict["job"], fix[0]);
         assert_eq!(task_messages(&s, &task, "conflicts with main"), 1);
         assert_eq!(task_messages(&s, &task, "hive_worker_a.txt"), 1);
+        assert_eq!(
+            task_messages(&s, &task, &format!("Fix job {} is queued", fix[0])),
+            1
+        );
         assert_eq!(events(&s, "land.pr"), 1, "the pull request's record stands");
         assert!(
             extra_worktrees(&repo).is_empty(),
@@ -7499,11 +7655,100 @@ mod tests {
         );
         assert_eq!(status(&s, &task), "in_progress");
 
-        // Still conflicting at the same head: told once.
+        // Still conflicting at the same head: told once, and no second job.
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(events(&s, "land.pr-conflict"), 1);
         assert_eq!(task_messages(&s, &task, "conflicts with main"), 1);
+        assert_eq!(fix_jobs(&s, 7), fix);
+    }
+
+    // TASK-158's rebase step was merged by hand into another task's branch,
+    // whose pull request merged; the step kept its branch, the delivery
+    // tried a pull request for it, and the forge's "No commits between"
+    // stood as a hold for days on a done task (TASK-202). A branch main
+    // holds already is landed: cleared, with a `land.merged` for its job.
+    #[test]
+    fn a_branch_already_on_main_is_marked_landed_not_held() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_branches(&s, &proj, &repo, "Rebase it", &["hive/worker/a"]);
+        let job = crate::util::query_one(
+            &s.conn().unwrap(),
+            "SELECT * FROM jobs WHERE branch = 'hive/worker/a'",
+            &[],
+        )
+        .unwrap()
+        .expect("the step");
+        let id = job.str("id");
+        let tip = ref_of(&repo, "refs/heads/hive/worker/a");
+        // Merged into main some other way, and main pushed.
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        run(
+            &repo,
+            &[
+                "git",
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "by hand",
+                "hive/worker/a",
+            ],
+        );
+        run(&repo, &["git", "push", "-q", "origin", "main"]);
+        exec1(
+            &s,
+            "UPDATE tasks SET status = 'done' WHERE id = ?",
+            &[&task],
+        );
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.starts_with(&format!(
+                "job pr proj {id}: hive/worker/a at {} is landed: already in",
+                crate::recipe::short(&tip, 12)
+            ))),
+            "{lines:?}"
+        );
+        assert_eq!(job_row(&s, &id).str("branch"), "");
+        assert_eq!(events(&s, "land.merged"), 1);
+        let merged = last_detail(&s, "land.merged");
+        assert_eq!(merged["job"], id);
+        assert_eq!(merged["head"], "hive/worker/a");
+        assert_eq!(merged["to"], tip);
+        assert_eq!(events(&s, "land.pr-held"), 0);
+        assert_eq!(events(&s, "land.pr"), 0, "no pull request for work on main");
+        assert_eq!(events(&s, stale::STALE_ACTION), 0, "nothing for the owner");
+        let d = hive_tasks::delivery_for(&s, &task).unwrap();
+        assert_ne!(d.state, hive_tasks::HELD_FOR_OWNER, "{d:?}");
+
+        // Nothing to say the next pass.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(events(&s, "land.merged"), 1);
+    }
+
+    #[test]
+    fn the_forge_saying_no_commits_onto_main_reads_as_landed() {
+        let note = "nothing to open a pull request for: gh pr create failed: pull request create failed: GraphQL: No commits between main and hive/task-TASK-158 (createPullRequest)";
+        assert!(stale::forge_says_landed(note, "main"));
+        assert!(
+            !stale::forge_says_landed(
+                "nothing to open a pull request for: No commits between hive/task-TASK-186 and hive/task-TASK-158",
+                "main"
+            ),
+            "a stacked base carries the work below, it is not landed"
+        );
+        assert!(!stale::forge_says_landed(
+            "gh: could not resolve host",
+            "main"
+        ));
+        assert!(!stale::forge_says_landed(note, ""));
     }
 
     #[test]
@@ -9285,36 +9530,39 @@ mod tests {
         assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/a"), hand);
     }
 
-    /// And so is `gh pr create` answering that the branch holds nothing
-    /// its base has not: the note opens with that, not with the call.
+    /// `gh pr create` answering that the branch holds nothing the default
+    /// branch has not means the work is on it already: the step is landed
+    /// and its branch cleared, not held for the owner (TASK-202), and
+    /// nothing is tried again.
     #[test]
-    fn a_pull_request_with_no_commits_to_show_is_the_works_and_is_not_tried_again() {
+    fn a_pull_request_with_no_commits_to_show_onto_main_is_landed_and_not_tried_again() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
         let s = new_store();
         let (proj, repo, _bare) = push_fixture(&s);
         let job = push_branch(&s, &proj, &repo, "hive/worker/a");
+        let tip = ref_of(&repo, "refs/heads/hive/worker/a");
         gh.fail_creates(
             "pull request create failed: GraphQL: No commits between main and hive/worker/a (createPullRequest)",
         );
 
         let lines = tend_proj(&s, &proj, TEST_NOW);
-        assert_eq!(
-            lines,
-            [format!(
-                "job pr proj {}: held: nothing to open a pull request for: gh pr create failed: pull request create failed: GraphQL: No commits between main and hive/worker/a (createPullRequest)",
-                job.str("id")
-            )]
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!(
+                "job pr proj {}: hive/worker/a at {} is landed: the forge finds no commits beyond origin/main",
+                job.str("id"),
+                crate::recipe::short(&tip, 12)
+            )),
+            "{lines:?}"
         );
         for minutes in [5, 360, 24 * 60] {
             tend_proj(&s, &proj, &crate::util::plus_minutes(TEST_NOW, minutes));
         }
-        assert_eq!(
-            events(&s, "land.pr-held"),
-            1,
-            "a pull request with nothing to show was tried again"
-        );
+        assert_eq!(events(&s, "land.pr-held"), 0, "not held for the owner");
+        assert_eq!(events(&s, "land.merged"), 1, "landed once");
+        assert_eq!(job_row(&s, &job.str("id")).str("branch"), "");
     }
 
     /// A try after a hold for a failure on the way to the forge does not

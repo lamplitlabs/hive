@@ -202,10 +202,15 @@ fn group_json(conn: &Connection, t: &TaskRow, pr: Value) -> Result<Value> {
     // A pull request that could not be opened: the task's newest pull
     // request event is a hold while a finished step still waits on it.
     // `held` the runner tries again; `held_for_owner` only the owner moves
-    // (`hive_tasks::hold_state`).
-    let waiting = sessions
-        .iter()
-        .any(|s| s["job_status"] == "done" && !s["branch"].as_str().unwrap_or("").is_empty());
+    // (`hive_tasks::hold_state`). A finished task waits on nobody: a step
+    // left with its branch set after its work reached the default branch
+    // some other way read an old hold as "Merge conflict" for days
+    // (TASK-158, TASK-202).
+    let finished = matches!(t.status.as_str(), "done" | "cancelled");
+    let waiting = !finished
+        && sessions
+            .iter()
+            .any(|s| s["job_status"] == "done" && !s["branch"].as_str().unwrap_or("").is_empty());
     let hold = if waiting {
         hive_tasks::task_pr_event(conn, &t.project, &t.id)?
             .filter(|e| e.action == "land.pr-held")
