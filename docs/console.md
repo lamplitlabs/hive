@@ -8,10 +8,15 @@ front you run yourself, with passkey-signed writes (see
 such as `/tasks`, redirect to their exported path (`/tasks/`) without
 losing query parameters.
 
-The console opens on **Sessions**: `/` forwards there. The sidebar lists the
-pages: **Sessions** and **Tasks**; under **Knowledge**, **Records**, **Reports**, **Votes** and
-**Memory**; under **System**, **Runs**, **Machines**, **Connections**,
-**Automations** and **Insights**; and **Settings** in the owner's row. Three
+The console opens on **Sessions**: `/` forwards there. The sidebar keeps to
+what a new owner needs: **Sessions** and **Tasks**, then your projects, then
+one **More** fold that holds every other page - **Records**, **Reports**,
+**Votes**, **Memory**, **Runs**, **Machines**, **Connections**,
+**Automations** and **Insights** (on the phone they sit under **More** in
+the bottom bar). The fold opens by itself on a page that lives in it and
+remembers whether you left it open. **Settings** is the gear in the owner's
+row at the foot, and above it a line shows only when something needs a fix
+(the runner is off, the provider's sign-in expired). Three
 of them have no section of their own below. **Memory** shows the files that
 hold what agents remember across runs ([Memory](harness.md#memory)).
 **Connections** holds the tools and skills agents can use
@@ -70,9 +75,14 @@ Everything else happens in the console. On a new machine Sessions shows the card
    the runner without installing anything.
 
 The card goes away once a provider is signed in and a project is added.
+Until a provider is signed in (or while its sign-in has expired), the
+new-session box keeps **Start** off and says why under it, pointing at
+the step that fixes it, rather than letting a session start that no agent
+can work on.
 After that Sessions shows a notice with the same step behind its button:
 **Start runner** while no runner runs, **Keep Hive running** while one runs
-in a terminal only. The sidebar's foot shows the runner's state. This
+in a terminal only. The sidebar's foot shows a line while the runner is
+off or the provider needs a sign-in. This
 machine's card on the **Machines** page has **Pause** and, after a pause,
 **Start**, and the runner's settings are under **Settings → This machine**.
 The runner's controls are at the top of that section: **Keep Hive running**,
@@ -91,16 +101,20 @@ The console speaks plainly - the runner, not the daemon; machines, not
 executors; private tests, not held-out fixtures - and keeps ids, commands and
 the store's own terms in tooltips and folded **Technical details**.
 
-Above the session list, Sessions shows only what needs a person now, and
-nothing when nothing does:
+Sessions greets you (**Welcome back**, or **Welcome to Hive** on a new
+machine) and leads with the box that starts a session. Around it, only what
+needs a person now, and nothing when nothing does:
 
-- **The broken strip**: one line for each thing that stops work - the runner
-  is off, paused or not responding, or no model provider is signed in (a
-  sign-in that expired, a login that was never made) - each with the button
-  that fixes it (**Start runner**, **Sign in**).
-- **Set up Hive**, on a new machine only: the three-step card of
-  [Starting the console](#starting-the-console).
-- **Decisions only you can make**: the asks at a hard stop - money, what
+- **The broken strip**, over the box: one line for each thing that stops
+  work - the runner is off, paused or not responding, or no model provider
+  is signed in (a sign-in that expired, a login that was never made) - each
+  with the button that fixes it (**Start runner**, **Sign in**).
+- **Set up Hive**, over the box on a new machine only: the three-step card
+  of [Starting the console](#starting-the-console), one step at a time (the
+  next step's button is the dark one).
+- **Decisions only you can make**, under the box, folded to one line with
+  its count and **Review**, which unfolds the list (a notification's link
+  and `/chat/#hard-stops` open it unfolded): the asks at a hard stop - money, what
   cannot be undone, credentials and publication - across projects, each with
   its buttons (**Approve**/**Deny** for a compute request, **Accept** and
   **Decline** for a decision record or a proposal, one button per answer for
@@ -114,26 +128,37 @@ nothing when nothing does:
   Everything else that once waited on For you is the project lead's to
   decide, and it is listed on the project's **For you** tab.
 
-**Working now** sits under the new-session form: the agents at work, six at
-most, each with its task and project; **See all runs** opens **Runs**.
+Under the box Sessions lists the sessions and tasks themselves, in three
+plain sections: **Needs you** (the decisions line above, then each session
+that asked you or stopped, and each pull request the reviewer handed to you,
+with its **Merge** button), **Your sessions** (what works or is open) and
+**Done** (folded; **Show archived** inside it). Each row is the state, the
+title, one line of where it runs and what it holds (*2 steps with the
+team*, *1 sub-session*, *PR #12*), its word as a chip and when it moved. A
+task's steps and a session's sub-sessions show inside it, not in the list.
+
+An open session or task takes the whole page: no list beside it (**All
+sessions** goes back), the transcript at a reading width, and a quiet header
+- the title, its state and project, **Show work** and a **⋯** menu with the
+rest. **Runs** lists the agents at work across projects.
 
 Where the rest of the old Home and For you went: the greeting and its
 **New task** / **New session** buttons are the sidebar's **New**; **Needs you**
-and the For you page's filters became the strip above (hard stops only) and
+and the For you page's filters became the decisions line (hard stops only) and
 each project's **For you** tab (everything else); **Projects** is the sidebar's
 project list with its waiting counts; **This week**'s numbers are on
 **Insights**; the *Runs on a generated goal* nudge is the **Goal** panel on
 the project's **Overview**. A task whose lead stopped for you is on **Tasks**
 under **Asked you**, and a pull request handed to you on **Sessions** under
-**Needs your review**. [Notifications](#notifications) can tell you, with a
+**Needs you**. [Notifications](#notifications) can tell you, with a
 sound, the moment a new ask arrives.
 
-![Sessions with the broken strip, the hard-stop asks and the session list](how-to/images/console-sessions.webp)
+![Sessions with the hard-stop asks, each with its buttons and the answer Hive recommends](how-to/images/console-sessions.webp)
 
 ## Insights
 
 The **Insights** page has **Over time**: what the fleet got done and
-what it spent, per day - landings, jobs done, tasks done and agent runs,
+what it spent, per day - merges, jobs done, tasks done and agent runs,
 each with a sparkline, a per-day rate and the change against the window
 before; tokens in and out (and money, when a provider prices its calls);
 then a second row, **On its own**, for the work nobody had to ask for or
@@ -150,6 +175,13 @@ day from the harness sessions (the **Runs** page), the jobs table, the
 `land.landed` / `land.merged` / `task.status` / `review.*` /
 `security.alerts` events and the board's `finding` and `for_owner` posts;
 `days` is 1..90 (default 30).
+
+The **Merges** tile opens **Merged work** (`/code-deliveries/`, under
+Insights in the sidebar and the top bar): every merge of finished work that
+changed your source code, with four tiles - merges with code, source files,
+merges that only touched docs or nothing in code, and **Not counted yet**
+(merges still being read and merges that couldn't be checked, each named
+once) - and a short note that says only what the tiles don't.
 
 ### A project's For you tab
 
@@ -227,7 +259,7 @@ goal is there.
 
 ## Tasks
 
-![The Tasks page as a board with the columns Planned, In progress, Asked you and Done](how-to/images/console-tasks.webp)
+![The Tasks page as a board: a task planned and a task in progress, each saying what it waits on, above the columns Asked you and Done](how-to/images/console-tasks.webp)
 
 Write a brief, set a priority, amend or cancel it later; each revision is kept.
 The project's lead agent starts on it at once - your write wakes the daemon
@@ -441,44 +473,40 @@ fresh session with the transcript carried over; the **Effort** picker beside it
 (also on the start form) asks the model for a reasoning effort - `minimal` to
 `xhigh`, *Model default* to send nothing - and leaves the `harness.reasoning`
 setting in charge when you leave it, with the same next-turn restart; **Auto**
-and **Stop** sit beside them.
+and **Lockdown** sit with them under the message box's **Options**, which
+counts the ones changed from the defaults, and **Stop** stays beside the box
+while a turn runs.
 
 A session has an end: the agent calls its `finish` tool with a one-line
 summary when the request is done (the brief tells it to, and to give its
-closing reply after), or you press **Finish** (which stops a running turn), and
-the session is marked *Finished* with the summary as its note; your next
+closing reply after), or you press **Finish** in the **⋯** menu (which stops a running turn), and
+the session is marked *Done* with the summary as its note; your next
 message reopens it, so nothing is lost.
 
-The list is one list, grouped by state - **Needs your review** (a pull request
-the reviewer handed to you, with its reasons and the **Merge** button; these
-stay at the very top), **Working** (running or waiting on you), **In review**
-(nobody at it, and its work is on its way through a pull request: a task's
-once its jobs are done, a session's once its `hive/chat-<id>` branch
-holds commits the default branch lacks - before the pull request is opened,
-while it is open or being reviewed, while changes are made and while a merge
-you asked for runs; the row moves to *Finished* or *Open* the moment the pull
-request is merged or closed), **Open** (idle
-between turns), **Finished** (the latest eight, *Show all* for the rest) and
-**Archived** when shown (put away is your word, so an archived session
-stays there whatever its branch holds) - so the ones that need you stay on
-top, ordered by what moved last. *Waiting to land* and *Reviewing* were the
-groups of the local landing; nothing waits to land now. A task the project's
-team works on is a row like any session - its title, a team mark after
-it, its state in the list's words (*Working* while a step's agent runs, *Asked you* when the lead
-stopped for you - counted in the tab title with the sessions that
-wait - *Waiting for its pull request* once its steps are done, then the
-pull request's own word: *Pull request open*, *In review*, *Needs your
-review* when the reviewer handed it to you, *Changes requested*, *Merging*,
-*Approved, merge waits* followed by the one line it waits for, *Review
-failed* - *Planned*, *Done*, *Cancelled*) - with
-the steps the lead cut as lines under it the way sub-sessions sit under
-their parent: the agent on each (a dashed circle until one takes it), its
-state (*Waiting*, *Starting*, *Working*; a done step whose branch is not
-merged yet reads where the task's pull request stands - *Waiting for its pull
-request*, *Pull request open*, *In review*, *Needs your review*, *Changes
-requested*, *Merging*, *Review failed*; then *Done*, *Failed*, *Blocked*) and
-when it last moved; a finished task folds its steps
-(*N steps · show*).
+The list on the Sessions landing is one list of sessions and tasks in
+three sections, ordered by what moved last. **Needs you**: a pull request
+the reviewer handed to you (with its reasons and the **Merge** button), a
+session that asked you, needs a yes or was stopped by a restart, and a task
+whose lead stopped for you - counted in the tab title. **Your sessions**:
+what is running, open between turns, or on its way through a pull request
+(a task's once its jobs are done, a session's once its `hive/chat-<id>`
+branch holds commits the default branch lacks - before the pull request is
+opened, while it is open or being reviewed, while changes are made and
+while a merge you asked for runs). **Done**: finished, folded until opened,
+five shown and *Show N more* for the rest, with **Show archived** (put away
+is your word, so an archived session stays there whatever its branch
+holds). Each row's chip says where it stands in the same words everywhere:
+*Working*, *Asked you*, *Needs a yes*, *Idle*, *Opening a pull request*,
+*Waiting for review*, *Being reviewed*, *Needs your review*, *Changes
+requested*, *Merging*, *Approved, merging soon*, *Review failed*, *Merge
+conflict* (the work does not merge cleanly and only you can move it),
+*Starting*, *Planned*, *Done*, *Cancelled*. A task the project's team works
+on is a row like any session, its chip in the Tasks board's words (*In
+progress*, spinning while a step's agent runs, where a session says
+*Working*), its line saying how many steps the lead cut (*2 steps with the
+team*); the steps themselves - the agent on each, its state and when it
+last moved - are on the task's **Steps** tab, and a session's sub-sessions
+on its **Sub-sessions** tab.
 
 A session's title follows the session: it starts as the first line
 you wrote, and after each reply the agent asks its model for a short name of
@@ -488,15 +516,16 @@ leaves it alone from then on.
 
 Opening a task, or a step without an agent yet, opens the task in place the way
 a session opens (`?task=TASK-NNN` in the address, so a link lands on it):
-a header with its state, project and lead, **Finish** and **Cancel** beside it
-(the title opens the brief for editing); under it the task's whole feed as the
+a header with its state and project, **Show work**, and a **⋯** menu holding
+the lead agent, the step count and the task id, **Edit the task**, **Finish**
+and **Cancel the task**; under it the task's whole feed as the
 session (see **Tasks** above) - what you asked on the right, the lead's
 replies on the left with any choices it offers as buttons, a step agent's
 report back framed with where its work stands, and each run as a live chapter
 under the agent doing it, its commands and words arriving as it works - and a
 box to answer or steer, which the lead reads on its next turn (a finished task
-says so and takes no more); the canvas beside it (below, the same one a
-session has) opens with the **Steps** - who is on each, how far they are,
+says so and takes no more); the canvas, behind **Show work** (the same one a
+session has), opens with the **Steps** - who is on each, how far they are,
 the one whose run is on the canvas marked - and **What you asked** with the
 task's history and facts, and while a step's agent works, that run's plan,
 terminal, the files it edits and the pages it reads open there by themselves,
@@ -524,16 +553,23 @@ framed note in the parent's transcript with a link to it - *replied*,
 *finished* with its summary, *asks you* with the question and its choices, *is
 blocked*, *stopped*, *ended its session* - and the note wakes the parent's
 agent (reopening it if it had finished) so it can read the report and answer,
-steer the child (`send`) or read its last messages (`read`); a parent's steer
-shows in the child on the right as *From <parent>* and answers a question the
-child was asking if one waits. Each report carries the time it was written, and
+steer the child (`send`), read it (`read`) or stop it (`stop`). A parent's
+`send` reaches a child whose turn runs before that turn's next step, as your
+own steer does, and shows in the child on the right as *From <parent>*, marked
+as steered; it answers a question the child was asking if one waits, and starts
+a turn when none runs. `read` on a running child names when it last took a step
+and the titles of its last five steps (so does `hive session show`), since its
+transcript stays empty until it replies. `stop` stops the child's turn, the
+background processes it started and its own sub-sessions, and leaves it
+*stopped by the session that started it* with no report back; a later `send`
+reopens it. Each report carries the time it was written, and
 reports that waited behind the parent's turn reach its agent together, oldest
 first, in one turn (a finished parent reopens once for all of them). A
 sub-session's turn stopped with `hive harness cancel` on its session (what a
 parent's agent uses) stops that turn only: the child's note and the report
-name `hive harness cancel` rather than your **Stop**, the messages queued
-behind it are noted as never sent, as **Stop** leaves them, and the next
-message runs. Two levels deep at most and eight open
+name `hive harness cancel` rather than your **Stop**, the messages sent into
+it that it had not read yet are noted as never sent, as **Stop** leaves them,
+and the next message runs. Two levels deep at most and eight open
 sub-sessions to a parent by default - `chat.sub_depth` and `chat.sub_open`
 under Settings, `0` lifting a cap (each level is a paid session, and each open
 sub-session a live one in the parent's worktree, so the defaults stay); an
@@ -808,7 +844,7 @@ lead.
 
 ## Machines
 
-![The Machines page: this machine with its agent slots, one request waiting, and three machines taking work](how-to/images/console-machines.webp)
+![The Machines page: this machine with its agent slots, two things waiting for you, and the extra machine in use](how-to/images/console-machines.webp)
 
 Every machine that runs agents (`/compute/`), with what it offers (`macos arm64
 xcode docker`; *Reserved* when it is kept for the work that needs it,
@@ -817,7 +853,8 @@ links to the setting that changes its words), and agents' requests for more
 machines (size, hours, why). **Add a machine** starts with **Run one
 command on it**: a six-word join code, good for ten minutes and one join, and
 the `hive-hand join` line to copy to the machine. The step says when the
-machine has joined. A machine that dials in shows its last call and a
+machine has joined. Each machine's card lists the jobs running on it, a remote one
+with a **Stop**. A machine that dials in shows its last call and a
 **Revoke** button that drops its key ([Enrolling a
 hand](machines.md#enrolling-a-hand)). The other ways pair a machine over
 ssh, add one prepared by hand, or rent one - for one project, or for **Any
@@ -891,6 +928,21 @@ project's lead decide board proposals with its best judgement - see [When the ow
 is away](recovery.md#when-the-owner-is-away)). Secret-shaped values are stored but
 never echoed; the held-out evaluator directory is owner-private and is masked
 in every agent-facing view and event.
+
+The page shows one section at a time. The section list starts with the
+four a new owner needs - **General**, **Appearance**, **Harness** and
+**Secrets** - and folds the rest (**Limits**, **Machines**, **Git**,
+**Self-improvement**, **This machine**, **Provider addresses**, **Other**)
+under **Advanced** until you open it, search, or follow a link to one of
+them (`/settings/#daemon`). **Show setting keys**, which prints each
+setting's raw key, appears with Advanced. On **General**, **Pause all work**
+sits at the foot of the page, and moves to the top while work is paused.
+
+Every setting is saved the same way, on every section of the page,
+**Harness** included: change the field (pick from its list, type, or flip
+its switch), press **Save** beside it (or Enter), and a dialog says what
+changes from what to what before Hive writes it; **Undo** puts the field
+back. Nothing saves on its own when you leave a field.
 
 ### Reaching the console from anywhere
 
@@ -1143,11 +1195,11 @@ and a diagram of the change drawn in text
 ## Reports
 
 **Reports** (`/reports/`, under Knowledge) lists every done task, newest
-first, as a work report: what each of its jobs landed and where (the merged
-commit, the pull request, or "not landed"), the first release tag that
-contains the landed commit (the nearest one), whether the project's check passed, and the
+first, as a report: what each of its jobs merged and where (the merged
+commit, the pull request, or "not merged"), the first release tag that
+contains the merged commit (the nearest one), whether the project's check passed, and the
 evidence the agent left in its job folder. Open a task to see its brief and
-one panel per job: the agent's summary, the landing, the commit and pull
+one panel per job: the agent's summary (its `code` shown as code), the merge, the commit and pull
 request links, the checks named in the job's `report.json`, and every file
 in the job's artifacts folder - **Open the report** opens `report.html`
 when the job wrote one. The project picker narrows the list to one project,
@@ -1159,6 +1211,34 @@ its landing (`land.merged`, `land.landed` or `land.pr` with the commit,
 pull request and verify line), the release tag (`git name-rev --tags` on the
 project's checkout), the run's verify line, its artifact files and the
 title, summary, status and checks of its `report.json`.
+
+## Words the console uses
+
+One thing has one name on every page, in the sidebar, the page title, the
+top bar's breadcrumb and these docs:
+
+- **Merged work** - finished work that merged into a project's default
+  branch. A single one is a *merge*; the Insights figure is **Merges**; a
+  report says *Merged* or *Not merged*. (The store's events keep their
+  names, `land.landed` and `land.merged`.)
+- **Reports** - the page of finished tasks with what merged and the evidence.
+- **Ask** - the quick-answer panel (⌘J), on its button, in ⌘K and in the
+  shortcuts list.
+- A project's tab and its sub-page read as the strip and the picker name
+  them: *Board › Threads*, *Team & tools › Setup and records*,
+  *History › Timeline*.
+- A task's state is its column on the Tasks board - *Planned*, *In
+  progress*, *Asked you*, *Done* - on Sessions too; *Working* is a single
+  run's or step's word.
+
+A failed list says what didn't load, why, and what to check, the same way
+everywhere: *The task list didn't load (HTTP 502). Check that Hive is
+running, then try again.*, with **Try again** beside it. An empty list is a
+grey tile with the list's icon, a one-line title and, where there is one,
+the button that fills it; the list on **Sessions** says it in one line
+under the box that starts a session. On **Tasks**, **Phases** with *Every
+project* offers the projects to pick from. On **Memory**, **Edit** and
+**Forget** are always in sight on each entry.
 
 ## What just happened
 
@@ -1191,7 +1271,7 @@ would answer and whether the provider is signed in.
 
 ## Agents
 
-The console has no Agents page. **Working now** on Sessions lists the agents at
+The console has no Agents page. **Runs** lists the agents at
 work, a project's **Team & tools** tab shows its lead agents, and **Runs**
 lists every run with the agent that made it. The roster itself is in a
 terminal: `hive agents` lists each agent with its presence, its last

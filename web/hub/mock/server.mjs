@@ -20,7 +20,11 @@ import { createAutomationsMock } from "./automations.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "api");
+// MOCK_API names another folder of fixtures with the same layout: the console's
+// pictures are taken from a pinned copy of api/ (scripts/console-pictures.mjs).
+const root = process.env.MOCK_API
+  ? normalize(process.env.MOCK_API)
+  : join(dirname(fileURLToPath(import.meta.url)), "api");
 // The job artifact folders under root/jobs/<id>/artifacts, read on demand.
 const jobArtifacts = createJobArtifactsMock({ root });
 const port = Number(process.env.HIVE_HUB_PORT ?? 8787);
@@ -78,6 +82,10 @@ const state = {
   // and /lockdown), laid over the fixtures when they are served: the hub
   // keeps these on the row; here they live only until the mock restarts.
   chatFlips: {},
+  // Conversations started from the console in this mock run (POST chat), by
+  // id, each held as the whole GET chat/<id> answer; listed ahead of the
+  // fixtures, gone when the mock restarts.
+  chatNew: {},
   // Settings → Secrets (crates/hive-hub/src/secrets_api.rs): names only.
   secrets: [
     { name: "GITHUB_TOKEN", created_by: "human", created_at: "2026-11-08T09:12:00Z", updated_by: "human", updated_at: "2026-11-08T09:12:00Z", sealed_bytes: 56 },
@@ -200,6 +208,16 @@ async function init() {
   const suggestions = (await loadJson("suggested.json")).suggestions;
   state.messages = (await loadJson("messages.json")).messages;
   state.compute = await loadJson("compute.json");
+  // A queued job a rented Linux machine cannot run (the rent dialog's preview, TASK-165 item 3).
+  state.jobs = [{ id: "job-20260901T201500Z-a1b2c3", project: "demo-app", status: "queued", needs: "macos,xcode" }];
+  // Two of today's requests a limit refused (TASK-165 item 4), so Settings offers them again.
+  for (const [id, project, by, hours, reason] of [
+    ["CR-004", "demo-lib", "demo-lib-lead", 6, "nightly fuzzing run"],
+    ["CR-005", "demo-app", "nova-12", 4, "full test matrix before the release"],
+  ]) {
+    const limit_hit = { setting: "compute.max_hours_per_day", limit: 12, used: 10, asks: hours, raise_to: 10 + hours };
+    state.compute.requests.push({ id, project, requested_by: by, size: "Standard_B2ms", hours, reason, status: "failed", decided_by: "hive", executor: "", note: mockLimitWords(limit_hit), at: now(), updated_at: now(), limit_hit });
+  }
   state.settings = await loadJson("settings.json");
   state.harness = await loadJson("harness.json");
   state.harnessModels = await loadJson("harness/models.json");
@@ -738,7 +756,41 @@ function evolutionView(slug, d, suggestions = []) {
   return out;
 }
 
+// MOCK_FRESH=1: the console as a brand-new machine shows it - no projects,
+// no sessions, nothing waiting, the model provider signed out - so a first
+// run can be tried (and judged) with `MOCK_FRESH=1 npm run dev:mock`. It
+// filters what GET answers carry; what the owner does in the run (sign in,
+// add a project, start a session) shows up as usual.
+const FRESH = !!process.env.MOCK_FRESH;
+const fresh = { signedIn: false, projects: new Set() };
+const LIST_PATHS = /^(projects|tasks|tasks\/suggested|records|proposals|questions|suggested|compute|goal-proposals|inbox|activity|reports|code-deliveries|votes)$/;
+
+function freshen(path, body) {
+  if (path === "org")
+    return {
+      ...body,
+      projects: (body.projects ?? []).filter((p) => p.kind !== "commons" && fresh.projects.has(p.slug)),
+      commons: null,
+      active_claims: [],
+      proposals: [],
+      questions: [],
+    };
+  if (path.startsWith("harness") && body.provider?.login && !fresh.signedIn)
+    return { ...body, provider: { ...body.provider, login: { ...LOGGED_OUT, detail: "Not signed in yet." } } };
+  if (path === "chat")
+    return { ...body, conversations: Object.values(state.chatNew).map((x) => x.conversation), tasks: [] };
+  if (LIST_PATHS.test(path)) {
+    const out = { ...body };
+    for (const k of Object.keys(out))
+      if (Array.isArray(out[k])) out[k] = k === "projects" ? out[k].filter((p) => fresh.projects.has(p.slug)) : [];
+    return out;
+  }
+  return body;
+}
+
 function send(res, code, body, headers = {}) {
+  if (res.freshPath !== undefined && code === 200 && body && typeof body === "object")
+    body = freshen(res.freshPath, body);
   const text = typeof body === "string" ? body : JSON.stringify(body);
   res.writeHead(code, {
     "content-type": "application/json; charset=utf-8",
@@ -844,6 +896,7 @@ function syncHarnessSetting(name, value) {
 }
 
 function setHarnessLogin(login, name = state.harness.provider.name) {
+  if (login?.logged_in) fresh.signedIn = true;
   providerLogin(name);
   state.providerLogins[name] = login;
   if (name === state.harness.provider.name) state.harness.provider.login = login;
@@ -1325,6 +1378,7 @@ async function handle(req, res) {
     .split("/")
     .filter(Boolean)
     .map(decodeURIComponent);
+  if (FRESH && req.method === "GET") res.freshPath = segs.join("/");
   const q = url.searchParams;
   if (delay) await new Promise((r) => setTimeout(r, delay));
 
@@ -1542,6 +1596,54 @@ async function handle(req, res) {
       const had = state.secrets.some((x) => x.name === segs[1]);
       state.secrets = state.secrets.filter((x) => x.name !== segs[1]);
       return had ? send(res, 200, { removed: segs[1] }) : fail(res, 404, "No secret " + segs[1], "The team vault holds no secret by that name.", "Pick a name from the list.");
+    }
+    // Start a conversation the way the hub's POST /chat does: the first
+    // message becomes the title and the transcript's first line; no agent
+    // runs here, so it waits idle for the next message.
+    if (segs[0] === "chat" && segs.length === 1) {
+      const text = String(body.text ?? "").trim();
+      if (!text)
+        return fail(res, 400, "Empty message", "text must not be empty.", "Say what the agent should do.");
+      const at = now();
+      const id = "chat-" + at.replace(/[-:]/g, "").replace(/Z$/, "") + "-" + Math.random().toString(16).slice(2, 8);
+      const project = String(body.project ?? "").trim();
+      const firstLine = text.split("\n").find((l) => l.trim())?.trim() ?? text;
+      const conversation = {
+        id,
+        title: firstLine.length > 120 ? firstLine.slice(0, 119) + "\u2026" : firstLine,
+        project,
+        cwd: project ? "/home/owner/.hive/work/chat/" + id + "/tree" : "/home/owner/.hive/work/chat/" + id + "/scratch",
+        branch: project ? "hive/chat-" + id.slice(-6) : "",
+        status: "idle",
+        session_id: "",
+        provider: "copilot",
+        model: String(body.model ?? ""),
+        reasoning: String(body.reasoning ?? ""),
+        auto_approve: body.auto_approve !== false,
+        lockdown: body.lockdown === true,
+        created_by: "owner",
+        created_at: at,
+        updated_at: at,
+        last_at: at,
+        turns: 0,
+        cost: 0,
+        note: "",
+        parent: "",
+      };
+      state.chatNew[id] = {
+        conversation,
+        live: { status: "idle", note: "", stream: "", pending: null, queued: [], turn_from: 0, turn_started_at: "", auto_approve: conversation.auto_approve, lockdown: conversation.lockdown, version: 1, session_id: "" },
+        session_id: "",
+        messages: [{ conversation_id: id, n: 1, at, role: "user", content: text, extra: {} }],
+        since: 0,
+        steps: [],
+        after: 0,
+        artifacts: [],
+        changes: null,
+        parent_title: "",
+        children: [],
+      };
+      return send(res, 201, { conversation });
     }
     // The Chat page's two switches on a conversation: Auto (approve tools
     // without asking) and Lockdown (sandbox). The hub flips the row and the
@@ -2420,9 +2522,25 @@ async function handle(req, res) {
       return send(res, 200, { project: body.project, needs: p?.needs || "" });
     }
     if (segs[0] === "compute" && segs.length === 2 && segs[1] === "refile-today") {
+      // TASK-184 item e: only the listed ids (none: every one refused today), newest first; a
+      // failure is named beside the ones filed.
+      if (body.ids !== undefined && !(Array.isArray(body.ids) && body.ids.every((x) => typeof x === "string")))
+        return fail(res, 400, "Invalid ids", "ids must be a list of request ids.", "Send the ids the offer listed.");
       const filed = [];
-      for (const r of state.compute.requests.filter((x) => x.limit_hit)) filed.push(mockRefile(r, false).id);
-      return send(res, 200, { filed });
+      const requests = [];
+      const failed = [];
+      const refused = state.compute.requests.filter((x) => x.limit_hit).reverse();
+      const pick = body.ids === undefined ? refused : body.ids.map((id) => refused.find((x) => x.id === id) || { id, missing: true });
+      for (const r of pick) {
+        if (r.missing) {
+          failed.push({ id: r.id, error: "Compute request " + r.id + " was not refused by a limit today" });
+          continue;
+        }
+        const n = mockRefile(r, false);
+        filed.push(n.id);
+        requests.push({ from: r.id, request: n });
+      }
+      return send(res, 200, { filed, requests, failed });
     }
     if (segs[0] === "compute" && segs.length === 3 && (segs[2] === "rent" || segs[2] === "keep-off")) {
       const r = state.compute.requests.find((x) => x.id === segs[1]);
@@ -2673,6 +2791,7 @@ async function handle(req, res) {
         if (body.verify) p.verify_cmd = body.verify;
       }
       emit("human", created ? "project.add" : "project.refresh", p.slug, path);
+      fresh.projects.add(p.slug);
       const job = {
         id: "JOB-" + String(state.seq++).slice(-3),
         project: p.slug,
@@ -2890,6 +3009,13 @@ async function handle(req, res) {
             "reason must be a non-empty string.",
             "Send a JSON object with a valid reason.",
           );
+        // One request asks for 1 to 24 hours, as hive_tasks::request_compute; nothing is raised
+        // for a request that is refused (TASK-184 item c).
+        const askHours = Number(body.hours ?? 4);
+        if (!Number.isInteger(askHours) || askHours < 1)
+          return fail(res, 400, "Invalid hours", "hours must be a whole number of hours, at least 1.", "Send a JSON object with a valid hours.");
+        if (askHours > 24)
+          return fail(res, 400, askHours + " hours is more than one request may ask (24)", "a request asks for at most compute.max_hours_per_day (24) and never more than 24", "ask for 24 hours or fewer");
         // Rent it and raise the limit to N (TASK-165): the limit the request passes goes up.
         if (body.raise === true) {
           const hit = mockLimitHit(Number(body.hours) || 4);
@@ -3943,7 +4069,7 @@ async function handle(req, res) {
       405,
       "no such write",
       req.method + " " + url.pathname + " is not an owner action",
-      "the writes are tasks, tasks/<id>/amend|cancel|status, messages, decide, settings, compute/<id>/approve|deny, projects, projects/<slug>/goal|needs|remove|restore, compute/executors/<name>/remove, machines/join-codes, machines/devices/<id>/revoke, records/<id>/accept|status|adopt|discard|draft-job, heldout, heldout/fixtures, cred/token|op/vaults|op/items|set|clear|generate, mcp, mcp/<id> (PATCH), mcp/<id>/connect|status|login|logout, skills, skills/<id> (PATCH), skills/<id>/status, automations, automations/check|remove, automations/<id>/pause|resume|end|run, chat/<id>/auto|lockdown, memory, memory/forget, voice/setup|transcribe|unload, voice/model (DELETE)",
+      "the writes are tasks, tasks/<id>/amend|cancel|status, messages, decide, settings, compute/<id>/approve|deny, projects, projects/<slug>/goal|needs|remove|restore, compute/executors/<name>/remove, machines/join-codes, machines/devices/<id>/revoke, records/<id>/accept|status|adopt|discard|draft-job, heldout, heldout/fixtures, cred/token|op/vaults|op/items|set|clear|generate, mcp, mcp/<id> (PATCH), mcp/<id>/connect|status|login|logout, skills, skills/<id> (PATCH), skills/<id>/status, automations, automations/check|remove, automations/<id>/pause|resume|end|run, chat, chat/<id>/auto|lockdown, memory, memory/forget, voice/setup|transcribe|unload, voice/model (DELETE)",
     );
   }
 
@@ -4720,6 +4846,9 @@ async function handle(req, res) {
       }
     }
   }
+  // A conversation started in this mock run answers from memory.
+  if (segs[0] === "chat" && segs.length === 2 && state.chatNew[segs[1]])
+    return send(res, 200, state.chatNew[segs[1]]);
   const d = await fixture(segs.map(encodeURIComponent).join("/"));
   if (d === null)
     return fail(
@@ -4741,7 +4870,10 @@ async function handle(req, res) {
   if (segs[0] === "chat" && segs.length === 1 && Array.isArray(d.conversations))
     return send(res, 200, {
       ...d,
-      conversations: d.conversations.map(chatWithFlips),
+      conversations: [
+        ...Object.values(state.chatNew).map((x) => x.conversation),
+        ...d.conversations.map(chatWithFlips),
+      ],
     });
   if (segs[0] === "chat" && segs.length === 2 && d.conversation) {
     const flips = state.chatFlips[d.conversation.id];
@@ -5855,7 +5987,7 @@ createServer((req, res) => {
   });
 }).listen(port, "127.0.0.1", () =>
   console.log(
-    `hive mock hub on http://127.0.0.1:${port}/api/v1/  (fixtures: ${root})`,
+    `hive mock hub on http://127.0.0.1:${port}/api/v1/  (fixtures: ${root})` + (FRESH ? "  - MOCK_FRESH: a brand-new machine" : ""),
   ),
 );
 
@@ -5897,15 +6029,20 @@ function mockRentalPreview(project, hours) {
   const needs = blocked.map((b) => b.project + " needs " + b.missing.join(", ")).join("; ");
   const fit_words = fits > 0 ? fits + " waiting job(s) can run on it" : blocked.length ? "No waiting job can run on this machine: " + needs : "No job is waiting now";
   const p = state.projects.find((x) => x.slug === project);
-  const os_needs = String(p?.needs || "").split(",").filter((w) => w === "macos" || w === "windows");
+  // A project whose list file sets its needs (`needs_file`, TASK-184 item d) is not offered
+  // the Linux answer: the next read of the file would undo it.
+  const needs_file = p?.needs_file || "";
+  const os_needs = needs_file ? [] : String(p?.needs || "").split(",").filter((w) => w === "macos" || w === "windows");
   const limit = mockLimitHit(hours);
+  const words = os_needs.join(", ");
   return {
-    fit: { fits, waiting: jobs.length, blocked },
+    fit: { fits, waiting: jobs.length, blocked: blocked.map((b) => ({ ...b, red_on: "" })) },
     fit_words,
     limit,
     limit_words: mockLimitWords(limit),
     os_needs,
-    linux_risk: os_needs.length ? project + "'s jobs then run on Linux machines too: work that only builds or passes its check on " + os_needs.join(", ") + " fails there and lands nothing" : "",
+    linux_risk: os_needs.length ? project + "'s jobs then run on every Linux machine, and stay so after this one is released - nothing puts " + words + " back by itself: work that only builds or passes its check on " + words + " fails there and lands nothing. Set it back under Runs on, on the project's page" : "",
+    needs_file,
   };
 }
 

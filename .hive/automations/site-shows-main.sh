@@ -381,13 +381,20 @@ if [ -z "$stamp" ] || [ "$(tr -d '[:space:]' < "$stamp")" != "$head" ]; then
   fail "the build holds no commit.txt for $(short "$head"). Nothing was uploaded."
 fi
 
+# One archive, not one upload per file. Vercel counts every file uploaded
+# against a daily quota of the team (api-upload-free: 5,000 a day on Hobby,
+# shared by all its projects); once one upload is refused, the CLI aborts
+# the rest and prints "Upload aborted" for each. The site's build is
+# hundreds of files, deployed every time docs/ changes.
 attempt=1
 while :; do
   say "vercel deploy (attempt $attempt of 3)"
-  if vercel deploy --prebuilt --prod > "$tmp/step.log" 2>&1; then
+  if vercel deploy --prebuilt --prod --archive=tgz > "$tmp/step.log" 2>&1; then
     break
   fi
-  tail -n 20 "$tmp/step.log"
+  # Each line once, stack frames left out: the CLI repeats one error for
+  # every file still waiting, and the line that says why came first.
+  grep -v '^[[:space:]]*at ' "$tmp/step.log" | awk '!seen[$0]++' | tail -n 20
   if [ "$attempt" -ge 3 ]; then
     fail "the upload failed three times."
   fi

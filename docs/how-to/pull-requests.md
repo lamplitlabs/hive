@@ -26,7 +26,7 @@ request on GitHub. For that the machine needs three things:
   asks before each use, give the runner a key of its own with
   `hive cred set` ([Credentials](../landing.md#credentials)).
 
-Ask Hive where a project's pull requests will go:
+To see where a project's pull requests will go:
 
 ```bash
 hive land --project my-app --dry-run   # lists the next delivery, pushes nothing
@@ -143,8 +143,8 @@ hive settings set review.merge ask   # prints review.merge=ask
 ## 5. Merge it, or send it back
 
 A pull request handed to you reads *Needs your review: PR #7* on the
-task, with the reasons and the reviewer's note, and the task moves to the
-group **Needs your review** on **Sessions**. Merge it in one of three ways:
+task, with the reasons and the reviewer's note, and the task moves to
+**Needs you** on **Sessions**. Merge it in one of three ways:
 
 - Press **Merge** on the task's line, or under its card on **Sessions**,
   and confirm. The console records your wish and the runner merges on its
@@ -216,8 +216,8 @@ to no task and no session: merge it with the command of step 5 or on GitHub.
 - The task's line reads *Merged: PR #7.*, the task sits under **Done** on
   **Tasks**, and **Reports** lists it with its pull request.
 - Your checkout's default branch holds the merge: the runner fast-forwards it.
-- **Insights** has a **Code delivered** tile. It opens the list of
-  finished work that changed your source code.
+- **Insights** has a **Merges** tile. It opens **Merged work**, the list
+  of finished work that changed your source code.
 - `hive task list --project my-app` shows `TASK-001` as `done`.
 
 ## When something goes wrong

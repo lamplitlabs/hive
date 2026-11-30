@@ -62,7 +62,7 @@ as its working directory, and the deny rules match the text of the command
 | `fetch` | one web page from a host the owner allowed, as text (**Web pages**, below) |
 | `web_search` | a web search, numbered results with title, address and snippet (**Web search**, below) |
 | `subagent` | a bounded helper run on a self-contained sub-task, its report back as the observation (**Helpers**, below) |
-| `chat` | in a hub session only: `start` a sub-session with a title and a brief, `send` it a message, `read` its last messages (**Sub-sessions** under **Sessions** in [The owner's path](console.md#the-console-for-the-owner)) |
+| `chat` | in a hub session only: `start` a sub-session with a title and a brief, `send` it a message (into its running turn, before its next step), `read` its state, last steps and last messages, `stop` it with its background processes (**Sub-sessions** under **Sessions** in [The owner's path](console.md#the-console-for-the-owner)) |
 
 A reply may carry **several calls**, and every one gets its own
 observation, so a model reads three files in one turn instead of three.

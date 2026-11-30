@@ -8,7 +8,7 @@ import { useApi, useLiveEvents } from "@/lib/use-api";
 import type { EventsPayload, StoreEvent } from "@/lib/api";
 import { statusTone, type Tone } from "@/lib/format";
 import { settingLabel } from "@/lib/setting-labels";
-import { statusWord, threadName } from "@/lib/words";
+import { statusWord, threadName, loadFailed } from "@/lib/words";
 import { MOVED, eventDetailText, eventVerb, rec, scalar, str } from "@/lib/event-words";
 import { cn } from "@/lib/utils";
 
@@ -131,7 +131,7 @@ export function LiveFeed({ project, limit = 40, title = "What just happened", he
       {loading && !data ? (
         <div className="px-4 py-3 text-sm text-muted-foreground sm:px-5">Loading what happened…</div>
       ) : error && !rows.length ? (
-        <div className="px-4 py-3 text-sm text-muted-foreground sm:px-5">{"The activity list didn't load (" + error + "). The rest of the page still refreshes on its own."}</div>
+        <div className="px-4 py-3 text-sm text-muted-foreground sm:px-5">{loadFailed(error, "activity list")}</div>
       ) : rows.length === 0 ? (
         <div className="p-4">
           <EmptyState>{project ? "Nothing has happened in " + project + " yet. New posts, decisions and task updates show up here as they happen." : "Nothing has happened yet. New posts, decisions and task updates show up here as they happen."}</EmptyState>

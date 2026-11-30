@@ -90,9 +90,20 @@ pub struct LeadReading {
 pub struct Proposal {
     pub post: String,
     pub agent: String,
+    /// Who put it forward, in the owner's words: "Hive" for the daemon's
+    /// drafter ([`proposer_name`]), the agent's name otherwise.
+    #[serde(default)]
+    pub by: String,
     pub date: String,
     pub text: String,
     pub why: String,
+    /// The answer the proposal's `Recommended:` line names, `yes` or `no`;
+    /// empty when it names none (a lead's proposal written by hand).
+    #[serde(default)]
+    pub recommend: String,
+    /// Why that answer is recommended.
+    #[serde(default)]
+    pub recommend_why: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +146,11 @@ static SCORE_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?im)^\s*score:\s*(\d{1,3})\b").unwrap());
 static AMEND_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[ \t]*goal:[ \t]*amend[ \t]*$").unwrap());
+/// An answer line of a proposal ([`answer_lines`]): `Yes:`, `No:`,
+/// `Recommended:` or `Hard stop:`. It is neither the goal nor its reason.
+static ANSWER_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*\**(yes|no|recommended|hard[ -]stop)\**:[ \t]*(.*?)[ \t]*$").unwrap()
+});
 static WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}'-]*").unwrap());
 
@@ -324,7 +340,8 @@ pub fn is_proposal(body: &str) -> bool {
 /// paragraph is the reason. Lines of one paragraph join with a space; a
 /// blank line keeps the paragraphs apart and a list item (`- `, `* `, `1. `)
 /// keeps its own line, so a goal drafted in parts reads the same once taken.
-/// None when the text does not pass the goal rules.
+/// The answer lines ([`answer_lines`]) are neither. None when the text does
+/// not pass the goal rules.
 pub fn parse_proposal(body: &str) -> Option<(String, String)> {
     if !is_proposal(body) {
         return None;
@@ -336,6 +353,9 @@ pub fn parse_proposal(body: &str) -> Option<(String, String)> {
     let mut paragraph_break = false;
     for line in rest {
         let t = line.trim();
+        if ANSWER_LINE.is_match(t) {
+            continue;
+        }
         if !in_why && t.to_lowercase().starts_with("why:") {
             in_why = true;
             why.push_str(t[4..].trim());
@@ -369,6 +389,72 @@ pub fn parse_proposal(body: &str) -> Option<(String, String)> {
     }
     let text = crate::normalize(&text).ok()?;
     Some((text, why.trim().to_string()))
+}
+
+/// The owner's answer to take a proposal, as the console's button reads.
+pub const ACCEPT_LABEL: &str = "Accept the drafted goal";
+/// The owner's answer to dismiss it.
+pub const KEEP_LABEL: &str = "Keep the current goal";
+
+/// The lines a drafted proposal ends with, in the shape every reader of an
+/// owner's ask takes: the `Yes:` / `No:` meanings and the one
+/// `Recommended:` answer with why. Each answer line holds its label alone,
+/// as hive-runner `decide.rs` reads it (`ask_meanings` takes a label of at
+/// most 40 characters and no ` - effect`) and hive-board `ask_options`
+/// reads it too; the console writes each answer's effect itself. The `goal: amend` marker keeps the ask
+/// the owner's alone: it authorizes a command, so `Yes:` / `No:` are its
+/// only answers and the decide role never takes it.
+pub fn answer_lines(recommend_yes: bool, why: &str) -> String {
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "Yes: {ACCEPT_LABEL}\nNo: {KEEP_LABEL}\nRecommended: {} - {}\n",
+        if recommend_yes { "Yes" } else { "No" },
+        why.trim_end_matches('.')
+    )
+}
+
+/// The answer a proposal's `Recommended:` line names (`yes` or `no`) and
+/// why; None when it names none.
+pub fn recommended(body: &str) -> Option<(String, String)> {
+    body.lines().rev().find_map(|l| {
+        let c = ANSWER_LINE.captures(l)?;
+        if !c[1].eq_ignore_ascii_case("recommended") {
+            return None;
+        }
+        let rest = c[2].trim();
+        let (pick, why) = match rest.split_once(" - ") {
+            Some((p, w)) => (p.trim(), w.trim()),
+            None => (rest, ""),
+        };
+        let pick = pick.trim_matches('*').trim().to_ascii_lowercase();
+        let answer = if pick == "yes" || pick == ACCEPT_LABEL.to_ascii_lowercase() {
+            "yes"
+        } else if pick == "no" || pick == KEEP_LABEL.to_ascii_lowercase() {
+            "no"
+        } else {
+            return None;
+        };
+        Some((answer.to_string(), why.to_string()))
+    })
+}
+
+/// Whether `line` is one of a proposal's answer lines (`Yes:`, `No:`,
+/// `Recommended:`, `Hard stop:`), which [`parse_proposal`] leaves out of
+/// the goal and its reason.
+pub fn answer_line(line: &str) -> bool {
+    ANSWER_LINE.is_match(line.trim())
+}
+
+/// Who put a proposal forward, in the owner's words: "Hive" for the
+/// daemon's drafter ([`crate::draft::DRAFTER`], a `hive:*` system name or
+/// none), the agent's own name otherwise.
+pub fn proposer_name(agent: &str) -> String {
+    let a = agent.trim();
+    if a.is_empty() || a == crate::draft::DRAFTER || a == "hive" || a.starts_with("hive:") {
+        crate::draft::DRAFTER_NAME.to_string()
+    } else {
+        a.to_string()
+    }
 }
 
 /// Whether a line opens a list item: `- `, `* `, `+ ` or `12. `.
@@ -765,12 +851,16 @@ pub(crate) fn open_proposal(conn: &Connection, slug: &str) -> Option<Proposal> {
             break;
         }
         if let Some((text, why)) = parse_proposal(&body) {
+            let (recommend, recommend_why) = recommended(&body).unwrap_or_default();
             return Some(Proposal {
                 post,
+                by: proposer_name(&agent),
                 agent,
                 date,
                 text,
                 why,
+                recommend,
+                recommend_why,
             });
         }
     }
@@ -791,7 +881,7 @@ fn advise(r: &Review, now: DateTime<Utc>) -> Vec<Advice> {
             "lead-proposes",
             format!(
                 "{} proposes a new goal. Take it with one yes, or dismiss it and say why.",
-                p.agent
+                proposer_name(&p.agent)
             ),
             "Read the proposal",
         );
@@ -1119,8 +1209,28 @@ pub fn render(r: &Review) -> String {
         let _ = writeln!(
             b,
             "  proposed goal ({}, {}): {}\n    take it: hive decide {} yes    dismiss: hive decide {} no",
-            p.agent, p.post, p.text, p.post, p.post
+            proposer_name(&p.agent),
+            p.post,
+            p.text,
+            p.post,
+            p.post
         );
+        if !p.recommend.is_empty() {
+            let _ = writeln!(
+                b,
+                "    recommended: {}{}",
+                if p.recommend == "yes" {
+                    ACCEPT_LABEL
+                } else {
+                    KEEP_LABEL
+                },
+                if p.recommend_why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" - {}", p.recommend_why)
+                }
+            );
+        }
     }
     if !r.advice.is_empty() {
         let _ = writeln!(b, "  advice:");
@@ -1248,6 +1358,44 @@ mod tests {
             parse_proposal("goal: amend\nSee ~/.ssh/secret").is_none(),
             "private path fails"
         );
+    }
+
+    /// TASK-200 (3), (4): the drafter reads as "Hive", and a drafted
+    /// proposal's answers are the `Yes:` / `No:` / `Recommended:` lines the
+    /// decide role and the lead read, never part of the goal taken.
+    #[test]
+    fn proposal_answers_and_the_drafters_name() {
+        assert_eq!(proposer_name(crate::draft::DRAFTER), "Hive");
+        assert_eq!(proposer_name("hive:goal-draft"), "Hive");
+        assert_eq!(proposer_name(""), "Hive");
+        assert_eq!(proposer_name("shop-lead"), "shop-lead");
+        let lines = answer_lines(false, "nothing material changed.");
+        assert_eq!(
+            lines,
+            hive_board_shape(ACCEPT_LABEL, KEEP_LABEL, false, "nothing material changed")
+        );
+        let body =
+            format!("{AMEND_MARKER}\nMake it fast.\n\nWhy: the old goal is reached.\n\n{lines}");
+        let (text, why) = parse_proposal(&body).unwrap();
+        assert_eq!(text, "Make it fast.");
+        assert_eq!(why, "the old goal is reached.");
+        assert_eq!(
+            recommended(&body),
+            Some(("no".to_string(), "nothing material changed".to_string()))
+        );
+        assert_eq!(recommended("goal: amend\nMake it fast."), None);
+        assert!(answer_line("  **Recommended:** Yes - x"));
+        assert!(!answer_line("Yesterday: we shipped"));
+    }
+
+    /// The answer block decide.rs reads: label-only `Yes:` / `No:` lines
+    /// (hive-runner's goal_draft tests read it back through `ask_meanings`
+    /// and `ask_options`).
+    fn hive_board_shape(yes: &str, no: &str, recommend_yes: bool, why: &str) -> String {
+        format!(
+            "Yes: {yes}\nNo: {no}\nRecommended: {} - {why}\n",
+            if recommend_yes { "Yes" } else { "No" }
+        )
     }
 
     #[test]

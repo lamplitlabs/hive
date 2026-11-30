@@ -120,7 +120,7 @@ export function healthLines(input: {
   delivered?: number | string | null; // code deliveries in the window
 }): { repository: string; machines: string; delivered: string } {
   const branch = input.branch ? "On " + input.branch : "Branch unknown";
-  const repository = input.lastLanded ? branch + ", last landed " + input.lastLanded : branch + ", nothing landed yet";
+  const repository = input.lastLanded ? branch + ", last merge " + input.lastLanded : branch + ", nothing merged yet";
   const machines =
     input.machines === null || input.machines === undefined
       ? "Machines: checking"
@@ -132,7 +132,7 @@ export function healthLines(input: {
           ? "Runs on 1 machine"
           : "Runs on " + input.machines + " machines";
   const n = input.delivered;
-  const delivered = n === null || n === undefined || n === "…" ? "Code delivered: counting" : n === "—" ? "Code delivered: not counted yet" : n === 0 ? "No code delivered yet" : n + (n === 1 ? " code delivery" : " code deliveries");
+  const delivered = n === null || n === undefined || n === "…" ? "Merged work: counting" : n === "—" ? "Merged work: not counted yet" : n === 0 ? "No work merged yet" : n + (n === 1 ? " merge with code" : " merges with code");
   return { repository, machines, delivered };
 }
 

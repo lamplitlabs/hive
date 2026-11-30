@@ -42,7 +42,7 @@ they commit.
   tab, and the hard stops (money, what cannot be undone, credentials,
   publication) also wait on **Sessions**, where the console opens. A task whose lead stopped
   for you is on **Tasks** under **Asked you**, and a pull request handed to
-  you is on **Sessions** under **Needs your review**. It waits until you answer,
+  you is on **Sessions** under **Needs you**. It waits until you answer,
   and everything else carries on. The one exception is the loop's question
   about its own fixtures ([below](#the-self-improvement-loop)).
 - **The lead.** Each project has one lead agent (`<slug>-lead`). It reads

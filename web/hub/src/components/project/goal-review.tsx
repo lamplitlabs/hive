@@ -12,6 +12,7 @@ import type { Tone } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
+import { goalProposer } from "./goal-proposal-state";
 
 const VERDICT: Record<GoalVerdict, { word: string; tone: Tone; mood: PipMood; blurb: string }> = {
   "on-track": { word: "On track", tone: "ok", mood: "happy", blurb: "Recent work lands, passes its checks and speaks to the goal." },
@@ -21,8 +22,8 @@ const VERDICT: Record<GoalVerdict, { word: string; tone: Tone; mood: PipMood; bl
 };
 
 const SIGNAL_HINT: Record<string, string> = {
-  delivery: "Work finished and landed, against what failed or still waits.",
-  reliability: "Landings that passed their checks, against those that failed.",
+  delivery: "Work finished and merged, against what failed or still waits.",
+  reliability: "Merges that passed their checks, against those that failed.",
   direction: "Recent tasks, jobs and posts that speak to the goal's own words.",
   momentum: "Moves in this window against the one before.",
 };
@@ -216,7 +217,7 @@ function ProposalCard({ slug, r, canDecide }: { slug: string; r: GoalReview; can
     <div className="attn grid gap-2 rounded-xl border border-info/40 bg-info/5 px-3 py-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
         <SparklesIcon className="size-3.5 text-info" aria-hidden />
-        <span className="font-medium text-foreground">{p.agent} proposes a new goal</span>
+        <span className="font-medium text-foreground">{goalProposer(p.agent, slug)} proposes a new goal</span>
         <span aria-hidden>·</span>
         <When d={p.date} />
         <Link href={hrefs.post(slug, p.post)} className="ml-auto underline underline-offset-2">Open the post</Link>

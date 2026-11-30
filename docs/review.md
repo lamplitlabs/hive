@@ -296,6 +296,22 @@ with its data, 81 dictionary entries - carried the reviewer's own "fine to
 merge" and waited a day for a click; a large change the reviewer has read
 and can account for is the reviewer's to merge.
 
+The size is read from the merge result, not only the forge's list. A head
+with two merge bases - stacked on a pull request that was refreshed with
+the default branch, or cut from a newer default branch than its base holds
+- makes the forge list files the base already gained as the pull request's
+own (#318 showed some 30 unrelated files). Hive merges the head into its
+base from objects alone (`git merge-tree --write-tree BASE HEAD`, the base
+being the newest of the project checkout's `<base>` and its
+remote-tracking refs) and, when that merge changes only some of the files
+the forge lists, the brief, `hive review show` and `hive review diff` say
+so - `The forge lists <F> files for #<n>, but merging its head into
+<base> (<sha>) changes <M>` - and name the rest under `Already on <base>,
+not this pull request's change`. The reviewer judges the merge result and
+does not hand a pull request to you as larger than its title for files the
+base already holds. A merge result with a file the forge does not list, a
+conflict, or a head the checkout lacks leaves the forge's list as it was.
+
 ## The verdict commands
 
 The `hive review` commands are the reviewer's and yours alike; an agent's
@@ -307,8 +323,8 @@ number (`7` or `#7`); `--json` gives the same as data.
 | Command | What it does |
 | --- | --- |
 | `hive review list [--project S]` | the pull requests Hive opened that wait for a verdict, every project's when no project is given: `<project> #<n>  <title>  [task T\|job J\|experiment\|proposed]  waiting\|queued\|running\|failed (<job>)  for the owner: <reasons>` and the url on the next line; `No open Hive pull requests.` when there are none |
-| `hive review show <n>` | one pull request from the forge: title and url, `<head> -> <base>  by <author>  <state>  +<added> -<deleted>`, `Kind: Hive task T` (or job, experiment, proposed; `not a Hive pull request` for one Hive did not open), either `May be merged by the reviewer when correct, safe, in scope and green.` (followed by `Read with extra care: …` for a large or mostly-deleting change) or `For the owner (do not merge):` with the reasons, the files with their counts, and the body |
-| `hive review diff <n>` | the diff against the base, from the forge |
+| `hive review show <n>` | one pull request from the forge: title and url, `<head> -> <base>  by <author>  <state>  +<added> -<deleted>`, `Kind: Hive task T` (or job, experiment, proposed; `not a Hive pull request` for one Hive did not open), either `May be merged by the reviewer when correct, safe, in scope and green.` (followed by `Read with extra care: …` for a large or mostly-deleting change) or `For the owner (do not merge):` with the reasons, the files with their counts (after the checkout, those of the merge result when it narrows the forge's list, with the files already on the base), and the body |
+| `hive review diff <n>` | the diff against the base, from the forge; after `hive review checkout <n>` in a clone whose head has two merge bases, the merge result's diff instead, with the files already on the base named on stderr |
 | `hive review check <n>` | inside a job clone, on the pull request's head: runs the project's check, keeps its log and records `review.check` (head, exit, log, failing tests); when it failed in one or two tests, re-runs them alone once and is red only when one fails again ([The check](#the-check)) |
 | `hive review checkout <n>` | inside a job clone: fetches the pull request's head onto `review/pr-<n>` from the project's local repository (its branch, or its remote-tracking ref `refs/remotes/<remote>/<head>` when that holds the head GitHub has, as after a refresh), or from the upstream's `refs/pull/<n>/head` when neither is at the head GitHub has, checks it out and prints `review/pr-<n> at <sha> (<head>)`; refused in the project's own checkout |
 | `hive review merge <n> [--by owner]` | merges on the forge (`gh pr merge --merge --delete-branch --match-head-commit <sha>`, pinned to the head it read - for `--by owner` after a press, the commit the press was for; the branch is kept while another open pull request is based on it) as the account that works for the repository and prints `Merged #<n> (<url>) as <by>`; refuses the reviewer (not `--by owner`) unless the newest `review.check` of this review is green and of the head GitHub would merge, naming that check and its log, and hands a pull request whose check was red and then green on one head to you instead ([The check](#the-check)); refuses, whoever asks, a head that moved since the review was queued, a draft, a failing or pending check and a merge GitHub blocks (`mergeStateStatus` `DIRTY`, `BLOCKED`, `BEHIND`), with the reason and no `review.failed`; refuses when reasons exist unless `--by owner` (`--by` takes no other value), which is what the hub's **Merge** button comes to. `--by owner` is the answer to a hand-off, so it is accepted after `review.owner` and after `review.changes` as well as before any verdict; a merged pull request takes no second one. Records `review.merged`, or `review.failed` when `gh` could not merge; the reviewer's merge (not `--by owner`) that meets only running checks, or a 5xx, internal error, rate limit or dropped connection from GitHub (on the merge or on the read before it), keeps the verdict as `review.merge-wait` and the daemon merges it later ([When an approved merge waits](#when-an-approved-merge-waits)) |
@@ -356,7 +372,7 @@ with the follow-up's id; the verdict is `review.changes` with the job id in
 
 A pull request handed to you is **Needs your review** in the hub: on the
 task's delivery line (*Needs your review: PR #n — <reasons>. <the review>*),
-and at the top of the Sessions page's list in a group of its own
+and at the top of the Sessions page's list, under **Needs you**
 ([Sessions](console.md#sessions)), under the card of the task or the session
 it belongs to, with a link to the pull request and a **Merge** button. A pull
 request that belongs to neither (a job's own, or a branch proposed with
@@ -479,7 +495,7 @@ failed twice` and the note *Two review jobs of pull request #n ended without
 a verdict; the pull request waits for you.*; no further review job is queued
 for that head until the pull request is pushed anew. The hub reads *The
 review of PR #n failed: <error>* with the Merge button after the first
-failure and *In review* again while the second job runs.
+failure and *Being reviewed* again while the second job runs.
 
 A `gh` call that fails inside a verdict command - the merge, the review that
 requests changes, the comment that hands over - is `review.failed` with the
@@ -552,7 +568,7 @@ reviewer's merge waits (the task's sheet and the pull request's row show
 retry.
 
 What is waited for is one line: the Sessions page shows it on the pull
-request's row (*Approved, merge waits · The merge waits for the checks still
+request's row (*Approved, merging soon · The merge waits for the checks still
 running (ci/build)* or *· GitHub refused the merge (HTTP 502: Bad Gateway);
 retried at <time> (attempt 2)*), a task's sheet reads *Approved: PR #n — …*,
 and the daemon log prints `review <slug>: #n approved; …` once when the wait

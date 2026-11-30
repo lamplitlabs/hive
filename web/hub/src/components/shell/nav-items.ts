@@ -2,7 +2,9 @@
 // groups). Pure: icons are named, not imported, so node --test can check the
 // model and app-shell.tsx maps the names to lucide glyphs. The labels are what
 // each page is about, not what the store calls it (Runs is the harness's log,
-// Machines is compute).
+// Machines is compute). The sidebar shows only the first group, then the
+// projects; Knowledge and System fold under one "More" (MORE_GROUPS), so a
+// new owner meets two pages, not eleven.
 
 export type NavIcon =
   | "sessions"
@@ -44,8 +46,8 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Knowledge",
     items: [
-      { href: "/records/", label: "Records", hint: "Decisions, plans, guides and notes", icon: "records", match: (p) => under("/records")(p) || under("/code-deliveries")(p) },
-      { href: "/reports/", label: "Reports", hint: "Every finished task: what landed, which release, and its evidence", icon: "reports", match: under("/reports") },
+      { href: "/records/", label: "Records", hint: "Decisions, plans, guides and notes", icon: "records", match: under("/records") },
+      { href: "/reports/", label: "Reports", hint: "Every finished task: what merged, which release, and its evidence", icon: "reports", match: under("/reports") },
       { href: "/votes/", label: "Votes", hint: "Ideas your agents are voting on", icon: "votes", match: under("/votes") },
       { href: "/memory/", label: "Memory", hint: "What agents remembered across runs, file by file", icon: "memory", match: under("/memory") },
     ],
@@ -57,7 +59,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/compute/", label: "Machines", hint: "Where agents run, and requests for more", icon: "machines", match: under("/compute") },
       { href: "/connections/", label: "Connections", hint: "Tools and skills agents can use", icon: "connections", match: under("/connections") },
       { href: "/automations/", label: "Automations", hint: "Standing jobs on a schedule, kept in each project's Hive file", icon: "automations", match: under("/automations") },
-      { href: "/insights/", label: "Insights", hint: "How your projects are doing over time", icon: "insights", match: under("/insights") },
+      // Merged work (/code-deliveries/) is opened from the Insights tiles and lights Insights.
+      { href: "/insights/", label: "Insights", hint: "How your projects are doing over time, and the work merged", icon: "insights", match: (p) => under("/insights")(p) || under("/code-deliveries")(p) },
     ],
   },
 ];

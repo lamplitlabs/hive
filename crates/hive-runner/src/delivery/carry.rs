@@ -131,8 +131,9 @@ pub(crate) fn plan_for_job(
 }
 
 /// The `land.rebase` / `land.merge-broken` detail that queued `job_id`, or
-/// the job a `hive job retry --as-new` copy was made from; null for any
-/// other job.
+/// the job a `hive job retry --as-new` copy was made from; for a pipeline
+/// fix job planned on a pull request's push, the pull request's head as its
+/// base (`pipeline_base`); null for any other job.
 fn queuing_event(s: &hive_store::Store, slug: &str, job_id: &str) -> Value {
     let Ok(conn) = s.conn() else {
         return Value::Null;
@@ -157,7 +158,38 @@ fn queuing_event(s: &hive_store::Store, slug: &str, job_id: &str) -> Value {
             return serde_json::from_str(&row.str("detail")).unwrap_or(Value::Null);
         }
     }
-    Value::Null
+    ids.iter()
+        .map(|id| pipeline_base(&conn, slug, id))
+        .find(|v| !v.is_null())
+        .unwrap_or(Value::Null)
+}
+
+/// The base of a pipeline fix job (`pipeline:<slug>`) whose newest
+/// failure was a pull request's push: `{"base": HEAD, "base_sha": SHA}`,
+/// the pull request's head branch at the red commit, so the clone starts
+/// on the code that is red instead of the default branch, which does not
+/// hold it (TASK-179: the fix job for PR #320 started from main, where
+/// the failing test did not exist). Null for a push of the default branch
+/// and for any other job.
+pub(crate) fn pipeline_base(conn: &rusqlite::Connection, slug: &str, job_id: &str) -> Value {
+    let row = crate::util::query_one(
+        conn,
+        "SELECT detail FROM events WHERE subject = ? AND action = 'pipeline.failed' AND json_valid(detail)
+         AND json_extract(detail, '$.job') = ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &job_id],
+    )
+    .ok()
+    .flatten();
+    let Some(row) = row else {
+        return Value::Null;
+    };
+    let d: Value = serde_json::from_str(&row.str("detail")).unwrap_or(Value::Null);
+    let text = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or_default();
+    let number = d.get("number").and_then(Value::as_i64).unwrap_or(0);
+    if number <= 0 || text("pr_head").is_empty() {
+        return Value::Null;
+    }
+    serde_json::json!({"base": text("pr_head"), "base_sha": text("sha"), "number": number})
 }
 
 /// Whether the checkout holds commit `sha`.

@@ -36,12 +36,16 @@ export function isGoalProposal(p: Proposal | null | undefined): p is GoalInboxPr
   return !!p && !!p.goal && typeof p.goal.text === "string" && p.goal.text.trim() !== "";
 }
 
+// The board name the daemon's goal drafter posts as (hive-goals DRAFTER).
+export const GOAL_DRAFTER = "goal-drafter";
+
 // Who put it forward, in the owner's words: the project's lead by its role
-// name, Hive itself for the drafting side-call (no agent, "hive", the
-// runner, or a system name like "hive:goal-draft"), anyone else by name.
+// name, Hive itself for the drafting side-call (the drafter's own name, no
+// agent, "hive", the runner, or a system name like "hive:goal-draft"),
+// anyone else by name.
 export function goalProposer(agent: string | null | undefined, slug: string): string {
   const a = (agent || "").trim();
-  if (!a || a === "hive" || a === "daemon" || a.startsWith("hive:")) return "Hive";
+  if (!a || a === GOAL_DRAFTER || a === "hive" || a === "daemon" || a.startsWith("hive:")) return "Hive";
   return agentName(a, slug);
 }
 
@@ -138,11 +142,13 @@ export function goalProposalView(g: GoalProposal, slug: string, current?: { text
 }
 
 // The owner's two answers, one recommended and why (TASK-129: a hard stop is
-// asked with answers to pick and one recommended). Accepting is recommended:
-// the daemon posts a draft only when it differs materially from the goal in
-// force and from every draft dismissed before, so the draft's own Why is the
-// reason. A draft that says what the goal in force already says recommends
-// keeping it: nothing would change.
+// asked with answers to pick and one recommended). A draft that says what
+// the goal in force already says recommends keeping it: nothing would
+// change. Otherwise the proposal's own Recommended: line decides (TASK-200:
+// the daemon recommends keeping the goal when nothing material changed - a
+// re-check on the cadence alone, or a rewording of the owner's goal); a
+// proposal without one (a lead's, written by hand) recommends accepting,
+// with its first Why sentence as the reason.
 export interface GoalAnswers {
   options: AskOption[];
   why: string;
@@ -150,20 +156,26 @@ export interface GoalAnswers {
 
 export function goalAnswers(g: GoalProposal, current?: { text: string; source: GoalSource } | null): GoalAnswers {
   const same = !!current && squash(current.text) === squash(g.text);
+  const said = (g.recommend || "").trim().toLowerCase();
+  const keepIt = same || said === "no";
   const ownWords = current?.source === "owner";
   const accept: AskOption = {
     label: GOAL_PROPOSAL_LABELS.use,
     effect: "the drafted goal replaces " + (ownWords ? "the goal you set" : "the goal Hive wrote for you") + "; every agent on this project works toward it from its next run",
     answer: "yes",
-    recommended: !same,
+    recommended: !keepIt,
   };
   const keep: AskOption = {
     label: GOAL_PROPOSAL_LABELS.dismiss,
     effect: "the goal in force stays; this draft is dismissed and not proposed again",
     answer: "no",
-    recommended: same,
+    recommended: keepIt,
   };
-  const why = same ? "the draft says what the goal in force already says, so nothing would change" : firstSentence(g.why) || "it is drafted from what the project's work shows, and it differs from the goal in force";
+  const why = same
+    ? "the draft says what the goal in force already says, so nothing would change"
+    : (said === "yes" || said === "no") && squash(g.recommend_why || "")
+      ? squash(g.recommend_why || "").replace(/[.!?]+$/, "")
+      : firstSentence(g.why) || "it is drafted from what the project's work shows, and it differs from the goal in force";
   return { options: [accept, keep], why };
 }
 

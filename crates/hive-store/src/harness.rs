@@ -532,6 +532,25 @@ impl Store {
         Ok(conn.execute("UPDATE harness_sessions SET status = 'lost', error = CASE WHEN error = '' THEN 'no heartbeat since ' || updated_at ELSE error END, updated_at = ?, ended_at = ? WHERE status = 'running' AND updated_at < ?",params![self.now(),self.now(),older_than])? as i64)
     }
 
+    /// The last `limit` steps of a session at depth `depth` (0: the
+    /// session's own, not a subagent's), oldest first.
+    pub fn harness_steps_tail(
+        &self,
+        session_id: &str,
+        depth: i64,
+        limit: usize,
+    ) -> Result<Vec<HarnessStep>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {STEP_COLS} FROM harness_steps WHERE session_id = ? AND depth = ? ORDER BY n DESC LIMIT ?"
+        ))?;
+        let mut steps: Vec<HarnessStep> = stmt
+            .query_map(params![session_id, depth, limit as i64], scan_step)?
+            .collect::<rusqlite::Result<_>>()?;
+        steps.reverse();
+        Ok(steps)
+    }
+
     /// Last recorded step of a session, if any.
     pub fn last_harness_step(&self, session_id: &str) -> Result<Option<HarnessStep>> {
         let conn = self.conn()?;
@@ -1459,6 +1478,29 @@ mod go_harness_tests {
             (last.n, last.kind.as_str(), last.command.as_str()),
             (2, "action", "cmd 2")
         );
+        // The tail: the last steps at one depth, oldest first.
+        s.append_harness_step(HarnessStep {
+            session_id: "a".into(),
+            n: 3,
+            kind: "command".into(),
+            depth: 1,
+            ..HarnessStep::default()
+        })
+        .unwrap();
+        let tail: Vec<i64> = s
+            .harness_steps_tail("a", 0, 1)
+            .unwrap()
+            .iter()
+            .map(|st| st.n)
+            .collect();
+        assert_eq!(tail, vec![2]);
+        let tail: Vec<i64> = s
+            .harness_steps_tail("a", 0, 5)
+            .unwrap()
+            .iter()
+            .map(|st| st.n)
+            .collect();
+        assert_eq!(tail, vec![1, 2]);
     }
 
     #[test]

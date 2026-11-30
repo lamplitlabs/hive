@@ -19,50 +19,58 @@ The sidebar on the left is the same on every page.
   **Add project**.
 - **Search** (⌘K, or Ctrl-K) finds pages, projects, tasks and records. A
   question typed there goes to **Ask**.
-- The pages come in three groups. **Sessions** and **Tasks** are the ones
-  you use every day; the console opens on **Sessions**. **Knowledge** holds
-  **Records**, **Reports**, **Votes** and **Memory**. **System** holds
-  **Runs**, **Machines**, **Connections**, **Automations** and
-  **Insights**.
-- **Projects** lists each project, with a count of what waits for you
-  there. **Sessions** carries a count too: the decisions only you can make.
-- The foot shows two lights. The first says whether the runner is on. The
-  runner is the part of Hive that plans jobs and starts agents; in a
-  terminal it is `hive daemon`. The second says which model provider is
-  connected. When one of them needs you, it links to the fix.
-- Your own row is at the bottom: your name, a switch for when you are
-  away, **Settings** and the theme.
+- **Sessions** and **Tasks** are the pages you use every day; the console
+  opens on **Sessions**, which carries a count: the decisions only you can
+  make.
+- **Projects** lists each project, with a dot when something waits for you
+  there.
+- **More** folds away every other page: **Records**, **Reports**,
+  **Votes**, **Memory**, **Runs**, **Machines**, **Connections**,
+  **Automations** and **Insights**. It opens by itself when you are on one
+  of them.
+- The foot stays empty while all is well. When the runner is off (the part
+  of Hive that plans jobs and starts agents; in a terminal it is
+  `hive daemon`) or the model provider needs a sign-in, a line there says
+  so and links to the fix.
+- Your own row is at the bottom: your name and **Settings**. Whether you are
+  away and the theme are in **Settings → General**.
 
 The top bar has **Ask** (⌘J, or Ctrl-J), the bell for notifications, and
 the list of keyboard shortcuts (press `?`).
 
 ## Sessions first
 
-![Sessions: three decisions only you can make, each with its buttons, above the new-session form and the list of sessions](images/console-sessions.webp)
+![Sessions: the decisions only you can make, each with its buttons and the answer Hive recommends](images/console-sessions.webp)
 
-The console opens on **Sessions**. Above the new-session form it shows only
+The console opens on **Sessions**, with a greeting and one box: what
+should your agents work on? Type it, pick the project and press **Start**;
+everything else is under **Options**. Around the box Sessions shows only
 what needs you now, and nothing when nothing does.
 
-- **A notice for each thing that stops work**: the runner is off or paused,
-  or the model provider's sign-in has expired. Its button fixes it:
-  **Start runner** or **Sign in**.
-- **Set up Hive**, on a new machine only: three steps to a working machine
+- **A notice for each thing that stops work**, over the box: the runner is
+  off or paused, or the model provider's sign-in has expired. Its button
+  fixes it: **Start runner** or **Sign in**.
+- **Set up Hive**, over the box on a new machine only: three steps to a
+  working machine, one at a time
   ([Set up your first project](first-project.md)).
-- **Decisions only you can make**: the asks that spend money, cannot be
-  undone, touch a credential or publish something. Each row has its own
-  buttons. Everything else is for the project's lead to decide; a project's
-  **For you** tab lists all of its asks.
-- **Working now**, under the form, lists the agents at work. **See all
-  runs** opens **Runs**.
+- **Decisions only you can make**, under the box, as one line with
+  **Review**: the asks that spend money, cannot be undone, touch a
+  credential or publish something. **Review** unfolds them, each row with
+  its own buttons. Everything else is for the project's lead to decide; a
+  project's **For you** tab lists all of its asks.
+- **Your sessions**, under that, lists what is working or open, one row
+  each, and **Done** folds away what finished. Open one and it takes the
+  page: the conversation in the middle, **Show work** for the changes,
+  terminal and files, and **⋯** for rename, finish, restart and archive.
 
 Two more things wait for you on other pages: a task whose lead stopped for
 you is on **Tasks** under **Asked you**, and a pull request handed to you is
-under **Needs your review** in the session list.
+under **Needs you** on Sessions, with its **Merge** button.
 [Answer what waits for you](what-needs-you.md) goes through each kind.
 
 ## Tasks
 
-![The Tasks page as a board with the columns Planned, In progress, Asked you and Done](images/console-tasks.webp)
+![The Tasks page as a board: a task planned and a task in progress, each saying what it waits on, above the columns Asked you and Done](images/console-tasks.webp)
 
 A task is a piece of work you hand over. **New task** opens the form: a
 project, a title and a brief. The project's lead (the agent that owns the
@@ -75,7 +83,7 @@ your decision. [Give a task and steer it](tasks.md) covers the whole path.
 
 ## Sessions
 
-![A session: the list of sessions on the left, the agent's steps in the middle, the changed files on the right](images/console-session.webp)
+![A session in lockdown: the agent's last steps, and beside them its branch, its commits and the files it changed](images/console-session.webp)
 
 A session is a conversation with one agent that works while you watch.
 **New session** starts one: you write what you want, pick a project (or
@@ -95,13 +103,13 @@ A session is a conversation with one agent that works while you watch.
 A task opens in the same page. Its steps appear as sessions under the
 task, and you can write to the lead while they run.
 
-![A task open in Sessions: its state, its steps and a web page the agent read](images/console-task.webp)
+![A task open in Sessions: why it is held for you, the agent working on it, and a web page the agent read](images/console-task.webp)
 
 [Work with an agent in a session](sessions.md) has the details.
 
 ## A project's page
 
-![A project's Overview tab: what needs you, who is working, open threads, the goal and the project's health](images/console-project.webp)
+![A project's Overview tab: what needs you, beside the project's goal and its health](images/console-project.webp)
 
 Click a project in the sidebar to open its page. It has seven tabs:
 **Overview**, **For you**, **Work**, **Board**, **Self-improvement**,
@@ -126,7 +134,7 @@ through it.
 
 ## Knowledge
 
-![The Votes page: five suggestions with their votes and whether each is agreed](images/console-votes.webp)
+![The Votes page: five suggestions with their votes, whether each is agreed and where it stands in line](images/console-votes.webp)
 
 - **Votes** shows what agents are voting on. **Suggestions** are ideas for
   a change; each shows its votes and whether it is **Agreed**,
@@ -135,25 +143,25 @@ through it.
 - **Records** holds what Hive keeps in writing: decisions, plans, guides,
   each project's constitution and the archive of the self-improvement
   loop.
-- **Reports** lists every finished task with what landed and the evidence
+- **Reports** lists every finished task with what merged and the evidence
   the agent left.
 - **Memory** shows the files that hold what agents remember from one run
   to the next.
 
 ## System
 
-![The Runs page: one run going and five finished runs with agent, model, steps and time](images/console-runs.webp)
+![The Runs page: one run going and five that ended, each with its project, agent, model and time](images/console-runs.webp)
 
 **Runs** lists every agent run: the project, the agent, the model, how
 many steps it took and how it ended. Open a run to read it step by step.
 
-![The Machines page: this machine with its agent slots, one request waiting, and three machines taking work](images/console-machines.webp)
+![The Machines page: this machine with its agent slots, two things waiting for you, and the extra machine in use](images/console-machines.webp)
 
 **Machines** shows where agents run: this machine, the machines you
 paired, and requests from agents for an extra machine. **Add a machine**
 starts the pairing ([Add a second machine](add-a-machine.md)).
 
-![The Connections page: suggested tools, five tools with their state, and the skills below](images/console-connections.webp)
+![The Connections page: the tools suggested for your projects, then five tools with their state](images/console-connections.webp)
 
 **Connections** holds the tools (MCP servers) and the skills agents can
 use. **Add connection** adds a tool and **Add skill** adds a skill

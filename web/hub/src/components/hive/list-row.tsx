@@ -101,7 +101,7 @@ export function ListRow({
   // card's); the floating actions wear the same colour, so they sit on the
   // row without a seam. The hover tint is opaque (muted mixed into the card).
   const cls = cn(
-    "group/row relative flex min-h-(--row-h) min-w-0 items-center gap-3 bg-[var(--row-bg,transparent)] px-3 py-1.5 text-left outline-none transition-colors duration-120 ease-out-soft motion-reduce:transition-none max-sm:flex-wrap",
+    "group/row relative flex min-h-(--row-h) min-w-0 items-center gap-3 bg-[var(--row-bg,transparent)] px-3 py-1.5 text-left outline-none transition-colors duration-120 ease-out-soft motion-reduce:transition-none max-sm:flex-wrap @max-4xl/fit:flex-wrap",
     // In a narrow list (a record open beside it) buttons kept in sight take a
     // line of their own under the title, so they never squeeze it to a word.
     actionsVisible && "@max-[40rem]/rows:flex-wrap",
@@ -199,7 +199,7 @@ export function ListRow({
           className={cn(
             "flex shrink-0 items-center gap-1",
             actionsVisible
-              ? "max-sm:basis-full max-sm:justify-end @max-[40rem]/rows:basis-full @max-[40rem]/rows:justify-end"
+              ? "max-sm:basis-full max-sm:justify-end @max-[40rem]/rows:basis-full @max-[40rem]/rows:justify-end @max-4xl/fit:basis-full @max-4xl/fit:justify-end"
               : cn("transition-opacity duration-120 motion-reduce:transition-none pointer-coarse:max-sm:basis-full pointer-coarse:max-sm:justify-end", FLOATING),
           )}
           // The space between the row's buttons is theirs: a press there
@@ -250,7 +250,12 @@ function rowStop(row: HTMLElement): HTMLElement {
 // opener's own doing), Esc lets go. Keys typed in a field inside a row are
 // left alone. Each child is one item of the list: a <ListRow>, or a
 // <ListItem> around a row and its details.
-export function ListRows({ children, className, ariaLabel }: { children: React.ReactNode; className?: string; ariaLabel?: string }) {
+// A list measures its own width rather than the window's: in a narrow one
+// (under 40rem) a row's always-visible buttons drop under its title, as they
+// do on a phone, instead of squeezing the title to a word. `fit` is for a
+// list in a narrow column: there they drop under 56rem, and the container
+// takes another name (fit, not rows), so each rule answers to its own list.
+export function ListRows({ children, className, ariaLabel, fit }: { children: React.ReactNode; className?: string; ariaLabel?: string; fit?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -276,7 +281,7 @@ export function ListRows({ children, className, ariaLabel }: { children: React.R
   }, []);
   return (
     <RowPlace.Provider value="list">
-      <div ref={ref} data-rows role="list" aria-label={ariaLabel} className={cn("@container/rows divide-y divide-border overflow-hidden rounded-lg border bg-card", className)} onKeyDown={onKeyDown}>
+      <div ref={ref} data-rows role="list" aria-label={ariaLabel} className={cn(fit ? "@container/fit" : "@container/rows", "divide-y divide-border overflow-hidden rounded-lg border bg-card", className)} onKeyDown={onKeyDown}>
         {children}
       </div>
     </RowPlace.Provider>
