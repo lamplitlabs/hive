@@ -25,6 +25,8 @@ import {
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
+import { FinishedTail, type Finished } from "./finished";
+import { hiddenLine } from "./tasks-state";
 
 const enc = encodeURIComponent;
 
@@ -189,16 +191,21 @@ export function LifecyclePanel({ id }: { id: string }) {
 
 // ----- the Tasks page's Phases view -----------------------------------------
 
-function PhaseCard<T extends { id: string; title: string }>({ c }: { c: PhaseColumn<T> }) {
+// `count` is the hub's number for the phase when its tasks are not all on
+// the page (Done, Cancelled); `hidden` stands in the list's place while the
+// finished tasks stay with the hub; `action` sits at the end of the heading.
+function PhaseCard<T extends { id: string; title: string }>({ c, count, hidden, action }: { c: PhaseColumn<T>; count?: number; hidden?: React.ReactNode; action?: React.ReactNode }) {
+  const n = count ?? c.tasks.length;
   return (
     <section
       className="flex max-h-[34rem] min-w-0 flex-col rounded-xl border bg-card"
-      aria-label={c.label + ", " + c.tasks.length + " tasks"}
+      aria-label={c.label + ", " + n + " tasks"}
     >
       <header className="grid gap-0.5 border-b px-3 py-2">
         <div className="flex items-baseline gap-2">
           <h3 className="text-[13px] font-semibold">{c.label}</h3>
-          <span className="tnum text-xs text-muted-foreground">{c.tasks.length}</span>
+          <span className="tnum text-xs text-muted-foreground">{n}</span>
+          {action ? <span className="ml-auto text-xs">{action}</span> : null}
         </div>
         {c.gate ? <p className="line-clamp-2 text-[11.5px] leading-snug text-muted-foreground" title={c.gate}>Next when {c.gate}</p> : null}
       </header>
@@ -222,6 +229,8 @@ function PhaseCard<T extends { id: string; title: string }>({ c }: { c: PhaseCol
               </Link>
             </li>
           ))
+        ) : hidden ? (
+          <li className="grid justify-items-start gap-2 px-2 py-1.5 text-xs text-muted-foreground">{hidden}</li>
         ) : (
           <li className="px-2 py-1.5 text-xs text-muted-foreground">None here.</li>
         )}
@@ -233,16 +242,32 @@ function PhaseCard<T extends { id: string; title: string }>({ c }: { c: PhaseCol
 // A project's tasks by phase, after the page's own search and filters.
 // With "Every project" it is an empty state with one button per project
 // (TASK-176: one grey line over a blank page), since phases are a project's.
+// The page holds the open tasks; `finished` is the finished ones it asked
+// the hub for, if any (components/tasks/finished.tsx). Until then Done says
+// how many there are and offers them (`onShowFinished`). `whole` names the
+// end phases (done, cancelled) the page's filters leave whole: their
+// headings carry the hub's count and not the number of rows loaded.
 export function PhasesView<T extends { id: string; title: string }>({
   project,
   tasks,
   projects = [],
   onPick,
+  finished,
+  finishedWord,
+  whole,
+  onShowFinished,
+  onHideFinished,
 }: {
   project: string;
   tasks: T[];
   projects?: { slug: string; label: string }[];
   onPick?: (slug: string) => void;
+  finished?: Finished;
+  // What the finished rows are called under the grid ("finished and cancelled tasks").
+  finishedWord?: string;
+  whole?: string[];
+  onShowFinished?: () => void;
+  onHideFinished?: () => void;
 }) {
   const q = useProjectLifecycle(project || null);
   if (!project) {
@@ -270,14 +295,40 @@ export function PhasesView<T extends { id: string; title: string }>({
     return q.error ? <ErrorNotice error={q.error} onRetry={() => void q.reload()} /> : <SkeletonRows n={4} />;
   }
   const columns = phaseColumns(q.data, tasks);
+  const data = q.data;
+  // How many tasks the hub placed in a phase, on the page or not.
+  const placed = (phase: string) => data.phases?.find((x) => x.phase === phase)?.tasks.length ?? data.tasks.filter((r) => r.phase === phase).length;
+  const hide = !finished?.asked && onShowFinished && placed("done") + placed("cancelled") > 0;
   return (
     <div className="grid min-w-0 gap-3">
       <p className="px-1 text-[13px] text-muted-foreground">{phasesSummary(columns)}</p>
       <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {columns.map((c) => (
-          <PhaseCard key={c.phase} c={c} />
+          <PhaseCard
+            key={c.phase}
+            c={c}
+            count={whole?.includes(c.phase) ? placed(c.phase) : undefined}
+            hidden={
+              hide && c.phase === "done" ? (
+                <>
+                  <span>{hiddenLine(placed("done"), placed("cancelled"))}</span>
+                  <Button size="sm" variant="outline" onClick={onShowFinished}>
+                    Show finished
+                  </Button>
+                </>
+              ) : undefined
+            }
+            action={
+              c.phase === "done" && finished?.asked && onHideFinished ? (
+                <button type="button" onClick={onHideFinished} aria-label="Hide finished tasks" className="rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                  Hide
+                </button>
+              ) : undefined
+            }
+          />
         ))}
       </div>
+      {finished ? <FinishedTail finished={finished} what={finishedWord} /> : null}
     </div>
   );
 }

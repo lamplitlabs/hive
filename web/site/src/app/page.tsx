@@ -54,14 +54,17 @@ const FACTS = [
 const X = (points: number) => points / 1440;
 const Y = (points: number) => points / 900;
 
-/** The picture the page opens with: the console from its top, fading out a little above the window's foot so no row is cut in half. */
+/**
+ * The picture the page opens with: the console from its top down to the rule under the first row of "Your sessions"
+ * (850 of the picture's 900 points), so no row is cut in half; the foot fades.
+ */
 const HERO: { shot: string; alt: string; crop: Crop; cropSmall: Crop } = {
   shot: "console-sessions.webp",
-  alt: "Sessions, where the console opens: the decisions only you can make, each with its buttons, above the list of sessions",
-  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 820 },
-  // On a phone: the decisions alone, from inside the box's top border to the rule under the fourth of them, so no
-  // row is cut across. They are wider than a phone can show at a size to read, so the right side fades.
-  cropSmall: { x: X(305), y: Y(169), w: X(400), ratio: 400 / 236, hard: ["left", "top", "bottom"] },
+  alt: "Sessions, where the console opens: a box to tell an agent what you need, and under it Needs you: the decisions only you can make, and the work that waits for you",
+  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 850 },
+  // On a phone: "Needs you" alone, from the gap left of it and above its heading (456, 396) to the gap under its
+  // list (737), so no row is cut across. It is wider than a phone can show at a size to read, so the right side fades.
+  cropSmall: { x: X(456), y: Y(396), w: X(400), ratio: 400 / 341, hard: ["left", "top", "bottom"] },
 };
 
 type Step = {
@@ -92,12 +95,12 @@ const STORY: readonly Step[] = [
     title: "The lead cuts it into steps.",
     text: "The project's lead hands each step to an agent in a throwaway clone. Every command it runs shows as it happens.",
     shot: "console-task.webp",
-    alt: "A task's conversation in the console: the lead's replies and an agent's commands and edits, one line each",
-    // The conversation, from the gap left of and above it, at the size the other three steps are shown at; the panel
-    // beside it starts where the right side fades, so the screen reads as going on.
-    crop: { x: X(512), y: Y(130), w: X(574), ratio: 4 / 3, hard: ["left", "top"] },
-    // On a phone: the conversation edge to edge, cut in the gaps beside it.
-    cropSmall: { x: X(519), y: Y(130), w: X(454), ratio: 5 / 4, hard: ["left", "right", "top"] },
+    alt: "A task open in the console while an agent works on it: the agent's own words, a command it ran, and a push that policy refused",
+    // The conversation's box edge to edge, cut in the gaps round it: 280 and 790 stand 8 points outside its sides (the
+    // sidebar ends at 264, the work panel starts at 798), 203 in the gap between the notice above it and its top.
+    crop: { x: X(280), y: Y(203), w: X(510), ratio: 4 / 3, hard: ["left", "right", "top"] },
+    // On a phone: the same box edge to edge, a little taller, so the command keeps its time and its exit code.
+    cropSmall: { x: X(280), y: Y(203), w: X(510), ratio: 5 / 4, hard: ["left", "right", "top"] },
     more: { to: PAGES.harness.path, label: "How an agent runs" },
   },
   {
@@ -117,9 +120,12 @@ const STORY: readonly Step[] = [
     text: "It merges the pull request when the change is one the agents may decide on, and hands it to you when a person should look.",
     shot: "console-tasks.webp",
     alt: "The Tasks page of the console as a board: a task in progress, and one in the column Asked you",
-    // Two columns of the board, In progress and Asked you, cut in the gaps beside them.
+    // Two columns of the board, In progress and Asked you, cut in the gaps beside them (573 and 1131) and above
+    // their headings (194). Neither crop reaches past 1131, so what the Done column holds never shows here.
     crop: { x: X(573), y: Y(194), w: X(558), ratio: 4 / 3, hard: ["left", "right", "top"] },
-    cropSmall: { x: X(852), y: Y(194), w: X(400), ratio: 5 / 4, hard: ["left", "top"] },
+    // On a phone: the same two columns, a little taller. A crop of one column would either fade in through the
+    // other's card or be drawn larger than the picture has pixels for.
+    cropSmall: { x: X(573), y: Y(194), w: X(558), ratio: 5 / 4, hard: ["left", "right", "top"] },
     more: { to: `${GUIDES_DIR}/pull-requests`, label: "Review and merge the work" },
   },
 ];
@@ -276,9 +282,9 @@ export default function Home() {
               eager
             />
             <figcaption className="mt-3 text-center text-sm text-muted-foreground">
-              {/* A phone shows the decisions alone, so the caption there says no more than that. */}
-              Sessions, where the console opens: what waits for your answer<span className="max-sm:hidden">, and the agents at work</span>. The pictures show
-              the console&apos;s own example data.
+              {/* A phone shows "Needs you" alone, so the caption there says no more than that. */}
+              Sessions, where the console opens: <span className="max-sm:hidden">a box to tell an agent what you need, and </span>what waits for your
+              answer. The pictures show the console&apos;s own example data.
             </figcaption>
           </figure>
         </div>

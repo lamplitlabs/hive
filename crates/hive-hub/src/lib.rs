@@ -86,6 +86,7 @@ pub mod server;
 pub mod service;
 pub mod store_views;
 pub mod suggestions_api;
+pub mod task_list;
 pub mod toolkit_api;
 pub mod view_cache;
 pub mod voice;

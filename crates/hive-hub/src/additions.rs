@@ -315,41 +315,8 @@ impl Handler {
             return;
         }
         if parts.len() == 1 {
-            let mut query = format!("SELECT {ADDITION_TASK_COLUMNS}{ADDITION_TASK_FROM} WHERE 1=1");
-            let mut args = Vec::new();
-            let project = self.addition_project(r);
-            if !project.is_empty() {
-                query.push_str(" AND t.project=?");
-                args.push(SqlValue::Text(project));
-            }
-            let status = r.query("status");
-            if !status.is_empty() {
-                if !hive_tasks::STATUSES.contains(&status.as_str()) {
-                    write_error(
-                        w,
-                        400,
-                        "Invalid task status".to_string(),
-                        "The requested status is not a task state.".to_string(),
-                        "Use open, planned, in_progress, review, done, or cancelled.".to_string(),
-                    );
-                    return;
-                }
-                query.push_str(" AND t.status=?");
-                args.push(SqlValue::Text(status));
-            }
-            query.push_str(" ORDER BY t.priority DESC,t.created_at,t.id");
-            let mut tasks = match self.addition_rows(r, &query, args) {
-                Ok(v) => v,
-                Err(e) => {
-                    addition_failure(w, e.to_string());
-                    return;
-                }
-            };
-            if let Err(e) = self.addition_task_work(&mut tasks) {
-                addition_failure(w, e.to_string());
-                return;
-            }
-            write_json(w, 200, json!({"tasks": tasks}));
+            // The list, a scope and a page at a time: task_list.rs.
+            self.addition_task_list(w, r);
             return;
         }
         let task = match self.addition_task(r, &parts[1]) {
@@ -454,9 +421,11 @@ impl Handler {
             .and_then(|store| hive_tasks::delivery_for(store, &parts[1]).ok())
             .map(|d| serde_json::to_value(d).unwrap_or(serde_json::Value::Null))
             .unwrap_or(serde_json::Value::Null);
-        write_json(
+        // The task screen polls this every few seconds; an unchanged task
+        // answers 304 to the tag it already holds (TASK-210).
+        crate::server::write_json_etag(
             w,
-            200,
+            r,
             json!({"task": task, "revisions": revisions, "messages": messages, "jobs": jobs, "lead_work": lead_work, "delivery": delivery}),
         );
     }
@@ -569,18 +538,24 @@ impl Handler {
         }
         let since = r.query("since");
         let before = r.query("before");
-        let mut query = format!("SELECT {ADDITION_MESSAGE_COLUMNS} FROM messages WHERE 1=1");
-        let mut args = Vec::new();
+        // The project and task filter, kept apart: the tasks named beside
+        // the messages are those of every message it matches, not only of
+        // this page or of what came since, because the console's feed keeps
+        // the newest answer's `tasks` as they come.
+        let mut filter = String::from(" WHERE 1=1");
+        let mut filter_args = Vec::new();
         let project = self.addition_project(r);
         if !project.is_empty() {
-            query.push_str(" AND project=?");
-            args.push(SqlValue::Text(project));
+            filter.push_str(" AND project=?");
+            filter_args.push(SqlValue::Text(project.clone()));
         }
         let task = r.query("task");
         if !task.is_empty() {
-            query.push_str(" AND task_id=?");
-            args.push(SqlValue::Text(task));
+            filter.push_str(" AND task_id=?");
+            filter_args.push(SqlValue::Text(task.clone()));
         }
+        let mut query = format!("SELECT {ADDITION_MESSAGE_COLUMNS} FROM messages{filter}");
+        let mut args = filter_args.clone();
         if !since.is_empty() {
             query.push_str(" AND rowid>(SELECT rowid FROM messages WHERE id=?)");
             args.push(SqlValue::Text(since.clone()));
@@ -620,7 +595,31 @@ impl Handler {
         } else {
             Value::Null
         };
-        let lead_work = match self.addition_lead_work(&self.addition_project(r)) {
+        // The tasks those messages are about, and the one asked for even
+        // before anybody wrote in it: the chat titles each part and knows
+        // whether it still takes an answer without loading the task list,
+        // which holds every task ever finished.
+        let mut about = format!(
+            "SELECT id,title,status FROM tasks WHERE (id IN (SELECT task_id FROM messages{filter})"
+        );
+        let mut about_args = filter_args;
+        if !task.is_empty() {
+            about.push_str(" OR id=?");
+            about_args.push(SqlValue::Text(task));
+        }
+        about.push(')');
+        if !project.is_empty() {
+            about.push_str(" AND project=?");
+            about_args.push(SqlValue::Text(project.clone()));
+        }
+        let tasks = match self.addition_rows(r, &(about + " ORDER BY id"), about_args) {
+            Ok(v) => v,
+            Err(e) => {
+                addition_failure(w, e.to_string());
+                return;
+            }
+        };
+        let lead_work = match self.addition_lead_work(&project) {
             Ok(v) => v,
             Err(e) => {
                 addition_failure(w, e.to_string());
@@ -630,7 +629,7 @@ impl Handler {
         write_json(
             w,
             200,
-            json!({"messages": messages, "lead_work": lead_work, "has_more": has_more, "next_before": next_before}),
+            json!({"messages": messages, "tasks": tasks, "lead_work": lead_work, "has_more": has_more, "next_before": next_before}),
         );
     }
 
@@ -2894,6 +2893,90 @@ mod tests {
     }
 
     #[test]
+    fn task_detail_answers_an_unchanged_poll_with_304() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        let task =
+            hive_tasks::new(&s.store, "one", "Impressum page", "add it", 0, "human").unwrap();
+        let id = task.id.clone();
+        let srv = http::server(http::handler(&s));
+        let client = crate::test_helpers::client();
+        let url = format!("{}/api/v1/tasks/{id}", srv.url);
+        let get = |tag: &str| {
+            let mut req = client.get(&url);
+            if !tag.is_empty() {
+                req = req.header("If-None-Match", tag);
+            }
+            let resp = req.send().expect("send");
+            let status = resp.status().as_u16();
+            let etag = resp
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            (status, etag, resp.text().expect("body"))
+        };
+
+        let (status, tag, body) = get("");
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            tag.starts_with('"') && tag.ends_with('"') && tag.len() > 10,
+            "{tag:?}"
+        );
+        assert!(body.contains("Impressum page"));
+        // The same task asked for again with its tag: nothing to download.
+        let (status, again, body) = get(&tag);
+        assert_eq!(status, 304);
+        assert_eq!(again, tag, "a 304 names the tag it confirms");
+        assert!(body.is_empty(), "{body:?}");
+        // A weak or listed tag is the same tag; an unknown one is not.
+        assert_eq!(get(&format!("\"x\", W/{tag}")).0, 304);
+        assert_eq!(get("\"something-else\"").0, 200);
+
+        // A line on the task's thread changes the reply and its tag.
+        hive_tasks::reply(&s.store, &id, "human", "Use the footer link").unwrap();
+        let (status, thread_tag, body) = get(&tag);
+        assert_eq!(status, 200);
+        assert_ne!(thread_tag, tag);
+        assert!(body.contains("Use the footer link"));
+        assert_eq!(get(&thread_tag).0, 304);
+
+        // So does a revision, and so does a job taking up the task.
+        hive_tasks::amend(&s.store, &id, "Impressum and privacy", "", "", "human").unwrap();
+        let (status, rev_tag, body) = get(&thread_tag);
+        assert_eq!(status, 200);
+        assert!(body.contains("Impressum and privacy"));
+        s.store
+            .conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO jobs (id, project, kind, title, source, status, created_at, created_by, branch) VALUES \
+                 ('JOB-etag', 'one', 'task', 'Add the page', ?, 'queued', '2026-10-30T14:00:00Z', 'one-lead', '')",
+                [format!("task:{id}")],
+            )
+            .unwrap();
+        let (status, job_tag, body) = get(&rev_tag);
+        assert_eq!(status, 200);
+        assert_ne!(job_tag, rev_tag);
+        assert!(body.contains("JOB-etag"));
+        assert_eq!(get(&job_tag).0, 304);
+    }
+
+    #[test]
+    fn if_none_match_reads_lists_weak_tags_and_star() {
+        use crate::server::if_none_match;
+        assert!(if_none_match("\"a1\"", "\"a1\""));
+        assert!(if_none_match("W/\"a1\"", "\"a1\""));
+        assert!(if_none_match("\"b2\" , \"a1\"", "\"a1\""));
+        assert!(if_none_match("*", "\"a1\""));
+        assert!(!if_none_match("", "\"a1\""));
+        assert!(!if_none_match("\"a10\"", "\"a1\""));
+        assert!(!if_none_match("a1", "\"a1\""));
+    }
+
+    #[test]
     fn additions_write_validation() {
         let _serial = crate::test_helpers::serial();
         let s = http::additions_store(false);
@@ -3065,6 +3148,98 @@ mod tests {
         let (status, _) =
             http::additions_request(http::handler(&s), "GET", "/api/v1/messages?limit=1001", "");
         assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn additions_messages_name_their_tasks() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        http::additions_project(&s, "two");
+        let new = |project: &str, title: &str| {
+            hive_tasks::new(&s.store, project, title, "What it needs", 0, "human")
+                .unwrap()
+                .id
+        };
+        let say = |project: &str, task: Option<&str>, body: &str| {
+            let task = task.map_or(String::new(), |id| format!(r#""task_id":"{id}","#));
+            let (status, result) = http::additions_request(
+                http::handler(&s),
+                "POST",
+                "/api/v1/messages",
+                &format!(r#"{{"project":"{project}",{task}"body":"{body}"}}"#),
+            );
+            assert!(status == 200 || status == 201, "{result:?}");
+            result["message"]["id"].as_str().unwrap().to_string()
+        };
+        let named = |path: &str| -> Vec<(String, String, String)> {
+            let (status, result) = http::additions_request(http::handler(&s), "GET", path, "");
+            assert_eq!(status, 200, "{path}: {result:?}");
+            arr(&result, "tasks")
+                .iter()
+                .map(|t| {
+                    assert_eq!(t.as_object().unwrap().len(), 3, "{path}: {t}");
+                    let field = |k: &str| t[k].as_str().unwrap().to_string();
+                    (field("id"), field("title"), field("status"))
+                })
+                .collect()
+        };
+        let row = |id: &str, title: &str, status: &str| {
+            (id.to_string(), title.to_string(), status.to_string())
+        };
+        let shipped = new("one", "Shipped long ago");
+        let open = new("one", "Still open");
+        let quiet = new("one", "Nobody wrote here");
+        let other = new("two", "Another project");
+        say("one", Some(&shipped), "First");
+        say("one", None, "About the whole project");
+        let mark = say("one", Some(&shipped), "Second");
+        say("one", Some(&open), "Third");
+        say("two", Some(&other), "Elsewhere");
+        for st in &hive_tasks::STATUSES[1..=4] {
+            hive_tasks::set_status(&s.store, &shipped, st, "one-lead").unwrap();
+        }
+        // Each task the messages are about, once, with its title and where
+        // it stands: a finished one too, and no task nobody wrote in.
+        assert_eq!(
+            named("/api/v1/messages?project=one"),
+            [
+                row(&shipped, "Shipped long ago", "done"),
+                row(&open, "Still open", "open"),
+            ]
+        );
+        // A poll's `since` answer still names every task the conversation is
+        // about, not only those of what came since: the console keeps the
+        // newest answer's `tasks` and would lose the older parts' titles.
+        assert_eq!(
+            named(&format!("/api/v1/messages?project=one&since={mark}")),
+            [
+                row(&shipped, "Shipped long ago", "done"),
+                row(&open, "Still open", "open"),
+            ]
+        );
+        // A page back names the same.
+        assert_eq!(
+            named(&format!(
+                "/api/v1/messages?project=one&limit=1&before={mark}"
+            ))
+            .len(),
+            2
+        );
+        assert_eq!(
+            named(&format!("/api/v1/messages?project=one&task={open}")),
+            [row(&open, "Still open", "open")]
+        );
+        // The task asked for is named before anybody wrote in it...
+        assert_eq!(
+            named(&format!("/api/v1/messages?project=one&task={quiet}")),
+            [row(&quiet, "Nobody wrote here", "open")]
+        );
+        // ...but not through another project, and an id no task has names nothing.
+        assert!(named(&format!("/api/v1/messages?project=two&task={quiet}")).is_empty());
+        assert!(named("/api/v1/messages?project=one&task=TASK-999").is_empty());
+        // Every project at once names every project's tasks.
+        assert_eq!(named("/api/v1/messages").len(), 3);
     }
 
     #[test]
