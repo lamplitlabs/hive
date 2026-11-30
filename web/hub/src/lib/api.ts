@@ -100,6 +100,48 @@ export function api<T>(path: string, init?: RequestInit): Promise<T> {
   return sendApi(path, init).then((r) => readJson<T>(r));
 }
 
+// A GET that names the version it already holds (TASK-210). The hub tags
+// the replies a screen polls (the task detail) with an ETag; asked again
+// with that tag in If-None-Match it answers 304 and no body when nothing
+// changed. `same` then means: keep what you have. A route without tags
+// answers 200 every time, so this is safe to use for any path.
+export type Conditional<T> =
+  | { same: true; tag: string }
+  | { same: false; tag: string; data: T };
+
+export async function apiConditional<T>(
+  path: string,
+  tag = "",
+): Promise<Conditional<T>> {
+  const r = await sendApi(
+    path,
+    tag ? { headers: { "If-None-Match": tag } } : undefined,
+  );
+  if (tag && r.status === 304) return { same: true, tag };
+  const data = await readJson<T>(r);
+  return { same: false, tag: r.headers.get("ETag") ?? "", data };
+}
+
+// What a cache holds after a conditional reply: on 304 the very same data
+// object (so nothing that renders it sees a change) and its tag; on 200
+// the new data and the tag it came with.
+export interface Held<T> {
+  data: T | undefined;
+  tag: string;
+}
+
+export function settle<T>(held: Held<T>, got: Conditional<T>): Held<T> {
+  if (got.same && held.data !== undefined) return held;
+  if (got.same) return { data: undefined, tag: "" };
+  return { data: got.data, tag: got.tag };
+}
+
+// The tag to send with the next poll: only a cache that holds data may ask
+// "changed since?", or a 304 would leave it with nothing to show.
+export function tagToSend<T>(held: Held<T>): string {
+  return held.data !== undefined ? held.tag : "";
+}
+
 export function apiHref(path: string): string {
   return "/api/v1/" + path.replace(/^\/+/, "");
 }

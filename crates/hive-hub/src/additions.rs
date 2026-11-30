@@ -417,9 +417,11 @@ impl Handler {
             .and_then(|store| hive_tasks::delivery_for(store, &parts[1]).ok())
             .map(|d| serde_json::to_value(d).unwrap_or(serde_json::Value::Null))
             .unwrap_or(serde_json::Value::Null);
-        write_json(
+        // The task screen polls this every few seconds; an unchanged task
+        // answers 304 to the tag it already holds (TASK-210).
+        crate::server::write_json_etag(
             w,
-            200,
+            r,
             json!({"task": task, "revisions": revisions, "messages": messages, "jobs": jobs, "lead_work": lead_work, "delivery": delivery}),
         );
     }
@@ -2822,6 +2824,90 @@ mod tests {
             "",
         );
         assert_eq!(status, 405);
+    }
+
+    #[test]
+    fn task_detail_answers_an_unchanged_poll_with_304() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        let task =
+            hive_tasks::new(&s.store, "one", "Impressum page", "add it", 0, "human").unwrap();
+        let id = task.id.clone();
+        let srv = http::server(http::handler(&s));
+        let client = crate::test_helpers::client();
+        let url = format!("{}/api/v1/tasks/{id}", srv.url);
+        let get = |tag: &str| {
+            let mut req = client.get(&url);
+            if !tag.is_empty() {
+                req = req.header("If-None-Match", tag);
+            }
+            let resp = req.send().expect("send");
+            let status = resp.status().as_u16();
+            let etag = resp
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            (status, etag, resp.text().expect("body"))
+        };
+
+        let (status, tag, body) = get("");
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            tag.starts_with('"') && tag.ends_with('"') && tag.len() > 10,
+            "{tag:?}"
+        );
+        assert!(body.contains("Impressum page"));
+        // The same task asked for again with its tag: nothing to download.
+        let (status, again, body) = get(&tag);
+        assert_eq!(status, 304);
+        assert_eq!(again, tag, "a 304 names the tag it confirms");
+        assert!(body.is_empty(), "{body:?}");
+        // A weak or listed tag is the same tag; an unknown one is not.
+        assert_eq!(get(&format!("\"x\", W/{tag}")).0, 304);
+        assert_eq!(get("\"something-else\"").0, 200);
+
+        // A line on the task's thread changes the reply and its tag.
+        hive_tasks::reply(&s.store, &id, "human", "Use the footer link").unwrap();
+        let (status, thread_tag, body) = get(&tag);
+        assert_eq!(status, 200);
+        assert_ne!(thread_tag, tag);
+        assert!(body.contains("Use the footer link"));
+        assert_eq!(get(&thread_tag).0, 304);
+
+        // So does a revision, and so does a job taking up the task.
+        hive_tasks::amend(&s.store, &id, "Impressum and privacy", "", "", "human").unwrap();
+        let (status, rev_tag, body) = get(&thread_tag);
+        assert_eq!(status, 200);
+        assert!(body.contains("Impressum and privacy"));
+        s.store
+            .conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO jobs (id, project, kind, title, source, status, created_at, created_by, branch) VALUES \
+                 ('JOB-etag', 'one', 'task', 'Add the page', ?, 'queued', '2026-10-30T14:00:00Z', 'one-lead', '')",
+                [format!("task:{id}")],
+            )
+            .unwrap();
+        let (status, job_tag, body) = get(&rev_tag);
+        assert_eq!(status, 200);
+        assert_ne!(job_tag, rev_tag);
+        assert!(body.contains("JOB-etag"));
+        assert_eq!(get(&job_tag).0, 304);
+    }
+
+    #[test]
+    fn if_none_match_reads_lists_weak_tags_and_star() {
+        use crate::server::if_none_match;
+        assert!(if_none_match("\"a1\"", "\"a1\""));
+        assert!(if_none_match("W/\"a1\"", "\"a1\""));
+        assert!(if_none_match("\"b2\" , \"a1\"", "\"a1\""));
+        assert!(if_none_match("*", "\"a1\""));
+        assert!(!if_none_match("", "\"a1\""));
+        assert!(!if_none_match("\"a10\"", "\"a1\""));
+        assert!(!if_none_match("a1", "\"a1\""));
     }
 
     #[test]

@@ -425,6 +425,13 @@ carries the daemon's verdict on the runs its push set off - `watching`,
 `passed`, `failed` (with `pipeline_job`, the fix job it queued), `none` or
 `gave-up` (see `pipeline.watch`).
 
+The task screen polls `GET /api/v1/tasks/<id>` (every 10 s, every 3 s while
+agents are at its steps). The reply carries an `ETag`, the console sends it
+back as `If-None-Match`, and an unchanged task answers `304 Not Modified`
+with no body, so a long task costs a few hundred bytes a poll instead of its
+whole thread; any change to the task, its revisions, jobs, thread, lead or
+delivery makes a new tag and the next poll brings it.
+
 ## Suggested work
 
 The agents propose the next task; another agent judges it before it reaches

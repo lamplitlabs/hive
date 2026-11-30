@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, errorText, type StoreEvent } from "./api";
+import { api, apiConditional, errorText, settle, tagToSend, type StoreEvent } from "./api";
 import { Coalescer, touchedBy } from "./refresh";
 
 // A small SWR-style cache: one entry per API path, shared by every component
@@ -27,6 +27,7 @@ interface Entry {
   subscribers: Set<() => void>;
   refresh: number;
   version: number; // bumped on every change so useSyncExternalStore sees it
+  tag: string; // the ETag of `data`, sent back as If-None-Match so an unchanged reply is a bodiless 304
 }
 
 const cache = new Map<string, Entry>();
@@ -34,7 +35,7 @@ const cache = new Map<string, Entry>();
 function entry(path: string): Entry {
   let e = cache.get(path);
   if (!e) {
-    e = { data: undefined, error: "", loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0 };
+    e = { data: undefined, error: "", loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0, tag: "" };
     cache.set(path, e);
   }
   return e;
@@ -47,9 +48,13 @@ function notify(e: Entry) {
 
 function run(e: Entry, path: string): Promise<void> {
   e.startedAt = Date.now();
-  const p = api<unknown>(path)
-    .then((data) => {
-      e.data = data;
+  // Only a path that already holds data asks "changed since?"; on 304 the
+  // data stays as it is (same object, so nothing below re-renders for it).
+  const p = apiConditional<unknown>(path, tagToSend(e))
+    .then((got) => {
+      const held = settle(e, got);
+      e.data = held.data;
+      e.tag = held.tag;
       e.error = "";
     })
     .catch((err: unknown) => {
