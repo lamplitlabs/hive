@@ -8873,6 +8873,16 @@ mod tests {
         }
     }
 
+    /// Sets the handover's clock back to the real one when the test ends,
+    /// passed or not (see `restart::TEST_CLOCK_AHEAD_SECS`).
+    struct HandoverClock;
+
+    impl Drop for HandoverClock {
+        fn drop(&mut self) {
+            crate::restart::TEST_CLOCK_AHEAD_SECS.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// What the daemon says when a handover's bound is up: the handover's
     /// tend, or the slots' hold when the bound falls due between them.
     const BOUND_LINES: [&str; 2] = [
@@ -8888,11 +8898,19 @@ mod tests {
         // again and the owner's queue never emptied. Here the drain is half
         // an hour, no fleet kind fits it, and the owner's tasks are queued
         // every quarter second for as long as the daemon lives; the bound
-        // (daemon.restart_max_minutes, one minute made a second here) still
-        // ends the handover, starting nothing more, the owner's work included.
-        let bound = Duration::from_secs(8);
-        let _minute = MaxMinuteSecs;
-        crate::restart::TEST_MAX_MINUTE_SECS.store(1, std::sync::atomic::Ordering::SeqCst);
+        // (daemon.restart_max_minutes) still ends the handover, starting
+        // nothing more, the owner's work included.
+        //
+        // The bound falls due when the test says: once the owner's work has
+        // started under the pending restart, the test moves the handover's
+        // clock past the bound (`restart::TEST_CLOCK_AHEAD_SECS`). A bound
+        // of a few real seconds raced the ticks of a loaded machine: four
+        // checks side by side reached it in no fixed order with the owner's
+        // runs ending, and the test failed now and then with "the bound
+        // never ended the handover" (TASK-156, then twice more by 11-28).
+        let bound = Duration::from_secs(5 * 60);
+        let _clock = HandoverClock;
+        crate::restart::TEST_CLOCK_AHEAD_SECS.store(0, std::sync::atomic::Ordering::SeqCst);
         hive_bus::reset_default();
         let _login = crate::login_gate::swap_login_gate(Box::new(|_| String::new()));
         let s = new_store();
@@ -8904,7 +8922,10 @@ mod tests {
             ("jobs_per_day", "none"),
             ("capacity", "3"),
             ("daemon.restart_drain_minutes", "30"),
-            ("daemon.restart_max_minutes", &bound.as_secs().to_string()),
+            (
+                "daemon.restart_max_minutes",
+                &(bound.as_secs() / 60).to_string(),
+            ),
         ] {
             s.set_setting(hive_store::HUMAN_AGENT, key, value).unwrap();
         }
@@ -8940,14 +8961,16 @@ mod tests {
         // been said: the owner's runs of two seconds each, started in one
         // tick on a loaded machine, can otherwise all end before the next
         // tick, and the daemon then restarts with nothing in flight before
-        // the bound - right, but not what this test is about.
+        // the bound - right, but not what this test is about. It waits for
+        // the gate alone (no count of sleeps that a loaded machine runs out
+        // of); the test opens the gate on every path out.
         let gate = std::path::Path::new(&s.home).join("restart-bound-said");
         let slow = std::path::Path::new(&s.home).join("slow-run-taken");
         let opts = DaemonOpts {
             interval: 300,
             out: Some(writer),
             worker_cmd: format!(
-                "sh -c 'if mkdir {slow} 2>/dev/null; then i=0; while [ ! -f {gate} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; else sleep 2; fi; echo SUMMARY: ok'",
+                "sh -c 'if mkdir {slow} 2>/dev/null; then while [ ! -f {gate} ]; do sleep 0.1; done; else sleep 2; fi; echo SUMMARY: ok'",
                 slow = slow.display(),
                 gate = gate.display()
             ),
@@ -8984,7 +9007,7 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(20));
             }
-            let armed = std::time::Instant::now();
+            let armed_at = out.string().find("hive changed on disk").unwrap();
             // The owner's work keeps arriving until the daemon has gone.
             let feeder = {
                 let s = s.clone();
@@ -9011,34 +9034,59 @@ mod tests {
                     n
                 })
             };
-            let result = done_rx.recv_timeout(test_wait(bound + Duration::from_secs(60)));
-            let took = armed.elapsed();
+            // The owner's work starts under the pending restart and keeps
+            // its window open: two of its runs leased after the arming.
+            let waited = std::time::Instant::now();
+            while out.string()[armed_at..].matches("leased job-").count() < 2 {
+                assert!(
+                    waited.elapsed() < test_wait(Duration::from_secs(60)),
+                    "the owner's work never started under the pending restart:\n{}",
+                    out.string()
+                );
+                assert!(
+                    done_rx.is_empty(),
+                    "the daemon left before the owner's work started:\n{}",
+                    out.string()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Inside the bound nothing ended the handover: the queue kept it
+            // open, as on 2026-11-26.
+            let before = out.string();
+            assert!(
+                !BOUND_LINES.iter().any(|l| before.contains(l)),
+                "the bound was said before it was up:\n{before}"
+            );
+            assert!(
+                done_rx.is_empty(),
+                "the daemon left before its bound:\n{before}"
+            );
+            // Now the bound is up: the handover's clock is past it.
+            let said_before = before.len();
+            crate::restart::TEST_CLOCK_AHEAD_SECS
+                .store(bound.as_secs(), std::sync::atomic::Ordering::SeqCst);
+            let result = done_rx.recv_timeout(test_wait(Duration::from_secs(120)));
             stop_feeding.store(true, std::sync::atomic::Ordering::SeqCst);
             let fed = feeder.join().unwrap();
             let result = result.unwrap_or_else(|_| {
                 panic!(
-                    "the daemon did not leave within the bound while the owner's work kept arriving:\n{}",
+                    "the daemon did not leave once its bound was up while the owner's work kept arriving:\n{}",
                     out.string()
                 )
             });
-            (result, took, fed)
+            (result, said_before, fed)
         }));
         stop_feeding.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::fs::write(&gate, "");
         cancel.cancel();
         set_binary_stamp(old_stamp);
         TEST_RESTART_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
-        let (result, took, fed) = match result {
+        let (result, said_before, fed) = match result {
             Ok(v) => v,
             Err(panic) => panic!("{}\n{}", panic_message(&panic), out.string()),
         };
         let out = out.string();
         assert_eq!(result, "restart", "{out}");
-        // The bound, then the owner's runs it let start (two seconds each)
-        // finishing; never the hours of a queue that does not empty.
-        assert!(
-            took < bound + test_wait(Duration::from_secs(20)),
-            "left {took:?} after the restart was armed:\n{out}"
-        );
         // The bound is said by whichever comes to it first: the handover's
         // tend (and the daemon leaves with runs in flight), or, when it
         // falls due between the tend and the slots of the same tick, the
@@ -9050,6 +9098,10 @@ mod tests {
             .filter_map(|line| out.find(line))
             .min()
             .unwrap_or_else(|| panic!("the bound never ended the handover:\n{out}"));
+        assert!(
+            said >= said_before,
+            "the bound was said before its clock was up:\n{out}"
+        );
         assert!(
             !out[said..].contains("leased job-"),
             "a run started after the bound was up:\n{out}"

@@ -128,7 +128,8 @@ scope "$ws" "crates: hive hive-hub" "a new console file checks hive-hub and hive
 scope "$ws" "crates: hive hive-hub" "a console package change checks hive-hub and hive" web/hub/package.json
 scope "$ws" "crates: hive hive-hub hive-store" "a console mock change also checks hive-store, whose settings test reads the mock" web/hub/mock/api/settings.json
 scope "$ws" "crates: d hive hive-hub" "a console change and a crate change check both" web/hub/src/page.tsx crates/d/src/lib.rs
-scope "$ws" "full: web/site/package.json is outside crates/" "the marketing site is not hive-hub: it runs the full check" web/hub/src/page.tsx web/site/package.json
+scope "$ws" "full: web/site/package.json is outside crates/
+site: npm --prefix web/site test (web/site/package.json changed)" "the marketing site is not hive-hub: it runs the full check and the site's tests" web/hub/src/page.tsx web/site/package.json
 scope "$ws" "full: scripts/x.sh is outside crates/" "a console change beside a script change runs the full check" web/hub/src/page.tsx scripts/x.sh
 scope "$scratch/nohub" "full: web/hub/src/page.tsx is outside crates/ and this tree has no crates/hive-hub" "a tree without hive-hub runs the full check on a console change" web/hub/src/page.tsx
 

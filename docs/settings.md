@@ -92,7 +92,7 @@ Each section below is one family: the settings that share the part of their name
 | `compute.azure.subscription` | empty | Azure subscription id or name the runner provisions in (auth is az login on this machine) |
 | `compute.azure.tenant` | empty | Microsoft Entra tenant id (or domain) of the service principal; read only when compute.azure.auth is service-principal |
 | `compute.azure.vm_size` | `Standard_B2ms` | VM size for a provisioned hand, e.g. Standard_B2ms |
-| `compute.budget_credits` | `0` | AI credits the provisioned hands may spend per UTC day together; 0 means no extra budget |
+| `compute.budget_credits` | `0` | AI credits the provisioned hands may spend per UTC day together; recorded and shown by hive compute list, but not enforced yet |
 | `compute.gcp.image` | `ubuntu-2404-lts-amd64` | Ubuntu image family in ubuntu-os-cloud, e.g. ubuntu-2404-lts-amd64, or a full image path projects/P/global/images/I |
 | `compute.gcp.machine_type` | `e2-medium` | machine type for a provisioned hand, e.g. e2-medium |
 | `compute.gcp.network` | empty | VPC network the instances join; empty means default. A firewall rule hive-hands-ssh (tcp 22 to the tag hive-hands) is created on it when missing |
