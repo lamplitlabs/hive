@@ -41,6 +41,7 @@ pub mod additions;
 pub mod ask;
 pub mod automations;
 pub mod board;
+pub mod board_list;
 /// The console export's stamp, shared with build.rs; the server reads only
 /// its name.
 #[allow(dead_code)]
