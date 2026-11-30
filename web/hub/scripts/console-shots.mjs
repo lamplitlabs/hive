@@ -114,26 +114,40 @@ const click = (name) => async (page) => {
   await page.locator('[role="dialog"]').first().waitFor({ state: "visible" });
 };
 
+// An open session or task shows its conversation alone until "Show work" is
+// pressed (the choice stays in the browser, hive.chat.work), and the panel
+// beside it is in the page but empty and hidden until then. These pictures
+// show the work beside the conversation, so each waits for the button, presses
+// it and waits for the panel.
+const WORK = 'main aside[aria-label="Work of this session"]';
+const WORK_BUTTON = 'main button[aria-pressed]:has-text("Show work")';
+const showWork = async (page) => {
+  await page.locator(WORK_BUTTON).first().click();
+  await page.locator(WORK).first().waitFor({ state: "visible" });
+};
+
 export const SHOTS = [
   // console-tour.md, Sessions first; console.md
   { name: "sessions", path: "/chat/", ready: "#hard-stops", clip: column() },
   // console-tour.md, Tasks; console.md. At 1024 the board's four columns stand two by two.
   { name: "tasks", path: "/tasks/", ready: "#col-done", clip: column("#col-done") },
-  // console-tour.md, Sessions: a session's steps and the work beside them (the list is cut off at the left).
+  // console-tour.md, Sessions: a session's steps and the work beside them.
   {
     name: "session",
     path: "/chat/?id=chat-20261018T091500-a1b2c3",
     viewport: { width: 1240, height: 900 },
-    ready: 'main aside[aria-label="Work of this session"]',
-    clip: (page) => region(page, ["main section:has(> header)", 'main aside[aria-label="Work of this session"]'], { pad: 8, top: 108, bottom: 892 }),
+    ready: WORK_BUTTON,
+    act: showWork,
+    clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 108, bottom: 892 }),
   },
   // console-tour.md: a task open in Sessions.
   {
     name: "task",
     path: "/chat/?task=TASK-002",
     viewport: { width: 1280, height: 900 },
-    ready: 'main aside[aria-label="Work of this session"]',
-    clip: (page) => region(page, ["main section:has(> header)", 'main aside[aria-label="Work of this session"]'], { pad: 8, top: 108, bottom: 892 }),
+    ready: WORK_BUTTON,
+    act: showWork,
+    clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 108, bottom: 892 }),
   },
   // console-tour.md, A project's page
   { name: "project", path: "/project/?slug=demo-app", ready: "#goal", clip: column() },
@@ -169,8 +183,9 @@ export const SHOTS = [
 // a laptop. The site cuts them itself, at points measured on these pictures (HERO
 // and STORY in web/site/src/app/page.tsx), so a change to a page here moves those
 // points. The hero also has the Sessions page at twice the pixels, for a screen
-// that has them. On Sessions a proposed goal opens under its row; folded, the
-// decisions stand above the list of sessions, as they do on a laptop once read.
+// that has them. On Sessions the decisions start folded to one line (how many
+// wait, and Review); `fold` closes whatever stands open in them, should
+// anything, so the picture shows the page as it first opens.
 const fold = async (page) => {
   for (const row of await page.locator('#hard-stops [aria-expanded="true"]').all()) await row.click();
   await page.locator('#hard-stops [aria-expanded="true"]').first().waitFor({ state: "detached" });
@@ -180,7 +195,7 @@ export const SCREENS = [
   { ...SCREEN, name: "sessions", path: "/chat/", ready: "#hard-stops", act: fold },
   { ...SCREEN, name: "sessions-2x", path: "/chat/", ready: "#hard-stops", act: fold, scale: 2 },
   { ...SCREEN, name: "new-task", path: "/tasks/", ready: "#col-done", act: click("New task") },
-  { ...SCREEN, name: "task", path: "/chat/?task=TASK-002", ready: 'main aside[aria-label="Work of this session"]' },
+  { ...SCREEN, name: "task", path: "/chat/?task=TASK-002", ready: WORK_BUTTON, act: showWork },
   { ...SCREEN, name: "tasks", path: "/tasks/", ready: "#col-done" },
   { ...SCREEN, name: "runs", path: "/harness/", ready: "#runs-live" },
 ];

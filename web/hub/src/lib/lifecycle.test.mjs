@@ -136,3 +136,28 @@ test("phaseColumns puts the owner's waits first in each column", () => {
   assert.deepEqual(review.tasks.map((t) => t.task.id), ["T1", "T2", "T3"]);
   assert.equal(review.tasks[0].waits, "waits on you");
 });
+
+test("Done and Cancelled read in the page's order, so an older page adds below", () => {
+  const p = {
+    project: "demo",
+    // The hub lists a phase's tasks by id, the later one first.
+    phases: [
+      { phase: "build", label: "Build", gate: "", tasks: ["T9", "T8"] },
+      { phase: "done", label: "Done", gate: "", tasks: ["T7", "T5", "T4", "T2"] },
+      { phase: "cancelled", label: "Cancelled", gate: "", tasks: ["T6", "T3"] },
+    ],
+    tasks: ["T9", "T8", "T7", "T6", "T5", "T4", "T3", "T2"].map((task) => ({ task, phase: task > "T7" ? "build" : task === "T6" || task === "T3" ? "cancelled" : "done", waits_on: "nobody", note: "", rework: false })),
+  };
+  const t = (id) => ({ id, title: id });
+  const ids = (cols, phase) => cols.find((c) => c.phase === phase).tasks.map((x) => x.task.id);
+  // The page's list is newest change first: T2 finished last, then T7; T3 was cancelled after T6.
+  const page = ["T8", "T9", "T2", "T3", "T7", "T6"].map(t);
+  const first = phaseColumns(p, page);
+  assert.deepEqual(ids(first, "done"), ["T2", "T7"]);
+  assert.deepEqual(ids(first, "cancelled"), ["T3", "T6"]);
+  // The open phases keep the hub's order.
+  assert.deepEqual(ids(first, "build"), ["T9", "T8"]);
+  // The next page of finished tasks goes under the ones already there.
+  const more = phaseColumns(p, [...page, ...["T5", "T4"].map(t)]);
+  assert.deepEqual(ids(more, "done"), ["T2", "T7", "T5", "T4"]);
+});

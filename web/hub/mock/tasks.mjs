@@ -98,3 +98,65 @@ export function taskScenarios(payload, at, details = {}) {
     }),
   };
 }
+
+// ----- GET /tasks: the list, as crates/hive-hub/src/task_list.rs answers it -----
+// Newest change first (updated_at, then id, both descending, the id as plain
+// text); `status` is one task status or a group (active = not done and not
+// cancelled, closed = done or cancelled); `q` is one piece of text looked for in
+// the id, the title and the brief, whatever its case; `limit` (1 to 200) and
+// `before` (the `next_before` of the page before: "<updated_at>~<id>") page it.
+// `counts` names every status in the project's scope and nothing else moves it.
+
+export const TASK_STATUSES = ["open", "planned", "in_progress", "review", "done", "cancelled"];
+export const TASK_LIST_MAX = 200;
+
+const closedStatus = (s) => s === "done" || s === "cancelled";
+const newestFirst = (a, b) => (a.updated_at === b.updated_at ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.updated_at < b.updated_at ? 1 : -1);
+const refuse = (error, why, fix) => ({ status: 400, body: { error, why, fix } });
+
+/**
+ * `tasks` of GET /messages, as the hub answers it: the id, title and status
+ * of each task `messages` are about and of the one asked for with `task=`
+ * even before anybody wrote in it, inside `project` when one is named, by id.
+ */
+export function messageTasks(tasks, messages, project, task) {
+  const about = new Set(messages.map((m) => m.task_id).filter(Boolean));
+  if (task) about.add(task);
+  return tasks
+    .filter((t) => about.has(t.id) && (!project || t.project === project))
+    .map(({ id, title, status }) => ({ id, title, status }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** The answer to GET /tasks for `q` (URLSearchParams) over `tasks`: { status, body }. */
+export function taskList(tasks, q) {
+  const project = q.get("project") || "";
+  const status = q.get("status") || "";
+  if (status && status !== "active" && status !== "closed" && !TASK_STATUSES.includes(status))
+    return refuse("Invalid task status", "The requested status is not a task state.", "Use open, planned, in_progress, review, done or cancelled, or the groups active and closed.");
+  let limit = 0;
+  if (q.get("limit")) {
+    limit = Number(q.get("limit"));
+    if (!/^\d+$/.test(q.get("limit")) || limit < 1 || limit > TASK_LIST_MAX) return refuse("Invalid limit", "limit must be a positive integer within the supported range.", "Use a valid limit query parameter.");
+  }
+  let cursor = null;
+  if (q.get("before")) {
+    const cut = q.get("before").indexOf("~");
+    const at = cut < 0 ? "" : q.get("before").slice(0, cut);
+    const id = cut < 0 ? "" : q.get("before").slice(cut + 1);
+    if (!at || !id) return refuse("Invalid before", "before is the next_before of an earlier answer: a task's updated_at, a ~ and its id.", "Send next_before back unchanged, or leave before out for the first page.");
+    cursor = { updated_at: at, id };
+  }
+  const scope = tasks.filter((t) => !project || t.project === project);
+  const counts = Object.fromEntries(TASK_STATUSES.map((s) => [s, scope.filter((t) => t.status === s).length]));
+  const words = (q.get("q") || "").trim().toLowerCase();
+  const matching = scope
+    .filter((t) => !status || (status === "active" ? !closedStatus(t.status) : status === "closed" ? closedStatus(t.status) : t.status === status))
+    .filter((t) => !words || [t.id, t.title, t.brief || ""].some((x) => x.toLowerCase().includes(words)))
+    .sort(newestFirst);
+  const after = cursor ? matching.filter((t) => newestFirst(cursor, t) < 0) : matching;
+  const page = limit ? after.slice(0, limit) : after;
+  const has_more = page.length < after.length;
+  const last = page[page.length - 1];
+  return { status: 200, body: { tasks: page, counts, total: matching.length, has_more, next_before: has_more && last ? last.updated_at + "~" + last.id : null } };
+}

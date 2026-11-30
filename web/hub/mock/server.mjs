@@ -9,7 +9,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rosterScenarios } from "./roster.mjs";
-import { taskDetailScenario, taskScenarios, taskWorkFocus } from "./tasks.mjs";
+import { messageTasks, taskDetailScenario, taskList, taskScenarios, taskWorkFocus } from "./tasks.mjs";
 import { createJobRepairMock } from "./job-repair.mjs";
 import { createJobArtifactsMock } from "./job-artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
@@ -783,6 +783,9 @@ function freshen(path, body) {
     const out = { ...body };
     for (const k of Object.keys(out))
       if (Array.isArray(out[k])) out[k] = k === "projects" ? out[k].filter((p) => fresh.projects.has(p.slug)) : [];
+    // The task list also says how many tasks each status holds: none yet.
+    if (path === "tasks" && out.counts)
+      Object.assign(out, { counts: Object.fromEntries(Object.keys(out.counts).map((k) => [k, 0])), total: 0, has_more: false, next_before: null });
     return out;
   }
   return body;
@@ -4459,21 +4462,15 @@ async function handle(req, res) {
     return send(res, r.status, r.body);
   }
   if (segs[0] === "tasks" && segs.length === 1) {
-    const p = q.get("project");
-    const st = q.get("status");
     const details = Object.fromEntries(
       state.tasks.map((t) => [t.id, t._detail]),
     );
-    const tasks = taskScenarios(
-      {
-        tasks: state.tasks.filter(
-          (t) => (!p || t.project === p) && (!st || t.status === st),
-        ),
-      },
-      now(),
-      details,
-    ).tasks;
-    return send(res, 200, { tasks: tasks.map(strip) });
+    const r = taskList(
+      taskScenarios({ tasks: state.tasks }, now(), details).tasks,
+      q,
+    );
+    if (r.status !== 200) return send(res, r.status, r.body);
+    return send(res, 200, { ...r.body, tasks: r.body.tasks.map(strip) });
   }
   if (segs[0] === "tasks" && segs.length === 2 && segs[1] === "lifecycle") {
     const p = q.get("project");
@@ -4531,13 +4528,15 @@ async function handle(req, res) {
     const p = q.get("project");
     const t = q.get("task");
     const since = q.get("since");
+    const messages = state.messages.filter(
+      (m) =>
+        (!p || m.project === p) &&
+        (!t || m.task_id === t) &&
+        (!since || m.at > since),
+    );
     return send(res, 200, {
-      messages: state.messages.filter(
-        (m) =>
-          (!p || m.project === p) &&
-          (!t || m.task_id === t) &&
-          (!since || m.at > since),
-      ),
+      messages,
+      tasks: messageTasks(state.tasks, messages, p, t),
     });
   }
   if (segs[0] === "compute" && segs.length === 1)

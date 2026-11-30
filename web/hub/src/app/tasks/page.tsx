@@ -14,11 +14,12 @@ import { EmptyState, ErrorNotice, SkeletonPage, SkeletonRows } from "@/component
 import { SectionHeading } from "@/components/hive/section-heading";
 import { useViewMode } from "@/components/hive/view-toggle";
 import { PhasesView } from "@/components/tasks/lifecycle";
+import { FinishedTail, useFinishedTasks, type Finished } from "@/components/tasks/finished";
 import { TaskCard } from "@/components/tasks/task-card";
 import { NewTaskDialog } from "@/components/tasks/task-dialogs";
 import { TASK_COLUMNS } from "@/components/tasks/task-columns";
-import { COLUMN_LABEL, groupByColumn, matchesStatus, TASK_COLUMNS_ORDER, wantsNewTask, type TaskColumn } from "@/components/tasks/tasks-state";
-import { projectLabel, registeredProjects, taskProgress, TASK_STATUSES, type Org, type Task, type TasksPayload } from "@/lib/api";
+import { closedWord, COLUMN_LABEL, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, TASK_COLUMNS_ORDER, wantsNewTask, type TaskColumn } from "@/components/tasks/tasks-state";
+import { projectLabel, registeredProjects, taskProgress, TASK_STATUSES, tasksPath, type Org, type Task, type TasksPayload } from "@/lib/api";
 import { andList, plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
 import { statusWord } from "@/lib/words";
@@ -33,12 +34,20 @@ export default function TasksPage() {
   );
 }
 
-const isActive = (t: Task) => t.status !== "done" && t.status !== "cancelled";
+const NONE: Task[] = [];
+
+// How many finished tasks one request brings: ten under Open, where they
+// sit beside the live work (Show finished, a search), thirty once the
+// filter is Done, Cancelled or All. Show older asks for as many again.
+const finishedPage = (status: string) => (status === "active" ? 10 : 30);
 
 // The status filter keeps today's `status` search param (hrefs.tasks), so
 // links from the palette and other pages work unchanged: no param means
 // "active" (anything not closed); a status name; or "all". The board shows
-// every column whatever the filter; the list narrows to it.
+// every column whatever the filter; the list narrows to it. The page loads
+// the open tasks; done and cancelled ones come from the hub only when the
+// owner asks for them (tasks-state.ts finishedScope), newest first, a page
+// at a time.
 const STATUS_FILTERS: [string, string][] = [
   ["active", "Open"],
   ["review", statusWord("review")],
@@ -66,9 +75,9 @@ function useView(phases: boolean, setPhases: (on: boolean) => void): [View, (v: 
 }
 
 // One sentence on the list in view: how many are open and what needs you.
-function summary(scope: Task[]): string {
-  const active = scope.filter(isActive);
-  if (!scope.length) return "";
+// `active` is the open tasks; `any` says whether the project has a task at all.
+function summary(active: Task[], any: boolean): string {
+  if (!any) return "";
   if (!active.length) return "No open task right now. Everything you gave the agents is done or cancelled.";
   const review = active.filter((t) => t.status === "review").length;
   const working = active.filter((t) => taskProgress(t).working.length > 0).length;
@@ -77,11 +86,14 @@ function summary(scope: Task[]): string {
 }
 
 // A board column: its heading with the count, then the cards. "Asked you"
-// cards carry their marigold edge; the column itself stays quiet.
-function BoardColumn({ column, tasks, showProject, onOpen }: { column: TaskColumn; tasks: Task[]; showProject: boolean; onOpen: (t: Task) => void }) {
+// cards carry their marigold edge; the column itself stays quiet. `count`
+// is the column's own number when its cards are not all here (Done);
+// `empty` stands in for the "Nothing here." line (null leaves it out) and
+// `tail` follows the cards.
+function BoardColumn({ column, tasks, count, action, empty, tail, showProject, onOpen }: { column: TaskColumn; tasks: Task[]; count?: number; action?: React.ReactNode; empty?: React.ReactNode; tail?: React.ReactNode; showProject: boolean; onOpen: (t: Task) => void }) {
   return (
     <section aria-labelledby={"col-" + column} className="flex min-w-0 flex-col gap-3">
-      <SectionHeading as="h2" id={"col-" + column} count={tasks.length} className="mb-0">
+      <SectionHeading as="h2" id={"col-" + column} count={count ?? tasks.length} className="mb-0" action={action}>
         {COLUMN_LABEL[column]}
       </SectionHeading>
       {tasks.length ? (
@@ -90,11 +102,56 @@ function BoardColumn({ column, tasks, showProject, onOpen }: { column: TaskColum
             <TaskCard key={t.id} t={t} showProject={showProject} onOpen={onOpen} compact={column === "done"} />
           ))}
         </div>
+      ) : empty !== undefined ? (
+        empty
       ) : (
         <p className="rounded-lg border border-dashed px-3 py-4 text-center text-[13px] text-muted-foreground">{column === "review" ? "Nothing waits for you." : "Nothing here."}</p>
       )}
+      {tail}
     </section>
   );
+}
+
+// The Done column as the page opens: finished tasks only pile up, so they
+// stay with the hub until the owner asks for them.
+function FinishedHidden({ n, onShow }: { n: number; onShow: () => void }) {
+  return (
+    <div className="grid justify-items-center gap-2.5 rounded-lg border border-dashed px-3 py-4 text-center text-[13px] text-muted-foreground">
+      <p>{hiddenLine(n)}</p>
+      <Button size="sm" variant="outline" onClick={onShow}>
+        Show finished
+      </Button>
+    </div>
+  );
+}
+
+// The quiet button beside a heading that folds the finished tasks away again.
+function HideFinished({ onHide }: { onHide: () => void }) {
+  return (
+    <button type="button" onClick={onHide} aria-label="Hide finished tasks" className="rounded-sm text-[13px] text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+      Hide
+    </button>
+  );
+}
+
+// The Done column of the board: what the hub counts, the finished tasks
+// asked for so far, and the way to the older ones.
+function doneColumn({ status, counts, finished, searching, onShow, onHide }: { status: string; counts: TasksPayload["counts"] | undefined; finished: Finished; searching: boolean; onShow: () => void; onHide?: () => void }): { count?: number; action?: React.ReactNode; empty?: React.ReactNode; tail?: React.ReactNode } {
+  if (finished.asked) {
+    const scope = status === "all" ? "closed" : status === "cancelled" ? "cancelled" : "done";
+    return {
+      // The hub's number; while a search is on its way, the cards that are here.
+      count: finished.loading || finished.error ? countOf(counts, scope) : finished.fresh ? finished.total : undefined,
+      action: onHide ? <HideFinished onHide={onHide} /> : undefined,
+      // While they load, or failed to, the tail says so in the cards' place.
+      empty: finished.loading || finished.error ? null : undefined,
+      tail: <FinishedTail finished={finished} />,
+    };
+  }
+  // A narrower status (Planned, Asked you...) leaves the column empty, as it reads.
+  if (status !== "active" || searching) return {};
+  const n = countOf(counts, "done");
+  return n ? { count: n, empty: <FinishedHidden n={n} onShow={onShow} /> } : {};
 }
 
 function TasksScreen() {
@@ -141,25 +198,41 @@ function TasksScreen() {
       setParams({ new: null });
     }
   };
-  const q = useApi<TasksPayload>("tasks", { refresh: 10000 });
+  // The open tasks of the project in view, newest change first, with the
+  // hub's count per status: all the page needs until finished ones are asked for.
+  const q = useApi<TasksPayload>(tasksPath({ project, status: "active" }), { refresh: 10000 });
   const org = useApi<Org>("org", { refresh: 60000 });
+  // Show finished on the board and in Phases; folded again on Hide.
+  const [shown, setShown] = useState(false);
+  const finished = useFinishedTasks({ project, scope: finishedScope({ status, view, shown, text }), text, limit: finishedPage(status) });
   const projects = useMemo(() => (org.data ? registeredProjects(org.data).map((p) => ({ slug: p.slug, name: p.name })) : Array.from(new Set((q.data?.tasks ?? []).map((t) => t.project))).map((slug) => ({ slug, name: "" }))), [org.data, q.data]);
-  const all = useMemo(() => q.data?.tasks ?? [], [q.data]);
+  const open = q.data?.tasks ?? NONE;
   // Counts in the filter and the summary follow the project filter, so they
   // describe the list the owner is looking at rather than the whole org.
-  const scope = useMemo(() => (project ? all.filter((x) => x.project === project) : all), [all, project]);
-  const searched = useMemo(() => {
-    const t = text.trim().toLowerCase();
-    return scope.filter((x) => !t || x.title.toLowerCase().includes(t) || x.id.toLowerCase().includes(t) || (x.brief || "").toLowerCase().includes(t));
-  }, [scope, text]);
-  const rows = useMemo(() => searched.filter((x) => matchesStatus(x, status)), [searched, status]);
+  const counts = q.data?.counts;
+  const any = countOf(counts, "all") > 0;
+  const searched = useMemo(() => open.filter((x) => matchesText(x, text)), [open, text]);
+  // The open tasks and the finished ones asked for, as one list, newest first.
+  const withFinished = useMemo(() => mergePages([searched, finished.rows]), [searched, finished.rows]);
+  const rows = useMemo(() => {
+    if (status === "done" || status === "cancelled") return finished.rows;
+    if (status === "all") return withFinished;
+    return searched.filter((x) => matchesStatus(x, status));
+  }, [status, searched, finished.rows, withFinished]);
   // The board: "active" (the default) shows the four columns with every
-  // open task and the recent Done ones; a narrower status shows the same
-  // columns with only what matches, so the filter still means something.
-  const board = useMemo(() => groupByColumn(status === "active" ? searched.filter((x) => isActive(x) || x.status === "done").slice() : rows), [searched, rows, status]);
-  const by = (s: string) => (s === "all" ? scope.length : s === "active" ? scope.filter(isActive).length : scope.filter((x) => x.status === s).length);
-  const filtered = status !== "active" || Boolean(text.trim());
-  const empty = all.length ? (
+  // open task, and in Done the finished ones once asked for; a narrower
+  // status shows the same columns with only what matches, so the filter
+  // still means something.
+  const board = useMemo(() => groupByColumn(status === "active" ? withFinished : rows), [withFinished, rows, status]);
+  const by = (s: string) => countOf(counts, s);
+  const searching = Boolean(text.trim());
+  const filtered = status !== "active" || searching;
+  // Finished tasks on their way (or that failed to come) are not "no task".
+  const pending = finished.asked && (finished.loading || Boolean(finished.error) || !finished.fresh);
+  const done = doneColumn({ status, counts, finished, searching, onShow: () => setShown(true), onHide: shown && status === "active" && !searching ? () => setShown(false) : undefined });
+  // How many tasks the filter stands for, the finished ones not loaded yet included.
+  const matching = (status === "active" ? withFinished.length : rows.length) + (finished.asked ? Math.max(0, finished.total - finished.rows.length) : 0);
+  const empty = any ? (
     filtered ? (
       <>No task matches. Clear the search or pick another status.</>
     ) : (
@@ -168,14 +241,14 @@ function TasksScreen() {
   ) : (
     <>Nothing yet. Give the agents a task: pick the project and say what you want done. The project&apos;s lead agent splits it into steps and reports back in its session.</>
   );
-  const emptyTitle = all.length ? (filtered ? "No task matches" : "No open task") : "No tasks yet";
+  const emptyTitle = any ? (filtered ? "No task matches" : "No open task") : "No tasks yet";
   const emptyAction =
-    all.length && filtered ? undefined : (
+    any && filtered ? undefined : (
       <Button size="sm" onClick={() => setCreating(true)}>
         <PlusIcon /> New task
       </Button>
     );
-  const line = q.data ? summary(scope) : "The work you gave your agents";
+  const line = q.data ? summary(open, any) : "The work you gave your agents";
   const projectName = project ? projects.find((p) => p.slug === project) : undefined;
   return (
     <>
@@ -244,9 +317,9 @@ function TasksScreen() {
           <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input type="search" aria-label="Search tasks" placeholder="Search tasks" value={text} onChange={(e) => setText(e.target.value)} className="pl-8" />
         </span>
-        {q.data && filtered ? (
+        {q.data && filtered && !pending ? (
           <span className="ml-auto shrink-0 text-[13px] text-muted-foreground tnum max-sm:order-2" aria-live="polite">
-            {plural(rows.length, "task")}
+            {plural(matching, "task")}
           </span>
         ) : null}
       </div>
@@ -255,17 +328,30 @@ function TasksScreen() {
       ) : !q.data ? (
         <SkeletonRows n={8} />
       ) : view === "phases" ? (
-        <PhasesView project={project} tasks={status === "active" ? searched : rows} projects={projects.map((p) => ({ slug: p.slug, label: projectLabel(p) }))} onPick={(slug) => setParams({ project: slug })} />
-      ) : !rows.length && !(view === "board" && status === "active" && searched.length) ? (
+        <PhasesView
+          project={project}
+          tasks={status === "active" ? withFinished : rows}
+          projects={projects.map((p) => ({ slug: p.slug, label: projectLabel(p) }))}
+          onPick={(slug) => setParams({ project: slug })}
+          finished={finished}
+          finishedWord={status === "done" || status === "cancelled" ? undefined : closedWord(counts)}
+          whole={searching ? undefined : status === "active" || status === "all" ? ["done", "cancelled"] : status === "done" || status === "cancelled" ? [status] : undefined}
+          onShowFinished={status === "active" && !searching ? () => setShown(true) : undefined}
+          onHideFinished={shown && status === "active" && !searching ? () => setShown(false) : undefined}
+        />
+      ) : !rows.length && !pending && !(view === "board" && status === "active" && (withFinished.length || done.empty)) ? (
         <EmptyState icon={<ListIcon className="size-[18px]" />} title={emptyTitle} action={emptyAction}>
           {empty}
         </EmptyState>
       ) : view === "list" ? (
-        <DataTable columns={TASK_COLUMNS(!project)} rows={rows} rowKey={(t) => t.id} onRow={(t) => openTask(t.id)} initialSort="updated" caption="Tasks" className={cn("rounded-lg", "[&_td]:py-2 [&_tr]:h-11")} />
+        <div className="grid min-w-0 gap-3">
+          {rows.length ? <DataTable columns={TASK_COLUMNS(!project)} rows={rows} rowKey={(t) => t.id} onRow={(t) => openTask(t.id)} initialSort="updated" caption="Tasks" className={cn("rounded-lg", "[&_td]:py-2 [&_tr]:h-11")} /> : null}
+          <FinishedTail finished={finished} what={status === "all" ? closedWord(counts) : undefined} />
+        </div>
       ) : (
         <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Task board">
           {TASK_COLUMNS_ORDER.map((c) => (
-            <BoardColumn key={c} column={c} tasks={board[c]} showProject={!project} onOpen={(t) => openTask(t.id)} />
+            <BoardColumn key={c} column={c} tasks={board[c]} showProject={!project} onOpen={(t) => openTask(t.id)} {...(c === "done" ? done : {})} />
           ))}
         </div>
       )}

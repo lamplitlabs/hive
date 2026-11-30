@@ -311,41 +311,8 @@ impl Handler {
             return;
         }
         if parts.len() == 1 {
-            let mut query = format!("SELECT {ADDITION_TASK_COLUMNS}{ADDITION_TASK_FROM} WHERE 1=1");
-            let mut args = Vec::new();
-            let project = self.addition_project(r);
-            if !project.is_empty() {
-                query.push_str(" AND t.project=?");
-                args.push(SqlValue::Text(project));
-            }
-            let status = r.query("status");
-            if !status.is_empty() {
-                if !hive_tasks::STATUSES.contains(&status.as_str()) {
-                    write_error(
-                        w,
-                        400,
-                        "Invalid task status".to_string(),
-                        "The requested status is not a task state.".to_string(),
-                        "Use open, planned, in_progress, review, done, or cancelled.".to_string(),
-                    );
-                    return;
-                }
-                query.push_str(" AND t.status=?");
-                args.push(SqlValue::Text(status));
-            }
-            query.push_str(" ORDER BY t.priority DESC,t.created_at,t.id");
-            let mut tasks = match self.addition_rows(r, &query, args) {
-                Ok(v) => v,
-                Err(e) => {
-                    addition_failure(w, e.to_string());
-                    return;
-                }
-            };
-            if let Err(e) = self.addition_task_work(&mut tasks) {
-                addition_failure(w, e.to_string());
-                return;
-            }
-            write_json(w, 200, json!({"tasks": tasks}));
+            // The list, a scope and a page at a time: task_list.rs.
+            self.addition_task_list(w, r);
             return;
         }
         let task = match self.addition_task(r, &parts[1]) {
@@ -543,31 +510,58 @@ impl Handler {
             self.addition_message_write(w, r);
             return;
         }
-        let mut query = format!("SELECT {ADDITION_MESSAGE_COLUMNS} FROM messages WHERE 1=1");
+        let mut filter = String::from(" WHERE 1=1");
         let mut args = Vec::new();
         let project = self.addition_project(r);
         if !project.is_empty() {
-            query.push_str(" AND project=?");
-            args.push(SqlValue::Text(project));
+            filter.push_str(" AND project=?");
+            args.push(SqlValue::Text(project.clone()));
         }
         let task = r.query("task");
         if !task.is_empty() {
-            query.push_str(" AND task_id=?");
-            args.push(SqlValue::Text(task));
+            filter.push_str(" AND task_id=?");
+            args.push(SqlValue::Text(task.clone()));
         }
         let since = r.query("since");
         if !since.is_empty() {
-            query.push_str(" AND rowid>(SELECT rowid FROM messages WHERE id=?)");
+            filter.push_str(" AND rowid>(SELECT rowid FROM messages WHERE id=?)");
             args.push(SqlValue::Text(since));
         }
-        let messages = match self.addition_messages_rows(r, &(query + " ORDER BY rowid"), args) {
+        let messages = match self.addition_messages_rows(
+            r,
+            &format!("SELECT {ADDITION_MESSAGE_COLUMNS} FROM messages{filter} ORDER BY rowid"),
+            args.clone(),
+        ) {
             Ok(v) => v,
             Err(e) => {
                 addition_failure(w, e.to_string());
                 return;
             }
         };
-        let lead_work = match self.addition_lead_work(&self.addition_project(r)) {
+        // The tasks those messages are about, and the one asked for even
+        // before anybody wrote in it: the chat titles each part and knows
+        // whether it still takes an answer without loading the task list,
+        // which holds every task ever finished.
+        let mut about = format!(
+            "SELECT id,title,status FROM tasks WHERE (id IN (SELECT task_id FROM messages{filter})"
+        );
+        if !task.is_empty() {
+            about.push_str(" OR id=?");
+            args.push(SqlValue::Text(task));
+        }
+        about.push(')');
+        if !project.is_empty() {
+            about.push_str(" AND project=?");
+            args.push(SqlValue::Text(project.clone()));
+        }
+        let tasks = match self.addition_rows(r, &(about + " ORDER BY id"), args) {
+            Ok(v) => v,
+            Err(e) => {
+                addition_failure(w, e.to_string());
+                return;
+            }
+        };
+        let lead_work = match self.addition_lead_work(&project) {
             Ok(v) => v,
             Err(e) => {
                 addition_failure(w, e.to_string());
@@ -577,7 +571,7 @@ impl Handler {
         write_json(
             w,
             200,
-            json!({"messages": messages, "lead_work": lead_work}),
+            json!({"messages": messages, "tasks": tasks, "lead_work": lead_work}),
         );
     }
 
@@ -2899,6 +2893,85 @@ mod tests {
         for (i, message) in messages.iter().enumerate() {
             assert_eq!(message["body"], format!("Message {}", i + 10));
         }
+    }
+
+    #[test]
+    fn additions_messages_name_their_tasks() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        http::additions_project(&s, "two");
+        let new = |project: &str, title: &str| {
+            hive_tasks::new(&s.store, project, title, "What it needs", 0, "human")
+                .unwrap()
+                .id
+        };
+        let say = |project: &str, task: Option<&str>, body: &str| {
+            let task = task.map_or(String::new(), |id| format!(r#""task_id":"{id}","#));
+            let (status, result) = http::additions_request(
+                http::handler(&s),
+                "POST",
+                "/api/v1/messages",
+                &format!(r#"{{"project":"{project}",{task}"body":"{body}"}}"#),
+            );
+            assert!(status == 200 || status == 201, "{result:?}");
+            result["message"]["id"].as_str().unwrap().to_string()
+        };
+        let named = |path: &str| -> Vec<(String, String, String)> {
+            let (status, result) = http::additions_request(http::handler(&s), "GET", path, "");
+            assert_eq!(status, 200, "{path}: {result:?}");
+            arr(&result, "tasks")
+                .iter()
+                .map(|t| {
+                    assert_eq!(t.as_object().unwrap().len(), 3, "{path}: {t}");
+                    let field = |k: &str| t[k].as_str().unwrap().to_string();
+                    (field("id"), field("title"), field("status"))
+                })
+                .collect()
+        };
+        let row = |id: &str, title: &str, status: &str| {
+            (id.to_string(), title.to_string(), status.to_string())
+        };
+        let shipped = new("one", "Shipped long ago");
+        let open = new("one", "Still open");
+        let quiet = new("one", "Nobody wrote here");
+        let other = new("two", "Another project");
+        say("one", Some(&shipped), "First");
+        say("one", None, "About the whole project");
+        let mark = say("one", Some(&shipped), "Second");
+        say("one", Some(&open), "Third");
+        say("two", Some(&other), "Elsewhere");
+        for st in &hive_tasks::STATUSES[1..=4] {
+            hive_tasks::set_status(&s.store, &shipped, st, "one-lead").unwrap();
+        }
+        // Each task the messages are about, once, with its title and where
+        // it stands: a finished one too, and no task nobody wrote in.
+        assert_eq!(
+            named("/api/v1/messages?project=one"),
+            [
+                row(&shipped, "Shipped long ago", "done"),
+                row(&open, "Still open", "open"),
+            ]
+        );
+        // Only what the messages returned name.
+        assert_eq!(
+            named(&format!("/api/v1/messages?project=one&since={mark}")),
+            [row(&open, "Still open", "open")]
+        );
+        assert_eq!(
+            named(&format!("/api/v1/messages?project=one&task={open}")),
+            [row(&open, "Still open", "open")]
+        );
+        // The task asked for is named before anybody wrote in it...
+        assert_eq!(
+            named(&format!("/api/v1/messages?project=one&task={quiet}")),
+            [row(&quiet, "Nobody wrote here", "open")]
+        );
+        // ...but not through another project, and an id no task has names nothing.
+        assert!(named(&format!("/api/v1/messages?project=two&task={quiet}")).is_empty());
+        assert!(named("/api/v1/messages?project=one&task=TASK-999").is_empty());
+        // Every project at once names every project's tasks.
+        assert_eq!(named("/api/v1/messages").len(), 3);
     }
 
     #[test]

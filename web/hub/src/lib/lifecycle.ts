@@ -214,8 +214,12 @@ export interface PhaseColumn<T> {
 // page shows but the hub has not placed yet (filed after the read) waits
 // in Intake. Each column puts the owner's waits first, then the rest by who
 // they wait on (WAITS_ORDER); the hub's order, newest first, holds within.
+// Done and Cancelled read in the page's own order instead (the task that
+// changed last first), so the one finished last leads and an older page of
+// finished tasks adds below the ones on screen, never between them.
 export function phaseColumns<T extends { id: string }>(p: ProjectLifecycle | null | undefined, tasks: T[]): PhaseColumn<T>[] {
   const byId = new Map(tasks.map((t) => [t.id, t]));
+  const place = new Map(tasks.map((t, i) => [t.id, i]));
   const rows = new Map((p?.tasks ?? []).map((r) => [r.task, r]));
   const info = p?.phases;
   const placed = new Set<string>();
@@ -229,7 +233,8 @@ export function phaseColumns<T extends { id: string }>(p: ProjectLifecycle | nul
       const r = rows.get(id);
       list.push({ task, waits: waitsOnWord(r?.waits_on ?? ""), note: r?.note ?? "", rework: !!r?.rework });
     }
-    list.sort((a, b) => waitsRank(a.waits) - waitsRank(b.waits));
+    if (END_PHASES.includes(phase)) list.sort((a, b) => (place.get(a.task.id) ?? 0) - (place.get(b.task.id) ?? 0));
+    else list.sort((a, b) => waitsRank(a.waits) - waitsRank(b.waits));
     return { phase, label: phaseLabel(phase, info), gate: info?.find((x) => x.phase === phase)?.gate ?? "", tasks: list };
   });
   if (p) {

@@ -516,7 +516,9 @@ impl crate::server::Handler {
             order(&mut votes, &["date", "agent"]);
             row.insert("votes".into(), json!(votes));
         }
-        order(&mut d.amendments, &["date", "id"]);
+        // Newest first, the open ones ahead of the closed (the sort below
+        // is stable): the list only grows, and the page reads from the top.
+        order(&mut d.amendments, &["-date", "-id"]);
         d.amendments.sort_by(|a, b| {
             let ac = str_key(a, "status").starts_with("closed:");
             let bc = str_key(b, "status").starts_with("closed:");
@@ -1796,6 +1798,52 @@ mod tests {
             assert_eq!(votes[0]["classification"], "counted");
             assert_eq!(votes[0]["reason"], summary);
         }
+    }
+
+    #[test]
+    fn rule_changes_read_newest_first() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        http::additions_record(
+            &s,
+            "EVO-constitution",
+            "one",
+            "evolution",
+            "constitution",
+            "## Workflow\n\nRun one check.\n",
+        );
+        // Posts cannot be edited, so each is written through a store whose
+        // clock stands on its own day: the first one filed is the latest.
+        let mut ids = Vec::new();
+        for (agent, thread, day) in [
+            ("anna", "first", "2026-09-05T12:00:00Z"),
+            ("bert", "second", "2026-09-03T12:00:00Z"),
+            ("cleo", "third", "2026-09-04T12:00:00Z"),
+        ] {
+            let at = hive_store::Store::open(hive_store::Options {
+                home: s.store.home.clone(),
+                now: day.to_string(),
+                ..hive_store::Options::default()
+            })
+            .unwrap();
+            join(&at, agent);
+            let post = hive_board::create_post(&at, hive_board::PostInput {
+                kind: "amendment".into(),
+                project: "one".into(),
+                area: "governance".into(),
+                thread: thread.into(),
+                agent: agent.into(),
+                session: format!("s-{agent}"),
+                summary: format!("Change {thread}."),
+                body: "## Current text\n\n```\nRun one check.\n```\n\n## Proposed text\n\n```\nRun both checks.\n```\n".into(),
+                ..Default::default()
+            }).unwrap();
+            ids.push(post.id);
+        }
+        let data = http::handler(&s).snapshot("one", "").unwrap();
+        let got: Vec<String> = data.amendments.iter().map(|a| str_key(a, "id")).collect();
+        assert_eq!(got, vec![ids[0].clone(), ids[2].clone(), ids[1].clone()]);
     }
 
     #[test]

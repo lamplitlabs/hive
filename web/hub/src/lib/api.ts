@@ -2993,8 +2993,38 @@ export interface TaskActivity {
   now: string;
 }
 
+// GET /tasks (crates/hive-hub/src/task_list.rs): the rows newest change
+// first, and how many tasks each status holds in the project asked for,
+// whatever status, q, limit and before narrowed the rows to.
 export interface TasksPayload {
   tasks: Task[];
+  counts: Record<TaskStatus, number>;
+  total: number; // rows matching project, status and q, whatever the page
+  has_more: boolean;
+  next_before: string | null; // send back as `before` for the next page
+}
+
+// A status of the list route: one task status, or a group. `active` is
+// every status but done and cancelled; `closed` is those two.
+export type TaskScope = TaskStatus | "active" | "closed";
+
+// The list route's path. Nothing given asks for every task, which grows
+// with every task ever finished: a page asks for `active`, and for the
+// finished ones a page at a time when the owner wants them.
+export function tasksPath({
+  project,
+  status,
+  q,
+  limit,
+  before,
+}: {
+  project?: string | null;
+  status?: TaskScope | null;
+  q?: string | null;
+  limit?: number;
+  before?: string | null;
+} = {}): string {
+  return "tasks" + query({ project, status, q: q?.trim(), limit, before });
 }
 
 // Where work stands in the lifecycle of docs/sdlc.md (TASK-141). The phase
@@ -3221,8 +3251,19 @@ export function workReportsPath({ project, limit }: { project?: string | null; l
   return "reports" + query({ project, limit });
 }
 
+// A task as GET /messages names it: what the chat needs to title the part of
+// the conversation about it and to know whether it still takes an answer.
+export interface MessageTask {
+  id: string;
+  title: string;
+  status: TaskStatus;
+}
+
 export interface MessagesPayload {
   messages: Message[];
+  // The tasks those messages are about, and the one asked for with `task=`
+  // even before anybody wrote in it. An older hub omits it.
+  tasks?: MessageTask[];
   lead_work?: LeadWork | null;
 }
 

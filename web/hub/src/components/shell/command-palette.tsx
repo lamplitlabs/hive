@@ -53,9 +53,11 @@ import {
 import { hrefs, PROJECT_TABS, type ProjectCanonicalTab } from "@/lib/nav";
 import { CONNECT_PROVIDER_EVENT } from "@/lib/providers";
 import { useApi } from "@/lib/use-api";
+import { useDebounced } from "@/lib/use-debounced";
+import { paletteRecords, paletteTasks, PALETTE_FOUND } from "./palette-state";
 import { recordKindWord } from "@/lib/words";
 import { cn } from "@/lib/utils";
-import { projectLabel, type Org, type RecordsPayload, type TasksPayload } from "@/lib/api";
+import { projectLabel, tasksPath, type Org, type RecordsPayload, type TasksPayload } from "@/lib/api";
 
 const itemIcon = "size-4 text-muted-foreground";
 const groupStyle =
@@ -183,11 +185,38 @@ export function CommandPaletteHost() {
     error: recordsError,
     loading: recordsLoading,
   } = useApi<RecordsPayload>(open ? "records" : null, { refresh: false });
+  // The open tasks, newest change first: what a jump is most often to.
+  // Finished ones are not loaded; typed words look them up at the hub.
   const {
     data: tasks,
     error: tasksError,
     loading: tasksLoading,
-  } = useApi<TasksPayload>(open ? "tasks" : null, { refresh: false });
+  } = useApi<TasksPayload>(open ? tasksPath({ status: "active" }) : null, {
+    refresh: false,
+  });
+  const typed = query.trim();
+  const paused = useDebounced(typed, 200);
+  const { data: found } = useApi<TasksPayload>(
+    open && typed.length >= 2 && paused === typed
+      ? tasksPath({ q: typed, limit: PALETTE_FOUND })
+      : null,
+    { refresh: false },
+  );
+  const taskRows = useMemo(
+    () => paletteTasks(tasks?.tasks, found?.tasks),
+    [tasks, found],
+  );
+  // The hub also looks in a task's brief, which the list below does not
+  // show: what it found for the typed words stays listed whatever the
+  // palette's own filter makes of the title.
+  const foundKeys = useMemo(
+    () => new Set((found?.tasks ?? []).map((t) => t.project + ":" + t.id)),
+    [found],
+  );
+  const recordRows = useMemo(
+    () => paletteRecords(records?.records, typed),
+    [records, typed],
+  );
 
   // On close, back to whatever opened it, or to the trigger that is on screen.
   const wasOpen = useRef(false);
@@ -462,14 +491,17 @@ export function CommandPaletteHost() {
               </CommandGroup>
             </>
           ) : null}
-          {tasks?.tasks?.length ? (
+          {taskRows.length ? (
             <>
               <CommandSeparator />
               <CommandGroup heading="Tasks" className={groupStyle}>
-                {tasks.tasks.slice(0, 40).map((t) => (
+                {taskRows.map((t) => (
                   <CommandItem
                     key={t.project + ":" + t.id}
                     value={t.id + " " + t.title + " " + t.project}
+                    keywords={
+                      foundKeys.has(t.project + ":" + t.id) ? [typed] : undefined
+                    }
                     className={itemStyle}
                     onSelect={() => go(hrefs.task(t.id))}
                   >
@@ -486,11 +518,11 @@ export function CommandPaletteHost() {
               </CommandGroup>
             </>
           ) : null}
-          {records?.records?.length ? (
+          {recordRows.length ? (
             <>
               <CommandSeparator />
               <CommandGroup heading="Records" className={groupStyle}>
-                {records.records.slice(0, 60).map((r) => (
+                {recordRows.map((r) => (
                   <CommandItem
                     key={r.project + ":" + r.kind + ":" + r.id}
                     value={
