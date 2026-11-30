@@ -380,9 +380,13 @@ it on the board. A running chapter shows the typing dots and its last step's
 age and the feed follows the work live, so while an agent is at a step you
 watch it think and type; a finished one folds to a line (*cinder worked 11
 minutes: 12 commands, 4 files changed — finished*) you open when you want it.
-**Full run** on a chapter opens the whole harness session; the feed keeps the
-newest 400 lines and *Show everything* fetches the rest (`GET
-/api/v1/tasks/<id>/activity?limit=0`).
+**Full run** on a chapter opens the whole harness session; the feed loads the
+newest 400 lines, a poll asks only for what came since the newest one it holds
+(`?since=<line id>`, plus the lines that can still change), and *Show earlier*
+adds the 400 before the oldest (`?before=<line id>`) without moving the line
+you were reading. The lead chat (`GET /api/v1/messages`: the latest 100,
+`before=<id>` and `since=<id>` likewise) and a board thread's sheet (the latest
+50 posts, *Show earlier posts*) load the same way.
 
 Beside the conversation sit the steps, the brief, a **History** of its versions
 once you changed it, and the facts. Under the title a delivery line says where
@@ -775,8 +779,12 @@ waits on you this way reads **Stopped by a restart**.
 Everything is yours to script: `hive session list [--all]`, `hive session show
 <id>` and `hive session wake [--id <id>] <message>` (`hive chat` is the same command) print or do what the page shows, and `/api/v1/chat` (`GET` for the
 list - `conversations`, and `tasks` with each task's thread summed up and one
-entry per job with its latest harness session, the tasks in progress plus a
-week of finished ones, every one with `?all=1` - `POST` to start (`parent` with
+entry per job with its latest harness session: every open session and the
+tasks in progress whatever their age, plus a week of closed and finished ones,
+with `done_total` counting every closed session; `?closed=1` or `?archived=1`
+is a page of 50 of those, newest first (the closed ones from a week back), with `has_more` and `next_before` for
+`&before=`, the closed page with the finished tasks of its stretch - the
+list's *Show older* and *Show archived* add those pages under it) - `POST` to start (`parent` with
 a session's id makes a sub-session of it: 409 when there is no such
 session, refused when it is archived, two levels down or has eight open
 ones), `GET /chat/<id>?since=N&after=N` for the transcript and live steps past

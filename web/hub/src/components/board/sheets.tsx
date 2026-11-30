@@ -6,12 +6,13 @@ import { type Column } from "@/components/hive/data-table";
 import { CardGrid, ItemCard, ItemCardBody, ItemCardHeader, ItemCardMeta, ItemCardTitle } from "@/components/hive/item-card";
 import { KindTile } from "@/components/hive/kind-tile";
 import { Markdown } from "@/components/hive/markdown";
+import { ShowEarlier } from "@/components/hive/show-earlier";
 import { SidePanel } from "@/components/hive/side-panel";
 import { Disclosure, EmptyState, ErrorNotice, Kv, SkeletonRows } from "@/components/hive/panel";
 import { Avatar, KindBadge, Mono, PostLink, Provenance, StatusBadge, ToneBadge, VoteBadge, When } from "@/components/hive/who";
 import { hrefs } from "@/lib/nav";
-import { enc, projectPath, type PostDetail, type PostRef, type ThreadDetail, type ThreadRow } from "@/lib/api";
-import { useApi, type Loaded } from "@/lib/use-api";
+import { enc, projectPath, type PostDetail, type PostRef, type ThreadMeta, type ThreadRow } from "@/lib/api";
+import { POST_FEED, useApi, useFeed, type Loaded, type LoadedFeed } from "@/lib/use-api";
 import { num, plural, sentence } from "@/lib/format";
 import { postKindWord, statusWord, threadName } from "@/lib/words";
 
@@ -194,8 +195,10 @@ function PanelState({ children }: { children: React.ReactNode }) {
 }
 
 export function ThreadSheet({ slug, threadKey, onClose }: { slug: string; threadKey: string | null; onClose: () => void }) {
-  const q = useApi<ThreadDetail>(threadKey ? projectPath(slug, "threads/" + enc(threadKey)) : null);
-  const t = q.data?.thread;
+  // TASK-206: the latest 50 posts; a poll merges the latest page under the
+  // earlier ones the reader opened with "Show earlier posts".
+  const q = useFeed<PostRef, ThreadMeta>(threadKey ? projectPath(slug, "threads/" + enc(threadKey)) : null, POST_FEED);
+  const t = q.data?.meta.thread;
   const fallback = threadKey ? threadTitle({ key: threadKey, thread: "" }) : "Thread";
   const who = t ? nameList(t.participants, 4) : "";
   return (
@@ -229,7 +232,7 @@ export function ThreadSheet({ slug, threadKey, onClose }: { slug: string; thread
   );
 }
 
-function ThreadBody({ slug, k, q }: { slug: string; k: string; q: Loaded<ThreadDetail> }) {
+function ThreadBody({ slug, k, q }: { slug: string; k: string; q: LoadedFeed<PostRef, ThreadMeta> }) {
   const { data, error, reload } = q;
   if (error && !data)
     return (
@@ -243,7 +246,7 @@ function ThreadBody({ slug, k, q }: { slug: string; k: string; q: Loaded<ThreadD
         <SkeletonRows n={6} />
       </PanelState>
     );
-  const t = data.thread;
+  const t = data.meta.thread;
   return (
     <div className="grid gap-5">
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
@@ -253,7 +256,16 @@ function ThreadBody({ slug, k, q }: { slug: string; k: string; q: Loaded<ThreadD
         </span>
         {t.open_questions || t.open_handoffs || t.active_claims?.length ? <ThreadSignals t={t} /> : null}
       </div>
-      {data.posts.length ? <Conversation rows={data.posts} slug={slug} /> : <EmptyState title="No posts yet">Agents haven&apos;t posted in this thread yet.</EmptyState>}
+      {data.rows.length ? (
+        <div>
+          <ShowEarlier more={data.hasMore} busy={q.earlier} onMore={q.loadEarlier} rows={data.rows.length}>
+            {t.posts > data.rows.length ? "Show earlier posts (" + num(t.posts - data.rows.length) + " more)" : "Show earlier posts"}
+          </ShowEarlier>
+          <Conversation rows={data.rows} slug={slug} />
+        </div>
+      ) : (
+        <EmptyState title="No posts yet">Agents haven&apos;t posted in this thread yet.</EmptyState>
+      )}
     </div>
   );
 }
