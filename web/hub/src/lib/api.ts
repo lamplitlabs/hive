@@ -3364,7 +3364,12 @@ export interface Pairing {
 }
 
 export interface Compute {
+  // The requests that still matter: pending, live (approved, provisioning, ready) and the
+  // ones a limit refused that wait for an answer (TASK-204). The settled ones are counted in
+  // past_total / past_failed and come a page at a time from compute?past=1 (ComputePastPage).
   requests: ComputeRequest[];
+  past_total?: number;
+  past_failed?: number;
   executors: Executor[];
   caps: ComputeCaps;
   pairings?: Pairing[];
@@ -3374,6 +3379,17 @@ export interface Compute {
   devices?: HandDevice[];
   // Requests a limit refused today and nobody answered: a limit change offers to rent them.
   refused_today?: string[];
+}
+
+// GET compute?past=1&limit=N&before=CURSOR: settled requests, newest first; next_before is
+// the cursor of the next page while has_more.
+export interface ComputePastPage {
+  requests: ComputeRequest[];
+  has_more: boolean;
+  next_before: string | null;
+  limit: number;
+  past_total: number;
+  past_failed: number;
 }
 
 export interface HandDevice {

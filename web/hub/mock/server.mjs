@@ -14,6 +14,7 @@ import { createJobRepairMock } from "./job-repair.mjs";
 import { createJobArtifactsMock } from "./job-artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
 import { createCodeDeliveryMock } from "./code-deliveries.mjs";
+import { computeList } from "./compute.mjs";
 import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createAutomationsMock } from "./automations.mjs";
@@ -783,6 +784,8 @@ function freshen(path, body) {
     const out = { ...body };
     for (const k of Object.keys(out))
       if (Array.isArray(out[k])) out[k] = k === "projects" ? out[k].filter((p) => fresh.projects.has(p.slug)) : [];
+    // compute's counts of past requests (TASK-204) go with the emptied rows.
+    if ("past_total" in out) Object.assign(out, { past_total: 0, past_failed: 0 }, "has_more" in out ? { has_more: false, next_before: null } : {});
     return out;
   }
   return body;
@@ -4540,11 +4543,18 @@ async function handle(req, res) {
       ),
     });
   }
-  if (segs[0] === "compute" && segs.length === 1)
+  // TASK-204: what still matters plus the past counts, or with past=1 a page of the past ones
+  // (mock/compute.mjs, as crates/hive-hub/src/compute_list.rs). Removed machines are left out.
+  if (segs[0] === "compute" && segs.length === 1) {
+    const listed = computeList(state.compute.requests, q, q.get("project") || "");
+    if (listed.status !== 200 || "has_more" in listed.body) return send(res, listed.status, listed.body);
     return send(res, 200, {
       ...state.compute,
+      ...listed.body,
+      executors: (state.compute.executors ?? []).filter((e) => e.status !== "removed"),
       refused_today: state.compute.requests.filter((r) => r.limit_hit && (r.updated_at || "").slice(0, 10) === now().slice(0, 10)).map((r) => r.id),
     });
+  }
   // TASK-165: what the owner reads before renting.
   if (segs[0] === "compute" && segs[1] === "preview" && segs.length === 2)
     return send(res, 200, mockRentalPreview(q.get("project") || "", Number(q.get("hours")) || 4));
