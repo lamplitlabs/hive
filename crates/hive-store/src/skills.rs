@@ -334,6 +334,31 @@ impl Store {
         Ok(rows)
     }
 
+    /// [`Store::skills`] without the bodies: every field but `body`, which is
+    /// left empty and never read. The console's list shows names and
+    /// descriptions and reads a body only when a skill is opened
+    /// (TASK-207: the bodies were 380 KB of a 461 KB list).
+    pub fn skill_list(&self, project: &str) -> Result<Vec<Skill>> {
+        let conn = self.conn()?;
+        let project = project.trim();
+        let cols = COLS.replace("body,", "'' AS body,");
+        let sql = if project.is_empty() {
+            format!("SELECT {cols} FROM skills ORDER BY project <> '', project, name")
+        } else {
+            format!(
+                "SELECT {cols} FROM skills WHERE project IN ('', ?1) ORDER BY project <> '', name"
+            )
+        };
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = if project.is_empty() {
+            stmt.query_map([], scan)?.collect::<rusqlite::Result<_>>()?
+        } else {
+            stmt.query_map([project], scan)?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        Ok(rows)
+    }
+
     /// The enabled skills a worker in `project` reads: global ones and the
     /// project's own, in name order.
     pub fn skills_for(&self, project: &str) -> Result<Vec<Skill>> {
@@ -517,6 +542,36 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
+    }
+
+    /// The console's list is `skills` without the bodies, in the same order
+    /// and scope; the body stays readable one skill at a time.
+    #[test]
+    fn skill_list_leaves_the_bodies_out() {
+        let (_h, s) = new_store();
+        s.add_skill("human", input("zeta", "")).unwrap();
+        s.add_skill("human", input("alpha", "demo")).unwrap();
+        for project in ["", "demo"] {
+            let full = s.skills(project).unwrap();
+            let slim = s.skill_list(project).unwrap();
+            assert_eq!(
+                slim.iter().map(|k| &k.name).collect::<Vec<_>>(),
+                full.iter().map(|k| &k.name).collect::<Vec<_>>(),
+                "same rows, same order for {project:?}"
+            );
+            for (k, f) in slim.iter().zip(&full) {
+                assert!(k.body.is_empty(), "{k:?}");
+                assert!(!f.body.is_empty());
+                assert_eq!(
+                    Skill {
+                        body: f.body.clone(),
+                        ..k.clone()
+                    },
+                    *f
+                );
+            }
+        }
+        assert!(!s.skill_by_id("SKILL-001").unwrap().body.is_empty());
     }
 
     #[test]

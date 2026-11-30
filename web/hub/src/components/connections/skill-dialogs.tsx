@@ -37,7 +37,7 @@ export function SkillDialog({ open, onOpenChange, skill, project, initial }: { o
   if (skill)
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-2xl">{open ? <SkillFormBody skill={skill} project={project ?? ""} close={() => onOpenChange(false)} /> : null}</DialogContent>
+        <DialogContent className="sm:max-w-2xl">{open ? <SkillEditLoader skill={skill} project={project ?? ""} close={() => onOpenChange(false)} /> : null}</DialogContent>
       </Dialog>
     );
   return (
@@ -354,6 +354,28 @@ function SkillFields({ f, set, slugs }: { f: SkillForm; set: <K extends keyof Sk
   );
 }
 
+// The skills list leaves the bodies out (TASK-207), so a dialog that shows
+// or edits one reads the whole skill first.
+function useFullSkill(skill: Skill | null): { full: Skill | null; error: string } {
+  const { data, error } = useApi<{ skill: Skill }>(skill ? "skills/" + encodeURIComponent(skill.id) : null, { refresh: false });
+  const full = data?.skill && skill && data.skill.id === skill.id ? data.skill : null;
+  return { full, error };
+}
+
+function SkillEditLoader({ skill, project, close }: { skill: Skill; project: string; close: () => void }) {
+  const { full, error } = useFullSkill(skill);
+  if (full) return <SkillFormBody skill={full} project={project} close={close} />;
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Edit {skill.name}</DialogTitle>
+        <DialogDescription>{error ? "Couldn't read this skill: " + error : "Reading the skill…"}</DialogDescription>
+      </DialogHeader>
+      {error ? null : <Loader2Icon className="mx-auto size-5 animate-spin text-muted-foreground" aria-label="Loading" />}
+    </>
+  );
+}
+
 function SkillFormBody({ skill, project, close }: { skill: Skill; project: string; close: () => void }) {
   const { data: projects } = useApi<ProjectsPayload>("projects", { refresh: false });
   const [f, setF] = useState<SkillForm>(() => (skill ? formFromSkill(skill) : { ...EMPTY_SKILL_FORM, project }));
@@ -419,6 +441,7 @@ function SkillFormBody({ skill, project, close }: { skill: Skill; project: strin
 
 // The body as an agent reads it, with the facts the brief does not carry.
 export function SkillViewDialog({ skill, onOpenChange, onEdit }: { skill: Skill | null; onOpenChange: (o: boolean) => void; onEdit?: (k: Skill) => void }) {
+  const { full, error } = useFullSkill(skill);
   return (
     <Dialog open={!!skill} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
@@ -440,7 +463,15 @@ export function SkillViewDialog({ skill, onOpenChange, onEdit }: { skill: Skill 
               </span>
             </div>
             <div className="rounded-lg border px-4 py-3">
-              <Markdown source={skill.body} />
+              {full ? (
+                <Markdown source={full.body} />
+              ) : error ? (
+                <p className="text-sm text-muted-foreground">Couldn&apos;t read this skill: {error}</p>
+              ) : (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2Icon className="size-4 animate-spin" /> Reading the skill…
+                </p>
+              )}
             </div>
             <p className="text-xs text-muted-foreground">
               Agents read it with <Mono>hive skill show {skill.name}</Mono>; each read is counted.

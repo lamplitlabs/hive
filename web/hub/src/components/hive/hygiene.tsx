@@ -12,6 +12,7 @@ import { statusWord, loadFailed } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import type { AgentCleanup, BackupStatus, Hygiene, Leftover, StoreEvent, SweptItem } from "@/lib/api";
 import { RunnersSection } from "./runners";
+import { agentsText, stuckLeftovers } from "./hygiene-state";
 
 // The cleaning events the hygiene route serves; a live one of these refreshes the panel.
 const CLEANING = new Set(["daemon.sweep", "worktree.swept", "land.swept", "agent.cleanup"]);
@@ -241,8 +242,7 @@ export function HygienePanel({ project, limit = 30, heading = true }: { project?
   const removedText = project ? countsText(countsOf(removed)) : countsText(sweep?.removed);
   const removedBytes = project ? removed.reduce((n, it) => n + (it.bytes || 0), 0) : (sweep?.bytes ?? 0);
   const heldText = project ? countsText(countsOf(held)) : countsText(sweep?.held);
-  const messy = h.agents.filter((a) => a.left > 0);
-  const stuck = messy.reduce((n, a) => n + Math.max(0, a.left - a.removed), 0);
+  const stuck = stuckLeftovers(h);
   const off = h.settings.sweep === "off";
   const summary = !held.length && !stuck ? "Nothing left behind." : [held.length ? plural(held.length, "leftover") + " kept for now, each for a reason." : "", stuck ? plural(stuck, "leftover") + " the runner couldn't remove." : ""].filter(Boolean).join(" ");
   const status = (
@@ -258,16 +258,7 @@ export function HygienePanel({ project, limit = 30, heading = true }: { project?
       </Link>
     </span>
   );
-  const agentsText = h.agents.length
-    ? plural(
-        h.agents.reduce((n, a) => n + a.runs, 0),
-        "run",
-      ) +
-      " ended in the last " +
-      plural(h.agent_days, "day") +
-      ". " +
-      (messy.length ? messy.map((a) => a.agent + " left " + plural(a.left, "worktree") + " behind" + (a.removed ? " (the runner removed " + num(a.removed) + (a.bytes ? ", " + sizeText(a.bytes) : "") + ")" : "")).join("; ") + "." : "Every agent cleaned up after itself.")
-    : "No run has ended in the last " + plural(h.agent_days, "day") + ".";
+  const agentsLine = agentsText(h);
   return (
     <Panel title={title} icon={BrushCleaningIcon} actions={heading ? status : undefined}>
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3">
@@ -318,7 +309,7 @@ export function HygienePanel({ project, limit = 30, heading = true }: { project?
                     ] as [React.ReactNode, React.ReactNode],
                   ]
                 : []),
-              ["Agents", agentsText],
+              ["Agents", agentsLine],
             ]}
           />
           <HeldList items={held} />

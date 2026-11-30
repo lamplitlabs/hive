@@ -11,6 +11,7 @@ import {
   matchesReport,
   orderEvidence,
   reportsEmpty,
+  reportsPage,
   reportsSummary,
   taskBadge,
   taskLine,
@@ -160,4 +161,13 @@ test("the empty state tells no work apart from no match", () => {
   const some = { ...empty, reports: [task([])] };
   assert.equal(reportsEmpty(some, 1), null);
   assert.equal(reportsEmpty(some, 0).title, "No reports match");
+});
+
+test("the reports pager names the page and offers older rows only with a cursor", () => {
+  const page = (has_more, next_before, n = 30) => ({ scope: { project: "", limit: 30, total: 75, has_more, next_before }, reports: Array.from({ length: n }, () => ({})) });
+  assert.deepEqual(reportsPage(page(true, "2026-01-02T00:00:00Z|TASK-9"), 1), { line: "Latest reports: 30 of 75 shown.", canOlder: true });
+  assert.deepEqual(reportsPage(page(false, null, 15), 3), { line: "Older reports, page 3: 15 of 75 shown.", canOlder: false });
+  // An older hub answers has_more without a cursor: nothing to page to.
+  assert.equal(reportsPage(page(true, undefined), 1).canOlder, false);
+  assert.equal(workReportsPath({ limit: 30, before: "2026-01-02T00:00:00Z|TASK-9" }), "reports?limit=30&before=2026-01-02T00%3A00%3A00Z%7CTASK-9");
 });

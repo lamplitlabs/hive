@@ -18,6 +18,7 @@ import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createAutomationsMock } from "./automations.mjs";
 import { funnelOf } from "./funnel.mjs";
+import { archivePage, archiveView } from "./evolution.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 
 // MOCK_API names another folder of fixtures with the same layout: the console's
@@ -695,6 +696,7 @@ function evolutionView(slug, d, suggestions = []) {
   const h = state.heldout;
   const p = state.projects.find((x) => x.slug === slug);
   const out = { ...d, funnel: funnelOf(suggestions) };
+  if (d.archive) out.archive = archiveView(d.archive);
   // ADR-046: the record refs on the registry row move with the console's adopt / discard / draft-job writes; the documents follow them.
   for (const what of ["constitution", "evaluators"]) {
     const doc = d[what];
@@ -4377,6 +4379,16 @@ async function handle(req, res) {
       },
     });
   }
+  // Older experiments (TASK-207): ?before=<at>|<id> from next_before.
+  if (segs[0] === "projects" && segs.length === 4 && segs[2] === "evolution" && segs[3] === "archive") {
+    const d = await fixture("projects/" + segs[1] + "/evolution");
+    if (d === null)
+      return fail(res, 404, "not found", "no fixture for " + url.pathname, "add mock/api/projects/" + segs[1] + "/evolution.json");
+    const page = archivePage((d.archive && d.archive.rows) || [], q.get("before") || "");
+    if (page === null)
+      return fail(res, 400, "invalid before", "before must be the next_before cursor of an earlier page (<at>|<id>).", "Use the next_before value the last page returned.");
+    return send(res, 200, page);
+  }
   if (segs[0] === "projects" && segs.length === 3 && segs[2] === "evolution") {
     const d = await fixture("projects/" + segs[1] + "/evolution");
     if (d === null)
@@ -4797,8 +4809,14 @@ async function handle(req, res) {
   }
   if (segs[0] === "skills") {
     if (segs.length === 1)
+      // The list leaves each body out, as the hub does (TASK-207); a
+      // dialog reads skills/<id> for it.
       return send(res, 200, {
-        skills: scoped(state.skills, q.get("project") || ""),
+        skills: scoped(state.skills, q.get("project") || "").map((k) => {
+          const rest = { ...k };
+          delete rest.body;
+          return rest;
+        }),
       });
     if (segs.length === 2) {
       const skill = state.skills.find(
