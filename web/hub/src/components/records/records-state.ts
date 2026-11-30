@@ -59,6 +59,20 @@ export function groupRecords<T extends Groupable>(rows: T[]): { group: RecordGro
   return out;
 }
 
+// A kind's group shows its 20 newest records until the owner asks for all
+// (TASK-207): 900 records rendered at once made the page slow to draw. The
+// decisions that wait on the owner are never folded, and the record open
+// in the side panel stays in sight.
+export const GROUP_CAP = 20;
+
+export function cappedRows<T extends { id: string }>(rows: T[], waiting: boolean, all: boolean, activeId?: string | null): { shown: T[]; hidden: number } {
+  if (waiting || all || rows.length <= GROUP_CAP) return { shown: rows, hidden: 0 };
+  const shown = rows.slice(0, GROUP_CAP);
+  const active = activeId ? rows.findIndex((r) => r.id === activeId) : -1;
+  if (active >= GROUP_CAP) shown.push(rows[active]!);
+  return { shown, hidden: rows.length - shown.length };
+}
+
 // The contents of a record: its h2 and h3 headings in order, with the id
 // the rendered heading gets (`slugify`) so the list can scroll to it.
 // Fenced code is skipped so a `# comment` in a shell block is not a heading.

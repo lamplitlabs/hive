@@ -46,7 +46,11 @@ pub struct ReportsScope {
     pub limit: i64,
     /// How many done tasks there are in scope.
     pub total: i64,
+    /// Whether done tasks older than this page remain.
     pub has_more: bool,
+    /// The `before` cursor of the next older page (`<done_at>|<id>` of this
+    /// page's last task), `None` on the last page.
+    pub next_before: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -158,7 +162,19 @@ impl Handler {
         if !ok {
             return;
         }
-        match work_reports(store, &project, limit) {
+        let before = r.query("before");
+        if !before.is_empty() && report_cursor(&before).is_none() {
+            crate::write_error(
+                w,
+                400,
+                "Invalid before".to_string(),
+                "before must be the next_before cursor of an earlier page (<done_at>|<task id>)."
+                    .to_string(),
+                "Use the next_before value the last page returned.".to_string(),
+            );
+            return;
+        }
+        match work_reports(store, &project, limit, &before) {
             Ok(payload) => match serde_json::to_value(&payload) {
                 Ok(v) => crate::write_json(w, 200, v),
                 Err(err) => crate::addition_failure(w, anyhow::anyhow!(err)),
@@ -168,12 +184,21 @@ impl Handler {
     }
 }
 
+/// A `before` cursor as its parts: the done time and the task id of the
+/// last task on the newer page. `None` when it is not one.
+fn report_cursor(cursor: &str) -> Option<(&str, &str)> {
+    let (at, id) = cursor.rsplit_once('|')?;
+    (!at.is_empty() && !id.is_empty()).then_some((at, id))
+}
+
 /// The done tasks in scope, newest first, with their jobs' landings,
-/// releases and evidence.
+/// releases and evidence: one page of `limit`, older than `before` (the
+/// `next_before` of the newer page) when it is set.
 pub fn work_reports(
     store: &hive_store::Store,
     project: &str,
     limit: i64,
+    before: &str,
 ) -> anyhow::Result<ReportsPayload> {
     let limit = limit.clamp(1, REPORTS_MAX_LIMIT);
     let conn = store.conn()?;
@@ -182,7 +207,15 @@ pub fn work_reports(
         [project],
         |r| r.get(0),
     )?;
-    let mut tasks = done_tasks(&conn, project, limit)?;
+    let (before_at, before_id) = report_cursor(before).unwrap_or_default();
+    let mut tasks = done_tasks(&conn, project, limit + 1, before_at, before_id)?;
+    let has_more = tasks.len() as i64 > limit;
+    tasks.truncate(limit as usize);
+    let next_before = if has_more {
+        tasks.last().map(|(t, _)| format!("{}|{}", t.done_at, t.id))
+    } else {
+        None
+    };
     let landings = landing_index(&conn, project)?;
     for (task, lead_job) in &mut tasks {
         task.jobs = task_jobs(&conn, store, task, lead_job, &landings)?;
@@ -194,25 +227,30 @@ pub fn work_reports(
             project: project.to_string(),
             limit,
             total,
-            has_more: total > reports.len() as i64,
+            has_more,
+            next_before,
         },
         reports,
     })
 }
 
-/// The done tasks, newest first, each with the job its lead queued.
+/// The done tasks, newest first, each with the job its lead queued; past
+/// the cursor (`before_at`, `before_id`) when it is set.
 fn done_tasks(
     conn: &Connection,
     project: &str,
     limit: i64,
+    before_at: &str,
+    before_id: &str,
 ) -> anyhow::Result<Vec<(TaskReport, String)>> {
     let mut stmt = conn.prepare(
         "SELECT t.id, t.project, t.title, rv.brief, t.priority, t.created_by, t.created_at, t.updated_at, t.job_id
          FROM tasks t LEFT JOIN task_revisions rv ON rv.task_id = t.id AND rv.rev = t.current_rev
          WHERE t.status = 'done' AND (?1 = '' OR t.project = ?1)
+           AND (?3 = '' OR t.updated_at < ?3 OR (t.updated_at = ?3 AND t.id < ?4))
          ORDER BY t.updated_at DESC, t.id DESC LIMIT ?2",
     )?;
-    let rows = stmt.query_map(params![project, limit], |r| {
+    let rows = stmt.query_map(params![project, limit, before_at, before_id], |r| {
         Ok((
             TaskReport {
                 id: r.get(0)?,
@@ -699,6 +737,8 @@ mod tests {
         assert_eq!(body["reports"].as_array().unwrap().len(), 1);
 
         for (path, want) in [
+            ("/api/v1/reports?before=nocursor", 400),
+            ("/api/v1/reports?before=%7CTASK-1", 400),
             ("/api/v1/reports?project=nope", 404),
             ("/api/v1/reports?limit=0", 400),
             ("/api/v1/reports?limit=999", 400),
@@ -710,5 +750,84 @@ mod tests {
         let (status, _) =
             http::additions_request(http::handler(&s), "POST", "/api/v1/reports", "{}");
         assert_eq!(status, 405);
+    }
+
+    /// `before` walks every done task a page at a time, newest first, ties on
+    /// the done time broken by id, with no task twice and none left out;
+    /// the last page has no `next_before`.
+    #[test]
+    fn reports_page_older_with_before() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        let mut want = Vec::new();
+        for (title, at) in [
+            ("a", "2026-01-01T00:00:00Z"),
+            ("b", "2026-01-02T00:00:00Z"),
+            ("c", "2026-01-02T00:00:00Z"),
+            ("d", "2026-01-02T00:00:00Z"),
+            ("e", "2026-01-03T00:00:00Z"),
+        ] {
+            let t = hive_tasks::new(&s, "one", title, "brief", 0, "human").unwrap();
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ?",
+                    [at, t.id.as_str()],
+                )
+                .unwrap();
+            want.push((at.to_string(), t.id));
+        }
+        let open = hive_tasks::new(&s, "one", "open", "brief", 0, "human").unwrap();
+        want.sort_by(|a, b| b.cmp(a));
+        let want: Vec<String> = want.into_iter().map(|(_, id)| id).collect();
+
+        let mut seen = Vec::new();
+        let mut path = "/api/v1/reports?project=one&limit=2".to_string();
+        for page in 0.. {
+            let (status, body) = http::additions_request(http::handler(&s), "GET", &path, "");
+            assert_eq!(status, 200, "{body:?}");
+            assert_eq!(body["scope"]["total"], 5, "the total is every done task");
+            let rows = body["reports"].as_array().unwrap();
+            assert!(rows.len() <= 2, "a page holds at most limit tasks");
+            seen.extend(rows.iter().map(|r| r["id"].as_str().unwrap().to_string()));
+            match body["scope"]["next_before"].as_str() {
+                Some(cursor) => {
+                    assert_eq!(body["scope"]["has_more"], true);
+                    let last = rows.last().unwrap();
+                    assert_eq!(
+                        cursor,
+                        format!(
+                            "{}|{}",
+                            last["done_at"].as_str().unwrap(),
+                            last["id"].as_str().unwrap()
+                        )
+                    );
+                    path = format!(
+                        "/api/v1/reports?project=one&limit=2&before={}",
+                        cursor.replace('|', "%7C").replace(':', "%3A")
+                    );
+                }
+                None => {
+                    assert_eq!(body["scope"]["has_more"], false);
+                    assert!(body["scope"]["next_before"].is_null());
+                    assert_eq!(page, 2, "five tasks are three pages of two");
+                    break;
+                }
+            }
+        }
+        assert_eq!(seen, want, "newest first, every done task once");
+        assert!(!seen.contains(&open.id), "an open task is no report");
+
+        // A page that ends exactly on the last task says there is no more.
+        let (_, body) = http::additions_request(
+            http::handler(&s),
+            "GET",
+            "/api/v1/reports?project=one&limit=5",
+            "",
+        );
+        assert_eq!(body["reports"].as_array().unwrap().len(), 5);
+        assert_eq!(body["scope"]["has_more"], false);
+        assert!(body["scope"]["next_before"].is_null());
     }
 }

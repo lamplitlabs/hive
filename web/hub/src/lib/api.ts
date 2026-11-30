@@ -1414,7 +1414,11 @@ export interface Hygiene {
   };
   runners: RunnersNote | null;
   backup: BackupStatus;
+  // Only the agents that left something behind; agent_runs and agent_count
+  // count every run that ended in the window and the agents that ended them.
   agents: AgentHygiene[];
+  agent_runs?: number;
+  agent_count?: number;
   agent_days: number;
   events: StoreEvent[];
 }
@@ -2564,13 +2568,26 @@ export const isBaselineRow = (
   r: Pick<EvolutionArchiveRow, "hypothesis">,
 ): boolean => r.hypothesis === "baseline";
 
+export interface EvolutionArchivePage {
+  rows: EvolutionArchiveRow[];
+  next_before: string | null;
+}
+
 export interface Evolution {
   constitution: EvolutionDoc | null;
   evaluators: EvolutionDoc | null;
   archive: {
     record?: RecordRow | null;
     body?: string;
+    // The newest page of rows (TASK-207); older ones come from
+    // projects/<slug>/evolution/archive?before=next_before.
     rows: EvolutionArchiveRow[];
+    next_before?: string;
+    // Counts of every row, not only this page.
+    total?: number;
+    baselines?: number;
+    kept?: number;
+    baseline?: EvolutionArchiveRow | null;
   };
   loop: {
     loop: string;
@@ -3213,12 +3230,14 @@ export interface WorkReport {
 }
 
 export interface WorkReportsPayload {
-  scope: { project: string; limit: number; total: number; has_more: boolean };
+  // next_before is the cursor of the next older page (`<done_at>|<id>` of
+  // this page's last task), null on the last page.
+  scope: { project: string; limit: number; total: number; has_more: boolean; next_before?: string | null };
   reports: WorkReport[];
 }
 
-export function workReportsPath({ project, limit }: { project?: string | null; limit?: number } = {}): string {
-  return "reports" + query({ project, limit });
+export function workReportsPath({ project, limit, before }: { project?: string | null; limit?: number; before?: string | null } = {}): string {
+  return "reports" + query({ project, limit, before });
 }
 
 export interface MessagesPayload {

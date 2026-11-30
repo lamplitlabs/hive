@@ -49,8 +49,10 @@ import { cn } from "@/lib/utils";
 import { num, plural, rel, sentence } from "@/lib/format";
 import { agentName, statusWord, threadName } from "@/lib/words";
 import { codeDeliveryKpiState } from "@/lib/code-deliveries";
-import { codeDeliveriesPath, type CodeDeliveriesPayload, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type MessagesPayload, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type Task, type TasksPayload, type ThreadRow, type Timeline } from "@/lib/api";
+import { api, codeDeliveriesPath, type CodeDeliveriesPayload, type EvolutionArchivePage, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type MessagesPayload, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type Task, type TasksPayload, type ThreadRow, type Timeline } from "@/lib/api";
 import { useApi, type Loaded } from "@/lib/use-api";
+import { showApiError } from "@/components/hive/confirm";
+import { archivePagePath, archiveRows, archiveShown, archiveTally } from "@/components/project/evolution-state";
 
 function Wait<T>({ q, rows = 5, children }: { q: Loaded<T>; rows?: number; children: (d: T) => React.ReactNode }) {
   if (q.error && !q.data) return <ErrorNotice error={q.error} onRetry={() => void q.reload()} />;
@@ -955,19 +957,85 @@ function noRecord(err: string): boolean {
 const kept = (r: EvolutionArchiveRow) => r.kept === 1 || r.kept === true;
 const score = (n: number) => (Number.isFinite(n) ? n.toFixed(3).replace(/\.?0+$/, "") : "—");
 
+// The archive's newest page comes with the tab; Show older reads the next
+// page from evolution/archive (TASK-207), and the tallies count every row.
+function ExperimentsPanel({ slug, archive }: { slug: string; archive: Evolution["archive"] | undefined }) {
+  const first = archive?.rows ?? [];
+  const [older, setOlder] = useState<{ rows: EvolutionArchiveRow[]; next: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const rows = archiveRows(first, older?.rows ?? []);
+  const next = older ? older.next : (archive?.next_before ?? null);
+  const more = !!next;
+  const tally = archiveTally(archive);
+  const shown = archiveShown(rows.length, archive?.total);
+  const showOlder = async () => {
+    if (!next) return;
+    setBusy(true);
+    try {
+      const page = await api<EvolutionArchivePage>(archivePagePath(slug, next));
+      setOlder((cur) => ({ rows: [...(cur?.rows ?? []), ...page.rows], next: page.next_before }));
+    } catch (err) {
+      showApiError(err, "Couldn't read older experiments");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Panel title="Experiments so far" icon={ActivityIcon} actions={<span>{tally.line}</span>} dense>
+      {rows.length ? (
+        <DataTable
+          dense
+          rows={rows}
+          rowKey={(r) => r.id}
+          columns={[
+            { key: "at", label: "When", render: (r) => <When d={r.at} /> },
+            // The daemon's baseline reads as what it is (ADR-031), never as a kept experiment.
+            {
+              key: "hypothesis",
+              label: "What it tried",
+              render: (r) =>
+                isBaselineRow(r) ? (
+                  <ToneBadge tone="info" title="The runner measured the project as it stood; every experiment is scored against this">
+                    Starting score
+                  </ToneBadge>
+                ) : (
+                  <span className="anywhere" title={r.id}>{r.hypothesis || "An experiment"}</span>
+                ),
+            },
+            { key: "score", label: "Score", align: "right", render: (r) => <span className="tnum">{isBaselineRow(r) ? score(r.variant_score) : score(r.baseline_score) + " → " + score(r.variant_score)}</span> },
+            { key: "kept", label: "Result", render: (r) => (isBaselineRow(r) ? <ToneBadge tone="neutral">Measured</ToneBadge> : <ToneBadge tone={kept(r) ? "ok" : "neutral"}>{kept(r) ? "Kept" : "Dropped"}</ToneBadge>) },
+            { key: "branch", label: "Branch", render: (r) => (r.branch ? <Mono>{r.branch}</Mono> : "") },
+            { key: "sandbox", label: "Where it ran", render: (r) => r.sandbox || "" },
+            { key: "note", label: "Note", render: (r) => <span className="anywhere text-muted-foreground">{r.note}</span> },
+          ]}
+        />
+      ) : (
+        <EmptyState className="m-4">No experiments yet. The runner first measures a starting score; with self-improvement on, every experiment follows here with its score and whether it was kept.</EmptyState>
+      )}
+      {more || shown ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[13px] text-muted-foreground">
+          <span>{shown}</span>
+          {more ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void showOlder()}>
+              Show older
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </Panel>
+  );
+}
+
 export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDecide?: boolean }) {
   const q = useApi<Evolution>(projectPath(slug, "evolution"), { refresh: 60000 });
   return (
     <Wait q={q} rows={8}>
       {(e) => {
+        // The daemon's baseline (ADR-031) is an archive row like any other; it is a measurement, not a cycle, so the tallies (archiveTally) leave it out.
         const rows = e.archive?.rows ?? [];
-        // The daemon's baseline (ADR-031) is an archive row like any other; it is a measurement, not a cycle, so the tallies leave it out.
-        const cycles = rows.filter((r) => !isBaselineRow(r));
-        const baselineRow = rows.find(isBaselineRow);
         const loop = e.loop ?? { loop: "", limits: "", tolerance: "", stop: "", heldout_present: false };
         const present = !!(e.constitution || e.evaluators || e.archive?.record || rows.length);
         const stopped = loop.stop === "1";
-        const keptN = cycles.filter(kept).length;
         // The gates and fixtures (ADR-029) show whenever the hub reports them, set up or not: they are what the owner asked about.
         const fixtures = e.fixtures ?? [];
         const gated = e.gates !== undefined || !!e.gates_error || fixtures.length > 0;
@@ -1005,38 +1073,7 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
                     </Terminal>
                   </Notice>
                 ) : null}
-                <Panel title="Experiments so far" icon={ActivityIcon} actions={<span>{plural(cycles.length, "experiment") + (cycles.length ? ", " + keptN + " kept" : "") + (baselineRow ? ", starting score " + score(baselineRow.variant_score) : "")}</span>} dense>
-                  {rows.length ? (
-                    <DataTable
-                      dense
-                      rows={rows}
-                      rowKey={(r) => r.id}
-                      columns={[
-                        { key: "at", label: "When", render: (r) => <When d={r.at} /> },
-                        // The daemon's baseline reads as what it is (ADR-031), never as a kept experiment.
-                        {
-                          key: "hypothesis",
-                          label: "What it tried",
-                          render: (r) =>
-                            isBaselineRow(r) ? (
-                              <ToneBadge tone="info" title="The runner measured the project as it stood; every experiment is scored against this">
-                                Starting score
-                              </ToneBadge>
-                            ) : (
-                              <span className="anywhere" title={r.id}>{r.hypothesis || "An experiment"}</span>
-                            ),
-                        },
-                        { key: "score", label: "Score", align: "right", render: (r) => <span className="tnum">{isBaselineRow(r) ? score(r.variant_score) : score(r.baseline_score) + " → " + score(r.variant_score)}</span> },
-                        { key: "kept", label: "Result", render: (r) => (isBaselineRow(r) ? <ToneBadge tone="neutral">Measured</ToneBadge> : <ToneBadge tone={kept(r) ? "ok" : "neutral"}>{kept(r) ? "Kept" : "Dropped"}</ToneBadge>) },
-                        { key: "branch", label: "Branch", render: (r) => (r.branch ? <Mono>{r.branch}</Mono> : "") },
-                        { key: "sandbox", label: "Where it ran", render: (r) => r.sandbox || "" },
-                        { key: "note", label: "Note", render: (r) => <span className="anywhere text-muted-foreground">{r.note}</span> },
-                      ]}
-                    />
-                  ) : (
-                    <EmptyState className="m-4">No experiments yet. The runner first measures a starting score; with self-improvement on, every experiment follows here with its score and whether it was kept.</EmptyState>
-                  )}
-                </Panel>
+                <ExperimentsPanel slug={slug} archive={e.archive} />
                 <div className="grid gap-4 lg:grid-cols-2">
                   <Panel title="The rules (constitution)" icon={FileDiffIcon} actions={e.constitution ? <DocRev doc={e.constitution} slug={slug} /> : undefined} footer={e.constitution ? <span>{docWord(e.constitution)}</span> : undefined}>
                     {e.constitution ? (

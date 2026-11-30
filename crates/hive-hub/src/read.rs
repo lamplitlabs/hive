@@ -186,6 +186,11 @@ impl Handler {
                 return;
             }
         };
+        // The experiments archive lives in the store, not the checkout.
+        if route == "evolution/archive" {
+            self.evolution_archive_api(w, r, &slug);
+            return;
+        }
         if !self.present_cached(&p) {
             crate::server::write_error(
                 w,

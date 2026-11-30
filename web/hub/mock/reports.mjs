@@ -1,8 +1,8 @@
 // The mock /api/v1/reports: the done tasks of mock/api/reports.json, newest
-// first, filtered by project and paged by limit the way hive-hub's
+// first, filtered by project and paged by limit and a before cursor the way hive-hub's
 // reports.rs answers (unknown project 404, a bad limit 400, at most 200).
 export function createReportsMock(fixture, projects = []) {
-  const reports = [...(fixture.reports || [])].sort((a, b) => String(b.done_at).localeCompare(String(a.done_at)));
+  const reports = [...(fixture.reports || [])].sort((a, b) => (a.done_at === b.done_at ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : String(a.done_at) < String(b.done_at) ? 1 : -1));
   const known = new Set(projects.length ? projects : reports.map((r) => r.project));
   return {
     read(q) {
@@ -15,7 +15,22 @@ export function createReportsMock(fixture, projects = []) {
         limit = Number(raw);
       }
       const scoped = reports.filter((r) => !project || r.project === project);
-      return { status: 200, body: { scope: { project, limit, total: scoped.length, has_more: scoped.length > limit }, reports: scoped.slice(0, limit) } };
+      // `before` is the `<done_at>|<id>` of the last task of the page above,
+      // as reports.rs pages (TASK-207); a malformed cursor is a 400.
+      const before = q.get("before") || "";
+      let rest = scoped;
+      if (before) {
+        const cut = before.lastIndexOf("|");
+        if (cut <= 0 || cut === before.length - 1) return { status: 400, body: { error: "invalid before", why: "before must be <done_at>|<task id> from scope.next_before", fix: "Use the next_before of the page above." } };
+        const at = before.slice(0, cut);
+        const id = before.slice(cut + 1);
+        rest = scoped.filter((r) => String(r.done_at) < at || (String(r.done_at) === at && r.id < id));
+      }
+      const page = rest.slice(0, limit);
+      const has_more = rest.length > limit;
+      const last = page[page.length - 1];
+      const next_before = has_more && last ? last.done_at + "|" + last.id : null;
+      return { status: 200, body: { scope: { project, limit, total: scoped.length, has_more, next_before }, reports: page } };
     },
   };
 }

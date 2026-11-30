@@ -88,6 +88,13 @@ impl Handler {
                 return;
             }
         };
+        let (agent_runs, agent_count) = match hygiene_agent_totals(store, &project, &store.now()) {
+            Ok(v) => v,
+            Err(e) => {
+                addition_failure(w, e.to_string());
+                return;
+            }
+        };
         let runners_setting = store.setting(hive_runner::runners::SETTING, "");
         let runner_keep_days = store.setting_int(hive_runner::runners::KEEP_SETTING);
         // The daemon's note (sizes, versions, what the last sweep removed), or
@@ -120,27 +127,27 @@ impl Handler {
                 "runners": runners,
                 "backup": hive_runner::backup::status(store),
                 "agents": agents,
+                "agent_runs": agent_runs,
+                "agent_count": agent_count,
                 "agent_days": HYGIENE_AGENT_DAYS,
                 "events": events,
             }),
         );
     }
 
-    /// Per agent, over the last [`HYGIENE_AGENT_DAYS`]: runs that ended, what
-    /// they left behind, and how much of it the runner had to remove.
+    /// Per agent that left something behind, over the last
+    /// [`HYGIENE_AGENT_DAYS`]: runs that ended, what they left behind, and how
+    /// much of it the runner had to remove. Agents that left nothing are only
+    /// counted ([`hygiene_agent_totals`]): the panel names the messy ones, and
+    /// listing every agent made the payload 246 KB for 8 rows it shows
+    /// (TASK-207).
     fn hygiene_agents(
         &self,
         r: &Request,
         project: &str,
         now: &str,
     ) -> anyhow::Result<Vec<crate::additions::JsonMap>> {
-        let since = crate::read::parse_dt(now)
-            .map(|t| {
-                (t - chrono::Duration::days(HYGIENE_AGENT_DAYS))
-                    .format("%Y-%m-%dT%H:%M:%SZ")
-                    .to_string()
-            })
-            .unwrap_or_default();
+        let since = agent_window_start(now);
         let mut sql = String::from(
             "SELECT actor AS agent, COUNT(*) AS runs, MAX(at) AS last_at,
                 COALESCE(SUM(CASE WHEN json_valid(detail) THEN json_array_length(detail, '$.left') ELSE 0 END), 0) AS left,
@@ -153,9 +160,37 @@ impl Handler {
             sql.push_str(" AND json_valid(detail) AND json_extract(detail, '$.project') = ?");
             args.push(SqlValue::Text(project.to_string()));
         }
-        sql.push_str(" GROUP BY actor ORDER BY left DESC, runs DESC, agent");
+        sql.push_str(" GROUP BY actor HAVING left > 0 ORDER BY left DESC, runs DESC, agent");
         self.addition_rows(r, &sql, args)
     }
+}
+
+/// The start of the per-agent window: [`HYGIENE_AGENT_DAYS`] before `now`.
+fn agent_window_start(now: &str) -> String {
+    crate::read::parse_dt(now)
+        .map(|t| {
+            (t - chrono::Duration::days(HYGIENE_AGENT_DAYS))
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// Over the same window as the agents list: how many runs ended (every
+/// agent's, tidy or not) and how many agents ended them.
+fn hygiene_agent_totals(
+    store: &hive_store::Store,
+    project: &str,
+    now: &str,
+) -> anyhow::Result<(i64, i64)> {
+    let conn = store.conn()?;
+    Ok(conn.query_row(
+        "SELECT COUNT(*), COUNT(DISTINCT actor) FROM events
+         WHERE action = 'agent.cleanup' AND at >= ?1
+           AND (?2 = '' OR (json_valid(detail) AND json_extract(detail, '$.project') = ?2))",
+        rusqlite::params![agent_window_start(now), project],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
 }
 
 #[cfg(test)]
@@ -286,15 +321,16 @@ mod tests {
         assert_eq!(events[2]["action"], "daemon.sweep");
         assert_eq!(events[1]["detail"]["left"][0]["path"], "/tmp/wt-a");
         let agents = result["agents"].as_array().expect("agents");
-        assert_eq!(agents.len(), 2, "{agents:#?}");
+        // Only the agents that left something are listed; the tidy ones are
+        // counted in the totals (TASK-207).
+        assert_eq!(agents.len(), 1, "{agents:#?}");
         assert_eq!(agents[0]["agent"], "aurora");
         assert_eq!(agents[0]["runs"], 1);
         assert_eq!(agents[0]["left"], 2);
         assert_eq!(agents[0]["removed"], 1);
         assert_eq!(agents[0]["bytes"], 4096);
-        assert_eq!(agents[1]["agent"], "borealis");
-        assert_eq!(agents[1]["left"], 0);
-        assert_eq!(agents[1]["runs"], 1);
+        assert_eq!(result["agent_runs"], 2, "every run that ended is counted");
+        assert_eq!(result["agent_count"], 2, "every agent that ended one");
 
         // Narrowed to one project and to one action.
         let (status, result, _) = crate::test_helpers_http::request(
@@ -309,8 +345,9 @@ mod tests {
         assert_eq!(events.len(), 1, "{events:#?}");
         assert_eq!(events[0]["actor"], "borealis");
         let agents = result["agents"].as_array().expect("agents");
-        assert_eq!(agents.len(), 1, "{agents:#?}");
-        assert_eq!(agents[0]["agent"], "borealis");
+        assert_eq!(agents.len(), 0, "borealis left nothing: {agents:#?}");
+        assert_eq!(result["agent_runs"], 1);
+        assert_eq!(result["agent_count"], 1);
 
         // An action outside the cleaning set is ignored, not honoured.
         let (status, result, _) = crate::test_helpers_http::request(

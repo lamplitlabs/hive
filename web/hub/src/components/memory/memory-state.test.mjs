@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { chosenFile, emptyWords, fileChoices, fileNote, fileParam, shownEntries, sourceOf, sourceWords, undoNote } = await import("./memory-state.ts");
+const { MEMORY_REFRESH_MS, chosenFile, emptyWords, fileChoices, fileNote, fileParam, shownEntries, sourceOf, sourceWords, undoNote } = await import("./memory-state.ts");
 
 const entry = (day, text) => ({ day, text, line: day ? "[" + day + "] " + text : text });
 const file = (key, kind, project, entries = [], extra = {}) => ({
@@ -102,4 +102,8 @@ test("emptyWords and undoNote speak to the file and the day", () => {
   assert.equal(undoNote({ day: "2026-10-01" }, "2026-11-06"), "Back in the file, dated today instead of 2026-10-01.");
   assert.equal(undoNote({ day: "2026-11-06" }, "2026-11-06"), "Back in the file.");
   assert.equal(undoNote({ day: "" }, "2026-11-06"), "Back in the file.");
+});
+
+test("the memory page polls once a minute, not every 15 s", () => {
+  assert.equal(MEMORY_REFRESH_MS, 60_000);
 });
