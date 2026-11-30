@@ -18,7 +18,9 @@ export function ReferencePicker({
   value: string[];
   onChange: (ids: string[]) => void;
 }) {
-  const list = useApi<ChatListResponse>("chat?all=1", { refresh: 30000 });
+  // The Sessions page's own list (open sessions, the week's closed ones and
+  // the tasks beside them): `all=1` is the archived page since TASK-206.
+  const list = useApi<ChatListResponse>("chat", { refresh: 30000 });
   const [query, setQuery] = useState("");
   const all = useMemo(() => referenceOptions(list.data, ""), [list.data]);
   const matches = useMemo(

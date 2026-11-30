@@ -65,6 +65,17 @@ pub struct ConversationMessage {
 
 const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown";
 const MESSAGE_COLS: &str = "conversation_id, n, at, role, content, extra";
+/// When a conversation last moved: its newest message, else its last change.
+const CHAT_MOVED: &str = "COALESCE(NULLIF(last_at, ''), updated_at)";
+
+/// [`CHAT_MOVED`] of a row already read.
+pub fn chat_moved(c: &Conversation) -> &str {
+    if c.last_at.is_empty() {
+        &c.updated_at
+    } else {
+        &c.last_at
+    }
+}
 
 fn scan_chat(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
     let auto: i64 = r.get(9)?;
@@ -246,6 +257,68 @@ impl Store {
         Ok(stmt
             .query_map(params![limit.max(1)], scan_chat)?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The Sessions page's default list (TASK-206): every conversation
+    /// still open (not closed, not archived) whatever its age, plus the
+    /// closed ones that moved at or after `closed_since` (all of them when
+    /// it is empty), at most `limit` of those; newest movement first. An
+    /// open session never drops off behind a pile of newer closed ones.
+    pub fn chat_list_recent(&self, closed_since: &str, limit: i64) -> Result<Vec<Conversation>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHAT_COLS} FROM conversations WHERE status NOT IN ('closed','archived') \
+             ORDER BY {CHAT_MOVED} DESC, id DESC"
+        ))?;
+        let mut rows: Vec<Conversation> = stmt
+            .query_map([], scan_chat)?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHAT_COLS} FROM conversations WHERE status = 'closed' AND {CHAT_MOVED} >= ?1 \
+             ORDER BY {CHAT_MOVED} DESC, id DESC LIMIT ?2"
+        ))?;
+        let closed: Vec<Conversation> = stmt
+            .query_map(params![closed_since, limit.max(1)], scan_chat)?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.extend(closed);
+        rows.sort_by(|a, b| {
+            chat_moved(b)
+                .cmp(chat_moved(a))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        Ok(rows)
+    }
+
+    /// One page of the conversations in `status` (`closed` or `archived`),
+    /// newest movement first, strictly before the cursor `(at, id)` when
+    /// one is given: an empty id means everything that moved before `at`.
+    /// Returns up to `limit + 1` rows so the caller can tell there is more.
+    pub fn chat_list_page(
+        &self,
+        status: &str,
+        before: Option<(&str, &str)>,
+        limit: i64,
+    ) -> Result<Vec<Conversation>> {
+        let conn = self.conn()?;
+        let (at, id) = before.unwrap_or(("", ""));
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHAT_COLS} FROM conversations WHERE status = ?1 \
+             AND (?2 = '' OR {CHAT_MOVED} < ?2 OR ({CHAT_MOVED} = ?2 AND id < ?3)) \
+             ORDER BY {CHAT_MOVED} DESC, id DESC LIMIT ?4"
+        ))?;
+        Ok(stmt
+            .query_map(params![status, at, id, limit.max(1) + 1], scan_chat)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many conversations are in `status`.
+    pub fn chat_count(&self, status: &str) -> Result<i64> {
+        let conn = self.conn()?;
+        Ok(conn.query_row(
+            "SELECT count(*) FROM conversations WHERE status = ?",
+            [status],
+            |r| r.get(0),
+        )?)
     }
 
     /// The sub-conversations of `parent`, oldest first; archived ones
@@ -640,6 +713,101 @@ mod tests {
         assert!(s.chat_set_title("chat-zzz", "t").is_err());
         s.chat_delete("chat-a").expect("delete");
         assert!(s.chat_get("chat-a").expect("get").is_none());
+    }
+
+    /// TASK-206: the default list keeps every open conversation whatever
+    /// its age, cuts the closed ones to a window, and the pages walk back
+    /// through the closed (or archived) ones, each row once.
+    #[test]
+    fn recent_list_keeps_open_rows_and_pages_walk_back_once() {
+        let (s, _home) = new_store();
+        let at = |n: i64| format!("2026-10-{:02}T{:02}:00:00Z", 1 + n / 24, n % 24);
+        // An open session older than 250 newer closed ones.
+        s.chat_create(&Conversation {
+            last_at: at(0),
+            ..chat("chat-old-open")
+        })
+        .unwrap();
+        for n in 1..=250 {
+            s.chat_create(&Conversation {
+                status: "closed".into(),
+                last_at: at(n),
+                ..chat(&format!("chat-closed-{n:03}"))
+            })
+            .unwrap();
+        }
+        // Two rows moved in the same second: the id breaks the tie.
+        for id in ["chat-tie-a", "chat-tie-b"] {
+            s.chat_create(&Conversation {
+                status: "closed".into(),
+                last_at: at(100),
+                ..chat(id)
+            })
+            .unwrap();
+        }
+        s.chat_create(&Conversation {
+            status: "archived".into(),
+            last_at: at(5),
+            ..chat("chat-arch")
+        })
+        .unwrap();
+
+        let recent = s.chat_list_recent(&at(240), 200).unwrap();
+        let ids: Vec<&str> = recent.iter().map(|c| c.id.as_str()).collect();
+        assert!(
+            ids.contains(&"chat-old-open"),
+            "an open session is listed whatever its age"
+        );
+        assert_eq!(
+            ids.len(),
+            1 + 11,
+            "the open one and the closed ones from the window"
+        );
+        assert_eq!(ids[0], "chat-closed-250", "newest movement first");
+        assert_eq!(*ids.last().unwrap(), "chat-old-open");
+        assert!(!ids.contains(&"chat-arch"));
+        // Even with no window the closed ones stop at the limit, and the
+        // open one is still there.
+        let capped = s.chat_list_recent("", 5).unwrap();
+        assert_eq!(capped.len(), 6);
+        assert!(capped.iter().any(|c| c.id == "chat-old-open"));
+
+        // Walk every closed row back, 50 at a time.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cursor: Option<(String, String)> = None;
+        let mut pages = 0;
+        loop {
+            let page = s
+                .chat_list_page(
+                    "closed",
+                    cursor.as_ref().map(|(a, i)| (a.as_str(), i.as_str())),
+                    50,
+                )
+                .unwrap();
+            let more = page.len() > 50;
+            for c in page.iter().take(50) {
+                assert!(seen.insert(c.id.clone()), "{} came twice", c.id);
+                assert_eq!(c.status, "closed");
+            }
+            pages += 1;
+            if !more {
+                break;
+            }
+            let last = &page[49];
+            cursor = Some((chat_moved(last).to_string(), last.id.clone()));
+        }
+        assert_eq!(seen.len(), 252);
+        assert_eq!(pages, 6);
+        assert_eq!(s.chat_count("closed").unwrap(), 252);
+        // A bare time cursor: everything that moved before it.
+        let older = s.chat_list_page("closed", Some((&at(3), "")), 50).unwrap();
+        assert_eq!(
+            older.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["chat-closed-002", "chat-closed-001"]
+        );
+        let archived = s.chat_list_page("archived", None, 50).unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].id, "chat-arch");
     }
 
     #[test]

@@ -100,6 +100,14 @@ pub struct TaskActivity {
     /// Lines before the limit cut the oldest away.
     pub total: usize,
     pub has_more: bool,
+    /// The id of the oldest line returned while older ones are left: the
+    /// `before` of the next page back; empty otherwise.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub next_before: String,
+    /// A `since` answer whose anchor is gone: this is the latest page, and
+    /// the reader replaces what it holds instead of appending.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
     /// A run of this task is live right now.
     pub running: bool,
     pub now: String,
@@ -392,6 +400,32 @@ struct RunRow {
 /// Every line of the task's story, oldest first, cut to the newest `limit`
 /// lines when `limit` is above zero.
 pub fn activity_for(s: &hive_store::Store, task_id: &str, limit: usize) -> Result<TaskActivity> {
+    activity_window(s, task_id, &ActivityWindow::Latest(limit))
+}
+
+/// Which part of a task's story a fetch wants (TASK-206). The feed reads
+/// oldest to newest; the console loads its latest part, the part before
+/// the oldest line it holds on request, and what is new since its last
+/// line on every poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivityWindow {
+    /// The newest `n` lines (0 for all).
+    Latest(usize),
+    /// The `n` lines just before the line with this id (0 for all of them).
+    Before(String, usize),
+    /// The lines after the line with this id, plus the earlier lines that
+    /// can still change: a step whose job has not finished, and the folded
+    /// quiet stretch of a run still working. An id the story no longer
+    /// holds answers the latest page with `reset` set.
+    Since(String),
+}
+
+/// One window of a task's story; see [`ActivityWindow`].
+pub fn activity_window(
+    s: &hive_store::Store,
+    task_id: &str,
+    window: &ActivityWindow,
+) -> Result<TaskActivity> {
     let (task, revisions) = crate::tasks::get(s, task_id)?;
     let mut items: Vec<ActivityItem> = Vec::new();
 
@@ -816,19 +850,76 @@ pub fn activity_for(s: &hive_store::Store, task_id: &str, limit: usize) -> Resul
             .then_with(|| rank(a).cmp(&rank(b)))
             .then_with(|| ia.cmp(ib))
     });
-    let mut items: Vec<ActivityItem> = keyed.into_iter().map(|(_, i)| i).collect();
+    let items: Vec<ActivityItem> = keyed.into_iter().map(|(_, i)| i).collect();
     let total = items.len();
-    let has_more = limit > 0 && total > limit;
-    if has_more {
-        items = items.split_off(total - limit);
-    }
+    let live_runs: HashSet<&str> = runs
+        .iter()
+        .filter(|r| r.status == "running")
+        .map(|r| r.id.as_str())
+        .collect();
+    let (items, has_more, reset) = cut_window(items, window, |i| {
+        (i.kind == "job" && !matches!(i.status.as_str(), "done" | "failed" | "cancelled"))
+            || (i.kind == "quiet" && live_runs.contains(i.run_id.as_str()))
+    });
+    let next_before = match items.first() {
+        Some(first) if has_more => first.id.clone(),
+        _ => String::new(),
+    };
     Ok(TaskActivity {
         task_id: task.id,
         items,
         runs,
         total,
         has_more,
+        next_before,
+        reset,
         running,
         now: s.now(),
     })
+}
+
+/// The lines of `window` from the whole story `items` (oldest first), with
+/// whether lines older than the cut are left and whether a `Since` anchor
+/// was missing (the answer is then the default latest page). `live` names
+/// a line that can still change: a `Since` answer carries those even when
+/// they come before the anchor.
+fn cut_window(
+    mut items: Vec<ActivityItem>,
+    window: &ActivityWindow,
+    live: impl Fn(&ActivityItem) -> bool,
+) -> (Vec<ActivityItem>, bool, bool) {
+    let latest = |mut items: Vec<ActivityItem>, limit: usize| {
+        let has_more = limit > 0 && items.len() > limit;
+        if has_more {
+            items = items.split_off(items.len() - limit);
+        }
+        (items, has_more)
+    };
+    match window {
+        ActivityWindow::Latest(limit) => {
+            let (items, more) = latest(items, *limit);
+            (items, more, false)
+        }
+        ActivityWindow::Before(id, limit) => {
+            let Some(at) = items.iter().position(|i| &i.id == id) else {
+                return (Vec::new(), false, false);
+            };
+            items.truncate(at);
+            let (items, more) = latest(items, *limit);
+            (items, more, false)
+        }
+        ActivityWindow::Since(id) => {
+            let Some(at) = items.iter().position(|i| &i.id == id) else {
+                let (items, more) = latest(items, ACTIVITY_DEFAULT_LIMIT);
+                return (items, more, true);
+            };
+            let out = items
+                .into_iter()
+                .enumerate()
+                .filter(|(n, i)| *n > at || live(i))
+                .map(|(_, i)| i)
+                .collect();
+            (out, false, false)
+        }
+    }
 }

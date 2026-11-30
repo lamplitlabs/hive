@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 pub(crate) type JsonMap = BTreeMap<String, Value>;
 
+/// How many posts a thread's sheet loads first (TASK-206).
+const THREAD_PAGE: usize = 50;
+
 /// The name a project row shows: the display name the owner gave it
 /// (`hive init --name`, the console's Rename), falling back to the checkout
 /// folder's name the snapshot recorded, then the slug. The store row is read
@@ -252,8 +255,28 @@ impl Handler {
             "project" | "refresh" => json!(d.meta),
             "overview" => json!(d.overview()),
             "threads" => json!(d.threads()),
-            r if r.starts_with("threads/") => {
-                let row = d.thread(r.trim_start_matches("threads/"));
+            t if t.starts_with("threads/") => {
+                // TASK-206: the newest 50 posts unless the reader asks
+                // for another `limit` (0 for all); `before` walks back.
+                let limit = match r.query("limit").as_str() {
+                    "" => THREAD_PAGE,
+                    n => match n.parse::<usize>() {
+                        Ok(n) if n <= 10_000 => n,
+                        _ => {
+                            crate::server::write_error(
+                                w,
+                                400,
+                                "Invalid limit".into(),
+                                "limit must be a whole number of posts up to 10000, 0 for all."
+                                    .into(),
+                                "Use ?limit=50 or leave it out.".into(),
+                            );
+                            return;
+                        }
+                    },
+                };
+                let row =
+                    d.thread_page(t.trim_start_matches("threads/"), &r.query("before"), limit);
                 if row.is_empty() {
                     crate::server::write_error(
                         w,
