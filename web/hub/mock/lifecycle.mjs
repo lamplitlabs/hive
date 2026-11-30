@@ -173,8 +173,13 @@ export function taskLifecycle(detail) {
 }
 
 // A project's tasks by phase: { project, phases: [{phase,label,gate,tasks}], tasks: [...] }.
+// The tasks come by id, the later one first, as the hub reads them
+// (crates/hive-tasks/src/lifecycle.rs: ORDER BY t.id DESC).
 export function projectLifecycle(project, details) {
-  const rows = details.map(taskLifecycle).map(({ task, phase, waits_on, note, rework }) => ({ task, phase, waits_on, note, rework }));
+  const rows = details
+    .map(taskLifecycle)
+    .map(({ task, phase, waits_on, note, rework }) => ({ task, phase, waits_on, note, rework }))
+    .sort((a, b) => (a.task < b.task ? 1 : a.task > b.task ? -1 : 0));
   return {
     project,
     phases: [...PHASES, ...ENDS].map((p) => ({ ...info(p), tasks: rows.filter((r) => r.phase === p[0]).map((r) => r.task) })),

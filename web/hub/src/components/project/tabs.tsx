@@ -37,11 +37,14 @@ import { useViewMode, ViewToggle } from "@/components/hive/view-toggle";
 import { Avatar, Mono, PostLink, ProjectLink, StatusBadge, ThreadLink, ToneBadge, When, Who } from "@/components/hive/who";
 import { ThreadCards, ThreadParticipants, threadTitle } from "@/components/board/sheets";
 import { ChatPane } from "@/components/chat/chat-pane";
+import { aboutTasks, pickableTasks } from "@/components/chat/about-tasks";
 import { CardGrid, ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardTitle, SectionHeading } from "@/components/hive/item-card";
+import { FinishedTail, useFinishedTasks } from "@/components/tasks/finished";
 import { TaskCards } from "@/components/tasks/task-card";
 import { NewTaskButton } from "@/components/tasks/task-dialogs";
 import { SuggestedWorkPanel, WorkSuggestionCard } from "@/components/tasks/suggested-work";
 import { TASK_COLUMNS } from "@/components/tasks/task-columns";
+import { closedWord, countOf, finishedScope, matchesStatus, matchesText, mergePages } from "@/components/tasks/tasks-state";
 import { kindLabel, RECORD_COLUMNS, RecordCards, RecordSheet } from "@/components/records/records";
 import { hrefs } from "@/lib/nav";
 import { askTitle, questionAnswers } from "@/lib/owner-questions";
@@ -49,7 +52,7 @@ import { cn } from "@/lib/utils";
 import { num, plural, rel, sentence } from "@/lib/format";
 import { agentName, statusWord, threadName } from "@/lib/words";
 import { codeDeliveryKpiState } from "@/lib/code-deliveries";
-import { codeDeliveriesPath, type CodeDeliveriesPayload, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type MessagesPayload, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type Task, type TasksPayload, type ThreadRow, type Timeline } from "@/lib/api";
+import { codeDeliveriesPath, type CodeDeliveriesPayload, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, tasksPath, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type MessagesPayload, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type Task, type TasksPayload, type ThreadRow, type Timeline } from "@/lib/api";
 import { useApi, type Loaded } from "@/lib/use-api";
 
 function Wait<T>({ q, rows = 5, children }: { q: Loaded<T>; rows?: number; children: (d: T) => React.ReactNode }) {
@@ -109,6 +112,8 @@ function Terminal({ children }: { children: React.ReactNode }) {
 
 const byNewest = <T,>(d: (x: T) => string) => (a: T, b: T) => (d(a) < d(b) ? 1 : d(a) > d(b) ? -1 : 0);
 const isActiveTask = (x: Task) => x.status !== "done" && x.status !== "cancelled";
+// One empty list for every render, so what is built from it is not rebuilt.
+const NO_TASKS: Task[] = [];
 const NONE: never[] = [];
 
 // ----- overview -----------------------------------------------------------
@@ -119,7 +124,8 @@ const NONE: never[] = [];
 // failed jobs to Runs behind one link.
 export function OverviewTab({ slug, canDecide = true }: { slug: string; canDecide?: boolean }) {
   const ov = useApi<Overview>(projectPath(slug, "overview"));
-  const tasks = useApi<TasksPayload>("tasks?project=" + encodeURIComponent(slug));
+  // The open tasks, for who is working on what: finished ones stay with the hub.
+  const tasks = useApi<TasksPayload>(tasksPath({ project: slug, status: "active" }));
   const inbox = useInbox();
   const commons = slug === "commons";
   const mine = inbox.forProject(slug);
@@ -547,24 +553,32 @@ export function ThreadRows({ rows, slug, onOpen, activeKey }: { rows: ThreadRow[
 
 // ----- tasks ----------------------------------------------------------------
 
+// The project's open tasks, newest change first, with the hub's count per
+// status for the chips. Done, Cancelled and All ask the hub for the finished
+// ones when picked, a page at a time (components/tasks/finished.tsx): they
+// only pile up, so nothing loads them until then.
 export function TasksTab({ slug, onOpen, activeId }: { slug: string; onOpen: (id: string) => void; activeId?: string | null }) {
-  const q = useApi<TasksPayload>("tasks?project=" + encodeURIComponent(slug), { refresh: 10000 });
+  const q = useApi<TasksPayload>(tasksPath({ project: slug, status: "active" }), { refresh: 10000 });
   const [status, setStatus] = useState("active");
   const [text, setText] = useState("");
   const [view, setView] = useViewMode("project-tasks");
-  const all = q.data?.tasks ?? NONE;
+  const finished = useFinishedTasks({ project: slug, scope: finishedScope({ status, view: "list", shown: false, text }), text, limit: 30 });
+  const open = q.data?.tasks ?? NONE;
+  const counts = q.data?.counts;
   const rows = useMemo(() => {
-    const t = text.trim().toLowerCase();
-    return all
-      .filter((x) => (status === "all" ? true : status === "active" ? isActiveTask(x) : x.status === status))
-      .filter((x) => !t || x.title.toLowerCase().includes(t) || x.id.toLowerCase().includes(t) || (x.brief || "").toLowerCase().includes(t))
-      .sort(byNewest((x) => x.updated_at));
-  }, [all, status, text]);
+    if (status === "done" || status === "cancelled") return finished.rows;
+    const live = open.filter((x) => matchesText(x, text));
+    if (status === "all") return mergePages([live, finished.rows]);
+    return mergePages([live.filter((x) => matchesStatus(x, status))]);
+  }, [open, finished.rows, status, text]);
+  // Finished tasks on their way (or that failed to come) are not "no task".
+  const pending = finished.asked && (finished.loading || Boolean(finished.error) || !finished.fresh);
   const chips = [
-    { id: "active", label: "Open", n: all.filter(isActiveTask).length },
-    { id: "all", label: "All", n: all.length },
-    ...TASK_STATUSES.map((s) => ({ id: s, label: statusWord(s), n: all.filter((x) => x.status === s).length, you: s === "review" })).filter((c) => c.n || c.id === status),
+    { id: "active", label: "Open", n: countOf(counts, "active") },
+    { id: "all", label: "All", n: countOf(counts, "all") },
+    ...TASK_STATUSES.map((s) => ({ id: s, label: statusWord(s), n: countOf(counts, s), you: s === "review" })).filter((c) => c.n || c.id === status),
   ];
+  const tail = <FinishedTail finished={finished} what={status === "all" ? closedWord(counts) : undefined} className="mt-3" />;
   return (
     <div>
       <SuggestedWorkPanel slug={slug} onOpenTask={onOpen} className="mb-6" />
@@ -585,15 +599,25 @@ export function TasksTab({ slug, onOpen, activeId }: { slug: string; onOpen: (id
             ) : (
               "No task matches. Try another word or status."
             );
+          // Only the tail while the finished ones load: no "No task matches" in between.
+          if (pending && !rows.length) return tail;
           if (view === "table")
             return rows.length ? (
-              <div className="overflow-x-auto rounded-lg border bg-card">
-                <DataTable columns={TASK_COLUMNS(false)} rows={rows} rowKey={(t) => t.id} onRow={(t) => onOpen(t.id)} initialSort="updated" />
-              </div>
+              <>
+                <div className="overflow-x-auto rounded-lg border bg-card">
+                  <DataTable columns={TASK_COLUMNS(false)} rows={rows} rowKey={(t) => t.id} onRow={(t) => onOpen(t.id)} initialSort="updated" />
+                </div>
+                {tail}
+              </>
             ) : (
               <EmptyState title="No tasks" action={status === "active" && !text ? <NewTaskButton project={slug} onCreated={(t: Task) => onOpen(t.id)} /> : undefined}>{empty}</EmptyState>
             );
-          return <TaskCards tasks={rows} onOpen={(t) => onOpen(t.id)} activeId={activeId} empty={empty} emptyTitle={status === "active" && !text ? "No open task" : undefined} emptyAction={status === "active" && !text ? <NewTaskButton project={slug} onCreated={(t: Task) => onOpen(t.id)} /> : undefined} />;
+          return (
+            <>
+              <TaskCards tasks={rows} onOpen={(t) => onOpen(t.id)} activeId={activeId} empty={empty} emptyTitle={status === "active" && !text ? "No open task" : undefined} emptyAction={status === "active" && !text ? <NewTaskButton project={slug} onCreated={(t: Task) => onOpen(t.id)} /> : undefined} />
+              {tail}
+            </>
+          );
         }}
       </Wait>
     </div>
@@ -604,9 +628,15 @@ export function TasksTab({ slug, onOpen, activeId }: { slug: string; onOpen: (id
 
 export function ChatTab({ slug, taskId, onPickTask }: { slug: string; taskId: string | null; onPickTask: (id: string | null) => void }) {
   const msgs = useApi<MessagesPayload>("messages?project=" + encodeURIComponent(slug) + (taskId ? "&task=" + encodeURIComponent(taskId) : ""), { refresh: 8000 });
-  const tasks = useApi<TasksPayload>("tasks?project=" + encodeURIComponent(slug));
-  const lead = (tasks.data?.tasks ?? []).find((t) => t.lead)?.lead || slug + "-lead";
-  const scoped = taskId ? (tasks.data?.tasks ?? []).find((t) => t.id === taskId) : undefined;
+  // The open tasks, newest change first, for what the session can be about.
+  // The hub names the tasks the messages are about beside them (their title
+  // and where they stand), so the finished ones are never loaded for this.
+  const tasks = useApi<TasksPayload>(tasksPath({ project: slug, status: "active" }));
+  const open = tasks.data?.tasks ?? NO_TASKS;
+  const about = useMemo(() => aboutTasks(msgs.data?.tasks, open), [msgs.data?.tasks, open]);
+  const lead = open.find((t) => t.lead)?.lead || slug + "-lead";
+  const scoped = taskId ? about.get(taskId) : undefined;
+  const pickable = pickableTasks(open, about, taskId);
   return (
     <div className="grid gap-3">
       <Toolbar className="mb-0">
@@ -623,7 +653,7 @@ export function ChatTab({ slug, taskId, onPickTask }: { slug: string; taskId: st
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="__all">Whole project</SelectItem>
-            {(tasks.data?.tasks ?? []).map((t) => (
+            {pickable.map((t) => (
               <SelectItem key={t.id} value={t.id}>
                 {t.title + " (" + t.id + ")"}
               </SelectItem>
@@ -636,7 +666,7 @@ export function ChatTab({ slug, taskId, onPickTask }: { slug: string; taskId: st
           </Button>
         ) : null}
       </Toolbar>
-      {msgs.error && !msgs.data ? <ErrorNotice error={msgs.error} onRetry={() => void msgs.reload()} /> : msgs.data === undefined ? <SkeletonRows n={6} /> : <ChatPane project={slug} taskId={taskId} messages={msgs.data.messages} tasks={tasks.data?.tasks} lead={lead} leadWork={msgs.data.lead_work} />}
+      {msgs.error && !msgs.data ? <ErrorNotice error={msgs.error} onRetry={() => void msgs.reload()} /> : msgs.data === undefined ? <SkeletonRows n={6} /> : <ChatPane project={slug} taskId={taskId} messages={msgs.data.messages} tasks={open} about={msgs.data.tasks} lead={lead} leadWork={msgs.data.lead_work} />}
     </div>
   );
 }
