@@ -90,6 +90,16 @@
 # run everything. `--scope` prints the decision and exits
 # (scripts/tests/verify-check-test.sh).
 #
+# The site (web/site) has tests of its own that no cargo test runs: a commit
+# that broke one was first seen by the deploy-site CI after the merge. When a
+# file under web/site changed since HIVE_VERIFY_BASE, the pre-commit gate
+# runs `npm --prefix web/site test` before cargo (its pretest installs the
+# locked packages when the tree has none) and refuses the commit when it
+# fails or when there is no npm to run it. `--scope` then prints a `site:`
+# line after its decision (scripts/tests/verify-check-site-test.sh). The
+# landing and the run's own check, without HIVE_VERIFY_BASE, leave the site
+# to its CI.
+#
 # The console: hive-hub's build script builds web/hub/out and the crate
 # embeds it. When it could not (no npm, HIVE_HUB_SKIP_BUILD=1 on a clean
 # tree, or a target dir shared with another clone that cargo took this
@@ -297,6 +307,21 @@ EOF
   scope_why="$(printf '%s\n' "$scope_set" | grep -c .) of $(printf '%s\n' "$scope_all" | grep -c .) crates are affected by the changes since $scope_base"
 }
 
+# Sets site_changed to the first file under web/site that changed since
+# HIVE_VERIFY_BASE (committed, staged, unstaged or new), or to nothing when
+# none did, there is no base, or git cannot list the changes (see above).
+site_scope() {
+  site_changed=
+  if [ -z "${HIVE_VERIFY_BASE:-}" ] ||
+    ! git rev-parse -q --verify "$HIVE_VERIFY_BASE^{commit}" > /dev/null 2>&1; then
+    return 0
+  fi
+  site_changed=$({
+    git diff --name-only --no-renames "$HIVE_VERIFY_BASE" -- web/site 2> /dev/null || true
+    git ls-files --others --exclude-standard -- web/site 2> /dev/null || true
+  } | grep . | head -n 1 || true)
+}
+
 # Sets not_unix_args to what scripts/check-not-unix.sh is given: every
 # crate, or the scoped crates by their directory under crates/. A scoped
 # package with no directory of its name checks every crate (see above).
@@ -333,6 +358,10 @@ if [ "${1:-}" = "--scope" ]; then
     echo "crates: $scope_crates"
   else
     echo "full: $scope_why"
+  fi
+  site_scope
+  if [ -n "$site_changed" ]; then
+    echo "site: npm --prefix web/site test ($site_changed changed)"
   fi
   exit 0
 fi
@@ -447,6 +476,20 @@ else
   fi
   set -- --workspace
   doc=--workspace
+fi
+# The site's tests, when the commit touches web/site (see above): before
+# cargo, so a broken site test is refused in seconds.
+site_scope
+if [ -n "$site_changed" ]; then
+  echo "verify-check: site tests: npm --prefix web/site test ($site_changed changed since $HIVE_VERIFY_BASE)"
+  if ! command -v npm > /dev/null 2>&1; then
+    echo "verify-check: this commit changes web/site ($site_changed) and there is no npm on PATH to run its tests; install node (mise exec) and rerun the check" >&2
+    exit 1
+  fi
+  if ! npm --prefix web/site test < /dev/null; then
+    echo "verify-check: the site's tests failed (npm --prefix web/site test); this commit changes web/site ($site_changed), so the check stops here" >&2
+    exit 1
+  fi
 fi
 cargo fmt --all --check
 cargo clippy "$@" --all-targets -- -D warnings

@@ -214,7 +214,7 @@ pub static COMPUTE_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::ne
         "compute.max_vms"=>("count-or-none",Some(0),[],None,"provisioned machines agents and the daemon may have at once; 0 means Hive rents nothing by itself, none/off/unlimited means no limit; the owner's approval lifts it (the console's Extra machine, hive compute approve), and over it every request, the owner's typed one too, waits for that approval"),
         "compute.max_hours_per_day"=>("count-or-none",Some(0),[],None,"machine-hours agents and the daemon may rent per UTC day across provisioned hands; 0 means Hive rents nothing by itself, none/off/unlimited means no limit; the owner's approval lifts it"),
         "compute.auto_approve"=>("switch",None,["0","1"],None,"1: requests under the caps are approved without the owner; 0: every request becomes a proposal"),
-        "compute.budget_credits"=>("count",Some(0),[],None,"AI credits the provisioned hands may spend per UTC day together; 0 means no extra budget"),
+        "compute.budget_credits"=>("count",Some(0),[],None,"AI credits the provisioned hands may spend per UTC day together; recorded and shown by hive compute list, but not enforced yet"),
         "compute.self_heal"=>("switch",None,["0","1"],None,"1: the daemon places the executor token (hive executor token) on a drained executor whose login is refused, once per drain; 0: it leaves the login to you (ADR-034)"),
         "compute.self_retire"=>("switch",None,["0","1"],None,"1: the daemon deallocates a VM it created whose login stays refused and retires its executor row, then deletes the VM after compute.retire_grace_hours; 0: it only reports (ADR-034)"),
         "compute.retire_grace_hours"=>("count",Some(1),[],None,"hours a retired VM stays stopped before the daemon deletes it; starting it again at the provider (the finding names the command) and `hive executor activate NAME` within them keep it"),
@@ -2532,6 +2532,16 @@ mod go_settings_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("credential"), "{err}");
+    }
+
+    #[test]
+    fn compute_budget_credits_says_it_is_recorded_but_not_enforced() {
+        let rule = &COMPUTE_RULES["compute.budget_credits"];
+        let words = &rule.description;
+        assert!(words.contains("recorded"), "{words}");
+        assert!(words.contains("hive compute list"), "{words}");
+        assert!(words.contains("not enforced"), "{words}");
+        assert!(!words.contains("no extra budget"), "{words}");
     }
 
     #[test]
