@@ -217,6 +217,7 @@ impl Handler {
             && route != "overview"
             && route != "threads"
             && route != "suggestions"
+            && route != "claims"
             && route != "amendments"
             && route != "evolution"
             && route != "timeline"
@@ -235,6 +236,15 @@ impl Handler {
             );
             return;
         }
+        // The Board lists check their query before the snapshot is built: a
+        // bad page is a 400 at once (board_list.rs).
+        let list = match crate::board_list::ask(&route, |key| r.query(key)) {
+            Ok(list) => list,
+            Err(bad) => {
+                crate::server::write_error(w, 400, bad.what, bad.why, bad.fix);
+                return;
+            }
+        };
         let d =
             match self.snapshot_shared(&slug, &r.query("area"), route == "refresh", Some(&r.ctx)) {
                 Ok(d) => d,
@@ -243,10 +253,13 @@ impl Handler {
                     return;
                 }
             };
+        if let Some(list) = list {
+            crate::server::write_json(w, 200, crate::board_list::answer(&d, &list));
+            return;
+        }
         let value = match route.as_str() {
             "project" | "refresh" => json!(d.meta),
             "overview" => json!(d.overview()),
-            "threads" => json!(d.threads()),
             r if r.starts_with("threads/") => {
                 let row = d.thread(r.trim_start_matches("threads/"));
                 if row.is_empty() {
@@ -281,7 +294,6 @@ impl Handler {
                 }
                 json!(row)
             }
-            "suggestions" => json!(d.suggestions),
             "amendments" => json!(d.amendments),
             "proposals" => json!(d.proposals),
             "questions" => json!(d.questions),

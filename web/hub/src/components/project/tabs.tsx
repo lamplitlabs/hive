@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ActivityIcon, ArrowRightIcon, BarChart3Icon, BellIcon, CheckCircle2Icon, FileDiffIcon, FolderGit2Icon, FolderIcon, FunnelIcon, LayoutGridIcon, ListIcon, MessageCircleQuestionIcon, MessageSquareIcon, MessagesSquareIcon, PencilIcon, RadioIcon, ScaleIcon, SearchIcon, ServerIcon, SettingsIcon, TargetIcon, VoteIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -29,6 +29,8 @@ import { GOAL_ANCHOR, GoalEditor } from "@/components/project/goal";
 import { LeadsPanel } from "@/components/project/leads";
 import { MachinesPanel } from "@/components/project/machines";
 import { healthLines, topThreads } from "@/components/project/project-state";
+import { PagedTail, useDebounced, usePaged } from "@/components/project/board-pages";
+import { BOARD_PAGE, boardListPath, cursorOf, finishedChips, hiddenLine, LIVE_SUGGESTIONS, liveChips, liveRows, matchesThread, threadChips, threadStatus, threadStatusLine, type ThreadStatus } from "@/components/project/board-state";
 import { alertTone, FUNNEL_HINTS, funnelLine, funnelStages, heldGroups, missingRecordsLine, ruleLine, settledLine } from "@/components/project/funnel-state";
 import { AGENTS_DECIDED_HINT, AGENTS_DECIDED_SUMMARY, settledLabel, splitQuestions, waitingNote, whoSettled } from "@/components/project/tabs-state";
 import { ToolkitPanel } from "@/components/project/toolkit";
@@ -49,7 +51,7 @@ import { cn } from "@/lib/utils";
 import { num, plural, rel, sentence } from "@/lib/format";
 import { agentName, statusWord, threadName } from "@/lib/words";
 import { codeDeliveryKpiState } from "@/lib/code-deliveries";
-import { codeDeliveriesPath, type CodeDeliveriesPayload, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type MessagesPayload, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type Task, type TasksPayload, type ThreadRow, type Timeline } from "@/lib/api";
+import { codeDeliveriesPath, type CodeDeliveriesPayload, isBaselineRow, projectPath, RECORD_KINDS, TASK_STATUSES, type Amendment, type Compute, type Constitution, type Evolution, type EvolutionArchiveRow, type EvolutionFunnel, type MessagesPayload, type Notices, type Overview, type OwnerQuestion, type ProjectGoalPayload, type ProjectInfo, type ProjectNeeds, type Proposal, type RecordRow, type RecordsPayload, type Suggestion, type SuggestionsPayload, type Task, type TasksPayload, type ThreadRow, type ThreadsPayload, type ClaimsPayload, type Timeline } from "@/lib/api";
 import { useApi, type Loaded } from "@/lib/use-api";
 
 function Wait<T>({ q, rows = 5, children }: { q: Loaded<T>; rows?: number; children: (d: T) => React.ReactNode }) {
@@ -139,7 +141,7 @@ export function OverviewTab({ slug, canDecide = true }: { slug: string; canDecid
                   Working now
                 </SectionHeading>
                 <WorkingRowsList claims={o.active_claims} slug={slug} tasks={open} />
-                {o.stale_claims.length ? <StaleClaims claims={o.stale_claims} slug={slug} /> : null}
+                {o.stale_claims.length ? <StaleClaims claims={o.stale_claims} total={Math.max(o.claims_expired ?? 0, o.stale_claims.length)} slug={slug} /> : null}
               </section>
               <section aria-label="Open threads" className="min-w-0">
                 <SectionHeading icon={MessagesSquareIcon} count={o.threads_open || undefined} action={<SeeAll href={hrefs.project(slug, "board")}>Open the board</SeeAll>} as="h2">
@@ -408,12 +410,21 @@ function WorkingRowsList({ claims, slug, tasks }: { claims: Overview["active_cla
 }
 
 // Claims that outlived their agent: a quiet fold under "Working now" so the
-// owner can tell "busy" from "stuck". Each names its thread.
-function StaleClaims({ claims, slug }: { claims: Overview["stale_claims"]; slug: string }) {
+// owner can tell "busy" from "stuck". Each names its thread. The overview
+// carries the newest 20 and the count of them all; "Show older" pages the
+// rest from GET claims (TASK-205).
+function StaleClaims({ claims, total, slug }: { claims: Overview["stale_claims"]; total: number; slug: string }) {
+  const first = useMemo(() => {
+    const last = claims[claims.length - 1];
+    const more = total > claims.length;
+    return { rows: claims, total, has_more: more, next_before: more ? cursorOf(last as unknown as Record<string, unknown>, "expires", "id") : null };
+  }, [claims, total]);
+  const pathAfter = useCallback((before: string) => boardListPath(slug, "claims", { limit: BOARD_PAGE, before }), [slug]);
+  const paged = usePaged<ClaimsPayload["claims"][number]>({ path: boardListPath(slug, "claims"), pathAfter, rowsKey: "claims", keyOf: claimId, first });
   return (
-    <Disclosure className="mt-3 text-sm" summary={(claims.length === 1 ? "1 thing was" : plural(claims.length, "thing") + " were") + " picked up and then went quiet"}>
+    <Disclosure className="mt-3 text-sm" summary={(total === 1 ? "1 thing was" : plural(total, "thing") + " were") + " picked up and then went quiet"}>
       <ul className="grid gap-2">
-        {claims.map((c) => (
+        {paged.rows.map((c) => (
           <li key={c.id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
             <Who row={c} compact />
             <span>on</span>
@@ -424,9 +435,12 @@ function StaleClaims({ claims, slug }: { claims: Overview["stale_claims"]; slug:
           </li>
         ))}
       </ul>
+      <PagedTail paged={paged} what="" />
     </Disclosure>
   );
 }
+
+const claimId = (c: { id: string }) => c.id;
 
 // The goal in one paragraph (folded to two lines) and the Edit button; the
 // full panel with its review lives behind "Edit".
@@ -643,30 +657,37 @@ export function ChatTab({ slug, taskId, onPickTask }: { slug: string; taskId: st
 
 // ----- threads --------------------------------------------------------------
 
-// The board: every thread of this project as a list (the status icon, the
-// title, the area, who talks in it, how many posts, the last activity) with
-// the cards one toggle away. The choice is remembered per screen.
+// The board: this project's threads as a list (the status icon, the title,
+// the area, who talks in it, how many posts, the last activity) with the
+// cards one toggle away. The open ones come whole; the stale and the closed
+// ones come from the hub a page at a time when their chip is picked, newest
+// activity first (TASK-205). The view is remembered per screen.
 export function ThreadsTab({ slug, onOpen, activeKey }: { slug: string; onOpen: (key: string) => void; activeKey?: string | null }) {
-  const q = useApi<ThreadRow[]>(projectPath(slug, "threads"));
-  const [status, setStatus] = useState("open");
+  const [status, setStatusRaw] = useState<ThreadStatus>("open");
+  const setStatus = (v: string) => setStatusRaw(threadStatus(v));
   const [area, setArea] = useState("all");
   const [text, setText] = useState("");
+  const words = useDebounced(text.trim(), 250);
   const [view, setView] = useViewMode("project-board", "table");
-  const all = q.data ?? NONE;
-  const areas = useMemo(() => Array.from(new Set(all.map((t) => t.area))).sort(), [all]);
-  const rows = useMemo(() => {
-    const t = text.trim().toLowerCase();
-    return all.filter((x) => (status === "all" || x.status === status) && (area === "all" || x.area === area) && (!t || x.key.toLowerCase().includes(t) || x.summary.toLowerCase().includes(t))).sort(byNewest((x) => x.last));
-  }, [all, status, area, text]);
-  const chips = [
-    { id: "open", label: "Open", n: all.filter((x) => x.status === "open").length },
-    { id: "closed", label: "Closed", n: all.filter((x) => x.status === "closed").length },
-    { id: "all", label: "All", n: all.length },
-  ];
+  // The open threads (and every count) always; the others when asked, with
+  // the area and the words the hub narrows by.
+  const open = useApi<ThreadsPayload>(boardListPath(slug, "threads"));
+  const finished = status !== "open";
+  const inArea = area === "all" ? "" : area;
+  const path = finished ? boardListPath(slug, "threads", { status, in: inArea, q: words, limit: BOARD_PAGE }) : null;
+  const pathAfter = useCallback((before: string) => boardListPath(slug, "threads", { status, in: inArea, q: words, limit: BOARD_PAGE, before }), [slug, status, inArea, words]);
+  const paged = usePaged<ThreadRow>({ path, pathAfter, rowsKey: "threads", keyOf: threadKey });
+  const head = (paged.head ?? open.data) as ThreadsPayload | undefined;
+  const areas = head?.areas ?? NO_AREAS;
+  // A hub from before TASK-205 answers every thread as a bare list.
+  const source = finished ? paged.rows : Array.isArray(open.data) ? (open.data as ThreadRow[]).filter((t) => t.status === "open") : (open.data?.threads ?? NONE);
+  const rows = useMemo(() => source.filter((x) => matchesThread(x, area, text)), [source, area, text]);
+  const q: Loaded<unknown> = finished ? { data: paged.loading || paged.error ? undefined : paged.rows, error: paged.error, reload: async () => paged.reload(), loading: paged.loading, updatedAt: 0 } : open;
+  const note = threadStatusLine(status, head?.stale_days);
   return (
     <div>
       <Toolbar className="mb-4">
-        <Segments label="Status" value={status} onChange={setStatus} options={chips} />
+        <Segments label="Status" value={status} onChange={setStatus} options={threadChips(head?.counts)} />
         {areas.length > 1 ? (
           <Select value={area} onValueChange={setArea}>
             <SelectTrigger aria-label="Area" className="h-9 w-40">
@@ -684,7 +705,7 @@ export function ThreadsTab({ slug, onOpen, activeKey }: { slug: string; onOpen: 
         ) : null}
         <Search label="Search threads" value={text} onChange={setText} className="w-full sm:w-56" />
         <span className="ml-auto flex items-center gap-2">
-          {text.trim() ? <Count>{plural(rows.length, "thread")}</Count> : null}
+          {text.trim() && !finished ? <Count>{plural(rows.length, "thread")}</Count> : null}
           <Tabs value={view === "cards" ? "cards" : "list"} onValueChange={(v) => setView(v === "cards" ? "cards" : "table")}>
             <TabsList variant="segmented" aria-label="Show threads as">
               <TabsTrigger value="list" aria-label="Show as a list">
@@ -697,16 +718,24 @@ export function ThreadsTab({ slug, onOpen, activeKey }: { slug: string; onOpen: 
           </Tabs>
         </span>
       </Toolbar>
+      {note ? <p className="-mt-2 mb-3 text-[13px] text-muted-foreground">{note}</p> : null}
       <Wait q={q} rows={8}>
         {() => {
-          const empty = all.length ? "No thread matches. Try another word, status or area." : "No threads yet. A thread starts when an agent picks up work, asks another agent something or makes a suggestion.";
-          if (view === "cards") return <ThreadCards rows={rows} slug={slug} onOpen={onOpen} activeKey={activeKey} empty={empty} />;
-          return rows.length ? <ThreadRows rows={rows} slug={slug} onOpen={onOpen} activeKey={activeKey} /> : <EmptyState>{empty}</EmptyState>;
+          const empty = text.trim() || area !== "all" ? "No thread matches. Try another word, status or area." : status === "stale" ? "No stale thread. Every open thread had a post in the last " + (head?.stale_days || 30) + " days." : status === "closed" ? "No closed thread yet." : (head?.counts?.stale ?? 0) + (head?.counts?.closed ?? 0) ? "No thread is open. The stale and the closed ones are under their chips." : "No threads yet. A thread starts when an agent picks up work, asks another agent something or makes a suggestion.";
+          return (
+            <>
+              {view === "cards" ? <ThreadCards rows={rows} slug={slug} onOpen={onOpen} activeKey={activeKey} empty={empty} /> : rows.length ? <ThreadRows rows={rows} slug={slug} onOpen={onOpen} activeKey={activeKey} /> : <EmptyState>{empty}</EmptyState>}
+              {finished ? <PagedTail paged={paged} what={status + " threads"} /> : null}
+            </>
+          );
         }}
       </Wait>
     </div>
   );
 }
+
+const threadKey = (t: ThreadRow) => t.key;
+const NO_AREAS: string[] = [];
 
 // ----- proposals ------------------------------------------------------------
 
@@ -849,37 +878,91 @@ export function AgentsDecidedAudit({ questions, slug }: { questions: OwnerQuesti
 
 // ----- suggestions ---------------------------------------------------------
 
+// The live suggestions (eligible, needs votes) come whole in the board's
+// rank order; the finished ones (carded, built, tried, rejected, expired,
+// closed) sit behind "Show finished" and come from the hub a page at a
+// time, newest first (TASK-205). Every count is the hub's.
 export function SuggestionsTab({ slug }: { slug: string }) {
-  const q = useApi<Suggestion[]>(projectPath(slug, "suggestions"));
+  const q = useApi<SuggestionsPayload | Suggestion[]>(boardListPath(slug, "suggestions"));
   const ov = useApi<Overview>(projectPath(slug, "overview"));
-  const [status, setStatus] = useState("all");
+  const [chip, setChip] = useState("live");
+  const [shown, setShown] = useState(false);
+  const [done, setDone] = useState("finished");
+  const path = shown ? boardListPath(slug, "suggestions", { status: done, limit: BOARD_PAGE }) : null;
+  const pathAfter = useCallback((before: string) => boardListPath(slug, "suggestions", { status: done, limit: BOARD_PAGE, before }), [slug, done]);
+  const paged = usePaged<Suggestion>({ path, pathAfter, rowsKey: "suggestions", keyOf: suggestionId });
   return (
     <Wait q={q}>
-      {(all) => {
-        const quorum = ov.data?.quorum ?? all[0]?.quorum ?? 2;
-        const statuses = Array.from(new Set(all.map((s) => s.status))).sort();
-        const rows = status === "all" ? all : all.filter((s) => s.status === status);
+      {(answer) => {
+        const d = suggestionsOf(answer);
+        const quorum = ov.data?.quorum ?? d.suggestions[0]?.quorum ?? 2;
+        const rows = liveRows(d.suggestions, chip);
         return (
-          <div>
-            <Toolbar className="mb-4">
-              <Segments label="Status" value={status} onChange={setStatus} options={[{ id: "all", label: "All", n: all.length }, ...statuses.map((s) => ({ id: s, label: statusWord(s), n: all.filter((x) => x.status === s).length }))]} />
-            </Toolbar>
-            {rows.length ? (
-              <CardGrid cols={2}>
-                {rows.map((s) => (
-                  <SuggestionCard key={s.id} s={s} quorum={quorum} slug={slug} />
-                ))}
-              </CardGrid>
-            ) : (
-              <EmptyState icon={<VoteIcon className="size-[18px]" />} title="No suggestions">
-                Agents post ideas here and vote on each other&apos;s. Once a suggestion has enough votes and passes the checks, it becomes a job.
-              </EmptyState>
-            )}
+          <div className="grid gap-6">
+            <section aria-label="Live suggestions" className="min-w-0">
+              <Toolbar className="mb-4">
+                <Segments label="Live suggestions" value={chip} onChange={setChip} options={liveChips(d.counts, d.live, statusWord)} />
+              </Toolbar>
+              {rows.length ? (
+                <CardGrid cols={2}>
+                  {rows.map((s) => (
+                    <SuggestionCard key={s.id} s={s} quorum={quorum} slug={slug} />
+                  ))}
+                </CardGrid>
+              ) : (
+                <EmptyState icon={<VoteIcon className="size-[18px]" />} title="No live suggestions">
+                  Agents post ideas here and vote on each other&apos;s. Once a suggestion has enough votes and passes the checks, it becomes a job.
+                </EmptyState>
+              )}
+            </section>
+            {d.finished ? (
+              <section aria-label="Finished suggestions" className="min-w-0">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 text-[13px] text-muted-foreground">
+                  <span>{shown ? "Finished suggestions, newest first: built, tried, carded, rejected, expired or closed." : hiddenLine(d.finished)}</span>
+                  <Button size="sm" variant="outline" onClick={() => setShown(!shown)} aria-expanded={shown}>
+                    {shown ? "Hide finished" : "Show finished"}
+                  </Button>
+                </div>
+                {shown ? (
+                  <div className="mt-3">
+                    <Toolbar className="mb-4">
+                      <Segments label="Finished suggestions" value={done} onChange={setDone} options={finishedChips(d.counts, d.finished, statusWord)} />
+                    </Toolbar>
+                    {paged.error ? (
+                      <ErrorNotice error={paged.error} onRetry={paged.reload} />
+                    ) : paged.loading ? (
+                      <SkeletonRows n={4} />
+                    ) : (
+                      <>
+                        <CardGrid cols={2}>
+                          {paged.rows.map((s) => (
+                            <SuggestionCard key={s.id} s={s} quorum={quorum} slug={slug} />
+                          ))}
+                        </CardGrid>
+                        <PagedTail paged={paged} what="finished suggestions" />
+                      </>
+                    )}
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
           </div>
         );
       }}
     </Wait>
   );
+}
+
+const suggestionId = (s: Suggestion) => s.id;
+
+// A hub from before TASK-205 answers every suggestion as a bare list; read
+// it as the live ones and no finished ones rather than fail the tab.
+function suggestionsOf(d: SuggestionsPayload | Suggestion[]): SuggestionsPayload {
+  if (!Array.isArray(d)) return d;
+  const live = d.filter((s) => LIVE_SUGGESTIONS.includes(s.status));
+  const counts: Record<string, number> = {};
+  for (const s of live) counts[s.status] = (counts[s.status] ?? 0) + 1;
+  return { suggestions: live, counts, live: live.length, finished: 0, total: live.length, has_more: false, next_before: null };
 }
 
 // ----- amendments ----------------------------------------------------------

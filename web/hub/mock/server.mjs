@@ -18,6 +18,7 @@ import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createAutomationsMock } from "./automations.mjs";
 import { funnelOf } from "./funnel.mjs";
+import { cappedOverview, claimList, suggestionList, threadList } from "./board.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 
 // MOCK_API names another folder of fixtures with the same layout: the console's
@@ -4376,6 +4377,22 @@ async function handle(req, res) {
             ?.value || "off",
       },
     });
+  }
+  // A project's Board lists (board_list.rs): the fixtures hold every row and
+  // the overview whole; the hub answers the live rows, pages the finished
+  // ones and caps the overview, and so does the mock.
+  if (segs[0] === "projects" && segs.length === 3 && ["threads", "suggestions", "claims", "overview"].includes(segs[2])) {
+    const base = "projects/" + encodeURIComponent(segs[1]) + "/";
+    const overview = await fixture(base + "overview");
+    if (segs[2] === "overview") {
+      if (overview === null) return fail(res, 404, "not found", "no fixture for " + url.pathname, "add mock/api/" + segs.join("/") + ".json");
+      return send(res, 200, cappedOverview(overview));
+    }
+    const rows = segs[2] === "claims" ? overview?.stale_claims : await fixture(base + segs[2]);
+    if (!Array.isArray(rows)) return fail(res, 404, "not found", "no fixture for " + url.pathname, "add mock/api/" + base + (segs[2] === "claims" ? "overview" : segs[2]) + ".json");
+    const project = await fixture(base + "project");
+    const r = segs[2] === "threads" ? threadList(rows, q, Number(project?.board_params?.stale_days) || 30) : segs[2] === "suggestions" ? suggestionList(rows, q) : claimList(rows, q);
+    return send(res, r.status, r.body);
   }
   if (segs[0] === "projects" && segs.length === 3 && segs[2] === "evolution") {
     const d = await fixture("projects/" + segs[1] + "/evolution");

@@ -972,7 +972,10 @@ impl BoardData {
         result
     }
 
-    pub(crate) fn overview(&self) -> JsonMap {
+    /// The claims with their post's name, session and date, split into the
+    /// active ones and the ones that ran out (expired, or never given an
+    /// expiry), each in the order the overview shows them.
+    fn claim_rows(&self) -> (Vec<JsonMap>, Vec<JsonMap>) {
         let (mut active, mut stale) = (Vec::new(), Vec::new());
         for claim in &self.claims {
             let mut row = claim.clone();
@@ -998,13 +1001,31 @@ impl BoardData {
         }
         order(&mut active, &["expires"]);
         order(&mut stale, &["-expires"]);
-        let mut open = self
+        (active, stale)
+    }
+
+    /// Every claim that ran out: `GET .../claims` pages them
+    /// (board_list.rs); the overview carries the newest few.
+    pub(crate) fn stale_claims(&self) -> Vec<JsonMap> {
+        self.claim_rows().1
+    }
+
+    /// The project's home: counts, who works now, the newest claims that
+    /// ran out (`claims_expired` counts them all) and the top open threads
+    /// (`threads_open` counts them all). Open means open: a thread nobody
+    /// posted on for `stale_days` is counted in `threads_stale` instead.
+    pub(crate) fn overview(&self) -> JsonMap {
+        let (active, mut stale) = self.claim_rows();
+        let expired = stale.len();
+        stale.truncate(crate::board_list::OVERVIEW_STALE_CLAIMS);
+        let open = self
             .threads
             .iter()
-            .filter(|t| matches!(str_key(t, "status").as_str(), "open" | "stale"))
+            .filter(|t| str_key(*t, "status") == "open")
             .cloned()
             .collect::<Vec<_>>();
-        order(&mut open, &["-last"]);
+        let open_count = open.len();
+        let open = crate::board_list::top_threads(open);
         // The twelve newest posts: sort references, then pick only those twelve.
         let mut by_date = self.posts.iter().collect::<Vec<_>>();
         order(&mut by_date, &["-date"]);
@@ -1074,8 +1095,8 @@ impl BoardData {
                 )),
                 self.params.get("quorum").cloned().unwrap_or(Value::Null),
                 json!(active.len()),
-                json!(stale.len()),
-                json!(open.len()),
+                json!(expired),
+                json!(open_count),
                 json!(count_status(&self.threads, &["stale"])),
                 json!(count_status(&self.threads, &["closed"])),
                 json!(self.posts.len()),
@@ -1109,18 +1130,6 @@ impl BoardData {
                 json!(agent_rows),
             ],
         )
-    }
-
-    pub(crate) fn threads(&self) -> Vec<JsonMap> {
-        let mut rows = self.threads.clone();
-        order(&mut rows, &["-last"]);
-        rows.sort_by_key(|r| match str_key(r, "status").as_str() {
-            "open" => 0,
-            "stale" => 1,
-            "closed" => 2,
-            _ => 3,
-        });
-        rows
     }
 
     pub(crate) fn notices(&self) -> JsonMap {
