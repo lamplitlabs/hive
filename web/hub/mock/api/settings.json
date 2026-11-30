@@ -829,7 +829,7 @@
     {
       "choices": null,
       "default": "0",
-      "description": "AI credits the provisioned hands may spend per UTC day together; 0 means no extra budget",
+      "description": "AI credits the provisioned hands may spend per UTC day together; recorded and shown by hive compute list, but not enforced yet",
       "kind": "count",
       "min": 0,
       "name": "compute.budget_credits",
