@@ -229,10 +229,17 @@ jobs:
   #
   # This job fails for a tag that has no such script: a tag from before a
   # release carried the app cannot be built whole by this workflow.
+  #
+  # It runs on macos-26, not on the macos-15 that builds the Apple silicon
+  # archive: GitHub often has no macos-15 Apple silicon machine to give
+  # (install-check.yml), and the first run of mac-app-check.yml asked for
+  # one, waited fifteen minutes and was cancelled with "The job was not
+  # acquired by Runner of type hosted". The app is built for macOS 13.3
+  # and newer whichever macOS builds it (apps/macos/Package.swift).
   app:
     name: Hive.dmg
     needs: build
-    runs-on: macos-15
+    runs-on: macos-26
     # The build takes a few minutes. Apple's notary service is given 30
     # (NOTARY_TIMEOUT below), and the job a little more than both, so
     # neither can hold the release for the six hours a job may run.

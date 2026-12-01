@@ -20,7 +20,10 @@ name: Mac app check
 # that has no release yet says so and leaves that step out.
 #
 # The runner is the one the job `app` of release.yml names, so the Xcode
-# and the macOS are the release's. Change the two together.
+# and the macOS are the release's. Change the two together. It is macos-26
+# because GitHub often has no macos-15 Apple silicon machine to give: the
+# first run of this check asked for one and was cancelled after fifteen
+# minutes without having started.
 #
 # It reads no secret and writes nothing: the token it runs with can only
 # read, and nothing here is signed with a certificate or sent to Apple.
@@ -45,7 +48,7 @@ permissions:
 jobs:
   app:
     name: Hive.app, built as a release builds it
-    runs-on: macos-15
+    runs-on: macos-26
     # A build that hangs must not hold the pull request for the six hours a
     # job may run.
     timeout-minutes: 45

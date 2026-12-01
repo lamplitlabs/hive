@@ -418,7 +418,10 @@ What a release carries:
   more than glibc 2.36; the installer names the same number when a
   program does not start on a Linux.
 - **macOS** is built on the `macos-15` (Apple silicon) and
-  `macos-15-intel` runners, and the app on `macos-15`.
+  `macos-15-intel` runners, and the app on `macos-26`. GitHub often has
+  no `macos-15` Apple silicon machine to give, and a job that gets none
+  within fifteen minutes is cancelled; the app is built for macOS 13.3
+  and newer whichever macOS builds it.
 - **A release goes out whole.** When one target does not build, or the
   app does not, nothing is published: no release lacks an archive the
   installer would ask for, or the `Hive.dmg` the site links to. When the
@@ -497,7 +500,7 @@ The app carries the `hive` and the `hive-hand` of its own release, under
 would bring, and `hive update` keeps it current from then on.
 
 **What the job does.** The job `app` of `release.yml` runs on GitHub's
-`macos-15` runner, after the four `build` jobs. It takes the four macOS
+`macos-26` runner, after the four `build` jobs. It takes the four macOS
 archives that run just made and calls one script:
 
 ```sh
