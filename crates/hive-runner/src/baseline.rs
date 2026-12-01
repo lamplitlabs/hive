@@ -147,7 +147,14 @@ pub(crate) fn job_budget(s: &hive_store::Store, job: crate::util::Row) -> std::t
     if job.str("kind") == "baseline" {
         baseline_budget(s, job.str("project"))
     } else {
-        crate::daemon::run_budget(s)
+        // A retried review runs on a bigger budget (`run_job` multiplies
+        // its minutes): the run's own deadline grows with it.
+        let factor = s
+            .conn()
+            .map(|c| crate::review::budget_factor(&*c, &job))
+            .unwrap_or(1)
+            .max(1);
+        crate::daemon::run_budget(s) * factor as u32
     }
 }
 
