@@ -21,11 +21,11 @@ import { StatusBadge } from "@/components/hive/status-badge";
 import { Mono, When } from "@/components/hive/who";
 import { ConnectDialog, McpServerDialog, SignInDialog, refreshMcp } from "@/components/connections/mcp-dialogs";
 import { SkillDialog, SkillViewDialog, refreshSkills } from "@/components/connections/skill-dialogs";
-import { connectionState, dedupeSuggestions, servesProjects, skillUseText, toolCountText, unconnectedSuggestions } from "@/components/connections/connections-state";
+import { connectionState, dedupeSuggestions, servesProjects, skillAudience, skillFrom, skillKeptByTitle, skillReach, skillServesTitle, skillUseText, skillsInView, skillsViewNote, toolCountText, unconnectedSuggestions, type SkillOrigin } from "@/components/connections/connections-state";
 import { ToolkitGallery, refreshToolkit } from "@/components/project/toolkit";
 import { query, skillRepoPath, writes, type McpAuth, type McpOptions, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type Skill, type SkillsPayload, type ToolSuggestion, type ToolkitPayload, type ToolkitProject } from "@/lib/api";
 import { num, plural } from "@/lib/format";
-import { DEFAULT_OPTIONS, TRANSPORT_SHORT, authLabel, checkReason, endpoint, lastCheck, scopeLabel, scopeTitle, sortScoped, toolNames, type McpForm } from "@/lib/mcp";
+import { DEFAULT_OPTIONS, TRANSPORT_SHORT, authLabel, checkReason, endpoint, lastCheck, scopeTitle, sortScoped, toolNames, type McpForm } from "@/lib/mcp";
 import { useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
 
@@ -153,7 +153,7 @@ export function ConnectionsPageClient() {
   };
   const opts = options.data ?? DEFAULT_OPTIONS;
   const serverRows = sortScoped(servers.data?.servers ?? []);
-  const skillRows = sortScoped(skills.data?.skills ?? []);
+  const skillRows = skillsInView(skills.data?.skills ?? [], project);
   const enabledServers = serverRows.filter((s) => s.status === "enabled").length;
   const enabledSkills = skillRows.filter((k) => k.status === "enabled").length;
   const scopeNote = project ? " Showing " + project + "'s own and the ones every project shares." : "";
@@ -241,7 +241,7 @@ export function ConnectionsPageClient() {
           <section aria-label="Skills" id="skills" className={cn(skillsFirst && "order-1")}>
             <SectionHeading
               count={skills.data ? skillRows.length : undefined}
-              note={skillRows.length ? (enabledSkills === skillRows.length ? (skillRows.length === 1 ? "It is on." : "All on.") : num(enabledSkills) + " of " + num(skillRows.length) + " on.") + " Agents read one before work it covers." : undefined}
+              note={skillRows.length ? (enabledSkills === skillRows.length ? (skillRows.length === 1 ? "It is on." : "All on.") : num(enabledSkills) + " of " + num(skillRows.length) + " on.") + skillsViewNote(project) : undefined}
               action={
                 <Button size="sm" variant="outline" onClick={() => setAddSkill(true)}>
                   <PlusIcon /> Add skill
@@ -413,6 +413,26 @@ function Serves({ project, className }: { project: string; className?: string })
         ))}
       </span>
       {slugs.length > 4 ? <span>{"+" + (slugs.length - 4)}</span> : slugs.length === 1 ? <span className="truncate">{slugs[0]}</span> : null}
+    </span>
+  );
+}
+
+// A skill a repository keeps says two things in its card's foot: every
+// project's agents can use it, and which project it comes from, drawn the
+// way `Serves` draws a project. The file is in the tooltip.
+function SkillFrom({ serves, from }: { serves: string; from: SkillOrigin }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <span className="shrink-0">{serves}</span>
+      <span aria-hidden>·</span>
+      <span className="inline-flex min-w-0 items-center gap-1.5" title={from.title}>
+        <span className="shrink-0">{from.lead}</span>
+        {/* The avatar carries a title of its own (the project); pointing at it shows the file like the words beside it. */}
+        <span className="pointer-events-none inline-flex shrink-0" aria-hidden>
+          <ProjectAvatar slug={from.project} size={20} />
+        </span>
+        <span className="truncate">{from.project}</span>
+      </span>
     </span>
   );
 }
@@ -635,7 +655,7 @@ function SkillCard({ k, onView, onEdit }: { k: Skill; onView: (k: Skill) => void
     try {
       await writes.setSkillStatus(k.id, next);
       toast.success(k.name + (next === "enabled" ? " is on." : " is off."), {
-        description: next === "enabled" ? "Agents of " + scopeLabel(k.project) + " hear about it from their next job." : "Agents stop hearing about it. The instructions stay.",
+        description: next === "enabled" ? "Agents of " + skillAudience(k) + " hear about it from their next job." : "Agents stop hearing about it. The instructions stay.",
       });
       refreshSkills();
     } catch (e) {
@@ -644,8 +664,8 @@ function SkillCard({ k, onView, onEdit }: { k: Skill; onView: (k: Skill) => void
       setBusy(false);
     }
   };
-  const by = k.created_by === "human" || k.created_by === "owner" ? "you" : k.created_by;
   const repoPath = skillRepoPath(k);
+  const from = skillFrom(k);
   return (
     <ItemCard onOpen={() => onView(k)} ariaLabel={"Read the skill " + k.name} className={cn("gap-3 rounded-lg p-4 sm:p-4", !on && OFF_CARD)}>
       <div className="flex min-w-0 items-start gap-3">
@@ -687,9 +707,10 @@ function SkillCard({ k, onView, onEdit }: { k: Skill; onView: (k: Skill) => void
         </DropdownMenu>
       </div>
       <p className="line-clamp-2 text-[13px] leading-5 text-muted-foreground anywhere">{k.description}</p>
-      <div className="mt-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-        <Serves project={k.project} />
-        <span className="ml-auto truncate" title={repoPath ? "Kept by the repository: " + repoPath : by ? "Added by " + by : undefined}>
+      {/* Who can use it on the left, when it changed on the right; when the two do not fit one line the second starts a line of its own at the left edge. */}
+      <div className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+        {from ? <SkillFrom serves={skillServesTitle(k)} from={from} /> : <Serves project={skillReach(k).serves} />}
+        <span className="truncate" title={skillKeptByTitle(k) || undefined}>
           {"Updated "}
           <When d={k.updated_at} />
         </span>

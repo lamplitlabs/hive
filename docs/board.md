@@ -495,7 +495,9 @@ folders the harness offers the model as the `skill` tool - and registers each
 as a [`hive skill`](#shared-skills-hive-skill) of the project, so a recipe
 the repository carries also reaches the brief's skill list, remote workers,
 `hive skill show NAME`, the hub's **Connections** page, and a schedule's `skill:`
-line. The skill's name is the front matter's `name:` when there is one, else
+line - in this project, and, as a method to apply with their own context, in
+every other project ([what a project is offered](#shared-skills-hive-skill);
+a schedule of another project may name it too). The skill's name is the front matter's `name:` when there is one, else
 the folder's name (it must be a slug); the description
 comes from the front matter's `description:` when there is one, else the
 first line of text that is not a heading, cut at 200 characters; the body is
@@ -504,13 +506,14 @@ run loads with `skill(name, file)`. The first folder to define a name wins
 and a second one is a problem; a name a skill added by hand already uses -
 this project's own or one shared with every project - is a problem too
 (rename one of them), while another project's skill of the same name is no
-concern: each project's view is its own. The registered skill carries
-`origin = repo:<path>`: `hive skill list` shows `repository` in its *BY*
-column, the hub shows *Kept by the repository* and no *Edit* button, and
+concern: this project's own wins here. The registered skill carries
+`origin = repo:<path>`: `hive skill list` shows `<project> repository` in
+its *BY* column, the hub shows *Kept by <project>'s repository* and no *Edit*
+button, and
 `hive skill update` or the hub's editor refuse it, because the next sync
 would write the file's text over the change - edit the `SKILL.md` and commit.
-Deleting the folder disables the skill (the text stays for the record);
-adding it back enables it again. Turning one off by hand lasts until the next
+Deleting the folder disables the skill for every project (the text stays
+for the record); adding it back enables it again. Turning one off by hand lasts until the next
 commit that changes the skill folders or the file.
 
 ```bash
@@ -1112,18 +1115,47 @@ without the shell: [MCP servers as tools](harness.md#mcp-servers-as-tools).
 A skill is a recipe one worker learnt that the next should not rediscover: how
 this project comes up locally, how a release is checked, what to do with a
 flaky test. It is a name, a one-line description, a markdown body, and a
-scope - one project or every project. Workers are told about the skills of
-their project in the brief ("Skills (N)": `name - description`, then `hive
+scope - one project or every project. Workers are told about the skills they
+are offered in the brief ("Skills (N)": `name - description`, then `hive
 skill show NAME` and `hive skill add ...`) with the rule: read a skill
 before doing work it covers, and when you finish something others will repeat
 here - a setup, a debugging recipe, a check - add it as a skill. Reading one
 counts (`uses`), so you can see which skills earn their place.
 
+**What a project is offered.** Three kinds, in this order: the skills shared
+with every project, the project's own, and the skills *other projects'
+repositories keep* (a `SKILL.md` folder on their default branch, see below).
+The last kind is how a skill loaded from one project reaches all of them
+without anyone copying it. The skill travels; the context does not: in
+another project it is a method. The brief lists it as `name (from P)`, the
+`skill` tool and `hive skill show NAME` put a note above its text - the
+paths, commands, names, accounts and settings it gives are P's; apply the
+steps with this project's own, taken from this project's files, records and
+checks, and say so where this project has no counterpart - and each run still
+works from its own project's brief, goal, records, memory and board. The files
+a skill lists beside its `SKILL.md` are read from P's repository
+(`skill(name, file)`, or `hive skill file NAME PATH`), never looked for in
+this project's clone. Rules that keep it predictable:
+
+- A project's own skill of a name, or a shared one, takes the place of
+  another project's there - turned off or on. To keep a different `release`
+  for one project, add it to that project; to keep another project's skill
+  out of one project, add a skill of that name there and turn it off.
+- When several repositories keep one name, each of those projects reads its
+  own, and every other project reads the one whose project slug sorts first.
+- Only enabled skills of active projects are offered; `hive skill disable`
+  on a repository skill turns it off for every project.
+- A skill added by hand for one project (`--project P`) stays that project's
+  alone, as before.
+- A remote worker has no store: its brief carries its own project's and the
+  shared skills, not the other projects'.
+
 ```bash
 hive skill add --name release-check --description "How to verify a release before tagging it" --file docs/release-check.md
 hive skill add --name local-setup --project my-app --description "Bringing my-app up locally" --body "## Steps ..."   # or the body on stdin
-hive skill list [--project my-app]   # id, name, project, status, uses
-hive skill show release-check        # prints the body; counts a read
+hive skill list [--project my-app]   # id, name, project (* = every project), status, uses, by (P repository = P's repository keeps it)
+hive skill show release-check        # prints the body; counts a read; under a note when another project's repository keeps it
+hive skill file pentest references/checklist.md   # a file a repository keeps beside the skill, from the branch the skill is loaded from
 hive skill update release-check --description "..." --file docs/release-check.md
 hive skill disable release-check     # workers stop hearing about it; the body stays
 ```
@@ -1153,10 +1185,12 @@ skill** with a markdown editor and preview, and in a card's menu **Read**,
 
 A skill the repository itself carries - `<name>/SKILL.md` under
 `.hive/skills`, `.claude/skills`, `.github/skills` or `.agents/skills` on
-the default branch - needs no `hive skill add`: the daemon registers it for
-the project, keeps it in step with every commit that changes it, and marks
-it `origin = repo:<path>` so nobody edits it here by mistake (`hive skill
-update` says to edit the file; the hub shows *Kept by the repository*).
+the default branch - needs no `hive skill add`: the daemon registers it
+under the project that keeps it, offers it to every project (above), keeps
+it in step with every commit that changes it, and marks it
+`origin = repo:<path>` so nobody edits it here by mistake (`hive skill
+update` says to edit the file; the hub shows *All projects* and which
+project's repository keeps it).
 [The project's own files](#the-projects-own-files-hive) has the
 rules; `hive manifest show --project P` lists the skills it keeps.
 

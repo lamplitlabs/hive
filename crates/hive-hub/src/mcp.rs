@@ -1380,6 +1380,79 @@ done
         assert_eq!(code, 405);
     }
 
+    /// The page of one project lists what that project's agents are
+    /// offered: its own, the shared ones, and the skills other projects'
+    /// repositories keep - each with the project that keeps it.
+    #[test]
+    fn skill_list_of_a_project_holds_the_skills_other_repositories_keep() {
+        let _serial = crate::test_helpers::serial();
+        let s = additions_store(false);
+        add_project(&s, "demo");
+        add_project(&s, "other");
+        for (name, project, origin) in [
+            ("pentest", "other", "repo:.github/skills/pentest/SKILL.md"),
+            ("notes", "other", ""),
+            ("release", "demo", ""),
+            ("triage", "", ""),
+        ] {
+            s.add_skill(
+                "daemon",
+                hive_store::SkillInput {
+                    name: name.into(),
+                    project: project.into(),
+                    description: format!("How to {name}"),
+                    body: format!("# {name}"),
+                    origin: origin.into(),
+                },
+            )
+            .unwrap();
+        }
+        let list = |query: &str| {
+            let (code, body, _) = request(
+                handler(&s),
+                "GET",
+                &format!("/api/v1/skills{query}"),
+                "",
+                &[],
+            );
+            assert_eq!(code, 200, "{body:?}");
+            body["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| {
+                    format!(
+                        "{}@{}",
+                        k["name"].as_str().unwrap(),
+                        k["project"].as_str().unwrap()
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list("?project=demo"),
+            ["triage@", "release@demo", "pentest@other"]
+        );
+        assert_eq!(
+            list("?project=other"),
+            ["triage@", "notes@other", "pentest@other"]
+        );
+        assert_eq!(
+            list(""),
+            ["triage@", "release@demo", "notes@other", "pentest@other"]
+        );
+        let (code, body, _) = request(handler(&s), "GET", "/api/v1/skills?project=demo", "", &[]);
+        assert_eq!(code, 200);
+        let kept = body["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == "pentest")
+            .unwrap();
+        assert_eq!(kept["origin"], "repo:.github/skills/pentest/SKILL.md");
+        assert!(kept.get("body").is_none(), "{kept:?}");
+    }
+
     /// What the fake authorization server saw.
     #[derive(Default)]
     struct AsSeen {

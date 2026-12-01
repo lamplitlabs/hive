@@ -972,8 +972,9 @@ fn validate(s: &hive_store::Store, input: &ScheduleInput, kept_script: &str) -> 
     })
 }
 
-/// A schedule's `--skill` names an enabled skill of the project's registry
-/// (its own or a global one), so the worker can load it.
+/// A schedule's `--skill` names an enabled skill the project is offered:
+/// its own, a shared one, or one another project's repository keeps - so
+/// the worker can load it.
 fn check_skill(s: &hive_store::Store, project: &str, skill: &str) -> Result<()> {
     let known = s.skills_for(project)?;
     if known.iter().any(|k| k.name == skill) {
@@ -982,6 +983,11 @@ fn check_skill(s: &hive_store::Store, project: &str, skill: &str) -> Result<()> 
     let hint = if let Some(k) = s.skill_in(project, skill)?.or(s.skill_named(skill)?) {
         if k.status != "enabled" {
             format!("it is disabled: hive skill enable {}", k.id)
+        } else if k.from_repo() {
+            format!(
+                "{}'s repository keeps it ({}), and {} is not an active project",
+                k.project, k.id, k.project
+            )
         } else {
             format!(
                 "it belongs to {}: hive skill update {} --project '' shares it",

@@ -341,12 +341,18 @@ A run finds the clone's skill folders - `.hive/skills`,
 `.claude/skills`, `.github/skills`, `.agents/skills`, then
 `~/.hive/skills` - each `<name>/SKILL.md` (front-matter `name:` and
 `description:` read when present, the folder name otherwise; the first
-folder to define a name wins) - and, with a store, the project's
+folder to define a name wins) - and, with a store, the
 [`hive skill`](board.md#shared-skills-hive-skill) registry for the names the
-folders do not define. The model sees them as the `skill` tool, each name
-with its one-line description in the tool's schema, and loads one when the
-task calls for it: `skill(name)` returns the body (and the list of files
-the folder carries), `skill(name, file)` one of those files. An unknown
+folders do not define: the project's own skills, the ones shared with every
+project, and the ones other projects' repositories keep. The model sees them
+as the `skill` tool, each name with its one-line description in the tool's
+schema, and loads one when the task calls for it: `skill(name)` returns the
+body (and the list of files the folder carries), `skill(name, file)` one of
+those files. A skill another project's repository keeps is listed as
+`name (from P)` and its body comes under a note: use it as a method - the
+paths, commands, names, accounts and settings it gives are P's, apply the
+steps with this project's own; `skill(name, file)` reads its support files
+from P's repository, on the branch the skill was loaded from. An unknown
 name comes back with the names that exist. The system prompt gets a line
 saying skills exist and how to load one; nothing is loaded that the model
 did not ask for, so a project with forty skills costs the context a few
@@ -355,7 +361,9 @@ hundred tokens, not forty documents. `harness.skills` (`on`) turns it off,
 chose, exactly as before. Each load is a `skill` step. With a daemon tending
 the project, the same folders on the default branch are also registered as
 `hive skill`s of the project, so their names reach the brief, remote workers
-and schedules ([the project's own files](board.md#the-projects-own-files-hive)).
+and schedules ([the project's own files](board.md#the-projects-own-files-hive)),
+and the runs of every other project, which is how a skill loaded from one
+project is available to all while each run keeps its own project's context.
 
 ### Hooks
 
