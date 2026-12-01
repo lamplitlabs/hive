@@ -13,7 +13,7 @@ import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
 import { NAV_ICON } from "./nav-icons";
-import { activeItem, MORE_GROUPS, PRIMARY_ITEMS, SETTINGS_ITEM, type NavItem } from "./nav-items";
+import { activeItem, GET_STARTED_ITEM, MORE_GROUPS, PRIMARY_ITEMS, SETTINGS_ITEM, type NavItem } from "./nav-items";
 import { PresenceSwitch } from "./owner-row";
 import { SystemStatus } from "./system-status";
 import { LiveStatus } from "./top-bar";
@@ -95,8 +95,8 @@ function MoreProjects({ onPick, onAdd }: { onPick: () => void; onAdd: () => void
 
 // Phones (spec "Phone"): Sessions, Tasks and More along the
 // bottom, safe-area padded; More opens a sheet with the projects (and Add a
-// project), the Knowledge and System pages, Settings, Here/Away and the
-// status card.
+// project), the Knowledge and System pages, Get started, Settings,
+// Here/Away and the status card.
 export function BottomBar() {
   const pathname = usePathname();
   const total = useHardStops().rows.length;
@@ -153,6 +153,17 @@ export function BottomBar() {
                 </ul>
               </section>
             ))}
+            <section aria-label="Help">
+              <Link
+                href={GET_STARTED_ITEM.href}
+                onClick={() => setMore(false)}
+                aria-current={active === GET_STARTED_ITEM ? "page" : undefined}
+                className={cn("flex min-h-11 items-center gap-2.5 rounded-md px-2.5 text-sm font-medium text-foreground hover:bg-muted", active === GET_STARTED_ITEM && "bg-accent text-link")}
+              >
+                <NAV_ICON.start aria-hidden className={cn("size-[18px] shrink-0", active === GET_STARTED_ITEM ? "text-link" : "text-muted-foreground")} strokeWidth={1.75} />
+                <span className="truncate">{GET_STARTED_ITEM.label}</span>
+              </Link>
+            </section>
             <section aria-label="You">
               <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
                 <Link href={SETTINGS_ITEM.href} onClick={() => setMore(false)} className="flex min-h-9 items-center gap-2.5 text-sm font-medium">

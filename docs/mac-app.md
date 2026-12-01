@@ -7,17 +7,24 @@ colours under its title bar (the sidebar's over the sidebar, the page's over
 the rest, following the console's light or dark theme), so it reads as the
 console with traffic lights rather than a browser around it.
 
+Each release carries the app as
+[`Hive.dmg`](https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg):
+open the disk image, drag Hive onto Applications and open it. A Mac that has
+never had Hive needs nothing else ([First launch](#first-launch)). From a
+checkout, build it yourself:
+
 ```bash
 apps/macos/scripts/build.sh --install   # builds Hive.app into /Applications (~/Applications when that is not writable)
 open -a Hive
 ```
 
-It needs Xcode or the command line tools (Swift 6) to build and macOS 13.3 or
-later to run. It runs the `hive` you installed (`~/.hive/bin/hive`, or the
-one the `hive.hub` service names) and never carries a copy of its own, so
-self-update keeps the console current exactly as before. It does carry
-`hive-hand` (`Contents/Helpers/hive-hand`) for one job: [joining a
-brain](#joining-a-brain) as one of its machines.
+It needs macOS 13.3 or later to run, and Xcode or the command line tools
+(Swift 6) to build. It runs the `hive` on this Mac (`~/.hive/bin/hive`, or the
+one the `hive.hub` service names) and never the copy inside itself, so
+self-update keeps the console current exactly as before. A release's app
+carries two programs under `Contents/Helpers`: `hive`, which it copies to
+`~/.hive/bin/hive` when you ask it to on a Mac that has none, and
+`hive-hand`, for [joining a brain](#joining-a-brain) as one of its machines.
 
 What the app does on its own:
 
@@ -85,7 +92,7 @@ dev.hivefleet.hive <key> <value>`):
 | Key | What it does |
 | --- | --- |
 | `HiveHome` | another HIVE_HOME; a service that serves a different home is then not used |
-| `HiveBinary` | another `hive` (the *not installed* screen offers the same choice) |
+| `HiveBinary` | another `hive` (**Choose hive…** on the first screen of a Mac with no Hive sets it) |
 | `HubURL` | a console to show instead, never started or stopped by the app (the mock on 8787, say) |
 | `HubPort` | the port for a console the app starts itself (a service's console stays on its own port) |
 | `HiveHandHome` | another home for the hand (`device.json`, keys, work folder), as HIVE_HAND_HOME; `~/.hive-hand` by default |
@@ -130,6 +137,67 @@ says why instead. A copy run outside Hive.app
 notes on the page. The request's parsing (and the rule that a click only
 opens a console path) is `HiveKit/Notify.swift`, tested in `NotifyTests`.
 
+## First launch
+
+On a Mac where the app finds no `hive`, the first screen of a release's app
+is **Welcome to Hive** with two choices: **Set up Hive on this Mac**, and
+under it **Or join a Hive on another machine**
+([Joining a brain](#joining-a-brain)). Nothing is put on the Mac before you
+choose.
+
+**Set up Hive on this Mac** copies the `hive` inside the app to
+`~/.hive/bin/hive` (`<HiveHome>/bin/hive` when a home is set), the place the
+app looks first and the place the installer uses. Then it makes Hive's store
+(`hive init --store-only`) and starts the console, which opens on its own
+first steps: connect a model provider, add a project, keep Hive running. The
+screen says **Setting up Hive…** while it works.
+
+- **The copy is a plain file of its own.** The app writes the program's bytes
+  to a new file, so the copy does not carry the mark macOS puts on a download
+  and checks before it lets a program run (`com.apple.quarantine`).
+- **It is signed as hive.** The copy gets the signature the installer gives
+  hive on a Mac (`codesign --force --sign - --identifier hive --requirements
+  '=designated => identifier "hive"'`, ADR-035), so macOS keeps its folder
+  and microphone answers when hive is updated. If signing fails the app says
+  so in one line and carries on.
+- **It is tried before it is installed.** The copy is written beside its
+  destination, run once (`hive version`) and only then renamed into place. A
+  copy that does not start is removed, and the screen says why.
+- **It never replaces a hive.** The app installs only when nothing is at the
+  destination. A hive that is there is run as it is, whatever its version;
+  updating it is [`hive update`](release.md#hive-update)'s work.
+- **It does not change your shell.** `~/.hive/bin` is not put on the PATH of
+  your terminal. The app runs hive by its full path, so this only matters for
+  typing `hive` yourself. Add this line to your shell profile (`~/.zprofile`
+  for zsh), then open a new terminal:
+
+  ```bash
+  export PATH="$HOME/.hive/bin:$PATH"
+  ```
+
+The app can be opened straight from the disk image: it finds its copy of hive
+from wherever it is running and writes nothing inside itself.
+
+When a set-up fails, the screen is **Hive could not be set up** with the
+reason (the folder cannot be written, the disk is full) and **Try Again**.
+When the home already holds a store and only the program is gone, the screen
+says **The hive program is missing** and the same button puts it back; the
+store is left as it is.
+
+An app built from a checkout without `HIVE_BIN` carries no hive. Its first
+screen is **Hive is not on this Mac**: it names where the app looked and the
+install line, `curl -fsSL https://hivefleet.dev/install.sh | sh`, with **Try
+Again** and **Choose hive…** (which points the app at a hive kept somewhere
+else). The app also offers nothing when `HiveBinary` names another place: it
+installs only where it looks by default.
+
+The copy is `HiveKit/HiveInstall.swift`, tested in `HiveInstallTests` in
+temporary folders (a missing hive is installed and runs, one that is there is
+kept, the download mark does not come along, the signature reads back as
+`designated => identifier hive`). What the app offers and does is
+`HubSupervisor.setUpHive`, tested in `FirstLaunchTests`. `-SetUpHive YES` on
+the app's command line presses the button, for a picture or a check.
+
 ## Joining a brain
 
 A Mac can join a Hive that runs on another machine, and joining needs no
@@ -137,14 +205,13 @@ A Mac can join a Hive that runs on another machine, and joining needs no
 in `hive`, so a joined Mac also needs `hive` on its PATH and a model login
 of its own before it is given a job
 ([Enrolling a hand](machines.md#enrolling-a-hand)). When the app finds no
-`hive` on this Mac its first screen is **Join a Hive brain**: on the brain's
-**Machines** page choose **Add a machine → Run one command on it**, then type
-the brain's address and the six-word join code. The code can be typed with
-spaces, dashes or any case, and pasting the page's whole command
-(`hive-hand join --brain https://… word-word-…`) fills in both fields. **Try
-Again** looks for `hive` again (keeping what you typed) and **Choose hive…**
-points at one; a Mac that has Hive reaches the same form through **Hive →
-Join a Brain…**.
+`hive` on this Mac, joining is the second choice on its
+[first screen](#first-launch), **Or join a Hive on another machine**: on the
+brain's **Machines** page choose **Add a machine → Run one command on it**,
+then type the brain's address and the six-word join code. The code can be
+typed with spaces, dashes or any case, and pasting the page's whole command
+(`hive-hand join --brain https://… word-word-…`) fills in both fields. A Mac
+that has Hive reaches the same form through **Hive → Join a Brain…**.
 
 **Join** runs the bundled `hive-hand join --brain URL CODE` with
 `HIVE_HAND_HOME` set (`~/.hive-hand` unless `HiveHandHome` says otherwise)
@@ -164,14 +231,17 @@ it from under launchd) and installs the launchd agent `hive.hand`
 alive unless the brain released the machine - `dial`'s exit 3 - and its log
 in `<hand home>/dial.log`), loaded with `launchctl bootout` + `bootstrap`. A
 relaunch of a joined Mac shows **This Mac works for <brain>** with **Open the
-Brain**, **Join Another Brain…** and **Try Again**. To leave a brain, remove
+Brain**, **Join Another Brain…** and **Set up Hive on this Mac** (**Try
+Again** when the app carries no hive). To leave a brain, remove
 the machine on its Machines page; `launchctl bootout gui/$(id -u)/hive.hand`
 and deleting the plist stop the agent here.
 
 `build.sh` puts the hand in the app: `HIVE_HAND_BIN=<path>` bundles that
 binary, otherwise it runs `cargo build --release -p hive-hand` (a
 `--universal` build needs `HIVE_HAND_BIN` pointing at a universal hand), and
-signs it with the app. The parsing, the hand lookup, the join call and the
+signs it with the app. `HIVE_BIN=<path>` bundles hive itself for the
+[first launch](#first-launch); it is never built there, and a release names
+its own. The parsing, the hand lookup, the join call and the
 agent's plist are `HiveKit/HandJoin.swift`, tested in `HandJoinTests`: a stub
 brain on a free port answers the join, a wrong code must show the 403's
 message and write nothing, a good one must write `device.json`, and the
@@ -202,7 +272,12 @@ loses the console in the middle of a reload and has to come back on its own,
 then clicks a web link that must open in the browser panel beside the console
 (never the default browser) and puts the panel away. Between the build and
 that run, the join tests run again with the app's bundled `hive-hand`
-against the stub brain. The mock serves the console's static export, so on a
+against the stub brain, and when the app carries hive (`HIVE_BIN=<path>
+apps/macos/scripts/check.sh`) the [first launch](#first-launch) runs for
+real: a copy of the app whose hive carries the download mark, a user with an
+empty home and a free port. Hive must end up at that home's
+`~/.hive/bin/hive`, signed as hive and without the mark, and the window must
+show its console. The mock serves the console's static export, so on a
 fresh clone without `web/hub/out` the check runs `npm run build` in `web/hub`
 first (or, without `node_modules`, stops and says to run it) instead of timing
 out on the way to Tasks.

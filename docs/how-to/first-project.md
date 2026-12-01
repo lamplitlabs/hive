@@ -35,6 +35,8 @@ a terminal, such as a script or a service.
 Agents think with a model, so this comes first. On a new machine **Sessions**
 shows the card **Set up Hive**, with three steps. If the first is ticked, Hive
 found a Copilot sign-in on this machine, such as an editor's: go to step 3.
+The same steps are on the page **Get started**, in the sidebar: the card
+goes once Hive can work, and the page stays.
 
 1. On the step **Connect a model provider**, press **Connect**. A wizard
    opens on **Choose a model provider**, with **GitHub Copilot** chosen.
@@ -254,6 +256,8 @@ and the line `daemon` says `alive`.
 ## Read more
 
 - [Give a task and steer it](tasks.md): the next thing to do.
+- **Get started** in the console: what is done, and what you can add
+  later, such as a second machine or the Mac app.
 - [Choose models and set budgets](models.md): other providers and keys.
 - [Starting the console](../console.md#starting-the-console): the card and
   the services in full.

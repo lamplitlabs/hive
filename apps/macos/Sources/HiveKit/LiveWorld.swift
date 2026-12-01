@@ -66,6 +66,29 @@ public final class LiveWorld: HubWorld {
         )
     }
 
+    /// Asked of the bundle each time: an app opened from its disk image runs
+    /// from a path macOS makes up for that launch.
+    public func bundledHive() -> URL? {
+        let bundle = Bundle.main.bundleURL
+        return HiveInstall.bundled(in: bundle.pathExtension == "app" ? bundle : nil)
+    }
+
+    public func installHive(to destination: URL) async -> Result<HiveInstall.Done, HiveInstall.Failure> {
+        let source = bundledHive()
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: HiveInstall.run(from: source, to: destination))
+            }
+        }
+    }
+
+    public func makeStore(_ setup: HiveSetup, environment: [String: String]) async -> CommandResult {
+        await Command.run(
+            setup.binary.path, ["init", "--store-only"], environment: environment,
+            currentDirectory: setup.binary.deletingLastPathComponent(), timeout: 120
+        )
+    }
+
     public func binaryStamp(_ url: URL) -> String? {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0

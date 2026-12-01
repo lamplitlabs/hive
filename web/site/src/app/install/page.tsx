@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DownloadIcon } from "lucide-react";
 import Link from "@/components/link";
 import { Frame } from "@/components/chrome";
 import { CodeBlock, CopyLine } from "@/components/code";
@@ -40,6 +41,13 @@ export default function InstallPage() {
         <div className="mt-8 max-w-xl">
           <CopyLine command={INSTALL.script} what="the install command" />
         </div>
+        <p className="mt-4 text-sm text-pretty text-muted-foreground">
+          On a Mac there is an app as well:{" "}
+          <a href="#mac-app" className="link whitespace-nowrap">
+            Hive for Mac
+          </a>
+          .
+        </p>
       </PageHero>
 
       <Article sections={SECTIONS}>
@@ -71,6 +79,34 @@ export default function InstallPage() {
         <p>
           The first <code>hive hub</code> on a machine makes the store, <code>~/.hive/hive.sqlite</code>, and says so in one line.{" "}
           <code>hive init --store-only</code> makes one without starting the console, for a service or a script.
+        </p>
+        <h3 id="mac-app">The Mac app</h3>
+        <p>
+          On a Mac, Hive also comes as an app: the console in a window of its own, with a Dock icon and Mac notifications. Every release carries it as{" "}
+          <code>Hive.dmg</code>, for Apple silicon and Intel, with that release&apos;s <code>hive</code> inside. It needs macOS 13.3 or later.
+        </p>
+        <p>
+          <a href={INSTALL.app} className="btn btn-primary" rel="noopener noreferrer">
+            <DownloadIcon className="size-4" aria-hidden="true" /> Download Hive for Mac
+          </a>
+        </p>
+        <ol>
+          <li>
+            Open <code>Hive.dmg</code> and drag <strong>Hive</strong> onto <strong>Applications</strong>.
+          </li>
+          <li>
+            Open Hive from Applications. On a Mac that has no <code>hive</code> yet, the app offers to set it up: it copies its own <code>hive</code> to{" "}
+            <code>~/.hive/bin/hive</code>, starts the console and shows it. On a Mac that has <code>hive</code> already, it opens that one&apos;s console.
+          </li>
+          <li>
+            Carry on at step 3. The <code>hive</code> commands on this page work in a terminal once <code>~/.hive/bin</code> is on your path, the first line of
+            the block above.
+          </li>
+        </ol>
+        <p>
+          When macOS will not open the app because it cannot check it, Apple has not checked that release: its notes on GitHub say whether it has. Then open{" "}
+          <strong>System Settings</strong>, <strong>Privacy &amp; Security</strong>, and choose <strong>Open Anyway</strong>.{" "}
+          <Link href="/docs/mac-app/">The Mac app</Link> has the rest.
         </p>
         <h3 id="windows">On Windows</h3>
         <p>
@@ -119,8 +155,8 @@ export default function InstallPage() {
           terminal as well.
         </p>
         <p>
-          <Link href="/docs/console/">The console</Link> describes every page. On a Mac the same console also comes as an app of its own:{" "}
-          <Link href="/docs/mac-app/">the Mac app</Link>.
+          <Link href="/docs/console/">The console</Link> describes every page, and its page <strong>Get started</strong> keeps these steps, with what is done and
+          what comes next. On a Mac the same console also comes as an app of its own: <a href="#mac-app">the Mac app</a>, above.
         </p>
 
         <H2 id="model">3. Connect a model</H2>

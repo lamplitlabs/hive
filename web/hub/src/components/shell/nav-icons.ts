@@ -11,6 +11,7 @@ import {
   type LucideIcon,
   MessageSquareIcon,
   PlugIcon,
+  RocketIcon,
   ScrollTextIcon,
   ServerIcon,
   SettingsIcon,
@@ -19,6 +20,7 @@ import {
 import type { NavIcon } from "./nav-items";
 
 export const NAV_ICON: Record<NavIcon, LucideIcon> = {
+  start: RocketIcon,
   sessions: MessageSquareIcon,
   tasks: ListTodoIcon,
   records: BookOpenIcon,

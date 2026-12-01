@@ -28,6 +28,7 @@ import {
   MessagesSquareIcon,
   PlugIcon,
   PlugZapIcon,
+  RocketIcon,
   CirclePauseIcon,
   MessageSquarePlusIcon,
   ScrollTextIcon,
@@ -432,6 +433,13 @@ export function CommandPaletteHost() {
               onSelect={() => go(hrefs.settings())}
             >
               <SettingsIcon aria-hidden="true" className={itemIcon} /> Settings
+            </CommandItem>
+            <CommandItem
+              value="page get started setup set up first steps onboarding mac app download"
+              className={itemStyle}
+              onSelect={() => go(hrefs.getStarted())}
+            >
+              <RocketIcon aria-hidden="true" className={itemIcon} /> Get started
             </CommandItem>
           </CommandGroup>
           {projects.length ? (

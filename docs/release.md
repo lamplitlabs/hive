@@ -9,7 +9,8 @@ Hive is released as a tagged version `vX.Y.Z`. Each release is a public
 download at <https://github.com/lamplitlabs/hive/releases>, with prebuilt
 programs for macOS and Linux: `hive`, and `hive-hand`, the small program
 another machine runs to take work from your Hive
-([machines.md](machines.md#the-hand)).
+([machines.md](machines.md#the-hand)). A release also carries the Mac app,
+`Hive.dmg` ([The Mac app](#the-mac-app)).
 
 ## Installing
 
@@ -30,8 +31,10 @@ and says so in one line. `hive init --store-only` makes one without
 starting the console, for a service or a script.
 
 With Homebrew the line is `brew install lamplitlabs/tap/hivefleet`
-([Homebrew](#homebrew), below). The rest of this section is about the
-installer.
+([Homebrew](#homebrew), below). On a Mac there is also the app,
+[`Hive.dmg`](https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg),
+which brings the same `hive` with it ([mac-app.md](mac-app.md)). The rest
+of this section is about the installer.
 
 The script is `scripts/install.sh` in the repository, and the site serves
 the same file. To read it before you run it, end the line with `| less`
@@ -306,10 +309,56 @@ hive version
 The check prints `hive-v0.2.0-aarch64-apple-darwin.tar.gz: OK` and fails
 when the digest differs. `--ignore-missing` passes over the lines of the
 archives you did not download. For `hive-hand` the archive is
-`hand-$tag-$target.tar.gz` and the program inside it `hive-hand`. Once
-`hive` is installed, `hive update` (below) takes over.
+`hand-$tag-$target.tar.gz` and the program inside it `hive-hand`. The
+Mac app is checked the same way: download `Hive.dmg` beside `SHA256SUMS`
+and the same line prints `Hive.dmg: OK`. Once `hive` is installed,
+`hive update` (below) takes over.
 
 ## How a release is cut
+
+```text
+┌────────────────────────────────┐
+│ cut-release.yml: the version,  │
+│ a commit on main, the tag      │
+└──────────────┬─────────────────┘
+               │ starts release.yml for the tag
+               ↓
+┌────────────────────────────────┐ the macOS archives ┌────────────────┐
+│ build: hive and hive-hand      │ ─────────────────→ │ app: Hive.dmg, │
+│ for the four targets           │                    │ release.sh     │
+└──────────────┬─────────────────┘                    └────────┬───────┘
+               │ eight archives                       Hive.dmg │
+               ↓                                               ↓
+┌──────────────────────────────────────────────────────────────────────┐
+│ publish: SHA256SUMS, a try with install.sh, the two formulae         │
+│ written, the release on GitHub with its ten files                    │
+└──────────────┬───────────────────────────────────────────────────────┘
+               │ the formulae
+               ↓
+┌──────────────────────────────────────────────────────────────────────┐
+│ tap: the formulae pushed to the Homebrew tap (HOMEBREW_TAP_TOKEN)    │
+└──────────────┬───────────────────────────────────────────────────────┘
+               │
+               ↓
+┌──────────────────────────────────────────────────────────────────────┐
+│ check: release-check.sh reads what was published, and the tap        │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+What one release holds, and what is not part of it:
+
+| Part | Where it ends up | The job that makes it |
+| --- | --- | --- |
+| `hive-<tag>-<target>.tar.gz`, one for each of the four targets | the GitHub Release | `build` |
+| `hand-<tag>-<target>.tar.gz`, one for each of the four targets | the GitHub Release | `build` |
+| `Hive.dmg`, [the Mac app](#the-mac-app) | the GitHub Release | `app` |
+| `SHA256SUMS`, one line for each of the nine files above | the GitHub Release | `publish` |
+| `hivefleet.rb` and `hivefleet-hand.rb`, the Homebrew formulae | [the tap](#the-homebrew-tap), `lamplitlabs/homebrew-tap` | `publish` writes them, `tap` pushes them |
+| The brain's container image | not part of a release: it is built by hand on the server, with `deploy/brain.sh build VERSION` ([security.md](security.md#a-brain-on-a-server-of-your-own-deploy)) | |
+| The site, hivefleet.dev, and the `install.sh` it serves | not part of a release: `deploy-site.yml` deploys it on a push to `main` that changes the site, the docs or the installer | |
+
+The last job, `check`, reads all of a release back
+([Checking a release](#checking-a-release)).
 
 Two workflows in `.github/workflows/`:
 
@@ -325,17 +374,25 @@ Two workflows in `.github/workflows/`:
   one that was squashed or rebased.
 - **release.yml** runs when a `vX.Y.Z` tag is pushed (cut-release starts it
   explicitly, since a push made with the workflow token starts no workflow on
-  its own). For each of the four targets it builds `hive` with the console
-  embedded, checks that the binary reports the tag in `hive version` and
-  that the console is in it, builds `hive-hand`, checks that it carries
-  none of the brain's brief text (`scripts/check-hand-deps.sh`), and packs
-  each program in an archive of its own. It then makes sure all eight
-  archives are there, writes one `SHA256SUMS`, installs both programs from
-  those files with `scripts/install.sh`, writes the two Homebrew formulae
-  from the same `SHA256SUMS` (`scripts/brew-formula.sh`), and publishes a
-  GitHub Release with the archives, `SHA256SUMS` and notes that say how to
-  install and list the commits since the previous tag. A last job pushes
-  the formulae to [the Homebrew tap](#the-homebrew-tap).
+  its own). For each of the four targets its job `build` builds `hive`
+  with the console embedded, checks that the binary reports the tag in
+  `hive version` and that the console is in it, builds `hive-hand`, checks
+  that it carries none of the brain's brief text
+  (`scripts/check-hand-deps.sh`), and packs each program in an archive of
+  its own. The job `app` builds `Hive.dmg` around the macOS programs of
+  those archives ([The Mac app](#the-mac-app)). The job `publish` then
+  makes sure all eight archives and `Hive.dmg` are there, writes one
+  `SHA256SUMS`, installs both programs from those files with
+  `scripts/install.sh`, checks the ten files the way the last job will
+  (`scripts/release-check.sh`), writes the two Homebrew formulae from the
+  same `SHA256SUMS` (`scripts/brew-formula.sh`), and publishes a GitHub
+  Release with the archives, `Hive.dmg`, `SHA256SUMS` and notes. The notes
+  say how to install, whether Apple has checked the app, and which commits
+  came since the previous tag. The job `tap` pushes the formulae to
+  [the Homebrew tap](#the-homebrew-tap). The last job, `check`, downloads
+  what was published and reads the tap
+  ([Checking a release](#checking-a-release)): a run is green only when
+  the release is whole.
 
 What a release carries:
 
@@ -343,12 +400,16 @@ What a release carries:
 | --- | --- | --- |
 | `hive-<tag>-<target>.tar.gz` | `hive-<tag>-<target>/hive` | [the four](#the-targets) |
 | `hand-<tag>-<target>.tar.gz` | `hand-<tag>-<target>/hive-hand` | the same four |
-| `SHA256SUMS` | one `sha256sum` line for each archive above | |
+| `Hive.dmg` | `Hive.app`, and a link to Applications to drag it onto | macOS, Apple silicon and Intel in one |
+| `SHA256SUMS` | one `sha256sum` line for each archive above, and one for `Hive.dmg` | |
 
 - **Only hive's archives start with `hive`.** When `hive update` finds no
   archive under the exact name, it takes the one asset that starts with
   `hive` and names its target, so no other asset may. That is why the
   Homebrew formulae are not assets: `hivefleet.rb` would be one.
+  `Hive.dmg` starts with a capital and is no archive, so it is never taken
+  for one, and the installer passes over its line in `SHA256SUMS`
+  (`scripts/tests/install-test.sh` has the case).
 - **Linux is built inside Debian 12**, natively on each architecture, on
   GitHub's `ubuntu-24.04` and `ubuntu-24.04-arm` runners in the
   `rust:1.95-bookworm` image. A binary linked against a newer C library
@@ -357,13 +418,21 @@ What a release carries:
   more than glibc 2.36; the installer names the same number when a
   program does not start on a Linux.
 - **macOS** is built on the `macos-15` (Apple silicon) and
-  `macos-15-intel` runners.
-- **A release goes out whole.** When one target does not build, nothing
-  is published: no release lacks an archive the installer would ask for.
-- **Rights.** To build and publish, the workflow uses no secret but its
+  `macos-15-intel` runners, and the app on `macos-26`. GitHub often has
+  no `macos-15` Apple silicon machine to give, and a job that gets none
+  within fifteen minutes is cancelled; the app is built for macOS 13.3
+  and newer whichever macOS builds it.
+- **A release goes out whole.** When one target does not build, or the
+  app does not, nothing is published: no release lacks an archive the
+  installer would ask for, or the `Hive.dmg` the site links to. When the
+  cause has passed (GitHub had no runner to give, Apple's notary service
+  did not answer), build the tag again, as below.
+- **Rights.** To build and publish, the workflow needs no secret but its
   own token, and only the job that publishes may write to the repository.
-  The one other secret, `HOMEBREW_TAP_TOKEN`, is optional. Only the tap job
-  reads it, and it gives access to the tap repository alone.
+  The other secrets are optional. Only the tap job reads
+  `HOMEBREW_TAP_TOKEN`, which gives access to the tap repository alone.
+  Only the app job reads the five `MACOS_` secrets
+  ([The Mac app](#the-mac-app)).
 - Releases cut before this workflow built Linux carry `hive` for macOS
   only. The installer says so when you ask one of them for another
   target.
@@ -378,7 +447,16 @@ git tag -a v0.2.0 -m "Hive v0.2.0" && git push origin v0.2.0
 A tag you push yourself starts release.yml. To build a tag again, after a
 run that failed for example, start it from the Actions tab or with
 `gh workflow run release.yml -f tag=v0.2.0`. Two runs for one tag take
-turns.
+turns. A run for a release that is already published puts every file in
+place of the one that is there. It leaves the notes as they are when
+they already say of the app what is true of the one just built
+(notarized, or not). Otherwise it writes the notes again, and what was
+written into them by hand is lost.
+
+A tag cut before a release carried the Mac app cannot be built again this
+way. Its tree has no `apps/macos/scripts/release.sh`, so the job `app`
+fails, says so, and nothing is published. The release that is there stays
+as it is.
 
 The version a binary prints comes from `crates/hive/build.rs`: an exact
 release tag at HEAD gives `vX.Y.Z`; a later commit on `main` gives
@@ -400,13 +478,208 @@ orphans the release tags, and the version in `Cargo.toml` alone then gives
 the base; `v0.0.0-<stamp>-<rev>` is left for a tree whose `Cargo.toml` names
 no plain `X.Y.Z` either.
 
+### The Mac app
+
+Every release carries `Hive.dmg`: a disk image with `Hive.app`
+([mac-app.md](mac-app.md)) for Apple silicon and Intel in one, for macOS
+13.3 and newer. The file has no version in its name, so one address
+always gives the newest app, and the site and the console link to it:
+
+```text
+https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg
+```
+
+The app of one release is at
+`https://github.com/lamplitlabs/hive/releases/download/vX.Y.Z/Hive.dmg`.
+`SHA256SUMS` lists `Hive.dmg` beside the archives. The image is about
+46 MB.
+
+The app carries the `hive` and the `hive-hand` of its own release, under
+`Contents/Helpers`. A Mac that has no Hive gets that `hive` from the app
+([First launch](mac-app.md#first-launch)), the same program the installer
+would bring, and `hive update` keeps it current from then on.
+
+**What the job does.** The job `app` of `release.yml` runs on GitHub's
+`macos-26` runner, after the four `build` jobs. It takes the four macOS
+archives that run just made and calls one script:
+
+```sh
+apps/macos/scripts/release.sh --tag v0.2.0 --archives DIR --out DIR
+```
+
+The script:
+
+1. stops unless `DIR` holds `hive-<tag>-<target>.tar.gz` and
+   `hand-<tag>-<target>.tar.gz` for `aarch64-apple-darwin` and
+   `x86_64-apple-darwin`;
+2. unpacks them and stops unless `hive version` prints exactly the tag.
+   A build past the tag prints a longer version, so an app never carries
+   the `hive` of another release;
+3. joins the two `hive` programs into one for both processors, and the
+   two `hive-hand` programs likewise (`lipo -create`);
+4. builds the app with `apps/macos/scripts/build.sh --universal --dmg`.
+   The app's version is the tag's (`APP_VERSION`), not the one in
+   `Cargo.toml`, so the two cannot disagree;
+5. opens the disk image it made and checks the app inside, which is what
+   a person gets: `hive` and `hive-hand` are there, they and the app each
+   hold `arm64` and `x86_64`, the icon and the console's fonts are there,
+   the signature is whole (`codesign --verify --deep --strict`), the app
+   says the tag's version, and its `hive` still prints the tag;
+6. leaves `Hive.dmg` in the `--out` folder.
+
+A release without its app is not published. When the job fails for a
+reason that has passed, build the tag again
+([How a release is cut](#how-a-release-is-cut)).
+
+`.github/workflows/mac-app-check.yml` runs on a pull request that changes
+`apps/macos`, the console's fonts or that workflow. It runs the app's
+tests, builds the app, and then runs `release.sh` with the macOS archives
+of the newest published release, on the same kind of runner. A change
+that breaks the app there is seen before a release depends on it. It
+signs ad hoc: signing with a certificate and notarizing are tried by a
+release alone.
+
+**Signed, or not.** macOS opens a downloaded app without complaint only
+when the app is signed with a Developer ID Application certificate and
+Apple has checked it (notarized). The job does both when these five
+Actions secrets are set:
+
+| Secret | What it holds |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | the Developer ID Application certificate with its private key, a `.p12` file in base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | the password of that `.p12` file |
+| `MACOS_NOTARY_KEY` | an App Store Connect API key: the text of its `.p8` file |
+| `MACOS_NOTARY_KEY_ID` | the id of that key |
+| `MACOS_NOTARY_ISSUER` | the issuer id of that key |
+
+- **With all five**, the job puts the certificate in a keychain it makes
+  for itself and removes at its end, signs the app and the disk image,
+  sends the image to Apple and waits up to 30 minutes for the answer
+  (`NOTARY_TIMEOUT`), and attaches Apple's ticket to the image. The job
+  fails when the certificate is no Developer ID Application certificate,
+  or when Apple gives no ticket. The release notes then say that the app
+  is signed with a Developer ID and notarized.
+- **With none**, the job says so in a notice and signs ad hoc: a
+  signature with no certificate behind it. The release goes out all the
+  same. macOS will not open that app the first time. Whoever downloads it
+  opens it once, closes the message, and chooses **Open Anyway** under
+  **System Settings**, **Privacy & Security**. Right-click and **Open**
+  no longer does this since macOS 15. The release notes say all of this.
+- **With some of the five**, the job fails and names the ones that are
+  missing. A release that was meant to be notarized does not go out as
+  one that is not.
+
+The notes of a release say which of the two its `Hive.dmg` is, from what
+the job did. On a Mac,
+`sh scripts/release-check.sh vX.Y.Z` says it too, from the file itself
+([Checking a release](#checking-a-release)).
+
+**From an app that is not notarized to one that is.** These steps are
+done once, by whoever holds the Apple developer account:
+
+1. **Join the Apple Developer Program**, if the account is not in it.
+   Developer ID certificates are for its members.
+2. **Make a Developer ID Application certificate.** Apple lets only the
+   Account Holder of a team make one
+   ([Signing Mac software with Developer ID](https://developer.apple.com/developer-id/)).
+   In Xcode: **Settings**, **Accounts**, pick the team, **Manage
+   Certificates**, the **+** button, **Developer ID Application**. Or on
+   the web, under **Certificates, Identifiers & Profiles** of the
+   developer account. It must be this kind. An *Apple Distribution* or
+   *Apple Development* certificate, which is what Xcode makes for the App
+   Store, cannot sign an app that people download, and the job refuses
+   one. To see what a Mac holds:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+3. **Export it as a `.p12` file.** In Keychain Access, under **My
+   Certificates** in the login keychain, select the certificate, then
+   **File**, **Export Items**, and the format **Personal Information
+   Exchange (.p12)**. Give it a password: that is
+   `MACOS_CERTIFICATE_PASSWORD`. The file holds the private key. Whoever
+   has it and the password can sign as you, so keep it nowhere else.
+4. **Make an App Store Connect API key** for the notary service. In
+   App Store Connect: **Users and Access**, **Integrations**, **Team
+   Keys**, and generate a key
+   ([Creating API keys](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api)).
+   It must be a team key: the job gives the issuer id, and Apple's tool
+   refuses that for an individual key. Apple's pages do not say which
+   role notarizing needs. Pick Developer first: a key that may not
+   notarize fails the job `app`, with Apple's own words in its log, and
+   a key with the Admin role is then the one to try. Download the file
+   `AuthKey_<key id>.p8`: Apple offers it once. Note the key's **Key ID**
+   and the **Issuer ID**, which the same page shows.
+5. **Set the five secrets** in the Hive repository. Each command reads
+   the value from the file, or asks for it, so none of them lands in the
+   shell's history:
+
+   ```sh
+   base64 -i Certificates.p12 | gh secret set MACOS_CERTIFICATE_P12 --repo lamplitlabs/hive
+   gh secret set MACOS_CERTIFICATE_PASSWORD --repo lamplitlabs/hive
+   gh secret set MACOS_NOTARY_KEY --repo lamplitlabs/hive < AuthKey_XXXXXXXXXX.p8
+   gh secret set MACOS_NOTARY_KEY_ID --repo lamplitlabs/hive
+   gh secret set MACOS_NOTARY_ISSUER --repo lamplitlabs/hive
+   ```
+
+   Or in the browser: **Settings**, **Secrets and variables**,
+   **Actions**, **New repository secret**.
+6. **Cut a release**, or build the newest tag again
+   (`gh workflow run release.yml -f tag=vX.Y.Z`). The job `app` prints
+   `Signing as Developer ID Application: …`, and the release notes say
+   that the app is notarized.
+7. **Check it** on a Mac:
+
+   ```sh
+   sh scripts/release-check.sh --notarized vX.Y.Z
+   ```
+
+   It fails unless Apple's ticket is on the published `Hive.dmg`.
+
+The certificate has an end date, which Keychain Access shows. A release
+cut after that day fails in the job `app`, and the answer is a new
+certificate under the same two secret names.
+
+**By hand.** The same script builds the same app on any Mac with Xcode,
+from the archives of a published release:
+
+```sh
+gh release download v0.2.0 --repo lamplitlabs/hive --pattern '*apple-darwin*' --dir /tmp/hive-archives
+apps/macos/scripts/release.sh --tag v0.2.0 --archives /tmp/hive-archives --out /tmp/hive-app
+```
+
+It builds in `apps/macos/build`, runs no `cargo`, and prints the path of
+`Hive.dmg`. Without a certificate the app is signed ad hoc. With one in
+the keychain, and a notary profile saved with
+`xcrun notarytool store-credentials`, the same line signs and notarizes:
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=hive \
+  apps/macos/scripts/release.sh --tag v0.2.0 --archives /tmp/hive-archives --out /tmp/hive-app
+```
+
+On Apple silicon the script asks the Intel `hive` for its version too,
+which needs Rosetta. Without Rosetta it says that it could not ask, and
+goes on with the answer of the other one.
+
 ### The Homebrew tap
 
 `brew install lamplitlabs/tap/hivefleet` reads the formula from the
 repository `lamplitlabs/homebrew-tap`, file `Formula/hivefleet.rb`. The
 release workflow writes `hivefleet.rb` and `hivefleet-hand.rb` for every
-release and pushes them there in its last job, when the secret
-`HOMEBREW_TAP_TOKEN` is set. To set that up, once:
+release and pushes them there in its job `tap`, when the secret
+`HOMEBREW_TAP_TOKEN` is set.
+
+The tap is part of a release. `brew install` gives whatever release the
+tap names, so a tap that nobody pushes to leaves people on an old `hive`,
+and nothing in the release itself shows it. The tap stayed at v0.1.8
+while releases went on to v0.1.14 for that reason. The last job of the
+workflow, `check`, therefore reads the tap after every release
+([Checking a release](#checking-a-release)). When the secret is missing
+or has expired, that job is red and names the formulae.
+
+To set the tap up, once:
 
 1. Create the public repository `lamplitlabs/homebrew-tap`, with a README
    so that it has a first commit. For a repository of another name, set
@@ -431,15 +704,17 @@ release and pushes them there in its last job, when the secret
    and variables**, **Actions**, **New repository secret**.
 
 The token ends on the day you chose, a year on at most. Note the day: an
-expired token fails the tap job, and the answer is a new token under the
-same secret name.
+expired token fails the tap job and the job `check` after it, and the
+answer is a new token under the same secret name.
 
 What the job does and does not do:
 
 - Without the secret it says so and ends green. The release is out all the
   same, and its notes leave Homebrew out. The two files are in the run's
-  artifact `homebrew-formulae`, to commit to a tap by hand.
-- A token that has expired fails the job, after the release is out.
+  artifact `homebrew-formulae`, to commit to a tap by hand. The job
+  `check` then ends red, because the tap does not name the release.
+- A token that has expired fails the job, after the release is out, and
+  the job `check` fails with it.
 - A tag built again replaces that release's formulae, because its archives
   and so their digests are new. It does not take the tap back to an older
   release than the one the tap holds.
@@ -472,6 +747,111 @@ brew style you/try
 brew install you/try/hivefleet && brew test hivefleet
 brew audit --strict --formula you/try/hivefleet
 ```
+
+### Checking a release
+
+`scripts/release-check.sh` says whether a published release is whole. It
+installs nothing and runs nothing it downloads:
+
+```sh
+sh scripts/release-check.sh v0.2.0      # or: latest
+```
+
+It downloads `SHA256SUMS`, then every file a release holds, about 130 MB,
+into a temporary folder that it removes. It checks that:
+
+- `SHA256SUMS` lists the eight archives and `Hive.dmg`, each once, and
+  nothing else;
+- each of the nine is there to download, and is the file its SHA-256 was
+  taken of;
+- the two formulae in [the Homebrew tap](#the-homebrew-tap) name this
+  release, with the SHA-256 that `SHA256SUMS` lists for each archive. A
+  tap that holds a later release is right: the tap holds the newest
+  release only.
+
+On a Mac it also says whether Apple has checked `Hive.dmg` (notarized).
+That is a note, and fails the check only with `--notarized`. For a whole
+release it prints:
+
+```text
+Release v0.2.0 at https://github.com/lamplitlabs/hive/releases
+
+ok       SHA256SUMS
+ok       hive-v0.2.0-aarch64-apple-darwin.tar.gz
+ok       hand-v0.2.0-aarch64-apple-darwin.tar.gz
+ok       hive-v0.2.0-x86_64-apple-darwin.tar.gz
+ok       hand-v0.2.0-x86_64-apple-darwin.tar.gz
+ok       hive-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+ok       hand-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+ok       hive-v0.2.0-aarch64-unknown-linux-gnu.tar.gz
+ok       hand-v0.2.0-aarch64-unknown-linux-gnu.tar.gz
+ok       Hive.dmg
+ok       Formula/hivefleet.rb: the Homebrew tap names v0.2.0, with the checksums SHA256SUMS lists
+ok       Formula/hivefleet-hand.rb: the Homebrew tap names v0.2.0, with the checksums SHA256SUMS lists
+note     Hive.dmg: Apple has checked it (notarized), so macOS opens the app as it does any app from the internet
+
+Release v0.2.0 is whole: its 10 files are there, and each matches its SHA-256 in SHA256SUMS. The Homebrew tap installs it.
+```
+
+Each line starts with what was found:
+
+| Word | Meaning |
+| --- | --- |
+| `ok` | the file is there and matches its checksum, or the formula names this release |
+| `MISSING` | `SHA256SUMS` does not list the file, or the release or the tap does not hold it |
+| `WRONG` | the file is not the one its checksum was taken of, or the formula names another release or another checksum |
+| `TWICE` | `SHA256SUMS` lists the name more than once |
+| `EXTRA` | `SHA256SUMS` lists a file that is no part of a release |
+| `UNKNOWN` | a download failed for another reason than a file that is not there, after a second try. Nothing is known to be wrong |
+| `note` | something to know that does not fail the check |
+
+It ends with 0 when the release is whole, with 1 when something is
+missing or wrong, and with 2 when the check could not be made: a line
+says `UNKNOWN`, or the command was not understood.
+
+| Option or variable | What it does |
+| --- | --- |
+| `--quick` | sees that each file is listed once and is there, and reads the tap. It downloads no file whole, so it compares none with its checksum |
+| `--notarized` | fails when Apple has not checked `Hive.dmg`. Only a Mac can tell |
+| `--no-tap` | leaves the Homebrew tap out |
+| `HIVE_RELEASE_BASE` | where the releases are, in place of `https://github.com/lamplitlabs/hive/releases`. The installer reads the same variable. A folder is read without a network: the files are at `<base>/download/<tag>/` |
+| `HIVE_TAP_BASE` | where the tap is, in place of `https://raw.githubusercontent.com/lamplitlabs/homebrew-tap/HEAD`. A folder, such as a clone of the tap, is read the same way: the formulae are at `<tap>/Formula/` |
+
+GitHub may serve a file of the tap from a copy up to five minutes old.
+Right after a release, name a clone of the tap in `HIVE_TAP_BASE`, or
+wait.
+
+**Where it runs.** `release.yml` runs it twice. The job `publish` runs it
+on the ten files before it uploads them, with `--no-tap`. The last job,
+`check`, runs it on what was published, after the job `tap`, against a
+clone of the tap. That job shows each line that says `MISSING`, `WRONG`,
+`TWICE`, `EXTRA` or `UNKNOWN` as an error on the run's page.
+
+**When it fails:**
+
+- **A file of the release is `MISSING`, `WRONG`, `TWICE` or `EXTRA`.**
+  Build the tag again: `gh workflow run release.yml -f tag=vX.Y.Z`. The
+  run builds everything, and puts every file in place of the one that is
+  there.
+- **A formula is `MISSING` or `WRONG`.** The tap was not pushed to: the
+  secret `HOMEBREW_TAP_TOKEN` is not set, or has expired. Set it
+  ([The Homebrew tap](#the-homebrew-tap)) and build the tag again.
+- **A line says `UNKNOWN`.** Run the check again. In `release.yml`, run
+  the job `check` again alone (**Re-run failed jobs**), which builds
+  nothing.
+- **The release has no `Hive.dmg` and lists none.** It was cut before a
+  release carried the Mac app, as v0.1.14 and the releases before it
+  were. Its tag cannot build the app, so the release cannot be made
+  whole, and building it again does not bring its formulae to the tap
+  either. The next release is whole, and the tap takes that one once
+  `HOMEBREW_TAP_TOKEN` is set. To put an older release's formulae in the
+  tap before then, write them by hand
+  ([The Homebrew tap](#the-homebrew-tap)).
+
+`scripts/tests/release-check-test.sh` tests the script against releases
+and taps made up in a folder, with no network, and runs with the
+workspace's tests (`crates/hive/tests/release_check.rs`). It also holds
+the script to the file names `release.yml` publishes.
 
 ## Windows
 
@@ -575,6 +955,24 @@ does not read the `hand-` archives, and none of their names starts with
 `hive`. The installer reads the same names and the same `SHA256SUMS`, so
 a release that `hive update` can install is one the installer can
 install.
+
+That is what `hive update` and the installer need. A release of Hive
+itself carries more, and all of it is held to:
+
+- the `hive` archive and the `hand-` archive of each of the four targets;
+- `Hive.dmg`, [the Mac app](#the-mac-app), which the site and the console
+  link to by the address of the latest release;
+- `SHA256SUMS`, with one line for each of those nine files and no other;
+- the two formulae in [the Homebrew tap](#the-homebrew-tap), which must
+  name that release with the same checksums. The tap is not in the
+  release's own list of files, and it is still part of what the release
+  must carry: `brew install` reads nothing else.
+
+`scripts/release-check.sh` checks all four
+([Checking a release](#checking-a-release)), and the release workflow
+ends with it. A missing `HOMEBREW_TAP_TOKEN` therefore shows as a red
+`check` job at the end of a release run, and no longer as a green run
+with a notice in it.
 
 ## `hive update`
 
@@ -739,6 +1137,12 @@ Code: scripts/install.sh (the installer), scripts/tests/install-test.sh
 (its test), scripts/brew-formula.sh (the Homebrew formulae),
 scripts/tests/brew-formula-test.sh (its test),
 .github/workflows/release.yml (what a release carries),
+apps/macos/scripts/release.sh (the Hive.dmg of a release),
+apps/macos/scripts/build.sh (the app: universal, signed, notarized),
+.github/workflows/mac-app-check.yml (the app built on a pull request),
+scripts/release-check.sh (whether a published release is whole),
+scripts/tests/release-check-test.sh (its test),
+crates/hive/tests/release_check.rs (that test, with the workspace's),
 crates/hive-cli/src/update.rs (the pure parts: assets, checksums, channel,
 the prompt), crates/hive-runner/src/release_update.rs (download, verify,
 install, `hive update`), crates/hive-runner/src/update_check.rs (the daily

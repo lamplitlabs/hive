@@ -11,7 +11,7 @@ import { PAGES, SITE } from "@/lib/site";
 export const metadata: Metadata = pageMetadata(PAGES.docs);
 
 const OVERVIEWS = [
-  { page: PAGES.install, text: "The install line, building from source, and the first task step by step." },
+  { page: PAGES.install, text: "The install line, the Mac app, building from source, and the first task step by step." },
   { page: PAGES.harness, text: "The tool loop, limits, deny rules, hooks, MCP servers, skills and providers." },
   { page: PAGES.rsi, text: "Suggestions, votes, experiments, private tests and the constitution." },
   { page: PAGES.machines, text: "Pairing over SSH, join codes, and how a job finds its machine." },

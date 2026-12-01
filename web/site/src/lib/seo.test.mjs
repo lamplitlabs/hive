@@ -190,6 +190,8 @@ test("llms.txt says what Hive is and lists every page once, each with one line",
   const text = pages.llmsText(built);
   assert.ok(text.startsWith("# Hive\n\n> Hive is an open-source harness for coding agents."));
   assert.match(text, /curl -fsSL https:\/\/hivefleet\.dev\/install\.sh \| sh/);
+  // The Mac app is named with the address of its download.
+  assert.ok(text.includes(site.INSTALL.app), "llms.txt names the Mac app's download");
   for (const p of all) {
     const url = `https://hivefleet.dev${p.path}`;
     const lines = text.split("\n").filter((l) => l.includes(`](${url}): `));

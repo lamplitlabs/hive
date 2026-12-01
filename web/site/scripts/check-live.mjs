@@ -22,6 +22,8 @@
 // - the release: the latest one carries the four archives and SHA256SUMS
 //   that the installer and `hive update` read (docs/release.md, "What a
 //   release must carry"), and a download needs no login;
+// - the Mac app: the latest release carries Hive.dmg, SHA256SUMS lists it,
+//   and the address the install page's button opens downloads it;
 // - Homebrew: the tap holds the formula the install page names.
 //
 // Each line says "ok" or "NOT YET" with what is missing and where the step
@@ -52,6 +54,8 @@ const SITE = opt("site", HOME).replace(/\/+$/, "");
 const REPO = opt("repo", "lamplitlabs/hive");
 const TAP = opt("tap", "lamplitlabs/homebrew-tap");
 const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+/** The Mac app's disk image, as a release names it (src/lib/site.ts, INSTALL.app). */
+const APP = "Hive.dmg";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const installer = path.resolve(here, "../../../scripts/install.sh");
 
@@ -165,6 +169,18 @@ if (isPublic) {
     else if (sums.status !== 200 || !/^[0-9a-f]{64} {2}\S+/m.test(sums.body)) open("the release", `${release.tag_name}: SHA256SUMS does not download without a login (${sums.status || sums.error})`, "the release must be published, not a draft");
     else ok("the release", `${release.tag_name} carries the four archives and SHA256SUMS, and they download without a login`);
 
+    // The button "Download Hive for Mac" opens this address, whichever release is the latest.
+    // A release is published with the app or not at all, so one without it was cut before releases carried it.
+    const appUrl = `https://github.com/${REPO}/releases/latest/download/${APP}`;
+    const appFix = 'cut a release: gh workflow run cut-release.yml (docs/release.md, "How a release is cut")';
+    if (!names.has(APP)) open("the Mac app", `${release.tag_name} carries no ${APP}, so the download on the install page answers 404`, appFix);
+    else if (sums.status === 200 && !new RegExp(`^[0-9a-f]{64} {2}${APP.replace(".", "\\.")}$`, "m").test(sums.body)) open("the Mac app", `${release.tag_name} carries ${APP}, and its SHA256SUMS has no line for it`, appFix);
+    else {
+      const app = await get(appUrl, { method: "HEAD" });
+      if (app.status === 200) ok("the Mac app", `${release.tag_name} carries ${APP}, and ${appUrl} downloads it without a login`);
+      else open("the Mac app", `${appUrl} ${app.error ? `gives no answer (${app.error})` : `answers ${app.status}`}`, "the release must be published, not a draft");
+    }
+
     const formula = await get(`https://raw.githubusercontent.com/${TAP}/HEAD/Formula/hivefleet.rb`);
     const version = release.tag_name.replace(/^v/, "");
     if (formula.status !== 200) {
@@ -179,9 +195,11 @@ if (isPublic) {
   }
 } else if (limited(repo)) {
   unknown("the release", "not looked at: GitHub did not say whether the repository is public");
+  unknown("the Mac app", "not looked at: it is a file of the latest release");
   unknown("Homebrew", "not looked at: the formula is compared with the latest release");
 } else {
   unknown("the release", "not looked at: a release of a repository that is not public cannot be downloaded");
+  unknown("the Mac app", "not looked at: it is a file of that release");
   unknown("Homebrew", "not looked at: the formula points at that release");
 }
 

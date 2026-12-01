@@ -68,15 +68,23 @@ public enum Command {
         }
 
         // Drain both pipes while the command runs so a chatty one never blocks.
+        // Each reader is a thread of its own, not a block on the shared
+        // dispatch pool: that pool runs a limited number of waiting blocks
+        // (64 on a Mac), and when it is full a reader gets no turn before the
+        // two seconds below are over, so the command's output came back
+        // empty. A machine with few processors that runs many commands at
+        // once is where that happened (the app's tests on GitHub's runner).
         let collected = Collected()
         let group = DispatchGroup()
         for (pipe, isOut) in [(out, true), (err, false)] {
             group.enter()
-            DispatchQueue.global(qos: .utility).async {
+            let reader = Thread {
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 collected.set(data, stdout: isOut)
                 group.leave()
             }
+            reader.name = isOut ? "hive.command.stdout" : "hive.command.stderr"
+            reader.start()
         }
 
         var timedOut = false

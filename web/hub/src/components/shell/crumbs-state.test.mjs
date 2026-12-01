@@ -7,9 +7,10 @@ import { test } from "node:test";
 register("../project/tsx-test-loader.mjs", import.meta.url);
 
 const { backHref, defaultCrumbs: derive, documentTitle, normalizePath, phoneTitle, titleToRestore } = await import("./crumbs-state.ts");
-const { NAV_ITEMS, SETTINGS_ITEM } = await import("./nav-items.ts");
+const { GET_STARTED_ITEM, NAV_ITEMS, SETTINGS_ITEM } = await import("./nav-items.ts");
 
-const pages = [...NAV_ITEMS, SETTINGS_ITEM];
+// The pages crumbs.tsx hands in (its PAGES).
+const pages = [...NAV_ITEMS, SETTINGS_ITEM, GET_STARTED_ITEM];
 const defaultCrumbs = (path, search, projects = []) => derive(path, search, projects, pages);
 
 const q = (s = "") => new URLSearchParams(s);
@@ -23,6 +24,7 @@ test("home and plain pages name themselves", () => {
   assert.deepEqual(defaultCrumbs("/insights/", q()), [{ label: "Insights", href: "/insights/" }]);
   assert.deepEqual(defaultCrumbs("/settings/", q()), [{ label: "Settings", href: "/settings/" }]);
   assert.deepEqual(defaultCrumbs("/harness/", q()).map((c) => c.label), ["Runs"]);
+  assert.deepEqual(defaultCrumbs("/get-started/", q()), [{ label: "Get started", href: "/get-started/" }], "the page outside the groups names itself too");
 });
 
 test("a project page reads project › Tab, with the project's name when it has one", () => {

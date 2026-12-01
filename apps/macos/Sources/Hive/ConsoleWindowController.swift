@@ -41,6 +41,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
     private var joinForm: JoinFields?
     /// A join that finished: the screen that says so, until Done.
     private var joinDone: StatusContent?
+    /// Why there is no Hive here, as the supervisor last said it: the first
+    /// screen's own words, with the join form under them.
+    private var missing: HubProblem?
+    /// What was typed on the first screen when a set-up took its place.
+    private var typedBeforeSetUp: (brain: String, code: String)?
     private var crashes: [Date] = []
     /// New windows the page asked for recently (window.open, target=_blank).
     private var popups: [Date] = []
@@ -241,12 +246,18 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
     private func render(_ state: HubState) {
         // The join screen stays until the owner is done with it; the console
         // behind it keeps its address so Done can show it at once.
+        if case .problem(let problem) = state, case .hiveMissing = problem.kind { missing = problem }
         if joinForm?.firstLaunch == true {
             // Try Again keeps what was typed while it looks; a Hive that
-            // answers (installed, or chosen) shows its console instead.
+            // answers (set up, installed, or chosen) shows its console instead.
             switch state {
-            case .connecting, .reconnecting: break
-            case .problem where Self.noHive(state): break
+            case .connecting, .reconnecting:
+                // A set-up says what it is doing; what was typed comes back if it fails.
+                if app.supervisor.settingUp {
+                    typedBeforeSetUp = status.typed
+                    joinForm = nil
+                }
+            case .problem where Self.noHive(state): renderJoin()
             default: joinForm = nil
             }
         }
@@ -265,6 +276,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         switch state {
         case .ready(let url):
+            typedBeforeSetUp = nil
             let moved = policy.map { $0.console != url } ?? false
             policy = LinkPolicy(console: url)
             beside.policy = policy
@@ -283,10 +295,13 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
             let hand = Self.noHive(state) ? app.handSetup : nil
             if let hand, let device = hand.device() {
                 // A Mac that only works for a brain has no Hive of its own to start.
-                showStatus(.handOnly(device, agentLog: hand.dialLog.path))
+                showStatus(.handOnly(device, agentLog: hand.dialLog.path, missing: problem))
             } else if hand?.binary != nil {
-                // First launch with no Hive here: join a brain (ADR-070 step 2).
-                joinForm = JoinFields(brain: "", code: "", firstLaunch: true)
+                // First launch with no Hive here: set it up, or join a brain
+                // (ADR-070 step 2).
+                let typed = typedBeforeSetUp
+                typedBeforeSetUp = nil
+                joinForm = JoinFields(brain: typed?.brain ?? "", code: typed?.code ?? "", firstLaunch: true)
                 renderJoin()
                 return
             } else {
@@ -344,6 +359,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
             crashes.removeAll()
             loadFailures.removeAll()
             loadWanted()
+        case "set-up": setUpHive()
         case "choose-binary": app.chooseBinary(for: window)
         case "choose-folder": app.chooseFirstProject(for: window)
         case "open-log": app.openCurrentLog()
@@ -381,8 +397,18 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
         if let joinDone {
             showStatus(joinDone)
         } else if let joinForm {
-            showStatus(.join(joinForm))
+            if joinForm.firstLaunch, let missing {
+                showStatus(.firstLaunch(missing, join: joinForm))
+            } else {
+                showStatus(.join(joinForm))
+            }
         }
+    }
+
+    /// "Set up Hive on this Mac": the app's own hive goes where the app looks
+    /// (HiveKit/HiveInstall.swift) and starts; the screen says so meanwhile.
+    func setUpHive() {
+        app.supervisor.setUpHive()
     }
 
     /// Join: read the fields, run `hive-hand join`, then keep `hive-hand
@@ -1157,7 +1183,7 @@ extension StatusContent {
         let retry = Action(title: "Try Again", id: "retry", primary: true)
         switch problem.kind {
         case .hiveMissing:
-            actions = [retry, Action(title: "Choose hive…", id: "choose-binary")]
+            self = .firstLaunch(problem, join: nil)
         case .firstProject:
             actions = [Action(title: "Choose a Folder…", id: "choose-folder", primary: true), Action(title: "Join a Brain…", id: "join")]
         case .serviceDown:
@@ -1172,17 +1198,35 @@ extension StatusContent {
 
 // The join screen and what follows it (ADR-070 step 2; docs/mac-app.md).
 extension StatusContent {
-    static func join(_ fields: JoinFields) -> StatusContent {
-        var detail = "This Mac becomes one of the brain's machines: it runs the jobs the brain hands it and dials out to it, with no open port. On the brain's Machines page choose Add a machine → Run one command on it, then type the brain's address and the six-word join code here."
-        if fields.firstLaunch {
-            detail += " To run Hive itself on this Mac instead, install hive (`cargo install --path crates/hive --root ~/.hive --locked`) and choose Try Again."
+    /// The first screen of a Mac with no Hive of its own (docs/mac-app.md
+    /// "First launch"): the supervisor's words for it (a welcome when the
+    /// app carries a hive to set up, where it looked and the install line
+    /// when not, the reason when a set-up failed) and its first choice, then
+    /// joining a brain as the second when there is a hive-hand to join with.
+    static func firstLaunch(_ problem: HubProblem, join fields: JoinFields?) -> StatusContent {
+        var content = StatusContent(title: problem.title, detail: problem.detail, busy: fields?.editable == false)
+        let first = problem.canSetUp
+            ? Action(title: problem.setUpFailed ? "Try Again" : "Set up Hive on this Mac", id: "set-up", primary: true)
+            : Action(title: "Try Again", id: "retry", primary: true)
+        let choices = [first, Action(title: "Choose hive…", id: "choose-binary")]
+        guard let fields else {
+            content.actions = choices
+            return content
         }
+        content.lead = choices
+        content.form = fields
+        content.formTitle = "Or join a Hive on another machine"
+        content.formDetail = "This Mac then works for that Hive, called the brain, and runs the jobs it hands over. On the brain's Machines page choose Add a machine → Run one command on it, then type the brain's address and the six-word join code here."
+        content.actions = [Action(title: "Join", id: "join-submit")]
+        return content
+    }
+
+    /// Hive → Join a Brain…, on a Mac that has a Hive of its own.
+    static func join(_ fields: JoinFields) -> StatusContent {
+        let detail = "This Mac becomes one of the brain's machines: it runs the jobs the brain hands it and dials out to it, with no open port. On the brain's Machines page choose Add a machine → Run one command on it, then type the brain's address and the six-word join code here."
         var content = StatusContent(title: "Join a Hive brain", detail: detail, busy: !fields.editable)
         content.form = fields
-        content.actions = [Action(title: "Join", id: "join-submit", primary: true)]
-        content.actions += fields.firstLaunch
-            ? [Action(title: "Try Again", id: "retry"), Action(title: "Choose hive…", id: "choose-binary")]
-            : [Action(title: "Cancel", id: "join-cancel")]
+        content.actions = [Action(title: "Join", id: "join-submit", primary: true), Action(title: "Cancel", id: "join-cancel")]
         return content
     }
 
@@ -1203,16 +1247,24 @@ extension StatusContent {
     }
 
     /// No Hive of its own, but a hand of a brain: say that, not "not installed".
-    static func handOnly(_ device: HandDevice, agentLog: String) -> StatusContent {
+    /// An app that carries hive offers it here too: a joined Mac needs hive
+    /// before the brain gives it a job (docs/machines.md "Enrolling a hand").
+    static func handOnly(_ device: HandDevice, agentLog: String, missing: HubProblem) -> StatusContent {
         let host = URL(string: device.brain)?.host ?? device.brain
         var content = StatusContent(
             title: "This Mac works for \(host)",
             detail: "It joined as `\(device.executor)`: the brain hands it jobs over `hive-hand dial`, which launchd keeps running (`hive.hand`; log `\(HandSetup.tilde(agentLog))`). The console is the brain's own page. There is no Hive of its own on this Mac to show here."
         )
+        if missing.setUpFailed {
+            content.title = missing.title
+            content.detail = missing.detail
+        }
         content.actions = [
             Action(title: "Open the Brain", id: "open-brain", primary: true),
             Action(title: "Join Another Brain…", id: "join"),
-            Action(title: "Try Again", id: "retry"),
+            missing.canSetUp
+                ? Action(title: missing.setUpFailed ? "Try Again" : "Set up Hive on this Mac", id: "set-up")
+                : Action(title: "Try Again", id: "retry"),
         ]
         return content
     }

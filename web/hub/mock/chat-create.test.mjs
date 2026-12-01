@@ -72,8 +72,12 @@ test("MOCK_FRESH starts empty and keeps what the run adds", async () => {
       assert.equal(harness.provider.login.logged_in, false, "provider signed out");
       const chat = await (await fetch(api + "chat")).json();
       assert.equal(chat.conversations.length + chat.tasks.length, 0, "no sessions");
+      assert.equal(chat.done_total, 0, "no closed sessions either: Get started reads the first work as not done");
       const tasks = await (await fetch(api + "tasks")).json();
       assert.equal(tasks.tasks.length, 0, "no tasks");
+      assert.ok(Object.values(tasks.counts).every((n) => n === 0), "no task in any status");
+      const compute = await (await fetch(api + "compute")).json();
+      assert.equal(compute.executors.length, 0, "no other machine");
       const sug = await (await fetch(api + "tasks/suggested?status=owner")).json();
       assert.ok(Object.values(sug).every((v) => !Array.isArray(v) || v.length === 0), "no suggestions waiting");
 
@@ -81,7 +85,37 @@ test("MOCK_FRESH starts empty and keeps what the run adds", async () => {
       const { conversation: c } = await r.json();
       const after = await (await fetch(api + "chat")).json();
       assert.deepEqual(after.conversations.map((x) => x.id), [c.id], "the session started in the run is listed");
+
+      // The setup's last step: the runner is off until Hive is installed as a service, on afterwards.
+      const before = await (await fetch(api + "runner")).json();
+      assert.equal(before.daemon.state, "never started");
+      await fetch(api + "service", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dry_run: false }) });
+      const service = await (await fetch(api + "service")).json();
+      assert.ok(service.service.units.every((u) => u.present && u.loaded), "both services loaded");
+      const on = await (await fetch(api + "runner")).json();
+      assert.equal(on.daemon.state, "alive", "a loaded service's runner is on");
     },
     { MOCK_FRESH: "1" },
+  );
+});
+
+// MOCK_READY=1 is the machine of an owner who finished the setup: Hive is a
+// background service, the runner is on and the sign-in is good, so Get
+// started reads as done.
+test("MOCK_READY starts with the services loaded, the runner on and the provider signed in", async () => {
+  await withMock(
+    async (api) => {
+      const service = await (await fetch(api + "service")).json();
+      assert.equal(service.service.installed, true);
+      assert.ok(service.service.units.every((u) => u.present && u.loaded));
+      const runner = await (await fetch(api + "runner")).json();
+      assert.equal(runner.daemon.state, "alive");
+      const harness = await (await fetch(api + "harness")).json();
+      assert.equal(harness.provider.login.logged_in, true);
+      assert.ok(Date.parse(harness.provider.login.expires_at) > Date.now(), "the sign-in has not lapsed");
+      const chat = await (await fetch(api + "chat")).json();
+      assert.ok(chat.conversations.length > 0, "the fixtures' sessions are there");
+    },
+    { MOCK_READY: "1" },
   );
 });

@@ -256,7 +256,10 @@ owner's steps.
    GitHub goes on serving to anyone who has their id. Squashing a branch
    removes none of that, and an owner cannot delete a pull request.
 2. **A release is published** with the four archives and `SHA256SUMS`
-   ([What a release must carry](release.md#what-a-release-must-carry)).
+   ([What a release must carry](release.md#what-a-release-must-carry)),
+   and with `Hive.dmg`, the Mac app: the button **Download Hive for Mac**
+   on the install page opens that file of the latest release, so the
+   check asks for it by the same address.
 3. **The Homebrew tap holds the formula**
    ([The Homebrew tap](release.md#the-homebrew-tap)). Without it the
    Homebrew line of the install page fails.

@@ -61,6 +61,16 @@ final class FakeWorld: HubWorld {
     var probes = 0
     var initResult = CommandResult(status: 0)
     var stamp = "1"
+    /// The hive inside the app, when the test's app carries one.
+    var bundled: URL?
+    /// How putting it on this Mac ends; nil puts it at the destination.
+    var installFailure: HiveInstall.Failure?
+    var signingProblem: String?
+    var installs: [URL] = []
+    /// Runs while the copy is being made (a terminal's install lands, say).
+    var onInstall: () -> Void = {}
+    var storeResult = CommandResult(status: 0)
+    var storesMade = 0
 
     init(service: Bool) {
         let home = URL(fileURLWithPath: "/fake/.hive", isDirectory: true)
@@ -99,6 +109,23 @@ final class FakeWorld: HubWorld {
     func runInit(_ setup: HiveSetup, folder: URL, environment: [String: String]) async -> CommandResult {
         if initResult.succeeded { files.insert(setup.store.path) }
         return initResult
+    }
+
+    func bundledHive() -> URL? { bundled }
+
+    func installHive(to destination: URL) async -> Result<HiveInstall.Done, HiveInstall.Failure> {
+        installs.append(destination)
+        await Task.yield()
+        onInstall()
+        if let installFailure { return .failure(installFailure) }
+        files.insert(destination.path)
+        return .success(HiveInstall.Done(binary: destination, signingProblem: signingProblem))
+    }
+
+    func makeStore(_ setup: HiveSetup, environment: [String: String]) async -> CommandResult {
+        storesMade += 1
+        if storeResult.succeeded { files.insert(setup.store.path) }
+        return storeResult
     }
 
     func binaryStamp(_ url: URL) -> String? { stamp }

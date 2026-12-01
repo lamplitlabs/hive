@@ -23,12 +23,21 @@ public struct HubProblem: Equatable, Sendable {
     public var detail: String
     /// The log that says more, shown as a tail and openable in Console.
     public var log: URL?
+    /// With `.hiveMissing`: Hive.app carries a hive it can put where it looks
+    /// (`HubSupervisor.setUpHive`), so the screen offers that.
+    public var canSetUp: Bool
+    /// With `canSetUp`: the last try failed, and `detail` says why.
+    public var setUpFailed: Bool
 
-    public init(kind: Kind, title: String, detail: String, log: URL? = nil) {
+    public init(
+        kind: Kind, title: String, detail: String, log: URL? = nil, canSetUp: Bool = false, setUpFailed: Bool = false
+    ) {
         self.kind = kind
         self.title = title
         self.detail = detail
         self.log = log
+        self.canSetUp = canSetUp
+        self.setUpFailed = setUpFailed
     }
 }
 
@@ -62,6 +71,12 @@ public protocol HubWorld: AnyObject {
     func childEnvironment(for setup: HiveSetup) async -> [String: String]
     func launchHub(_ setup: HiveSetup, port: Int, environment: [String: String]) throws -> any OwnedHub
     func runInit(_ setup: HiveSetup, folder: URL, environment: [String: String]) async -> CommandResult
+    /// The hive inside Hive.app, when the bundle holds one (HiveInstall).
+    func bundledHive() -> URL?
+    /// Puts the app's hive at `destination` when nothing is there.
+    func installHive(to destination: URL) async -> Result<HiveInstall.Done, HiveInstall.Failure>
+    /// `hive init --store-only`: the store a first `hive hub` in a terminal makes.
+    func makeStore(_ setup: HiveSetup, environment: [String: String]) async -> CommandResult
     /// Changes when the binary is replaced (mtime and size).
     func binaryStamp(_ url: URL) -> String?
     func logTail(_ url: URL) -> String?
@@ -93,6 +108,9 @@ extension HubProcess: OwnedHub {}
 public final class HubSupervisor {
     public private(set) var state: HubState = .connecting("Looking for Hive…")
     public private(set) var setup: HiveSetup
+    /// True from "Set up Hive on this Mac" until Hive answers or the set-up
+    /// fails: a window says what is happening instead of keeping its welcome.
+    public private(set) var settingUp = false
 
     /// How long the service may take to answer again: up to 17 s of shutdown,
     /// launchd's 30 s throttle, then the store and conversations reopening.
@@ -101,6 +119,10 @@ public final class HubSupervisor {
     public var startGrace: TimeInterval = 60
     /// How often the app's own console is checked for a new binary or a service.
     public var watchInterval: TimeInterval = 15
+
+    /// One plain line for the owner that stops nothing (the copy of hive
+    /// could not be signed); the app shows it in its windows.
+    public var onNotice: ((String) -> Void)?
 
     private let world: any HubWorld
     private var observers: [UUID: (HubState) -> Void] = [:]
@@ -146,6 +168,15 @@ public final class HubSupervisor {
     public func retry() {
         unexpectedExits.removeAll()
         begin { await $0.connect() }
+    }
+
+    /// "Set up Hive on this Mac", on a Mac with no hive where the app looks:
+    /// the app's own copy goes there (never over one that is there), the
+    /// store is made, and the console starts as it does on any other launch.
+    public func setUpHive() {
+        unexpectedExits.removeAll()
+        begin(settingUp: true) { await $0.installThenConnect() }
+        say("Setting up Hive…")
     }
 
     /// A window could not reach the console (a navigation failed to connect).
@@ -229,8 +260,9 @@ public final class HubSupervisor {
 
     // MARK: - Flows
 
-    private func begin(_ body: @escaping @MainActor (HubSupervisor) async -> Void) {
+    private func begin(settingUp: Bool = false, _ body: @escaping @MainActor (HubSupervisor) async -> Void) {
         flow?.cancel()
+        self.settingUp = settingUp
         flow = Task { @MainActor [weak self] in
             guard let self else { return }
             await body(self)
@@ -252,6 +284,52 @@ public final class HubSupervisor {
         } else {
             await connectOwned()
         }
+    }
+
+    private func installThenConnect() async {
+        setup = world.readSetup()
+        if !world.fileExists(setup.binary) {
+            guard offersSetUp(setup.binary) else {
+                become(.problem(missingProblem(setup.binary)))
+                return
+            }
+            let outcome = await world.installHive(to: setup.installedBinary)
+            guard !Task.isCancelled else { return }
+            setup = world.readSetup()
+            switch outcome {
+            case .success(let done):
+                log.notice("put the app's hive at \(done.binary.path, privacy: .public)")
+                if let line = done.signingProblem {
+                    log.error("\(line, privacy: .public)")
+                    onNotice?(line)
+                }
+            case .failure(let failure):
+                // One that got there meanwhile (a terminal's install) is the one to run.
+                guard world.fileExists(setup.binary) else {
+                    log.error("set up failed: \(failure.words, privacy: .public)")
+                    become(.problem(missingProblem(setup.binary, failure: failure.words)))
+                    return
+                }
+            }
+        }
+        // A console started without a terminal makes no store of its own.
+        if setup.hubOverride == nil, setup.hubService == nil,
+           !world.fileExists(setup.store), !world.fileExists(setup.legacyStore) {
+            let environment = await world.childEnvironment(for: setup)
+            guard !Task.isCancelled else { return }
+            let made = await world.makeStore(setup, environment: environment)
+            guard !Task.isCancelled else { return }
+            if !made.succeeded {
+                log.error("hive init --store-only failed: \(made.output, privacy: .public)")
+                become(.problem(HubProblem(
+                    kind: .hubStopped,
+                    title: "Hive didn't start",
+                    detail: "Hive is on this Mac now, at `\(Self.tilde(setup.binary.path))`, and it could not make its first files in `\(Self.tilde(setup.home.path))`: \(made.output.isEmpty ? "hive init ended with code \(made.status)" : made.output)"
+                )))
+                return
+            }
+        }
+        await connect()
     }
 
     /// The owner pointed the app at a console: wait for it, never start one.
@@ -522,6 +600,10 @@ public final class HubSupervisor {
         if next != state {
             log.notice("state: \(String(describing: next), privacy: .public)")
         }
+        switch next {
+        case .ready, .problem: settingUp = false
+        case .connecting, .reconnecting: break
+        }
         state = next
         for observer in observers.values { observer(next) }
     }
@@ -554,11 +636,46 @@ public final class HubSupervisor {
         return last
     }
 
-    private func missingProblem(_ binary: URL) -> HubProblem {
-        HubProblem(
+    /// Whether the app can put its own hive where it found none: the bundle
+    /// holds one, and the place it looks is the place an install goes. A
+    /// `HiveBinary` that names another place is the owner's to put right.
+    private func offersSetUp(_ binary: URL) -> Bool {
+        world.bundledHive() != nil
+            && binary.standardizedFileURL.path == setup.installedBinary.standardizedFileURL.path
+    }
+
+    /// No hive where the app looks: a welcome when the app can set Hive up
+    /// itself, else where it looked and the README's install line.
+    private func missingProblem(_ binary: URL, failure: String? = nil) -> HubProblem {
+        let offered = offersSetUp(binary)
+        if let failure {
+            return HubProblem(
+                kind: .hiveMissing(binary), title: "Hive could not be set up", detail: failure,
+                canSetUp: offered, setUpFailed: true
+            )
+        }
+        if offered {
+            let folder = Self.tilde(binary.deletingLastPathComponent().path)
+            // A home that holds a store had a Hive before: say what is gone, not a welcome.
+            if world.fileExists(setup.store) || world.fileExists(setup.legacyStore) {
+                return HubProblem(
+                    kind: .hiveMissing(binary),
+                    title: "The hive program is missing",
+                    detail: "Hive was set up on this Mac before, and its program is no longer in `\(folder)`. Setting it up puts the program back. Your projects and everything else Hive keeps stay as they are.",
+                    canSetUp: true
+                )
+            }
+            return HubProblem(
+                kind: .hiveMissing(binary),
+                title: "Welcome to Hive",
+                detail: "Hive runs coding agents on your own Mac, on the projects you choose. Setting it up puts the hive program in `\(folder)` and opens your first steps in this window.",
+                canSetUp: true
+            )
+        }
+        return HubProblem(
             kind: .hiveMissing(binary),
-            title: "Hive isn't installed on this Mac",
-            detail: "The app runs hive from \(Self.tilde(binary.path)), and there is nothing there. Install it once from your Hive checkout with `cargo install --path crates/hive --root ~/.hive --locked`, or point the app at another hive."
+            title: "Hive is not on this Mac",
+            detail: "The app looked for the hive program at `\(Self.tilde(binary.path))` and found none. To install it, run `\(HiveInstall.installLine)` in Terminal, then choose Try Again. Choose hive… points the app at one kept somewhere else."
         )
     }
 

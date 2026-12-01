@@ -187,6 +187,15 @@ merges pull requests through `gh`. Agents run on the harness built into
    `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, and a
    checksums file ([Releases](docs/release.md)).
 
+   On a Mac there is an app as well: the console in a window of its own.
+   Each release carries it as
+   [`Hive.dmg`](https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg),
+   for Apple silicon and Intel, with that release's `hive` inside. Open the
+   disk image, drag Hive onto Applications and open it. On a Mac that has
+   no `hive` the app offers to set it up: it copies its own to
+   `~/.hive/bin/hive`, starts the console and shows it
+   ([The Mac app](docs/mac-app.md)).
+
    Then, whichever way you took:
 
    ```bash
@@ -334,7 +343,7 @@ console searches them and `hive ask` answers from them.
 | [The AI-native SDLC](docs/sdlc.md) | how work moves through Hive, phase by phase: direction, intake, plan, build, verify, review, deliver, release, operate, learn; who acts, what each phase leaves behind, where you decide |
 | [Questions people ask](docs/faq.md) | short answers: what Hive needs, which models, what leaves your machine, what the loop does on its own, how to stop it, how to add a machine, how to update |
 | [The console](docs/console.md) | the console, for the owner: starting it, the sidebar's pages, what Sessions shows first, Projects, Tasks, Sessions, Votes, Machines, Settings, Automations, Runs, Records, Reports and Ask |
-| [The Mac app](docs/mac-app.md) | Hive.app: building it, what it does on its own, its menus and settings |
+| [The Mac app](docs/mac-app.md) | Hive.app: installing it from a release, its first launch, building it, what it does on its own, its menus and settings |
 | [The board](docs/board.md) | the `hive` commands agents use: schedules and the project's own `.hive/` files, role leads, suggested work, the toolkit, MCP servers, skills, goals, records, events and hooks |
 | [Democracy and self-improvement](docs/self-improvement.md) | suggestions, the evolve loop, seeded records and fixtures, the card check, the fleet, the runner caps |
 | [Evolve settings](docs/evolve.md) | every evolve gate the loop chapter leaves out, with its default and range: drafting, the held-out directory, and the variant loop's trigger, replay, canary and promotion gates |

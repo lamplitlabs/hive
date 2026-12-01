@@ -30,12 +30,15 @@ export function repoFile(path: string): string {
  * as every package prints them, character for character; `script`, `brew`
  * and `source` are the bare commands a copy button puts on the clipboard.
  * The Homebrew formula is `hivefleet`: Homebrew's own list has another
- * `hive` (docs/release.md, "Homebrew").
+ * `hive` (docs/release.md, "Homebrew"). `app` is the Mac app's disk image
+ * in whichever release is the latest (docs/release.md, "The Mac app"); the
+ * console's Get started page links to the same address.
  */
 export const INSTALL = {
   script: "curl -fsSL https://hivefleet.dev/install.sh | sh",
   brew: "brew install lamplitlabs/tap/hivefleet",
   source: "cargo install --git https://github.com/lamplitlabs/hive --locked --root ~/.hive hive",
+  app: "https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg",
   blocks: {
     script: "curl -fsSL https://hivefleet.dev/install.sh | sh      # macOS, Linux and WSL; installs ~/.hive/bin/hive",
     brew: "brew install lamplitlabs/tap/hivefleet   # with Homebrew, on macOS, Linux and WSL; installs hive",
@@ -78,8 +81,8 @@ export const PAGES = {
     description:
       "Install Hive on macOS, Linux or Windows with WSL, open the console on 127.0.0.1:8765, connect a model, add a project and give its lead agent a first task.",
     nav: "Install",
-    summary: "The install line, building from source, and the first task step by step.",
-    keywords: "quickstart quick start getting started download setup set up homebrew brew curl cargo tutorial windows wsl",
+    summary: "The install line, the Mac app, building from source, and the first task step by step.",
+    keywords: "quickstart quick start getting started download setup set up homebrew brew curl cargo tutorial windows wsl mac app desktop dmg",
   },
   harness: {
     path: "/harness/",

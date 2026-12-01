@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { usePathname, useSearchParams } from "next/navigation";
 import type { Org } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-import { NAV_ITEMS, SETTINGS_ITEM } from "./nav-items";
+import { GET_STARTED_ITEM, NAV_ITEMS, SETTINGS_ITEM } from "./nav-items";
 import { defaultCrumbs, type Crumb } from "./crumbs-state";
 
 export type { Crumb } from "./crumbs-state";
@@ -33,7 +33,7 @@ export function useCrumbs(crumbs: Crumb[] | null | undefined) {
   }, [key, set]);
 }
 
-const PAGES = [...NAV_ITEMS, SETTINGS_ITEM].map((i) => ({ href: i.href, label: i.label }));
+const PAGES = [...NAV_ITEMS, SETTINGS_ITEM, GET_STARTED_ITEM].map((i) => ({ href: i.href, label: i.label }));
 
 // The crumbs the bars show: the page's own, else the route's default.
 export function useCurrentCrumbs(): Crumb[] {
