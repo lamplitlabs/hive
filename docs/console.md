@@ -14,7 +14,9 @@ one **More** fold that holds every other page - **Records**, **Reports**,
 **Votes**, **Memory**, **Runs**, **Machines**, **Connections**,
 **Automations** and **Insights** (on the phone they sit under **More** in
 the bottom bar). The fold opens by itself on a page that lives in it and
-remembers whether you left it open. **Settings** is the gear in the owner's
+remembers whether you left it open. **Get started** sits under **Tasks**
+while the machine is being set up and is the last row of **More** after
+that ([Get started](#get-started)). **Settings** is the gear in the owner's
 row at the foot, and above it a line shows only when something needs a fix
 (the runner is off, the provider's sign-in expired). Three
 of them have no section of their own below. **Memory** shows the files that
@@ -75,6 +77,8 @@ Everything else happens in the console. On a new machine Sessions shows the card
    the runner without installing anything.
 
 The card goes away once a provider is signed in and a project is added.
+Its link **See every step** opens the [Get started](#get-started) page,
+which keeps the same steps for good.
 Until a provider is signed in (or while its sign-in has expired), the
 new-session box keeps **Start** off and says why under it, pointing at
 the step that fixes it, rather than letting a session start that no agent
@@ -94,6 +98,42 @@ A fresh copy carries the framework's records inside the binary, so nothing
 has to be imported first (see [Share Hive](development.md#share-hive)). How
 the services, self-update, restart drain and stall detection work is
 described under [Services and self-update](runner.md#services-and-self-update).
+
+## Get started
+
+**Get started** (`/get-started/`) is the path of a new owner on one page. It
+stays after the setup, so you can come back to it. Each row says whether
+the step is done and has the button that does it, or that opens the page
+where it is done. A row outside the first three also links to its guide.
+
+- **Set up Hive**: the three steps of the card on Sessions, with the same
+  words and the same buttons, then a fourth, **Give Hive its first work**.
+  It is done once Hive holds a session or a task. The bar counts the four.
+  A step that is done keeps a quiet button: **Settings** for the provider
+  and the runner, **Add another** for projects.
+- **When you want**: **Add another machine** (the **Machines** page),
+  **Reach the console from your phone or anywhere**
+  ([below](#reaching-the-console-from-anywhere)) and **Hive for Mac**, a
+  download of [the Mac app](mac-app.md#the-mac-app). The first two are
+  ticked once a second machine is listed or you set `hub.allow_remote`.
+  The second row's **Settings** button opens Settings at that part
+  (`/settings/#remote`).
+  The download shows in a browser on a Mac only, and not inside the app.
+  Nothing tells the console whether the app is installed, so that row has
+  no tick.
+- **Every day**: **Answer what waits for you** (Sessions) and **Review and
+  merge the work** (**Reports**). These are places, so they have no tick.
+- The foot links to the guide, and says how Hive is kept current: the
+  banner above the page, or `hive update` in a terminal
+  ([`hive update`](release.md#hive-update)).
+
+Where to find it: **See every step** on the setup card, the sidebar (under
+**Tasks** while a provider, a project or the background service is
+missing; the last row of **More** after that), **More** on the phone, and
+**Search** (⌘K).
+
+For development, `MOCK_FRESH=1 npm run dev:mock` in `web/hub` shows the page
+on a new machine and `MOCK_READY=1 npm run dev:mock` on one that is set up.
 
 ## What Sessions shows first
 

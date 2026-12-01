@@ -4,7 +4,9 @@
 // each page is about, not what the store calls it (Runs is the harness's log,
 // Machines is compute). The sidebar shows only the first group, then the
 // projects; Knowledge and System fold under one "More" (MORE_GROUPS), so a
-// new owner meets two pages, not eleven.
+// new owner meets two pages, not eleven. Get started (GET_STARTED_ITEM) is
+// in no group: it sits with Sessions and Tasks while the machine is being
+// set up and at the foot of More afterwards.
 
 export type NavIcon =
   | "sessions"
@@ -18,7 +20,8 @@ export type NavIcon =
   | "connections"
   | "automations"
   | "insights"
-  | "settings";
+  | "settings"
+  | "start";
 
 export type NavItem = {
   href: string;
@@ -69,13 +72,19 @@ export const NAV_GROUPS: NavGroup[] = [
 // and the page titles want it in the same shape.
 export const SETTINGS_ITEM: NavItem = { href: "/settings/", label: "Settings", hint: "How Hive behaves on this machine", icon: "settings", match: under("/settings") };
 
+// The path of a new owner, kept for good (app/get-started). The sidebar
+// shows it under Tasks while a setup step is open (useSetupOpen) and as the
+// last row of More once the machine is set up; the phone's More sheet always
+// has it.
+export const GET_STARTED_ITEM: NavItem = { href: "/get-started/", label: "Get started", hint: "The steps that set Hive up, and what it can do next", icon: "start", match: under("/get-started") };
+
 export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 // The first group's pages make the phone's bottom bar; the rest go under More.
 export const PRIMARY_ITEMS: NavItem[] = NAV_GROUPS[0].items;
 export const MORE_GROUPS: NavGroup[] = NAV_GROUPS.slice(1);
 
-export function activeItem(pathname: string, items: NavItem[] = [...NAV_ITEMS, SETTINGS_ITEM]): NavItem | undefined {
+export function activeItem(pathname: string, items: NavItem[] = [...NAV_ITEMS, SETTINGS_ITEM, GET_STARTED_ITEM]): NavItem | undefined {
   return items.find((n) => n.match(pathname));
 }
 

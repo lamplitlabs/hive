@@ -101,7 +101,13 @@ const state = {
     { name: "GITHUB_TOKEN", created_by: "human", created_at: "2026-11-08T09:12:00Z", updated_by: "human", updated_at: "2026-11-08T09:12:00Z", sealed_bytes: 56 },
     { name: "NPM_TOKEN", created_by: "human", created_at: "2026-11-09T16:40:00Z", updated_by: "human", updated_at: "2026-11-10T08:05:00Z", sealed_bytes: 52 },
   ],
-  serviceInstalled: false,
+  // Whether Hive runs as a background service: "Keep Hive running" in the
+  // console installs it for the run, and the runner answers as alive from
+  // then on (GET runner), as a loaded service's runner does. MOCK_READY=1
+  // starts as the machine of an owner who finished the setup: the service
+  // installed, the runner on and the provider's sign-in still good (the
+  // fixture's lapsed on 2026-09-11), so Get started reads as done.
+  serviceInstalled: !!process.env.MOCK_READY,
   // The microphone's speech model: a pretend download that advances while
   // polled, so the composer's setup dialog can be exercised offline.
   voice: null,
@@ -230,6 +236,8 @@ async function init() {
   }
   state.settings = await loadJson("settings.json");
   state.harness = await loadJson("harness.json");
+  if (process.env.MOCK_READY && state.harness?.provider?.login?.logged_in)
+    state.harness.provider.login.expires_at = new Date(Date.now() + 365 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
   state.harnessModels = await loadJson("harness/models.json");
   state.harnessPrompt = await loadJson("harness/prompt.json");
   state.harnessSessions = (await loadJson("harness/sessions.json")).sessions;
@@ -799,8 +807,11 @@ function freshen(path, body) {
     };
   if (path.startsWith("harness") && body.provider?.login && !fresh.signedIn)
     return { ...body, provider: { ...body.provider, login: { ...LOGGED_OUT, detail: "Not signed in yet." } } };
-  if (path === "chat")
-    return { ...body, conversations: Object.values(state.chatNew).map((x) => x.conversation), tasks: [] };
+  if (path === "chat") {
+    // Only what the run started; the count of closed sessions goes with the emptied list.
+    const conversations = Object.values(state.chatNew).map((x) => x.conversation);
+    return { ...body, conversations, tasks: [], ...("done_total" in body ? { done_total: conversations.filter((c) => c.status === "closed").length } : {}) };
+  }
   if (LIST_PATHS.test(path)) {
     const out = { ...body };
     for (const k of Object.keys(out))
@@ -4994,6 +5005,8 @@ async function handle(req, res) {
     const dial = (state.compute.executors ?? []).filter((e) => e.kind === "dial");
     return send(res, 200, {
       ...d,
+      // Installed as a service, the runner is on: the setup's last step reads as done.
+      ...(state.serviceInstalled ? { daemon: { ...d.daemon, state: "alive", text: "alive", pid: 4242, at: now(), interval: 60 } } : {}),
       executors: [...d.executors.filter((e) => e.kind !== "dial"), ...dial.map((e) => ({ ...e, running: e.running ?? 0, free: e.status === "active" ? e.workers : 0 }))],
     });
   }

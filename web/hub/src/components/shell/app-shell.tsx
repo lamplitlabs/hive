@@ -35,6 +35,7 @@ import {
   ShortcutHelp,
   useGlobalShortcuts,
 } from "@/components/hive/shortcut-help";
+import { useSetupOpen } from "@/components/get-started/use-setup-open";
 import { AddProjectDialog } from "@/components/project/project-dialogs";
 import { NewTaskDialog } from "@/components/tasks/task-dialogs";
 import { openAsk } from "@/components/ask/ask-panel";
@@ -50,6 +51,7 @@ import { documentTitle } from "./crumbs-state";
 import { holdTitle } from "./hold-title";
 import { NAV_ICON } from "./nav-icons";
 import {
+  GET_STARTED_ITEM,
   machineName,
   MORE_GROUPS,
   PRIMARY_ITEMS,
@@ -341,7 +343,9 @@ function NavLink({
 // projects (rendered live from the org, passed in as `projects`), then one
 // "More" fold holding every other page (Knowledge and System). The fold
 // opens by itself on a page that lives in it, and remembers the owner's
-// choice; on the rail it is a menu.
+// choice; on the rail it is a menu. Get started joins Sessions and Tasks
+// while the machine is being set up, and is the last row of More afterwards
+// (and while the setup is still being read, so the rows do not jump).
 function NavGroups({
   pathname,
   projects,
@@ -351,6 +355,7 @@ function NavGroups({
 }) {
   // Sessions counts the asks only the owner may answer (the hard-stop strip on it).
   const total = useHardStops().rows.length;
+  const settingUp = useSetupOpen() === true;
   return (
     <>
       <nav aria-label="Your work">
@@ -364,19 +369,25 @@ function NavGroups({
               />
             </li>
           ))}
+          {settingUp ? (
+            <li>
+              <NavLink item={GET_STARTED_ITEM} active={GET_STARTED_ITEM.match(pathname)} />
+            </li>
+          ) : null}
         </ul>
       </nav>
       {projects}
-      <MoreNav pathname={pathname} />
+      <MoreNav pathname={pathname} withGetStarted={!settingUp} />
     </>
   );
 }
 
 const MORE_ITEMS = MORE_GROUPS.flatMap((g) => g.items);
 
-function MoreNav({ pathname }: { pathname: string }) {
+function MoreNav({ pathname, withGetStarted }: { pathname: string; withGetStarted: boolean }) {
   const [stored, setOpen] = useMoreOpen();
-  const here = MORE_ITEMS.some((n) => n.match(pathname));
+  const items = withGetStarted ? [...MORE_ITEMS, GET_STARTED_ITEM] : MORE_ITEMS;
+  const here = items.some((n) => n.match(pathname));
   const open = stored || here;
   return (
     <nav aria-label="More">
@@ -407,7 +418,7 @@ function MoreNav({ pathname }: { pathname: string }) {
       </button>
       {open ? (
         <ul id="sidebar-more" className="mt-0.5 grid gap-0.5 collapsed:hidden">
-          {MORE_ITEMS.map((n) => (
+          {items.map((n) => (
             <li key={n.href}>
               <NavLink item={n} active={n.match(pathname)} />
             </li>
@@ -449,6 +460,17 @@ function MoreNav({ pathname }: { pathname: string }) {
               })}
             </Fragment>
           ))}
+          {withGetStarted ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild className="gap-2.5">
+                <Link href={GET_STARTED_ITEM.href} aria-current={GET_STARTED_ITEM.match(pathname) ? "page" : undefined}>
+                  <NAV_ICON.start aria-hidden className="size-4 text-muted-foreground" />
+                  {GET_STARTED_ITEM.label}
+                </Link>
+              </DropdownMenuItem>
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </nav>

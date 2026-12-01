@@ -9,7 +9,8 @@ The console is where you give work, answer questions and watch every agent. This
 
 The pictures show a machine with three projects: `demo-app`, `demo-lib` and
 `hive`. A new machine shows less. Sessions starts with the card **Set up Hive**
-([Set up your first project](first-project.md)).
+([Set up your first project](first-project.md)), and the page **Get started**
+lists every step, from the setup to what Hive can do next.
 
 ## The frame around every page
 
@@ -27,7 +28,8 @@ The sidebar on the left is the same on every page.
 - **More** folds away every other page: **Records**, **Reports**,
   **Votes**, **Memory**, **Runs**, **Machines**, **Connections**,
   **Automations** and **Insights**. It opens by itself when you are on one
-  of them.
+  of them. Its last row is **Get started**: the steps that set Hive up, and
+  what you can add later. On a new machine that row sits under **Tasks**.
 - The foot stays empty while all is well. When the runner is off (the part
   of Hive that plans jobs and starts agents; in a terminal it is
   `hive daemon`) or the model provider needs a sign-in, a line there says

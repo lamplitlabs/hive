@@ -135,6 +135,8 @@ export const hrefs = {
   // The console opens on Sessions (TASK-129: Home and For you went); "/" is
   // the same page.
   home: () => "/",
+  // The whole path of a new owner, kept for good (app/get-started).
+  getStarted: () => "/get-started/",
   // The strip of asks only the owner may answer (money, what can't be
   // undone, credentials, publication), at the top of Sessions.
   hardStops: () => "/chat/#hard-stops",

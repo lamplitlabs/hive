@@ -56,6 +56,8 @@ const iconOf = (id: string): Icon => ICONS[groupIcon(id)];
 interface Cluster {
   title: string;
   keys: string[];
+  // An address of its own (/settings/#remote): the link opens the section, unfolds it and scrolls here.
+  id?: string;
   // A cluster with a provider shows only while compute.provider names it (ADR-042 D6).
   provider?: string;
   // A form drawn above the cluster's rows (the backup target picker).
@@ -105,7 +107,7 @@ const DAEMON_CLUSTERS: Cluster[] = [
   { title: "Updates", keys: ["daemon.self_update", "daemon.self_update_retry_minutes", "daemon.self_update_settle_minutes", "daemon.restart_drain_minutes", "daemon.restart_max_minutes", "update.latest_url"] },
   { title: "Project code", keys: ["brain.code"] },
   { title: "Staying awake", keys: ["daemon.keep_awake"] },
-  { title: "Reaching the console from anywhere", keys: ["hub.allow_remote", "hub.hosts"] },
+  { title: "Reaching the console from anywhere", id: "remote", keys: ["hub.allow_remote", "hub.hosts"] },
   { title: "What this machine offers", keys: ["machine.labels", "machine.reserve"] },
   { title: "Failed work", keys: ["daemon.recover", "daemon.recover_days", "daemon.recover_limit"] },
   { title: "Cleanup and disk space", keys: ["daemon.sweep", "daemon.min_free_mb", "daemon.sweep_grace_minutes", "daemon.sweep_branch_days", "daemon.chat_worktree_keep_days", "daemon.sweep_keep_days", "daemon.log_keep_days", "daemon.log_max_mb", "daemon.transcript_keep_days", "daemon.artifact_keep_days", "daemon.sweep_runners", "daemon.runner_keep_days", "daemon.vacuum_free_mb", "daemon.archive_days", "daemon.build_cache", "daemon.build_cache_keep_days", "hygiene.cargo_target", "hygiene.cargo_target_hours"] },
@@ -221,7 +223,9 @@ const NAV: { id: string; title: string; icon: Icon; advanced?: boolean }[] = [
   { id: "provider", title: "Provider addresses", icon: iconOf("provider"), advanced: true },
   { id: "other", title: "Other", icon: iconOf("other"), advanced: true },
 ];
-const PAGE_OF: Record<string, string> = { stop: "general", owner: "general", appearance: "general", notify: "general", "runner-controls": "daemon" };
+const PAGE_OF: Record<string, string> = { stop: "general", owner: "general", appearance: "general", notify: "general", "runner-controls": "daemon", remote: "daemon" };
+// Anchors of parts that sit behind a section's "Show N more settings": a link to one unfolds its section.
+const FOLDED_PART: Record<string, string> = { remote: "daemon" };
 const pageOf = (id: string) => PAGE_OF[id] ?? id;
 
 // The hash as a tiny store: the section links are plain anchors, so the
@@ -374,7 +378,7 @@ function GroupRows({ g, rows, canEdit, provider, searching, expanded, onToggle, 
   const loose = rows.filter((s) => !clusters.some((c) => c.keys.includes(s.name))).filter(visible);
   const others = clusters.filter((c) => c.provider && c.provider !== provider).map((c) => COMPUTE_PROVIDERS[c.provider!] ?? c.provider!);
   const chosenName = COMPUTE_PROVIDERS[provider] ?? provider;
-  const blocks: { title: string; note?: string; warn?: boolean; rows: Setting[]; form?: React.ReactNode }[] = [];
+  const blocks: { title: string; id?: string; note?: string; warn?: boolean; rows: Setting[]; form?: React.ReactNode }[] = [];
   for (const c of clusters) {
     if (c.provider && c.provider !== provider && !searching) continue;
     const inCluster = rows.filter((s) => c.keys.includes(s.name)).filter(visible);
@@ -382,14 +386,14 @@ function GroupRows({ g, rows, canEdit, provider, searching, expanded, onToggle, 
     if (!inCluster.length && !form) continue;
     const chosen = c.provider && c.provider === provider;
     const note = chosen && others.length && !searching ? "Only " + chosenName + "'s details are shown. Pick another option under Where extra machines come from to set that one up." : c.provider && !chosen ? "Not in use: these apply only when " + (COMPUTE_PROVIDERS[c.provider] ?? c.provider) + " is chosen." : undefined;
-    blocks.push({ title: c.title, note, warn: !!c.provider && !chosen, rows: inCluster, form });
+    blocks.push({ title: c.title, id: c.id, note, warn: !!c.provider && !chosen, rows: inCluster, form });
   }
   if (loose.length) blocks.push({ title: "More " + g.title.toLowerCase(), rows: loose });
   return (
     <>
       {strip}
       {blocks.map((b, i) => (
-        <div key={b.title}>
+        <div key={b.title} id={b.id} className={b.id ? ANCHOR : undefined}>
           <div className={cn("grid gap-0.5 px-4 pb-1 sm:px-5", i === 0 ? "pt-4" : "border-t pt-5")}>
             <h3 className="text-sm font-semibold text-foreground">{b.title}</h3>
             {b.note ? <p className={cn("text-[13px] leading-relaxed anywhere", b.warn ? "text-warn" : "text-muted-foreground")}>{b.note}</p> : null}
@@ -535,6 +539,14 @@ export default function SettingsPage() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const showKeys = useShowKeys();
   const hash = useHash();
+  // A link to a part that sits behind "Show N more settings" (#remote, from
+  // Get started) unfolds its section first (state adjusted while rendering).
+  const [unfoldedFor, setUnfoldedFor] = useState("");
+  if (hash !== unfoldedFor) {
+    setUnfoldedFor(hash);
+    const section = FOLDED_PART[hash];
+    if (section) setExpanded((prev) => new Set(prev).add(section));
+  }
   const groups = useMemo(() => {
     const all = q.data ? withExtraDefaults(q.data.settings) : [];
     // The Harness and Computer use cards draw their own settings.
@@ -614,8 +626,28 @@ export default function SettingsPage() {
   // Opening a section starts at its top; an anchor inside General (#notify) scrolls to itself.
   useEffect(() => {
     if (needle || !q.data) return;
-    if (PAGE_OF[hash]) document.getElementById(hash)?.scrollIntoView();
-    else window.scrollTo({ top: 0 });
+    if (!PAGE_OF[hash]) {
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    const reveal = () => document.getElementById(hash)?.scrollIntoView();
+    reveal();
+    // A part far down its section (#remote): what loads above it (the
+    // runner's strip) pushes it away, so it is put back while the page
+    // settles, for a moment and only until the owner scrolls or presses.
+    const main = document.getElementById("main");
+    if (!FOLDED_PART[hash] || !main || typeof ResizeObserver === "undefined") return;
+    const settle = new ResizeObserver(reveal);
+    settle.observe(main);
+    const events = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
+    const stop = () => {
+      settle.disconnect();
+      window.clearTimeout(timer);
+      for (const e of events) window.removeEventListener(e, stop);
+    };
+    const timer = window.setTimeout(stop, 2500);
+    for (const e of events) window.addEventListener(e, stop, { passive: true });
+    return stop;
   }, [hash, needle, q.data]);
 
   // While searching, mark the section in view: the last one whose top has

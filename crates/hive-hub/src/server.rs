@@ -1447,6 +1447,7 @@ mod tests {
             "/settings",
             "/harness",
             "/connections",
+            "/get-started",
         ] {
             let want_body =
                 h.ui.read_file(&format!("{}/index.html", route.trim_start_matches('/')))
