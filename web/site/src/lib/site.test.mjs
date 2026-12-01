@@ -47,6 +47,19 @@ test("the install lines are the contract's, character for character", () => {
   assert.ok(site.INSTALL.blocks.source.startsWith(`${site.INSTALL.source} `));
 });
 
+test("the Mac app's download is the disk image a release publishes, and the console links to the same one", async () => {
+  const fs = await import("node:fs");
+  const root = new URL("../../../../", import.meta.url);
+  assert.equal(site.INSTALL.app, "https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg");
+  assert.ok(site.INSTALL.app.startsWith(`${site.SITE.repo}/releases/latest/download/`));
+  const name = site.INSTALL.app.split("/").pop();
+  // The release workflow uploads a file of that name, and the release check asks every release for it.
+  assert.ok(fs.readFileSync(new URL(".github/workflows/release.yml", root), "utf8").includes(`dist/${name}`), `release.yml uploads dist/${name}`);
+  assert.match(fs.readFileSync(new URL("scripts/release-check.sh", root), "utf8"), new RegExp(`^APP="${name}"$`, "m"));
+  // The console's Get started page offers the same file.
+  assert.ok(fs.readFileSync(new URL("web/hub/src/components/get-started/get-started-state.ts", root), "utf8").includes(`"${site.INSTALL.app}"`));
+});
+
 test("nothing of the hosted product is left in the site's own words", () => {
   const words = JSON.stringify([site.SITE, site.INSTALL, site.PAGES, site.NOT_FOUND]);
   assert.doesNotMatch(words, /clerk|sign[ -]?in|sign[ -]?up|\baccounts?\b|team brain|hosted/i);

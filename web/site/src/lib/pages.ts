@@ -78,6 +78,8 @@ export function llmsText(docs: Docs = loadDocs()): string {
     INSTALL.blocks.after,
     "```",
     "",
+    `On a Mac, Hive also comes as an app, Hive.app: the console in a window of its own. Every release carries it as a disk image with that release's \`hive\` inside, and on a Mac that has no \`hive\` the app sets it up: ${INSTALL.app}`,
+    "",
     "## Pages",
     "",
     ...pages.filter((p) => p.kind === "page").map(line),

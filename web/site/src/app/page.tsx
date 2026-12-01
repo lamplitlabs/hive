@@ -6,6 +6,7 @@ import {
   BookOpenIcon,
   BrainCircuitIcon,
   CalendarClockIcon,
+  DownloadIcon,
   InboxIcon,
   LaptopIcon,
   PackageIcon,
@@ -247,6 +248,9 @@ export default function Home() {
             <div className="mt-5 flex flex-wrap justify-center gap-3">
               <Link href={PAGES.install.path} className="btn btn-quiet">
                 Install guide <ArrowRightIcon className="size-4" aria-hidden="true" />
+              </Link>
+              <Link href={`${PAGES.install.path}#mac-app`} className="btn btn-quiet">
+                <DownloadIcon className="size-4" aria-hidden="true" /> Hive for Mac
               </Link>
               <a href={SITE.repo} className="btn btn-quiet" rel="noopener noreferrer">
                 GitHub <ArrowUpRightIcon className="size-4" aria-hidden="true" />
@@ -574,6 +578,9 @@ export default function Home() {
             <div className="mt-5 flex flex-wrap justify-center gap-3">
               <Link href={PAGES.install.path} className="btn btn-primary">
                 The first run, step by step <ArrowRightIcon className="size-4" aria-hidden="true" />
+              </Link>
+              <Link href={`${PAGES.install.path}#mac-app`} className="btn btn-quiet">
+                <DownloadIcon className="size-4" aria-hidden="true" /> Hive for Mac
               </Link>
               <Link href={PAGES.docs.path} className="btn btn-quiet">
                 <BookOpenIcon className="size-4" aria-hidden="true" /> Read the docs
