@@ -4360,6 +4360,44 @@ fn activity_tells_the_task_story_in_order() {
             "run:start:RUN-2"
         ]
     );
+    assert_eq!(cut.next_before, "run:end:RUN-1");
+
+    // TASK-206: walking back with `before` gives every line once, in order.
+    let whole: Vec<String> = a.items.iter().map(|i| i.id.clone()).collect();
+    let mut got: Vec<String> = cut.items.iter().map(|i| i.id.clone()).collect();
+    let mut cursor = cut.next_before.clone();
+    while !cursor.is_empty() {
+        let page = activity_window(&s, &id, &ActivityWindow::Before(cursor, 4)).unwrap();
+        assert!(page.items.len() <= 4);
+        let mut older: Vec<String> = page.items.iter().map(|i| i.id.clone()).collect();
+        older.extend(got);
+        got = older;
+        cursor = page.next_before.clone();
+    }
+    assert_eq!(got, whole);
+    // `since` the newest line holds only what can still change: the live
+    // run's lines and the unfinished jobs; an unknown anchor resets.
+    let last = whole.last().unwrap().clone();
+    let since = activity_window(&s, &id, &ActivityWindow::Since(last)).unwrap();
+    assert!(!since.reset);
+    assert!(since.items.len() < whole.len());
+    assert!(
+        since
+            .items
+            .iter()
+            .all(|i| i.kind == "job" || i.kind == "quiet"),
+        "{:?}",
+        since.items.iter().map(|i| &i.id).collect::<Vec<_>>()
+    );
+    let gone = activity_window(&s, &id, &ActivityWindow::Since("msg:gone".into())).unwrap();
+    assert!(gone.reset);
+    assert_eq!(gone.items.len(), whole.len());
+    assert!(
+        activity_window(&s, &id, &ActivityWindow::Before("msg:gone".into(), 4))
+            .unwrap()
+            .items
+            .is_empty()
+    );
     assert!(activity_for(&s, "TASK-999", 0).is_err());
 }
 

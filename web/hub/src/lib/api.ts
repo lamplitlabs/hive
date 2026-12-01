@@ -1985,8 +1985,15 @@ export interface ChatChanges {
 export interface ChatListResponse {
   conversations: Conversation[];
   // The tasks the Chat page groups conversations under (GET /chat): every
-  // task in progress and those finished in the last week; all with ?all=1.
+  // task in progress and those finished in the last week; a `closed=1`
+  // page carries the finished tasks of its own stretch of time.
   tasks?: ChatTask[];
+  // TASK-206: the default list is every open session and the ones closed
+  // in the last week, `done_total` counting every closed one; a
+  // `closed=1` or `archived=1` page says `has_more` and `next_before`.
+  done_total?: number;
+  has_more?: boolean;
+  next_before?: string | null;
 }
 
 // One task as the Chat page lists it: the owner's thread with the lead
@@ -2509,9 +2516,16 @@ export interface Overview {
   agents: (Who & { posts: number; last: string })[];
 }
 
-export interface ThreadDetail {
-  thread: ThreadRow;
+export interface ThreadDetail extends ThreadMeta {
   posts: PostRef[];
+}
+
+// What GET /projects/{slug}/threads/{key} says beside its posts: the
+// latest 50 in reading order, `next_before` (`<date>~<id>`) the page back.
+export interface ThreadMeta {
+  thread: ThreadRow;
+  has_more?: boolean;
+  next_before?: string | null;
 }
 
 export interface PostDetail extends PostRef {
@@ -3000,12 +3014,21 @@ export interface ActivityRun {
   cost?: number;
 }
 
-export interface TaskActivity {
-  task_id: string;
+export interface TaskActivity extends TaskActivityMeta {
   items: ActivityItem[];
+}
+
+// What GET /tasks/{id}/activity says beside its lines (TASK-206): the
+// latest 400 in order; `next_before` the line id of the page back,
+// `since=<line id>` what came after a line (plus the lines that can still
+// change), `reset` when that line is gone and this is the latest page.
+export interface TaskActivityMeta {
+  task_id: string;
   runs: ActivityRun[];
   total: number;
   has_more: boolean;
+  next_before?: string;
+  reset?: boolean;
   running: boolean;
   now: string;
 }
@@ -3240,9 +3263,17 @@ export function workReportsPath({ project, limit, before }: { project?: string |
   return "reports" + query({ project, limit, before });
 }
 
-export interface MessagesPayload {
+export interface MessagesPayload extends MessagesMeta {
   messages: Message[];
+}
+
+// What GET /messages says beside its rows. It answers the latest 100 in
+// reading order; `has_more` and `next_before` (the `before` of the page
+// back) while older ones are left; `since=<id>` is what came after one.
+export interface MessagesMeta {
   lead_work?: LeadWork | null;
+  has_more?: boolean;
+  next_before?: string | null;
 }
 
 export interface NewTaskInput {

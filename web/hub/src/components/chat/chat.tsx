@@ -110,7 +110,7 @@ import {
   exitWords,
   mergeSteps,
 } from "@/components/harness/harness";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
 import { Markdown } from "@/components/hive/markdown";
 import { HiveMascot } from "@/components/hive/mascots";
 import {
@@ -264,6 +264,7 @@ import {
 } from "@/lib/transcript";
 import type { ActionItem } from "@/lib/transcript";
 import { invalidate, useApi, useNow } from "@/lib/use-api";
+import { addListPage, closedLeft, noPages, unionById } from "@/lib/feed";
 import { ReferencePicker } from "@/components/reference-picker";
 import { HardStops } from "@/components/sessions/hard-stops";
 import { SessionsAlerts, SessionsGreeting, useStartBlock } from "@/components/sessions/landing";
@@ -1280,6 +1281,31 @@ function TypingDots({ className }: { className?: string }) {
 
 // ----- page -----------------------------------------------------------------
 
+// The pages of closed or archived sessions the owner asked for on the
+// Sessions page (TASK-206): each `more` adds the next page, 50 at a time,
+// newest first; the pages stay until the page is left.
+function useListPages(kind: "closed" | "archived") {
+  const [pages, setPages] = useState(() => noPages<Conversation, ChatTask>());
+  const [busy, setBusy] = useState(false);
+  const flight = useRef(false);
+  const more = useCallback(async () => {
+    if (flight.current) return;
+    flight.current = true;
+    setBusy(true);
+    try {
+      const path = "chat?" + kind + "=1" + (pages.nextBefore ? "&before=" + encodeURIComponent(pages.nextBefore) : "");
+      const page = await api<ChatListResponse>(path);
+      setPages((held) => addListPage(held, page));
+    } catch (e) {
+      showApiError(e);
+    } finally {
+      flight.current = false;
+      setBusy(false);
+    }
+  }, [kind, pages.nextBefore]);
+  return { pages, busy, more };
+}
+
 export function ChatPageClient() {
   const sp = useSearchParams();
   const router = useRouter();
@@ -1290,10 +1316,16 @@ export function ChatPageClient() {
   // thing is open at a time: opening either clears the other.
   const task = sp.get("task") || "";
   const [showArchived, setShowArchived] = useState(false);
-  const list = useApi<ChatListResponse>(
-    "chat" + (showArchived ? "?all=1" : ""),
-    { refresh: 5000 },
-  );
+  // TASK-206: the poll is the default list - every open session and the
+  // ones closed in the last week. "Show older" and "Show archived" fetch
+  // pages and ADD them to it; the list never swaps for another one.
+  const list = useApi<ChatListResponse>("chat", { refresh: 5000 });
+  const older = useListPages("closed");
+  const archived = useListPages("archived");
+  const toggleArchived = () => {
+    if (!showArchived && !archived.pages.loaded) void archived.more();
+    setShowArchived((v) => !v);
+  };
   const projects = useApi<ProjectsPayload>("projects", { refresh: 60000 });
 
   const open = useCallback(
@@ -1314,17 +1346,28 @@ export function ChatPageClient() {
   );
 
   const rows = useMemo(() => {
-    const all = list.data?.conversations ?? [];
-    return [...all].sort((a, b) =>
+    const paged = [
+      ...older.pages.conversations,
+      ...(showArchived ? archived.pages.conversations : []),
+    ];
+    const all = unionById(list.data?.conversations ?? [], paged, (c) => c.id);
+    return all.sort((a, b) =>
       (b.last_at || b.created_at).localeCompare(a.last_at || a.created_at),
     );
-  }, [list.data]);
+  }, [list.data, older.pages, archived.pages, showArchived]);
   const tasks = useMemo(() => {
-    const all = list.data?.tasks ?? [];
-    return [...all].sort((a, b) =>
+    const all = unionById(list.data?.tasks ?? [], older.pages.tasks, (t) => t.id);
+    return all.sort((a, b) =>
       (b.last_at || b.created_at).localeCompare(a.last_at || a.created_at),
     );
-  }, [list.data]);
+  }, [list.data, older.pages]);
+  // How many closed sessions are still on the server only: the first
+  // "Show older" asks from the week's edge, the next from the last page.
+  const olderLeft = older.pages.loaded
+    ? older.pages.hasMore
+      ? Math.max(1, closedLeft(list.data?.done_total, rows))
+      : 0
+    : closedLeft(list.data?.done_total, rows);
   const current = rows.find((c) => c.id === id);
   const attention =
     rows.filter((c) => (c.live?.status || c.status) === "waiting").length +
@@ -1409,7 +1452,12 @@ export function ChatPageClient() {
         onOpen={open}
         onOpenTask={openTask}
         showArchived={showArchived}
-        onToggleArchived={() => setShowArchived((v) => !v)}
+        onToggleArchived={toggleArchived}
+        olderLeft={olderLeft}
+        olderBusy={older.busy || (showArchived && archived.busy)}
+        onOlder={() => void older.more()}
+        archivedMore={showArchived && archived.pages.hasMore}
+        onArchivedMore={() => void archived.more()}
         decisions={<HardStops />}
       />
       {/* The explainer is for a new owner: it goes once there is a session. */}
@@ -1463,6 +1511,11 @@ function SessionInbox({
   onOpenTask,
   showArchived,
   onToggleArchived,
+  olderLeft,
+  olderBusy,
+  onOlder,
+  archivedMore,
+  onArchivedMore,
   decisions,
 }: {
   rows: Conversation[];
@@ -1472,6 +1525,13 @@ function SessionInbox({
   onOpenTask: (id: string) => void;
   showArchived: boolean;
   onToggleArchived: () => void;
+  /** Closed sessions older than the list holds; "Show older" adds a page of them. */
+  olderLeft: number;
+  olderBusy: boolean;
+  onOlder: () => void;
+  /** More archived sessions than the pages held. */
+  archivedMore: boolean;
+  onArchivedMore: () => void;
   /** The hard-stop strip: it renders nothing when nothing waits. */
   decisions: ReactNode;
 }) {
@@ -1569,7 +1629,7 @@ function SessionInbox({
           </p>
         )}
       </section>
-      {!loading && (done.length || showArchived) ? (
+      {!loading && (done.length || showArchived || olderLeft) ? (
         <section className="grid min-w-0 gap-2.5" aria-labelledby="inbox-done">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -1614,6 +1674,22 @@ function SessionInbox({
                 </button>
               ) : null}
             </>
+          ) : null}
+          {doneOpen && (olderLeft || archivedMore) ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 justify-self-start text-xs text-link underline-offset-4 hover:underline disabled:opacity-60"
+              disabled={olderBusy}
+              onClick={() => {
+                // The page lands under what is shown: show it all.
+                setAllDone(true);
+                if (olderLeft) onOlder();
+                else onArchivedMore();
+              }}
+            >
+              {olderBusy ? <LoaderCircleIcon className="size-3 animate-spin" aria-hidden /> : null}
+              {olderLeft ? "Show older (" + num(olderLeft) + " closed)" : "Show more archived"}
+            </button>
           ) : null}
         </section>
       ) : null}
