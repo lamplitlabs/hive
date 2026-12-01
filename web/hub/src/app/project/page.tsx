@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { PageTitle, EmptyState, SkeletonPage, SkeletonRows } from "@/components/hive/panel";
+import { Disclosure, PageTitle, EmptyState, SkeletonPage, SkeletonRows } from "@/components/hive/panel";
 import { CardGrid, ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "@/components/hive/item-card";
 import { SectionHeading } from "@/components/hive/section-heading";
 import { ProjectAvatar } from "@/components/hive/avatar";
@@ -22,7 +22,7 @@ import { AddProjectButton, MoveDialog, RemoveDialog, RenameDialog, RestoreButton
 import { AmendmentsTab, ChatTab, CleanupTab, EvolutionTab, ForYouTab, HistoryActivity, NoticesTab, OverviewTab, SuggestionsTab, TasksTab, TeamTab, ThreadsTab, TimelineTab } from "@/components/project/tabs";
 import { posterNames, projectHealth, RECENT_FAILURES_PAGE, recentFailures, repoChip, tabCountLabel, type CountedTab } from "@/components/project/project-state";
 import { hrefs, PROJECT_SUBS, PROJECT_TABS, resolveProjectTab, type ProjectCanonicalTab } from "@/lib/nav";
-import { allProjects, projectPath, registeredProjects, type Org, type Overview, type ProjectInfo, type ProjectsPayload, type RegisteredProject, type TasksPayload } from "@/lib/api";
+import { allProjects, projectPath, registeredProjects, tasksPath, type Org, type Overview, type ProjectInfo, type ProjectsPayload, type RegisteredProject, type TasksPayload } from "@/lib/api";
 import { failedJobsPath, type FailedJobsPage } from "@/lib/job-repair";
 import { useApi, useNow } from "@/lib/use-api";
 import { useInbox } from "@/components/hive/inbox";
@@ -85,7 +85,8 @@ function ProjectScreen() {
   const post = sp.get("post");
   const task = sp.get("task");
   const org = useApi<Org>("org");
-  const taskSummary = useApi<TasksPayload>(slug ? "tasks?project=" + encodeURIComponent(slug) : null, { refresh: 30000 });
+  // The open tasks only (the header counts them): finished ones stay with the hub.
+  const taskSummary = useApi<TasksPayload>(slug ? tasksPath({ project: slug, status: "active" }) : null, { refresh: 30000 });
   // The header's repository chip and the faces of the agents who post here.
   const info = useApi<ProjectInfo>(slug && slug !== "commons" ? projectPath(slug, "project") : null, { refresh: 60000 });
   const ov = useApi<Overview>(slug ? projectPath(slug, "overview") : null);
@@ -160,14 +161,23 @@ function ProjectScreen() {
             {commons ? <CommonsLine c={commons} /> : null}
             {inactive.length ? (
               <section aria-label="Removed projects">
-                <SectionHeading icon={ArchiveIcon} count={inactive.length} note="Hive no longer works on these. Their posts and history are kept, and you can bring one back.">
-                  Removed projects
-                </SectionHeading>
-                <CardGrid cols={3}>
-                  {inactive.map((p) => (
-                    <InactivePick key={p.slug} p={p} onRestored={(slug) => setParams({ slug })} />
-                  ))}
-                </CardGrid>
+                {/* Folded: projects Hive no longer works on only pile up under the live ones. */}
+                <Disclosure
+                  summary={
+                    <span className="inline-flex items-center gap-1.5">
+                      <ArchiveIcon className="size-3.5" aria-hidden />
+                      {"Removed projects (" + inactive.length + ")"}
+                    </span>
+                  }
+                  contentClassName="mt-3"
+                >
+                  <p className="mb-3 text-sm leading-6 text-muted-foreground">Hive no longer works on these. Their posts and history are kept, and you can bring one back.</p>
+                  <CardGrid cols={3}>
+                    {inactive.map((p) => (
+                      <InactivePick key={p.slug} p={p} onRestored={(slug) => setParams({ slug })} />
+                    ))}
+                  </CardGrid>
+                </Disclosure>
               </section>
             ) : null}
           </div>

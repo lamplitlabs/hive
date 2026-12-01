@@ -45,6 +45,10 @@ test("the mock groups a project's tasks by phase", () => {
   assert.deepEqual(p.phases.find((x) => x.phase === "done").tasks, ["TASK-2"]);
   assert.equal(p.phases.length, 8);
   assert.equal(p.tasks.length, 2);
+  // By id, the later one first, as the hub lists them.
+  const many = projectLifecycle("demo", ["TASK-002", "TASK-010", "TASK-001"].map((id) => ({ task: task({ id }) })));
+  assert.deepEqual(many.tasks.map((r) => r.task), ["TASK-010", "TASK-002", "TASK-001"]);
+  assert.deepEqual(many.phases.find((x) => x.phase === "intake").tasks, ["TASK-010", "TASK-002", "TASK-001"]);
 });
 
 // The cases crates/hive-hub/src/phases.rs writes into a store and reads

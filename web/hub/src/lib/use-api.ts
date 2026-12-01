@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, errorText, type StoreEvent } from "./api";
+import { api, apiConditional, errorText, settle, tagToSend, type StoreEvent } from "./api";
 import { appendSince, type Feed, fromLatest, mergeLatest, pageOf, prependEarlier, sinceOf, withParam } from "./feed";
 import { Coalescer, touchedBy } from "./refresh";
 
@@ -28,6 +28,7 @@ interface Entry {
   subscribers: Set<() => void>;
   refresh: number;
   version: number; // bumped on every change so useSyncExternalStore sees it
+  tag: string; // the ETag of `data`, sent back as If-None-Match so an unchanged reply is a bodiless 304
   feed?: FeedSpec<unknown>; // set by useFeed: the entry holds a Feed that grows
   earlier: Promise<void> | null; // the "Show earlier" fetch in flight
 }
@@ -48,7 +49,7 @@ const cache = new Map<string, Entry>();
 function entry(path: string): Entry {
   let e = cache.get(path);
   if (!e) {
-    e = { data: undefined, error: "", loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0, earlier: null };
+    e = { data: undefined, error: "", loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0, tag: "", earlier: null };
     cache.set(path, e);
   }
   return e;
@@ -62,19 +63,32 @@ function notify(e: Entry) {
 function run(e: Entry, path: string): Promise<void> {
   e.startedAt = Date.now();
   const spec = e.feed;
-  const held = spec ? (e.data as Feed<unknown> | undefined) : undefined;
-  const since = spec?.since && held ? sinceOf(held, spec.id) : "";
-  const p = api<unknown>(since ? withParam(path, "since", since) : path)
-    .then((data) => {
-      if (spec) {
-        const page = pageOf<unknown>(data, spec.key);
-        // A "Show earlier" page that landed while this ran was laid onto
-        // e.data already, so the merge reads it there, not from `held`.
-        const now = e.data as Feed<unknown> | undefined;
-        e.data = !now ? fromLatest(page) : since ? appendSince(now, page, spec.id, spec.older) : mergeLatest(now, page, spec.id);
-      } else {
-        e.data = data;
-      }
+  if (spec) {
+    // A feed's data is the rows it has gathered, not one reply, so it has
+    // no tag to send: its poll asks for what came since instead (TASK-206).
+    const held = e.data as Feed<unknown> | undefined;
+    const since = spec.since && held ? sinceOf(held, spec.id) : "";
+    return settleRun(e, api<unknown>(since ? withParam(path, "since", since) : path).then((data) => {
+      const page = pageOf<unknown>(data, spec.key);
+      // A "Show earlier" page that landed while this ran was laid onto
+      // e.data already, so the merge reads it there, not from `held`.
+      const now = e.data as Feed<unknown> | undefined;
+      e.data = !now ? fromLatest(page) : since ? appendSince(now, page, spec.id, spec.older) : mergeLatest(now, page, spec.id);
+      e.tag = "";
+    }));
+  }
+  // Only a path that already holds data asks "changed since?"; on 304 the
+  // data stays as it is (same object, so nothing below re-renders for it).
+  return settleRun(e, apiConditional<unknown>(path, tagToSend(e)).then((got) => {
+    const held = settle(e, got);
+    e.data = held.data;
+    e.tag = held.tag;
+  }));
+}
+
+function settleRun(e: Entry, fetched: Promise<void>): Promise<void> {
+  const p = fetched
+    .then(() => {
       e.error = "";
     })
     .catch((err: unknown) => {

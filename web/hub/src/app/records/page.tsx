@@ -16,7 +16,7 @@ import { EmptyState, ErrorNotice, SkeletonPage } from "@/components/hive/panel";
 import { SidePanel, useOpenItem } from "@/components/hive/side-panel";
 import { useViewMode } from "@/components/hive/view-toggle";
 import { RECORD_COLUMNS, RecordBody, RecordCards, RecordGroups, TIER_KINDS, kindLabel, kindWord } from "@/components/records/records";
-import { OWNER_KINDS, waitsOnYou } from "@/components/records/records-state";
+import { byUpdated, OWNER_KINDS, waitsOnYou } from "@/components/records/records-state";
 import { KindTile } from "@/components/hive/kind-tile";
 import { kindFor } from "@/components/hive/kind-tile-state";
 import { awaitsDecision } from "@/components/records/decide-record";
@@ -105,7 +105,8 @@ function RecordsScreen() {
     return all.filter((r) => (!statusKey || (r.status || "").toLowerCase() === statusKey) && (!area || (r.areas || []).includes(area)) && (!t || r.id.toLowerCase().includes(t) || r.title.toLowerCase().includes(t) || (r.tags || []).some((x) => x.toLowerCase().includes(t))));
   }, [all, statusKey, area, text]);
   const base = useMemo(() => (showFramework ? baseAll : baseAll.filter((r) => OWNER_KINDS.includes(r.kind))), [baseAll, showFramework]);
-  const rows = useMemo(() => (kind ? base.filter((r) => r.kind === kind) : base), [base, kind]);
+  // Newest change first in every view: the hub lists records by kind and number.
+  const rows = useMemo(() => (kind ? base.filter((r) => r.kind === kind) : base).slice().sort(byUpdated), [base, kind]);
   const perKind = useMemo(() => {
     const m = new Map<string, number>();
     for (const r of baseAll) m.set(r.kind, (m.get(r.kind) || 0) + 1);

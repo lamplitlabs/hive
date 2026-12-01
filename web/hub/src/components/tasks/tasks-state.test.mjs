@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { columnOf, groupByColumn, matchesStatus, priorityIcon, reviewLine, ringDash, stepsLine, wantsNewTask } from "./tasks-state.ts";
+import { closedWord, columnOf, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, newestFirst, priorityIcon, reviewLine, ringDash, shownLine, stepsLine, wantsNewTask } from "./tasks-state.ts";
 
 test("every task status lands in one of the four board columns", () => {
   assert.equal(columnOf({ status: "open" }), "planned");
@@ -83,4 +83,92 @@ test("?new=1 opens the dialog; 0, false and nothing do not", () => {
   assert.equal(wantsNewTask(""), false);
   assert.equal(wantsNewTask(null), false);
   assert.equal(wantsNewTask(undefined), false);
+});
+
+test("no view loads finished tasks until the owner asks", () => {
+  const ask = (status, view, shown = false, text = "") => finishedScope({ status, view, shown, text });
+  // The page as it opens: board, list and phases load open tasks only.
+  for (const view of ["board", "list", "phases"]) assert.equal(ask("active", view), null, view);
+  assert.equal(ask("", "board"), null);
+  // Show finished fills the board's Done column; Phases has Cancelled beside Done.
+  assert.equal(ask("active", "board", true), "done");
+  assert.equal(ask("active", "phases", true), "closed");
+  // A search is asking: it reaches the finished ones as well.
+  assert.equal(ask("active", "board", false, "login"), "done");
+  assert.equal(ask("active", "phases", false, " login "), "closed");
+  assert.equal(ask("active", "board", false, "   "), null);
+  // The list under Open stays a list of open tasks, searched or not.
+  assert.equal(ask("active", "list", true, "login"), null);
+  // Picking a status is asking, in every view.
+  for (const view of ["board", "list", "phases"]) {
+    assert.equal(ask("done", view), "done");
+    assert.equal(ask("cancelled", view), "cancelled");
+    assert.equal(ask("all", view), "closed");
+    // The live statuses never need them.
+    for (const live of ["open", "planned", "in_progress", "review"]) assert.equal(ask(live, view, true, "x"), null, live);
+  }
+});
+
+test("the filter's counts come from the hub's count per status", () => {
+  const counts = { open: 1, planned: 2, in_progress: 3, review: 4, done: 181, cancelled: 19 };
+  assert.equal(countOf(counts, "active"), 10);
+  assert.equal(countOf(counts, ""), 10);
+  assert.equal(countOf(counts, "closed"), 200);
+  assert.equal(countOf(counts, "all"), 210);
+  assert.equal(countOf(counts, "done"), 181);
+  assert.equal(countOf(counts, "review"), 4);
+  assert.equal(countOf(counts, "weird"), 0);
+  assert.equal(countOf(undefined, "all"), 0);
+  assert.equal(countOf({ done: 2 }, "active"), 0);
+});
+
+test("newest first: the latest change leads, the later id breaks a tie", () => {
+  const rows = [
+    { id: "TASK-009", updated_at: "2026-11-01T09:00:00Z" },
+    { id: "TASK-010", updated_at: "2026-11-03T09:00:00Z" },
+    { id: "TASK-002", updated_at: "2026-11-03T09:00:00Z" },
+    { id: "TASK-200", updated_at: "2026-10-01T09:00:00Z" },
+  ];
+  assert.deepEqual([...rows].sort(newestFirst).map((t) => t.id), ["TASK-010", "TASK-002", "TASK-009", "TASK-200"]);
+});
+
+test("pages merge into one list, newest first, each task once, the first page's copy kept", () => {
+  const head = [
+    { id: "TASK-5", updated_at: "2026-11-05T00:00:00Z", title: "fresh" },
+    { id: "TASK-4", updated_at: "2026-11-04T00:00:00Z", title: "four" },
+  ];
+  const older = [
+    { id: "TASK-4", updated_at: "2026-11-04T00:00:00Z", title: "stale copy" },
+    { id: "TASK-3", updated_at: "2026-11-03T00:00:00Z", title: "three" },
+  ];
+  const merged = mergePages([head, older, []]);
+  assert.deepEqual(merged.map((t) => t.id), ["TASK-5", "TASK-4", "TASK-3"]);
+  assert.equal(merged[1].title, "four");
+  assert.deepEqual(mergePages([]), []);
+});
+
+test("the search matches the id, the title and the brief, whatever the case", () => {
+  const t = { id: "TASK-042", title: "Übersicht der Bestellungen", brief: "Show the Cart total" };
+  assert.equal(matchesText(t, ""), true);
+  assert.equal(matchesText(t, "   "), true);
+  assert.equal(matchesText(t, "task-042"), true);
+  assert.equal(matchesText(t, "übersicht"), true);
+  assert.equal(matchesText(t, " cart TOTAL "), true);
+  assert.equal(matchesText(t, "cart  total"), false);
+  assert.equal(matchesText({ id: "TASK-1", title: "x" }, "brief"), false);
+});
+
+test("a list that is not whole says how much of it shows", () => {
+  assert.equal(shownLine(20, 181), "20 of 181 shown");
+  assert.equal(shownLine(20, 181, "finished tasks"), "20 of 181 finished tasks shown");
+  assert.equal(shownLine(181, 181), "");
+  assert.equal(shownLine(0, 0), "");
+  assert.equal(hiddenLine(1), "1 finished task is hidden.");
+  assert.equal(hiddenLine(181), "181 finished tasks are hidden.");
+  assert.equal(hiddenLine(35, 6), "35 finished and 6 cancelled tasks are hidden.");
+  assert.equal(hiddenLine(0, 1), "1 cancelled task is hidden.");
+  assert.equal(hiddenLine(0, 6), "6 cancelled tasks are hidden.");
+  assert.equal(closedWord({ done: 3, cancelled: 2 }), "finished and cancelled tasks");
+  assert.equal(closedWord({ done: 3, cancelled: 0 }), "finished tasks");
+  assert.equal(closedWord(undefined), "finished tasks");
 });

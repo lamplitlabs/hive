@@ -83,6 +83,15 @@ back to `in_progress` when you answer. On the **Tasks** page, the
 **Board** view has the columns **Planned** (open tasks sit here too),
 **In progress**, **Asked you** and **Done**.
 
+The page lists the task that changed last first. Finished tasks only pile
+up, so the page does not load them until you ask: **Done** shows how many
+there are and a **Show finished** button, which brings the ten newest;
+**Show older** under them brings the next ten, and **Hide** folds them
+away again. Picking **Done**, **Cancelled** or **All** in the status
+filter lists them thirty at a time. A search on the board looks through
+the done tasks as well as the open ones; in the **List** view it searches
+what the status filter shows.
+
 The lead is told to give a task's jobs the task's priority, and among jobs
 the runner ranks alike otherwise a higher priority runs first. Before
 priority comes whose work it is. The owner's work (the lead's runs, answers,

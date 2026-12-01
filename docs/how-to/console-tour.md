@@ -79,7 +79,10 @@ project) turns the task into jobs, and other agents run them.
 The page shows your tasks as a **Board** or a **List**. The board has a
 column for each state: **Planned**, **In progress**, **Asked you** and
 **Done**. A card in **Asked you** means the lead stopped and waits for
-your decision. [Give a task and steer it](tasks.md) covers the whole path.
+your decision. The newest change comes first, and finished tasks stay
+folded: **Done** shows their number and **Show finished** brings them, the
+newest ten at a time. [Give a task and steer it](tasks.md) covers the
+whole path.
 
 ## Sessions
 

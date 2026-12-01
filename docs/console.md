@@ -273,6 +273,20 @@ composer gives a task too (*The project's team*), so one box starts either. A br
 takes up to 1 MB of JSON (before, 16 KB, and a pasted brief past it failed with
 *JSON body must be 1..16384 bytes* and no word in the page).
 
+The Tasks page, the task list of a project's **Work** tab and Search (⌘K)
+list the task that changed last first and load only the tasks still open. Done and cancelled
+tasks only pile up (a store a few weeks old holds hundreds), so they come
+from the hub when you ask for them - **Show finished** on the board and in
+**Phases**, the **Done**, **Cancelled** and **All** filters, or words typed
+into the board's search or into ⌘K - a page at a time, with **Show older**
+for the next. The
+count beside each status is the hub's, so **Done 181** is true before any of
+them is loaded. `GET /api/v1/tasks` takes `project=`, `status=` (one status,
+or the groups `active` and `closed`), `q=` (text looked for in the id, the
+title and the brief), `limit=` (1 to 200) and `before=` (the `next_before`
+of the page before), and answers `tasks` newest change first with `counts`
+per status for the project, `total`, `has_more` and `next_before`.
+
 Your work leases before the fleet's own: a lead run, an answer, or a job
 planned from a task (`task:TASK-NNN`, or `task:TASK-NNN:<label>` when one task
 needs several jobs) goes to the next free worker ahead of improve jobs and
@@ -366,6 +380,14 @@ own doing, not the lead's: the project's lead sitting (`lead_work` on `GET
 /api/v1/tasks/<id>` and `GET /api/v1/messages?project=`) and the message's read
 marks are what it reads. An answer under your message replaces the line.
 
+A project's conversation with its lead titles each part with the task it is
+about and stops offering answers once that task is done or cancelled. `GET
+/api/v1/messages` names those tasks itself: beside `messages` it answers
+`tasks`, the `id`, `title` and `status` of each task the messages returned are
+about and of the one asked for with `task=` even before anybody wrote in it.
+The page therefore never loads the finished tasks for their titles; the list
+of what a session can be about holds the open tasks, and the one picked.
+
 Opening a task - from the Tasks page, the palette, an agent's, run's or
 delivery's task link, or the board chat - opens its conversation on the
 Sessions page (see [Sessions](#sessions) below), and that conversation is the
@@ -406,6 +428,13 @@ reviewer](review.md)). Once the pull request is open, `delivery.pipeline`
 carries the daemon's verdict on the runs its push set off - `watching`,
 `passed`, `failed` (with `pipeline_job`, the fix job it queued), `none` or
 `gave-up` (see `pipeline.watch`).
+
+The task screen polls `GET /api/v1/tasks/<id>` (every 10 s, every 3 s while
+agents are at its steps). The reply carries an `ETag`, the console sends it
+back as `If-None-Match`, and an unchanged task answers `304 Not Modified`
+with no body, so a long task costs a few hundred bytes a poll instead of its
+whole thread; any change to the task, its revisions, jobs, thread, lead or
+delivery makes a new tag and the next poll brings it.
 
 ## Suggested work
 
