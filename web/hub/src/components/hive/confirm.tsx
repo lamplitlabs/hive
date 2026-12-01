@@ -30,6 +30,9 @@ export interface ConfirmProps {
   // The button that closes without doing anything. "Cancel" by default; say
   // "Keep the task" when the action itself is a cancel, so the two can't be confused.
   dismiss?: string;
+  // Called when the write failed. Return true when the caller says so itself,
+  // inside the dialog next to what was refused; no toast is shown then.
+  onError?: (e: unknown) => boolean;
   children?: React.ReactNode;
 }
 
@@ -41,7 +44,7 @@ export function showApiError(e: unknown, what = "Hive couldn't save that. Try ag
   });
 }
 
-export function ConfirmDialog({ open, onOpenChange, title, description, action, destructive, words, onConfirm, success, invalidates, dismiss = "Cancel", children }: ConfirmProps) {
+export function ConfirmDialog({ open, onOpenChange, title, description, action, destructive, words, onConfirm, success, invalidates, dismiss = "Cancel", onError, children }: ConfirmProps) {
   const [text, setText] = useState(words?.initial ?? "");
   const [busy, setBusy] = useState(false);
   const missing = !!words?.required && !text.trim();
@@ -57,7 +60,7 @@ export function ConfirmDialog({ open, onOpenChange, title, description, action, 
       setText(words?.initial ?? "");
     } catch (e) {
       toast.dismiss(id);
-      showApiError(e);
+      if (!onError?.(e)) showApiError(e);
     } finally {
       setBusy(false);
     }

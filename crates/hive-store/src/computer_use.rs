@@ -145,8 +145,9 @@ pub fn never_allowed(bundle_id: &str) -> Option<&'static str> {
 }
 
 /// Whether `id` has the shape of a bundle id: reverse-DNS words of letters,
-/// digits, `-` and `_`, at least two of them.
-fn bundle_id_shaped(id: &str) -> bool {
+/// digits, `-` and `_`, at least two of them. Only such an id can be on the
+/// allow list, so only such an app is offered to the owner to pick.
+pub fn bundle_id_shaped(id: &str) -> bool {
     let parts: Vec<&str> = id.split('.').collect();
     parts.len() >= 2
         && id.len() <= 155

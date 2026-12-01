@@ -1,19 +1,25 @@
 // Computer use mock for `computer` (crates/hive-hub/src/computer.rs,
 // docs/design/computer-use.md 5.1): whether an agent may see and work the
 // owner's screen, the helper that holds the two macOS permissions, the
-// grants, the apps allowed per project and the running apps to pick from.
+// grants, the apps allowed per project and the apps of this Mac to pick from.
 // Pure functions over in-memory state, so the shape is testable without a
-// server: createComputerMock({ settings, projects, preset }).
+// server: createComputerMock({ settings, projects, names, preset }).
 //
 // GET computer answers { supported, mode, allow, helper, grants, checked_at,
-// apps, projects } from memory and starts nothing: `grants` and `apps` are
-// what the last check saw, `checked_at` when that was (null: this hub has
-// not checked since it started). POST computer/check asks the helper and
-// answers the same object; so do POST computer/setup (the helper becomes
-// ready) and POST computer/request (the helper asks macOS; the mock grants
-// at once), so Settings -> Computer use can be clicked through offline. The
-// mode and the allowlist are the two settings owner.computer_use and
-// owner.computer_use.allow, saved through POST settings like any other.
+// apps, projects, project_names } from memory and starts nothing. `apps` is
+// every app installed on the Mac (the hub reads the Applications folders
+// itself, so they are listed while the mode is Off and before the helper
+// exists), plus every app in `allow`; `running` is what the last check saw,
+// and so are `grants`; `checked_at` says when that was (null: this hub has
+// not checked since it started). GET computer/icon?id= answers an app's
+// picture: here a drawn tile, a rounded square in a colour of the id with
+// the app's first letter, never an app's own artwork. POST computer/check
+// asks the helper and answers the same object; so do POST computer/setup
+// (the helper becomes ready) and POST computer/request (the helper asks
+// macOS; the mock grants at once), so Settings -> Computer use can be
+// clicked through offline. The mode and the allowlist are the two settings
+// owner.computer_use and owner.computer_use.allow, saved through POST
+// settings like any other; checkAllow refuses what the store refuses.
 //
 // MOCK_COMPUTER picks another starting state for the card:
 //   missing       the helper was never set up, the mode is Off, no apps
@@ -61,21 +67,155 @@ const MODE = "owner.computer_use";
 const ALLOW = "owner.computer_use.allow";
 const HELPER_PATH = "/home/owner/.hive/computer/Hive Computer Use.app";
 
-// The running apps the helper lists (its `apps` op): the ones with a Dock
-// presence. `refused` names a never-allowed app, else "".
-const RUNNING = [
-  { id: "com.apple.Safari", name: "Safari", running: true, refused: "" },
-  { id: "com.apple.Notes", name: "Notes", running: true, refused: "" },
-  { id: "com.apple.mail", name: "Mail", running: true, refused: "" },
-  { id: "com.figma.Desktop", name: "Figma", running: true, refused: "" },
-  { id: "com.apple.Terminal", name: "Terminal", running: true, refused: "Terminal" },
-  { id: "com.1password.1password", name: "1Password", running: true, refused: "1Password" },
+// The apps installed on the mock's Mac, as the hub finds them in the
+// Applications folders. `refused` names a never-allowed app, else "".
+// Two of them are there for what the card has to say: VLC is installed
+// twice (`several`: the hub trusts neither name and sends the id), and a
+// second app calls itself Calendar (the card then shows both ids).
+const INSTALLED = [
+  { id: "com.apple.iCal", name: "Calendar" },
+  { id: "com.example.Calendar", name: "Calendar" },
+  { id: "com.figma.Desktop", name: "Figma" },
+  { id: "com.google.Chrome", name: "Google Chrome" },
+  { id: "com.apple.iWork.Keynote", name: "Keynote" },
+  { id: "com.apple.mail", name: "Mail" },
+  { id: "com.microsoft.edgemac", name: "Microsoft Edge" },
+  { id: "com.apple.Music", name: "Music" },
+  { id: "com.apple.Notes", name: "Notes" },
+  { id: "com.apple.iWork.Numbers", name: "Numbers" },
+  { id: "com.apple.iWork.Pages", name: "Pages" },
+  { id: "com.apple.Preview", name: "Preview" },
+  { id: "com.apple.Safari", name: "Safari" },
+  { id: "com.tinyspeck.slackmacgap", name: "Slack" },
+  { id: "org.videolan.vlc", name: "VLC", several: true },
+  { id: "com.1password.1password", name: "1Password", refused: "1Password" },
+  { id: "com.apple.systempreferences", name: "System Settings", refused: "System Settings" },
+  { id: "com.apple.Terminal", name: "Terminal", refused: "Terminal" },
+  { id: "com.apple.dt.Xcode", name: "Xcode", refused: "Xcode" },
 ];
-// Names of apps that are allowed somewhere but not running now.
+// The apps the helper sees open at a check (its `apps` op): four, one of them never-allowed.
+const OPEN = ["com.apple.Safari", "com.apple.Notes", "com.figma.Desktop", "com.apple.Terminal"];
+
+// The apps no list may name (crates/hive-store/src/computer_use.rs
+// NEVER_ALLOWED_APPS and NEVER_ALLOWED_PREFIXES), with the name the refusal uses.
+const NEVER = [
+  ["com.apple.Terminal", "Terminal"],
+  ["com.googlecode.iterm2", "iTerm2"],
+  ["dev.warp.Warp-Stable", "Warp"],
+  ["dev.warp.Warp", "Warp"],
+  ["com.mitchellh.ghostty", "Ghostty"],
+  ["net.kovidgoyal.kitty", "kitty"],
+  ["org.alacritty", "Alacritty"],
+  ["com.github.wez.wezterm", "WezTerm"],
+  ["co.zeit.hyper", "Hyper"],
+  ["com.apple.systempreferences", "System Settings"],
+  ["com.apple.keychainaccess", "Keychain Access"],
+  ["com.apple.Passwords", "Passwords"],
+  ["com.apple.SecurityAgent", "the macOS password prompt"],
+  ["com.apple.loginwindow", "the login window"],
+  ["com.apple.ScriptEditor2", "Script Editor"],
+  ["com.1password.1password", "1Password"],
+  ["com.agilebits.onepassword7", "1Password"],
+  ["com.bitwarden.desktop", "Bitwarden"],
+  ["org.keepassxc.keepassxc", "KeePassXC"],
+  ["com.lastpass.LastPass", "LastPass"],
+  ["com.dashlane.dashlanephonefinal", "Dashlane"],
+  ["com.apple.finder", "Finder"],
+  ["com.apple.Automator", "Automator"],
+  ["com.apple.shortcuts", "Shortcuts"],
+  ["com.apple.ScreenSharing", "Screen Sharing"],
+  ["com.apple.dt.Xcode", "Xcode"],
+  ["com.microsoft.VSCode", "Visual Studio Code"],
+  ["com.microsoft.VSCodeInsiders", "Visual Studio Code"],
+  ["com.vscodium", "VSCodium"],
+  ["com.todesktop.230313mzl4w4u92", "Cursor"],
+  ["com.exafunction.windsurf", "Windsurf"],
+  ["com.google.android.studio", "Android Studio"],
+  ["org.gnu.Emacs", "Emacs"],
+  ["org.vim.MacVim", "MacVim"],
+  ["com.markmcguill.strongbox.mac", "Strongbox"],
+];
+const NEVER_PREFIXES = [
+  ["com.1password.", "1Password"],
+  ["com.agilebits.", "1Password"],
+  ["com.bitwarden.", "Bitwarden"],
+  ["dev.warp.", "Warp"],
+  ["dev.hivefleet.", "Hive"],
+  ["com.apple.Passwords.", "Passwords"],
+  ["com.jetbrains.", "a JetBrains IDE"],
+  ["dev.zed.", "Zed"],
+  ["com.dashlane.", "Dashlane"],
+  ["com.lastpass.", "LastPass"],
+  ["me.proton.pass", "Proton Pass"],
+  ["in.sinew.Enpass", "Enpass"],
+  ["com.keepersecurity.", "Keeper"],
+  ["com.nordpass.", "NordPass"],
+];
+
+/** The name of the never-allowed app `id` is; "" when the owner may allow it. */
+export function neverAllowed(id) {
+  const k = String(id || "").trim().toLowerCase();
+  const hit = NEVER.find(([app]) => app.toLowerCase() === k) || NEVER_PREFIXES.find(([prefix]) => k.startsWith(prefix.toLowerCase()));
+  return hit ? hit[1] : "";
+}
+
+/** Whether `id` has the shape of a bundle id: reverse-DNS words of ASCII letters, digits, `-` and `_`, at least two, at most 155 characters. */
+export function bundleIdShaped(id) {
+  const parts = String(id ?? "").split(".");
+  return parts.length >= 2 && String(id).length <= 155 && parts.every((p) => /^[A-Za-z0-9_-]+$/.test(p));
+}
+
+const projectShaped = (slug) => slug.length <= 128 && /^[a-z0-9][a-z0-9._-]*$/.test(slug);
+
+/**
+ * Why the store refuses `value` as owner.computer_use.allow, in its words
+ * (parse_computer_use_allow); "" for a value it takes. A wildcard, a
+ * never-allowed app and anything that is not a bundle id are refused,
+ * naming the entry.
+ */
+export function checkAllow(value) {
+  for (const entry of String(value || "").split(/[,\n]/).map((e) => e.trim()).filter(Boolean)) {
+    const cut = entry.indexOf("=");
+    if (cut < 0) return ALLOW + " takes project=bundle-id|bundle-id entries, such as my-project=com.apple.Safari; `" + entry + "` has no `=`";
+    const project = entry.slice(0, cut).trim();
+    if (!projectShaped(project)) return ALLOW + ": `" + project + "` is not a project slug (lower-case letters, digits, `.`, `_` and `-`); every project is named on its own, there is no entry for all of them";
+    const apps = entry.slice(cut + 1).split("|").map((a) => a.trim()).filter(Boolean);
+    for (const app of apps) {
+      if (/[*?]/.test(app)) return ALLOW + ": `" + app + "` is a wildcard; name each app by its bundle id, such as com.apple.Safari";
+      if (!bundleIdShaped(app)) return ALLOW + ": `" + app + "` is not a bundle id, such as com.apple.Safari (osascript -e 'id of app \"Safari\"' prints one)";
+      const name = neverAllowed(app);
+      if (name) return ALLOW + ": " + name + " (" + app + ") is never allowed: an agent working there would be outside every rule (a terminal runs what is typed, a password manager holds your credentials, and Hive's own windows are where its actions are approved)";
+    }
+    if (!apps.length) return ALLOW + ": `" + project + "` names no app; write " + project + "=com.apple.Safari, or leave the project out to give it no computer use";
+  }
+  return "";
+}
+
+/**
+ * The picture GET computer/icon answers for an app in the mock: a rounded
+ * square in a colour worked out from the bundle id, with the first letter of
+ * the app's name. Drawn here; it is no app's own artwork.
+ */
+export function iconSvg(id, name) {
+  let h = 0;
+  for (const c of String(id).toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const letter = (String(name || id).trim().charAt(0) || "?").toUpperCase().replace(/[&<>"']/g, "?");
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">' +
+    '<rect x="4" y="4" width="56" height="56" rx="13" fill="hsl(' + (h % 360) + ' 52% 44%)"/>' +
+    '<text x="32" y="43" text-anchor="middle" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="30" font-weight="600" fill="#fff">' + letter + "</text>" +
+    "</svg>"
+  );
+}
+
+// The mock's projects are all named by their slug. One gets a name of its
+// own on this card, so a name and a slug that differ can be looked at.
+const NAMED = { "demo-lib": "Demo Library" };
 
 /** `project=a|b, other=c` as { project: [a, b], other: [c] }, order kept. */
 export function parseAllow(value) {
-  const out = {};
+  // A map of its own keys only: a project may be called `constructor`.
+  const out = Object.create(null);
   for (const entry of String(value || "").split(/[,\n]/)) {
     const cut = entry.indexOf("=");
     if (cut < 0) continue;
@@ -91,7 +231,7 @@ export function parseAllow(value) {
   return out;
 }
 
-export function createComputerMock({ settings, projects, preset = "", now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z") }) {
+export function createComputerMock({ settings, projects, names = () => ({}), preset = "", now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z") }) {
   const row = (name) => settings.find((s) => s.name === name);
   const value = (name) => row(name)?.value ?? "";
   const helper = { state: "ready", detail: "", path: HELPER_PATH };
@@ -122,17 +262,32 @@ export function createComputerMock({ settings, projects, preset = "", now = () =
     helper.detail = "swiftc exited 1: error: no such module 'ScreenCaptureKit' (this macOS is older than 13)";
   }
 
+  const byName = (a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.id.localeCompare(b.id, "en");
   // The object of 5.1, from memory: nothing is started to answer it.
   function view() {
     if (preset === "unsupported")
-      return { supported: false, mode: "off", allow: {}, helper: { state: "missing", detail: "", path: "" }, grants: { screen: null, accessibility: null }, checked_at: null, apps: [], projects: [] };
-    const allow = parseAllow(value(ALLOW));
+      return { supported: false, mode: "off", allow: {}, helper: { state: "missing", detail: "", path: "" }, grants: { screen: null, accessibility: null }, checked_at: null, apps: [], projects: [], project_names: {} };
+    // As a plain object, the way the hub's JSON arrives.
+    const allow = { ...parseAllow(value(ALLOW)) };
     // What was seen counts while the feature is open and the helper is the one that was asked.
     const s = mode() !== "off" && helper.state === "ready" ? seen : null;
-    const apps = s ? RUNNING.map((a) => ({ ...a })) : [];
-    // Every app already allowed is listed too; one that is not open is known by its bundle id alone.
+    // Every installed app, whatever the mode and the helper: the hub reads the Applications folders itself.
+    // An id several apps carry is sent as its own name and without a picture.
+    const apps = INSTALLED.map((a) => ({
+      id: a.id,
+      name: a.several ? a.id : a.name,
+      running: !!s && OPEN.includes(a.id),
+      installed: true,
+      icon: !a.several,
+      several: !!a.several,
+      refused: a.refused || "",
+    }));
+    // Every app already allowed is listed too; one that is not installed is known by its bundle id alone.
     for (const id of Object.values(allow).flat())
-      if (!apps.some((a) => a.id.toLowerCase() === id.toLowerCase())) apps.push({ id, name: id, running: false, refused: "" });
+      if (!apps.some((a) => a.id.toLowerCase() === id.toLowerCase())) apps.push({ id, name: id, running: false, installed: false, icon: false, several: false, refused: neverAllowed(id) });
+    apps.sort(byName);
+    const slugs = projects();
+    const known = names() || {};
     return {
       supported: true,
       mode: mode(),
@@ -141,7 +296,9 @@ export function createComputerMock({ settings, projects, preset = "", now = () =
       grants: s ? { screen: s.screen, accessibility: s.accessibility } : { screen: null, accessibility: null },
       checked_at: s ? s.at : null,
       apps,
-      projects: projects(),
+      projects: slugs,
+      // Slug to name, for every project listed and every project in `allow`; a project named by its slug maps to it.
+      project_names: Object.fromEntries([...new Set([...slugs, ...Object.keys(allow)])].map((slug) => [slug, (Object.hasOwn(NAMED, slug) && NAMED[slug]) || (Object.hasOwn(known, slug) && known[slug]) || slug])),
     };
   }
   const remote = preset === "remote";
@@ -151,6 +308,21 @@ export function createComputerMock({ settings, projects, preset = "", now = () =
     /** GET computer: the object, or the team address's 403. */
     get() {
       return remote ? REMOTE_REFUSAL : { status: 200, body: view() };
+    },
+    /**
+     * GET computer/icon?id=: the app's picture. `site` is the request's
+     * Sec-Fetch-Site: a picture another website asks for is refused, as the
+     * hub does. 400 for what is not a bundle id, 404 for an app with no
+     * picture (not installed, or several apps carry the id).
+     */
+    icon(id, site = "") {
+      if (remote) return REMOTE_REFUSAL;
+      if (site && site !== "same-origin" && site !== "none")
+        return { status: 403, body: { error: "Not from this console", why: "Another website asked for the picture.", fix: "Open the console itself." } };
+      if (!bundleIdShaped(id)) return { status: 400, body: { error: "Invalid id", why: "id must be a bundle id, such as com.apple.Safari.", fix: "Send the id GET computer lists." } };
+      const app = preset === "unsupported" ? null : INSTALLED.find((a) => a.id.toLowerCase() === String(id).toLowerCase());
+      if (!app || app.several) return { status: 404, body: { error: "No picture for " + id, why: "Hive has no picture of an app with that id on this Mac.", fix: "Ask only for the apps GET computer lists with icon: true." } };
+      return { status: 200, type: "image/svg+xml", body: iconSvg(app.id, app.name) };
     },
     /** POST computer/check: the helper is started and asked what macOS granted and which apps are open. */
     check() {

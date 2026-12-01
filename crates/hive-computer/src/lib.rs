@@ -6,6 +6,7 @@ pub mod client;
 pub mod command;
 pub mod desktop;
 pub mod helper;
+pub mod installed;
 
 pub use client::{Check, Hello, HelperDesktop};
 pub use command::register;
@@ -17,3 +18,4 @@ pub use helper::{
     Helper, HelperState, Paths, ensure_current, inspect, paths, remove, setup, source_hash,
     supported, toolchain, verified,
 };
+pub use installed::{InstalledApp, app_folders, clean_name, icon_png, installed_in};

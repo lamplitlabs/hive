@@ -18,7 +18,7 @@ import { computeList } from "./compute.mjs";
 import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createAutomationsMock } from "./automations.mjs";
-import { REMOTE_REFUSAL, createComputerMock, remotePending } from "./computer.mjs";
+import { REMOTE_REFUSAL, checkAllow, createComputerMock, remotePending } from "./computer.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { archivePage, archiveView } from "./evolution.mjs";
 import { chatList, pageMessages, pageThread, windowActivity } from "./feeds.mjs";
@@ -364,6 +364,8 @@ async function init() {
     settings: state.settings.settings,
     // The active projects only, as the hub lists them (5.1).
     projects: () => state.projects.filter((p) => p.status === "active").map((p) => p.slug),
+    // Slug to the project's name, for `project_names`.
+    names: () => Object.fromEntries(state.projects.map((p) => [p.slug, p.name || p.slug])),
     preset: process.env.MOCK_COMPUTER || "",
     now,
   });
@@ -2578,6 +2580,20 @@ async function handle(req, res) {
           s.name + " must be one of " + (s.choices || []).join(", "),
           "pick from the list",
         );
+      // The store reads the allowlist before it keeps it (hive-store
+      // computer_use.rs): a never-allowed app, a wildcard and anything that
+      // is not a bundle id are refused in its words, as the hub sends them.
+      if (s.name === "owner.computer_use.allow") {
+        const refused = checkAllow(v);
+        if (refused)
+          return fail(
+            res,
+            400,
+            refused,
+            "The value does not satisfy this setting's rule.",
+            "Use a value shown in GET /api/v1/settings.",
+          );
+      }
       // store.ComputeRules: an identifier never holds a credential-looking value.
       if (s.kind === "identifier" && secretShaped(v))
         return fail(
@@ -4543,6 +4559,14 @@ async function handle(req, res) {
   if (segs[0] === "computer" && segs.length === 1) {
     const r = state.computer.get();
     return send(res, r.status, r.body);
+  }
+  // An app's picture for the card's chips and its picker: a drawn tile, kept
+  // by the browser for an hour like the hub's. JSON for every refusal.
+  if (segs[0] === "computer" && segs[1] === "icon" && segs.length === 2) {
+    const r = state.computer.icon(q.get("id") || "", String(req.headers["sec-fetch-site"] || ""));
+    return r.type
+      ? send(res, r.status, r.body, { "content-type": r.type, "cache-control": "private, max-age=3600" })
+      : send(res, r.status, r.body);
   }
   // Automations: every project's standing jobs and the file that keeps them.
   if (segs[0] === "automations" && segs.length === 1) {
