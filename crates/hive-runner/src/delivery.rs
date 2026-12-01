@@ -1314,14 +1314,124 @@ fn stacks(pr: &Value) -> bool {
 }
 
 /// The top of the project's stack, as its newest `land.pr`: the open pull
-/// request opened last, of the kinds that stack. A new pull request is
-/// built on its head. None when nothing stacking is open.
+/// request opened last, of the kinds that stack. None when nothing
+/// stacking is open. New work goes on it only when it depends on it
+/// ([`stack_top_for`]).
+#[cfg(test)]
 fn stack_top(q: &(impl crate::util::Querier + ?Sized), slug: &str) -> Option<Value> {
     open_prs_in_order(q, slug)
         .into_iter()
         .filter(|(_, d)| stacks(d))
         .max_by_key(|(first, _)| *first)
         .map(|(_, d)| d)
+}
+
+/// The open pull request new work at `shas` stacks on: the newest one of
+/// the kinds that stack that the work truly depends on, None when it
+/// depends on none and goes onto the default branch `def` on its own.
+/// Work depends on a pull request when it holds commits of it past `def`
+/// (it was started from that branch, or `take_in` built it there before),
+/// or when the two do not merge cleanly together (`git merge-tree`): the
+/// conflict that would only show at merge time, which the stack is for.
+/// Stacking every pull request on the one before, independent or not, made
+/// 17 wait in one chain behind #359 on 1 December, whose review had gone to
+/// the owner (TASK-212). Whatever git cannot read here is taken as
+/// depended on, as before: stacking is the safe side of not knowing.
+fn stack_top_for(
+    q: &(impl crate::util::Querier + ?Sized),
+    root: &str,
+    def: &str,
+    slug: &str,
+    shas: &[String],
+) -> Option<Value> {
+    let mut open: Vec<(i64, Value)> = open_prs_in_order(q, slug)
+        .into_iter()
+        .filter(|(_, d)| stacks(d))
+        .collect();
+    open.sort_by_key(|(first, _)| std::cmp::Reverse(*first));
+    open.into_iter()
+        .find(|(_, pr)| {
+            let head = field_of(pr, "to");
+            shas.iter().any(|sha| depends_on(root, def, sha, &head))
+        })
+        .map(|(_, d)| d)
+}
+
+/// Whether work at `sha` depends on an open pull request whose head is at
+/// `head`: it holds commits the head has past `def`, or the two conflict.
+/// Remembered for the process by the two commits and the base's, which
+/// fix the answer: a pass asks it of every open pull request for each
+/// ready work.
+fn depends_on(root: &str, def: &str, sha: &str, head: &str) -> bool {
+    #[cfg(test)]
+    if STACK_ALWAYS.with(std::cell::Cell::get) {
+        return true;
+    }
+    static MEMO: std::sync::Mutex<BTreeMap<(String, String, String, String), bool>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let base = rev(root, &format!("refs/heads/{def}"));
+    if sha.is_empty() || head.is_empty() || base.is_empty() {
+        return true;
+    }
+    let key = (
+        root.to_string(),
+        base.clone(),
+        sha.to_string(),
+        head.to_string(),
+    );
+    if let Some(d) = MEMO.lock().ok().and_then(|m| m.get(&key).copied()) {
+        return d;
+    }
+    let git = |args: &[&str]| crate::util::git_timeout(root, Duration::from_secs(30), args);
+    let past = |tip: &str| -> Option<std::collections::BTreeSet<String>> {
+        let out = git(&["rev-list", &format!("{base}..{tip}")]);
+        out.ok().then(|| {
+            out.stdout
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+    };
+    let d = match (past(sha), past(head)) {
+        (Some(own), Some(theirs)) => {
+            !own.is_disjoint(&theirs) || merges_alone(root, head, sha) != Alone::Clean
+        }
+        _ => true,
+    };
+    if let Ok(mut m) = MEMO.lock() {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(key, d);
+    }
+    d
+}
+
+#[cfg(test)]
+thread_local! {
+    static STACK_ALWAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes every work on this thread read as depending on the open pull
+/// requests ([`depends_on`]) until the guard drops: the tests of the
+/// stack's own mechanics (retarget, rebuild, refresh) build their stacks
+/// from independent branches.
+#[cfg(test)]
+pub(crate) fn pin_stack_always() -> StackAlwaysPin {
+    StackAlwaysPin(STACK_ALWAYS.with(|pin| pin.replace(true)))
+}
+
+#[cfg(test)]
+#[must_use = "the pin holds only while its guard lives"]
+pub(crate) struct StackAlwaysPin(bool);
+
+#[cfg(test)]
+impl Drop for StackAlwaysPin {
+    fn drop(&mut self) {
+        STACK_ALWAYS.with(|pin| pin.set(self.0));
+    }
 }
 
 /// The hold key of work built on the stack's top names the top too: a hold
@@ -1546,7 +1656,7 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         // (a retry's new run) is new work the pass tries again, rather than
         // waiting for a new job of the task.
         let Ok(conn) = s.conn() else { break };
-        let (key, top) = task_key(&conn, &root, &slug, rt);
+        let (key, top) = task_key(&conn, &root, &def, &slug, rt);
         // Whether the task has a pull request open, or a hold standing,
         // could not be read: held for that, never taken for "nothing open".
         let unread = match held_already(&conn, &slug, "task", task, &key, now) {
@@ -1632,7 +1742,7 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             continue;
         }
         let Ok(conn) = s.conn() else { break };
-        let (key, sha, top) = job_key(&conn, &root, &slug, rj);
+        let (key, sha, top) = job_key(&conn, &root, &def, &slug, rj);
         let next = match next_for(&conn, &root, &slug, "job", &id, &sha, &key, now) {
             Ok(Next::Nothing) => continue,
             Ok(next) => next,
@@ -1797,11 +1907,17 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
 fn task_key(
     q: &(impl crate::util::Querier + ?Sized),
     root: &str,
+    def: &str,
     slug: &str,
     rt: &ReadyTask,
 ) -> (String, Option<Value>) {
     let top = if rt.open.is_none() {
-        stack_top(q, slug)
+        let shas: Vec<String> = rt
+            .branches
+            .iter()
+            .map(|(_, b)| rev(root, &format!("refs/heads/{b}")))
+            .collect();
+        stack_top_for(q, root, def, slug, &shas)
     } else {
         None
     };
@@ -1817,13 +1933,14 @@ fn task_key(
 fn job_key(
     q: &(impl crate::util::Querier + ?Sized),
     root: &str,
+    def: &str,
     slug: &str,
     rj: &ReadyJob,
 ) -> (String, String, Option<Value>) {
     let branch = rj.job.str("branch");
     let sha = rev(root, &format!("refs/heads/{branch}"));
     let top = if rj.fix_of.is_none() {
-        stack_top(q, slug)
+        stack_top_for(q, root, def, slug, std::slice::from_ref(&sha))
     } else {
         None
     };
@@ -1974,7 +2091,7 @@ fn retries_this_pass(
         let Some((seq, held)) = newest_hold(&conn, slug, "task", &rt.task) else {
             continue;
         };
-        let (key, top) = task_key(&conn, root, slug, rt);
+        let (key, top) = task_key(&conn, root, def, slug, rt);
         if same_work(&held, &key)
             && (held_already(&conn, slug, "task", &rt.task, &key, now) == Ok(false)
                 || owner_asked_join(&conn, slug, &rt.task)
@@ -1989,7 +2106,7 @@ fn retries_this_pass(
         let Some((seq, held)) = newest_hold(&conn, slug, "job", &id) else {
             continue;
         };
-        let (key, sha, _) = job_key(&conn, root, slug, rj);
+        let (key, sha, _) = job_key(&conn, root, def, slug, rj);
         if same_work(&held, &key)
             && next_for(&conn, root, slug, "job", &id, &sha, &key, now)
                 .is_ok_and(|next| next != Next::Nothing)
@@ -4115,7 +4232,7 @@ pub(crate) fn propose_branch(
     let top = if conversation.is_some() || branch.starts_with("evolve/") {
         None
     } else {
-        stack_top(&conn, &slug)
+        stack_top_for(&conn, &root, &def, &slug, std::slice::from_ref(&sha))
     };
     let next = next_for(
         &conn,
@@ -4414,10 +4531,12 @@ fn poll_open(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         )];
     };
     let mut lines = Vec::new();
+    let mut listed_ok = true;
     let listed = match crate::landing_pr::list_prs(s, &root, &up.repo) {
         Ok(l) => l,
         Err(e) => {
             lines.push(format!("{slug}: {e}"));
+            listed_ok = false;
             BTreeMap::new()
         }
     };
@@ -4477,6 +4596,11 @@ fn poll_open(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             }
             _ => {}
         }
+    }
+    // Only on the forge's own list: a blocked pull request it might have
+    // merged meanwhile is not moved off on a guess.
+    if listed_ok {
+        lines.extend(unstack_from_blocked(s, project, &up, &listed, now));
     }
     lines
 }
@@ -5543,6 +5667,7 @@ fn retarget_stacked(
                 number: settled_number,
                 head: head.clone(),
                 sha: closed_sha,
+                blocked: false,
             },
             &base,
             stack_on,
@@ -5653,6 +5778,11 @@ struct Dropped {
     number: i64,
     head: String,
     sha: String,
+    /// Not closed but stuck: its review went to the owner, and the pull
+    /// requests above are moved off it ([`unstack_from_blocked`]). A
+    /// rebuild that conflicts then means the one above depends on it: it
+    /// stays stacked, with no hold and nothing to do by hand.
+    blocked: bool,
 }
 
 /// What stands below the pull requests being rebuilt: the head branch they
@@ -5755,6 +5885,24 @@ fn rebuild_stacked(
             let head = field_of(pr, "head");
             let url = field_of(pr, "url");
             let retarget = below != onto.branch;
+            if dropped.blocked {
+                match stays_stacked(s, &root, up, &slug, pr, &onto, dropped.number, now) {
+                    Ok(None) => {}
+                    Ok(Some(line)) => {
+                        if !line.is_empty() {
+                            lines.push(line);
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        lines.push(format!(
+                            "{kind} pr {slug}: #{n} not moved off #{}: {e}",
+                            dropped.number
+                        ));
+                        continue;
+                    }
+                }
+            }
             match rebuild_branch(s, &root, up, &head, &onto) {
                 Ok(built) => {
                     let retargeted = if retarget {
@@ -5789,17 +5937,60 @@ fn rebuild_stacked(
                     if retarget {
                         d["retargeted_from"] = json!(below);
                     }
+                    if dropped.blocked {
+                        d["unstacked_from"] = json!(dropped.number);
+                    }
                     event(s, now, "land.pr", &slug, d);
-                    event(
-                        s,
-                        now,
-                        "land.pr-rebuilt",
-                        &slug,
-                        json!({"project": slug, "kind": kind, "number": n, "url": url, "head": head,
-                            "old_base": below, "base": onto.branch, "from": built.was, "to": built.tip,
-                            "commits": built.own,
-                            "dropped": {"number": dropped.number, "commits": dropped_count}}),
-                    );
+                    let mut re = json!({"project": slug, "kind": kind, "number": n, "url": url, "head": head,
+                        "old_base": below, "base": onto.branch, "from": built.was, "to": built.tip,
+                        "commits": built.own});
+                    let (action, said) = if dropped.blocked {
+                        re["blocked"] = json!({"number": dropped.number, "commits": dropped_count});
+                        (
+                            "land.pr-unstacked",
+                            format!(
+                                " ({} of its own, {dropped_count} of #{} left out)",
+                                built.own, dropped.number
+                            ),
+                        )
+                    } else {
+                        re["dropped"] = json!({"number": dropped.number, "commits": dropped_count});
+                        ("land.pr-rebuilt", String::new())
+                    };
+                    event(s, now, action, &slug, re);
+                    if dropped.blocked {
+                        let told = tell_origin(
+                            s,
+                            pr,
+                            now,
+                            &format!(
+                                "Pull request #{n} ({url}) was stacked on #{}, whose review went to the owner, so it waited on it. \
+                                 {head} was rebuilt on {} from its own {} commit{} without #{}'s {dropped_count}, and the pull request targets {} now; its head is {}. \
+                                 The project's check runs on it again, and the reviewer reads it on its own.",
+                                dropped.number,
+                                onto.branch,
+                                built.own,
+                                if built.own == 1 { "" } else { "s" },
+                                dropped.number,
+                                onto.branch,
+                                crate::recipe::short(&built.tip, 12)
+                            ),
+                        );
+                        lines.push(format!(
+                            "{kind} pr {slug}: #{n} moved off #{}, which waits for the owner: rebuilt on {}{said}, head now {}{told}",
+                            dropped.number,
+                            onto.branch,
+                            crate::recipe::short(&built.tip, 12)
+                        ));
+                        work.push(Onto {
+                            below: head.clone(),
+                            branch: head.clone(),
+                            sha: built.tip,
+                            stack_on: n,
+                            old_below: built.was,
+                        });
+                        continue;
+                    }
                     let told = tell_origin(
                         s,
                         pr,
@@ -5833,6 +6024,25 @@ fn rebuild_stacked(
                         stack_on: n,
                         old_below: built.was,
                     });
+                }
+                Err(Rebuild::Conflict { was, files }) if dropped.blocked => {
+                    // It needs the commits of the one below: it stays on
+                    // it, and is not tried again until either head moves.
+                    let list = files.join(", ");
+                    let why = format!(
+                        "without #{}'s commits it conflicts in {list}",
+                        dropped.number
+                    );
+                    lines.push(keep_stacked(
+                        s,
+                        &slug,
+                        pr,
+                        &was,
+                        &onto,
+                        dropped.number,
+                        &why,
+                        now,
+                    ));
                 }
                 Err(Rebuild::Conflict { was, files }) => {
                     let list = files.join(", ");
@@ -5881,6 +6091,195 @@ fn rebuild_stacked(
         }
     }
     lines
+}
+
+/// Moves the pull requests stacked on a blocked one - open, its review
+/// handed to the owner (`review.owner`) - onto the blocked one's base
+/// without its commits, so they are reviewed and merged on their own
+/// rather than wait for the owner's answer about another pull request
+/// (17 waited behind #359 on 1 December, TASK-212). The move is the
+/// rebuild a closed base gets ([`rebuild_stacked`]), with the blocked one
+/// left open as it is: `land.pr-unstacked` instead of `land.pr-rebuilt`.
+/// A pull request that truly depends on the blocked one stays stacked on
+/// it (`land.pr-kept-stacked`): its own commits were made on top of the
+/// blocked one's ([`stays_stacked`]), or it conflicts without them.
+fn unstack_from_blocked(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    listed: &BTreeMap<i64, crate::landing_pr::PrState>,
+    now: &str,
+) -> Vec<String> {
+    let slug = project.str("slug");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let open = open_prs(&conn, &slug);
+    let blocked: Vec<&Value> = open
+        .iter()
+        .filter(|below| {
+            let n = number_of(below);
+            let head = field(below, "head");
+            !head.is_empty()
+                && listed.get(&n).is_none_or(|st| st.state == "OPEN")
+                && open.iter().any(|pr| {
+                    number_of(pr) != n
+                        && field(pr, "base") == head
+                        && listed
+                            .get(&number_of(pr))
+                            .is_none_or(|st| st.state == "OPEN")
+                })
+                && crate::review::pr_state(&conn, &slug, n)
+                    .is_some_and(|(_, action)| action == "review.owner")
+        })
+        .collect();
+    drop(conn);
+    let mut lines = Vec::new();
+    for below in blocked {
+        let n = number_of(below);
+        let head = field_of(below, "head");
+        let sha = listed
+            .get(&n)
+            .map(|st| st.head_sha.clone())
+            .filter(|sha| !sha.is_empty())
+            .unwrap_or_else(|| field_of(below, "to"));
+        // Onto the blocked one's own base: the default branch, or the pull
+        // request below it while that is open.
+        let on = below.get("stack_on").and_then(Value::as_i64).unwrap_or(0);
+        let b = field_of(below, "base");
+        let (base, stack_on) = if on != 0
+            && !b.is_empty()
+            && b != up.remote_branch
+            && open.iter().any(|pr| number_of(pr) == on)
+        {
+            (b, on)
+        } else {
+            (up.remote_branch.clone(), 0)
+        };
+        lines.extend(rebuild_stacked(
+            s,
+            project,
+            up,
+            &open,
+            listed,
+            Dropped {
+                number: n,
+                head,
+                sha,
+                blocked: true,
+            },
+            &base,
+            stack_on,
+            now,
+        ));
+    }
+    lines
+}
+
+/// Whether a pull request stacked on a blocked one stays on it, before any
+/// rebuild is tried: Some with the pass's line (empty when it was found to
+/// depend on it at these very heads before, `land.pr-kept-stacked`), when it depends
+/// on it now because its own commits were made on top of the blocked
+/// one's - a commit not made by Hive whose parent is one of them; a merge
+/// Hive made to build the work on the stack (`take_in`, a task's build) is
+/// no dependence. None: try the rebuild.
+#[allow(clippy::too_many_arguments)]
+fn stays_stacked(
+    s: &hive_store::Store,
+    root: &str,
+    up: &Upstream,
+    slug: &str,
+    pr: &Value,
+    onto: &Onto,
+    below: i64,
+    now: &str,
+) -> Result<Option<String>, String> {
+    let n = number_of(pr);
+    let head = field_of(pr, "head");
+    let was = fetch_head(s, root, up, &head)?;
+    if was.is_empty() {
+        return Err(format!("{head} is gone from {}", up.name()));
+    }
+    let conn = s.conn().map_err(|e| e.to_string())?;
+    let kept = crate::util::query_rows(
+        &conn,
+        "SELECT detail FROM events WHERE subject = ? AND action = 'land.pr-kept-stacked' AND json_valid(detail)
+         AND json_extract(detail, '$.number') = ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &n],
+    )
+    .map_err(|e| e.to_string())?;
+    drop(conn);
+    if let Some(r) = kept.first() {
+        let d: Value = serde_json::from_str(&r.str("detail")).unwrap_or(Value::Null);
+        // Said once already: the pass stays quiet until a head moves.
+        if field(&d, "head_sha") == was && field(&d, "below_sha") == onto.old_below {
+            return Ok(Some(String::new()));
+        }
+    }
+    let git = |args: &[&str]| crate::util::git_timeout(root, Duration::from_secs(60), args);
+    let theirs = git(&["rev-list", &onto.old_below, &format!("^{}", onto.sha)]);
+    let own = git(&[
+        "log",
+        "--format=%H %ce %P",
+        &was,
+        &format!("^{}", onto.sha),
+        &format!("^{}", onto.old_below),
+    ]);
+    if !theirs.ok() || !own.ok() {
+        return Err(format!(
+            "git cannot tell whether #{n} was built on #{below}: {}",
+            crate::run::squeeze(&format!("{} {}", theirs.stderr, own.stderr), 200)
+        ));
+    }
+    let theirs: std::collections::BTreeSet<&str> = theirs
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let on_it = own.stdout.lines().find_map(|l| {
+        let mut parts = l.split_whitespace();
+        let commit = parts.next()?;
+        let email = parts.next()?;
+        (email != TAKE_IN_EMAIL && parts.any(|p| theirs.contains(p))).then(|| commit.to_string())
+    });
+    Ok(on_it.map(|commit| {
+        let why = format!(
+            "its commit {} was made on #{below}'s work",
+            crate::recipe::short(&commit, 12)
+        );
+        keep_stacked(s, slug, pr, &was, onto, below, &why, now)
+    }))
+}
+
+/// Records that a pull request stays stacked on a blocked one it depends
+/// on, at its head `was` and the blocked one's `onto.old_below`, so a
+/// later pass does not try again until one of them moves; the pass's line.
+#[allow(clippy::too_many_arguments)]
+fn keep_stacked(
+    s: &hive_store::Store,
+    slug: &str,
+    pr: &Value,
+    was: &str,
+    onto: &Onto,
+    below: i64,
+    why: &str,
+    now: &str,
+) -> String {
+    let n = number_of(pr);
+    event(
+        s,
+        now,
+        "land.pr-kept-stacked",
+        slug,
+        json!({"project": slug, "kind": kind_of(pr), "number": n, "url": field_of(pr, "url"),
+            "head": field_of(pr, "head"), "head_sha": was, "below": below,
+            "below_sha": onto.old_below, "why": why}),
+    );
+    format!(
+        "{} pr {slug}: #{n} stays on #{below}: {why}, so it depends on it",
+        kind_of(pr)
+    )
 }
 
 /// A branch rebuilt without the commits below it.
@@ -9338,6 +9737,7 @@ mod tests {
     /// three a pass, not new work.
     #[test]
     fn holds_released_by_a_moving_top_are_tried_a_few_a_pass() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let _gh = fake_gh();
@@ -9387,6 +9787,7 @@ mod tests {
     /// stands for its wait and the next try is a try again.
     #[test]
     fn a_job_branch_take_in_moved_is_still_the_held_work() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -9955,6 +10356,7 @@ mod tests {
     /// as it is now, as a first delivery would make it.
     #[test]
     fn a_task_retry_after_the_pull_request_below_closed_drops_that_ones_commits() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -11855,6 +12257,7 @@ exit 0
     /// #7 (TASK-143 item 3: a join was queued onto #278 while its fix ran).
     #[test]
     fn a_join_waits_for_the_fix_of_the_pull_request_below() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -12321,6 +12724,7 @@ exit 0
 
     #[test]
     fn a_three_pull_request_stack_with_one_red_check_gets_one_fix_job_and_a_refresh() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -12482,6 +12886,7 @@ exit 0
 
     #[test]
     fn a_second_task_pull_request_stacks_on_the_open_one_and_moves_onto_main_when_it_merges() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -12556,6 +12961,7 @@ exit 0
     #[test]
     fn a_task_stacked_on_a_pull_request_closed_unmerged_is_rebuilt_without_its_commits_and_told_once()
      {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -12686,6 +13092,7 @@ exit 0
     /// the pull request for the owner (TASK-139 item 5).
     #[test]
     fn a_stacked_pull_request_built_by_a_join_is_rebuilt_with_the_joins_resolution() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -12794,6 +13201,7 @@ exit 0
     /// (TASK-151 on 27 November, TASK-143).
     #[test]
     fn a_stacked_pull_request_is_rebuilt_by_merging_its_sides_onto_the_new_base() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -12895,6 +13303,7 @@ exit 0
     /// owner so on 26 November).
     #[test]
     fn a_follow_up_on_a_rebuilt_pull_request_is_delivered_past_the_first_jobs_old_branch() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -13189,6 +13598,7 @@ exit 0
     /// commits, the record stays stacked whatever the forge's base says.
     #[test]
     fn a_pull_request_retargeted_while_the_one_below_is_open_stays_stacked_on_record() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -13210,6 +13620,7 @@ exit 0
 
     #[test]
     fn a_job_pull_request_takes_in_the_stack_top_and_is_rebuilt_without_it_when_it_closes() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -13323,6 +13734,7 @@ exit 0
 
     #[test]
     fn a_conversation_pull_request_neither_stacks_nor_is_stacked_on() {
+        let _stack = pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
@@ -13427,5 +13839,209 @@ exit 0
             "{}",
             fu.str("brief")
         );
+    }
+
+    /// Two independent tasks: the second's pull request opens on main
+    /// beside the first's, not on it, and the reviewer takes it on its own.
+    #[test]
+    fn an_independent_pull_request_opens_on_main_beside_an_open_one() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let first = task_with_two_branches(&s, &proj, &repo);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{first}: #7 opened https"))),
+            "{lines:?}"
+        );
+        let main = bare_ref(&bare, "refs/heads/main");
+        let second =
+            task_with_branches(&s, &proj, &repo, "Add the other thing", &["hive/worker/c"]);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("{second}: #8 opened https"))),
+            "{lines:?}"
+        );
+        assert_eq!(gh.base_of(8), "main");
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["number"], 8);
+        assert_eq!(pr["base"], "main");
+        assert!(pr.get("stack_on").is_none(), "{pr}");
+        assert_eq!(pr["from"], main);
+        let conn = s.conn().unwrap();
+        let (open, _) = crate::review::pr_state(&conn, "proj", 8).unwrap();
+        assert_eq!(crate::review::stacked_on(&open, "main"), None);
+        drop(conn);
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+    }
+
+    /// Work started from an open pull request's branch holds its commits:
+    /// its pull request stacks on that one, as before.
+    #[test]
+    fn work_built_on_an_open_pull_request_stacks_on_it() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let first = task_with_two_branches(&s, &proj, &repo);
+        tend_proj(&s, &proj, TEST_NOW);
+        let id = dependent_job(&s, &proj, &repo, &bare, &first);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(
+            lines,
+            [format!(
+                "job pr proj job {id}: #8 opened on #7 https://github.com/o/r/pull/8"
+            )]
+        );
+        assert_eq!(gh.base_of(8), task_branch(&first));
+        assert_eq!(last_detail(&s, "land.pr")["stack_on"], 7);
+    }
+
+    /// A done job whose branch starts from the head of task `first`'s
+    /// pull request, with one commit of its own on it.
+    fn dependent_job(
+        s: &hive_store::Store,
+        proj: &Row,
+        repo: &str,
+        bare: &str,
+        first: &str,
+    ) -> String {
+        let job = push_branch(s, proj, repo, "hive/worker/z");
+        let top = bare_ref(bare, &format!("refs/heads/{}", task_branch(first)));
+        run(repo, &["git", "fetch", "-q", "origin"]);
+        run(repo, &["git", "branch", "-f", "hive/worker/z", &top]);
+        commit_on(repo, "hive/worker/z", "z.txt");
+        job.str("id")
+    }
+
+    /// TASK-212: #7 waits for the owner (its review failed twice) with #8
+    /// stacked on it. #8 does not need #7: the pass rebuilds it on main
+    /// without #7's commits and retargets it, `land.pr-unstacked` says so
+    /// once, and the reviewer takes #8 on its own while #7 still waits.
+    #[test]
+    fn a_stuck_base_does_not_hold_an_independent_pull_request_above_it() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let (first, second, first_head) = {
+            let _stack = pin_stack_always();
+            stacked_task(&s, &proj, &repo, &bare, &gh)
+        };
+        let main = bare_ref(&bare, "refs/heads/main");
+        let was = bare_ref(&bare, &format!("refs/heads/{}", task_branch(&second)));
+
+        // While #7 is only waiting for its review, #8 stays on it.
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+        event(
+            &s,
+            TEST_NOW,
+            "review.owner",
+            "proj",
+            json!({"project": "proj", "number": 7, "reasons": [crate::review::FAILED_TWICE]}),
+        );
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let now = bare_ref(&bare, &format!("refs/heads/{}", task_branch(&second)));
+        assert_ne!(now, was);
+        assert!(
+            lines.iter().any(|l| l.starts_with(
+                "task pr proj: #8 moved off #7, which waits for the owner: rebuilt on main ("
+            ) && l.contains(&format!(
+                " of #7 left out), head now {}; task {second} told",
+                crate::recipe::short(&now, 12)
+            ))),
+            "{lines:?}"
+        );
+        assert_eq!(gh.base_of(8), "main");
+        assert_eq!(gh.base_of(7), "main");
+        assert!(
+            !is_ancestor(&repo, &first_head, &now),
+            "#7's commits left out"
+        );
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(
+            run(
+                &repo,
+                &["git", "rev-list", "--count", &format!("{main}..{now}")]
+            )
+            .trim(),
+            pr["commits"].to_string()
+        );
+        assert_eq!(pr["number"], 8);
+        assert_eq!(pr["base"], "main");
+        assert!(pr.get("stack_on").is_none(), "{pr}");
+        assert_eq!(pr["unstacked_from"], 7);
+        assert_eq!(pr["to"], now);
+        let un = last_detail(&s, "land.pr-unstacked");
+        assert_eq!(un["number"], 8);
+        assert_eq!(un["blocked"]["number"], 7);
+        assert_eq!(un["old_base"], task_branch(&first));
+        assert_eq!(un["base"], "main");
+        assert_eq!(events(&s, "land.pr-rebuilt"), 0);
+        assert_eq!(events(&s, "land.pr-held"), 0);
+
+        // #7 is still the owner's and open; #8 is reviewed on its own.
+        let conn = s.conn().unwrap();
+        let (seven, action) = crate::review::pr_state(&conn, "proj", 7).unwrap();
+        assert_eq!(action, "review.owner");
+        assert_eq!(seven.number, 7);
+        let (eight, action) = crate::review::pr_state(&conn, "proj", 8).unwrap();
+        assert_eq!(action, "land.pr");
+        assert_eq!(crate::review::stacked_on(&eight, "main"), None);
+        drop(conn);
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+        assert_eq!(events(&s, "land.pr-unstacked"), 1);
+    }
+
+    /// A pull request whose own commit was made on top of the stuck one's
+    /// work needs it: it stays stacked, said once, and nothing is rebuilt
+    /// or held.
+    #[test]
+    fn a_pull_request_that_depends_on_a_stuck_base_stays_on_it() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let first = task_with_two_branches(&s, &proj, &repo);
+        tend_proj(&s, &proj, TEST_NOW);
+        dependent_job(&s, &proj, &repo, &bare, &first);
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.base_of(8), task_branch(&first));
+        let was = bare_ref(&bare, "refs/heads/hive/worker/z");
+        event(
+            &s,
+            TEST_NOW,
+            "review.owner",
+            "proj",
+            json!({"project": "proj", "number": 7}),
+        );
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(
+                |l| l.starts_with("job pr proj: #8 stays on #7: its commit ")
+                    && l.ends_with("was made on #7's work, so it depends on it")
+            ),
+            "{lines:?}"
+        );
+        assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/z"), was);
+        assert_eq!(gh.base_of(8), task_branch(&first));
+        assert_eq!(last_detail(&s, "land.pr")["stack_on"], 7);
+        assert_eq!(events(&s, "land.pr-unstacked"), 0);
+        assert_eq!(events(&s, "land.pr-held"), 0);
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+        assert_eq!(events(&s, "land.pr-kept-stacked"), 1);
     }
 }

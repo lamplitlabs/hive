@@ -86,6 +86,8 @@ export const VERB: Record<string, string> = {
   "land.pr-held": "held back a pull request until the work changes",
   "land.pr-refreshed": "brought a pull request up to date with main",
   "land.pr-rebuilt": "rebuilt a pull request without the commits of the one it built on, which was closed",
+  "land.pr-unstacked": "moved a pull request onto main, off one that waits for your decision",
+  "land.pr-kept-stacked": "kept a pull request on the one it builds on, which waits for your decision",
   "land.merge-broken": "found a task's finished work does not compile once merged and asked a worker to fix it",
   "land.rebase": "asked a worker to redo finished work that no longer fits on main",
   "land.merged": "saw a pull request merged",
