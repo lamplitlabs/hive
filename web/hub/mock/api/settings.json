@@ -1595,7 +1595,7 @@
       "secret": false,
       "updated_at": "2026-09-01T11:20:00Z",
       "updated_by": "human",
-      "value": "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages"
+      "value": "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages|com.bohemiancoding.sketch3"
     },
     {
       "choices": null,

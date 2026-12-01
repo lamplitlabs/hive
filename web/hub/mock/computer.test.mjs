@@ -4,7 +4,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { COMPUTER_PRESETS, createComputerMock, parseAllow, remotePending } from "./computer.mjs";
+import { COMPUTER_PRESETS, bundleIdShaped, checkAllow, createComputerMock, iconSvg, neverAllowed, parseAllow, remotePending } from "./computer.mjs";
 import { BUTTON, SESSION, SHOT } from "./computer-shots.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -12,13 +12,18 @@ const json = async (rel) => JSON.parse(await readFile(join(here, "api", rel), "u
 
 // The keys docs/design/computer-use.md 5.1 names and the console's
 // components/settings/computer-state.ts reads.
-const KEYS = ["allow", "apps", "checked_at", "grants", "helper", "mode", "projects", "supported"];
+const KEYS = ["allow", "apps", "checked_at", "grants", "helper", "mode", "project_names", "projects", "supported"];
+// What every row of `apps` carries.
+const APP_KEYS = ["icon", "id", "installed", "name", "refused", "running", "several"];
+// The mock's Mac: fifteen apps the owner may pick and four he may not.
+const INSTALLED = 19;
+const GONE = "com.bohemiancoding.sketch3";
 const AT = "2026-10-18T10:00:00Z";
 const settings = () => [
   { name: "owner.computer_use", value: "ask" },
-  { name: "owner.computer_use.allow", value: "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages" },
+  { name: "owner.computer_use.allow", value: "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages|" + GONE },
 ];
-const mock = (preset = "", rows = settings()) => createComputerMock({ settings: rows, projects: () => ["demo-app", "demo-lib", "hive"], preset, now: () => AT });
+const mock = (preset = "", rows = settings()) => createComputerMock({ settings: rows, projects: () => ["demo-app", "demo-lib", "hive"], names: () => ({ "demo-app": "demo-app", "demo-lib": "demo-lib", hive: "hive" }), preset, now: () => AT });
 
 test("GET computer answers from memory: nothing was checked until a check asks", () => {
   const m = mock();
@@ -26,12 +31,13 @@ test("GET computer answers from memory: nothing was checked until a check asks",
   assert.equal(cold.status, 200);
   assert.deepEqual(Object.keys(cold.body).sort(), KEYS);
   assert.deepEqual([cold.body.checked_at, cold.body.grants], [null, { screen: null, accessibility: null }]);
-  // No app is known to be open; the allowed ones are listed by their bundle id.
-  assert.deepEqual(cold.body.apps.map((a) => [a.id, a.name, a.running]), [
-    ["com.apple.Safari", "com.apple.Safari", false],
-    ["com.apple.Notes", "com.apple.Notes", false],
-    ["com.apple.iWork.Pages", "com.apple.iWork.Pages", false],
-  ]);
+  // No app is known to be open, and every installed one is listed by its name all the same: the hub reads the Applications folders itself.
+  assert.equal(cold.body.apps.length, INSTALLED + 1);
+  assert.deepEqual(cold.body.apps.filter((a) => a.running), []);
+  assert.deepEqual(
+    ["com.apple.Safari", "com.apple.Notes", "com.apple.iWork.Pages", GONE].map((id) => cold.body.apps.find((a) => a.id === id).name),
+    ["Safari", "Notes", "Pages", GONE],
+  );
   // The mode, the allowlist and the helper are known without asking.
   assert.deepEqual([cold.body.mode, cold.body.helper.state, Object.keys(cold.body.allow)], ["ask", "ready", ["demo-app", "demo-lib"]]);
   // A second read starts nothing either.
@@ -63,16 +69,101 @@ test("a checked GET computer answers the documented shape", () => {
   assert.deepEqual(Object.keys(v).sort(), KEYS);
   assert.equal(v.supported, true);
   assert.equal(v.mode, "ask");
-  assert.deepEqual(v.allow, { "demo-app": ["com.apple.Safari", "com.apple.Notes"], "demo-lib": ["com.apple.Safari", "com.apple.iWork.Pages"] });
+  assert.deepEqual(v.allow, { "demo-app": ["com.apple.Safari", "com.apple.Notes"], "demo-lib": ["com.apple.Safari", "com.apple.iWork.Pages", GONE] });
   assert.deepEqual(v.helper, { state: "ready", detail: "", path: "/home/owner/.hive/computer/Hive Computer Use.app" });
   assert.deepEqual(v.grants, { screen: true, accessibility: false });
   assert.deepEqual(v.projects, ["demo-app", "demo-lib", "hive"]);
-  for (const a of v.apps) assert.deepEqual(Object.keys(a).sort(), ["id", "name", "refused", "running"]);
-  // Six running apps, two of them never allowed, plus the allowed app that is not running.
-  assert.equal(v.apps.filter((a) => a.running).length, 6);
-  assert.deepEqual(v.apps.filter((a) => a.refused).map((a) => a.name), ["Terminal", "1Password"]);
-  // An allowed app that is not open is known by its bundle id alone.
-  assert.deepEqual(v.apps.filter((a) => !a.running), [{ id: "com.apple.iWork.Pages", name: "com.apple.iWork.Pages", running: false, refused: "" }]);
+  assert.deepEqual(v.project_names, { "demo-app": "demo-app", "demo-lib": "Demo Library", hive: "hive" });
+  for (const a of v.apps) assert.deepEqual(Object.keys(a).sort(), APP_KEYS, a.id);
+  // Sorted by name, without regard to case.
+  const names = v.apps.map((a) => a.name);
+  assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })));
+  // The well-known apps of a Mac, by the names people know them by.
+  for (const name of ["Safari", "Notes", "Mail", "Calendar", "Preview", "Pages", "Numbers", "Keynote", "Music", "Figma", "Slack", "Microsoft Edge", "Google Chrome"])
+    assert.ok(v.apps.some((a) => a.name === name && a.installed && a.icon && !a.refused), name);
+  // Four open apps, one of them never allowed.
+  assert.deepEqual(v.apps.filter((a) => a.running).map((a) => a.name), ["Figma", "Notes", "Safari", "Terminal"]);
+  assert.deepEqual(v.apps.filter((a) => a.refused).map((a) => [a.name, a.refused]), [["1Password", "1Password"], ["System Settings", "System Settings"], ["Terminal", "Terminal"], ["Xcode", "Xcode"]]);
+  // An allowed app that is not installed is known by its bundle id alone, and has no picture.
+  assert.deepEqual(v.apps.filter((a) => !a.installed), [{ id: GONE, name: GONE, running: false, installed: false, icon: false, several: false, refused: "" }]);
+  // An id several apps carry: the name is not trusted, so the id is sent, without a picture.
+  assert.deepEqual(v.apps.filter((a) => a.several), [{ id: "org.videolan.vlc", name: "org.videolan.vlc", running: false, installed: true, icon: false, several: true, refused: "" }]);
+  // Two different apps that call themselves the same.
+  assert.deepEqual(v.apps.filter((a) => a.name === "Calendar").map((a) => a.id), ["com.apple.iCal", "com.example.Calendar"]);
+  // No request is made for an app without a picture: the ones with one are exactly the installed ones whose id is theirs alone.
+  for (const a of v.apps) assert.equal(a.icon, a.installed && !a.several, a.id);
+});
+
+test("every installed app is listed while the mode is Off and before the helper exists", () => {
+  const first = mock("missing").view();
+  assert.deepEqual([first.mode, first.helper.state, first.allow, first.checked_at], ["off", "missing", {}, null]);
+  assert.equal(first.apps.length, INSTALLED);
+  assert.deepEqual(first.apps.filter((a) => a.running), []);
+  assert.ok(first.apps.every((a) => a.installed));
+  assert.deepEqual(first.project_names, { "demo-app": "demo-app", "demo-lib": "Demo Library", hive: "hive" });
+  for (const preset of ["differs", "no_toolchain", "failed", "silent"]) assert.equal(mock(preset).view().apps.length, INSTALLED + 1, preset);
+});
+
+test("project_names names every project listed and every project allowed", () => {
+  const rows = settings();
+  rows[1].value = "demo-lib=com.apple.Safari, old-site=com.apple.Notes";
+  const m = createComputerMock({ settings: rows, projects: () => ["demo-app", "demo-lib"], names: () => ({ "demo-app": "Demo App", "old-site": "Old site" }), now: () => AT });
+  // The name the console's projects carry; the mock's own for demo-lib; the slug for one nobody named.
+  assert.deepEqual(m.view().project_names, { "demo-app": "Demo App", "demo-lib": "Demo Library", "old-site": "Old site" });
+  const bare = createComputerMock({ settings: rows, projects: () => ["hive"], now: () => AT });
+  assert.deepEqual(bare.view().project_names, { hive: "hive", "demo-lib": "Demo Library", "old-site": "old-site" });
+});
+
+test("GET computer/icon answers a drawn tile for an app with a picture and says why not for the rest", () => {
+  const m = mock();
+  const safari = m.icon("com.apple.Safari");
+  assert.deepEqual([safari.status, safari.type], [200, "image/svg+xml"]);
+  assert.match(safari.body, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 64 64"/);
+  // A rounded square in a colour of the id, with the app's first letter.
+  assert.match(safari.body, /<rect [^>]*rx="13" fill="hsl\(\d+ 52% 44%\)"\/>/);
+  assert.match(safari.body, />S<\/text>/);
+  // The id is compared without regard to case, and the same id gets the same tile.
+  assert.equal(m.icon("COM.APPLE.SAFARI").body, safari.body);
+  assert.notEqual(m.icon("com.apple.Notes").body.match(/hsl\((\d+)/)[1], safari.body.match(/hsl\((\d+)/)[1]);
+  // A never-allowed app is installed and has a picture: the picker shows it when a search finds it.
+  assert.equal(m.icon("com.apple.Terminal").status, 200);
+  // No picture: not installed, or several apps carry the id.
+  assert.equal(m.icon(GONE).status, 404);
+  assert.equal(m.icon("org.videolan.vlc").status, 404);
+  // Not a bundle id.
+  for (const id of ["", "Safari", "com.apple.*", "com..apple", "a".repeat(80) + "." + "b".repeat(80)]) assert.equal(m.icon(id).status, 400, id);
+  // Another website's request is refused; the console's own and a typed address are served.
+  assert.equal(m.icon("com.apple.Safari", "cross-site").status, 403);
+  assert.equal(m.icon("com.apple.Safari", "same-site").status, 403);
+  for (const site of ["same-origin", "none", ""]) assert.equal(m.icon("com.apple.Safari", site).status, 200, site);
+  assert.equal(mock("remote").icon("com.apple.Safari").status, 403);
+  assert.equal(mock("unsupported").icon("com.apple.Safari").status, 404);
+  // The letter is text, never markup.
+  assert.doesNotMatch(iconSvg("com.example.x", "<script>"), /<script>/);
+  assert.match(iconSvg("com.example.x", ""), />C<\/text>/);
+});
+
+test("the allowlist is refused in the store's words", () => {
+  assert.equal(checkAllow(""), "");
+  assert.equal(checkAllow("demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari"), "");
+  assert.equal(checkAllow("demo-app=com.apple.Safari\ndemo-lib=com.example.my_app-2"), "");
+  assert.equal(
+    checkAllow("demo-app=com.apple.Safari|com.apple.Terminal"),
+    "owner.computer_use.allow: Terminal (com.apple.Terminal) is never allowed: an agent working there would be outside every rule (a terminal runs what is typed, a password manager holds your credentials, and Hive's own windows are where its actions are approved)",
+  );
+  assert.match(checkAllow("web=COM.APPLE.TERMINAL"), /^owner\.computer_use\.allow: Terminal \(COM\.APPLE\.TERMINAL\) is never allowed/);
+  assert.match(checkAllow("web=com.1password.beta"), /1Password \(com\.1password\.beta\) is never allowed/);
+  assert.match(checkAllow("web=dev.hivefleet.hive"), /Hive \(dev\.hivefleet\.hive\) is never allowed/);
+  assert.equal(checkAllow("web=com.apple.*"), "owner.computer_use.allow: `com.apple.*` is a wildcard; name each app by its bundle id, such as com.apple.Safari");
+  assert.equal(checkAllow("web=*"), "owner.computer_use.allow: `*` is a wildcard; name each app by its bundle id, such as com.apple.Safari");
+  assert.equal(checkAllow("web=Safari"), "owner.computer_use.allow: `Safari` is not a bundle id, such as com.apple.Safari (osascript -e 'id of app \"Safari\"' prints one)");
+  assert.match(checkAllow("web=com.apple.Safari;rm -rf"), /is not a bundle id/);
+  assert.match(checkAllow("Web=com.apple.Safari"), /`Web` is not a project slug/);
+  assert.match(checkAllow("web="), /`web` names no app/);
+  assert.match(checkAllow("com.apple.Safari"), /has no `=`/);
+
+  assert.deepEqual(["com.apple.Terminal", "com.googlecode.ITERM2", "com.apple.dt.Xcode", "com.jetbrains.intellij", "com.apple.Safari", ""].map(neverAllowed), ["Terminal", "iTerm2", "Xcode", "a JetBrains IDE", "", ""]);
+  assert.deepEqual(["com.apple.Safari", "a.b", "com.example.my_app-2", "Safari", "com..apple", ".com.apple", "com.apple.", "com.apple.S afari", "com.äpple.x", "a." + "b".repeat(154), "a." + "b".repeat(153)].map(bundleIdShaped), [true, true, true, false, false, false, false, false, false, false, true]);
 });
 
 test("the mode and the allowlist follow the two settings", () => {
@@ -95,8 +186,10 @@ test("the mode and the allowlist follow the two settings", () => {
   rows[0].value = "off";
   const later = m.view();
   assert.deepEqual([later.mode, later.checked_at, later.grants], ["off", null, { screen: null, accessibility: null }]);
-  // The apps already allowed are still listed, by their bundle id, so the card can show and remove them.
-  assert.deepEqual(later.apps, [{ id: "com.apple.Safari", name: "com.apple.Safari", running: false, refused: "" }]);
+  // The apps are still listed, none of them as open, so the card can show them and the owner can pick.
+  assert.equal(later.apps.length, INSTALLED);
+  assert.deepEqual(later.apps.filter((a) => a.running), []);
+  assert.deepEqual(later.apps.find((a) => a.id === "com.apple.Safari"), { id: "com.apple.Safari", name: "Safari", running: false, installed: true, icon: true, several: false, refused: "" });
   // And Hive asks macOS for nothing while it is Off.
   assert.equal(m.request({ what: "accessibility" }).status, 409);
   rows[0].value = "ask";
@@ -147,7 +240,7 @@ test("every preset is a state the card has words for", () => {
   assert.equal(failed.setup().body.helper.state, "failed");
   const none = mock("unsupported").view();
   assert.equal(none.supported, false);
-  assert.deepEqual([none.apps, none.projects, none.allow], [[], [], {}]);
+  assert.deepEqual([none.apps, none.projects, none.project_names, none.allow], [[], [], {}, {}]);
   assert.equal(mock("unsupported").setup().status, 409);
 });
 
@@ -170,8 +263,21 @@ test("through the team's address every computer route is refused and a computer 
 });
 
 test("the allowlist value is read the way the store writes it", () => {
-  assert.deepEqual(parseAllow("a=x.y|z.w, b=x.y\nc="), { a: ["x.y", "z.w"], b: ["x.y"] });
-  assert.deepEqual(parseAllow(""), {});
+  assert.deepEqual({ ...parseAllow("a=x.y|z.w, b=x.y\nc=") }, { a: ["x.y", "z.w"], b: ["x.y"] });
+  assert.deepEqual({ ...parseAllow("") }, {});
+  // A project named like something every object has is a project like any other.
+  assert.deepEqual({ ...parseAllow("constructor=com.apple.Notes, toString=x.y, __proto__=a.b") }, { constructor: ["com.apple.Notes"], toString: ["x.y"], ["__proto__"]: ["a.b"] });
+});
+
+test("a project named like something every object has is listed like any other", () => {
+  const settings = [
+    { name: "owner.computer_use", value: "ask" },
+    { name: "owner.computer_use.allow", value: "constructor=com.apple.Notes, demo-app=com.apple.Safari" },
+  ];
+  const body = createComputerMock({ settings, projects: () => ["demo-app"], names: () => ({}) }).view();
+  assert.deepEqual(body.allow, { constructor: ["com.apple.Notes"], "demo-app": ["com.apple.Safari"] });
+  assert.equal(body.project_names.constructor, "constructor");
+  assert.equal(typeof body.project_names["demo-app"], "string");
 });
 
 test("the settings fixture carries the two settings the card saves", async () => {
@@ -267,6 +373,19 @@ test("the mock server serves the card's routes and the session's pictures", asyn
       assert.deepEqual(first.projects, ["demo-app", "demo-lib", "hive"]);
       assert.equal(first.helper.state, "missing");
       assert.equal(first.mode, "off");
+      // The apps of the Mac are there to pick from before anything is set up, and the projects have their names.
+      assert.equal(first.apps.length, INSTALLED);
+      assert.deepEqual(first.project_names, { "demo-app": "demo-app", "demo-lib": "Demo Library", hive: "hive" });
+
+      // An app's picture: a drawn tile the browser may keep for an hour; JSON says why there is none.
+      const icon = await fetch(api + "computer/icon?id=com.apple.Safari");
+      assert.deepEqual([icon.status, icon.headers.get("content-type"), icon.headers.get("cache-control")], [200, "image/svg+xml", "private, max-age=3600"]);
+      assert.match(await icon.text(), /^<svg /);
+      assert.equal((await fetch(api + "computer/icon?id=org.videolan.vlc")).status, 404);
+      const bad = await fetch(api + "computer/icon?id=Safari");
+      assert.deepEqual([bad.status, bad.headers.get("content-type")], [400, "application/json; charset=utf-8"]);
+      assert.equal((await fetch(api + "computer/icon")).status, 400);
+      assert.equal((await fetch(api + "computer/icon?id=com.apple.Safari", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
 
       // Like the hub, the two writes want the intent header.
       assert.equal((await post("computer/setup", {})).status, 403);
@@ -281,6 +400,13 @@ test("the mock server serves the card's routes and the session's pictures", asyn
       assert.equal(saved.status, 200);
       const allow = await post("settings", { name: "owner.computer_use.allow", value: "hive=com.apple.Safari" }, { "X-Hive-Settings": "yes" });
       assert.equal(allow.status, 200);
+      // A never-allowed app is refused in the store's words, and nothing is kept.
+      const refused = await post("settings", { name: "owner.computer_use.allow", value: "hive=com.apple.Safari|com.apple.Terminal" }, { "X-Hive-Settings": "yes" });
+      assert.equal(refused.status, 400);
+      const why = await refused.json();
+      assert.match(why.error, /^owner\.computer_use\.allow: Terminal \(com\.apple\.Terminal\) is never allowed: /);
+      assert.deepEqual([why.why, why.fix], ["The value does not satisfy this setting's rule.", "Use a value shown in GET /api/v1/settings."]);
+      assert.deepEqual((await (await fetch(api + "computer")).json()).allow, { hive: ["com.apple.Safari"] });
       // A read starts nothing; the check does, and the read after it carries what it saw.
       assert.equal((await (await fetch(api + "computer")).json()).checked_at, null);
       const checked = await (await post("computer/check", {}, yes)).json();
@@ -293,7 +419,8 @@ test("the mock server serves the card's routes and the session's pictures", asyn
       assert.deepEqual(now.grants, { screen: true, accessibility: true });
       assert.equal(now.mode, "ask");
       assert.deepEqual(now.allow, { hive: ["com.apple.Safari"] });
-      assert.equal(now.apps.filter((a) => a.refused).length, 2);
+      assert.equal(now.apps.filter((a) => a.refused).length, 4);
+      assert.deepEqual(now.apps.filter((a) => a.running).map((a) => a.name), ["Figma", "Notes", "Safari", "Terminal"]);
 
       const shot = await fetch(api + "chat/" + SESSION + "/artifacts/shot-0002.jpg");
       assert.equal(shot.status, 200);
@@ -348,6 +475,8 @@ test("the mock as the team's address: 403 on the card's routes, a local-only app
       assert.deepEqual(Object.keys(await get.json()).sort(), ["error", "fix", "why"]);
       for (const path of ["computer/check", "computer/setup", "computer/request"])
         assert.equal((await fetch(api + path, { method: "POST", headers: yes, body: JSON.stringify({ what: "screen" }) })).status, 403, path);
+      // Nor is a picture of an app on that Mac.
+      assert.equal((await fetch(api + "computer/icon?id=com.apple.Safari")).status, 403);
       const d = await (await fetch(api + "chat/" + SESSION)).json();
       const p = d.live.pending;
       assert.deepEqual([p.local_only, p.must_ask, p.detail, p.image, p.mark], [true, true, "", undefined, undefined]);

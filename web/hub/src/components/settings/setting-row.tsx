@@ -172,7 +172,29 @@ const SAVED_NOTE = "Hive saves it right away and records that you changed it. Th
 // says what changes before it writes. Every section of Settings, Harness
 // included, goes through it. `pending` is the value to write; null keeps it
 // closed. `change` is the sentence saying from what to what.
-export function SettingSaveDialog({ name, label, pending, onClose, change, warning }: { name: string; label: string; pending: string | null; onClose: () => void; change: React.ReactNode; warning?: string }) {
+//
+// `refused` is what the store answered when it would not take the value, said
+// inside the dialog where the change is listed; `onError` hears a failed
+// write and returns true when it has put the answer there (no toast then).
+export function SettingSaveDialog({
+  name,
+  label,
+  pending,
+  onClose,
+  change,
+  warning,
+  refused,
+  onError,
+}: {
+  name: string;
+  label: string;
+  pending: string | null;
+  onClose: () => void;
+  change: React.ReactNode;
+  warning?: string;
+  refused?: React.ReactNode;
+  onError?: (e: unknown) => boolean;
+}) {
   return (
     <ConfirmDialog
       open={pending !== null}
@@ -182,6 +204,11 @@ export function SettingSaveDialog({ name, label, pending, onClose, change, warni
         <span className="grid gap-2">
           <span className="block">{change}</span>
           {warning ? <span className="block text-warn">{warning}</span> : null}
+          {refused ? (
+            <span role="alert" data-save-refused className="block rounded-lg border border-bad/30 bg-bad/[0.06] px-3 py-2 text-foreground anywhere">
+              {refused}
+            </span>
+          ) : null}
           <span className="block">{SAVED_NOTE}</span>
           <span className="block text-xs text-muted-foreground">
             Setting <span className="font-mono">{name}</span>
@@ -192,6 +219,7 @@ export function SettingSaveDialog({ name, label, pending, onClose, change, warni
       success={label + " saved."}
       onConfirm={() => writes.setSetting(name, pending ?? "")}
       invalidates={INVALIDATES}
+      onError={onError}
     />
   );
 }

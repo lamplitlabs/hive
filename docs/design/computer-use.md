@@ -512,7 +512,8 @@ ends or its consent does.
 | `owner.computer_use.allow`: `project=bundle-id|bundle-id`, entries separated by commas or new lines; wildcards and never-allowed apps refused | the same |
 | `owner.*` settings are refused from a shell that Hive started (a session's, a job's, a schedule's) as well as for a named agent | `crates/hive-inspect/src/settings.rs` |
 | `hive computer status|setup|check|remove` | `crates/hive-computer/src/command.rs` |
-| `GET /api/v1/computer`, `POST /api/v1/computer/check`, `/setup`, `/request` (header `X-Hive-Computer: yes`); this machine only | `crates/hive-hub/src/computer.rs` |
+| `GET /api/v1/computer`, `GET /api/v1/computer/icon`, `POST /api/v1/computer/check`, `/setup`, `/request` (header `X-Hive-Computer: yes`); this machine only | `crates/hive-hub/src/computer.rs` |
+| The apps installed on this Mac and their pictures, for the picker | `crates/hive-computer/src/installed.rs` |
 
 **The team front.** Where the owner opened the console to a team
 (`hub.allow_remote`, ADR-070), computer use stays the owner's Mac and the
@@ -535,10 +536,12 @@ and nothing that was on it.
   "grants": {"screen": true, "accessibility": false},
   "checked_at": "2026-11-30T20:15:02Z",
   "apps": [
-    {"id": "com.apple.Safari", "name": "Safari", "running": true, "refused": ""},
-    {"id": "com.apple.Terminal", "name": "Terminal", "running": true, "refused": "Terminal"}
+    {"id": "com.apple.Notes", "name": "Notes", "running": true, "installed": true, "icon": true, "several": false, "refused": ""},
+    {"id": "com.apple.Terminal", "name": "Terminal", "running": false, "installed": true, "icon": true, "several": false, "refused": "Terminal"},
+    {"id": "com.example.gone", "name": "com.example.gone", "running": false, "installed": false, "icon": false, "several": false, "refused": ""}
   ],
-  "projects": ["amistio-template", "blog"]
+  "projects": ["amistio-template", "blog"],
+  "project_names": {"amistio-template": "Hive", "blog": "blog"}
 }
 ```
 
@@ -555,9 +558,64 @@ and nothing that was on it.
   `ready`).
 - `mode` and `allow` are what counts, not what is stored: a value an agent
   wrote last reads as `off` and as no apps.
-- `apps` is every app already in `allow` plus, after a check, the helper's
-  `apps` list (`running: false` for an allowed app that is not running).
-- `projects` are the active projects' slugs.
+- `apps` is what the owner picks from: **every app installed on this
+  Mac**, plus the apps the helper saw open at the last check, plus every
+  app already in `allow`; each bundle id once (ids are compared without
+  regard to case), sorted by name.
+  - The hub reads the installed apps itself
+    (`crates/hive-computer/src/installed.rs`): the bundles in
+    `/Applications`, `/System/Applications`, the folder Safari lives in and
+    `~/Applications`, two folders deep, each bundle's `Info.plist` for its
+    bundle id. Nothing is started, the helper is not asked and macOS asks
+    for no permission, so the list is there while the mode is `off` and
+    before the helper is set up. One reading serves twenty seconds.
+  - `name` is the bundle's file name without `.app`, as the Applications
+    folder shows it: one line, control and direction characters taken out,
+    at most 80 characters. It is the id itself for an app that is not
+    installed.
+  - `running` is true for an app the helper listed at the last check.
+    `installed` is true for an app found in those folders: an app that is
+    open but kept elsewhere (run from Downloads) is listed with
+    `installed: false` and the name the helper read.
+  - `several` is true when more than one installed bundle carries the id.
+    A name is only a claim of the bundle that carries it, and a made-up
+    app could lend its name or picture to a real one, so such an app is
+    shown by its id with no picture, as the helper's own window shows it
+    (3.2). The console also puts the id on the main line when two listed
+    apps share a name.
+  - `icon` is true when `GET /api/v1/computer/icon?id=` has a picture.
+  - `refused` is the name of the never-allowed app this is, or empty. The
+    console lists such an app only when the owner searches for it, greyed,
+    with the reason.
+  - Not found: an app kept outside those folders that is not open. The
+    owner can type its bundle id in the picker; the store checks the id as
+    it does any other.
+  - Left out: an app whose id does not have the shape of a bundle id
+    (words of letters, digits, `-` and `_` joined by dots, at least two,
+    155 characters at most). The saved list is one string that `,`, `=`
+    and `|` cut into projects and apps, so an app that names itself
+    `a.b, other=com.apple.Safari` would rewrite the list if it were
+    picked. The hub does not list such an app, whether it is installed or
+    only open, and the console refuses to put one into the value it
+    saves.
+- `projects` are the active projects' slugs. `project_names` maps a slug to
+  the project's name, for every active project and every project in
+  `allow` (an archived one stays on the list until the owner takes it
+  off).
+
+`GET /api/v1/computer/icon?id=<bundle id>` answers with the app's picture
+as its own icon file holds it: the 64 pixel PNG inside
+`Contents/Resources/<CFBundleIconFile>.icns` where there is one, the next
+size otherwise. It is 404 for an app that is not installed, has no such
+picture, or shares its id (`several`); 400 for anything that is not a
+bundle id. Hive reads the bytes and hands them on; it decodes nothing. The
+icon file must be a name inside the bundle (no path, no link that leads
+out of it), only a PNG between 16 and 1024 pixels a side and at most
+512 KB is handed on, and the answer carries `nosniff` and
+`Cross-Origin-Resource-Policy: same-origin`. A request another website's
+page made (`Sec-Fetch-Site` other than `same-origin` or `none`) gets 403,
+so a page cannot learn which apps are on this Mac from which pictures
+load. The browser keeps a picture for an hour.
 
 `POST /api/v1/computer/check` starts the helper (the one this hub built,
 section 3), reads its grants and the running apps, ends it, and answers
@@ -617,7 +675,10 @@ fields left out. `denied` is the owner's no: on the card, by a deny rule
    its own prompt and the pane of System Settings, where the owner turns
    on **Hive Computer Use**. This is the step that cannot be taken back
    from Hive: read section 2 first.
-3. Pick `ask` or `on`, and the apps per project.
+3. Pick `ask` or `on`, and the apps per project: **Choose apps** lists
+   the apps installed on this Mac by name and picture, with a search. This
+   step needs neither the helper nor a permission, so it can come first.
+   Nothing counts until **Save**.
 4. `hive computer check` (optional): the closed-loop test of section 3.3.
 
 From then on, the first time a session uses the tool, the helper's window

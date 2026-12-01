@@ -7,41 +7,61 @@
 // from the hub's last check; POST computer/check asks the helper, once on
 // the card's own when nothing was checked yet and on Check again. The mode
 // and the apps are the settings owner.computer_use and
-// owner.computer_use.allow, saved through the page's one save dialog. The
-// words and the rules live in computer-state.ts so node --test can check
-// them; this file only renders.
-import { useEffect, useRef, useState } from "react";
-import { AppWindowIcon, CheckIcon, CopyIcon, Loader2Icon, PlusIcon, RefreshCwIcon, RotateCcwIcon, XIcon } from "lucide-react";
+// owner.computer_use.allow, saved through the page's one save dialog.
+//
+// The apps: each project by its name, its apps as chips with their picture,
+// and a picker (app-picker.tsx) that searches every app the hub lists for
+// this Mac. Whatever is picked or taken away lands in a draft; nothing is
+// written until Save and its confirm dialog, which lists the changes and,
+// when the store refuses the list, says why. The words and the rules live
+// in computer-state.ts so node --test can check them; this file only
+// renders.
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AlertTriangleIcon, CheckIcon, CopyIcon, ListChecksIcon, Loader2Icon, PlusIcon, RefreshCwIcon, RotateCcwIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ProjectAvatar } from "@/components/hive/avatar";
 import { showApiError } from "@/components/hive/confirm";
 import { ErrorNotice, Notice } from "@/components/hive/panel";
 import { ToneBadge } from "@/components/hive/who";
+import { AppIcon, AppPicker } from "@/components/settings/app-picker";
 import { RowMeta, SettingRow, SettingSaveDialog } from "@/components/settings/setting-row";
 import {
   ALLOW_SETTING,
+  APPS_HINT,
   ASK_NOTE,
-  CAUTION,
   CHECKING,
   GRANTS,
   INTRO,
   MODES,
   MODE_SETTING,
+  NO_APPS,
+  NO_PROJECTS,
+  NO_PROJECTS_LEFT,
+  NO_PROJECTS_READ,
+  NO_PROJECTS_YET,
+  OFF_APPS,
+  REFUSED_FIX,
+  REFUSED_TITLE,
   REMOTE,
   SETTING_UP,
   UNSUPPORTED,
-  addApp,
   addProject,
   allowChanges,
   allowEntries,
-  appChoices,
-  appName,
+  draftNow,
+  DRAFT_DROPPED,
+  appFace,
+  appLabel,
+  applyPicks,
   appsNote,
   askFailedLine,
   canCheck,
+  cautionLine,
   checkFailedLine,
   checkFailure,
   checkedLine,
+  consoleBrowser,
   grantRow,
   helperView,
   isRemote,
@@ -49,16 +69,25 @@ import {
   modeOf,
   needsFirstCheck,
   permissionsNote,
+  projectFace,
   projectsToAdd,
   removeApp,
   removeProject,
   renderAllow,
+  sameAsSaved,
+  saveRefusal,
+  saveWarning,
+  togglePick,
+  unsavedCount,
+  unsavedLine,
+  type AllowDraft,
   type AllowEntry,
+  type AppFace,
   type ComputerApp,
   type ComputerPayload,
   type GrantKind,
 } from "@/components/settings/computer-state";
-import { errorText, writes, type Setting } from "@/lib/api";
+import { ApiError, errorText, writes, type Setting } from "@/lib/api";
 import { rel } from "@/lib/format";
 import { settingLabel } from "@/lib/setting-labels";
 import { useApi, useNow } from "@/lib/use-api";
@@ -70,7 +99,7 @@ export const isComputerSetting = (name: string) => COMPUTER_SETTING_KEYS.include
 // The mode's three values as the owner reads them, in the select and in the confirm.
 const MODE_LABELS = { choices: Object.fromEntries(MODES.map((m) => [m.value, m.label])) };
 
-const block = "grid gap-3 px-4 py-4 sm:px-5";
+const blockClass = "grid gap-3 px-4 py-4 sm:px-5";
 const heading = "text-sm font-medium leading-snug text-foreground";
 const hint = "max-w-2xl text-[13px] leading-relaxed text-muted-foreground anywhere";
 
@@ -97,66 +126,100 @@ function CopyCommand({ command }: { command: string }) {
   );
 }
 
-// One project's apps: chips that can be taken away, and a picker of the
-// running apps. A never-allowed app is listed in the picker with its reason
-// and cannot be picked.
-function ProjectApps({ entry, entries, apps, canEdit, onChange }: { entry: AllowEntry; entries: AllowEntry[]; apps: ComputerApp[]; canEdit: boolean; onChange: (next: AllowEntry[]) => void }) {
-  const choices = appChoices(entries, apps, entry.project);
+// The browser this console is open in, as a bundle id ("" when it cannot be
+// told), so the card can mark that app: an agent that can click in the
+// console can approve its own actions. It is what the browser says of
+// itself, read once in the browser and never while the page is prerendered.
+const never = () => () => {};
+function readBrowser(): string {
+  const said = (navigator as Navigator & { userAgentData?: { brands?: { brand?: string }[] } }).userAgentData?.brands ?? [];
+  return consoleBrowser(navigator.userAgent, said.map((b) => b.brand ?? ""));
+}
+
+// One allowed app: its picture and its name. The bundle id is in the
+// tooltip and in the picker, and on the chip itself only where it says
+// something the name does not: another listed app has the same name, or
+// no name is known or trusted.
+function AppChip({ face, label, project, canEdit, onRemove }: { face: AppFace; label: string; project: string; canEdit: boolean; onRemove: () => void }) {
   return (
-    <li className="grid min-w-0 gap-2 rounded-lg border bg-background/40 p-3" aria-label={"Apps for " + entry.project}>
+    <li className={cn("flex min-w-0 max-w-full items-center gap-2 rounded-lg border bg-card py-1 pl-2", canEdit ? "pr-1" : "pr-2.5", face.warning && "border-warn/40 bg-warn/[0.07]")} title={face.title} data-app={face.id}>
+      <AppIcon path={face.icon} size={20} />
+      <span className="grid min-w-0 gap-px">
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+          {/* Whole, on as many lines as it takes: an id cut short reads like another one that differs only at its end. */}
+          <span className={cn("min-w-0 text-[13px] leading-tight text-foreground anywhere", face.name === face.id ? "font-mono" : "font-medium")}>{face.name}</span>
+          {face.twin ? <span className="min-w-0 font-mono text-xs leading-tight text-foreground anywhere">{face.twin}</span> : null}
+        </span>
+        {face.note ? <span className="text-xs leading-tight text-muted-foreground anywhere">{face.note}</span> : null}
+        {face.warning ? (
+          <span className="flex min-w-0 items-center gap-1 text-xs leading-tight font-medium text-warn" data-own-browser>
+            <AlertTriangleIcon className="size-3 shrink-0" aria-hidden />
+            <span className="min-w-0 anywhere">{face.warning}</span>
+          </span>
+        ) : null}
+      </span>
+      {canEdit ? (
+        <Button type="button" variant="ghost" size="icon-xs" className="shrink-0 rounded-full text-muted-foreground hover:text-foreground" onClick={onRemove} aria-label={"Remove " + label + " from " + project}>
+          <XIcon aria-hidden />
+        </Button>
+      ) : null}
+    </li>
+  );
+}
+
+// One project's apps: the project by its name, its apps as chips that can
+// be taken away, and the button that opens the picker for it.
+function ProjectApps({
+  entry,
+  names,
+  apps,
+  browser,
+  canEdit,
+  onRemoveApp,
+  onRemoveProject,
+  onChoose,
+}: {
+  entry: AllowEntry;
+  names: Record<string, string> | undefined;
+  apps: ComputerApp[];
+  browser: string;
+  canEdit: boolean;
+  onRemoveApp: (id: string) => void;
+  onRemoveProject: () => void;
+  onChoose: () => void;
+}) {
+  const face = projectFace(names, entry.project);
+  return (
+    <li className="grid min-w-0 gap-2.5 rounded-lg border bg-background/40 p-3" aria-label={"Apps for " + face.name} data-project={entry.project}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-[13px] font-medium text-foreground" title={entry.project}>
-          {entry.project}
+        <ProjectAvatar slug={entry.project} name={face.name} size={20} />
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+          <span className="min-w-0 text-sm font-medium text-foreground anywhere">{face.name}</span>
+          {/* The slug only where it is not the name. */}
+          {face.slug ? <span className="min-w-0 font-mono text-xs text-muted-foreground anywhere">{face.slug}</span> : null}
         </span>
         {canEdit ? (
-          <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => onChange(removeProject(entries, entry.project))} aria-label={"Remove " + entry.project + " from computer use"}>
+          <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={onRemoveProject} aria-label={"Remove " + face.name + " from computer use"}>
             Remove project
           </Button>
         ) : null}
       </div>
       {entry.apps.length ? (
         <ul className="flex min-w-0 flex-wrap gap-1.5" role="list">
-          {entry.apps.map((id) => {
-            const name = appName(apps, id);
-            return (
-              <li key={id} className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border bg-card py-1 pr-1 pl-2.5">
-                <span className="grid min-w-0">
-                  <span className="truncate text-[13px] font-medium leading-tight text-foreground">{name}</span>
-                  {name !== id ? <span className="truncate font-mono text-xs leading-tight text-muted-foreground">{id}</span> : null}
-                </span>
-                {canEdit ? (
-                  <Button type="button" variant="ghost" size="icon-xs" className="shrink-0 rounded-full text-muted-foreground hover:text-foreground" onClick={() => onChange(removeApp(entries, entry.project, id))} aria-label={"Remove " + name + " from " + entry.project}>
-                    <XIcon aria-hidden />
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
+          {entry.apps.map((id) => (
+            <AppChip key={id} face={appFace(apps, id, browser)} label={appLabel(apps, id)} project={face.name} canEdit={canEdit} onRemove={() => onRemoveApp(id)} />
+          ))}
         </ul>
       ) : (
-        <p className={hint}>No apps yet. A project without apps gets no computer use, and is left out when you save.</p>
+        <p className={hint} data-no-apps>
+          {NO_APPS}
+        </p>
       )}
       {canEdit ? (
         <div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" variant="outline" size="sm" disabled={!choices.length} aria-label={"Add an app to " + entry.project}>
-                <PlusIcon aria-hidden /> Add an app
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-80 max-w-[calc(100vw-1.5rem)]">
-              <DropdownMenuLabel>Apps open on this Mac</DropdownMenuLabel>
-              {choices.map((c) => (
-                <DropdownMenuItem key={c.id} disabled={c.disabled} onSelect={() => onChange(addApp(entries, apps, entry.project, c.id))} className="items-start gap-2 py-1.5 data-disabled:opacity-100">
-                  <AppWindowIcon className={cn("mt-0.5 size-4", c.disabled ? "text-muted-foreground/60" : "text-muted-foreground")} aria-hidden />
-                  <span className="grid min-w-0 gap-0.5">
-                    <span className={cn("text-sm leading-tight", c.disabled ? "text-muted-foreground" : "text-foreground")}>{c.name}</span>
-                    <span className={cn("text-xs leading-snug whitespace-normal text-muted-foreground anywhere", !c.disabled && "font-mono")}>{c.note}</span>
-                  </span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <Button type="button" variant={entry.apps.length ? "outline" : "default"} size="sm" onClick={onChoose} aria-label={"Choose the apps for " + face.name} data-choose-apps>
+            <ListChecksIcon aria-hidden /> Choose apps
+          </Button>
         </div>
       ) : null}
     </li>
@@ -177,8 +240,20 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
   const [busy, setBusy] = useState<"" | "setup" | "check" | GrantKind>("");
   // The line under the permission rows when a check or Ask macOS could not reach the helper.
   const [checkFailed, setCheckFailed] = useState("");
-  const [pendingAllow, setPendingAllow] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ base: string; entries: AllowEntry[] } | null>(null);
+  // The save dialog of the apps is open: the saved list it was opened over, null while closed. It saves the draft as it stands when Save is pressed in it, not as it stood when it opened.
+  const [saving, setSaving] = useState<string | null>(null);
+  const [draft, setDraft] = useState<AllowDraft | null>(null);
+  // The owner's unsaved changes were dropped because the list was changed somewhere else; said until their next change.
+  const [dropped, setDropped] = useState(false);
+  // The app picker: the project it is open for and what is typed in its search. It stays mounted, so it can close with its own motion.
+  const [picker, setPicker] = useState({ open: false, project: "", query: "" });
+  // What the store answered when it refused the list, and the list it refused; said in the save dialog until the list changes.
+  const [refused, setRefused] = useState<{ value: string; why: string } | null>(null);
+  // The project just chosen from the Add a project menu: the picker opens for it once the menu is gone.
+  const picking = useRef("");
+  // The apps block, to put the keyboard back in it after a button that was pressed is gone.
+  const block = useRef<HTMLElement>(null);
+  const browser = useSyncExternalStore(never, readBrowser, () => "");
 
   const d = answered && answered.at >= q.updatedAt ? answered.data : q.data;
   const reload = q.reload;
@@ -248,13 +323,47 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
   const apps = d.apps ?? [];
   const saved = allowEntries(d.allow);
   const savedValue = renderAllow(saved);
-  // The draft follows the saved list until the owner changes it, and again once a save lands.
-  const entries = draft && draft.base === savedValue ? draft.entries : saved;
+  // The draft stands while the saved list is the one it was made over (computer-state.ts draftNow).
+  // Once it is another list the draft is forgotten here, while rendering, so it cannot come back
+  // when the list later returns to the old value.
+  const standing = draftNow(draft, saved);
+  if (standing.forget) {
+    setDraft(null);
+    setSaving(null);
+    // The owner's own save landing loses nothing; a change from somewhere else does, and is said.
+    if (standing.lost) {
+      setDropped(true);
+      setPicker((p) => (p.open ? { ...p, open: false } : p));
+    }
+  }
+  const entries = standing.entries ?? saved;
   const value = renderAllow(entries);
-  const dirty = value !== savedValue;
+  // How many apps a save adds and takes away. Another order of the same apps is nothing to save.
+  const unsaved = unsavedCount(saved, entries);
+  const dirty = unsaved > 0;
   const changes = allowChanges(saved, entries, apps);
+  const names = d.project_names;
   const toAdd = projectsToAdd(d.projects ?? [], entries);
-  const change = (next: AllowEntry[]) => setDraft({ base: savedValue, entries: next });
+  const change = (next: AllowEntry[]) => {
+    setDropped(false);
+    // A draft that says what is saved is no draft: the saved list shows again, in its order.
+    setDraft(sameAsSaved(saved, next) ? null : { base: savedValue, entries: next });
+    // Nothing left to save: the save dialog closes with it, and does not come back by itself at the next change.
+    if (!unsavedCount(saved, next)) setSaving(null);
+  };
+  // The pressed button is gone once the list is drawn again; the keyboard goes to the nearest thing that is still there.
+  const focusAfter = (selector: string) =>
+    requestAnimationFrame(() => (block.current?.querySelector<HTMLElement>(selector) ?? block.current?.querySelector<HTMLElement>("[data-add-project]") ?? block.current)?.focus({ preventScroll: true }));
+  const undo = () => {
+    setDraft(null);
+    setSaving(null);
+    setDropped(false);
+    focusAfter("[data-add-project]");
+  };
+  const picked = entries.find((e) => e.project === picker.project)?.apps ?? [];
+  const choose = (project: string) => setPicker({ open: true, project, query: "" });
+  // With no project listed: what that means, and what to do about it.
+  const none = !canEdit ? NO_PROJECTS_READ : saved.length ? NO_PROJECTS_LEFT : (d.projects ?? []).length ? NO_PROJECTS : NO_PROJECTS_YET;
   const row = (name: string) => settings.find((s) => s.name === name);
   const modeRow = row(MODE_SETTING);
   const allowRow = row(ALLOW_SETTING);
@@ -307,14 +416,14 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
   return (
     <div className="grid min-w-0 gap-4">
       <div className="min-w-0 divide-y overflow-hidden rounded-lg border bg-card">
-        <div className={block}>
+        <div className={blockClass}>
           <p className={hint}>{INTRO}</p>
         </div>
 
         {/* The mode is a setting like any other: the page's own row, its Save and its confirm. */}
         {modeRow ? <SettingRow s={modeRow} canEdit={canEdit} labels={MODE_LABELS} note={modeNote} /> : null}
 
-        <section className={block} aria-label="Helper">
+        <section className={blockClass} aria-label="Helper">
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start md:gap-x-8">
             <div className="flex min-w-0 flex-col gap-1">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -338,7 +447,7 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
           {helper.command ? <CopyCommand command={helper.command} /> : null}
         </section>
 
-        <section className={block} aria-label="macOS permissions">
+        <section className={blockClass} aria-label="macOS permissions">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h3 className={cn(heading, "min-w-0 flex-1")}>macOS permissions</h3>
             {lastChecked && !checking ? (
@@ -392,67 +501,179 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
           ) : null}
         </section>
 
-        <section className={block} aria-label={settingLabel(ALLOW_SETTING)}>
+        <section className={blockClass} aria-label={settingLabel(ALLOW_SETTING)} ref={block} tabIndex={-1}>
           <div className="flex min-w-0 flex-col gap-1">
             <h3 className={heading}>{settingLabel(ALLOW_SETTING)}</h3>
-            <p className={hint}>Picked for each project: an agent sees and controls these apps and nothing else on the screen. A project that is not listed gets no computer use.</p>
+            <p className={hint}>{APPS_HINT}</p>
             {allowRow ? <RowMeta s={allowRow} className="mt-0.5" /> : null}
           </div>
-          {/* Where the apps are picked, so it is read before the browser is. */}
-          {mode !== "off" ? <Notice tone="warn">{CAUTION}</Notice> : null}
+          {/* The list was changed in another window or from a terminal while the owner had changes of their own: said, not dropped in silence. */}
+          {dropped ? (
+            <Notice tone="warn">
+              <span role="status" data-draft-dropped>
+                {DRAFT_DROPPED}
+              </span>
+            </Notice>
+          ) : null}
+          {/* Where the apps are picked, so it is read before the browser is. Not over an empty list while Off: there the first thing to read is how to start. */}
+          {mode !== "off" || entries.length ? (
+            <Notice tone="warn">
+              <span data-caution>{cautionLine(apps, browser)}</span>
+            </Notice>
+          ) : null}
           {entries.length ? (
             <ul className="grid min-w-0 gap-2" role="list">
               {entries.map((e) => (
-                <ProjectApps key={e.project} entry={e} entries={entries} apps={apps} canEdit={canEdit} onChange={change} />
+                <ProjectApps
+                  key={e.project}
+                  entry={e}
+                  names={names}
+                  apps={apps}
+                  browser={browser}
+                  canEdit={canEdit}
+                  onRemoveApp={(id) => {
+                    change(removeApp(entries, e.project, id));
+                    focusAfter('[data-project="' + e.project + '"] [data-choose-apps]');
+                  }}
+                  onRemoveProject={() => {
+                    change(removeProject(entries, e.project));
+                    focusAfter("[data-add-project]");
+                  }}
+                  onChoose={() => choose(e.project)}
+                />
               ))}
             </ul>
           ) : (
-            <p className={hint}>No project has apps yet.</p>
+            <p className="max-w-2xl text-sm leading-relaxed text-foreground anywhere" data-no-projects>
+              {none}
+            </p>
           )}
           {noApps ? <p className={hint}>{noApps}</p> : null}
+          {mode === "off" && entries.some((e) => e.apps.length) ? (
+            <p className={hint} data-off-apps>
+              {OFF_APPS}
+            </p>
+          ) : null}
           {canEdit ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="outline" size="sm" disabled={!toAdd.length}>
+                  <Button type="button" variant={entries.length ? "outline" : "default"} size="sm" disabled={!toAdd.length} data-add-project>
                     <PlusIcon aria-hidden /> Add a project
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="max-w-[calc(100vw-1.5rem)]">
+                <DropdownMenuContent
+                  align="start"
+                  className="max-w-[calc(100vw-1.5rem)]"
+                  onCloseAutoFocus={(e) => {
+                    // A closing menu holds the focus until it is gone, and a picker that loses the focus closes. So the picker opens here, when the menu has left, and the focus goes to its search and not back to the button.
+                    const project = picking.current;
+                    if (!project) return;
+                    picking.current = "";
+                    e.preventDefault();
+                    choose(project);
+                  }}
+                >
                   <DropdownMenuLabel>Projects without apps</DropdownMenuLabel>
-                  {toAdd.map((p) => (
-                    <DropdownMenuItem key={p} onSelect={() => change(addProject(entries, p))} className="font-mono text-[13px]">
-                      {p}
-                    </DropdownMenuItem>
-                  ))}
+                  {toAdd.map((p) => {
+                    const face = projectFace(names, p);
+                    return (
+                      <DropdownMenuItem
+                        key={p}
+                        data-project-choice={p}
+                        className="gap-2"
+                        onSelect={() => {
+                          // Choosing a project leads straight to its apps (onCloseAutoFocus above opens them).
+                          picking.current = p;
+                          change(addProject(entries, p));
+                        }}
+                      >
+                        <ProjectAvatar slug={p} name={face.name} size={20} />
+                        <span className="min-w-0 truncate text-sm text-foreground">{face.name}</span>
+                        {face.slug ? <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{face.slug}</span> : null}
+                      </DropdownMenuItem>
+                    );
+                  })}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <span className="min-w-0 flex-1" />
-              {dirty ? (
-                <Button type="button" size="sm" variant="ghost" onClick={() => setDraft(null)} aria-label={"Undo the change to " + settingLabel(ALLOW_SETTING)}>
-                  <RotateCcwIcon aria-hidden /> Undo
-                </Button>
-              ) : null}
-              <Button type="button" size="sm" variant={dirty ? "default" : "outline"} disabled={!dirty} onClick={() => setPendingAllow(value)}>
-                Save
-              </Button>
+              {/* What is not saved, Undo and Save stay together: on a phone they go under Add a project as one line, at the right. */}
+              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+                {dirty ? (
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] leading-snug font-medium text-foreground" role="status" data-unsaved={unsaved}>
+                    <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
+                    {unsavedLine(unsaved)}
+                  </span>
+                ) : null}
+                {dirty ? (
+                  <Button type="button" size="sm" variant="ghost" onClick={undo} aria-label={"Undo the change to " + settingLabel(ALLOW_SETTING)}>
+                    <RotateCcwIcon aria-hidden /> Undo
+                  </Button>
+                ) : null}
+                {/* Nothing listed and nothing changed: there is nothing to save, and the one button is Add a project. */}
+                {dirty || entries.length ? (
+                  <Button type="button" size="sm" variant={dirty ? "default" : "outline"} disabled={!dirty} onClick={() => setSaving(savedValue)}>
+                    Save
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </section>
       </div>
 
+      <AppPicker
+        open={picker.open}
+        project={picker.project}
+        names={names}
+        apps={apps}
+        picked={picked}
+        query={picker.query}
+        browser={browser}
+        onQuery={(query) => setPicker((p) => ({ ...p, query }))}
+        // Each tick lands in the draft at once, so the picker keeps what was picked whichever way it closes.
+        onToggle={(id) => change(applyPicks(entries, picker.project, togglePick(picked, apps, id)))}
+        onClose={() => setPicker((p) => ({ ...p, open: false }))}
+      />
+
       <SettingSaveDialog
         name={ALLOW_SETTING}
         label={settingLabel(ALLOW_SETTING)}
-        pending={pendingAllow}
-        onClose={() => setPendingAllow(null)}
+        // The page stays clickable beside the dialog, so the list can change while it is open: what it lists is what it saves, and with nothing left to save it closes.
+        pending={saving === savedValue && dirty ? value : null}
+        onClose={() => {
+          setSaving(null);
+          setRefused(null);
+        }}
+        warning={saveWarning(saved, entries, apps, browser)}
+        // The store reads the list before it keeps it: a never-allowed app, a wildcard or what is no bundle id is refused, and it says which.
+        onError={(e) => {
+          const why = e instanceof ApiError ? saveRefusal(e.status, e.message) : "";
+          setRefused(why ? { value, why } : null);
+          return !!why;
+        }}
+        refused={
+          refused && refused.value === value ? (
+            <>
+              <span className="block font-medium">{REFUSED_TITLE}</span>
+              <span className="block">{refused.why}</span>
+              <span className="block text-muted-foreground">{REFUSED_FIX}</span>
+            </>
+          ) : undefined
+        }
         change={
-          <span className="grid gap-1">
-            {changes.map((line) => (
-              <span key={line} className="block">
-                {line}
-              </span>
-            ))}
+          <span className="grid gap-1.5">
+            {changes.map((c) => {
+              const face = projectFace(names, c.project);
+              return (
+                <span key={c.project} className="flex min-w-0 items-start gap-2" data-change={c.project}>
+                  <ProjectAvatar slug={c.project} name={face.name} size={20} />
+                  <span className="min-w-0 anywhere">
+                    <span className="font-medium text-foreground">{face.name}</span>
+                    {face.slug ? <span className="font-mono text-xs"> {face.slug}</span> : null}: {c.text}
+                  </span>
+                </span>
+              );
+            })}
           </span>
         }
       />
