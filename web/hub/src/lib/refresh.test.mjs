@@ -32,6 +32,12 @@ test("harness.step is silent: it is neither queued nor does it touch any view", 
   assert.equal(isSilent("harness.step"), true);
   assert.deepEqual(hit(touches("harness.step")), []);
   assert.equal(isSilent("harness.finish"), false);
+  // So is a computer action: an agent clicking through an app must not refetch the summary views per click.
+  assert.equal(isSilent("computer.action"), true);
+  assert.deepEqual(hit(touches("computer.action")), []);
+  // The owner's Set up or Ask macOS changes what the card shows, and nothing else.
+  assert.equal(touches("computer.helper.setup")("computer"), true);
+  assert.equal(touches("computer.permission.asked")("settings"), false);
   assert.deepEqual(hit(touches("harness.finish")), ["roster", "kpis?days=14", "harness/sessions?limit=50", "harness/sessions/abc"]);
 });
 

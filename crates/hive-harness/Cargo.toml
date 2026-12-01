@@ -12,6 +12,7 @@ description = "Hive: the built-in agent harness: bash-tool loop, limits, deny ru
 base64.workspace = true
 hive-board.workspace = true
 hive-bus.workspace = true
+hive-computer.workspace = true
 hive-cli.workspace = true
 hive-cred.workspace = true
 hive-gitenv.workspace = true

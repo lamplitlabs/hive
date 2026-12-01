@@ -266,6 +266,7 @@ impl Handler {
                     waiting.contains(&row.id),
                     reviewing.contains(&row.id),
                     prs.of(row),
+                    r.via_front,
                 )
             })
             .collect();
@@ -363,6 +364,7 @@ impl Handler {
                     waiting.contains(&row.id),
                     reviewing.contains(&row.id),
                     prs.of(row),
+                    r.via_front,
                 )
             })
             .collect();
@@ -440,7 +442,7 @@ impl Handler {
             Ok(row) => write_json(
                 w,
                 201,
-                json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats)}),
+                json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats, r.via_front)}),
             ),
             Err(e) => addition_failure(w, e),
         }
@@ -469,6 +471,7 @@ impl Handler {
         } else {
             live.session_id.clone()
         };
+        let live = live_json(&live, r.via_front);
         let messages = match store.chat_messages(id, since) {
             Ok(m) => m,
             Err(e) => {
@@ -536,6 +539,7 @@ impl Handler {
                     waiting.contains(&c.id),
                     reviewing.contains(&c.id),
                     prs.of(c),
+                    r.via_front,
                 )
             })
             .collect();
@@ -682,7 +686,37 @@ impl Handler {
                 if !ok {
                     return;
                 }
-                chats.approve(id, decision.trim(), &reason)
+                let card = match payload.get("id") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()) {
+                        Some(n) => Some(n),
+                        None => {
+                            write_error(
+                                w,
+                                400,
+                                "Invalid id".to_string(),
+                                "id is the number of the approval card the answer is for."
+                                    .to_string(),
+                                "Send the id of the card that is waiting.".to_string(),
+                            );
+                            return;
+                        }
+                    },
+                };
+                // A card that needs the owner's own answer is answered at
+                // the owner's Mac, not through the team front.
+                if r.via_front && owners_card(&chats.live(&row).pending) {
+                    write_error(
+                        w,
+                        403,
+                        "This approval is answered on the Mac that runs Hive".to_string(),
+                        "It lets an agent act on that Mac's screen, so the team front does not answer it."
+                            .to_string(),
+                        "Open the console on 127.0.0.1 on that Mac.".to_string(),
+                    );
+                    return;
+                }
+                chats.approve_card(id, card, decision.trim(), &reason)
             }
             "cancel" => chats.cancel(id),
             "archive" => chats.archive(id),
@@ -711,7 +745,7 @@ impl Handler {
                             write_json(
                                 w,
                                 200,
-                                json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats), "attached": attached}),
+                                json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats, r.via_front), "attached": attached}),
                             );
                         }
                         return;
@@ -752,7 +786,7 @@ impl Handler {
                     write_json(
                         w,
                         200,
-                        json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats)}),
+                        json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats, r.via_front)}),
                     );
                 }
             }
@@ -769,6 +803,19 @@ impl Handler {
         kind: &str,
         name: &str,
     ) {
+        // Before the session is looked up: the front learns nothing from
+        // the answer, not even whether there is such a picture.
+        if r.via_front && kind == "artifacts" && screenshot_name(name) {
+            write_error(
+                w,
+                403,
+                "Screenshots are shown on the Mac that runs Hive".to_string(),
+                "The picture is of that Mac's screen, so the team front does not serve it."
+                    .to_string(),
+                "Open the console on 127.0.0.1 on that Mac.".to_string(),
+            );
+            return;
+        }
         if self.chat_row(w, id).is_none() {
             return;
         }
@@ -870,20 +917,52 @@ impl Handler {
 /// merging its branch) and `pr`: where the pull request opened from its
 /// branch stands (`ProjectPrs::of`), null without one. The page groups by
 /// `pr` first and falls back to `waiting_to_land`.
+/// Whether the approval that waits needs the owner's own answer (a
+/// `computer` action under "ask first").
+fn owners_card(pending: &Option<hive_harness::conversation::Pending>) -> bool {
+    matches!(
+        pending,
+        Some(hive_harness::conversation::Pending::Approval { must_ask: true, .. })
+    )
+}
+
+/// `shot-NNNN.jpg`: a picture of the owner's screen in a session's files.
+fn screenshot_name(name: &str) -> bool {
+    name.strip_prefix("shot-")
+        .and_then(|rest| rest.strip_suffix(".jpg"))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A session's live state as JSON. Through the team front a card that
+/// needs the owner's own answer shows that it waits and what kind of
+/// action it is, and nothing of what is on the owner's screen: no text to
+/// be typed, no picture, no point on it.
+fn live_json(live: &hive_harness::conversation::Live, via_front: bool) -> Value {
+    let mut v = serde_json::to_value(live).unwrap_or(Value::Null);
+    if via_front
+        && owners_card(&live.pending)
+        && let Some(Value::Object(card)) = v.get_mut("pending")
+    {
+        card.insert("detail".to_string(), Value::String(String::new()));
+        card.remove("image");
+        card.remove("mark");
+        card.insert("local_only".to_string(), Value::Bool(true));
+    }
+    v
+}
+
 fn conversation_json(
     row: &Conversation,
     chats: &Manager,
     waiting_to_land: bool,
     reviewing: bool,
     pr: Value,
+    via_front: bool,
 ) -> Value {
     let live = chats.live(row);
     let mut v = serde_json::to_value(row).unwrap_or(Value::Null);
     if let Value::Object(map) = &mut v {
-        map.insert(
-            "live".to_string(),
-            serde_json::to_value(&live).unwrap_or(Value::Null),
-        );
+        map.insert("live".to_string(), live_json(&live, via_front));
         map.insert("waiting_to_land".to_string(), Value::Bool(waiting_to_land));
         map.insert("reviewing".to_string(), Value::Bool(reviewing));
         map.insert("pr".to_string(), pr);
@@ -896,6 +975,7 @@ fn conversation_json_one(
     store: Option<&hive_store::Store>,
     row: &Conversation,
     chats: &Manager,
+    via_front: bool,
 ) -> Value {
     let one = std::slice::from_ref(row);
     let waiting = chats.waiting_to_land(one);
@@ -908,6 +988,7 @@ fn conversation_json_one(
         store
             .map(|s| ProjectPrs::new(s).of(row))
             .unwrap_or(Value::Null),
+        via_front,
     )
 }
 
@@ -1151,6 +1232,82 @@ mod tests {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use std::time::Duration;
+
+    fn computer_card(must_ask: bool) -> hive_harness::conversation::Live {
+        hive_harness::conversation::Live {
+            status: "waiting".into(),
+            pending: Some(hive_harness::conversation::Pending::Approval {
+                id: 7,
+                tool: "computer".into(),
+                summary: "type 9 characters into Notes".into(),
+                detail: "Types this into Notes:\nmy secret".into(),
+                reason: "Computer use is set to ask, so every action waits for you.".into(),
+                always: "computer(type:com.apple.Notes)".into(),
+                image: "shot-0003.jpg".into(),
+                mark: Some(hive_harness::harness::Mark { x: 0.5, y: 0.25 }),
+                app_name: "Notes".into(),
+                must_ask,
+            }),
+            ..hive_harness::conversation::Live::default()
+        }
+    }
+
+    /// Through the team front the owner's card shows that it waits and
+    /// what kind of action it is, and nothing of the owner's screen; at
+    /// the owner's Mac, and for any other card, it is whole.
+    #[test]
+    fn the_front_sees_that_a_computer_card_waits_and_not_what_it_holds() {
+        let live = computer_card(true);
+        let at_the_mac = live_json(&live, false);
+        assert_eq!(
+            at_the_mac["pending"]["detail"],
+            "Types this into Notes:\nmy secret"
+        );
+        assert_eq!(at_the_mac["pending"]["image"], "shot-0003.jpg");
+        assert_eq!(at_the_mac["pending"].get("local_only"), None);
+
+        let remote = live_json(&live, true);
+        let card = &remote["pending"];
+        assert_eq!(card["local_only"], true);
+        assert_eq!(card["detail"], "");
+        assert_eq!(card.get("image"), None);
+        assert_eq!(card.get("mark"), None);
+        // What stays says nothing that was typed or shown.
+        assert_eq!(card["summary"], "type 9 characters into Notes");
+        assert_eq!(card["id"], 7);
+        assert_eq!(card["must_ask"], true);
+        assert!(!remote.to_string().contains("my secret"), "{remote}");
+        assert_eq!(remote["status"], "waiting");
+
+        // Any other approval is the team's to read and answer.
+        let other = live_json(&computer_card(false), true);
+        assert_eq!(
+            other["pending"]["detail"],
+            "Types this into Notes:\nmy secret"
+        );
+        assert_eq!(other["pending"].get("local_only"), None);
+        assert!(owners_card(&live.pending));
+        assert!(!owners_card(&computer_card(false).pending));
+        assert!(!owners_card(&None));
+    }
+
+    #[test]
+    fn a_screenshot_is_told_from_the_other_files_of_a_session() {
+        for name in ["shot-0001.jpg", "shot-1.jpg", "shot-4294967296.jpg"] {
+            assert!(screenshot_name(name), "{name}");
+        }
+        for name in [
+            "report.html",
+            "shot-.jpg",
+            "shot-0001.png",
+            "shot-0001.jpg.txt",
+            "after-shot-0001.jpg",
+            "shot-00a1.jpg",
+            "",
+        ] {
+            assert!(!screenshot_name(name), "{name}");
+        }
+    }
 
     fn fake_handler(
         store: &hive_store::Store,

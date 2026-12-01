@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { VERB, durationWords, eventDetailText, eventVerb } from "./event-words.ts";
+import { VERB, computerStopped, durationWords, eventDetailText, eventVerb, refusalWords } from "./event-words.ts";
 
 // The landing, review and runner events the Rust crates write (delivery.rs,
 // land.rs, landing_outcome.rs, review.rs, stage_budget.rs, awake.rs,
@@ -356,4 +356,73 @@ test("clearing repeated posts is not read as a new post", () => {
   assert.equal(eventVerb({ action: "post.remove.duplicates", subject: "x", detail: {} }), "removed repeated posts from the board");
   assert.equal(eventVerb({ action: "post.remove.duplicates", subject: "x", detail: { removed: 1 } }), "removed 1 repeated post from the board");
   assert.equal(eventVerb({ action: "post.remove.duplicates", subject: "x", detail: { removed: 3 } }), "removed 3 repeated posts from the board");
+});
+
+// computer.action (ADR-048, docs/design/computer-use.md 5.2): one event per
+// screenshot, click, keystroke or refusal of the computer tool.
+const computer = (detail) => ({ action: "computer.action", subject: "chat-20261018T095000-c0de42", detail: { project: "demo-app", conversation: "chat-20261018T095000-c0de42", ...detail } });
+
+test("a computer action reads as what the agent did, and where", () => {
+  const verb = (detail) => eventVerb(computer({ outcome: "ok", allowed_by: "approval", ...detail }));
+  assert.equal(verb({ action: "screenshot", app_name: "Safari, Notes" }), "took a screenshot of Safari, Notes");
+  assert.equal(verb({ action: "screenshot", app_names: ["Safari", "Notes"] }), "took a screenshot of Safari, Notes");
+  assert.equal(verb({ action: "screenshot" }), "took a screenshot");
+  assert.equal(verb({ action: "click", app: "com.apple.Safari", app_name: "Safari", x: 412, y: 233, button: "left" }), "clicked in Safari");
+  assert.equal(verb({ action: "type", app: "com.apple.Safari", app_name: "Safari", text: "robin@example.test", text_len: 18 }), "typed 18 characters into Safari");
+  assert.equal(verb({ action: "type", app_name: "Safari", text_len: 1 }), "typed 1 character into Safari");
+  // Without a length the (cut, redacted) text's own length stands in.
+  assert.equal(verb({ action: "type", app_name: "Safari", text: "hello" }), "typed 5 characters into Safari");
+  assert.equal(verb({ action: "key", app_name: "Safari", key: "cmd+l" }), "pressed cmd+l in Safari");
+  assert.equal(verb({ action: "scroll", app_name: "Safari", x: 412, y: 233 }), "scrolled in Safari");
+  assert.equal(verb({ action: "focus", app_name: "Safari" }), "brought Safari to the front");
+  // The bundle id stands in for a name the event does not carry.
+  assert.equal(verb({ action: "click", app: "com.apple.Safari" }), "clicked in com.apple.Safari");
+  assert.equal(verb({ action: "drag", app_name: "Safari" }), "used the computer in Safari");
+  assert.equal(eventVerb({ action: "computer.action", subject: "", detail: null }), "used the computer");
+});
+
+test("a denied or refused computer action says so", () => {
+  const verb = (detail) => eventVerb(computer(detail));
+  assert.equal(verb({ action: "click", app_name: "Safari", outcome: "denied" }), "was not allowed to click in Safari");
+  assert.equal(verb({ action: "type", app_name: "Safari", text_len: 18, outcome: "denied" }), "was not allowed to type 18 characters into Safari");
+  assert.equal(verb({ action: "screenshot", app_name: "Safari", outcome: "denied" }), "was not allowed to take a screenshot of Safari");
+  assert.equal(verb({ action: "key", app_name: "Safari", key: "cmd+l", outcome: "denied" }), "was not allowed to press cmd+l in Safari");
+  assert.equal(verb({ action: "click", app_name: "Safari", outcome: "refused", code: "outside" }), "was refused: the spot is outside the windows of the apps you picked");
+  assert.equal(verb({ action: "type", app_name: "Safari", outcome: "refused", code: "secure_input" }), "was refused: a password field has the keyboard");
+  assert.equal(verb({ action: "click", app_name: "Safari", outcome: "refused", code: "covered" }), "was refused: another app\u2019s window is in the way");
+  assert.equal(verb({ action: "click", outcome: "refused", code: "some_new_code" }), "was refused: some new code");
+  assert.equal(verb({ action: "click", outcome: "refused" }), "was refused: no reason was given");
+  assert.equal(computerStopped(computer({ action: "click", outcome: "refused", code: "outside" })), true);
+  assert.equal(computerStopped(computer({ action: "click", outcome: "denied" })), true);
+  assert.equal(computerStopped(computer({ action: "click", outcome: "ok" })), false);
+  assert.equal(computerStopped({ action: "job.done", detail: { outcome: "refused" } }), false);
+});
+
+test("every refusal code of the helper has words", () => {
+  const codes = ["bad_request", "unsupported", "no_gui", "locked", "not_granted_screen", "not_granted_accessibility", "not_consented", "consent_denied", "never_allowed", "app_not_allowed", "not_running", "no_screenshot", "outside", "covered", "console", "secure_input", "owner_active", "failed",
+    // The ones Hive adds beside the helper's.
+    "no_helper", "helper_gone", "cancelled", "stopped", "switched_off", "denied_by_rule", "blocked_by_hook"];
+  for (const code of codes) {
+    const words = refusalWords(code);
+    assert.ok(words.length > 8 && !words.includes("_"), code + ": " + words);
+    assert.notEqual(words, code.replace(/_/g, " "), code + " has no words of its own");
+  }
+});
+
+test("the owner's two buttons on the card read as sentences", () => {
+  assert.equal(eventVerb({ action: "computer.helper.setup", subject: "", detail: { ok: true } }), "set up the helper for computer use");
+  assert.equal(eventVerb({ action: "computer.permission.asked", subject: "screen", detail: { what: "screen", ok: true } }), "asked macOS for a permission for computer use");
+});
+
+test("a computer action's second line says how it was allowed", () => {
+  const detail = (d) => eventDetailText(computer(d));
+  assert.equal(detail({ action: "type", app_name: "Notes", outcome: "denied", code: "denied_by_rule" }), "A deny rule of yours forbids it");
+  assert.equal(detail({ action: "key", app_name: "Safari", outcome: "denied", code: "blocked_by_hook" }), "One of your hooks blocked it");
+  assert.equal(detail({ action: "click", app_name: "Safari", outcome: "denied" }), "You said no");
+  assert.equal(detail({ action: "screenshot", app_name: "Safari", outcome: "ok", allowed_by: "approval", shot: { file: "shot-0003.jpg", sha256: "ab", width: 1280, height: 800 } }), "shot-0003.jpg \u00b7 You approved it");
+  assert.equal(detail({ action: "type", app_name: "Safari", text: "robin@example.test", text_len: 18, outcome: "ok", allowed_by: "rule" }), "\u201crobin@example.test\u201d \u00b7 Allowed by your Always choice for the session");
+  assert.equal(detail({ action: "click", app_name: "Safari", outcome: "ok", allowed_by: "on" }), "Not asked: computer use is On");
+  assert.equal(detail({ action: "click", app_name: "Safari", outcome: "ok" }), "");
+  assert.equal(detail({ action: "click", app_name: "Safari", outcome: "refused", code: "outside" }), "It tried to click in Safari");
+  assert.equal(detail({ action: "click", app_name: "Safari", outcome: "denied" }), "You said no");
 });

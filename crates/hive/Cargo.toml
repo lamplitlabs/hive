@@ -38,6 +38,7 @@ hive-runner.workspace = true
 hive-tally.workspace = true
 hive-tasks.workspace = true
 hive-voice.workspace = true
+hive-computer.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 

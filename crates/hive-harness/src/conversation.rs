@@ -22,6 +22,7 @@
 //! which the hub serves beside the conversation.
 use crate::background::{Managed, fmt_dur};
 use crate::commands::{PrepareOpts, Prepared, add_agent_flags, prepare_agent_with};
+use crate::computer::ComputerDesk;
 use crate::harness::{
     Agent, Approval, ApprovalRequest, ChatReply, ChatRequest, EXIT_ENDED, KeepResult, Sink,
     SteerSlot, Step, StreamSink, Trajectory, Turn, Ui, trim_dangling_tool_calls,
@@ -275,7 +276,7 @@ fn now() -> String {
 }
 
 /// What the agent waits for from the owner.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Pending {
     Question {
@@ -295,11 +296,27 @@ pub enum Pending {
         detail: String,
         reason: String,
         always: String,
+        /// A picture of what the call is about: a file of the session's
+        /// artifacts (the newest screenshot, for the `computer` tool).
+        #[serde(skip_serializing_if = "String::is_empty")]
+        image: String,
+        /// Where on the picture the call would land, as fractions of its
+        /// width and height.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mark: Option<crate::harness::Mark>,
+        /// The app the call works in, by name.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        app_name: String,
+        /// The owner's own answer is needed: switching Auto on does not
+        /// give it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        must_ask: bool,
     },
 }
 
 impl Pending {
-    fn id(&self) -> u64 {
+    /// The number of this question or card, new for each one of a session.
+    pub fn id(&self) -> u64 {
         match self {
             Pending::Question { id, .. } | Pending::Approval { id, .. } => *id,
         }
@@ -804,7 +821,9 @@ impl Ui for WebUi {
     }
 
     fn approve(&mut self, req: &ApprovalRequest) -> Approval {
-        if self.shared.lock().auto {
+        // Auto answers for the owner, except where the owner's own answer
+        // is the point (computer use set to ask).
+        if self.shared.lock().auto && !req.must_ask {
             return Approval::Allow;
         }
         let id = self.next_id();
@@ -815,6 +834,10 @@ impl Ui for WebUi {
             detail: req.detail.clone(),
             reason: req.reason.clone(),
             always: req.always.clone(),
+            image: req.image.clone(),
+            mark: req.mark,
+            app_name: req.app_name.clone(),
+            must_ask: req.must_ask,
         };
         let note = format!(
             "waiting for your approval: {} {}",
@@ -1982,6 +2005,46 @@ impl Runtime {
         }
     }
 
+    /// Computer use for this session (the `computer` tool): the owner's
+    /// settings decide before every model call whether it is offered; the
+    /// helper starts with the first action and ends with the session.
+    fn computer_desk(&self, row: &Row, prepared: &Prepared) -> ComputerDesk {
+        let (provider, model) = (prepared.provider.clone(), prepared.model_name.clone());
+        let home = self.home.clone();
+        let stand_in = self.manager.upgrade().and_then(|m| m.desktop.clone());
+        let pretend = stand_in.is_some();
+        let open: crate::computer::Opener = match stand_in {
+            Some(open) => Box::new(move || open()),
+            None => Box::new(move || {
+                hive_computer::HelperDesktop::start_verified(&home)
+                    .map(|d| Box::new(d) as Box<dyn hive_computer::Desktop>)
+            }),
+        };
+        let desk = ComputerDesk::new(
+            self.store.clone(),
+            row.project.clone(),
+            row.id.clone(),
+            artifacts_dir(&self.home, &row.id),
+            // Offered only to a model the provider lists as taking images:
+            // a list that does not answer or does not name the model is a
+            // no, asked again a minute later.
+            Box::new(move || {
+                let cancel = CancelToken::new().with_timeout(Duration::from_secs(10));
+                provider
+                    .models(&cancel)
+                    .ok()
+                    .and_then(|models| models.into_iter().find(|m| m.id == model))
+                    .is_some_and(|m| m.vision)
+            }),
+            open,
+        );
+        if pretend {
+            desk.assume_supported()
+        } else {
+            desk
+        }
+    }
+
     /// The session's model when `images` is not empty and the provider's
     /// model list says that model cannot see (`Model.vision` false). None
     /// when there are no images, the model takes them, or the list does
@@ -2177,6 +2240,9 @@ impl Runtime {
             })));
             a.offer_finish(true);
             a.offer_chat(true);
+            if !row.project.is_empty() {
+                a.set_computer(self.computer_desk(&row, &prepared));
+            }
             let shared = self.shared.clone();
             a.set_stream(Box::new(LiveStream { shared }));
         }
@@ -2316,12 +2382,26 @@ impl Runtime {
         Ok(())
     }
 
-    fn approve(&self, decision: Approval) -> Result<()> {
+    /// Answers the approval that waits. `card` is the id of the card the
+    /// answer was given on: cards can follow each other within
+    /// milliseconds, and an answer meant for the last one must not decide
+    /// the next. A card that needs the owner's own answer takes no answer
+    /// without it.
+    fn approve(&self, card: Option<u64>, decision: Approval) -> Result<()> {
         let mut st = self.shared.lock();
-        let Some(Pending::Approval { id, .. }) = &st.pending else {
+        let Some(Pending::Approval { id, must_ask, .. }) = &st.pending else {
             bail!("the agent is not waiting for an approval");
         };
         let id = *id;
+        match card {
+            Some(card) if card != id => bail!(
+                "that approval was already answered; another one waits now\n  why: the answer names card {card} and card {id} is the one waiting.\n  fix: read the card that shows now, then answer it."
+            ),
+            None if *must_ask => bail!(
+                "this approval needs the id of the card it answers\n  why: every computer action has its own card, and they follow each other closely.\n  fix: send the id of the card with the decision."
+            ),
+            _ => {}
+        }
         st.answer = Some((id, Answer::Approval(decision)));
         st.pending = None;
         self.shared.bump(&mut st);
@@ -2331,7 +2411,13 @@ impl Runtime {
     fn set_auto(&self, on: bool) {
         let mut st = self.shared.lock();
         st.auto = on;
-        if on && let Some(Pending::Approval { id, .. }) = &st.pending {
+        if on
+            && let Some(Pending::Approval {
+                id,
+                must_ask: false,
+                ..
+            }) = &st.pending
+        {
             let id = *id;
             st.answer = Some((id, Answer::Approval(Approval::Allow)));
             st.pending = None;
@@ -2615,8 +2701,15 @@ pub struct ManagerInner {
     store: Store,
     provider: String,
     model: String,
+    /// A stand-in for the computer-use helper (tests); None starts the
+    /// real one.
+    desktop: Option<DesktopOpener>,
     runtimes: Mutex<BTreeMap<String, Arc<Runtime>>>,
 }
+
+/// Starts a desktop for the `computer` tool: the helper, or a stand-in.
+pub type DesktopOpener =
+    Arc<dyn Fn() -> hive_computer::Reply<Box<dyn hive_computer::Desktop>> + Send + Sync>;
 
 impl std::ops::Deref for Manager {
     type Target = ManagerInner;
@@ -2674,9 +2767,19 @@ impl Manager {
                 store,
                 provider: String::new(),
                 model: String::new(),
+                desktop: None,
                 runtimes: Mutex::new(BTreeMap::new()),
             }),
         }
+    }
+
+    /// Gives every conversation a stand-in for the computer-use helper
+    /// (tests). Call it before the first conversation runs.
+    pub fn with_desktop(mut self, open: DesktopOpener) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("with_desktop is called before any conversation runs")
+            .desktop = Some(open);
+        self
     }
 
     fn from_inner(inner: Arc<ManagerInner>) -> Self {
@@ -3397,6 +3500,18 @@ impl Manager {
     /// The owner's decision on the call the agent wants to make:
     /// `allow`, `always` or `deny` (with a reason to pass on).
     pub fn approve(&self, id: &str, decision: &str, reason: &str) -> Result<()> {
+        self.approve_card(id, None, decision, reason)
+    }
+
+    /// [`Manager::approve`] for the card with this id: refused when another
+    /// card is the one that waits.
+    pub fn approve_card(
+        &self,
+        id: &str,
+        card: Option<u64>,
+        decision: &str,
+        reason: &str,
+    ) -> Result<()> {
         let decision = match decision {
             "allow" | "yes" => Approval::Allow,
             "always" | "all" => Approval::Always,
@@ -3406,7 +3521,7 @@ impl Manager {
         let rt = self
             .running(id)
             .ok_or_else(|| anyhow!("the agent is not waiting for an approval"))?;
-        rt.approve(decision)
+        rt.approve(card, decision)
     }
 
     pub fn cancel(&self, id: &str) -> Result<()> {
@@ -4695,6 +4810,36 @@ mod tests {
         path
     }
 
+    /// A fake script whose sessions each play the list of their own depth:
+    /// the first for the top-level session, the second for its
+    /// sub-sessions, the third for theirs. One script serves every session
+    /// of a test, and each session's replies are its own, so a test can
+    /// assert the exact replies of each one.
+    fn depth_script(home: &Path, levels: serde_json::Value) -> PathBuf {
+        let path = home.join("depth-script.json");
+        std::fs::write(&path, json!({"by_depth": levels}).to_string()).expect("script");
+        path
+    }
+
+    /// The assistant replies in conversation `id`, in transcript order.
+    fn replies_of(s: &Store, id: &str) -> Vec<String> {
+        s.chat_messages(id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.role == "assistant")
+            .map(|x| x.content)
+            .collect()
+    }
+
+    /// A shell command that waits (up to 20 s) for `file` to appear in the
+    /// workspace: a scripted step that holds one session until another
+    /// has reached a point, so sessions run in one order every time.
+    fn wait_for_file(file: &str) -> String {
+        format!(
+            "for i in $(seq 400); do [ -f {file} ] && exit 0; sleep 0.05; done; echo {file} never came; exit 1"
+        )
+    }
+
     /// Waits until the conversation is at rest: idle, ended or closed,
     /// nothing queued.
     fn wait_settled(m: &Manager, id: &str) {
@@ -5924,6 +6069,170 @@ mod tests {
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// Computer use in a hub session, end to end over a stand-in for the
+    /// helper: the tool is offered to a model that sees, every action
+    /// under `ask` is a card the owner answers - Auto does not - with the
+    /// newest screenshot and the spot, and the steps and the picture land
+    /// where the console reads them (docs/design/computer-use.md 5.2).
+    #[test]
+    fn a_computer_action_waits_for_the_owner_even_on_auto() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        project_repo(home.path(), &s, "demo");
+        s.set_setting("human", hive_store::COMPUTER_USE_SETTING, "ask")
+            .unwrap();
+        s.set_setting(
+            "human",
+            hive_store::COMPUTER_USE_ALLOW_SETTING,
+            "demo=com.apple.Safari",
+        )
+        .unwrap();
+        let model = json!({
+            "id": "fake-1", "name": "Fake 1", "vendor": "fake", "chat": true,
+            "tool_calls": true, "vision": true, "premium": 0.0, "preview": false,
+            "context_window": 128000, "max_output": 0, "default": true
+        });
+        let path = home.path().join("script.json");
+        std::fs::write(
+            &path,
+            json!({"models": [model], "replies": [
+                {"tool": "computer", "args": {"action": "screenshot"}},
+                {"tool": "computer", "args": {"action": "click", "x": 640, "y": 400}},
+                {"content": "Clicked."}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &path) };
+        let fake = hive_computer::FakeDesktop::new();
+        let stand_in = fake.clone();
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1")
+            .with_desktop(Arc::new(move || {
+                Ok(Box::new(stand_in.clone()) as Box<dyn hive_computer::Desktop>)
+            }));
+        // Auto is on from the start.
+        let row = m
+            .create("look", "demo", true, "open the page", "owner")
+            .expect("create");
+
+        let first = wait_pending(&m, &row.id);
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            json!({
+                "kind": "approval", "id": 1, "tool": "computer",
+                "summary": "take a screenshot of Safari",
+                "detail": "A picture of the windows of Safari; the rest of the screen is left blank. It is saved in this session's files and sent to the model.",
+                "reason": "Computer use is set to ask, so every action waits for you.",
+                "always": "computer(screenshot)",
+                "must_ask": true
+            })
+        );
+        assert!(fake.calls().iter().all(|c| !c.starts_with("screenshot")));
+        // Switching Auto on again does not answer it either.
+        m.set_auto_approve(&row.id, true).unwrap();
+        assert_eq!(wait_pending(&m, &row.id), first);
+        // The owner's card takes an answer that names it, and no other.
+        let words = m.approve(&row.id, "allow", "").unwrap_err().to_string();
+        assert!(words.contains("needs the id of the card"), "{words}");
+        let words = m
+            .approve_card(&row.id, Some(first.id() + 7), "allow", "")
+            .unwrap_err()
+            .to_string();
+        assert!(words.contains("already answered"), "{words}");
+        assert_eq!(
+            wait_pending(&m, &row.id),
+            first,
+            "a wrong answer decided the card"
+        );
+        assert!(fake.calls().iter().all(|c| !c.starts_with("screenshot")));
+        m.approve_card(&row.id, Some(first.id()), "allow", "")
+            .unwrap();
+
+        let second = loop {
+            match wait_pending(&m, &row.id) {
+                p if p == first => thread::sleep(Duration::from_millis(25)),
+                p => break p,
+            }
+        };
+        let card = serde_json::to_value(&second).unwrap();
+        assert_eq!(card["summary"], "click left at 640,400 in Safari");
+        assert_eq!(card["always"], "computer(click:com.apple.Safari)");
+        assert_eq!(card["image"], "shot-0001.jpg");
+        assert_eq!(card["mark"], json!({"x": 0.5, "y": 0.5}));
+        assert_eq!(card["app_name"], "Safari");
+        assert_eq!(card["must_ask"], true);
+        // The answer to the first card, sent again (a double click, a
+        // second tab), does not decide the second.
+        assert!(
+            m.approve_card(&row.id, Some(first.id()), "allow", "")
+                .is_err()
+        );
+        assert!(fake.calls().iter().all(|c| !c.starts_with("click")));
+        m.approve_card(&row.id, Some(second.id()), "allow", "")
+            .unwrap();
+        let row = wait_idle(&m, &row.id);
+
+        assert_eq!(
+            fake.calls()
+                .into_iter()
+                .filter(|c| !c.starts_with("consent") && !c.starts_with("probe"))
+                .collect::<Vec<_>>(),
+            ["screenshot 1280", "click left 640,400"]
+        );
+        // The picture is one of the session's files ...
+        assert!(
+            m.artifacts(&row.id)
+                .iter()
+                .any(|a| a.name == "shot-0001.jpg"),
+            "{:?}",
+            m.artifacts(&row.id)
+        );
+        // ... and the steps are in the store as the console reads them.
+        let steps: Vec<_> = s
+            .harness_steps(&row.session_id, -1)
+            .unwrap()
+            .into_iter()
+            .filter(|st| st.kind == "computer")
+            .map(|st| (st.command, st.content, st.exit_code, st.image))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (
+                    "screenshot".to_string(),
+                    "screenshot 1280x800 of Safari; frontmost Safari; saved as shot-0001.jpg"
+                        .to_string(),
+                    Some(0),
+                    "shot-0001.jpg".to_string()
+                ),
+                (
+                    "click left 640,400 · Safari".to_string(),
+                    "clicked left at 640,400 in Safari".to_string(),
+                    Some(0),
+                    String::new()
+                ),
+            ]
+        );
+        let said = transcript(&s, &row.id);
+        assert!(
+            said.contains(&("assistant".to_string(), "Clicked.".to_string())),
+            "{said:?}"
+        );
+        // Closing the session ends the helper, and the consent with it.
+        m.archive(&row.id).unwrap();
+        for _ in 0..200 {
+            if fake.with(|f| f.stopped) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(fake.with(|f| f.stopped && f.consent.is_none()));
+    }
+
     #[test]
     fn approvals_park_when_auto_is_off_and_pass_when_on() {
         let _env = hive_testutil::env_lock();
@@ -6914,39 +7223,6 @@ mod tests {
         );
     }
 
-    /// Waits until `id` has run a turn on message `n` (an assistant reply
-    /// after it) and settled: idle, ended or closed, nothing queued, the
-    /// row caught up. Closed counts: a turn on a report may end with the
-    /// agent's finish, and which turn that is depends on how reports
-    /// queued behind a turn were joined.
-    fn wait_turn_after(m: &Manager, id: &str, n: i64) -> Row {
-        for _ in 0..400 {
-            let row = m.row(id).expect("row");
-            let live = m.live(&row);
-            let replied = m
-                .store
-                .chat_messages(id, n)
-                .unwrap()
-                .iter()
-                .any(|x| x.role == "assistant");
-            if replied
-                && ["idle", "ended", "closed"].contains(&live.status.as_str())
-                && live.queued.is_empty()
-                && stored_as_live(m, &row, &live)
-            {
-                return row;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        let row = m.row(id).expect("row");
-        panic!(
-            "conversation {id} never settled after a turn on message {n}: it stands {} (stored {}): {:#?}",
-            m.live(&row).status,
-            row.status,
-            m.store.chat_messages(id, 0).unwrap()
-        );
-    }
-
     fn transcript(s: &Store, id: &str) -> Vec<(String, String)> {
         s.chat_messages(id, 0)
             .unwrap()
@@ -7104,26 +7380,26 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let script = depth_script(
+            home.path(),
+            json!([
+                [
+                    {"content": "Planned."},
+                    {"content": "Read the first reply."},
+                    {"content": "Read the second reply."}
+                ],
+                [
+                    {"tool": "bash", "args": {"command": "sleep 1", "description": "Wait for the build"}},
+                    {"content": "Done, README included."},
+                    {"content": "Second turn."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        let child_script = script(
-            home.path(),
-            json!([
-                {"tool": "bash", "args": {"command": "sleep 1", "description": "Wait for the build"}},
-                {"content": "Done, README included."},
-                {"content": "Second turn."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Docs", "Check the docs.")
             .expect("child")
@@ -7239,7 +7515,30 @@ mod tests {
         );
         assert!(msgs[3].extra.get("steered").is_none(), "{:?}", msgs[3]);
         wait_settled(&m, &cid);
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 3 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         wait_settled(&m, &pid);
+        // The parent read each reply in a turn of its own, in order.
+        assert_eq!(
+            replies_of(&s, &pid),
+            [
+                "Planned.",
+                "Read the first reply.",
+                "Read the second reply."
+            ]
+        );
+        let reports: Vec<String> = s
+            .chat_messages(&pid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.extra["report"]["child"] == cid.as_str())
+            .map(|x| x.content)
+            .collect();
+        assert_eq!(reports, ["Done, README included.", "Second turn."]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7253,25 +7552,21 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let script = depth_script(
+            home.path(),
+            json!([
+                [{"content": "Planned."}, {"content": "Read the soak."}],
+                [
+                    {"tool": "bash", "args": {"command": "sleep 2", "description": "Run the long soak"}},
+                    {"content": "Soaked."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        let child_script = script(
-            home.path(),
-            json!([
-                {"tool": "bash", "args": {"command": "sleep 2", "description": "Run the long soak"}},
-                {"content": "Soaked."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Soak", "Run the soak.")
             .expect("child")
@@ -7293,7 +7588,15 @@ mod tests {
         let read = m.read_children(&pid, &cid).unwrap();
         assert!(!read.contains("last step "), "{read}");
         assert!(read.contains("[agent] Soaked."), "{read}");
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         wait_settled(&m, &pid);
+        assert_eq!(replies_of(&s, &pid), ["Planned.", "Read the soak."]);
+        assert_eq!(replies_of(&s, &cid), ["Soaked."]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7309,26 +7612,22 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let script = depth_script(
+            home.path(),
+            json!([
+                [{"content": "Planned."}, {"content": "Read the reopened reply."}],
+                [
+                    {"tool": "bash", "args": {"command": "sleep 300", "background": true, "wait": 0, "description": "Start the server"}},
+                    {"tool": "bash", "args": {"command": "sleep 30", "description": "Wait on the server"}},
+                    {"content": "Never said."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        let child_script = script(
-            home.path(),
-            json!([
-                {"tool": "bash", "args": {"command": "sleep 300", "background": true, "wait": 0, "description": "Start the server"}},
-                {"tool": "bash", "args": {"command": "sleep 30", "description": "Wait on the server"}},
-                {"content": "Never said."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Server", "Run the server.")
             .expect("child")
@@ -7406,8 +7705,11 @@ mod tests {
             "a second stop is a no-op"
         );
 
-        // A send reopens it.
-        let again = script(home.path(), json!([{"content": "Reopened."}]));
+        // A send reopens it, in a new session that plays its own list.
+        let again = depth_script(
+            home.path(),
+            json!([[{"content": "Not the parent's."}], [{"content": "Reopened."}]]),
+        );
         unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &again) };
         assert!(!m.send_from_parent(&cid, &pid, "Start over.").expect("send"));
         wait_note(&s, &pid, |x| {
@@ -7418,7 +7720,20 @@ mod tests {
             "Reopened."
         );
         wait_settled(&m, &cid);
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         wait_settled(&m, &pid);
+        // The parent's session kept its own list: one reply to its owner,
+        // one to the reopened child's report, and nothing for the stop.
+        assert_eq!(
+            replies_of(&s, &pid),
+            ["Planned.", "Read the reopened reply."]
+        );
+        assert_eq!(replies_of(&s, &cid), ["Reopened."]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7780,12 +8095,16 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let script = script(
+        let script = depth_script(
             home.path(),
             json!([
-                {"tool": "chat", "args": {"action": "start", "title": "Part", "text": "Do the part."}},
-                {"tool": "finish", "args": {"summary": "Too early."}},
-                {"content": "Waiting for the part."}
+                [
+                    {"tool": "chat", "args": {"action": "start", "title": "Part", "text": "Do the part."}},
+                    {"tool": "finish", "args": {"summary": "Too early."}},
+                    {"content": "Waiting for the part."},
+                    {"content": "Read the part."}
+                ],
+                [{"content": "Part done."}]
             ]),
         );
         unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
@@ -7815,40 +8134,75 @@ mod tests {
             refused,
             "the parent's finish was refused while {cid} was open"
         );
+        // The parent ended its turn and read the part's reply in the next.
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        wait_settled(&m, &pid);
+        assert_eq!(
+            replies_of(&s, &pid),
+            ["Waiting for the part.", "Read the part."]
+        );
+        assert_eq!(replies_of(&s, &cid), ["Part done."]);
+        assert_eq!(m.row(&cid).unwrap().status, "idle", "the part stays open");
+        thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
     /// The chat tool starts a sub-conversation in the parent's workspace,
-    /// the sub-conversation's finish comes back to the parent as a report
-    /// (a note from it that runs a turn there, reopening the finished
-    /// parent), and the third level down is refused. Every session replays
-    /// the one script, so the parent's `chat start` cascades: parent,
-    /// child, grandchild - whose own start is the refused one.
+    /// the sub-conversation's reply and finish come back to the parent as
+    /// reports (each runs a turn there, the last one reopening the
+    /// finished parent), and the third level down is refused. Each session
+    /// plays the script of its own depth, and files in the shared
+    /// workspace hold the grandchild until the parent has read the child's
+    /// first reply, so the sessions run in one order every time: parent
+    /// starts child; child starts grandchild and replies; parent reads the
+    /// reply; grandchild's start is refused and it finishes; child
+    /// finishes; parent finishes.
     #[test]
     fn a_sub_conversation_reports_to_its_parent_and_stops_two_levels_down() {
         let _env = hive_testutil::env_lock();
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let script = script(
-            home.path(),
-            json!([
-                {"tool": "chat", "args": {"action": "start", "title": "Docs check", "text": "Check that the docs match the code."}},
-                {"tool": "finish", "args": {"summary": "Started the docs check."}},
-                {"content": "Waiting on it."},
-                {"tool": "finish", "args": {"summary": "Docs checked."}},
-                {"content": "Done here."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let path = home.path().join("script.json");
+        let parent_script = json!([
+            {"tool": "chat", "args": {"action": "start", "title": "Docs check", "text": "Check that the docs match the code."}},
+            {"content": "Started the docs check."},
+            {"command": "touch parent-read-the-reply"},
+            {"content": "Waiting on it."},
+            {"tool": "finish", "args": {"summary": "Docs checked."}},
+            {"content": "Done here."},
+            {"content": "Noted."}
+        ]);
+        let child_script = json!([
+            {"tool": "chat", "args": {"action": "start", "title": "Deeper check", "text": "Check the examples too."}},
+            {"content": "Started the examples check."},
+            {"tool": "finish", "args": {"summary": "Docs match the code."}},
+            {"content": "Nothing left to check."},
+            {"content": "The README matches too."}
+        ]);
+        let grandchild_script = json!([
+            {"command": wait_for_file("parent-read-the-reply")},
+            {"tool": "chat", "args": {"action": "start", "title": "Too deep", "text": "Never runs."}},
+            {"tool": "finish", "args": {"summary": "Examples checked."}},
+            {"content": "All examples run."}
+        ]);
+        std::fs::write(
+            &path,
+            json!({"by_depth": [parent_script, child_script, grandchild_script]}).to_string(),
+        )
+        .expect("script");
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &path) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let parent = m
             .create("", "", true, "ship the feature", "owner")
             .expect("create");
         let pid = parent.id.clone();
-        let parent = wait_status(&m, &pid, &["closed", "idle"]);
-        assert!(!parent.cwd.is_empty(), "the parent works in scratch space");
 
         // The child: the parent's row, inherited.
         let started = wait_note(&s, &pid, |x| x.get("child").is_some());
@@ -7858,6 +8212,8 @@ mod tests {
         assert_eq!(child.parent, pid);
         assert_eq!(child.created_by, pid);
         assert_eq!(child.title, "Docs check");
+        let parent = m.row(&pid).expect("parent row");
+        assert!(!parent.cwd.is_empty(), "the parent works in scratch space");
         assert_eq!(
             child.cwd, parent.cwd,
             "a sub-conversation shares its parent's workspace"
@@ -7871,59 +8227,71 @@ mod tests {
         assert_eq!(brief.role, "user");
         assert_eq!(brief.content, "Check that the docs match the code.");
 
-        // The child's finish reaches the parent as a report, and the
-        // parent (finished by then) runs a turn on it.
-        let report = wait_note(&s, &pid, |x| x["report"]["kind"] == REPORT_FINISHED);
-        assert_eq!(report.extra["report"]["child"], cid);
-        assert_eq!(report.extra["report"]["title"], "Docs check");
-        // Every session replays the one script, so the child's report
-        // depends on a race: when its grandchild closed before the child's
-        // first finish, that finish is accepted and the next scripted reply
-        // ("Waiting on it.") closes it; otherwise the finish is refused and
-        // the second one closes with "Done here.". Both are correct.
-        assert!(
-            (report.content.starts_with("Docs checked.") && report.content.contains("Done here."))
-                || (report.content.starts_with("Started the docs check.")
-                    && report.content.contains("Waiting on it.")),
-            "{}",
-            report.content
-        );
-        // The parent runs a turn on the report and settles. Where it
-        // settles depends on the same race: a report that arrives alone
-        // (the child's reply while the child is still open) gets a refused
-        // finish and leaves the parent idle; reports that queued behind
-        // the parent's turn arrive together in one turn, by then the child
-        // is closed, so the parent's scripted finish is accepted and it
-        // closes - without ever showing "idle". Both are correct; what
-        // they share is a reply after the report and a parent at rest.
-        let parent = wait_turn_after(&m, &pid, report.n);
-        assert!(
-            ["idle", "closed"].contains(&parent.status.as_str()),
-            "the parent took the report up and settled: {}",
-            parent.status
+        // The child's reply reaches the parent as a report, then its
+        // finish does: two reports, in that order, each read in a turn of
+        // its own, the second reopening the parent, which finishes on it
+        // now that its child is closed.
+        let parent = wait_status(&m, &pid, &["closed"]);
+        let reports: Vec<_> = s
+            .chat_messages(&pid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.extra.get("report").is_some())
+            .collect();
+        let got: Vec<(&str, &str, &str, &str)> = reports
+            .iter()
+            .map(|x| {
+                (
+                    x.extra["report"]["kind"].as_str().unwrap_or_default(),
+                    x.extra["report"]["child"].as_str().unwrap_or_default(),
+                    x.extra["report"]["title"].as_str().unwrap_or_default(),
+                    x.content.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    REPORT_REPLIED,
+                    cid.as_str(),
+                    "Docs check",
+                    "Started the examples check."
+                ),
+                (
+                    REPORT_FINISHED,
+                    cid.as_str(),
+                    "Docs check",
+                    "Docs match the code.\n\nNothing left to check."
+                ),
+            ]
         );
         let msgs = s.chat_messages(&pid, 0).unwrap();
-        let after = msgs.iter().position(|x| x.n == report.n).unwrap();
-        assert!(
-            msgs[after + 1..].iter().any(|x| x.role == "assistant"),
-            "the parent's agent took the report up: {msgs:#?}"
+        let replies: Vec<&str> = msgs
+            .iter()
+            .filter(|x| x.role == "assistant")
+            .map(|x| x.content.as_str())
+            .collect();
+        assert_eq!(
+            replies,
+            ["Started the docs check.", "Waiting on it.", "Done here."],
+            "{msgs:#?}"
         );
-        if parent.status == "closed" {
-            // The finish came in the turn on the report, once its child
-            // had closed: the closing note follows the report.
-            assert!(
-                msgs[after + 1..]
-                    .iter()
-                    .any(|x| x.extra.get("closed").is_some()),
-                "the parent closed after reading the report: {msgs:#?}"
-            );
-        }
+        let last_report = msgs.iter().position(|x| x.n == reports[1].n).unwrap();
+        assert!(
+            msgs[last_report + 1..]
+                .iter()
+                .any(|x| x.extra.get("closed").is_some()),
+            "the parent closed after reading the report: {msgs:#?}"
+        );
+        assert_eq!(parent.status, "closed");
 
         // The grandchild: started by the child (one level down is fine),
         // refused its own start (two levels down).
         let g_started = wait_note(&s, &cid, |x| x.get("child").is_some());
         let gid = g_started.extra["child"].as_str().unwrap().to_string();
-        let grandchild = wait_status(&m, &gid, &["closed", "idle"]);
+        assert_eq!(g_started.content, "Started sub-session: Deeper check");
+        let grandchild = wait_status(&m, &gid, &["closed"]);
         assert_eq!(grandchild.parent, cid);
         assert_eq!(s.chat_depth(&gid).unwrap(), 2);
         assert!(s.chat_children(&gid, false).unwrap().is_empty());
@@ -7934,8 +8302,21 @@ mod tests {
                 .any(|st| st.content.contains("levels deep at most")),
             "{steps:#?}"
         );
-        // The grandchild's finish reaches the child.
-        wait_note(&s, &cid, |x| x["report"]["child"] == gid);
+        // The grandchild's finish reaches the child, which finished on it.
+        let g_report = wait_note(&s, &cid, |x| x["report"]["child"] == gid);
+        assert_eq!(g_report.extra["report"]["kind"], REPORT_FINISHED);
+        assert_eq!(g_report.content, "Examples checked.\n\nAll examples run.");
+        let child_replies: Vec<String> = s
+            .chat_messages(&cid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.role == "assistant")
+            .map(|x| x.content)
+            .collect();
+        assert_eq!(
+            child_replies,
+            ["Started the examples check.", "Nothing left to check."]
+        );
 
         // The parent's agent steers the child: a note from the parent in
         // the child's transcript, a turn there, and its reply back.
@@ -7948,9 +8329,10 @@ mod tests {
         let steer = wait_note(&s, &cid, |x| x["from"] == pid);
         assert_eq!(steer.content, "Also check the README.");
         wait_idle(&m, &cid);
-        wait_note_after(&s, &pid, before, |x| {
+        let steered = wait_note_after(&s, &pid, before, |x| {
             x["report"]["kind"] == REPORT_REPLIED && x["report"]["child"] == cid
         });
+        assert_eq!(steered.content, "The README matches too.");
         let listing = m.read_children(&pid, "").unwrap();
         assert!(
             listing.contains(&cid) && listing.contains("Docs check"),
@@ -7960,6 +8342,14 @@ mod tests {
         assert!(one.contains("[you] Also check the README."), "{one}");
         assert!(m.read_children(&pid, &gid).is_err(), "not this one's child");
         wait_idle(&m, &pid);
+        let last = s.chat_messages(&pid, steered.n).unwrap();
+        assert_eq!(
+            last.iter()
+                .filter(|x| x.role == "assistant")
+                .map(|x| x.content.as_str())
+                .collect::<Vec<_>>(),
+            ["Noted."]
+        );
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7976,24 +8366,24 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        // The parent answers every report with a line.
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        // The parent answers its owner, then each report with its own
+        // line; the child works long enough to be cancelled, then answers.
+        let script = depth_script(
+            home.path(),
+            json!([
+                [
+                    {"content": "Planned."},
+                    {"content": "Noted the stop."},
+                    {"content": "Noted the reply."}
+                ],
+                [{"command": "sleep 5"}, {"content": "Carried on."}]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        // The child works long enough to be cancelled, then answers.
-        let child_script = script(
-            home.path(),
-            json!([{"command": "sleep 5"}, {"content": "Carried on."}]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Long check", "Run the long check.")
             .expect("child")
@@ -8068,7 +8458,26 @@ mod tests {
             msgs.iter().filter(|x| x.content == CANCELLED_LINE).count(),
             1
         );
+        assert_eq!(
+            replies_of(&s, &cid),
+            ["Carried on."],
+            "the cancelled turn said nothing"
+        );
         wait_settled(&m, &pid);
+        // The parent read the stop report, then the reply, each in a turn
+        // of its own, in that order.
+        assert_eq!(
+            replies_of(&s, &pid),
+            ["Planned.", "Noted the stop.", "Noted the reply."]
+        );
+        let kinds: Vec<Value> = s
+            .chat_messages(&pid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.extra["report"]["child"] == cid.as_str())
+            .map(|x| x.extra["report"]["kind"].clone())
+            .collect();
+        assert_eq!(kinds, [REPORT_STOPPED, REPORT_REPLIED]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }

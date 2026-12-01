@@ -8,6 +8,11 @@ use crate::compact::{
     apply_compaction, compaction_cut, estimate_request_bytes, over_request_budget,
     render_transcript, should_compact, summary_request,
 };
+use crate::computer::{
+    BLOCKED_BY_HOOK, COMPUTER_TOOL, ComputerAction, ComputerDesk, DENIED_BY_RULE, Planned,
+    SCREENSHOT_NOTE, always_rule, computer_tool, is_screenshot_note,
+    subject_of as computer_subject_of, subject_of_action as computer_subject_of_action,
+};
 use crate::fetch::{
     FETCH_BYTE_LIMIT, FETCH_TIMEOUT, FETCH_TOOL, FetchPolicy, fetch, fetch_tool, url_host,
 };
@@ -444,6 +449,10 @@ pub enum StepKind {
     Task,
     /// A `web_search` tool call.
     Search,
+    /// A `computer` tool call: a screenshot, a click, a keystroke on the
+    /// owner's screen, or its refusal. It carries its own result; no
+    /// observation step follows it.
+    Computer,
     Observation,
     Note,
     FormatRetry,
@@ -501,6 +510,7 @@ impl std::fmt::Display for StepKind {
             Self::Memory => "memory",
             Self::Task => "task",
             Self::Search => "search",
+            Self::Computer => "computer",
             Self::Observation => "observation",
             Self::Note => "note",
             Self::FormatRetry => "format_retry",
@@ -540,6 +550,10 @@ pub struct Step {
     /// How deep the step is: 0 for the run itself, 1 for a subagent's step.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub depth: u8,
+    /// The picture the step made, as a file name in the session's
+    /// artifacts folder (a `computer` screenshot); empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image: String,
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -562,6 +576,7 @@ impl Default for Step {
             finish_reason: None,
             choices: None,
             depth: 0,
+            image: String::new(),
         }
     }
 }
@@ -799,6 +814,8 @@ pub struct Agent {
     /// What the call being run is about - the command, the paths, the
     /// host, the arguments - for the allow rules at approval time.
     current_subjects: Vec<String>,
+    /// Computer use (the `computer` tool), where a hub session has it.
+    computer: Option<ComputerDesk>,
     /// The person at the keyboard of an interactive session: approves the
     /// calls that change things and answers the `question` tool. None in
     /// a job.
@@ -949,7 +966,7 @@ pub enum ChatRequest {
 
 /// A call the model wants to make that changes the checkout or leaves the
 /// machine, shown to the user before it runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ApprovalRequest {
     /// The tool: `bash`, `edit`, `write`, or an MCP tool's name.
     pub tool: String,
@@ -963,6 +980,24 @@ pub struct ApprovalRequest {
     /// The permission rule `Approval::Always` would add, so the prompt can
     /// show it: `bash(git commit *)`, `edit`, `fetch(docs.rs)`.
     pub always: String,
+    /// A picture that shows what the call is about, as a file name in the
+    /// session's artifacts folder (the newest screenshot, for a `computer`
+    /// call); empty for none.
+    pub image: String,
+    /// Where on `image` the call would land (a click, a scroll).
+    pub mark: Option<Mark>,
+    /// The name of the app the call works in (`computer`); empty otherwise.
+    pub app_name: String,
+    /// The owner's own answer is needed: a session on Auto still shows
+    /// this one (`computer` under `owner.computer_use = ask`).
+    pub must_ask: bool,
+}
+
+/// A point of a picture, as fractions of its width and height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1348,6 +1383,7 @@ pub fn new_shared(
         procs: Procs::default(),
         permissions: Rules::new(),
         current_subjects: Vec::new(),
+        computer: None,
         ui: None,
         finish_tool: false,
         chat_tool: false,
@@ -1417,6 +1453,23 @@ impl Agent {
     /// The board the run files on, if it has one.
     pub fn tasks(&self) -> Option<&TaskDesk> {
         self.tasks.as_ref()
+    }
+
+    /// Gives the session computer use: the `computer` tool is offered while
+    /// the owner's settings allow it ([`Agent::offers_computer`]).
+    pub fn set_computer(&mut self, desk: ComputerDesk) {
+        self.computer = Some(desk);
+    }
+
+    /// Whether the `computer` tool is offered, read again before every
+    /// model call: an owner is there to ask (an interactive session, not a
+    /// helper), the run may change things, it is not in lockdown, and the
+    /// owner's settings, the project and the model allow it.
+    pub fn offers_computer(&self) -> bool {
+        self.offers_question()
+            && !self.cfg.read_only
+            && !self.locked_down()
+            && self.computer.as_ref().is_some_and(ComputerDesk::offered)
     }
 
     /// Whether the `task` tool is offered: the run has a board and is the
@@ -1830,6 +1883,11 @@ impl Agent {
         if self.offers_web_search() {
             out.push(web_search_tool(&self.web_search));
         }
+        if self.offers_computer()
+            && let Some(desk) = &self.computer
+        {
+            out.push(computer_tool(&desk.apps()));
+        }
         if self.offers_subagents() {
             out.push(subagent_tool(&self.agents));
         }
@@ -1879,6 +1937,9 @@ impl Agent {
         }
         if self.offers_web_search() {
             out.push(WEB_SEARCH_TOOL.to_string());
+        }
+        if self.offers_computer() {
+            out.push(COMPUTER_TOOL.to_string());
         }
         if self.offers_subagents() {
             out.push(SUBAGENT_TOOL.to_string());
@@ -2987,24 +3048,59 @@ impl Agent {
             outcomes[i] = Some(ToolOutcome::clean(text));
         }
         let mut all_clean = true;
+        let mut pictures: Vec<(String, ImageContent)> = Vec::new();
         for (i, call) in calls.iter().enumerate() {
-            let outcome = match (outcomes[i].take(), invalid[i].take()) {
+            let mut outcome = match (outcomes[i].take(), invalid[i].take()) {
                 (Some(o), _) => o,
                 (None, Some(text)) => self.tool_error(text),
                 (None, None) => self.dispatch_tool_call(cancel, call),
             };
             self.msgs.push(tool_message(call, &outcome.text));
+            pictures.append(&mut outcome.images);
             if !outcome.clean {
                 all_clean = false;
             }
             if outcome.submitted {
+                self.push_pictures(pictures);
                 return (true, true, outcome.submission, false);
             }
             if self.fatal.is_some() {
                 break;
             }
         }
+        self.push_pictures(pictures);
         (all_clean, false, String::new(), false)
+    }
+
+    /// Hands the reply's pictures to the model: one user message each,
+    /// after every tool result of the reply (a result must follow its
+    /// call, and carries text only). Only the newest picture keeps its
+    /// bytes: an older screenshot becomes one line naming its file, so a
+    /// session that looks at the screen often does not carry every look
+    /// in every request.
+    fn push_pictures(&mut self, pictures: Vec<(String, ImageContent)>) {
+        // Every call of the reply has run: a screenshot among them is seen
+        // by the model in its next reply, and may be clicked on from then.
+        if let Some(desk) = self.computer.as_mut() {
+            desk.shown();
+        }
+        if pictures.is_empty() {
+            return;
+        }
+        let last = pictures.len() - 1;
+        for m in &mut self.msgs {
+            drop_screenshot_bytes(m);
+        }
+        for (i, (caption, image)) in pictures.into_iter().enumerate() {
+            let mut m = Message::new(Role::User);
+            m.content = caption;
+            if i == last {
+                m.images = vec![image];
+            } else {
+                drop_screenshot_bytes(&mut m);
+            }
+            self.msgs.push(m);
+        }
     }
 
     /// The reply whose calls are about to run is the last assistant
@@ -3030,11 +3126,16 @@ impl Agent {
             if let Some(fixed) = repair_call(stored)
                 && !fixed.reason.is_empty()
             {
-                invalid[i] = Some(invalid_arguments_result(
-                    &fixed.name,
-                    &fixed.arguments,
-                    &fixed.reason,
-                ));
+                invalid[i] = Some(if fixed.name == COMPUTER_TOOL {
+                    // What arrived can be a text to type, cut short: it
+                    // goes in no step and no result.
+                    format!(
+                        "{COMPUTER_TOOL}: arguments are not JSON ({}). What arrived is not repeated here, because it can hold a text to type. Call the tool again with complete JSON arguments; send a long text as several shorter type actions.",
+                        fixed.reason
+                    )
+                } else {
+                    invalid_arguments_result(&fixed.name, &fixed.arguments, &fixed.reason)
+                });
             }
         }
         invalid
@@ -3121,6 +3222,9 @@ impl Agent {
     /// returns what the model gets back.
     fn dispatch_tool_call(&mut self, cancel: &CancelToken, call: &ToolCall) -> ToolOutcome {
         if let Some(blocked) = self.gates(cancel, &call.name, &call.arguments) {
+            if call.name == COMPUTER_TOOL {
+                self.computer_blocked_by_hook(&call.arguments);
+            }
             return ToolOutcome::clean(blocked);
         }
         let mut outcome = self.dispatch_tool_call_inner(cancel, call);
@@ -3158,6 +3262,7 @@ impl Agent {
                     clean: true,
                     submitted,
                     submission,
+                    images: Vec::new(),
                 }
             }
             PROCESS_TOOL if self.offers_background() => {
@@ -3188,6 +3293,16 @@ impl Agent {
                 self.run_web_search_tool(&call.arguments)
             }
             SUBAGENT_TOOL if self.offers_subagents() => self.run_subagent(cancel, &call.arguments),
+            // Also once the owner switched it off mid-session: that call
+            // is a refusal with its event, not an unknown tool.
+            COMPUTER_TOOL
+                if self
+                    .computer
+                    .as_ref()
+                    .is_some_and(ComputerDesk::was_offered) =>
+            {
+                self.run_computer_tool(cancel, &call.arguments)
+            }
             QUESTION_TOOL if self.offers_question() => self.run_question_tool(&call.arguments),
             FINISH_TOOL if self.offers_finish() => self.run_finish_tool(&call.arguments),
             CHAT_TOOL if self.offers_chat() => self.run_chat_tool(&call.arguments),
@@ -3432,6 +3547,315 @@ impl Agent {
         ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
     }
 
+    /// The `computer` tool: one action on the owner's screen (ADR-048,
+    /// `docs/design/computer-use.md` section 4). The deny rules and the
+    /// owner's pre-tool hooks ran already ([`Agent::gates`]). Here, in
+    /// order: the arguments; the owner's switches, the helper, its grants
+    /// and its consent, and where the action would land
+    /// ([`ComputerDesk::prepare`]); the deny rules once more, now that the
+    /// app is known; the owner's approval; the action. Every outcome
+    /// leaves one step and one `computer.action` event.
+    fn run_computer_tool(&mut self, cancel: &CancelToken, arguments: &str) -> ToolOutcome {
+        let action = match ComputerAction::parse(arguments) {
+            Ok(action) => action,
+            Err(e) => return self.tool_error(format!("{COMPUTER_TOOL}: {e}")),
+        };
+        if !self.offers_question() || self.cfg.read_only || self.locked_down() {
+            return self.tool_error(format!(
+                "{COMPUTER_TOOL}: not offered in this session: it is read-only, in lockdown, or has nobody to ask"
+            ));
+        }
+        let Some(mut desk) = self.computer.take() else {
+            return self.tool_error(format!("{COMPUTER_TOOL}: not offered in this session"));
+        };
+        let outcome = self.computer_action(cancel, &mut desk, &action);
+        self.computer = Some(desk);
+        outcome
+    }
+
+    fn computer_action(
+        &mut self,
+        cancel: &CancelToken,
+        desk: &mut ComputerDesk,
+        action: &ComputerAction,
+    ) -> ToolOutcome {
+        let start = Instant::now();
+        // A deny rule that names the action as the model wrote it refuses
+        // before anything is started or asked.
+        let written = Planned {
+            subject: computer_subject_of_action(action),
+            command: action.line(),
+            summary: action.line(),
+            ..Planned::default()
+        };
+        if let Some(rule) = self.computer_denied(std::slice::from_ref(&written.subject)) {
+            return self.computer_not_done(desk, action, &written, NotDone::by_rule(&rule), start);
+        }
+        let stop = cancel.clone();
+        let plan = match desk.prepare(action, &move || stop.is_cancelled()) {
+            Ok(plan) => plan,
+            Err(refused) => {
+                let (refusal, plan) = *refused;
+                return self.computer_not_done(
+                    desk,
+                    action,
+                    &plan,
+                    NotDone::refused(&refusal.code, &refusal.message),
+                    start,
+                );
+            }
+        };
+        // Now that the app is known, by its bundle id and by its name: a
+        // rule may name either, in any case.
+        let mut subjects = vec![plan.subject.clone(), written.subject.clone()];
+        if !plan.app_name.is_empty() {
+            subjects.push(format!("{}:{}", action.kind(), plan.app_name));
+        }
+        if let Some(rule) = self.computer_denied(&subjects) {
+            return self.computer_not_done(desk, action, &plan, NotDone::by_rule(&rule), start);
+        }
+        let allowed_by = if self.computer_rule_allows(&plan.subject) {
+            "rule"
+        } else if plan.mode == hive_store::ComputerUse::On {
+            "on"
+        } else {
+            let Some(ui) = self.ui.clone() else {
+                return self.computer_not_done(
+                    desk,
+                    action,
+                    &plan,
+                    NotDone::refused(
+                        "failed",
+                        "nobody is there to approve it, and computer use is set to ask",
+                    ),
+                    start,
+                );
+            };
+            let always = always_rule(&plan.subject);
+            let req = ApprovalRequest {
+                tool: COMPUTER_TOOL.to_string(),
+                summary: plan.summary.clone(),
+                detail: plan.detail.clone(),
+                reason: if plan.note.is_empty() {
+                    "Computer use is set to ask, so every action waits for you.".to_string()
+                } else {
+                    format!(
+                        "Computer use is set to ask, so every action waits for you. {}",
+                        plan.note
+                    )
+                },
+                always: always.clone(),
+                image: plan.image.clone(),
+                mark: plan.mark,
+                app_name: plan.app_name.clone(),
+                must_ask: true,
+            };
+            let decision = ui.lock().unwrap_or_else(|e| e.into_inner()).approve(&req);
+            match decision {
+                Approval::Allow => {}
+                Approval::Always => {
+                    if let Ok(rule) = Rule::parse(true, &always, permissions::Source::Session) {
+                        self.emit(Step {
+                            kind: StepKind::Note,
+                            content: format!(
+                                "permission: allow {} for the rest of the session",
+                                rule.pattern()
+                            ),
+                            command: plan.summary.clone(),
+                            ..Step::default()
+                        });
+                        self.permissions.push(rule);
+                    }
+                }
+                Approval::Deny(why) => {
+                    let why = why.trim();
+                    let (step, told) = if why.is_empty() {
+                        (
+                            "denied by the owner".to_string(),
+                            format!(
+                                "{COMPUTER_TOOL}: declined by the user. Do not do the same thing another way; ask them or move on."
+                            ),
+                        )
+                    } else {
+                        (
+                            format!("denied by the owner: {why}"),
+                            format!(
+                                "{COMPUTER_TOOL}: declined by the user: {why}. Follow that instead of doing the same thing another way."
+                            ),
+                        )
+                    };
+                    return self.computer_not_done(
+                        desk,
+                        action,
+                        &plan,
+                        NotDone {
+                            allowed_by: "",
+                            outcome: "denied",
+                            code: String::new(),
+                            step,
+                            told,
+                            exit_code: 126,
+                        },
+                        start,
+                    );
+                }
+            }
+            "approval"
+        };
+        if cancel.is_cancelled() {
+            return self.computer_not_done(
+                desk,
+                action,
+                &plan,
+                NotDone {
+                    allowed_by,
+                    ..NotDone::refused("cancelled", "the turn was stopped before it ran")
+                },
+                start,
+            );
+        }
+        let acting = Instant::now();
+        let stop = cancel.clone();
+        match desk.perform(action, &plan, &move || stop.is_cancelled()) {
+            Ok(done) => {
+                let recorded = desk.record(action, &plan, allowed_by, "ok", "", done.shot.as_ref());
+                self.computer_unrecorded(recorded);
+                self.emit(Step {
+                    kind: StepKind::Computer,
+                    content: done.text.clone(),
+                    command: plan.command.clone(),
+                    exit_code: Some(0),
+                    duration_ms: acting.elapsed().as_millis() as i64,
+                    image: done
+                        .shot
+                        .as_ref()
+                        .map(|s| s.file.clone())
+                        .unwrap_or_default(),
+                    ..Step::default()
+                });
+                let obs = Observation {
+                    output: done.text,
+                    duration: acting.elapsed(),
+                    ..Observation::default()
+                };
+                let mut outcome =
+                    ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit));
+                outcome.images = done.picture.into_iter().collect();
+                outcome
+            }
+            Err(refusal) => self.computer_not_done(
+                desk,
+                action,
+                &plan,
+                NotDone {
+                    allowed_by,
+                    ..NotDone::refused(&refusal.code, &refusal.message)
+                },
+                acting,
+            ),
+        }
+    }
+
+    /// Whether a rule the owner added in this session lets the action run
+    /// without a card: **Always** on an earlier card. Only a rule that
+    /// names the tool and the action in full counts
+    /// (`computer(screenshot)`, `computer(click:com.apple.Safari)`):
+    /// `computer` as a whole, a pattern with a wildcard, and a rule from
+    /// a flag or a setting never stand in for the owner's answer.
+    fn computer_rule_allows(&self, subject: &str) -> bool {
+        self.computer_denied(&[subject.to_string()]).is_none()
+            && self.permissions.iter().any(|r| {
+                r.allow
+                    && r.source == permissions::Source::Session
+                    && r.kind == COMPUTER_TOOL
+                    && r.filter.as_deref() == Some(subject)
+                    && !subject.contains(['*', '?'])
+            })
+    }
+
+    /// The deny rule that refuses a `computer` action, as its pattern.
+    /// Matched without regard to case, as bundle ids are, against every
+    /// way the action can be named: `type:com.apple.Safari` and
+    /// `type:Safari`.
+    fn computer_denied(&self, subjects: &[String]) -> Option<String> {
+        self.permissions
+            .iter()
+            .find(|r| {
+                !r.allow
+                    && permissions::glob(&r.kind, COMPUTER_TOOL)
+                    && match &r.filter {
+                        None => true,
+                        Some(filter) => {
+                            let filter = filter.trim().to_lowercase();
+                            subjects
+                                .iter()
+                                .any(|s| permissions::glob(&filter, &s.trim().to_lowercase()))
+                        }
+                    }
+            })
+            .map(Rule::pattern)
+    }
+
+    /// One of the owner's pre-tool hooks blocked a `computer` call: the
+    /// hook's refusal is the step, and the action still gets its event.
+    fn computer_blocked_by_hook(&mut self, arguments: &str) {
+        let (Some(desk), Ok(action)) = (&self.computer, ComputerAction::parse(arguments)) else {
+            return;
+        };
+        if !desk.was_offered() {
+            return;
+        }
+        let written = Planned {
+            subject: computer_subject_of_action(&action),
+            command: action.line(),
+            summary: action.line(),
+            ..Planned::default()
+        };
+        let recorded = desk.record(&action, &written, "", "denied", BLOCKED_BY_HOOK, None);
+        self.computer_unrecorded(recorded);
+    }
+
+    /// Says so in the transcript when an action's event could not be
+    /// written: the owner's record of it is then this session's steps alone.
+    fn computer_unrecorded(&mut self, recorded: std::result::Result<(), String>) {
+        if let Err(e) = recorded {
+            self.emit(Step {
+                kind: StepKind::Note,
+                content: format!("the computer.action event of the next step was not written: {e}"),
+                ..Step::default()
+            });
+        }
+    }
+
+    /// The step, the event and the model's result of a `computer` action
+    /// that did not happen.
+    fn computer_not_done(
+        &mut self,
+        desk: &ComputerDesk,
+        action: &ComputerAction,
+        plan: &Planned,
+        why: NotDone,
+        since: Instant,
+    ) -> ToolOutcome {
+        let recorded = desk.record(action, plan, why.allowed_by, why.outcome, &why.code, None);
+        self.computer_unrecorded(recorded);
+        self.emit(Step {
+            kind: StepKind::Computer,
+            content: why.step,
+            command: plan.command.clone(),
+            exit_code: Some(why.exit_code),
+            duration_ms: since.elapsed().as_millis() as i64,
+            ..Step::default()
+        });
+        let obs = Observation {
+            output: why.told,
+            exit_code: why.exit_code,
+            duration: since.elapsed(),
+            ..Observation::default()
+        };
+        ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
     /// Shows a call that changes things to the session's [`Ui`] when there
     /// is one. Some(observation) is the declined call's result; the call
     /// does not run.
@@ -3458,6 +3882,7 @@ impl Agent {
             detail: detail.to_string(),
             reason: reason.to_string(),
             always: always.clone(),
+            ..ApprovalRequest::default()
         };
         let start = Instant::now();
         let decision = ui.lock().unwrap_or_else(|e| e.into_inner()).approve(&req);
@@ -3994,10 +4419,14 @@ impl Agent {
     /// the allow rules at approval time.
     fn gates(&mut self, cancel: &CancelToken, tool: &str, arguments: &str) -> Option<String> {
         self.current_subjects = subjects_of(tool, arguments, &self.cfg.cwd);
-        if let Some(rule) = self
-            .permissions
-            .denies_any(tool, &self.current_subjects)
-            .map(Rule::pattern)
+        // The `computer` tool checks the deny rules itself, before and
+        // after it knows the app, so that a refusal leaves its event like
+        // every other outcome of that tool (`computer_action`).
+        if tool != COMPUTER_TOOL
+            && let Some(rule) = self
+                .permissions
+                .denies_any(tool, &self.current_subjects)
+                .map(Rule::pattern)
         {
             let obs = Observation {
                 output: format!(
@@ -4528,6 +4957,7 @@ impl Agent {
             clean: false,
             submitted: false,
             submission: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -5251,6 +5681,9 @@ impl Agent {
         self.result.error = err_text.to_string();
         // A fresh token: the end hooks run even when the run was cancelled.
         self.run_end_hooks(&CancelToken::new(), status, submission);
+        if let Some(desk) = self.computer.as_mut() {
+            desk.stop();
+        }
         let stopped = self.procs.stop_all();
         if !stopped.is_empty() {
             self.emit(Step {
@@ -5797,6 +6230,49 @@ fn tool_message(call: &ToolCall, content: &str) -> Message {
     }
 }
 
+/// A `computer` action that did not happen: what the event, the step and
+/// the model are told.
+struct NotDone {
+    /// How it had been allowed by then: `approval`, `rule`, `on`, or empty.
+    allowed_by: &'static str,
+    /// `refused` (Hive or the helper said no) or `denied` (the owner did).
+    outcome: &'static str,
+    code: String,
+    step: String,
+    told: String,
+    exit_code: i32,
+}
+
+impl NotDone {
+    /// A deny rule of the owner's refuses the action.
+    fn by_rule(rule: &str) -> Self {
+        Self {
+            allowed_by: "",
+            outcome: "denied",
+            code: DENIED_BY_RULE.to_string(),
+            step: format!("denied by the permission rule `deny {rule}`"),
+            told: format!(
+                "{COMPUTER_TOOL}: refused by permission rule `deny {rule}`. The user forbids this for the session; do not do the same thing another way - ask them or move on."
+            ),
+            exit_code: 126,
+        }
+    }
+
+    fn refused(code: &str, message: &str) -> Self {
+        Self {
+            allowed_by: "",
+            outcome: "refused",
+            code: code.to_string(),
+            step: format!("refused ({code}): {message}"),
+            told: format!(
+                "{COMPUTER_TOOL}: refused ({code}): {message}. {}",
+                crate::computer::refusal_advice(code)
+            ),
+            exit_code: 1,
+        }
+    }
+}
+
 /// What one typed tool call gives back to the loop.
 struct ToolOutcome {
     text: String,
@@ -5805,6 +6281,10 @@ struct ToolOutcome {
     clean: bool,
     submitted: bool,
     submission: String,
+    /// Pictures the call made (a `computer` screenshot), each with its
+    /// caption: they reach the model as user messages after the reply's
+    /// tool results, since a tool result carries text only.
+    images: Vec<(String, ImageContent)>,
 }
 
 impl ToolOutcome {
@@ -5814,6 +6294,7 @@ impl ToolOutcome {
             clean: true,
             submitted: false,
             submission: String::new(),
+            images: Vec::new(),
         }
     }
 }
@@ -6975,6 +7456,7 @@ fn subjects_of(tool: &str, arguments: &str, cwd: &str) -> Vec<String> {
                 .map(|a| a.subject())
                 .unwrap_or_default(),
         ],
+        COMPUTER_TOOL => vec![computer_subject_of(arguments)],
         name if name.starts_with(MCP_TOOL_PREFIX) => {
             vec![if args.is_object() {
                 compact_json(&args, 2000)
@@ -7372,7 +7854,31 @@ pub fn is_turn_start(msg: &Message) -> bool {
     msg.role == Role::User
         && !msg.content.starts_with(RETURN_CODE_PREFIX)
         && !msg.content.starts_with(COMPACT_MARKER)
+        && !is_screenshot_note(&msg.content)
         && !msg.content.starts_with("Note: resumed an earlier session")
+}
+
+/// What stands in for a screenshot's bytes once a newer one is in the
+/// conversation.
+pub const SCREENSHOT_DROPPED: &str = "This picture is no longer attached: a newer screenshot replaced it. The file is still in the session's artifacts.";
+
+/// Takes the bytes off a message that carried a screenshot to the model
+/// and says so in its text; any other message is left alone.
+fn drop_screenshot_bytes(m: &mut Message) {
+    if m.role != Role::User || !is_screenshot_note(&m.content) {
+        return;
+    }
+    m.images.clear();
+    if !m.content.ends_with(SCREENSHOT_DROPPED) {
+        let name = m
+            .content
+            .trim_start_matches(SCREENSHOT_NOTE)
+            .split([',', ' '])
+            .find(|w| !w.is_empty())
+            .unwrap_or("an earlier screenshot")
+            .to_string();
+        m.content = format!("{SCREENSHOT_NOTE} {name}. {SCREENSHOT_DROPPED}");
+    }
 }
 
 pub fn is_observation_message(index: usize, msg: &Message) -> bool {
@@ -12499,6 +13005,63 @@ mod tests {
             !h.steps.iter().any(|s| s.kind == StepKind::Edit),
             "the cut call did not run"
         );
+    }
+
+    /// A `computer` call cut inside its text: what arrived is a text to
+    /// type, and it is in no step and in no result (the `edit` call above
+    /// gets its arguments back; this tool does not).
+    #[test]
+    fn the_cut_arguments_of_a_computer_call_are_not_repeated() {
+        let _serial = crate::test_helpers::serial();
+        const SECRET: &str = "hunter2-the-rest-was-cut";
+        let cut = format!(r#"{{"action":"type","app":"com.apple.Notes","text":"{SECRET}"#);
+        let p = Arc::new(FakeProvider::new(vec![
+            hive_provider::Response {
+                message: Some(Message {
+                    role: Role::Assistant,
+                    tool_calls: vec![ToolCall {
+                        id: CUT_ID.into(),
+                        name: COMPUTER_TOOL.into(),
+                        arguments: cut,
+                    }],
+                    ..Message::new(Role::Assistant)
+                }),
+                finish_reason: "length".into(),
+                ..hive_provider::Response::default()
+            },
+            resp(msg("SUMMARY: done")),
+        ]));
+        let (h, got) = run_agent(
+            p.clone(),
+            Arc::new(Mutex::new(FakeEnv::default())),
+            base_config(),
+        )
+        .unwrap();
+        assert_eq!(got.exit_status, EXIT_SUBMITTED, "{}", got.error);
+        let reqs = p.requests();
+        let result = reqs[1]
+            .messages
+            .iter()
+            .find(|m| m.role == Role::Tool && m.tool_call_id == CUT_ID)
+            .expect("the call has a result");
+        assert!(
+            result
+                .content
+                .starts_with("computer: arguments are not JSON (")
+                && result.content.contains("several shorter type actions"),
+            "{}",
+            result.content
+        );
+        for m in &reqs[1].messages {
+            assert!(!m.content.contains(SECRET), "{}", m.content);
+            for call in &m.tool_calls {
+                assert!(!call.arguments.contains(SECRET), "{call:?}");
+            }
+        }
+        for step in &h.steps {
+            assert!(!step.content.contains(SECRET), "{step:?}");
+            assert!(!step.command.contains(SECRET), "{step:?}");
+        }
     }
 
     /// A provider behind a gateway that validates its input the way the

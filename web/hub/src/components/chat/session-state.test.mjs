@@ -109,6 +109,8 @@ test("a tool call's icon follows its kind or its tool name", () => {
   assert.equal(toolIcon("Bash"), "Terminal");
   assert.equal(toolIcon(""), "Wrench");
   assert.equal(toolIcon(null), "Wrench");
+  // The computer tool (ADR-048) has its own icon.
+  assert.equal(toolIcon("computer"), "MousePointerClick");
 });
 
 test("a tool call's summary is the command, the path, or the first line", () => {
@@ -153,6 +155,8 @@ test("consecutive tool calls fold into one group; thoughts and notes stand alone
   // A single call is never a group; an empty list folds to nothing.
   assert.deepEqual(groupToolCalls([call("command", 5)]).map((x) => x.kind), ["one"]);
   assert.deepEqual(groupToolCalls([]), []);
+  // Computer steps are tool calls too: a run of them folds like any other.
+  assert.deepEqual(groupToolCalls([call("computer", 200), call("computer", 300), call("command", 100)]).map((x) => (x.kind === "many" ? x.items.length : 1)), [3]);
 });
 
 test("the group row says how many and how long", () => {

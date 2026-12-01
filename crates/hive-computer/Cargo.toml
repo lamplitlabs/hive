@@ -1,0 +1,25 @@
+[package]
+name = "hive-computer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Hive: computer use - the helper program that holds the macOS permissions, its client, and `hive computer`"
+
+[dependencies]
+hive-cli.workspace = true
+hive-store.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+tempfile.workspace = true
+fs2.workspace = true
+
+[dev-dependencies]
+hive-testutil.workspace = true
+libc.workspace = true

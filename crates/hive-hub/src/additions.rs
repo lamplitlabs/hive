@@ -82,6 +82,7 @@ impl Handler {
             "skills" => self.addition_skills(w, r, parts),
             "service" => self.addition_service(w, r, parts),
             "voice" => self.addition_voice(w, r, parts),
+            "computer" => self.addition_computer(w, r, parts),
             "machines" => self.addition_machines(w, r, parts),
             "hands" => self.addition_hands(w, r, parts),
             _ => return false,
@@ -1563,7 +1564,7 @@ impl Handler {
         let redact = hive_bus::redactor(Some(store));
         Ok(events
             .into_iter()
-            .map(|event| addition_bus_event(redact(event)))
+            .map(|event| for_listener(addition_bus_event(redact(event)), r.via_front))
             .collect())
     }
 
@@ -1689,7 +1690,10 @@ impl Handler {
             }
             match tail.recv_timeout(Duration::from_secs(15)) {
                 Ok(event) => {
-                    let event = addition_bus_event(hive_bus::redactor(Some(store))(event));
+                    let event = for_listener(
+                        addition_bus_event(hive_bus::redactor(Some(store))(event)),
+                        r.via_front,
+                    );
                     if !send_sse(w, &event) {
                         return;
                     }
@@ -2018,6 +2022,19 @@ pub(crate) fn addition_bus_event(event: hive_bus::Event) -> AdditionEvent {
     })
 }
 
+/// The event as its listener may read it. Through the team front a
+/// `computer.action` keeps what was done and where, and not the text that
+/// was typed on the owner's Mac.
+fn for_listener(mut event: AdditionEvent, via_front: bool) -> AdditionEvent {
+    if via_front
+        && event.action == "computer.action"
+        && let Value::Object(detail) = &mut event.detail
+    {
+        detail.remove("text");
+    }
+    event
+}
+
 fn go_any_numbers(value: Value) -> Value {
     match value {
         Value::Number(n) => n
@@ -2074,6 +2091,34 @@ pub(crate) fn value_from<T: Serialize>(v: &T) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// Through the team front a `computer.action` says what was done and
+    /// where, and not the text that was typed on the owner's Mac. Every
+    /// other event, and the owner's own console, read as before.
+    #[test]
+    fn the_front_does_not_read_what_was_typed_on_the_owners_mac() {
+        let typed = || AdditionEvent {
+            id: 1,
+            at: "2026-11-30T20:00:00Z".into(),
+            actor: "chat-1".into(),
+            action: "computer.action".into(),
+            subject: "com.apple.Notes".into(),
+            detail: serde_json::json!({
+                "action": "type", "app": "com.apple.Notes", "outcome": "ok",
+                "text": "my secret", "text_len": 9
+            }),
+        };
+        let remote = for_listener(typed(), true);
+        assert_eq!(remote.detail.get("text"), None);
+        assert_eq!(remote.detail["text_len"], 9);
+        assert_eq!(remote.detail["app"], "com.apple.Notes");
+        assert_eq!(for_listener(typed(), false).detail["text"], "my secret");
+        let other = AdditionEvent {
+            action: "message.sent".into(),
+            ..typed()
+        };
+        assert_eq!(for_listener(other, true).detail["text"], "my secret");
+    }
+
     use super::*;
     use crate::test_helpers_http as http;
     use serde_json::{Value, json};

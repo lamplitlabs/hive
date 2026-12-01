@@ -992,6 +992,30 @@ pub fn store_path(explicit: &str) -> Result<String> {
         .to_string())
 }
 
+/// The environment variables that mark a process as a run of Hive's rather
+/// than the owner at a terminal: a console session's agent, a job's worker,
+/// a schedule's script, a harness session. Each names what the caller is.
+pub const RUN_MARKERS: [&str; 4] = [
+    "HIVE_CONVERSATION",
+    "HIVE_JOB",
+    "HIVE_SCHEDULE",
+    "HIVE_HARNESS",
+];
+
+/// The run marker this process carries: Some when Hive started it (or the
+/// shell it runs in), None for the owner's own terminal. What only the
+/// owner may do is refused where this is Some.
+///
+/// It stops an agent that goes through Hive's commands, which is every
+/// honest one. It is not a wall: the variables are plain environment, and a
+/// process that clears them looks like the owner. Nothing that must hold
+/// against a dishonest agent may rest on this alone.
+pub fn run_marker() -> Option<&'static str> {
+    RUN_MARKERS
+        .into_iter()
+        .find(|key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()))
+}
+
 pub fn worker_guard(home: &str) -> bool {
     if std::env::var("HIVE_JOB").is_ok_and(|v| !v.is_empty()) {
         return true;

@@ -47,6 +47,10 @@ const DAEMON = starts("runner", "running", "service", "hygiene", "roster");
 export const TOUCHES: [RegExp, PathMatch][] = [
   // The Transcript panel consumes harness.step from the live buffer and fetches ?after=N itself; the sessions list polls.
   [/^harness\.step$/, never],
+  // One per screenshot, click or keystroke of the computer tool (ADR-048): the feeds show it from the live buffer, and no cached view counts it.
+  [/^computer\.action$/, never],
+  // The owner's Set up and Ask macOS (hive-hub computer.rs): the card's state changed.
+  [/^computer\./, starts("computer")],
   [/^harness\./, starts("harness/sessions", "roster", "kpis")],
   // messages: the task chat's "reads it next / reading / seen" line follows the lead's job.
   [/^(job|run)\.|^decide\.job$/, any(starts("runner", "jobs/failed", "roster", "tasks", "messages", "code-deliveries", "reports", "org", "kpis"), registry, projectView("overview", "evolution"))],
@@ -58,7 +62,7 @@ export const TOUCHES: [RegExp, PathMatch][] = [
   [/^(evolve|evolution|fixture|metadata)\./, any(RECORDS, starts("heldout"))],
   [/^compute\./, starts("compute", "executors", "runner")],
   [/^executor\./, starts("compute", "executors", "runner", "roster")],
-  [/^setting(s\.|$)/, starts("settings", "org", "runner", "running", "service", "harness", "heldout", "compute")],
+  [/^setting(s\.|$)/, starts("settings", "org", "runner", "running", "service", "harness", "heldout", "compute", "computer")],
   [/^cred\./, starts("cred", "settings", "runner", "harness")],
   [/^land(ing)?\./, any(starts("org", "code-deliveries", "reports", "runner", "tasks", "kpis"), registry, projectView("overview", "project", "timeline", "evolution"))],
   [/^project\./, any(SUMMARY, registry, projectView(), starts("tasks", "timeline"))],

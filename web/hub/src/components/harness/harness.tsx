@@ -32,6 +32,7 @@ import {
   ListChecksIcon,
   LoaderCircleIcon,
   MessageSquareIcon,
+  MousePointerClickIcon,
   PlayIcon,
   PlugIcon,
   ScrollTextIcon,
@@ -263,6 +264,7 @@ const STEP_DOT: Record<string, string> = {
   subagent: "bg-primary/10 text-primary",
   task: "bg-primary/10 text-primary",
   hook: "bg-muted text-muted-foreground",
+  computer: "bg-muted text-foreground",
   observation: "bg-muted text-muted-foreground",
   note: "bg-muted text-muted-foreground",
   error: "bg-warn/15 text-warn",
@@ -284,6 +286,7 @@ export const STEP_LABEL: Record<string, string> = {
   subagent: "Handed a sub-task to a helper",
   task: "Worked the task board",
   hook: "Ran one of your hooks",
+  computer: "Used the computer",
   observation: "What came back",
   note: "Note from Hive",
   error: "Something went wrong",
@@ -293,7 +296,9 @@ export const STEP_LABEL: Record<string, string> = {
 // The typed tools of the harness (read, grep, glob, edit, write, mcp, skill,
 // fetch, search, process, memory, task, hook) show their request the way a command
 // shows its line; the reply follows as an observation like any command's output.
-const TOOL_STEP_KINDS: string[] = ["read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook"];
+// A computer step (ADR-048) holds its own result: its line is the request,
+// its body what came back, and no observation follows it.
+const TOOL_STEP_KINDS: string[] = ["read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "computer"];
 
 export const STEP_ICON: Record<string, typeof InfoIcon> = {
   assistant: BotIcon,
@@ -314,6 +319,7 @@ export const STEP_ICON: Record<string, typeof InfoIcon> = {
   subagent: GitForkIcon,
   task: ClipboardListIcon,
   hook: WebhookIcon,
+  computer: MousePointerClickIcon,
   error: TriangleAlertIcon,
 };
 

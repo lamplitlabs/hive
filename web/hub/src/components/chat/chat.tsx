@@ -7,7 +7,9 @@
 
 import Link from "next/link";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -48,6 +50,7 @@ import {
   MessageSquareIcon,
   MessageSquarePlusIcon,
   MoreHorizontalIcon,
+  MousePointerClickIcon,
   PanelRightIcon,
   PaperclipIcon,
   PencilIcon,
@@ -211,6 +214,17 @@ import {
   query,
   writes,
 } from "@/lib/api";
+import {
+  alwaysLabel,
+  approvalHeading,
+  canAnswerHere,
+  computerStep,
+  imageCaption,
+  isComputerApproval,
+  LOCAL_ONLY,
+  markPosition,
+  mustAskNote,
+} from "@/components/chat/computer-words";
 import { ReportLink } from "@/components/chat/job-evidence";
 import {
   hasReportPage,
@@ -441,10 +455,19 @@ function isQuestionStep(s: HarnessStep): boolean {
 // thoughtSeconds, streamTail, brief, ActionItem and Beat - live in
 // @/lib/transcript, plain TypeScript the node test suite imports directly.
 
+// The session whose transcript is drawn: a computer step's screenshot is a
+// file of that session's artifacts, and the rows sit too deep to be handed
+// the id one prop at a time.
+const SessionIdContext = createContext("");
+
 // A row's two parts: what the agent did in plain words (for a command, the
 // description it gave the bash tool) and the exact request, dimmed after.
 function actionWords(s: HarnessStep): { words: string; detail: string } {
   switch (s.kind) {
+    case "computer": {
+      const c = computerStep(s);
+      return { words: c.label, detail: c.request };
+    }
     case "command":
       return {
         words: (s.title ?? "").trim() || "Ran a command",
@@ -611,6 +634,9 @@ function ActionRunRows({
             tailRunning &&
             i === groups.length - 1 &&
             ACTION_KINDS.has(g.step.kind) &&
+            // A computer step is written once the action is over and holds
+            // its own result: there is no observation to wait for.
+            g.step.kind !== "computer" &&
             !g.result
           }
         />
@@ -705,6 +731,7 @@ const TOOL_ICON: Record<ToolIconName, LucideIcon> = {
   Globe: GlobeIcon,
   Search: SearchIcon,
   Bot: BotIcon,
+  MousePointerClick: MousePointerClickIcon,
   Wrench: WrenchIcon,
 };
 
@@ -713,6 +740,7 @@ const TOOL_ICON: Record<ToolIconName, LucideIcon> = {
 // exact request in mono after it, how long it took at the right and a
 // chevron. A click (or Enter) folds the request and its output open.
 function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
+  const sessionId = useContext(SessionIdContext);
   const { step: s, result } = item;
   const depth = Math.min(s.depth ?? 0, 3);
   const indent = depth ? { marginLeft: depth * 20 } : undefined;
@@ -740,7 +768,14 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
   const { words, detail } = actionWords(s);
   const exit = result ? exitWords(result.exit_code) : null;
   const outLines = result?.content ? result.content.split("\n") : [];
-  const bad = !!exit?.bad || s.kind === "error";
+  // A computer step (ADR-048) holds its request, its result and, for a
+  // screenshot, the picture's file name in the session's artifacts.
+  const computer = s.kind === "computer" ? computerStep(s) : null;
+  const shot =
+    computer?.image && sessionId
+      ? chatArtifactHref(sessionId, computer.image)
+      : "";
+  const bad = !!exit?.bad || s.kind === "error" || !!computer?.bad;
   const took = quiet ? "" : toolDuration(result?.duration_ms || s.duration_ms);
   const foldable = !quiet || (s.content || "").trim().length > words.length;
   const head = (
@@ -778,9 +813,16 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
       ) : bad ? (
         <span
           className="ml-auto flex shrink-0 items-center gap-1 text-xs text-status-failed"
-          title={result ? exitWords(result.exit_code)?.text : undefined}
+          title={
+            computer
+              ? computer.result
+              : result
+                ? exitWords(result.exit_code)?.text
+                : undefined
+          }
         >
-          <CircleAlertIcon className="size-3.5" aria-hidden /> Failed
+          <CircleAlertIcon className="size-3.5" aria-hidden />{" "}
+          {computer ? "Not done" : "Failed"}
         </span>
       ) : took ? (
         <span className="ml-auto shrink-0 text-xs text-muted-foreground tnum">
@@ -815,7 +857,23 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
           {head}
         </summary>
         <div className="mt-1 mb-2 ml-6 grid min-w-0 gap-1.5">
-          {s.kind === "command" ? (
+          {computer ? (
+            <>
+              <pre className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
+                {computer.request}
+              </pre>
+              {computer.result ? (
+                <pre
+                  className={cn(
+                    "max-h-72 min-w-0 overflow-auto rounded-lg border bg-background/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap anywhere",
+                    computer.bad ? "text-status-failed" : "text-foreground/80",
+                  )}
+                >
+                  {computer.result}
+                </pre>
+              ) : null}
+            </>
+          ) : s.kind === "command" ? (
             <pre className="min-w-0 rounded-lg bg-zinc-950 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-zinc-100 anywhere dark:bg-black">
               <span className="text-emerald-300 select-none">$ </span>
               {s.command}
@@ -855,6 +913,26 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
           ) : null}
         </div>
       </details>
+      {shot && computer ? (
+        // What the agent saw stays in view without unfolding the row; a
+        // click opens the full picture in a new tab, like an attachment.
+        <a
+          href={shot}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-1 mb-2 ml-6 block w-fit overflow-hidden rounded-lg border border-border transition-colors hover:border-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          title={"Open " + computer.image}
+        >
+          {/* plain img: the hub serves the file itself, no next/image loader involved */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={shot}
+            alt={"Screenshot " + computer.image}
+            loading="lazy"
+            className="h-28 w-auto max-w-56 object-cover"
+          />
+        </a>
+      ) : null}
     </li>
   );
 }
@@ -3187,14 +3265,17 @@ function ConversationBody({
           aria-label="Transcript"
         >
           <div ref={followContent} className="min-w-0">
-          <Transcript d={d} loadSession={loadSession} />
-          {running || live.status === "waiting" ? (
-            <LiveTurn d={d} waiting={waiting} />
-          ) : null}
+          <SessionIdContext.Provider value={c.id}>
+            <Transcript d={d} loadSession={loadSession} />
+            {running || live.status === "waiting" ? (
+              <LiveTurn d={d} waiting={waiting} />
+            ) : null}
+          </SessionIdContext.Provider>
           {waiting && live.pending ? (
             <PendingCard
               id={c.id}
               pending={live.pending}
+              auto={live.auto_approve}
               busy={busy}
               act={act}
             />
@@ -3826,6 +3907,8 @@ function lastStepWords(s: HarnessStep): string {
       return "Planning: " + ((s.content || "").split("\n")[0] || "");
     case "subagent":
       return "Asked a helper: " + (s.command || s.content);
+    case "computer":
+      return "Using the computer: " + (s.command || s.content);
     case "assistant":
       return "Thinking…";
     case "note":
@@ -3840,11 +3923,14 @@ function lastStepWords(s: HarnessStep): string {
 function PendingCard({
   id,
   pending,
+  auto,
   busy,
   act,
 }: {
   id: string;
   pending: ChatPending;
+  /** The session's Auto switch: a card that waits all the same says why. */
+  auto: boolean;
   busy: string;
   act: (
     what: string,
@@ -3948,6 +4034,20 @@ function PendingCard({
       </div>
     );
   }
+  // The computer tool (ADR-048): the action in plain words as the heading,
+  // and the newest screenshot with a ring where a click or scroll would
+  // land, so the owner sees it before saying yes.
+  const computer = isComputerApproval(pending);
+  // Through the team's address the hub sends the summary alone: no picture,
+  // no detail, and the answer is given on the Mac that runs Hive.
+  const here = canAnswerHere(pending);
+  const mark = computer && here ? markPosition(pending.mark) : null;
+  const shot =
+    computer && here && pending.image
+      ? chatArtifactHref(id, pending.image)
+      : "";
+  const always = computer ? alwaysLabel(pending) : "Always allow";
+  const asksAnyway = mustAskNote(pending, auto);
   return (
     <div className="mx-auto mt-4 w-full max-w-3xl min-w-0">
       <div
@@ -3956,37 +4056,120 @@ function PendingCard({
         aria-label="The agent needs an approval"
       >
         <div className="flex items-start gap-2">
-          <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-you-ink" />
-          <div className="grid min-w-0 gap-1">
-            <p className="text-sm leading-relaxed font-medium text-foreground">
-              May it run{" "}
-              <code className="rounded bg-muted px-1 font-mono text-[13px]">
-                {pending.tool}
-              </code>
-              ?
-            </p>
-            <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground anywhere">
-              {pending.summary}
-            </p>
-            {pending.reason ? (
-              <p className="text-[13px] text-muted-foreground">
-                {pending.reason}
+          {computer ? (
+            <MousePointerClickIcon className="mt-0.5 size-4 shrink-0 text-you-ink" />
+          ) : (
+            <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-you-ink" />
+          )}
+          {computer ? (
+            <div className="grid min-w-0 gap-1">
+              <p className="text-[13px] leading-snug text-muted-foreground">
+                {here
+                  ? "The agent wants to use your computer. May it?"
+                  : "The agent wants to use your computer."}
               </p>
-            ) : null}
-          </div>
+              <p className="text-sm leading-relaxed font-medium text-foreground anywhere">
+                {approvalHeading(pending.summary)}
+              </p>
+              {pending.reason ? (
+                <p className="text-[13px] text-muted-foreground">
+                  {pending.reason}
+                </p>
+              ) : null}
+              {asksAnyway ? (
+                <p className="text-[13px] text-muted-foreground" data-must-ask>
+                  {asksAnyway}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="grid min-w-0 gap-1">
+              <p className="text-sm leading-relaxed font-medium text-foreground">
+                May it run{" "}
+                <code className="rounded bg-muted px-1 font-mono text-[13px]">
+                  {pending.tool}
+                </code>
+                ?
+              </p>
+              <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground anywhere">
+                {pending.summary}
+              </p>
+              {pending.reason ? (
+                <p className="text-[13px] text-muted-foreground">
+                  {pending.reason}
+                </p>
+              ) : null}
+              {asksAnyway ? (
+                <p className="text-[13px] text-muted-foreground" data-must-ask>
+                  {asksAnyway}
+                </p>
+              ) : null}
+            </div>
+          )}
         </div>
-        {pending.detail ? (
-          <pre className="max-h-56 min-w-0 overflow-auto rounded-xl bg-zinc-950 px-3 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-zinc-100 anywhere dark:bg-black">
-            {pending.detail}
-          </pre>
+        {shot ? (
+          <figure className="grid min-w-0 gap-1.5">
+            <a
+              href={shot}
+              target="_blank"
+              rel="noreferrer"
+              className="relative block w-full max-w-xl overflow-hidden rounded-lg border border-border bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title="Open the full picture"
+            >
+              {/* plain img: the hub serves the file itself, no next/image loader involved */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={shot}
+                alt="The newest screenshot of the apps the agent may use"
+                className="block h-auto w-full"
+              />
+              {mark ? (
+                <span
+                  aria-hidden
+                  data-mark
+                  className="pointer-events-none absolute size-9 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-rose-600 bg-rose-500/15 shadow-[0_0_0_2px_white,0_1px_6px_rgb(0_0_0/0.45)]"
+                  style={mark}
+                >
+                  <span className="absolute top-1/2 left-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-600 shadow-[0_0_0_1.5px_white]" />
+                </span>
+              ) : null}
+            </a>
+            <figcaption className="text-xs text-muted-foreground">
+              {imageCaption(!!mark)}
+            </figcaption>
+          </figure>
         ) : null}
-        {denying ? (
+        {pending.detail ? (
+          computer ? (
+            <p className="min-w-0 text-[13px] leading-relaxed whitespace-pre-wrap text-muted-foreground anywhere">
+              {pending.detail}
+            </p>
+          ) : (
+            <pre className="max-h-56 min-w-0 overflow-auto rounded-xl bg-zinc-950 px-3 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-zinc-100 anywhere dark:bg-black">
+              {pending.detail}
+            </pre>
+          )
+        ) : null}
+        {!here ? (
+          <div
+            className="grid min-w-0 gap-1 rounded-lg border border-border bg-background/60 px-3 py-2.5"
+            role="note"
+            data-local-only
+          >
+            <p className="text-sm font-medium text-foreground">
+              {LOCAL_ONLY.title}
+            </p>
+            <p className="text-[13px] leading-relaxed text-muted-foreground">
+              {LOCAL_ONLY.body}
+            </p>
+          </div>
+        ) : denying ? (
           <form
             className="flex min-w-0 gap-2"
             onSubmit={(e) => {
               e.preventDefault();
               void act("approve", () =>
-                writes.chatApprove(id, "deny", reason.trim()),
+                writes.chatApprove(id, pending.id, "deny", reason.trim()),
               ).then(() => {
                 setDenying(false);
                 setReason("");
@@ -4017,12 +4200,14 @@ function PendingCard({
               type="button"
               disabled={!!busy}
               onClick={() =>
-                void act("approve", () => writes.chatApprove(id, "allow"))
+                void act("approve", () =>
+                  writes.chatApprove(id, pending.id, "allow"),
+                )
               }
             >
               <CheckIcon /> Allow once
             </Button>
-            {pending.always ? (
+            {pending.always && always ? (
               <Button
                 type="button"
                 variant="outline"
@@ -4030,13 +4215,14 @@ function PendingCard({
                 onClick={() =>
                   void act(
                     "approve",
-                    () => writes.chatApprove(id, "always"),
+                    () => writes.chatApprove(id, pending.id, "always"),
                     "Allowed for the rest of this session.",
                   )
                 }
                 title={pending.always}
+                className="h-auto min-h-9 py-1.5 whitespace-normal"
               >
-                Always allow
+                {always}
               </Button>
             ) : null}
             <Button

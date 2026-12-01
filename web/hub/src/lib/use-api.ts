@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, apiConditional, errorText, settle, tagToSend, type StoreEvent } from "./api";
+import { ApiError, api, apiConditional, errorText, settle, tagToSend, type StoreEvent } from "./api";
 import { appendSince, type Feed, fromLatest, mergeLatest, pageOf, prependEarlier, sinceOf, withParam } from "./feed";
 import { Coalescer, touchedBy } from "./refresh";
 
@@ -20,6 +20,7 @@ import { Coalescer, touchedBy } from "./refresh";
 interface Entry {
   data: unknown;
   error: string;
+  status: number; // the HTTP status of the latest read when it failed, else 0
   loading: boolean;
   updatedAt: number;
   startedAt: number; // when the latest request began; a request that began after a change already reflects it
@@ -49,7 +50,7 @@ const cache = new Map<string, Entry>();
 function entry(path: string): Entry {
   let e = cache.get(path);
   if (!e) {
-    e = { data: undefined, error: "", loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0, tag: "", earlier: null };
+    e = { data: undefined, error: "", status: 0, loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0, tag: "", earlier: null };
     cache.set(path, e);
   }
   return e;
@@ -90,9 +91,11 @@ function settleRun(e: Entry, fetched: Promise<void>): Promise<void> {
   const p = fetched
     .then(() => {
       e.error = "";
+      e.status = 0;
     })
     .catch((err: unknown) => {
       e.error = errorText(err).error;
+      e.status = err instanceof ApiError ? err.status : 0;
     })
     .finally(() => {
       e.loading = false;
@@ -163,6 +166,8 @@ export function peek<T>(path: string): T | undefined {
 export interface Loaded<T> {
   data: T | undefined;
   error: string;
+  /** The HTTP status of the latest read when it failed (403: not for this console), else 0. */
+  status?: number;
   loading: boolean;
   updatedAt: number;
   reload: () => Promise<void>;
@@ -215,7 +220,7 @@ export function useApi<T>(path: string | null, opts: { refresh?: number | false 
 
   const reload = useCallback(() => (path ? load(path, true) : Promise.resolve()), [path]);
   return useMemo(
-    () => ({ data: (e?.data as T | undefined) ?? undefined, error: e?.error ?? "", loading: path ? (e?.loading ?? true) : false, updatedAt: e?.updatedAt ?? 0, reload }),
+    () => ({ data: (e?.data as T | undefined) ?? undefined, error: e?.error ?? "", status: e?.status ?? 0, loading: path ? (e?.loading ?? true) : false, updatedAt: e?.updatedAt ?? 0, reload }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [version, e, path, reload],
   );

@@ -792,6 +792,75 @@ mod tests {
         assert_eq!(resp.status().as_u16(), 403);
     }
 
+    /// Computer use is the owner's Mac and nobody else's: through the
+    /// front its card, its setup and its pictures answer 403, also to the
+    /// owner's own passkey and whatever Host the relay sends.
+    #[test]
+    fn computer_use_does_not_answer_the_front() {
+        let _serial = crate::test_helpers::serial();
+        let (s, srv) = open_hub("owner");
+        for host in ["team.example.com", "127.0.0.1:8765"] {
+            let resp = crate::test_helpers::client()
+                .get(format!("{}/api/v1/computer", srv.url))
+                .header("Host", host)
+                .send()
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 403, "GET as {host}");
+        }
+        for (n, path) in [
+            "/api/v1/computer/setup",
+            "/api/v1/computer/check",
+            "/api/v1/computer/request",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let nonce = nonce(&srv);
+            let mut req = crate::test_helpers::client()
+                .post(format!("{}{path}", srv.url))
+                .header("Host", "team.example.com")
+                .header("Origin", FRONT)
+                .header("Content-Type", "application/json")
+                .header("X-Hive-Computer", "yes")
+                .body("{}");
+            // Signed by the owner's own passkey, as `write` signs.
+            let challenge = webauthn::write_challenge(&nonce, "POST", path, b"{}");
+            let a =
+                webauthn::assertion_for_tests(&ALICE, "alice-key", FRONT, &challenge, n as u32 + 1);
+            req = req
+                .header(webauthn::NONCE_HEADER, &nonce)
+                .header(webauthn::CREDENTIAL_HEADER, "alice-key")
+                .header(
+                    webauthn::AUTHENTICATOR_HEADER,
+                    b64url(&a.authenticator_data),
+                )
+                .header(webauthn::CLIENT_DATA_HEADER, b64url(&a.client_data_json))
+                .header(webauthn::SIGNATURE_HEADER, b64url(&a.signature));
+            let resp = req.send().unwrap();
+            let status = resp.status().as_u16();
+            let body: Value = resp.json().unwrap_or(Value::Null);
+            assert_eq!(status, 403, "{path}: {body}");
+            assert!(
+                body.to_string().contains("the Mac that runs Hive"),
+                "{path}: {body}"
+            );
+        }
+        assert!(
+            !std::path::Path::new(&s.home).join("computer").exists(),
+            "a request through the front built the helper"
+        );
+        // A picture of the owner's screen, by its name alone.
+        let resp = crate::test_helpers::client()
+            .get(format!(
+                "{}/api/v1/chat/chat-20261130T000000-abcdef/artifacts/shot-0001.jpg",
+                srv.url
+            ))
+            .header("Host", "team.example.com")
+            .send()
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 403);
+    }
+
     #[test]
     fn the_front_is_closed_until_the_owner_sets_allow_remote() {
         let _serial = crate::test_helpers::serial();
