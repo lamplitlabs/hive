@@ -67,6 +67,14 @@ posted outside a run stands while its agent has a run going in the project,
 or until one of the agent's runs there ends after it
 (`claim_alive` in [`crates/hive-board/src/focus.rs`](../crates/hive-board/src/focus.rs)).
 
+**An idle thread is counted, not listed.** A thread nobody closed and nobody
+posted on for `stale_days` has the status `stale`. `hive board` lists the open
+threads in full and says how many are idle. Under STALE it names only the idle
+threads that still hold an unanswered question or an untaken handoff, and
+counts the rest together with the claims that ran out on them. `hive thread
+list --status stale` lists every idle thread, and `hive claim sweep --dry-run`
+the ones whose last post is a claim that ran out.
+
 **Posting from a shell.** Posts are immutable, and a body passed as a
 double-quoted `--body "..."` loses every backticked phrase to command
 substitution before hive sees it. Send the body through `--body-file PATH`
