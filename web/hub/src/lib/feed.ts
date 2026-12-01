@@ -92,6 +92,20 @@ export function prependEarlier<T, M>(held: Feed<T, M>, page: FeedPage<T, M>, id:
   return { ...held, rows: [...fresh, ...held.rows], hasMore: page.hasMore, nextBefore: page.hasMore ? page.nextBefore : "" };
 }
 
+// A list in the meta that each answer fills only for its own rows - the
+// tasks GET /messages names for the messages it returned - kept across
+// answers: the newest answer's meta, with `key` holding every row named so
+// far, the newest answer's copy of a row winning. Without such a list in
+// either, the newest meta as it came.
+export function keepNamed<M>(held: M, fresh: M, key: string, id: (row: { id: string }) => string = (r) => r.id): M {
+  const h = (held ?? {}) as Record<string, unknown>;
+  const f = (fresh ?? {}) as Record<string, unknown>;
+  const was = Array.isArray(h[key]) ? (h[key] as { id: string }[]) : [];
+  const now = Array.isArray(f[key]) ? (f[key] as { id: string }[]) : [];
+  if (!was.length && !Array.isArray(f[key])) return fresh;
+  return { ...f, [key]: unionById(now, was, id) } as M;
+}
+
 // The `since` of the next poll: the newest row held, or "" before any.
 export function sinceOf<T>(held: Feed<T, unknown> | undefined, id: (row: T) => string): string {
   const last = held?.rows[held.rows.length - 1];
