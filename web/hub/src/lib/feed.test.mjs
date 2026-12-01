@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addListPage, appendSince, closedLeft, fromLatest, keptScrollTop, mergeLatest, noPages, pageOf, prependEarlier, sinceOf, unionById, withParam } from "./feed.ts";
+import { addListPage, appendSince, closedLeft, fromLatest, keepNamed, keptScrollTop, mergeLatest, noPages, pageOf, prependEarlier, sinceOf, unionById, withParam } from "./feed.ts";
 
 const id = (r) => r.id;
 const rows = (from, to) => Array.from({ length: to - from }, (_, i) => ({ id: "m" + String(from + i).padStart(3, "0"), n: from + i }));
@@ -144,4 +144,17 @@ test("closedLeft counts the closed sessions the list does not hold", () => {
   assert.equal(closedLeft(10, [{ status: "closed" }, { status: "idle" }, { status: "closed" }]), 8);
   assert.equal(closedLeft(undefined, [{ status: "closed" }]), 0, "an older hub says nothing");
   assert.equal(closedLeft(1, [{ status: "closed" }, { status: "closed" }]), 0);
+});
+
+test("keepNamed holds every task the answers named, the newest copy winning", () => {
+  const first = { lead_work: null, tasks: [{ id: "TASK-1", title: "One", status: "open" }] };
+  // A poll names only the tasks its new messages are about.
+  const poll = { lead_work: { state: "running" }, tasks: [{ id: "TASK-1", title: "One", status: "done" }, { id: "TASK-2", title: "Two", status: "open" }] };
+  const kept = keepNamed(first, poll, "tasks");
+  assert.deepEqual(kept.lead_work, { state: "running" });
+  assert.deepEqual(kept.tasks.map((t) => t.id + ":" + t.status), ["TASK-1:done", "TASK-2:open"]);
+  // A quiet poll names nothing and forgets nothing.
+  assert.deepEqual(keepNamed(kept, { lead_work: null, tasks: [] }, "tasks").tasks.map((t) => t.id), ["TASK-1", "TASK-2"]);
+  // An older hub that names no tasks at all leaves the meta as it came.
+  assert.deepEqual(keepNamed({ lead_work: null }, { lead_work: null }, "tasks"), { lead_work: null });
 });
