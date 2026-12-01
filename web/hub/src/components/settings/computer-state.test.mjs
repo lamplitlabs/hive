@@ -202,7 +202,10 @@ test("each helper state gets its words and its button", () => {
   assert.equal(ready.tone, "ok");
 
   const differs = helperView({ state: "differs", detail: "" });
-  assert.equal(differs.status, "Built by another version of Hive");
+  assert.equal(differs.status, "Not the helper this Hive builds");
+  // One sentence for every cause the hub reports as `differs`, and what Hive does about it.
+  assert.match(differs.detail, /another version of Hive or of Xcode built it, or the program was changed/);
+  assert.match(differs.detail, /Hive does not start it/);
   assert.equal(differs.action, "Set up again");
 
   const tools = helperView({ state: "no_toolchain", detail: "" });

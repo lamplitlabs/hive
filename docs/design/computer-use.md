@@ -4,9 +4,12 @@ Status: built on branch `hive/chat-chat-20261126T051629-51da01`, off by
 default. The decision is **ADR-048** ("Agents Control the Desktop Only Where
 the Owner Turned It On"), a record in the store (`hive record show ADR-048`).
 This note describes revision 3 of that record, which moves the macOS
-permissions out of `hive` into a helper program. Revision 3 is a draft until
-the owner adopts it; where this note and the adopted record differ, the
-record wins.
+permissions out of `hive` into a helper program. Revision 3 was filed as a
+draft on 2026-12-01 and adopted two minutes later by the daemon, not by the
+owner (`records.auto_adopt`, "while the owner was away"); the record's
+history names the adopter as `human`. Until the owner has read it, treat it
+as proposed. Revision 2 is `hive record show ADR-048 --rev 2`. Where this
+note and the record differ, the record wins.
 
 Task: TASK-052 (the owner asked that agents can work the computer:
 screenshot, mouse, keyboard).
@@ -450,7 +453,9 @@ session is on **Auto** (`ApprovalRequest.must_ask`: Auto neither answers
 the card nor clears one that waits). **Always** allows
 `computer(screenshot)` or one action kind in one app
 (`computer(click:com.apple.Safari)`) for the rest of the session, never
-`computer` as a whole. Only a rule the owner added in the session that
+`computer` as a whole. It is wide all the same: **Always** on `type` or
+`key` in an app covers every later text or chord in that app, and on
+`click` every later click there. Only a rule the owner added in the session that
 names the action in full counts: an allow rule from a flag or a setting,
 `computer` alone, or a pattern with a wildcard never stands in for the
 owner's answer. Under `on`, actions inside the project's apps run without a
@@ -470,7 +475,10 @@ session, action, app, coordinates, how it was allowed, the outcome, for a
 screenshot its file, size and SHA-256; a typed text with what looks like a
 secret taken out, cut to 200 characters) and one step
 (`StepKind::Computer`, which carries its result and its exit code: 0 done,
-1 refused, 126 denied; no observation step follows). A typed text is on the
+1 refused, 126 denied; no observation step follows). One exception: a call
+that one of the owner's pre-tool hooks blocked leaves its event
+(`blocked_by_hook`) and the hook's own refusal as its step, not a
+`Computer` step. A typed text is on the
 approval card and in the event, never in a step. It is also, as the model
 wrote it, in the session's saved conversation and in every later request
 to the model's provider, and the owner's pre-tool and post-tool hooks get
@@ -565,8 +573,11 @@ while the mode is `off` (409), and answers 502 with the reason when the
 helper could not be built or started. All three need the header and the
 console's own origin and run one at a time; setup and request leave an
 event
-(`computer.helper.setup`, `computer.permission.asked`). The two settings
-are saved through the settings route like any other.
+(`computer.helper.setup`, `computer.permission.asked`). Both events name
+the owner whoever sent the request: the routes take any request from this
+machine that carries the header and no foreign origin, so a shell's `curl`
+passes for the console (section 2, layer 3). The two settings are saved
+through the settings route like any other.
 
 ### 5.2 What the session's page gets
 
@@ -655,3 +666,12 @@ and leaves the grants where they are.
 - The store's settings and the console's approvals are not a boundary
   against an agent that forges them (section 2, layer 3); closing that for
   every hard stop is its own task.
+- A sub-session is a session: it gets a helper of its own and the helper's
+  window asks for it separately. The two-minute pause after a no is per
+  project, so it holds across them.
+- **What has run together.** The console, this branch's hub and the real
+  helper ran together once, in a temporary home (2026-12-01): the card on
+  first open, **Set up** building the helper, the mode set to `ask`, and
+  the card's own check, which read "Not granted" twice. **Ask macOS** was
+  not pressed. Everything else the console shows was checked against mock
+  data only.

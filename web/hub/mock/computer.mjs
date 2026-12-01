@@ -18,7 +18,8 @@
 // MOCK_COMPUTER picks another starting state for the card:
 //   missing       the helper was never set up, the mode is Off, no apps
 //                 (what an owner sees first)
-//   differs       the helper was built by another version of Hive
+//   differs       what is installed is not what this Hive builds (another
+//                 Hive or Xcode built it, or the program was changed)
 //   no_toolchain  no Swift compiler; Set up does not help
 //   failed        the build failed; `detail` says why
 //   unsupported   not macOS: supported is false and the rest is empty

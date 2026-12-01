@@ -243,7 +243,9 @@ export function helperView(helper: { state: string; detail?: string } | null | u
     case "ready":
       return { tone: "ok", status: "Ready", detail: "The helper is set up on this Mac.", action: "", command: "" };
     case "differs":
-      return { tone: "warn", status: "Built by another version of Hive", detail: "Set it up again so it matches this Hive. macOS then asks for the two permissions once more.", action: "Set up again", command: "" };
+      // The hub says `differs` for an older Hive's helper, for one a newer
+      // Xcode built, and for a program that is not Hive's build at all.
+      return { tone: "warn", status: "Not the helper this Hive builds", detail: "What is installed differs from what this Hive builds: another version of Hive or of Xcode built it, or the program was changed. Hive does not start it. Set it up again; macOS then asks for the two permissions once more.", action: "Set up again", command: "" };
     case "no_toolchain":
       return { tone: "warn", status: "Needs Xcode's command line tools", detail: "Hive builds the helper on this Mac, and that needs Xcode's command line tools. Run this in Terminal, wait for the install to finish, then check again.", action: "", command: "xcode-select --install" };
     case "failed":
