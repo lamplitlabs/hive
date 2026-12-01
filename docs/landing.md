@@ -188,15 +188,23 @@ pushed onto an open pull request after the reviewer asked for changes
 
 ## Stacked pull requests
 
-A project's pull requests form one stack. While a pull request of Hive's
-is open, the next one is built on it rather than beside it: a task's branch
+A project's pull requests that depend on each other form a stack. New
+work goes onto the default branch beside the open pull requests unless it
+truly depends on one of them: it holds commits of that pull request past
+the default branch (it was started from that branch, or built on it
+before), or the two do not merge cleanly together (`git merge-tree`).
+Whatever git cannot read is taken as a dependency, as before. Until
+TASK-212 every pull request was stacked on the one before, independent or
+not, and 17 (#359-#378) waited in one chain behind #359 when its review
+went to the owner on 1 December. When the work does depend on an open
+pull request, the next one is built on it rather than beside it: a task's branch
 is rebuilt from the head of the open pull request instead of the default
 branch, a job's, an experiment's or a hand-proposed branch has that head
 merged in (a merge commit on Hive's own branch, in a scratch worktree),
 and the pull request is opened with `--base` the open pull request's branch.
 Two open pull requests therefore never hold changes to the same lines that
 meet for the first time at merge time. The one a new pull request goes on is
-the **top**: the stacking pull request opened last; its `land.pr` records
+the **top**: the newest open stacking pull request it depends on; its `land.pr` records
 the branch as `base` and the pull request as `stack_on`. A conversation's
 pull request (`hive/chat-<id>`) is never stacked and never stacked on: the
 hub keeps its branch checked out in a worktree of its own, so nothing is
@@ -249,6 +257,21 @@ list (#267 was closed for good when #266 merged while its fix job ran).
 Once
 the pass has moved every pull request off it, it deletes that branch,
 leased on the merged head (`<head> deleted on origin` in the log).
+A pull request below whose review went to the owner (`review.owner` is its
+latest review state) no longer holds the pull requests above it. Each one
+stacked on it that does not need it is rebuilt onto the blocked one's base
+without its commits - the same rebuild a closed one gets, described next -
+force-pushed and retargeted, while the blocked one stays open and waits for
+you. The fresh `land.pr` carries `unstacked_from`, `land.pr-unstacked` names
+the blocked pull request, the origin is told once, and the reviewer takes
+the moved pull request on its own (the log says `#8 moved off #7, which
+waits for the owner: rebuilt on main`). One whose own commits were made on
+top of the blocked one's work, or that conflicts without it, truly depends
+on it and stays: `land.pr-kept-stacked` says why once for those heads
+(`#8 stays on #7: ... so it depends on it`), and it is reviewed after the
+blocked one, as before. A rebuild that conflicts is held the way a closed
+base's is.
+
 A pull request below that is closed unmerged leaves its commits in the one
 above, and moving that one down would carry the rejected work into the
 base through its merge; so the pass rebuilds it instead: the branch as the
@@ -566,6 +589,8 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |
 | `land.pr-rebuilt` | a pull request stacked on one closed unmerged was rebuilt on the new base without the closed one's commits, force-pushed and retargeted | `project`, `kind`, `number`, `url`, `head`, `old_base`, `base` (the new one), `from` (the head before), `to` (the new head), `commits` (its own), `dropped` (`number` of the closed pull request, `commits` it took with it); the matching `land.pr` carries `rebuilt` true and `retargeted_from`. A rebuild that conflicts is a `land.pr-held` with `closed`, `base` and `files` instead |
+| `land.pr-unstacked` | a pull request stacked on one whose review went to the owner did not depend on it, so it was rebuilt on that one's base without its commits, force-pushed and retargeted; the one below stays open (TASK-212) | `project`, `kind`, `number`, `url`, `head`, `old_base`, `base` (the new one), `from`, `to`, `commits` (its own), `blocked` (`number` of the pull request waiting for the owner, `commits` left out); the matching `land.pr` carries `rebuilt` true, `retargeted_from` and `unstacked_from` |
+| `land.pr-kept-stacked` | a pull request stacked on one whose review went to the owner depends on it and stays stacked; written once per pair of heads | `project`, `kind`, `number`, `url`, `head`, `head_sha`, `below` (the blocked pull request), `below_sha`, `why` |
 | `land.pr-held` | a branch could not be delivered this pass; written again each time a push or forge call that is tried again fails | `project`, `task`, `job` or `head` (with `conversation`, `experiment`, `archive` when they apply), `work` (the branch and commit it tried; a task's branches each with its commit, and the pull request they would stack on), `note` (why); `tries` on a hold for a failure on the way to the forge (how many such holds this work has had in a row, which sets the wait before the next try); `pushed` on a task's hold whose try pushed the branch before a later step failed (the commit it pushed, by which the next try knows the branch on the upstream as Hive's own); `waits_on` and `waits_fix` on a task held until the fix job `waits_fix` of pull request `waits_on` below is on it |
 | `land.merge-broken` | a task's job branches merged onto its base without a conflict, but the merged tree does not compile (`landing.merge_check`), and a job was queued to make them compile together | `project`, `task`, `tip` (the merged commit that failed), `base`, `jobs`, `branches` (the job branches merged this pass), `errors` (cargo's error lines, at most 20), `follow_up` (the fix job) |
 | `land.rebase` | a task's job branch conflicted with the task's base and a job was queued to merge it over; or, with `join` true, the task's own branches conflicted with each other and one job was queued to merge them all | `project`, `task`, `job`, `branch`, `sha`, `files` (the paths left unmerged), `follow_up` (the rebase or join job), `base` (the default branch, or the branch of the pull request the task's stacks on); a join adds `join` true, `jobs`, `branches` and `shas` (every branch of the task it merges), `scope` (the base, its tip and the files: a join for a scope already joined is the owner's question), `onto` (the base's tip) and `stack_on` (the pull request below, 0 on the default branch) |
