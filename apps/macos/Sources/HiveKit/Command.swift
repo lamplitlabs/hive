@@ -68,15 +68,21 @@ public enum Command {
         }
 
         // Drain both pipes while the command runs so a chatty one never blocks.
+        // Each on a thread of its own: a block on the global queues waits for
+        // a free worker, and when other callers hold them all (a busy app, a
+        // test run in parallel) it started after the grace below and the
+        // output came back empty.
         let collected = Collected()
         let group = DispatchGroup()
         for (pipe, isOut) in [(out, true), (err, false)] {
             group.enter()
-            DispatchQueue.global(qos: .utility).async {
+            let reader = Thread {
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 collected.set(data, stdout: isOut)
                 group.leave()
             }
+            reader.name = isOut ? "hive.command.stdout" : "hive.command.stderr"
+            reader.start()
         }
 
         var timedOut = false
