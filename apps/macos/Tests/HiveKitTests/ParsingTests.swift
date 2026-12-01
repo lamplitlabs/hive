@@ -464,6 +464,29 @@ import Testing
         #expect(missing.status == 127)
     }
 
+    /// The shared dispatch pool runs a limited number of blocks that wait.
+    /// With every place in it taken, a command's output must still come
+    /// back: on GitHub's runner, where all the tests run at once on three
+    /// processors, it came back empty while the readers were blocks there.
+    @Test func aCommandsOutputDoesNotWaitForTheSharedPool() {
+        var limit: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.wq_max_constrained_threads", &limit, &size, nil, 0) != 0 || limit <= 0 { limit = 64 }
+        let blockers = Int(limit) * 3
+        let release = DispatchSemaphore(value: 0)
+        for _ in 0..<blockers { DispatchQueue.global(qos: .utility).async { release.wait() } }
+        defer { for _ in 0..<blockers { release.signal() } }
+        // The pool is full when one more block gets no turn.
+        let turn = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async { turn.signal() }
+        #expect(turn.wait(timeout: .now() + 0.25) == .timedOut, "the shared pool was not full, so this run proves nothing")
+
+        let result = Command.runBlocking("/bin/sh", ["-c", "echo out; echo err >&2; exit 3"], environment: nil, currentDirectory: nil, timeout: 20)
+        #expect(result.status == 3)
+        #expect(result.stdout == "out\n")
+        #expect(result.stderr == "err\n")
+    }
+
     @Test func aLogsTail() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("tail-\(UUID().uuidString).log")
         try (1...40).map { "line \($0)" }.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
