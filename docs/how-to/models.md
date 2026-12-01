@@ -52,6 +52,11 @@ provider** while none is connected. The dialog starts one step earlier, at
 | **Run models on this computer** | Ollama, LM Studio, vLLM | the server's address, and a key only when your server asks for one |
 | **Something else** | Another OpenAI-compatible server | its address, and a key unless the server needs none |
 
+Each of these ways has a guide of its own, with a picture of every step:
+[Connect a provider with an API key](provider-key.md),
+[Connect a provider by signing in](provider-sign-in.md) and
+[Use a model server of your own](provider-local.md). In short:
+
 - **A key.** Pick the provider and choose **Continue**. Paste the key into
   the field, which for OpenAI is labelled **OpenAI API key**, and choose
   **Connect**. Hive checks the key with the provider before it keeps it.

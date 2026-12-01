@@ -126,6 +126,62 @@ const showWork = async (page) => {
   await page.locator(WORK).first().waitFor({ state: "visible" });
 };
 
+// The Connect a provider wizard is opened by the Settings address: `connect=1`
+// on its first step, `connect=<name>` on that provider's Connect step
+// (components/settings/harness.tsx). `step` is the wizard showing that title.
+const WIZARD = '[role="dialog"]';
+const wizard = (name = "1") => `/settings/?connect=${name}#harness`;
+const step = (title) => `${WIZARD}:has-text("${title}")`;
+const forward = async (page, title) => {
+  await page.locator(WIZARD).getByRole("button", { name: "Continue", exact: true }).click();
+  await page.locator(step(title)).first().waitFor({ state: "visible" });
+};
+// A made-up key of the shape the mock takes. The Review step shows its last four characters.
+const KEY = "sk-example-key-0000";
+// From the first step to the Connect step of the provider `title`, with a key
+// in place. Picking the provider asks the hub how it is connected, and the
+// picture waits for that answer before it reads the step: until it lands the
+// step shows the key field whatever the answer. The mock keeps a login for
+// the whole run, so a later picture of the same provider finds it connected
+// and has nothing to paste. A pasted key is confirmed by a note over the
+// page, which the picture waits out.
+const connected = (name, title) => async (page) => {
+  const answered = page.waitForResponse((r) => r.url().includes("/harness/providers/" + name));
+  await page
+    .locator(`${WIZARD} [role="radio"]`)
+    .filter({ has: page.getByText(title, { exact: true }) })
+    .click();
+  await answered;
+  await forward(page, "Connect " + title);
+  const field = page.locator(`${WIZARD} input[type="password"]`);
+  if (await field.isVisible()) {
+    await field.fill(KEY);
+    // Enter in the field is its Connect button; the step's own name in the row of steps is a button called Connect too.
+    await field.press("Enter");
+    await page.locator("[data-sonner-toast]").first().waitFor({ state: "visible" });
+    await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" });
+  }
+  await page.locator(`${WIZARD} >> text=Connected.`).first().waitFor({ state: "visible" });
+};
+const toModels = (name, title) => async (page) => {
+  await connected(name, title)(page);
+  await forward(page, "Choose the models");
+  await page.locator(`${WIZARD} >> text=Main model`).first().waitFor({ state: "visible" });
+};
+const toReview = (name, title) => async (page) => {
+  await toModels(name, title)(page);
+  await forward(page, "Review and switch");
+};
+// A sign-in with a code: the wizard after Sign in with <who>, while it waits for the approval.
+const signIn = (who) => async (page) => {
+  await page.locator(WIZARD).getByRole("button", { name: `Sign in with ${who}`, exact: true }).click();
+  await page.locator(`${WIZARD} >> text=Copy code`).first().waitFor({ state: "visible" });
+};
+// A local server answers as the step opens: the picture waits for the count of its models.
+const reached = async (page) => {
+  await page.locator(`${WIZARD} >> text=Reached it`).first().waitFor({ state: "visible" });
+};
+
 export const SHOTS = [
   // console-tour.md, Sessions first; console.md
   { name: "sessions", path: "/chat/", ready: "#hard-stops", clip: column() },
@@ -176,6 +232,18 @@ export const SHOTS = [
   { name: "add-tool", path: "/connections/", ready: "#tools", act: click("Add connection"), clip: dialog },
   { name: "new-automation", path: "/automations/", ready: "text=New automation", act: click("New automation"), clip: dialog },
   { name: "add-project", path: "/chat/", sidebar: "open", ready: "#hard-stops", act: click("Add a project"), clip: dialog },
+  // provider-key.md, provider-sign-in.md, provider-local.md: the steps of the
+  // Connect a provider wizard, each cut to the dialog. Only OpenAI is given a
+  // key here, and after the picture of its empty key field.
+  { name: "provider-pick", path: wizard(), ready: step("Choose a model provider"), clip: dialog },
+  { name: "provider-key", path: wizard("openai"), ready: step("Connect OpenAI"), clip: dialog },
+  { name: "provider-models", path: wizard(), ready: step("Choose a model provider"), act: toModels("openai", "OpenAI"), clip: dialog },
+  { name: "provider-review", path: wizard(), ready: step("Choose a model provider"), act: toReview("openai", "OpenAI"), clip: dialog },
+  { name: "provider-anthropic", path: wizard("anthropic"), ready: step("Connect Anthropic Claude"), clip: dialog },
+  { name: "provider-code", path: wizard("github-models"), ready: step("Connect GitHub Models"), act: signIn("GitHub"), clip: dialog },
+  { name: "provider-azure", path: wizard("azure-openai"), ready: step("Connect Azure OpenAI"), clip: dialog },
+  { name: "provider-local", path: wizard("ollama"), ready: step("Connect Ollama"), act: reached, clip: dialog },
+  { name: "provider-custom", path: wizard("custom"), ready: step("Connect Another OpenAI-compatible server"), clip: dialog },
 ];
 
 // The landing page's pictures (web/site/public/console/, taken with --screens):

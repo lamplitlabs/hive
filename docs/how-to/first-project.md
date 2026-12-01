@@ -49,8 +49,11 @@ found a Copilot sign-in on this machine, such as an editor's: go to step 3.
 
 From a terminal, `hive harness login` is the same sign-in. It prints the
 address and the code, and ends with `Signed in as` and your name. Another
-provider's key, or a model server on your own machine, goes in the same
-wizard: see [Choose models and set budgets](models.md).
+provider's key, another sign-in, or a model server on your own machine
+goes in the same wizard:
+[Connect a provider with an API key](provider-key.md),
+[Connect a provider by signing in](provider-sign-in.md) and
+[Use a model server of your own](provider-local.md) show each step.
 
 ## 3. Add your project
 

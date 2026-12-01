@@ -37,6 +37,15 @@ Hive runs inside WSL: the guide for that is under "Keep it running".
   instructions your agents load, and MCP servers they can call.
 - [Choose models and set budgets](models.md): a provider, a key or a
   local server, a model for each kind of run, and the limits of a job.
+- [Connect a provider with an API key](provider-key.md): OpenAI, Google
+  Gemini and eight more, each with a key from its own site, and a picture
+  of every step.
+- [Connect a provider by signing in](provider-sign-in.md): Anthropic
+  Claude, GitHub Models and Azure OpenAI, with a sign-in in your browser
+  or a key.
+- [Use a model server of your own](provider-local.md): Ollama, LM Studio
+  or vLLM on this computer, or any other server that speaks the OpenAI
+  API.
 - [Add a second machine](add-a-machine.md): pair another machine so jobs
   run where the right tools are.
 
