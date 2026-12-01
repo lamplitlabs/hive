@@ -1308,7 +1308,22 @@ pub(crate) fn run_job(
             ),
         ));
     }
-    let minutes = crate::util::setting_int(s, "minutes_per_job");
+    let mut minutes = crate::util::setting_int(s, "minutes_per_job");
+    // A review retried after one that ended without a verdict gets a bigger
+    // budget (TASK-212): its minutes, its steps (the harness flags below)
+    // and its lease, which `lease_job` sized for one budget.
+    let budget_factor = crate::review::budget_factor(&*c, &job);
+    if budget_factor > 1 {
+        minutes = minutes.max(1).saturating_mul(budget_factor);
+        crate::jobs::renew_lease(
+            &*c,
+            s.now(),
+            job.str("id"),
+            agent.to_string(),
+            job.int("generation"),
+            minutes + 5,
+        );
+    }
     let home = s.home.clone();
     let work_dir = Path::new(&home).join("work");
     let logs_dir = Path::new(&home).join("logs");
@@ -1790,6 +1805,12 @@ pub(crate) fn run_job(
                 agent_spec.as_ref(),
             ),
         };
+        if !custom_worker && budget_factor > 1 {
+            cmd = crate::exec::with_budget_factor(cmd, budget_factor);
+            log.add(format!(
+                "a retried review after one without a verdict: {budget_factor} times the steps and {minutes} minutes"
+            ));
+        }
         // The brief goes to the worker in a file, never on its command
         // line: another agent's `pkill -f <pattern>` matched workers by the
         // words of their briefs and stopped them all (TASK-151).
