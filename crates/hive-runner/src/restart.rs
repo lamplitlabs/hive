@@ -125,7 +125,7 @@ impl Restart {
         inflight: &BTreeMap<String, Dispatch>,
     ) -> Option<String> {
         let line = if self.pending.is_none() {
-            self.pending = Some(Instant::now());
+            self.pending = Some(clock());
             self.anchors = inflight.keys().cloned().collect();
             self.since = s.now();
             Some(format!(
@@ -181,7 +181,7 @@ impl Restart {
         if self.pending.is_none() {
             // Armed here, so nothing long starts while the build runs.
             self.anchors = inflight.keys().cloned().collect();
-            self.pending = Some(Instant::now());
+            self.pending = Some(clock());
             self.since = s.now();
         }
         let why = line.split(';').next().unwrap_or(line);
@@ -225,7 +225,7 @@ impl Restart {
                         "hive changed on disk; {} run(s) in flight finish first and {starts}, then this daemon exits with code 3 so the service restarts it",
                         inflight.len(),
                     );
-                    self.pending = Some(Instant::now());
+                    self.pending = Some(clock());
                     self.since = s.now();
                     return Tend::Goes(Some(line));
                 }
@@ -238,7 +238,7 @@ impl Restart {
                 Some(since) if bound_up(s, since) => {
                     return Tend::Exits(bound_line(s, inflight));
                 }
-                Some(since) if since.elapsed() >= drain => {
+                Some(since) if since_armed(since) >= drain => {
                     let fits = kind_fits(s);
                     let left = restart_window(
                         Duration::ZERO,
@@ -250,7 +250,7 @@ impl Restart {
                             self.console_drain,
                             owner_work_queued(s),
                             &mut self.stay_since,
-                            Instant::now(),
+                            clock(),
                             drain,
                         ) {
                             RestartStay::StayedOut => {
@@ -302,7 +302,7 @@ impl Restart {
                 return Tend::Exits(bound_line(s, inflight));
             }
             let drain = restart_drain(s);
-            if since.elapsed() >= drain {
+            if since_armed(since) >= drain {
                 return Tend::Exits(format!(
                     "restart drain of {} over with {} run(s) in flight; exiting with code 3 after they finish",
                     hive_cli::format_duration(drain),
@@ -347,8 +347,12 @@ impl Restart {
             // The other machines' own wait starts at the bound, or when the
             // daemon comes to wait if it noticed the bound late: they always
             // get the whole of daemon.restart_remote_minutes.
+            // Worked out on the handover's clock, returned on the real one:
+            // the wait after the loop sleeps until it.
             Some(since) if !self.forced && !self.max.is_zero() => {
-                Some((since + self.max).max(Instant::now()) + restart_remote(s))
+                let now = clock();
+                let at = (since + self.max).max(now) + restart_remote(s);
+                Some(Instant::now() + at.saturating_duration_since(now))
             }
             _ => None,
         };
@@ -413,7 +417,7 @@ impl Restart {
         // not just a new build, so the runs in flight are waited out.
         if self.console_drain {
             let (fits, who) = restart_fits(Vec::new(), true);
-            let drain_left = restart_drain(s).saturating_sub(since.elapsed());
+            let drain_left = restart_drain(s).saturating_sub(since_armed(since));
             return (
                 Some(format!(
                     "restarting as asked: {who}, draining {} in flight with {} left",
@@ -423,7 +427,7 @@ impl Restart {
                 fits,
             );
         }
-        let drain_left = restart_drain(s).saturating_sub(since.elapsed());
+        let drain_left = restart_drain(s).saturating_sub(since_armed(since));
         let fits = kind_fits(s);
         let left = restart_window(
             drain_left,
@@ -436,7 +440,7 @@ impl Restart {
         let left = if max.is_zero() {
             left
         } else {
-            left.min(max.saturating_sub(since.elapsed()))
+            left.min(max.saturating_sub(since_armed(since)))
         };
         // Whole seconds, so the idle log sees one line as the countdown moves.
         let left = Duration::from_secs(left.as_secs());
@@ -512,9 +516,36 @@ fn max_minute_secs() -> u64 {
     }
 }
 
+/// The handover's clock: when a restart is armed and how long it has been
+/// pending (`since_armed`) are read from it. It is the monotonic clock, but
+/// a test of the whole daemon moves it ahead (`TEST_CLOCK_AHEAD_SECS`), so
+/// the bound falls due at the moment the test chooses rather than when a
+/// loaded machine's ticks happen to reach a bound of a few real seconds.
+fn clock() -> Instant {
+    #[cfg(test)]
+    {
+        Instant::now()
+            + Duration::from_secs(TEST_CLOCK_AHEAD_SECS.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    #[cfg(not(test))]
+    {
+        Instant::now()
+    }
+}
+
+/// How far a test has moved the handover's clock ahead of the real one.
+#[cfg(test)]
+pub(crate) static TEST_CLOCK_AHEAD_SECS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// How long the handover armed at `since` (on `clock`) has been pending.
+fn since_armed(since: Instant) -> Duration {
+    clock().saturating_duration_since(since)
+}
+
 /// Whether the handover armed at `since` has run past its bound.
 fn bound_up(s: &hive_store::Store, since: Instant) -> bool {
-    past_bound(since.elapsed(), restart_max(s))
+    past_bound(since_armed(since), restart_max(s))
 }
 
 /// Whether `elapsed` since the restart was armed is past `max` (zero: never).
