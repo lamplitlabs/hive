@@ -274,6 +274,73 @@ pub(crate) fn default_commit(root: &str, def: &str) -> String {
     }
 }
 
+/// The `meta` key that holds the base an experiment job measures against
+/// across landing tries: `{"commit": C, "at": RFC 3339}`.
+pub(crate) fn pinned_base_key(job_id: &str) -> String {
+    format!("experiment.base.{job_id}")
+}
+
+/// The commit an experiment job measured (or began to measure) its base on in an
+/// earlier, deferred try, while it still qualifies: still an ancestor of `def`
+/// and pinned no longer ago than `evolve.baseline_ttl_hours` (0: no limit).
+/// Main moving between tries would otherwise miss the baseline cache and the
+/// measurement checkpoints (both keyed by the base), so every try would measure
+/// a whole base again and run out of budget before the variant. Empty when
+/// there is no pin or it no longer qualifies, so the caller takes `def`'s tip.
+pub(crate) fn pinned_base(s: &hive_store::Store, root: &str, def: &str, job_id: &str) -> String {
+    let Ok((raw, true)) = s.meta(&pinned_base_key(job_id)) else {
+        return String::new();
+    };
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let commit = v["commit"].as_str().unwrap_or("").trim().to_string();
+    let at = v["at"].as_str().unwrap_or("");
+    if commit.is_empty() {
+        return String::new();
+    }
+    let ttl = hive_evolve::baseline_ttl_hours(s);
+    if ttl > 0 {
+        let young = match (
+            chrono::DateTime::parse_from_rfc3339(&s.now()),
+            chrono::DateTime::parse_from_rfc3339(at),
+        ) {
+            (Ok(now), Ok(at)) => now.signed_duration_since(at) <= chrono::Duration::hours(ttl),
+            _ => false,
+        };
+        if !young {
+            return String::new();
+        }
+    }
+    let short = Duration::from_secs(30);
+    if !crate::util::git_timeout(root, short, &["merge-base", "--is-ancestor", &commit, def]).ok() {
+        return String::new();
+    }
+    commit
+}
+
+/// Records `commit` as the base the experiment job measures against, so a deferred
+/// try's next attempt measures the same base (see [`pinned_base`]). A pin that is
+/// already there for the same commit keeps its time.
+pub(crate) fn pin_base(s: &hive_store::Store, job_id: &str, commit: &str) {
+    let key = pinned_base_key(job_id);
+    if let Ok((raw, true)) = s.meta(&key) {
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        if v["commit"].as_str() == Some(commit) {
+            return;
+        }
+    }
+    let value = serde_json::json!({"commit": commit, "at": s.now()}).to_string();
+    if let Err(e) = s.set_meta(&key, &value) {
+        eprintln!("experiment: pinning base {commit} for {job_id} failed: {e:#}");
+    }
+}
+
+/// Forgets the job's pinned base once its measurement finished.
+pub(crate) fn unpin_base(s: &hive_store::Store, job_id: &str) {
+    if let Ok(conn) = s.conn() {
+        let _ = conn.execute("DELETE FROM meta WHERE key = ?", [pinned_base_key(job_id)]);
+    }
+}
+
 pub(crate) fn archive_patch_path(home: &str, slug: &str, archive_id: &str) -> String {
     Path::new(home)
         .join("patches")
@@ -765,7 +832,28 @@ pub(crate) fn land_experiment_context(
             format!("{branch} not landed: measurement unavailable ({what})"),
         )
     };
-    let commit = default_commit(&root, &def);
+    // The base holds still between tries: a try deferred after it chose its base
+    // (the variant ran out of budget, the lane yielded) pinned that commit, and
+    // the next try measures against it while it is still an ancestor of `def`
+    // and young enough, so the cached baseline and the checkpoints carry over and
+    // only the variant is measured. The pin goes once the measurement finished.
+    let tip = default_commit(&root, &def);
+    let pinned = pinned_base(s, &root, &def, &job.str("id"));
+    let commit = if pinned.is_empty() {
+        tip.clone()
+    } else {
+        pinned
+    };
+    // The base as the measurement sees it: `def` itself while it is the base,
+    // else the pinned commit.
+    let base_ref = if commit == tip || commit.is_empty() {
+        def.clone()
+    } else {
+        commit.clone()
+    };
+    if !commit.is_empty() {
+        pin_base(s, &job.str("id"), &commit);
+    }
     let fixture_hash = match hive_evolve::baseline_fixture_hash(s, &slug) {
         Ok(v) => v,
         Err(e) => {
@@ -811,7 +899,7 @@ pub(crate) fn land_experiment_context(
             s,
             &slug,
             &root,
-            &def,
+            &base_ref,
             hive_evolve::MeasureOptions::default(),
         ) {
             Ok(v) => v,
@@ -822,7 +910,7 @@ pub(crate) fn land_experiment_context(
                 return (
                     "deferred".into(),
                     format!(
-                        "{branch} not landed: measuring {def} failed: {}",
+                        "{branch} not landed: measuring {base_ref} failed: {}",
                         crate::run::err_message(&e)
                     ),
                 );
@@ -849,7 +937,13 @@ pub(crate) fn land_experiment_context(
     // A branch that forked before `def` was squashed shares no commit with it: the
     // commit the run's clone was made from stands in for the merge base.
     let run_base = run_base(s, &run_id);
-    let (variant_rev, merged_note) = measured_variant(&root, &def, &branch, &run_base);
+    let (variant_rev, merged_note) = measured_variant(&root, &base_ref, &branch, &run_base);
+    if base_ref != def {
+        let short = commit.get(..12).unwrap_or(&commit);
+        baseline_cache_note.push_str(&format!(
+            "; base held at {short} from an earlier try while {def} moved"
+        ));
+    }
     // The variant and its base are measured in the card's diff scope: the
     // whole-tree baseline stays the cached one, the fixtures the card scopes
     // (and its own check) are measured again on the base and laid over it.
@@ -859,7 +953,7 @@ pub(crate) fn land_experiment_context(
         s,
         &slug,
         &root,
-        &def,
+        &base_ref,
         &variant_rev,
         Some(baseline),
         &card_check,
@@ -910,7 +1004,8 @@ pub(crate) fn land_experiment_context(
                 },
             )
         };
-        let again = measure_again(&def).and_then(|b| measure_again(&variant_rev).map(|v| (b, v)));
+        let again =
+            measure_again(&base_ref).and_then(|b| measure_again(&variant_rev).map(|v| (b, v)));
         let (baseline_again, variant_again) = match again {
             Ok(v) => v,
             Err(e) => {
@@ -1109,6 +1204,9 @@ pub(crate) fn land_experiment_context(
             );
         }
     };
+    // The measurement finished and is archived: a later try reads the archive
+    // instead of measuring, so the pinned base has done its work.
+    unpin_base(s, &job.str("id"));
     let mut measured = format!(
         "baseline {}; variant {}; tolerance {:.3}; {}",
         score_line(&baseline),
@@ -2629,6 +2727,129 @@ mod tests {
             &[&format!("run-{}", job.str("id")), &job.str("id"), &TEST_NOW],
         );
         job_row(s, &job.str("id"))
+    }
+
+    #[test]
+    fn a_deferred_experiment_keeps_its_base_when_main_moves() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (s, project, job, root, _calls) = measured_keep_fixture();
+        let base = run(&root, &["git", "rev-parse", "main"]).trim().to_string();
+        let branch = job.str("branch");
+        // Every measurement as (ref, diff-scope base); the first variant
+        // measurement fails the way a try that ran out of budget does.
+        let log: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = log.clone();
+        let _old = hive_evolve::set_measure(Box::new(move |_ctx, _s, slug, _repo, r#ref, opts| {
+            let mut log = seen.lock().unwrap();
+            let scope_base = opts
+                .scope
+                .as_ref()
+                .map(|d| d.base.clone())
+                .unwrap_or_default();
+            log.push((r#ref.to_string(), scope_base.clone()));
+            let variants = log.iter().filter(|(_, b)| !b.is_empty()).count();
+            if !scope_base.is_empty() && variants == 1 {
+                anyhow::bail!("context deadline exceeded");
+            }
+            Ok(hive_evolve::Scores {
+                project: slug.into(),
+                total: if scope_base.is_empty() { 0.8 } else { 0.7 },
+                ..Default::default()
+            })
+        }));
+
+        let (state, note) = land_experiment(
+            &s,
+            project.clone(),
+            job.clone(),
+            "daemon".into(),
+            TEST_NOW.into(),
+            true,
+        );
+        assert_eq!(state, "deferred", "first try: {note}");
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                ("main".to_string(), String::new()),
+                (branch.clone(), base.clone())
+            ],
+            "the first try measures the base, then fails on the variant"
+        );
+        assert!(
+            s.meta(&pinned_base_key(&job.str("id")))
+                .unwrap()
+                .0
+                .contains(&base),
+            "the deferred try pins the base it measured"
+        );
+
+        // Main moves on while the experiment waits.
+        std::fs::write(Path::new(&root).join("moved.txt"), "moved\n").unwrap();
+        run(&root, &["git", "add", "moved.txt"]);
+        run(&root, &["git", "commit", "-q", "-m", "main moves"]);
+        let moved = run(&root, &["git", "rev-parse", "main"]).trim().to_string();
+        assert_ne!(moved, base);
+
+        let (state, note) = land_experiment(
+            &s,
+            project.clone(),
+            job.clone(),
+            "daemon".into(),
+            TEST_NOW.into(),
+            true,
+        );
+        assert_eq!(state, "dropped", "second try: {note}");
+        let log = log.lock().unwrap().clone();
+        assert_eq!(
+            log[2..].to_vec(),
+            vec![(branch.clone(), base.clone())],
+            "the second try measures the variant only, on the pinned base: {log:?}"
+        );
+        let archived: String = s
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM evolution_archive WHERE branch = ?",
+                [&branch],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            archived.contains("baseline: reused") && archived.contains(&base[..12]),
+            "archive note names the reused, held base: {archived}"
+        );
+        assert!(
+            !s.meta(&pinned_base_key(&job.str("id"))).unwrap().1,
+            "a finished measurement forgets the pin"
+        );
+    }
+
+    #[test]
+    fn a_pinned_base_main_no_longer_contains_or_too_old_is_dropped() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (_project, root) = new_repo(&s);
+        let first = run(&root, &["git", "rev-parse", "main"]).trim().to_string();
+        pin_base(&s, "job-a", &first);
+        assert_eq!(pinned_base(&s, &root, "main", "job-a"), first);
+
+        // Too old: pinned two days ago with the default 24 h limit.
+        let old = serde_json::json!({"commit": first, "at": "2000-01-01T00:00:00Z"}).to_string();
+        s.set_meta(&pinned_base_key("job-a"), &old).unwrap();
+        assert_eq!(pinned_base(&s, &root, "main", "job-a"), "");
+
+        // Not an ancestor of main any more (main was rewritten).
+        run(
+            &root,
+            &["git", "commit", "-q", "--amend", "-m", "rewritten"],
+        );
+        pin_base(&s, "job-b", &first);
+        assert_eq!(pinned_base(&s, &root, "main", "job-b"), "");
+        unpin_base(&s, "job-b");
+        assert!(!s.meta(&pinned_base_key("job-b")).unwrap().1);
     }
 
     #[test]

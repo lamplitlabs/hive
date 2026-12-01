@@ -100,6 +100,48 @@ export function api<T>(path: string, init?: RequestInit): Promise<T> {
   return sendApi(path, init).then((r) => readJson<T>(r));
 }
 
+// A GET that names the version it already holds (TASK-210). The hub tags
+// the replies a screen polls (the task detail) with an ETag; asked again
+// with that tag in If-None-Match it answers 304 and no body when nothing
+// changed. `same` then means: keep what you have. A route without tags
+// answers 200 every time, so this is safe to use for any path.
+export type Conditional<T> =
+  | { same: true; tag: string }
+  | { same: false; tag: string; data: T };
+
+export async function apiConditional<T>(
+  path: string,
+  tag = "",
+): Promise<Conditional<T>> {
+  const r = await sendApi(
+    path,
+    tag ? { headers: { "If-None-Match": tag } } : undefined,
+  );
+  if (tag && r.status === 304) return { same: true, tag };
+  const data = await readJson<T>(r);
+  return { same: false, tag: r.headers.get("ETag") ?? "", data };
+}
+
+// What a cache holds after a conditional reply: on 304 the very same data
+// object (so nothing that renders it sees a change) and its tag; on 200
+// the new data and the tag it came with.
+export interface Held<T> {
+  data: T | undefined;
+  tag: string;
+}
+
+export function settle<T>(held: Held<T>, got: Conditional<T>): Held<T> {
+  if (got.same && held.data !== undefined) return held;
+  if (got.same) return { data: undefined, tag: "" };
+  return { data: got.data, tag: got.tag };
+}
+
+// The tag to send with the next poll: only a cache that holds data may ask
+// "changed since?", or a 304 would leave it with nothing to show.
+export function tagToSend<T>(held: Held<T>): string {
+  return held.data !== undefined ? held.tag : "";
+}
+
 export function apiHref(path: string): string {
   return "/api/v1/" + path.replace(/^\/+/, "");
 }
@@ -1414,7 +1456,11 @@ export interface Hygiene {
   };
   runners: RunnersNote | null;
   backup: BackupStatus;
+  // Only the agents that left something behind; agent_runs and agent_count
+  // count every run that ended in the window and the agents that ended them.
   agents: AgentHygiene[];
+  agent_runs?: number;
+  agent_count?: number;
   agent_days: number;
   events: StoreEvent[];
 }
@@ -1981,8 +2027,15 @@ export interface ChatChanges {
 export interface ChatListResponse {
   conversations: Conversation[];
   // The tasks the Chat page groups conversations under (GET /chat): every
-  // task in progress and those finished in the last week; all with ?all=1.
+  // task in progress and those finished in the last week; a `closed=1`
+  // page carries the finished tasks of its own stretch of time.
   tasks?: ChatTask[];
+  // TASK-206: the default list is every open session and the ones closed
+  // in the last week, `done_total` counting every closed one; a
+  // `closed=1` or `archived=1` page says `has_more` and `next_before`.
+  done_total?: number;
+  has_more?: boolean;
+  next_before?: string | null;
 }
 
 // One task as the Chat page lists it: the owner's thread with the lead
@@ -2505,9 +2558,16 @@ export interface Overview {
   agents: (Who & { posts: number; last: string })[];
 }
 
-export interface ThreadDetail {
-  thread: ThreadRow;
+export interface ThreadDetail extends ThreadMeta {
   posts: PostRef[];
+}
+
+// What GET /projects/{slug}/threads/{key} says beside its posts: the
+// latest 50 in reading order, `next_before` (`<date>~<id>`) the page back.
+export interface ThreadMeta {
+  thread: ThreadRow;
+  has_more?: boolean;
+  next_before?: string | null;
 }
 
 export interface PostDetail extends PostRef {
@@ -2564,13 +2624,26 @@ export const isBaselineRow = (
   r: Pick<EvolutionArchiveRow, "hypothesis">,
 ): boolean => r.hypothesis === "baseline";
 
+export interface EvolutionArchivePage {
+  rows: EvolutionArchiveRow[];
+  next_before: string | null;
+}
+
 export interface Evolution {
   constitution: EvolutionDoc | null;
   evaluators: EvolutionDoc | null;
   archive: {
     record?: RecordRow | null;
     body?: string;
+    // The newest page of rows (TASK-207); older ones come from
+    // projects/<slug>/evolution/archive?before=next_before.
     rows: EvolutionArchiveRow[];
+    next_before?: string;
+    // Counts of every row, not only this page.
+    total?: number;
+    baselines?: number;
+    kept?: number;
+    baseline?: EvolutionArchiveRow | null;
   };
   loop: {
     loop: string;
@@ -2983,12 +3056,21 @@ export interface ActivityRun {
   cost?: number;
 }
 
-export interface TaskActivity {
-  task_id: string;
+export interface TaskActivity extends TaskActivityMeta {
   items: ActivityItem[];
+}
+
+// What GET /tasks/{id}/activity says beside its lines (TASK-206): the
+// latest 400 in order; `next_before` the line id of the page back,
+// `since=<line id>` what came after a line (plus the lines that can still
+// change), `reset` when that line is gone and this is the latest page.
+export interface TaskActivityMeta {
+  task_id: string;
   runs: ActivityRun[];
   total: number;
   has_more: boolean;
+  next_before?: string;
+  reset?: boolean;
   running: boolean;
   now: string;
 }
@@ -3243,12 +3325,14 @@ export interface WorkReport {
 }
 
 export interface WorkReportsPayload {
-  scope: { project: string; limit: number; total: number; has_more: boolean };
+  // next_before is the cursor of the next older page (`<done_at>|<id>` of
+  // this page's last task), null on the last page.
+  scope: { project: string; limit: number; total: number; has_more: boolean; next_before?: string | null };
   reports: WorkReport[];
 }
 
-export function workReportsPath({ project, limit }: { project?: string | null; limit?: number } = {}): string {
-  return "reports" + query({ project, limit });
+export function workReportsPath({ project, limit, before }: { project?: string | null; limit?: number; before?: string | null } = {}): string {
+  return "reports" + query({ project, limit, before });
 }
 
 // A task as GET /messages names it: what the chat needs to title the part of
@@ -3259,12 +3343,21 @@ export interface MessageTask {
   status: TaskStatus;
 }
 
-export interface MessagesPayload {
+export interface MessagesPayload extends MessagesMeta {
   messages: Message[];
-  // The tasks those messages are about, and the one asked for with `task=`
-  // even before anybody wrote in it. An older hub omits it.
+}
+
+// What GET /messages says beside its rows. It answers the latest 100 in
+// reading order; `has_more` and `next_before` (the `before` of the page
+// back) while older ones are left; `since=<id>` is what came after one.
+export interface MessagesMeta {
+  // The tasks the messages are about (all of them, not only this page's),
+  // and the one asked for with `task=` even before anybody wrote in it. An
+  // older hub omits it.
   tasks?: MessageTask[];
   lead_work?: LeadWork | null;
+  has_more?: boolean;
+  next_before?: string | null;
 }
 
 export interface NewTaskInput {
@@ -3405,7 +3498,12 @@ export interface Pairing {
 }
 
 export interface Compute {
+  // The requests that still matter: pending, live (approved, provisioning, ready) and the
+  // ones a limit refused that wait for an answer (TASK-204). The settled ones are counted in
+  // past_total / past_failed and come a page at a time from compute?past=1 (ComputePastPage).
   requests: ComputeRequest[];
+  past_total?: number;
+  past_failed?: number;
   executors: Executor[];
   caps: ComputeCaps;
   pairings?: Pairing[];
@@ -3415,6 +3513,17 @@ export interface Compute {
   devices?: HandDevice[];
   // Requests a limit refused today and nobody answered: a limit change offers to rent them.
   refused_today?: string[];
+}
+
+// GET compute?past=1&limit=N&before=CURSOR: settled requests, newest first; next_before is
+// the cursor of the next page while has_more.
+export interface ComputePastPage {
+  requests: ComputeRequest[];
+  has_more: boolean;
+  next_before: string | null;
+  limit: number;
+  past_total: number;
+  past_failed: number;
 }
 
 export interface HandDevice {

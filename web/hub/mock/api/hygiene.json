@@ -38,10 +38,10 @@
     ]
   },
   "agents": [
-    { "agent": "aurora", "runs": 14, "last_at": "2026-09-11T08:41:10Z", "left": 2, "removed": 2, "bytes": 6291456 },
-    { "agent": "borealis", "runs": 11, "last_at": "2026-09-11T07:58:02Z", "left": 0, "removed": 0, "bytes": 0 },
-    { "agent": "cirrus", "runs": 6, "last_at": "2026-09-10T22:14:40Z", "left": 0, "removed": 0, "bytes": 0 }
+    { "agent": "aurora", "runs": 14, "last_at": "2026-09-11T08:41:10Z", "left": 2, "removed": 2, "bytes": 6291456 }
   ],
+  "agent_runs": 31,
+  "agent_count": 3,
   "agent_days": 30,
   "events": [
     {

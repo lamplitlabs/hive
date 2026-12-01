@@ -724,11 +724,49 @@ sets the scale, so the base scores `0.5` and the slower variant about
 `0.31`. `hive evolve measure --ref HEAD` (no diff scope) scored it `0.0909`
 (raw 10 at scale 1): with no changed crate it reads a constant, and in an
 experiment the base's count replaces the scale.
+Every metric fixture above reads the brain's own source or tests, and none
+reads what a second machine gets. The project goal keeps paired or rented
+machines "small hands", and ADR-070 rule 1 keeps the brain out of
+`hive-hand`. `scripts/check-hand-deps.sh deps` (a step of
+`scripts/verify-check.sh`) holds that line and prints how many crates the
+hand links. `behaviour-hand-crates` (RSI sitting 40, metric, weight 1, lower
+is better, scale 42) reads that count from the check's own output
+(`hive-hand links none of the brain (N crates)`), and prints 1000 when the
+check fails or prints no count. At `3f37ae31` the hand linked 42 crates and
+`hive evolve measure --ref HEAD` scored it `0.5000` (raw 42) in under a
+second. In a toy worktree, adding `sha2` to `hive-hand-core` scored raw 51
+(`0.4516`), and adding `hive-store` to `hive-hand` failed the check (raw
+1000, `0.0403`). A card that takes a dependency out of the hand scores above
+`0.5`. The fixture does not read `HIVE_MEASURE_CHANGED`, so outside the hand
+it ties.
 A diff made of lock files alone (`Cargo.lock`, `pnpm-lock.yaml`,
 `package-lock.json`, `yarn.lock`) is not measured: the variant takes the base's
 numbers, is archived `neutral` with the reason `lockfile-only`, and still
 lands - it carries no hypothesis to prove and nothing to measure (the one
 tie that does).
+The last 20 cycles improved 3 times (15%), and `behaviour-feed-events-worded`
+did not tell a variant from its base in any of them: it reads the share of
+event actions the console words, and that share does not move when a card
+changes one file. The console's live feed prints an event it has no words for
+as the action itself (`land deferred`), and half the cards change
+`crates/hive-runner`, which writes many such events.
+`behaviour-feed-events-unworded` (RSI sitting 41, metric, weight 2, lower is
+better) is the per-file count. It collects the actions that the changed crate
+sources write (the first `area.verb` string inside an `event`, `event_at`,
+`event_conn`, `emit`, `emit_on`, `emit_conn`, `event_insert`, `record_event`
+or `pr_event` call, or an `ACTION` const, before `#[cfg(test)]`). The feed
+handles some actions itself (`=== "..."` in `components/hive/live-feed.tsx`)
+and skips `harness.step`; those are left out. It then asks the console's own
+`eventVerb` (`web/hub/src/lib/event-words.ts`, loaded by node), and prints one
+plus the actions that come back empty or as the raw words. If
+`node --test src/lib/event-words.test.mjs` fails, it prints 1000. A diff with
+no crate source or `web/hub/src` path prints 1. A diff that changes only
+`web/hub/src` counts every crate. At `a83ac711` `hive evolve measure --ref
+HEAD` scored it `0.5000` (raw 85: 84 of 199 actions unworded, scale 85).
+Scoped to `daemon_maintenance.rs` and `land.rs`, the base counted 13. Adding
+one `land.deferred` entry to `VERB` made it 12. Breaking the event-words test
+made it 1000. A card that words the runner events it writes falls from 13
+to 1, which scores about `0.93` against the base's `0.5`.
 
 ## Card check
 

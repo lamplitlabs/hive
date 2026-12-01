@@ -349,3 +349,42 @@ export function requestState(r: { status: string; note?: string | null; limit_hi
   if (r.status === "failed") return { badge: "failed", lead: "Why it failed: ", bad: true };
   return { badge: r.status, lead: "", bad: false };
 }
+
+// ----- Past requests (TASK-204) ------------------------------------------
+// `GET compute` carries only the requests that still matter, with `past_total` and
+// `past_failed`; the settled ones come a page at a time, newest first, when the owner opens
+// the fold: `compute?past=1&limit=N&before=<next_before>`.
+
+export const PAST_PAGE = 20;
+
+export function pastPath(before?: string | null, limit = PAST_PAGE): string {
+  return "compute?past=1&limit=" + limit + (before ? "&before=" + encodeURIComponent(before) : "");
+}
+
+// The fold's hint before it is opened: "11,126 requests, 11,100 failed", or "None yet".
+export function pastHint(total: number | undefined, failed: number | undefined): string {
+  const n = total ?? 0;
+  if (!n) return "None yet";
+  const words = n.toLocaleString("en-US") + " request" + (n === 1 ? "" : "s");
+  return failed ? words + ", " + failed.toLocaleString("en-US") + " failed" : words;
+}
+
+// The pages fetched so far as one list: newest first, each request once (a page fetched
+// again after new requests settled can repeat a row an older page already holds).
+export function pastRows<T extends { id: string }>(pages: { requests: T[] }[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const p of pages)
+    for (const r of p.requests)
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        out.push(r);
+      }
+  return out;
+}
+
+// "20 of 11,126 shown" under the list while there are more; nothing once all are shown.
+export function pastShownLine(shown: number, total: number): string {
+  if (!total || shown >= total) return "";
+  return shown.toLocaleString("en-US") + " of " + total.toLocaleString("en-US") + " shown";
+}

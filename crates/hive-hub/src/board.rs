@@ -650,17 +650,42 @@ impl crate::server::Handler {
 }
 
 impl BoardData {
-    pub(crate) fn thread(&self, key: &str) -> JsonMap {
+    /// A thread with its posts in reading order, oldest first (TASK-206):
+    /// the newest `limit` of them (0 for all) strictly before the cursor
+    /// `before` (`<date>~<id>` of the oldest post the reader holds, as
+    /// `next_before` names it), with `has_more` when older posts are left.
+    /// Empty when the thread is not in the project.
+    pub(crate) fn thread_page(&self, key: &str, before: &str, limit: usize) -> JsonMap {
         for thread in &self.threads {
             if str_key(thread, "key") != key {
                 continue;
             }
+            let (before_date, before_id) = before.split_once('~').unwrap_or((before, ""));
             let mut posts = self.posts.iter()
                 .filter(|p| str_key(p, "thread_key") == key)
+                .filter(|p| {
+                    before_date.is_empty() || {
+                        let (date, id) = (str_key(*p, "date"), str_key(*p, "id"));
+                        date.as_str() < before_date || (date == before_date && !before_id.is_empty() && id.as_str() < before_id)
+                    }
+                })
                 .map(|p| pick(p, "id rel_path kind agent name project runner model session date branch expires on_post vote text_hash has_read_line resolution summary provenance_ok provenance_missing"))
                 .collect::<Vec<_>>();
             order(&mut posts, &["date", "id"]);
-            return object("thread posts", vec![json!(thread), json!(posts)]);
+            let has_more = limit > 0 && posts.len() > limit;
+            if has_more {
+                posts = posts.split_off(posts.len() - limit);
+            }
+            let next_before = match posts.first() {
+                Some(p) if has_more => {
+                    json!(format!("{}~{}", str_key(p, "date"), str_key(p, "id")))
+                }
+                _ => Value::Null,
+            };
+            return object(
+                "thread posts has_more next_before",
+                vec![json!(thread), json!(posts), json!(has_more), next_before],
+            );
         }
         JsonMap::new()
     }
@@ -2101,6 +2126,101 @@ mod tests {
         assert!(rows.iter().all(|r| r.get("frontmatter").is_none()));
     }
 
+    /// TASK-206: a thread's sheet loads its newest 50 posts in reading
+    /// order; `before` walks back through every post once, even when two
+    /// posts share a second.
+    #[test]
+    fn thread_pages_latest_and_walks_back_once() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        let repo = repo();
+        hive_board::add_project(
+            &s,
+            repo.path().to_str().unwrap(),
+            "One",
+            "",
+            false,
+            "",
+            "human",
+            "one",
+        )
+        .unwrap();
+        join(&s, "alpha");
+        for i in 0..120 {
+            hive_board::create_post(
+                &s,
+                hive_board::PostInput {
+                    kind: "finding".into(),
+                    project: "one".into(),
+                    area: "runner".into(),
+                    thread: "compute".into(),
+                    agent: "alpha".into(),
+                    summary: format!("Post {i}"),
+                    // Pairs of posts in the same minute.
+                    date: format!("2026-09-06T{:02}:{:02}:00Z", 8 + i / 120, (i / 2) % 60),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let h = http::handler(&s);
+        let get = |path: &str| {
+            let (status, _, raw) =
+                crate::test_helpers_http::request(h.clone_for_test(), "GET", path, "", &[]);
+            assert_eq!(status, 200, "{raw}");
+            serde_json::from_str::<JsonMap>(&raw).unwrap()
+        };
+        let ids = |t: &JsonMap| {
+            t["posts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| str_value(&p["id"]))
+                .collect::<Vec<_>>()
+        };
+        let whole = ids(&get("/api/v1/projects/one/threads/runner/compute?limit=0"));
+        assert_eq!(whole.len(), 120);
+        let first = get("/api/v1/projects/one/threads/runner/compute");
+        assert_eq!(
+            ids(&first),
+            whole[70..].to_vec(),
+            "the newest 50, oldest of them first"
+        );
+        assert_eq!(first["has_more"], true);
+        assert_eq!(
+            first["thread"]["posts"], 120,
+            "the thread row still counts every post"
+        );
+        let mut got = ids(&first);
+        let mut cursor = str_value(&first["next_before"]);
+        assert!(cursor.contains('~'), "{cursor}");
+        let mut pages = 1;
+        while !cursor.is_empty() {
+            let page = get(&format!(
+                "/api/v1/projects/one/threads/runner/compute?before={cursor}"
+            ));
+            let mut older = ids(&page);
+            older.extend(got);
+            got = older;
+            pages += 1;
+            cursor = if page["has_more"] == true {
+                str_value(&page["next_before"])
+            } else {
+                String::new()
+            };
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(got, whole, "every post once, in reading order");
+        let (status, _, _) = crate::test_helpers_http::request(
+            h.clone_for_test(),
+            "GET",
+            "/api/v1/projects/one/threads/runner/compute?limit=x",
+            "",
+            &[],
+        );
+        assert_eq!(status, 400);
+    }
+
     #[test]
     fn thread_rows_carry_enriched_status() {
         let _serial = crate::test_helpers::serial();
@@ -2167,7 +2287,7 @@ mod tests {
         )
         .unwrap();
         let data = http::handler(&s).snapshot("one", "").unwrap();
-        let thread = data.thread("api/rate-limits")["thread"]
+        let thread = data.thread_page("api/rate-limits", "", 0)["thread"]
             .as_object()
             .unwrap()
             .clone();

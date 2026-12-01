@@ -14,10 +14,13 @@ import { createJobRepairMock } from "./job-repair.mjs";
 import { createJobArtifactsMock } from "./job-artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
 import { createCodeDeliveryMock } from "./code-deliveries.mjs";
+import { computeList } from "./compute.mjs";
 import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createAutomationsMock } from "./automations.mjs";
 import { funnelOf } from "./funnel.mjs";
+import { archivePage, archiveView } from "./evolution.mjs";
+import { chatList, pageMessages, pageThread, windowActivity } from "./feeds.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 
 // MOCK_API names another folder of fixtures with the same layout: the console's
@@ -695,6 +698,7 @@ function evolutionView(slug, d, suggestions = []) {
   const h = state.heldout;
   const p = state.projects.find((x) => x.slug === slug);
   const out = { ...d, funnel: funnelOf(suggestions) };
+  if (d.archive) out.archive = archiveView(d.archive);
   // ADR-046: the record refs on the registry row move with the console's adopt / discard / draft-job writes; the documents follow them.
   for (const what of ["constitution", "evaluators"]) {
     const doc = d[what];
@@ -783,6 +787,8 @@ function freshen(path, body) {
     const out = { ...body };
     for (const k of Object.keys(out))
       if (Array.isArray(out[k])) out[k] = k === "projects" ? out[k].filter((p) => fresh.projects.has(p.slug)) : [];
+    // compute's counts of past requests (TASK-204) go with the emptied rows.
+    if ("past_total" in out) Object.assign(out, { past_total: 0, past_failed: 0 }, "has_more" in out ? { has_more: false, next_before: null } : {});
     // The task list also says how many tasks each status holds: none yet.
     if (path === "tasks" && out.counts)
       Object.assign(out, { counts: Object.fromEntries(Object.keys(out.counts).map((k) => [k, 0])), total: 0, has_more: false, next_before: null });
@@ -4380,6 +4386,16 @@ async function handle(req, res) {
       },
     });
   }
+  // Older experiments (TASK-207): ?before=<at>|<id> from next_before.
+  if (segs[0] === "projects" && segs.length === 4 && segs[2] === "evolution" && segs[3] === "archive") {
+    const d = await fixture("projects/" + segs[1] + "/evolution");
+    if (d === null)
+      return fail(res, 404, "not found", "no fixture for " + url.pathname, "add mock/api/projects/" + segs[1] + "/evolution.json");
+    const page = archivePage((d.archive && d.archive.rows) || [], q.get("before") || "");
+    if (page === null)
+      return fail(res, 400, "invalid before", "before must be the next_before cursor of an earlier page (<at>|<id>).", "Use the next_before value the last page returned.");
+    return send(res, 200, page);
+  }
   if (segs[0] === "projects" && segs.length === 3 && segs[2] === "evolution") {
     const d = await fixture("projects/" + segs[1] + "/evolution");
     if (d === null)
@@ -4515,35 +4531,43 @@ async function handle(req, res) {
         segs[1] + " is not in the store",
         "open it from the Tasks page",
       );
-    return send(
-      res,
-      200,
+    // TASK-206: the latest 400 lines, `before`/`since` as the hub pages.
+    const paged = windowActivity(
       taskActivity(
         taskDetailScenario(t._detail, now()),
         state.messages.filter((m) => m.task_id === t.id),
       ),
+      q,
     );
+    return send(res, paged.status, paged.body);
   }
   if (segs[0] === "messages") {
     const p = q.get("project");
     const t = q.get("task");
-    const since = q.get("since");
-    const messages = state.messages.filter(
-      (m) =>
-        (!p || m.project === p) &&
-        (!t || m.task_id === t) &&
-        (!since || m.at > since),
-    );
+    // TASK-206: the latest 100 in the order they were written; `before`
+    // and `since` name a message id, as the hub's do.
+    // tasks names the tasks of every message matched, not only this page's.
+    const matched = state.messages.filter((m) => (!p || m.project === p) && (!t || m.task_id === t));
+    const paged = pageMessages(matched, q);
+    if (paged.status !== 200) return send(res, paged.status, paged.body);
     return send(res, 200, {
-      messages,
-      tasks: messageTasks(state.tasks, messages, p, t),
+      ...paged.body,
+      tasks: messageTasks(state.tasks, matched, p, t),
+      lead_work: null,
     });
   }
-  if (segs[0] === "compute" && segs.length === 1)
+  // TASK-204: what still matters plus the past counts, or with past=1 a page of the past ones
+  // (mock/compute.mjs, as crates/hive-hub/src/compute_list.rs). Removed machines are left out.
+  if (segs[0] === "compute" && segs.length === 1) {
+    const listed = computeList(state.compute.requests, q, q.get("project") || "");
+    if (listed.status !== 200 || "has_more" in listed.body) return send(res, listed.status, listed.body);
     return send(res, 200, {
       ...state.compute,
+      ...listed.body,
+      executors: (state.compute.executors ?? []).filter((e) => e.status !== "removed"),
       refused_today: state.compute.requests.filter((r) => r.limit_hit && (r.updated_at || "").slice(0, 10) === now().slice(0, 10)).map((r) => r.id),
     });
+  }
   // TASK-165: what the owner reads before renting.
   if (segs[0] === "compute" && segs[1] === "preview" && segs.length === 2)
     return send(res, 200, mockRentalPreview(q.get("project") || "", Number(q.get("hours")) || 4));
@@ -4796,8 +4820,14 @@ async function handle(req, res) {
   }
   if (segs[0] === "skills") {
     if (segs.length === 1)
+      // The list leaves each body out, as the hub does (TASK-207); a
+      // dialog reads skills/<id> for it.
       return send(res, 200, {
-        skills: scoped(state.skills, q.get("project") || ""),
+        skills: scoped(state.skills, q.get("project") || "").map((k) => {
+          const rest = { ...k };
+          delete rest.body;
+          return rest;
+        }),
       });
     if (segs.length === 2) {
       const skill = state.skills.find(
@@ -4866,14 +4896,21 @@ async function handle(req, res) {
       executors: [...d.executors.filter((e) => e.kind !== "dial"), ...dial.map((e) => ({ ...e, running: e.running ?? 0, free: e.status === "active" ? e.workers : 0 }))],
     });
   }
-  if (segs[0] === "chat" && segs.length === 1 && Array.isArray(d.conversations))
-    return send(res, 200, {
-      ...d,
-      conversations: [
-        ...Object.values(state.chatNew).map((x) => x.conversation),
-        ...d.conversations.map(chatWithFlips),
-      ],
-    });
+  if (segs[0] === "chat" && segs.length === 1 && Array.isArray(d.conversations)) {
+    // TASK-206: the default list, or one page of closed/archived sessions.
+    const paged = chatList(
+      [...Object.values(state.chatNew).map((x) => x.conversation), ...d.conversations.map(chatWithFlips)],
+      d.tasks ?? [],
+      q,
+      now(),
+    );
+    return send(res, paged.status, paged.body);
+  }
+  // TASK-206: a board thread's latest 50 posts, `before=<date>~<id>` back.
+  if (segs[0] === "projects" && segs[2] === "threads" && segs.length === 4 && Array.isArray(d.posts)) {
+    const paged = pageThread(d, q);
+    return send(res, paged.status, paged.body);
+  }
   if (segs[0] === "chat" && segs.length === 2 && d.conversation) {
     const flips = state.chatFlips[d.conversation.id];
     return send(res, 200, {

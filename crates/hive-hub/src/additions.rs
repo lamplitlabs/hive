@@ -21,6 +21,10 @@ pub(crate) const ADDITION_TASK_FROM: &str =
 pub(crate) const ADDITION_MESSAGE_COLUMNS: &str =
     "id,project,task_id,author,body,at,choices,job_id";
 
+/// How many messages `GET /messages` returns when the caller names no
+/// `limit`: the latest part of a conversation (TASK-206).
+const MESSAGES_PAGE: i64 = 100;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AdditionEvent {
     pub(crate) id: i64,
@@ -417,17 +421,20 @@ impl Handler {
             .and_then(|store| hive_tasks::delivery_for(store, &parts[1]).ok())
             .map(|d| serde_json::to_value(d).unwrap_or(serde_json::Value::Null))
             .unwrap_or(serde_json::Value::Null);
-        write_json(
+        // The task screen polls this every few seconds; an unchanged task
+        // answers 304 to the tag it already holds (TASK-210).
+        crate::server::write_json_etag(
             w,
-            200,
+            r,
             json!({"task": task, "revisions": revisions, "messages": messages, "jobs": jobs, "lead_work": lead_work, "delivery": delivery}),
         );
     }
 
     /// `GET /api/v1/tasks/{id}/activity?limit=N`: the task's story in order
-    /// (`hive_tasks::activity_for`) - what the owner wrote, what the lead
+    /// (`hive_tasks::activity_window`) - what the owner wrote, what the lead
     /// and its workers did step by step, what landed. `limit` keeps the
-    /// newest lines (default 400; 0 for all).
+    /// newest lines (default 400; 0 for all); `before=<line id>` and
+    /// `since=<line id>` pick the page before a line or what came after it.
     pub(crate) fn addition_task_activity(&self, w: &mut ResponseWriter, r: &Request, id: &str) {
         if !addition_method(w, r, vec!["GET".to_string()])
             || !self.addition_available(
@@ -467,7 +474,17 @@ impl Handler {
                 }
             }
         };
-        match hive_tasks::activity_for(store, id, limit) {
+        // TASK-206: `before=<line id>` is the page before that line for
+        // "Show earlier", `since=<line id>` what a poll appends.
+        let (since, before) = (r.query("since"), r.query("before"));
+        let window = if !since.is_empty() {
+            hive_tasks::ActivityWindow::Since(since)
+        } else if !before.is_empty() {
+            hive_tasks::ActivityWindow::Before(before, limit)
+        } else {
+            hive_tasks::ActivityWindow::Latest(limit)
+        };
+        match hive_tasks::activity_window(store, id, &window) {
             Ok(a) => match serde_json::to_value(a) {
                 Ok(v) => write_json(w, 200, v),
                 Err(e) => addition_failure(w, e.to_string()),
@@ -510,33 +527,73 @@ impl Handler {
             self.addition_message_write(w, r);
             return;
         }
+        // TASK-206: a conversation reads oldest to newest, but the console
+        // loads its latest part: `limit` newest messages (default 100, 0
+        // for all) in reading order, `before=<id>` the page before that
+        // message for "Show earlier messages", and `since=<id>` everything
+        // after that message for a poll that appends.
+        let (limit, ok) = addition_integer(w, &r.query("limit"), "limit", MESSAGES_PAGE, 1000);
+        if !ok {
+            return;
+        }
+        let since = r.query("since");
+        let before = r.query("before");
+        // The project and task filter, kept apart: the tasks named beside
+        // the messages are those of every message it matches, not only of
+        // this page or of what came since, because the console's feed keeps
+        // the newest answer's `tasks` as they come.
         let mut filter = String::from(" WHERE 1=1");
-        let mut args = Vec::new();
+        let mut filter_args = Vec::new();
         let project = self.addition_project(r);
         if !project.is_empty() {
             filter.push_str(" AND project=?");
-            args.push(SqlValue::Text(project.clone()));
+            filter_args.push(SqlValue::Text(project.clone()));
         }
         let task = r.query("task");
         if !task.is_empty() {
             filter.push_str(" AND task_id=?");
-            args.push(SqlValue::Text(task.clone()));
+            filter_args.push(SqlValue::Text(task.clone()));
         }
-        let since = r.query("since");
+        let mut query = format!("SELECT {ADDITION_MESSAGE_COLUMNS} FROM messages{filter}");
+        let mut args = filter_args.clone();
         if !since.is_empty() {
-            filter.push_str(" AND rowid>(SELECT rowid FROM messages WHERE id=?)");
-            args.push(SqlValue::Text(since));
+            query.push_str(" AND rowid>(SELECT rowid FROM messages WHERE id=?)");
+            args.push(SqlValue::Text(since.clone()));
         }
-        let messages = match self.addition_messages_rows(
-            r,
-            &format!("SELECT {ADDITION_MESSAGE_COLUMNS} FROM messages{filter} ORDER BY rowid"),
-            args.clone(),
-        ) {
+        if !before.is_empty() {
+            query.push_str(" AND rowid<(SELECT rowid FROM messages WHERE id=?)");
+            args.push(SqlValue::Text(before));
+        }
+        // A poll's `since` answer is what is new, whole and in order; a page
+        // is the newest `limit` rows, read newest first and turned around.
+        let paged = since.is_empty() && limit > 0;
+        if paged {
+            query.push_str(" ORDER BY rowid DESC LIMIT ?");
+            args.push(SqlValue::Integer(limit + 1));
+        } else {
+            query.push_str(" ORDER BY rowid");
+        }
+        let mut messages = match self.addition_messages_rows(r, &query, args) {
             Ok(v) => v,
             Err(e) => {
                 addition_failure(w, e.to_string());
                 return;
             }
+        };
+        let mut has_more = false;
+        if paged {
+            has_more = messages.len() as i64 > limit;
+            messages.truncate(limit as usize);
+            messages.reverse();
+        }
+        let next_before = if has_more {
+            messages
+                .first()
+                .and_then(|m| m.get("id"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
         };
         // The tasks those messages are about, and the one asked for even
         // before anybody wrote in it: the chat titles each part and knows
@@ -545,16 +602,17 @@ impl Handler {
         let mut about = format!(
             "SELECT id,title,status FROM tasks WHERE (id IN (SELECT task_id FROM messages{filter})"
         );
+        let mut about_args = filter_args;
         if !task.is_empty() {
             about.push_str(" OR id=?");
-            args.push(SqlValue::Text(task));
+            about_args.push(SqlValue::Text(task));
         }
         about.push(')');
         if !project.is_empty() {
             about.push_str(" AND project=?");
-            args.push(SqlValue::Text(project.clone()));
+            about_args.push(SqlValue::Text(project.clone()));
         }
-        let tasks = match self.addition_rows(r, &(about + " ORDER BY id"), args) {
+        let tasks = match self.addition_rows(r, &(about + " ORDER BY id"), about_args) {
             Ok(v) => v,
             Err(e) => {
                 addition_failure(w, e.to_string());
@@ -571,7 +629,7 @@ impl Handler {
         write_json(
             w,
             200,
-            json!({"messages": messages, "tasks": tasks, "lead_work": lead_work}),
+            json!({"messages": messages, "tasks": tasks, "lead_work": lead_work, "has_more": has_more, "next_before": next_before}),
         );
     }
 
@@ -615,30 +673,40 @@ impl Handler {
             self.addition_compute_write(w, r, &parts[1], &parts[2]);
             return;
         }
-        // A request that failed or was released before the daemon kept its note (2026-11-01)
-        // has an empty note; its reason is in the daemon's board finding
-        // "compute CR-NNN failed: why", so the Machines page can still say why.
-        let mut query = "SELECT id,project,requested_by,size,hours,reason,status,decided_by,executor,\
-            CASE WHEN note = '' AND status IN ('failed','released') THEN COALESCE((\
-              SELECT substr(p.summary, length('compute ' || c.id || ' ' || c.status || ': ') + 1) FROM posts p \
-              WHERE p.kind = 'finding' AND substr(p.summary, 1, length('compute ' || c.id || ' ' || c.status || ': ')) = 'compute ' || c.id || ' ' || c.status || ': ' \
-              ORDER BY p.created_at DESC LIMIT 1), '') ELSE note END AS note,\
-            at,updated_at FROM compute_requests c".to_string();
-        let mut args = Vec::new();
+        // TASK-204: the default answer carries the requests that still matter and counts the
+        // past ones; `past=1` pages through those, newest first (crate::compute_list).
         let project = self.addition_project(r);
-        if !project.is_empty() {
-            query.push_str(" WHERE project=?");
-            args.push(SqlValue::Text(project));
+        let page = match crate::compute_list::past_query(
+            &r.query("past"),
+            &r.query("limit"),
+            &r.query("before"),
+        ) {
+            Ok(page) => page,
+            Err(why) => {
+                crate::compute_list::bad_page(w, why);
+                return;
+            }
+        };
+        if let Some(page) = page {
+            match self.compute_past(r, &project, &page) {
+                Ok(v) => write_json(w, 200, v),
+                Err(e) => addition_failure(w, e.to_string()),
+            }
+            return;
         }
-        let mut requests = match self.addition_rows(r, &(query + " ORDER BY at,id"), args) {
+        let (mut requests, past_total, past_failed) = match self.compute_current(r, &project) {
             Ok(v) => v,
             Err(e) => {
                 addition_failure(w, e.to_string());
                 return;
             }
         };
-        let executors = match self.addition_rows(r, "SELECT * FROM executors ORDER BY name", vec![])
-        {
+        // A removed machine is kept in the store as history; no page shows it (TASK-204).
+        let executors = match self.addition_rows(
+            r,
+            "SELECT * FROM executors WHERE status != 'removed' ORDER BY name",
+            vec![],
+        ) {
             Ok(v) => v,
             Err(e) => {
                 addition_failure(w, e.to_string());
@@ -682,7 +750,7 @@ impl Handler {
         write_json(
             w,
             200,
-            json!({"requests": requests, "executors": executors, "caps": caps, "pairings": self.pairings_json(), "devices": devices, "refused_today": refused_today}),
+            json!({"requests": requests, "past_total": past_total, "past_failed": past_failed, "executors": executors, "caps": caps, "pairings": self.pairings_json(), "devices": devices, "refused_today": refused_today}),
         );
     }
 
@@ -2825,6 +2893,90 @@ mod tests {
     }
 
     #[test]
+    fn task_detail_answers_an_unchanged_poll_with_304() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        let task =
+            hive_tasks::new(&s.store, "one", "Impressum page", "add it", 0, "human").unwrap();
+        let id = task.id.clone();
+        let srv = http::server(http::handler(&s));
+        let client = crate::test_helpers::client();
+        let url = format!("{}/api/v1/tasks/{id}", srv.url);
+        let get = |tag: &str| {
+            let mut req = client.get(&url);
+            if !tag.is_empty() {
+                req = req.header("If-None-Match", tag);
+            }
+            let resp = req.send().expect("send");
+            let status = resp.status().as_u16();
+            let etag = resp
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            (status, etag, resp.text().expect("body"))
+        };
+
+        let (status, tag, body) = get("");
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            tag.starts_with('"') && tag.ends_with('"') && tag.len() > 10,
+            "{tag:?}"
+        );
+        assert!(body.contains("Impressum page"));
+        // The same task asked for again with its tag: nothing to download.
+        let (status, again, body) = get(&tag);
+        assert_eq!(status, 304);
+        assert_eq!(again, tag, "a 304 names the tag it confirms");
+        assert!(body.is_empty(), "{body:?}");
+        // A weak or listed tag is the same tag; an unknown one is not.
+        assert_eq!(get(&format!("\"x\", W/{tag}")).0, 304);
+        assert_eq!(get("\"something-else\"").0, 200);
+
+        // A line on the task's thread changes the reply and its tag.
+        hive_tasks::reply(&s.store, &id, "human", "Use the footer link").unwrap();
+        let (status, thread_tag, body) = get(&tag);
+        assert_eq!(status, 200);
+        assert_ne!(thread_tag, tag);
+        assert!(body.contains("Use the footer link"));
+        assert_eq!(get(&thread_tag).0, 304);
+
+        // So does a revision, and so does a job taking up the task.
+        hive_tasks::amend(&s.store, &id, "Impressum and privacy", "", "", "human").unwrap();
+        let (status, rev_tag, body) = get(&thread_tag);
+        assert_eq!(status, 200);
+        assert!(body.contains("Impressum and privacy"));
+        s.store
+            .conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO jobs (id, project, kind, title, source, status, created_at, created_by, branch) VALUES \
+                 ('JOB-etag', 'one', 'task', 'Add the page', ?, 'queued', '2026-10-30T14:00:00Z', 'one-lead', '')",
+                [format!("task:{id}")],
+            )
+            .unwrap();
+        let (status, job_tag, body) = get(&rev_tag);
+        assert_eq!(status, 200);
+        assert_ne!(job_tag, rev_tag);
+        assert!(body.contains("JOB-etag"));
+        assert_eq!(get(&job_tag).0, 304);
+    }
+
+    #[test]
+    fn if_none_match_reads_lists_weak_tags_and_star() {
+        use crate::server::if_none_match;
+        assert!(if_none_match("\"a1\"", "\"a1\""));
+        assert!(if_none_match("W/\"a1\"", "\"a1\""));
+        assert!(if_none_match("\"b2\" , \"a1\"", "\"a1\""));
+        assert!(if_none_match("*", "\"a1\""));
+        assert!(!if_none_match("", "\"a1\""));
+        assert!(!if_none_match("\"a10\"", "\"a1\""));
+        assert!(!if_none_match("a1", "\"a1\""));
+    }
+
+    #[test]
     fn additions_write_validation() {
         let _serial = crate::test_helpers::serial();
         let s = http::additions_store(false);
@@ -2895,6 +3047,109 @@ mod tests {
         }
     }
 
+    /// TASK-206: the messages route returns the latest page in reading
+    /// order, `before` walks back through every message once, `since`
+    /// returns only what is new, and a task's view pages the same way.
+    #[test]
+    fn additions_messages_page_latest_walk_back_and_since() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        {
+            let conn = s.conn().unwrap();
+            for i in 1..=250 {
+                let task = if i % 2 == 0 { Some("TASK-001") } else { None };
+                conn.execute(
+                    "INSERT INTO messages (id, project, task_id, author, body, at) VALUES (?1, 'one', ?2, 'human', ?3, '2026-11-30T09:00:00Z')",
+                    rusqlite::params![format!("MSG-x-{i:04}"), task, format!("Message {i}")],
+                )
+                .unwrap();
+            }
+        }
+        let get = |path: &str| {
+            let (status, result) = http::additions_request(http::handler(&s), "GET", path, "");
+            assert_eq!(status, 200, "{path} {result:?}");
+            result
+        };
+        let ids = |v: &serde_json::Map<String, Value>| {
+            arr(v, "messages")
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let latest = get("/api/v1/messages?project=one");
+        let first = ids(&latest);
+        assert_eq!(first.len(), 100);
+        assert_eq!(
+            first[0], "MSG-x-0151",
+            "the latest 100, oldest of them first"
+        );
+        assert_eq!(first[99], "MSG-x-0250");
+        assert_eq!(latest["has_more"], true);
+        assert_eq!(latest["next_before"], "MSG-x-0151");
+
+        // Walk back to the first message: every one once, in order.
+        let mut all = first.clone();
+        let mut cursor = latest["next_before"].as_str().unwrap().to_string();
+        let mut pages = 1;
+        loop {
+            let page = get(&format!("/api/v1/messages?project=one&before={cursor}"));
+            let mut got = ids(&page);
+            pages += 1;
+            got.extend(all);
+            all = got;
+            match page["next_before"].as_str() {
+                Some(next) => {
+                    assert_eq!(page["has_more"], true);
+                    cursor = next.to_string();
+                }
+                None => {
+                    assert_eq!(page["has_more"], false);
+                    break;
+                }
+            }
+        }
+        assert_eq!(pages, 3);
+        let want = (1..=250)
+            .map(|i| format!("MSG-x-{i:04}"))
+            .collect::<Vec<_>>();
+        assert_eq!(all, want, "every message once, oldest first");
+
+        // A poll after the newest message gets only what is new.
+        assert!(ids(&get("/api/v1/messages?project=one&since=MSG-x-0250")).is_empty());
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO messages (id, project, task_id, author, body, at) VALUES ('MSG-x-0251', 'one', 'TASK-001', 'one-lead', 'New', '2026-11-30T09:01:00Z')",
+                [],
+            )
+            .unwrap();
+        let new = get("/api/v1/messages?project=one&since=MSG-x-0250");
+        assert_eq!(ids(&new), vec!["MSG-x-0251"]);
+        assert_eq!(new["has_more"], false);
+
+        // The task's view: its own latest page, then the page before.
+        let task = get("/api/v1/messages?project=one&task=TASK-001&limit=50");
+        let got = ids(&task);
+        assert_eq!(got.len(), 50);
+        assert_eq!(
+            (got[0].as_str(), got[49].as_str()),
+            ("MSG-x-0154", "MSG-x-0251")
+        );
+        assert_eq!(task["next_before"], "MSG-x-0154");
+        let earlier = get("/api/v1/messages?project=one&task=TASK-001&limit=50&before=MSG-x-0154");
+        let got = ids(&earlier);
+        assert_eq!(
+            (got[0].as_str(), got[49].as_str()),
+            ("MSG-x-0054", "MSG-x-0152")
+        );
+        // limit=0 is everything; a limit past the cap is refused.
+        assert_eq!(ids(&get("/api/v1/messages?project=one&limit=0")).len(), 251);
+        let (status, _) =
+            http::additions_request(http::handler(&s), "GET", "/api/v1/messages?limit=1001", "");
+        assert_eq!(status, 400);
+    }
+
     #[test]
     fn additions_messages_name_their_tasks() {
         let _serial = crate::test_helpers::serial();
@@ -2953,10 +3208,23 @@ mod tests {
                 row(&open, "Still open", "open"),
             ]
         );
-        // Only what the messages returned name.
+        // A poll's `since` answer still names every task the conversation is
+        // about, not only those of what came since: the console keeps the
+        // newest answer's `tasks` and would lose the older parts' titles.
         assert_eq!(
             named(&format!("/api/v1/messages?project=one&since={mark}")),
-            [row(&open, "Still open", "open")]
+            [
+                row(&shipped, "Shipped long ago", "done"),
+                row(&open, "Still open", "open"),
+            ]
+        );
+        // A page back names the same.
+        assert_eq!(
+            named(&format!(
+                "/api/v1/messages?project=one&limit=1&before={mark}"
+            ))
+            .len(),
+            2
         );
         assert_eq!(
             named(&format!("/api/v1/messages?project=one&task={open}")),

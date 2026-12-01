@@ -214,7 +214,7 @@ pub static COMPUTE_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::ne
         "compute.max_vms"=>("count-or-none",Some(0),[],None,"provisioned machines agents and the daemon may have at once; 0 means Hive rents nothing by itself, none/off/unlimited means no limit; the owner's approval lifts it (the console's Extra machine, hive compute approve), and over it every request, the owner's typed one too, waits for that approval"),
         "compute.max_hours_per_day"=>("count-or-none",Some(0),[],None,"machine-hours agents and the daemon may rent per UTC day across provisioned hands; 0 means Hive rents nothing by itself, none/off/unlimited means no limit; the owner's approval lifts it"),
         "compute.auto_approve"=>("switch",None,["0","1"],None,"1: requests under the caps are approved without the owner; 0: every request becomes a proposal"),
-        "compute.budget_credits"=>("count",Some(0),[],None,"AI credits the provisioned hands may spend per UTC day together; 0 means no extra budget"),
+        "compute.budget_credits"=>("count",Some(0),[],None,"AI credits the provisioned hands may spend per UTC day together; recorded and shown by hive compute list, but not enforced yet"),
         "compute.self_heal"=>("switch",None,["0","1"],None,"1: the daemon places the executor token (hive executor token) on a drained executor whose login is refused, once per drain; 0: it leaves the login to you (ADR-034)"),
         "compute.self_retire"=>("switch",None,["0","1"],None,"1: the daemon deallocates a VM it created whose login stays refused and retires its executor row, then deletes the VM after compute.retire_grace_hours; 0: it only reports (ADR-034)"),
         "compute.retire_grace_hours"=>("count",Some(1),[],None,"hours a retired VM stays stopped before the daemon deletes it; starting it again at the provider (the finding names the command) and `hive executor activate NAME` within them keep it"),
@@ -938,6 +938,16 @@ pub fn validate_setting(name: &str, value: &str) -> Result<String> {
                 };
                 return Err(input_err(format!(
                     "{name} is at most {} minutes (a week), not {n}; {zero}",
+                    trim_float(rule.max)
+                )));
+            }
+            // Every other declared maximum holds too: past it a percent
+            // means nothing, a count runs more at once than the machine is
+            // meant to give, and a minutes bound added to the clock
+            // (daemon.self_update_lane_minutes) overflows near 1.4e11.
+            if rule.has_max && n as f64 > rule.max {
+                return Err(input_err(format!(
+                    "{name} is at most {}, not {n}",
                     trim_float(rule.max)
                 )));
             }
@@ -2373,6 +2383,62 @@ mod go_settings_tests {
         assert!(err.contains("empty, default, minimal"), "{err}");
     }
 
+    /// Every whole-number setting that declares a maximum refuses a value
+    /// past it and names the limit, not only the restart bounds: before,
+    /// harness.compact_at took 400 (a percent of the context window),
+    /// evolve.experiments_in_flight took 1000 and
+    /// daemon.self_update_lane_minutes took a bound that overflows the clock.
+    #[test]
+    fn every_declared_count_maximum_is_enforced() {
+        let mut checked = Vec::new();
+        for rules in [
+            &*SETTING_RULES,
+            &*MODEL_RULES,
+            &*HARNESS_RULES,
+            &*COMPUTE_RULES,
+            &*EVOLVE_RULES,
+            &*DAEMON_RULES,
+            &*LEAD_RULES,
+            &*OWNER_RULES,
+        ] {
+            for (name, rule) in rules {
+                if !rule.has_max
+                    || !matches!(rule.kind.as_str(), "count" | "count-or-none" | "credits")
+                {
+                    continue;
+                }
+                let max = rule.max as i64;
+                assert_eq!(
+                    validate_setting(name, &max.to_string()).unwrap(),
+                    max.to_string(),
+                    "{name} refused its own maximum"
+                );
+                let over = (max + 1).to_string();
+                let err = validate_setting(name, &over)
+                    .expect_err(&format!("{name} took {over}, past its maximum {max}"))
+                    .to_string();
+                assert!(err.contains(&max.to_string()), "{name}: {err}");
+                checked.push(name.clone());
+            }
+        }
+        for name in [
+            "harness.compact_at",
+            "evolve.experiments_in_flight",
+            "daemon.self_update_lane_minutes",
+        ] {
+            assert!(
+                checked.iter().any(|c| c == name),
+                "{name} declares a maximum"
+            );
+        }
+        assert_eq!(
+            validate_setting("harness.compact_at", "400")
+                .unwrap_err()
+                .to_string(),
+            "harness.compact_at is at most 95, not 400"
+        );
+    }
+
     /// Claude models offer `max` above `xhigh`; every effort setting takes
     /// it, so an owner can choose it (a model without it gets the nearest
     /// effort it offers, see `hive_provider::nearest_reasoning`).
@@ -2532,6 +2598,16 @@ mod go_settings_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("credential"), "{err}");
+    }
+
+    #[test]
+    fn compute_budget_credits_says_it_is_recorded_but_not_enforced() {
+        let rule = &COMPUTE_RULES["compute.budget_credits"];
+        let words = &rule.description;
+        assert!(words.contains("recorded"), "{words}");
+        assert!(words.contains("hive compute list"), "{words}");
+        assert!(words.contains("not enforced"), "{words}");
+        assert!(!words.contains("no extra budget"), "{words}");
     }
 
     #[test]

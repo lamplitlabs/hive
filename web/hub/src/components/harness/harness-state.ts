@@ -221,3 +221,26 @@ export function runSeconds(start: string | undefined, end: string | undefined, n
 export function openByDefault(s: Pick<HarnessStep, "kind">): boolean {
   return s.kind === "assistant" || s.kind === "error" || s.kind === "exit" || s.kind === "note";
 }
+
+// The Running strip reads its own `status=running` list (TASK-207), so a run
+// that started before the newest page of 50 still shows; the page under it
+// lists the runs that ended. Filters by project and agent apply to both.
+export const LIVE_LIMIT = 200;
+
+export function liveSessionsPath(project: string, agent: string): string {
+  const q = new URLSearchParams();
+  if (project) q.set("project", project);
+  q.set("status", "running");
+  if (agent) q.set("agent", agent);
+  q.set("limit", String(LIVE_LIMIT));
+  return "harness/sessions?" + q.toString();
+}
+
+// The strip's rows: the running list when it has loaded, else the running
+// rows of the page (the first paint, or an older hub); a status chip that
+// leaves running out empties it.
+export function liveStrip<T extends { id: string; status: string }>(running: readonly T[] | undefined, page: readonly T[], status: string): T[] {
+  if (status && !matchesStatus("running", status)) return [];
+  const rows = running ?? page;
+  return rows.filter((r) => r.status === "running");
+}

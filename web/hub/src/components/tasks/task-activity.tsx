@@ -18,6 +18,7 @@ import { JobEvidence, JobReportLink } from "@/components/chat/job-evidence";
 import { AnswerButton } from "@/components/hive/decide-buttons";
 import { Markdown } from "@/components/hive/markdown";
 import { Disclosure, EmptyState, ErrorNotice, SkeletonRows } from "@/components/hive/panel";
+import { ShowEarlier } from "@/components/hive/show-earlier";
 import { Avatar, Mono, ToneBadge, When } from "@/components/hive/who";
 import { useFollowEnd } from "@/lib/follow-end";
 import { fmtDate, plural, sentence } from "@/lib/format";
@@ -25,10 +26,10 @@ import { choiceLook, orderChoices } from "@/lib/message-choices";
 import { hrefs } from "@/lib/nav";
 import { postKindWord } from "@/lib/words";
 import { cn } from "@/lib/utils";
-import { enc, type ActivityItem, type Message, type MessageChoice, type Task, type TaskActivity, type TaskDetail, type TaskJob } from "@/lib/api";
+import { enc, type ActivityItem, type Message, type MessageChoice, type Task, type TaskActivity, type TaskActivityMeta, type TaskDetail, type TaskJob } from "@/lib/api";
 import { chapterLineCount, durationText, eventTouchesTask, exitBadge, groupActivity, isOwnerName, lastAt, runOutcome, runSummaryLine, systemLine, whoWord, type ActivityBlock } from "@/lib/task-activity";
 import { isOwner, isReport } from "@/lib/task-message-status";
-import { invalidate, useApi, useLiveEvents, useNow } from "@/lib/use-api";
+import { ACTIVITY_FEED, invalidate, useFeed, useLiveEvents, useNow } from "@/lib/use-api";
 import { Ago } from "./task-work";
 
 // How long the feed waits between refreshes while steps stream in: the
@@ -52,9 +53,13 @@ export interface TaskChat {
 }
 
 export function TaskActivityPane({ task, chat, footer, className, jumpOn }: { task: Task; chat: TaskChat; footer?: ReactNode; className?: string; jumpOn?: number }) {
-  const [all, setAll] = useState(false);
-  const path = "tasks/" + enc(task.id) + "/activity" + (all ? "?limit=0" : "");
-  const { data, error, loading, reload } = useApi<TaskActivity>(path, { refresh: 15000 });
+  // TASK-206: the latest 400 lines; a poll or a step of this task's run
+  // asks only for the lines since the newest one held (and the lines that
+  // can still change), and "Show earlier" adds the page before the oldest.
+  const path = "tasks/" + enc(task.id) + "/activity";
+  const feed = useFeed<ActivityItem, TaskActivityMeta>(path, ACTIVITY_FEED, { refresh: 15000 });
+  const { error, reload } = feed;
+  const data = useMemo<TaskActivity | undefined>(() => (feed.data ? { ...feed.data.meta, items: feed.data.rows } : undefined), [feed.data]);
   const live = useLiveEvents();
   const lastEvent = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -141,13 +146,9 @@ export function TaskActivityPane({ task, chat, footer, className, jumpOn }: { ta
         aria-label="Session on this task"
       >
         <div ref={followContent} className="min-w-0">
-        {data.has_more ? (
-          <div className="mb-4 flex justify-center">
-            <Button type="button" size="sm" variant="outline" className="rounded-full" onClick={() => setAll(true)} disabled={loading}>
-              {"Show everything (" + plural(data.total - data.items.length, "earlier line") + ")"}
-            </Button>
-          </div>
-        ) : null}
+        <ShowEarlier more={!!feed.data?.hasMore} busy={feed.earlier} onMore={feed.loadEarlier} rows={data.items.length}>
+          {data.total > data.items.length ? "Show earlier (" + plural(data.total - data.items.length, "line") + ")" : "Show earlier"}
+        </ShowEarlier>
         <ol className="grid gap-3">
           {blocks.map((b) => (
             <li key={b.kind === "run" ? b.run.id + ":" + b.items[0].id : b.item.id} className="min-w-0">

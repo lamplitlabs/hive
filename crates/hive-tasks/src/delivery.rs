@@ -802,7 +802,10 @@ pub fn delivery_for(s: &hive_store::Store, task_id: &str) -> Result<TaskDelivery
                 d.kind = "task".into();
                 return Ok(d);
             }
-            "land.pr-held" if work.waiting > 0 => {
+            // A finished task waits on no hold (TASK-202).
+            "land.pr-held"
+                if work.waiting > 0 && !matches!(task.status.as_str(), "done" | "cancelled") =>
+            {
                 d.state = hold_state(&e.detail).into();
                 d.note = field(&e.detail, "note");
                 d.waits_on = field(&e.detail, "waits_on").parse().unwrap_or(0);

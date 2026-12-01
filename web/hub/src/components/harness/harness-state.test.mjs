@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { liveSessionsPath, liveStrip, LIVE_LIMIT } from "./harness-state.ts";
 import { apiStatus, badgeStatus, chipActive, chipOf, elapsedWords, groupCounts, groupOf, matchesStatus, msText, openByDefault, pairSteps, RUN_GROUPS, runSeconds, statusChips, stepSummary, stepTool } from "./harness-state.ts";
 
 const step = (n, kind, extra = {}) => ({ n, at: "", kind, content: "", command: "", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "", ...extra });
@@ -152,4 +153,18 @@ test("elapsedWords ticks a live row's time so far", () => {
   assert.equal(elapsedWords("2026-09-09T18:35:20Z", now), "57 days");
   // A browser clock behind the server never reads negative.
   assert.equal(elapsedWords("2026-11-06T10:00:30Z", now), "0s");
+});
+
+test("the Running strip reads its own running list, beyond the newest page", () => {
+  assert.equal(liveSessionsPath("", ""), "harness/sessions?status=running&limit=" + LIVE_LIMIT);
+  assert.equal(liveSessionsPath("demo-app", "rose"), "harness/sessions?project=demo-app&status=running&agent=rose&limit=200");
+  const old = { id: "S-old", status: "running" };
+  const page = [{ id: "S-1", status: "submitted" }, { id: "S-2", status: "running" }];
+  // A run older than the page still shows once the running list loaded.
+  assert.deepEqual(liveStrip([old, { id: "S-2", status: "running" }], page, "").map((r) => r.id), ["S-old", "S-2"]);
+  // Before it loads, the page's running rows stand in.
+  assert.deepEqual(liveStrip(undefined, page, "").map((r) => r.id), ["S-2"]);
+  // A chip that leaves running out empties the strip.
+  assert.deepEqual(liveStrip([old], page, "failed"), []);
+  assert.deepEqual(liveStrip([old], page, "running").map((r) => r.id), ["S-old"]);
 });

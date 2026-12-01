@@ -114,11 +114,11 @@ const click = (name) => async (page) => {
   await page.locator('[role="dialog"]').first().waitFor({ state: "visible" });
 };
 
-// An open session or task shows its conversation alone until "Show work" is
-// pressed (the choice stays in the browser, hive.chat.work), and the panel
-// beside it is in the page but empty and hidden until then. These pictures
-// show the work beside the conversation, so each waits for the button, presses
-// it and waits for the panel.
+// An open session or task shows its conversation alone until "Show work" in
+// its header is pressed (the choice stays in the browser, hive.chat.work), and
+// the panel beside it is in the page but empty and hidden until then. These
+// pictures show the work beside the conversation, so each waits for the
+// button, presses it and waits for the panel.
 const WORK = 'main aside[aria-label="Work of this session"]';
 const WORK_BUTTON = 'main button[aria-pressed]:has-text("Show work")';
 const showWork = async (page) => {
@@ -131,23 +131,23 @@ export const SHOTS = [
   { name: "sessions", path: "/chat/", ready: "#hard-stops", clip: column() },
   // console-tour.md, Tasks; console.md. At 1024 the board's four columns stand two by two.
   { name: "tasks", path: "/tasks/", ready: "#col-done", clip: column("#col-done") },
-  // console-tour.md, Sessions: a session's steps and the work beside them.
+  // console-tour.md, Sessions: a session's steps and, after Show work, the work beside them.
+  // An open session takes the whole page, so the window is the narrowest (1024):
+  // the transcript and the work panel then fill about the column the others are cut to.
   {
     name: "session",
     path: "/chat/?id=chat-20261018T091500-a1b2c3",
-    viewport: { width: 1240, height: 900 },
     ready: WORK_BUTTON,
     act: showWork,
-    clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 108, bottom: 892 }),
+    clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 48, bottom: 892 }),
   },
-  // console-tour.md: a task open in Sessions.
+  // console-tour.md: a task open in Sessions, its work shown the same way.
   {
     name: "task",
     path: "/chat/?task=TASK-002",
-    viewport: { width: 1280, height: 900 },
     ready: WORK_BUTTON,
     act: showWork,
-    clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 108, bottom: 892 }),
+    clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 48, bottom: 892 }),
   },
   // console-tour.md, A project's page
   { name: "project", path: "/project/?slug=demo-app", ready: "#goal", clip: column() },

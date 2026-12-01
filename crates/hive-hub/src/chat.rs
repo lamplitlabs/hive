@@ -27,6 +27,8 @@ pub(crate) type Chats = Arc<Mutex<Option<Arc<Manager>>>>;
 pub(crate) const ARTIFACT_LIMIT: u64 = 20 * 1024 * 1024;
 /// How many conversations a list returns.
 const LIST_LIMIT: i64 = 200;
+/// How many closed or archived conversations one "Show older" page holds.
+const PAGE_LIMIT: i64 = 50;
 /// How large a `/message` body may be: every inline image a message may
 /// carry at its largest, base64 (4/3), plus the text.
 const MESSAGE_BODY_LIMIT: usize = hive_harness::conversation::ATTACHMENTS_PER_MESSAGE
@@ -219,9 +221,34 @@ impl Handler {
         let Some(store) = self.store.as_deref() else {
             return;
         };
-        let all = matches!(r.query("all").as_str(), "1" | "true" | "yes");
-        let rows = match store.chat_list(all, LIST_LIMIT) {
+        // TASK-206: the default list is every open conversation plus the
+        // ones closed in the last week (`done_total` counts every closed
+        // one); `closed=1` or `archived=1` is one page of those, newest
+        // first, `before=<time>~<id>` the page after it, and the console
+        // adds the pages to the list it holds. `all=1` is the archived
+        // page, as older consoles asked for it.
+        let flag = |k: &str| matches!(r.query(k).as_str(), "1" | "true" | "yes");
+        let page_of = if flag("archived") || flag("all") {
+            "archived"
+        } else if flag("closed") {
+            "closed"
+        } else {
+            ""
+        };
+        if !page_of.is_empty() {
+            self.chat_list_page(w, r, chats, store, page_of);
+            return;
+        }
+        let since = crate::chat_tasks::keep_since(&store.now());
+        let rows = match store.chat_list_recent(&since, LIST_LIMIT) {
             Ok(rows) => rows,
+            Err(e) => {
+                addition_failure(w, e);
+                return;
+            }
+        };
+        let done_total = match store.chat_count("closed") {
+            Ok(n) => n,
             Err(e) => {
                 addition_failure(w, e);
                 return;
@@ -244,14 +271,106 @@ impl Handler {
             .collect();
         // The tasks the page groups conversations under (chat_tasks); an
         // older store without the task tables lists none.
-        let tasks = match crate::chat_tasks::task_groups(store, all) {
+        let tasks = match crate::chat_tasks::task_groups(store, false) {
             Ok(tasks) => tasks,
             Err(e) => {
                 addition_failure(w, e);
                 return;
             }
         };
-        write_json(w, 200, json!({"conversations": items, "tasks": tasks}));
+        write_json(
+            w,
+            200,
+            json!({"conversations": items, "tasks": tasks, "done_total": done_total}),
+        );
+    }
+
+    /// One page of the closed or archived conversations (`status`), newest
+    /// movement first, with `has_more` and `next_before`; the page of
+    /// closed ones carries the finished tasks of the same stretch of time.
+    fn chat_list_page(
+        &self,
+        w: &mut ResponseWriter,
+        r: &Request,
+        chats: &Manager,
+        store: &hive_store::Store,
+        status: &str,
+    ) {
+        let (limit, ok) = crate::additions::addition_integer(
+            w,
+            &r.query("limit"),
+            "limit",
+            PAGE_LIMIT,
+            LIST_LIMIT,
+        );
+        if !ok {
+            return;
+        }
+        let limit = limit.max(1);
+        // The closed page starts where the default list stops (a week
+        // back), so its first page adds rows the list does not hold.
+        let edge = crate::chat_tasks::keep_since(&store.now());
+        let before = match r.query("before") {
+            b if b.is_empty() && status == "closed" => edge.clone(),
+            b => b,
+        };
+        let cursor =
+            (!before.is_empty()).then(|| before.split_once('~').unwrap_or((before.as_str(), "")));
+        let mut rows = match store.chat_list_page(status, cursor, limit) {
+            Ok(rows) => rows,
+            Err(e) => {
+                addition_failure(w, e);
+                return;
+            }
+        };
+        let has_more = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        let next_before = match rows.last() {
+            Some(c) if has_more => json!(format!("{}~{}", hive_store::chat_moved(c), c.id)),
+            _ => Value::Null,
+        };
+        // The finished tasks that moved in the same stretch: from the
+        // oldest row of this page (or the dawn of time on the last page)
+        // up to the cursor (or the start of the default list's window).
+        let tasks = if status == "closed" {
+            let to = cursor.map(|(at, _)| at.to_string()).unwrap_or(edge);
+            let from = if has_more {
+                rows.last()
+                    .map(|c| hive_store::chat_moved(c).to_string())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            match crate::chat_tasks::finished_task_groups(store, &from, &to) {
+                Ok(tasks) => tasks,
+                Err(e) => {
+                    addition_failure(w, e);
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let waiting = chats.waiting_to_land(&rows);
+        let reviewing = chats.reviewing(&rows);
+        let mut prs = ProjectPrs::new(store);
+        let items: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                conversation_json(
+                    row,
+                    chats,
+                    waiting.contains(&row.id),
+                    reviewing.contains(&row.id),
+                    prs.of(row),
+                )
+            })
+            .collect();
+        write_json(
+            w,
+            200,
+            json!({"conversations": items, "tasks": tasks, "has_more": has_more, "next_before": next_before}),
+        );
     }
 
     fn chat_create(&self, w: &mut ResponseWriter, r: &Request, chats: &Manager) {
@@ -2402,8 +2521,8 @@ mod tests {
     // The list carries the tasks the page groups conversations under: each
     // with its thread with the lead summed up and one session per step the
     // lead planned - a queued step with no agent yet, a running one with
-    // its harness session. A task finished long ago is listed only with
-    // `all=1`; the newest change sorts first.
+    // its harness session. A task finished long ago is listed only on the
+    // `closed=1` page; the newest change sorts first.
     #[test]
     fn the_list_groups_a_tasks_sessions_and_keeps_old_finished_tasks_for_all() {
         let _env = hive_testutil::env_lock();
@@ -2504,7 +2623,9 @@ mod tests {
         assert_eq!(g["pr"]["number"], 5, "{raw}");
         assert_eq!(g["pr"]["state"], "in_review");
 
-        let (code, body, raw) = call(&h, "GET", "/api/v1/chat?all=1", Value::Null);
+        // TASK-206: the old finished task comes with the "Show older"
+        // page of closed sessions, beside the ones of its stretch of time.
+        let (code, body, raw) = call(&h, "GET", "/api/v1/chat?closed=1", Value::Null);
         assert_eq!(code, 200, "{raw}");
         let ids: Vec<&str> = body["tasks"]
             .as_array()
@@ -2512,7 +2633,89 @@ mod tests {
             .iter()
             .map(|t| t["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, vec![task.id.as_str(), old.id.as_str()]);
+        assert_eq!(ids, vec![old.id.as_str()]);
+        assert_eq!(body["has_more"], false);
+    }
+
+    /// TASK-206: the Sessions list keeps every open session and the week's
+    /// closed ones and counts every closed one; `closed=1` pages start a
+    /// week back and walk through every older closed session once, and the
+    /// archived page lists the archived.
+    #[test]
+    fn the_list_pages_closed_sessions_back_and_keeps_open_ones() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        additions_project(&ts, "one");
+        let h = handler(&ts);
+        // The store's clock is 2026-09-06T12:00:00Z: a week back is 08-30.
+        let mk = |id: &str, status: &str, at: &str| {
+            ts.chat_create(&hive_store::Conversation {
+                id: id.into(),
+                title: id.into(),
+                status: status.into(),
+                last_at: at.into(),
+                updated_at: at.into(),
+                created_at: at.into(),
+                ..hive_store::Conversation::default()
+            })
+            .unwrap();
+        };
+        mk("chat-open-old", "idle", "2026-01-01T00:00:00Z");
+        mk("chat-new-closed", "closed", "2026-09-05T00:00:00Z");
+        for n in 0..120 {
+            mk(
+                &format!("chat-c{n:03}"),
+                "closed",
+                &format!("2026-08-{:02}T{:02}:00:00Z", 1 + n / 24, n % 24),
+            );
+        }
+        mk("chat-arch", "archived", "2026-08-01T00:00:00Z");
+
+        let (code, body, raw) = call(&h, "GET", "/api/v1/chat", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        let ids: Vec<&str> = body["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["chat-new-closed", "chat-open-old"]);
+        assert_eq!(body["done_total"], 121);
+
+        let mut seen = Vec::new();
+        let mut path = "/api/v1/chat?closed=1".to_string();
+        loop {
+            let (code, body, raw) = call(&h, "GET", &path, Value::Null);
+            assert_eq!(code, 200, "{raw}");
+            let page = body["conversations"].as_array().unwrap();
+            assert!(page.len() <= 50);
+            seen.extend(page.iter().map(|c| c["id"].as_str().unwrap().to_string()));
+            if body["has_more"] != true {
+                break;
+            }
+            path = format!(
+                "/api/v1/chat?closed=1&before={}",
+                body["next_before"].as_str().unwrap()
+            );
+        }
+        // The pages start a week back, under what the list holds.
+        assert_eq!(seen.len(), 120);
+        assert_eq!(seen[0], "chat-c119");
+        assert!(!seen.contains(&"chat-new-closed".to_string()));
+        assert_eq!(seen.last().unwrap(), "chat-c000");
+        let unique: std::collections::BTreeSet<_> = seen.iter().collect();
+        assert_eq!(unique.len(), 120, "every closed session once");
+
+        let (_, body, _) = call(&h, "GET", "/api/v1/chat?archived=1", Value::Null);
+        let ids: Vec<&str> = body["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["chat-arch"]);
+        let (code, _, _) = call(&h, "GET", "/api/v1/chat?closed=1&limit=x", Value::Null);
+        assert_eq!(code, 400);
     }
 
     // A pull request that could not be opened: a hold the runner tries
@@ -2586,5 +2789,52 @@ mod tests {
         let g = group();
         assert!(g["hold"].is_null(), "{g}");
         assert_eq!(g["owner_turn"], false);
+    }
+
+    // TASK-158 was done and its work on main, yet its list entry said
+    // "Merge conflict" for days: a rebase step finished with its branch
+    // still set (merged by hand, never by a landing), so the step read as
+    // waiting and the old "No commits between" hold as the owner's turn. A
+    // finished task waits on no hold (TASK-202).
+    #[test]
+    fn a_done_task_with_a_landed_step_still_naming_its_branch_shows_no_hold() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        additions_project(&ts, "one");
+        let h = handler(&ts);
+        let task = hive_tasks::new(&ts, "one", "Ship the spec", "the brief", 10, "human").unwrap();
+        let conn = ts.conn().unwrap();
+        conn.execute(
+            "UPDATE tasks SET status='done', lead='one-lead' WHERE id=?",
+            [&task.id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, project, kind, title, source, status, lease_agent, created_at, branch) VALUES \
+             ('job-r', 'one', 'task', 'Rebase it', ?1, 'done', 'cinder', '2026-10-31T10:03:00Z', 'hive/cinder/job-r')",
+            [format!("task:{}", task.id)],
+        )
+        .unwrap();
+        drop(conn);
+        hive_bus::emit(
+            &ts.store,
+            "daemon",
+            "land.pr-held",
+            "one",
+            json!({"project": "one", "task": task.id,
+                "note": "nothing to open a pull request for: gh pr create failed: No commits between hive/task-TASK-186 and hive/task-TASK-158"})
+            .to_string(),
+        )
+        .unwrap();
+        let (code, body, raw) = call(&h, "GET", "/api/v1/chat", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        let g = &body["tasks"].as_array().unwrap()[0];
+        assert_eq!(g["id"], task.id);
+        assert!(g["hold"].is_null(), "{g}");
+        assert_eq!(g["owner_turn"], false, "{g}");
+        let d = hive_tasks::delivery_for(&ts.store, &task.id).unwrap();
+        assert_ne!(d.state, hive_tasks::HELD_FOR_OWNER, "{d:?}");
+        let l = hive_tasks::lifecycle_for(&ts.store, &task.id).unwrap();
+        assert_ne!(l.waits_on, hive_tasks::WaitsOn::Owner, "{l:?}");
     }
 }
