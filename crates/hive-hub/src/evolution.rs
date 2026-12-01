@@ -63,19 +63,32 @@ impl Handler {
             |r| r.get(0),
         )?;
         if has_archive != 0 {
-            let rows = query_rows(
+            // The newest page of experiments, with the counts of them all and
+            // the newest starting score, so the tallies never depend on how
+            // many rows the page carries (TASK-207).
+            let (rows, next_before) = archive_page(store, &project, ARCHIVE_PAGE, "")?;
+            archive.insert("rows".into(), Value::Array(rows));
+            if let Some(next) = next_before {
+                archive.insert("next_before".into(), Value::String(next));
+            }
+            for (key, n) in archive_counts(store, &project)? {
+                archive.insert(key.into(), Value::from(n));
+            }
+            let baseline = query_rows(
                 store,
-                "SELECT id,project,suggestion_post,hypothesis,branch,baseline_score,variant_score,
-			tolerance,kept,sandbox,run_id,at,note FROM evolution_archive WHERE project=? ORDER BY at DESC,id DESC",
+                &format!(
+                    "SELECT {ARCHIVE_COLUMNS} FROM evolution_archive
+                     WHERE project=? AND {ARCHIVE_BASELINE} ORDER BY at DESC,id DESC LIMIT 1"
+                ),
                 &[&project],
             )?;
             archive.insert(
-                "rows".into(),
-                Value::Array(
-                    rows.into_iter()
-                        .map(|m| Value::Object(m.into_iter().collect()))
-                        .collect(),
-                ),
+                "baseline".into(),
+                baseline
+                    .into_iter()
+                    .next()
+                    .map(|m| Value::Object(m.into_iter().collect()))
+                    .unwrap_or(Value::Null),
             );
         }
         let heldout = store.setting(HELDOUT_SETTING, "");
@@ -141,6 +154,63 @@ impl Handler {
             }
         }
         Ok(result)
+    }
+
+    /// `GET /api/v1/projects/<slug>/evolution/archive?before=<at|id>[&limit=N]`:
+    /// the experiments older than the cursor the last page ended on, newest
+    /// first, a page of [`ARCHIVE_PAGE`] by default. The Experiments table's
+    /// "Show older" reads it.
+    pub(crate) fn evolution_archive_api(
+        &self,
+        w: &mut crate::httpx::ResponseWriter,
+        r: &crate::httpx::Request,
+        project: &str,
+    ) {
+        let Some(store) = self.store.as_deref() else {
+            crate::server::write_error(
+                w,
+                503,
+                "The store is unavailable".into(),
+                "The hub has no open Hive store.".into(),
+                "Run hive init, then restart hive hub.".into(),
+            );
+            return;
+        };
+        let before = r.query("before");
+        if !before.is_empty() && archive_cursor(&before).is_none() {
+            crate::server::write_error(
+                w,
+                400,
+                "Invalid before".into(),
+                "before must be the next_before cursor of an earlier page (<at>|<id>).".into(),
+                "Use the next_before value the last page returned.".into(),
+            );
+            return;
+        }
+        let (limit, ok) = crate::code_deliveries::code_delivery_positive_int(
+            w,
+            r.query("limit"),
+            "limit".to_string(),
+            ARCHIVE_PAGE,
+            ARCHIVE_MAX_PAGE,
+        );
+        if !ok {
+            return;
+        }
+        let page = archive_page(store, project, limit, &before);
+        let (rows, next_before) = match page {
+            Ok(page) => page,
+            Err(err) => {
+                crate::addition_failure(w, err);
+                return;
+            }
+        };
+        let mut v = serde_json::json!({ "rows": rows, "next_before": next_before });
+        let heldout = store.setting(HELDOUT_SETTING, "");
+        if !heldout.is_empty() {
+            redact_evolution_path(&mut v, &heldout);
+        }
+        crate::server::write_json(w, 200, v);
     }
 
     pub(crate) fn evolution_gates(&self, project: String) -> (JsonMap, String) {
@@ -286,6 +356,11 @@ pub(crate) fn evolution_summary(evolution: JsonMap) -> JsonMap {
             )
         })
         .count() as i64;
+    // The archive carries the counts of every row; its `rows` are only the
+    // newest page.
+    let counted = |key: &str| archive.get(key).and_then(Value::as_i64);
+    let baselines = counted("baselines").unwrap_or(baselines);
+    let all_rows = counted("total").unwrap_or(rows.len() as i64);
     let present = !evolution
         .get("constitution")
         .unwrap_or(&Value::Null)
@@ -295,7 +370,7 @@ pub(crate) fn evolution_summary(evolution: JsonMap) -> JsonMap {
             .unwrap_or(&Value::Null)
             .is_null()
         || archive.contains_key("record")
-        || !rows.is_empty();
+        || all_rows > 0;
     let loop_name = if loop_doc.get("loop").map(str_value).unwrap_or_default() == "1" {
         "on"
     } else {
@@ -321,7 +396,7 @@ pub(crate) fn evolution_summary(evolution: JsonMap) -> JsonMap {
     );
     summary.insert(
         "count_variants".into(),
-        Value::String((rows.len() as i64 - baselines).to_string()),
+        Value::String((all_rows - baselines).to_string()),
     );
     summary.insert("count_incidents".into(), Value::String("0".to_string()));
     summary.insert("product_classes_ok".into(), Value::String("0".to_string()));
@@ -403,6 +478,73 @@ pub(crate) fn evolution_summary(evolution: JsonMap) -> JsonMap {
         Value::String(scope.get("reason").map(str_value).unwrap_or_default()),
     );
     summary
+}
+
+/// How many experiments the Self-improvement page lists at first, and per
+/// "Show older" (TASK-207: 119 rows were sent whole and rendered whole).
+pub(crate) const ARCHIVE_PAGE: i64 = 30;
+const ARCHIVE_MAX_PAGE: i64 = 200;
+const ARCHIVE_COLUMNS: &str =
+    "id,project,suggestion_post,hypothesis,branch,baseline_score,variant_score,
+			tolerance,kept,sandbox,run_id,at,note";
+/// The daemon's baseline measurement (hive_evolve::is_baseline_row) in SQL.
+const ARCHIVE_BASELINE: &str = "hypothesis = 'baseline' AND suggestion_post = ''";
+
+/// A `before` cursor (`<at>|<id>` of the last row of the newer page).
+fn archive_cursor(cursor: &str) -> Option<(&str, &str)> {
+    let (at, id) = cursor.rsplit_once('|')?;
+    (!at.is_empty() && !id.is_empty()).then_some((at, id))
+}
+
+/// One page of a project's experiments, newest first, older than `before`
+/// when it is set, and the cursor of the next older page when one remains.
+pub(crate) fn archive_page(
+    store: &hive_store::Store,
+    project: &str,
+    limit: i64,
+    before: &str,
+) -> Result<(Vec<Value>, Option<String>)> {
+    let (at, id) = archive_cursor(before).unwrap_or_default();
+    let mut rows = query_rows(
+        store,
+        &format!(
+            "SELECT {ARCHIVE_COLUMNS} FROM evolution_archive
+             WHERE project=?1 AND (?2 = '' OR at < ?2 OR (at = ?2 AND id < ?3))
+             ORDER BY at DESC,id DESC LIMIT ?4"
+        ),
+        &[&project, &at, &id, &(limit + 1)],
+    )?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    let next = if more {
+        rows.last()
+            .map(|m| format!("{}|{}", str_value(&m["at"]), str_value(&m["id"])))
+    } else {
+        None
+    };
+    Ok((
+        rows.into_iter()
+            .map(|m| Value::Object(m.into_iter().collect()))
+            .collect(),
+        next,
+    ))
+}
+
+/// Every experiment of a project counted: all rows (`total`), the daemon's
+/// baselines among them (`baselines`) and the experiments kept (`kept`).
+fn archive_counts(store: &hive_store::Store, project: &str) -> Result<[(&'static str, i64); 3]> {
+    let conn = store.conn()?;
+    let (total, baselines, kept) = conn.query_row(
+        &format!(
+            "SELECT count(*),
+                    COALESCE(SUM(CASE WHEN {ARCHIVE_BASELINE} THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kept = 1 AND NOT ({ARCHIVE_BASELINE}) THEN 1 ELSE 0 END), 0)
+             FROM evolution_archive WHERE project=?"
+        ),
+        [project],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok([("total", total), ("baselines", baselines), ("kept", kept)])
 }
 
 fn query_rows(
@@ -604,6 +746,103 @@ mod tests {
         let encoded = hive_store::gojson::to_string(&data).unwrap();
         assert!(!encoded.contains(&private.path().display().to_string()));
         assert!(encoded.contains("[owner-private]"));
+    }
+
+    /// TASK-207: the page carries the newest [`ARCHIVE_PAGE`] experiments
+    /// with the counts of them all and the newest starting score; the older
+    /// rows come a page at a time from `evolution/archive?before=`, newest
+    /// first, none twice and none left out, and the summary still counts
+    /// every row.
+    #[test]
+    fn evolution_archive_pages_newest_first_and_counts_every_row() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers_http::additions_store(false);
+        crate::test_helpers_http::additions_project(&s, "one");
+        let conn = s.conn().unwrap();
+        // 70 experiments (every third kept) and two baselines, the newer of
+        // them the 5th oldest row; one row of another project.
+        let mut ids = Vec::new();
+        for i in 0..72 {
+            let at = format!("2026-01-01T00:{:02}:{:02}Z", i / 60, i % 60);
+            let (id, hypothesis, kept) = match i {
+                0 => ("B-000".to_string(), "baseline", 1),
+                4 => ("B-004".to_string(), "baseline", 1),
+                _ => (format!("V-{i:03}"), "try", i64::from(i % 3 == 0)),
+            };
+            conn.execute(
+                "INSERT INTO evolution_archive(id,project,hypothesis,baseline_score,variant_score,tolerance,kept,at)
+                 VALUES(?,'one',?,0.5,?,0.02,?,?)",
+                rusqlite::params![id, hypothesis, 0.5 + f64::from(i) / 1000.0, kept, at],
+            )
+            .unwrap();
+            ids.push(id);
+        }
+        conn.execute(
+            "INSERT INTO evolution_archive(id,project,hypothesis,baseline_score,variant_score,tolerance,kept,at)
+             VALUES('V-other','two','try',0.5,0.6,0.02,1,'2027-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        ids.reverse();
+        let kept = (1..72).filter(|i| *i != 4 && i % 3 == 0).count() as i64;
+
+        let data = crate::test_helpers_http::handler(&s)
+            .evolution("one".to_string())
+            .unwrap();
+        let archive = &data["archive"];
+        let rows = archive["rows"].as_array().unwrap();
+        assert_eq!(rows.len() as i64, ARCHIVE_PAGE, "one page, not every row");
+        assert_eq!(rows[0]["id"], ids[0], "newest first");
+        assert_eq!(archive["total"], 72);
+        assert_eq!(archive["baselines"], 2);
+        assert_eq!(archive["kept"], kept, "baselines are not kept experiments");
+        assert_eq!(
+            archive["baseline"]["id"], "B-004",
+            "the newest starting score"
+        );
+        let summary = evolution_summary(data.clone());
+        assert_eq!(summary["count_baselines"], "2");
+        assert_eq!(summary["count_variants"], "70");
+        assert_eq!(summary["evolution_present"], "1");
+
+        let mut seen: Vec<String> = rows
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect();
+        let mut next = archive["next_before"].as_str().map(str::to_string);
+        while let Some(cursor) = next {
+            let path = format!(
+                "/api/v1/projects/one/evolution/archive?before={}",
+                cursor.replace('|', "%7C").replace(':', "%3A")
+            );
+            let (status, page) = crate::test_helpers_http::additions_request(
+                crate::test_helpers_http::handler(&s),
+                "GET",
+                &path,
+                "",
+            );
+            assert_eq!(status, 200, "{page:?}");
+            let rows = page["rows"].as_array().unwrap();
+            assert!(rows.len() as i64 <= ARCHIVE_PAGE);
+            seen.extend(rows.iter().map(|r| r["id"].as_str().unwrap().to_string()));
+            next = page["next_before"].as_str().map(str::to_string);
+        }
+        assert_eq!(seen, ids, "every row of the project once, newest first");
+
+        for (path, want) in [
+            ("/api/v1/projects/one/evolution/archive?before=nope", 400),
+            ("/api/v1/projects/one/evolution/archive?limit=0", 400),
+            ("/api/v1/projects/nope/evolution/archive", 404),
+        ] {
+            let (status, body) = crate::test_helpers_http::additions_request(
+                crate::test_helpers_http::handler(&s),
+                "GET",
+                path,
+                "",
+            );
+            assert_eq!(status, want, "{path}: {body:?}");
+        }
     }
 
     #[test]

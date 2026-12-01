@@ -2191,6 +2191,9 @@ impl Runtime {
             env.push(format!("PATH={path}"));
         }
         env.extend(self.build_env(&row));
+        if let Some(tmp) = session_tmp(&self.home, &row.id) {
+            env.push(format!("TMPDIR={}", tmp.display()));
+        }
         let lockdown = row.lockdown.then(|| self.lockdown_for(&row));
         if lockdown.is_some() {
             env.retain(|kv| !kv.starts_with(&format!("{}=", crate::lockdown::LOCKDOWN_ENV)));
@@ -2285,6 +2288,7 @@ impl Runtime {
         let user_home = std::env::var("HOME").unwrap_or_default();
         let mut l = crate::lockdown::Lockdown::new(&row.cwd, &user_home, &self.home);
         l.allow_write(chat_dir(&self.home, &row.id));
+        l.allow_write(tmp_dir(&self.home, &row.id));
         let cwd = Path::new(&row.cwd);
         let owned = chat_dir(&self.home, &row.id);
         if let Some(target) = crate::buildenv::shared_target(&self.home, &row.project, cwd, &owned)
@@ -3581,6 +3585,8 @@ impl Manager {
         if let Some(rt) = rt {
             let _ = rt.close();
         }
+        // The session's temp folder goes with it; its artifacts stay.
+        let _ = std::fs::remove_dir_all(tmp_dir(&self.home, id));
         self.store.chat_set_status(id, "archived", "")
     }
 
@@ -4267,6 +4273,24 @@ pub fn chat_dir(home: &str, id: &str) -> PathBuf {
 
 pub fn artifacts_dir(home: &str, id: &str) -> PathBuf {
     chat_dir(home, id).join("artifacts")
+}
+
+/// The session's own temp folder: its commands' `TMPDIR`, so a session's
+/// test leftovers (and a session clearing them) never touch the user's
+/// shared temp folder, where other sessions and the daemon's measures
+/// work. Created when a session starts, removed when it is archived.
+pub fn tmp_dir(home: &str, id: &str) -> PathBuf {
+    chat_dir(home, id).join("tmp")
+}
+
+/// Creates the session's temp folder and returns its real path (no
+/// symlink in it: some tests compare `/var` with `/private/var`), or
+/// `None` when it cannot be made - the commands then keep the inherited
+/// `TMPDIR`.
+fn session_tmp(home: &str, id: &str) -> Option<PathBuf> {
+    let dir = tmp_dir(home, id);
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::canonicalize(&dir).ok()
 }
 
 /// Where the files the owner attached to messages live.
@@ -7874,6 +7898,87 @@ mod tests {
             let guard = rt.started.lock().unwrap();
             assert!(!guard.as_ref().unwrap().agent.lock().unwrap().locked_down());
         }
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A session's commands get a `TMPDIR` of their own, inside the
+    /// session's folder and free of symlinks; two sessions get two; a
+    /// lockdown session can write there; archiving removes it.
+    #[test]
+    fn a_session_has_a_temp_folder_of_its_own() {
+        let _env = hive_testutil::env_lock();
+        let _plain = PlainGit::set();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"command": "echo tmp=$TMPDIR; echo mine > \"$TMPDIR/probe.txt\" && cat \"$TMPDIR/probe.txt\""},
+                {"content": "Done."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let home_s = home.path().display().to_string();
+        let m = Manager::new(&home_s, s.clone()).with_provider("fake", "fake-1");
+        let observed = |id: &str| -> Vec<String> {
+            let row = wait_idle(&m, id);
+            s.harness_steps(&row.session_id, -1)
+                .unwrap()
+                .into_iter()
+                .filter(|st| st.kind == "observation")
+                .map(|st| st.content)
+                .collect()
+        };
+        let mut seen = Vec::new();
+        for lockdown in [false, false, true] {
+            let row = m
+                .create_with_lockdown("", "", "", "", true, lockdown, "look at tmp", "owner")
+                .expect("create");
+            let obs = observed(&row.id);
+            let want = std::fs::canonicalize(tmp_dir(&home_s, &row.id)).expect("tmp made");
+            assert!(
+                want.starts_with(std::fs::canonicalize(chat_dir(&home_s, &row.id)).unwrap()),
+                "{want:?}"
+            );
+            assert_eq!(
+                std::fs::canonicalize(&want).unwrap(),
+                want,
+                "the path holds no symlink"
+            );
+            let line = format!("tmp={}", want.display());
+            assert!(
+                obs.iter().any(|o| o.lines().any(|l| l == line)),
+                "the command sees {line} (lockdown {lockdown}): {obs:#?}"
+            );
+            assert!(
+                obs.iter().any(|o| o.contains("mine")),
+                "the command writes there (lockdown {lockdown}): {obs:#?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(want.join("probe.txt")).unwrap(),
+                "mine\n"
+            );
+            if lockdown {
+                let rt = m.running(&row.id).unwrap();
+                let l = rt.lockdown_for(&m.row(&row.id).unwrap());
+                let profile = crate::lockdown::profile(&l);
+                assert!(
+                    profile.contains(&format!("(subpath \"{}\")", want.display())),
+                    "the sandbox allows writes there: {profile}"
+                );
+            }
+            seen.push((row.id.clone(), want));
+        }
+        assert_ne!(seen[0].1, seen[1].1, "two sessions, two folders");
+        let (id, tmp) = &seen[0];
+        m.archive(id).expect("archive");
+        assert!(!tmp.exists(), "archiving removes the temp folder");
+        assert!(
+            artifacts_dir(&home_s, id).exists(),
+            "and keeps the artifacts"
+        );
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }

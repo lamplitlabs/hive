@@ -18,6 +18,10 @@ function titleOf(f: Pick<MemoryFile, "key" | "kind" | "project">): string {
 // The URL names the chosen file as ?file=user | ?file=none (the sessions
 // without a project) | ?file=<slug>. The older ?key=<key> still resolves,
 // so links made before the redesign keep working.
+// How often the page reads /memory again (TASK-207): the payload holds every
+// file, and a file changes only when a run remembers something.
+export const MEMORY_REFRESH_MS = 60_000;
+
 export const FILE_USER = "user";
 export const FILE_NONE = "none";
 

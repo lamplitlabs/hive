@@ -50,6 +50,7 @@ pub mod chat;
 pub mod chat_tasks;
 pub mod clouds;
 pub mod code_deliveries;
+pub(crate) mod compute_list;
 pub mod computer;
 pub mod cred;
 pub mod decisions;

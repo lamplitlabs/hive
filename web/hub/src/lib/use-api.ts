@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ApiError, api, errorText, type StoreEvent } from "./api";
+import { ApiError, api, apiConditional, errorText, settle, tagToSend, type StoreEvent } from "./api";
+import { appendSince, type Feed, fromLatest, mergeLatest, pageOf, prependEarlier, sinceOf, withParam } from "./feed";
 import { Coalescer, touchedBy } from "./refresh";
 
 // A small SWR-style cache: one entry per API path, shared by every component
@@ -28,6 +29,20 @@ interface Entry {
   subscribers: Set<() => void>;
   refresh: number;
   version: number; // bumped on every change so useSyncExternalStore sees it
+  tag: string; // the ETag of `data`, sent back as If-None-Match so an unchanged reply is a bodiless 304
+  feed?: FeedSpec<unknown>; // set by useFeed: the entry holds a Feed that grows
+  earlier: Promise<void> | null; // the "Show earlier" fetch in flight
+}
+
+// How a feed path's answers are read and merged (TASK-206): `key` names
+// the rows in the hub's answer, `id` one row; `since` says the route takes
+// `since=<id>` for a poll (else the poll refetches the latest page and
+// merges it); `older` says a row belongs above the first one held.
+export interface FeedSpec<T> {
+  key: string;
+  id: (row: T) => string;
+  since: boolean;
+  older?: (row: T, first: T) => boolean;
 }
 
 const cache = new Map<string, Entry>();
@@ -35,7 +50,7 @@ const cache = new Map<string, Entry>();
 function entry(path: string): Entry {
   let e = cache.get(path);
   if (!e) {
-    e = { data: undefined, error: "", status: 0, loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0 };
+    e = { data: undefined, error: "", status: 0, loading: true, updatedAt: 0, startedAt: 0, inflight: null, queued: null, subscribers: new Set(), refresh: 0, version: 0, tag: "", earlier: null };
     cache.set(path, e);
   }
   return e;
@@ -48,9 +63,33 @@ function notify(e: Entry) {
 
 function run(e: Entry, path: string): Promise<void> {
   e.startedAt = Date.now();
-  const p = api<unknown>(path)
-    .then((data) => {
-      e.data = data;
+  const spec = e.feed;
+  if (spec) {
+    // A feed's data is the rows it has gathered, not one reply, so it has
+    // no tag to send: its poll asks for what came since instead (TASK-206).
+    const held = e.data as Feed<unknown> | undefined;
+    const since = spec.since && held ? sinceOf(held, spec.id) : "";
+    return settleRun(e, api<unknown>(since ? withParam(path, "since", since) : path).then((data) => {
+      const page = pageOf<unknown>(data, spec.key);
+      // A "Show earlier" page that landed while this ran was laid onto
+      // e.data already, so the merge reads it there, not from `held`.
+      const now = e.data as Feed<unknown> | undefined;
+      e.data = !now ? fromLatest(page) : since ? appendSince(now, page, spec.id, spec.older) : mergeLatest(now, page, spec.id);
+      e.tag = "";
+    }));
+  }
+  // Only a path that already holds data asks "changed since?"; on 304 the
+  // data stays as it is (same object, so nothing below re-renders for it).
+  return settleRun(e, apiConditional<unknown>(path, tagToSend(e)).then((got) => {
+    const held = settle(e, got);
+    e.data = held.data;
+    e.tag = held.tag;
+  }));
+}
+
+function settleRun(e: Entry, fetched: Promise<void>): Promise<void> {
+  const p = fetched
+    .then(() => {
       e.error = "";
       e.status = 0;
     })
@@ -92,6 +131,32 @@ export function invalidate(match?: string | RegExp | ((path: string) => boolean)
     const hit = match === undefined || (typeof match === "string" ? path.startsWith(match) : match instanceof RegExp ? match.test(path) : match(path));
     if (hit) void load(path, true);
   }
+}
+
+// One page of older rows on top of the feed `path` holds ("Show earlier"):
+// one request at a time, a no-op once the server said nothing is left.
+export function loadEarlier(path: string): Promise<void> {
+  const e = cache.get(path);
+  const held = e?.data as Feed<unknown> | undefined;
+  if (!e || !e.feed || !held || !held.hasMore || !held.nextBefore) return Promise.resolve();
+  if (e.earlier) return e.earlier;
+  const spec = e.feed;
+  const p = api<unknown>(withParam(path, "before", held.nextBefore))
+    .then((data) => {
+      const cur = e.data as Feed<unknown> | undefined;
+      if (cur) e.data = prependEarlier(cur, pageOf<unknown>(data, spec.key), spec.id);
+      e.error = "";
+    })
+    .catch((err: unknown) => {
+      e.error = errorText(err).error;
+    })
+    .finally(() => {
+      e.earlier = null;
+      notify(e);
+    });
+  e.earlier = p;
+  notify(e);
+  return p;
 }
 
 export function peek<T>(path: string): T | undefined {
@@ -159,6 +224,34 @@ export function useApi<T>(path: string | null, opts: { refresh?: number | false 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [version, e, path, reload],
   );
+}
+
+// The feeds of TASK-206, one spec each so every reader of a path agrees.
+export const MESSAGE_FEED: FeedSpec<{ id: string }> = { key: "messages", id: (m) => m.id, since: true };
+export const POST_FEED: FeedSpec<{ id: string }> = { key: "posts", id: (p) => p.id, since: false };
+export const ACTIVITY_FEED: FeedSpec<{ id: string; at: string }> = { key: "items", id: (i) => i.id, since: true, older: (r, first) => r.at < first.at };
+
+export interface LoadedFeed<T, M> extends Loaded<Feed<T, M>> {
+  // Adds the page before the oldest row held; `earlier` is true while it loads.
+  loadEarlier: () => Promise<void>;
+  earlier: boolean;
+}
+
+// A feed read through the same cache as useApi (TASK-206): the first fetch
+// is the latest page, a poll or an event asks only for what came since the
+// newest row held (or refetches the latest page and merges it when the
+// route takes no `since`), and loadEarlier adds the page before the oldest.
+// The spec is set on the entry before its first fetch, so every reader of
+// `path` sees the same Feed.
+export function useFeed<T, M = Record<string, unknown>>(path: string | null, spec: FeedSpec<T>, opts: { refresh?: number | false } = {}): LoadedFeed<T, M> {
+  if (path) {
+    const e = entry(path);
+    if (!e.feed) e.feed = spec as FeedSpec<unknown>;
+  }
+  const loaded = useApi<Feed<T, M>>(path, opts);
+  const earlier = path ? !!cache.get(path)?.earlier : false;
+  const more = useCallback(() => (path ? loadEarlier(path) : Promise.resolve()), [path]);
+  return useMemo(() => ({ ...loaded, loadEarlier: more, earlier }), [loaded, more, earlier]);
 }
 
 // ----- the event stream --------------------------------------------------

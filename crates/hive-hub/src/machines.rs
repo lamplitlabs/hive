@@ -1414,8 +1414,10 @@ mod tests {
         assert_eq!(status, 201, "{made:?}");
         let id = made["request"]["id"].as_str().unwrap().to_string();
         hive_tasks::set_compute_status(&s, &id, "failed", "", "daemon").unwrap();
+        // A failed request is a past one: the Machines page reads it from a page of those.
         let reason = |h: &Handler| {
-            let (_, listed) = http::additions_request(h.clone(), "GET", "/api/v1/compute", "");
+            let (_, listed) =
+                http::additions_request(h.clone(), "GET", "/api/v1/compute?past=1", "");
             listed["requests"][0]["note"]
                 .as_str()
                 .unwrap_or("?")

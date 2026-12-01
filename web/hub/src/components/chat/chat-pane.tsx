@@ -12,6 +12,7 @@ import { showApiError } from "@/components/hive/confirm";
 import { AnswerButton } from "@/components/hive/decide-buttons";
 import { Markdown } from "@/components/hive/markdown";
 import { EmptyState } from "@/components/hive/panel";
+import { ShowEarlier } from "@/components/hive/show-earlier";
 import { Avatar, ToneBadge, When } from "@/components/hive/who";
 import { AmendTaskDialog } from "@/components/tasks/task-dialogs";
 import { JobEvidence, JobReportLink } from "@/components/chat/job-evidence";
@@ -180,10 +181,18 @@ function ReportBubble({ m, job, sameAuthor }: { m: Message; job?: TaskJob; sameA
 // an answer below it replaces the line.
 // Only the message list scrolls to the newest message, never the page, and
 // it follows new messages only while the owner is already at the bottom.
+// The page before the oldest message held (TASK-206): the conversation
+// loads its latest part and offers the rest on request.
+export interface Earlier {
+  more: boolean;
+  busy: boolean;
+  onMore: () => Promise<void>;
+}
+
 // `tasks` are the tasks loaded whole (the open ones: an answer can amend
 // their brief); `about` is what the hub names beside the messages, the title
 // and the status of every task they are about, finished ones included.
-export function ChatPane({ project, taskId, task, messages, tasks, about, jobs, lead, leadWork, embedded, className }: { project: string; taskId?: string | null; task?: Task; messages: Message[]; tasks?: Task[]; about?: MessageTask[]; jobs?: TaskJob[]; lead?: string; leadWork?: LeadWork | null; embedded?: boolean; className?: string }) {
+export function ChatPane({ project, taskId, task, messages, tasks, about, jobs, lead, leadWork, embedded, className, earlier }: { project: string; taskId?: string | null; task?: Task; messages: Message[]; tasks?: Task[]; about?: MessageTask[]; jobs?: TaskJob[]; lead?: string; leadWork?: LeadWork | null; embedded?: boolean; className?: string; earlier?: Earlier }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [amending, setAmending] = useState<Task | null>(null);
@@ -316,6 +325,11 @@ export function ChatPane({ project, taskId, task, messages, tasks, about, jobs, 
         aria-live="polite"
         aria-label="Session"
       >
+        {earlier ? (
+          <ShowEarlier more={earlier.more} busy={earlier.busy} onMore={earlier.onMore} rows={messages.length}>
+            Show earlier messages
+          </ShowEarlier>
+        ) : null}
         {messages.length === 0 ? (
           <EmptyState className="mx-auto mt-6 max-w-lg" title="No messages yet" icon={<MessagesSquareIcon className="size-[18px]" />}>
             {taskId ? (

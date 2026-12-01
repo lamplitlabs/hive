@@ -282,7 +282,13 @@ impl Handler {
         let Some(store) = &self.store else {
             return Ok(vec![]);
         };
-        let mut rows = self.addition_rows(r, "SELECT * FROM executors ORDER BY name", vec![])?;
+        // A removed machine is kept in the store as history, not as a place work can go: the
+        // Machines page never shows one (TASK-204: 85 of an owner's 86 rows were removed).
+        let mut rows = self.addition_rows(
+            r,
+            "SELECT * FROM executors WHERE status != 'removed' ORDER BY name",
+            vec![],
+        )?;
         let machine = hive_runner::executor::local_machine(store);
         let local = map_from_pairs(vec![
             ("name", json!("local")),

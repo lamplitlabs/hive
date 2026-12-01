@@ -6,11 +6,11 @@ import { AddMachineButton, PairingRow } from "@/components/compute/add-machine";
 import { MachineCard, RevokeDeviceButton } from "@/components/compute/machine";
 import { ThisMachineCard } from "@/components/compute/this-machine";
 import { CapsPanel, ComputeRequestCard, ComputeRequestListRow, ComputeRequestRow } from "@/components/compute/compute";
-import { requestState, waitingNote } from "@/components/compute/compute-state";
+import { pastHint, waitingNote } from "@/components/compute/compute-state";
+import { PastRequests } from "@/components/compute/past-requests";
 import { MACHINE_JOBS_PATH } from "@/components/compute/machine-jobs-state";
 import { HygienePanel } from "@/components/hive/hygiene";
 import { RunnersAskedElsewhere, RunnersQuestion, runnersAsking } from "@/components/hive/runners";
-import { Button } from "@/components/ui/button";
 import { CardGrid } from "@/components/hive/item-card";
 import { PageHeader } from "@/components/hive/page-header";
 import { Disclosure, EmptyState, ErrorNotice, SkeletonPage } from "@/components/hive/panel";
@@ -26,8 +26,8 @@ const newestFirst = (a: ComputeRequest, b: ComputeRequest) => (b.at || "").local
 
 const LIVE = new Set(["approved", "provisioning", "ready"]);
 
-// Past requests show the latest few; the rest wait behind "Show all".
-const PAST_SHOWN = 5;
+// Past requests are counted by the compute answer and fetched, a page at a time, only when
+// their fold is opened (TASK-204: an owner's store held 11,126 of them, 6 MB on every poll).
 
 // The Machines page (spec "Machines"): this machine first as a hero card,
 // the requests waiting on you as compact rows, every machine as a card,
@@ -41,7 +41,7 @@ export default function ComputePage() {
   const hygiene = useApi<Hygiene>("hygiene?limit=30", { refresh: 60000 });
   // The runs in flight on every machine; each card lists its own with a Stop.
   const running = useApi<HarnessSessionsResponse>(MACHINE_JOBS_PATH, { refresh: 10000 });
-  const [allPast, setAllPast] = useState(false);
+  const [pastOpen, setPastOpen] = useState(false);
   if (q.error && !q.data)
     return (
       <>
@@ -60,14 +60,11 @@ export default function ComputePage() {
   // A request a limit refused waits for the owner's answer (Rent it anyway / raise / Do not rent,
   // TASK-165): it sits under Waiting for you, not among the past ones.
   const notRented = c.requests.filter((r) => !!r.limit_hit).sort(newestFirst);
-  const past = c.requests.filter((r) => r.status !== "pending" && !LIVE.has(r.status) && !r.limit_hit).sort(newestFirst);
   // The compute route returns the raw executor rows; the runner adds the live
   // running / free counts (and the local machine), so prefer it once loaded.
   // A removed machine is gone for good; it is kept in the store as history, not shown.
   const executors: Executor[] = (runner.data?.executors?.length ? runner.data.executors : (c.executors ?? []).map((e) => ({ ...e, running: e.running ?? 0, free: e.free ?? 0 }))).filter((e) => e.status !== "removed");
   const local = executors.find((e) => e.kind === "local" || e.name === "local") ?? null;
-  const pastShown = allPast ? past : past.slice(0, PAST_SHOWN);
-  const pastFailed = past.filter((r) => requestState(r).bad).length;
   const active = executors.filter((e) => e.status === "active").length;
   const pairings = c.pairings ?? [];
   // A finished pairing's machine is in the executors list already; the row
@@ -165,23 +162,8 @@ export default function ComputePage() {
         ) : null}
 
         <section aria-label="Past requests" className="border-t pt-4">
-          <Disclosure variant="row" summary={<span className="text-base font-semibold">Past requests</span>} hint={past.length ? plural(past.length, "request") + (pastFailed ? ", " + pastFailed + " failed" : "") : "None yet"} contentClassName="mt-3">
-            {past.length ? (
-              <div className="grid gap-2">
-                <ul className="grid gap-2">
-                  {pastShown.map((r) => (
-                    <ComputeRequestRow key={r.id} r={r} />
-                  ))}
-                </ul>
-                {past.length > PAST_SHOWN ? (
-                  <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => setAllPast((v) => !v)}>
-                    {allPast ? "Show fewer" : "Show all " + past.length}
-                  </Button>
-                ) : null}
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">Nothing here yet. Requests you deny, and machines whose time is up, move here.</p>
-            )}
+          <Disclosure variant="row" summary={<span className="text-base font-semibold">Past requests</span>} hint={pastHint(c.past_total, c.past_failed)} open={pastOpen} onToggle={setPastOpen} contentClassName="mt-3">
+            {pastOpen ? <PastRequests total={c.past_total ?? 0} /> : null}
           </Disclosure>
         </section>
 

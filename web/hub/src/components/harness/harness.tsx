@@ -73,7 +73,7 @@ import { agentName, statusWord } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import { useApi, useLiveEvents, useNow } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
-import { apiStatus, badgeStatus, chipActive, elapsedWords, matchesStatus, msText, openByDefault, pairSteps, RUN_GROUPS, runSeconds, statusChips, stepSummary, stepTool, type StepEntry, type StepTool } from "./harness-state";
+import { apiStatus, badgeStatus, chipActive, elapsedWords, liveSessionsPath, liveStrip, matchesStatus, msText, openByDefault, pairSteps, RUN_GROUPS, runSeconds, statusChips, stepSummary, stepTool, type StepEntry, type StepTool } from "./harness-state";
 
 // Runs: every agent run as the harness saw it. The table says what each
 // run was asked and how it ended; a run in flight sits above it as a live
@@ -1181,10 +1181,12 @@ export function HarnessPageClient() {
   const lastRunEventAt = parseDate(lastRunEvent)?.getTime() ?? 0;
   const liveNow = live.state === "live" && lastRunEventAt > 0 && now - lastRunEventAt < 2 * 60_000;
   const executors = useMemo(() => Array.from(new Set(loadedRows.map((r) => executorName(r.executor)).filter(Boolean))).sort(), [loadedRows]);
+  const runningList = useApi<HarnessSessionsResponse>(status && !matchesStatus("running", status) ? null : liveSessionsPath(project, agent), { refresh: 5000 });
   const machineRows = useMemo(() => (executor ? loadedRows.filter((r) => executorName(r.executor) === executor) : loadedRows), [executor, loadedRows]);
   const chips = useMemo(() => statusChips(machineRows), [machineRows]);
   const rows = useMemo(() => machineRows.filter((r) => matchesStatus(r.status, status)), [machineRows, status]);
-  const liveRows = useMemo(() => (status && !matchesStatus("running", status) ? [] : rows.filter((r) => r.status === "running")), [rows, status]);
+  const runningData = runningList.data;
+  const liveRows = useMemo(() => liveStrip(runningData?.sessions.filter((r) => !executor || executorName(r.executor) === executor), rows, status), [executor, rows, runningData, status]);
   const tableRows = useMemo(() => rows.filter((r) => r.status !== "running"), [rows]);
   const change = useCallback((next: { project?: string; status?: string; agent?: string }) => updateSearch(pathname, router, { project, status, agent, id: selected || "", ...next }), [agent, pathname, project, router, selected, status]);
   const lastPage = loadedPages[loadedPages.length - 1];

@@ -229,3 +229,19 @@ test("capsUseLine and approveWords: -1 reads as no limit, and Approve says it re
   assert.ok(!past.includes("within the limits"), past);
   assert.ok(!approveWords(null).includes("within the limits"));
 });
+
+test("past requests: the page path, the fold's hint, one row per request and the shown line", async () => {
+  const { PAST_PAGE, pastHint, pastPath, pastRows, pastShownLine } = await import("./compute-state.ts");
+  assert.equal(pastPath(), "compute?past=1&limit=" + PAST_PAGE);
+  assert.equal(pastPath("2026-11-01T10:00:00Z~CR-001", 5), "compute?past=1&limit=5&before=2026-11-01T10%3A00%3A00Z~CR-001");
+  assert.equal(pastHint(0, 0), "None yet");
+  assert.equal(pastHint(undefined, undefined), "None yet");
+  assert.equal(pastHint(1, 0), "1 request");
+  assert.equal(pastHint(11126, 11100), "11,126 requests, 11,100 failed");
+  const a = { id: "CR-3" }, b = { id: "CR-2" }, c = { id: "CR-1" };
+  assert.deepEqual(pastRows([{ requests: [a, b] }, { requests: [b, c] }]), [a, b, c]);
+  assert.deepEqual(pastRows([]), []);
+  assert.equal(pastShownLine(20, 11126), "20 of 11,126 shown");
+  assert.equal(pastShownLine(24, 24), "");
+  assert.equal(pastShownLine(0, 0), "");
+});

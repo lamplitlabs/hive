@@ -22,6 +22,40 @@ const KEEP_FINISHED_DAYS: i64 = 7;
 /// yields none.
 pub(crate) fn task_groups(store: &Store, all: bool) -> Result<Vec<Value>> {
     let conn = store.conn()?;
+    if !has_task_tables(&conn)? {
+        return Ok(Vec::new());
+    }
+    let since = if all {
+        String::new()
+    } else {
+        keep_since(&store.now())
+    };
+    groups_of(
+        store,
+        &conn,
+        "WHERE ?1 = '' OR status IN ('open','planned','in_progress','review') OR updated_at >= ?1",
+        params![since, TASK_LIMIT],
+    )
+}
+
+/// The finished and cancelled tasks whose last change falls in
+/// `[from, to)` (an empty bound is open), newest change first: the tasks
+/// the Sessions page's "Show older" page adds beside its closed
+/// conversations of the same stretch (TASK-206).
+pub(crate) fn finished_task_groups(store: &Store, from: &str, to: &str) -> Result<Vec<Value>> {
+    let conn = store.conn()?;
+    if !has_task_tables(&conn)? {
+        return Ok(Vec::new());
+    }
+    groups_of(
+        store,
+        &conn,
+        "WHERE status IN ('done','cancelled') AND (?1 = '' OR updated_at >= ?1) AND (?2 = '' OR updated_at < ?2)",
+        params![from, to, TASK_LIMIT],
+    )
+}
+
+fn has_task_tables(conn: &Connection) -> Result<bool> {
     for table in ["tasks", "messages", "jobs", "harness_sessions"] {
         let n: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
@@ -29,22 +63,27 @@ pub(crate) fn task_groups(store: &Store, all: bool) -> Result<Vec<Value>> {
             |r| r.get(0),
         )?;
         if n == 0 {
-            return Ok(Vec::new());
+            return Ok(false);
         }
     }
-    let since = if all {
-        String::new()
-    } else {
-        keep_since(&store.now())
-    };
-    let mut stmt = conn.prepare(
+    Ok(true)
+}
+
+/// The task groups of the tasks `where_` picks, newest change first: its
+/// parameters are `args`, whose last is the row limit.
+fn groups_of(
+    store: &Store,
+    conn: &Connection,
+    where_: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Value>> {
+    let limit_param = if where_.contains("?2") { 3 } else { 2 };
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, project, title, status, priority, lead, created_by, created_at, updated_at \
-         FROM tasks \
-         WHERE ?1 = '' OR status IN ('open','planned','in_progress','review') OR updated_at >= ?1 \
-         ORDER BY updated_at DESC, id DESC LIMIT ?2",
-    )?;
+         FROM tasks {where_} ORDER BY updated_at DESC, id DESC LIMIT ?{limit_param}"
+    ))?;
     let tasks = stmt
-        .query_map(params![since, TASK_LIMIT], |r| {
+        .query_map(args, |r| {
             Ok(TaskRow {
                 id: r.get(0)?,
                 project: r.get(1)?,
@@ -71,7 +110,7 @@ pub(crate) fn task_groups(store: &Store, all: bool) -> Result<Vec<Value>> {
             .find(|p| p.task == t.id)
             .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
             .unwrap_or(Value::Null);
-        out.push(group_json(&conn, &t, pr)?);
+        out.push(group_json(conn, &t, pr)?);
     }
     Ok(out)
 }
@@ -257,7 +296,7 @@ fn group_json(conn: &Connection, t: &TaskRow, pr: Value) -> Result<Value> {
 }
 
 /// The oldest `updated_at` a finished task may have and still be listed.
-fn keep_since(now: &str) -> String {
+pub(crate) fn keep_since(now: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(now)
         .map(|t| {
             (t.with_timezone(&chrono::Utc) - chrono::Duration::days(KEEP_FINISHED_DAYS))

@@ -376,6 +376,47 @@ pub(crate) fn write_json(w: &mut ResponseWriter, status: i64, payload: Value) {
     }
 }
 
+/// `write_json` for a GET the console polls (TASK-210): the reply carries
+/// an `ETag` naming its body, and a request whose `If-None-Match` names
+/// the same body gets `304 Not Modified` with no body, so a screen that
+/// polls an unchanged view stops downloading it again. The tag is the
+/// SHA-256 of the exact bytes a 200 would send, so any change a reader
+/// could see - a field, a row, an order - makes a new tag.
+pub(crate) fn write_json_etag(w: &mut ResponseWriter, r: &Request, payload: Value) {
+    let Ok(mut data) = hive_store::gojson::to_vec(&payload) else {
+        write_json(w, 200, payload);
+        return;
+    };
+    data.push(b'\n');
+    let digest = hive_runner::release_update::sha256_hex(&data);
+    let tag = format!("\"{}\"", &digest[..32]);
+    if let Ok(v) = HeaderValue::from_str(&tag) {
+        w.header_mut().insert(header::ETAG, v);
+    }
+    w.header_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if if_none_match(&r.header(header::IF_NONE_MATCH.as_str()), &tag) {
+        w.write_header(304);
+        return;
+    }
+    w.header_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    w.write_header(200);
+    let _ = w.write(&data);
+}
+
+/// Whether an `If-None-Match` header names `tag` (RFC 9110 13.1.2: a list
+/// of tags compared weakly, or `*`).
+pub(crate) fn if_none_match(header: &str, tag: &str) -> bool {
+    let want = tag.trim_start_matches("W/");
+    header
+        .split(',')
+        .map(str::trim)
+        .any(|t| t == "*" || (!t.is_empty() && t.trim_start_matches("W/") == want))
+}
+
 pub(crate) fn write_error(
     w: &mut ResponseWriter,
     status: i64,

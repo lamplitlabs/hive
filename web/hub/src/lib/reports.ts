@@ -173,3 +173,11 @@ export function reportsEmpty(d: WorkReportsPayload, shown: number): { title: str
     body: "No task" + where + " is done yet. When agents finish a task, its report shows up here: what merged, in which release, and the evidence they left.",
   };
 }
+
+// The pager under the reports (TASK-207): which page this is, how many of
+// the done tasks it shows, and whether an older page can be read.
+export function reportsPage(d: WorkReportsPayload, page: number): { line: string; canOlder: boolean } {
+  const where = page === 1 ? "Latest reports" : "Older reports, page " + page;
+  const canOlder = d.scope.has_more && !!d.scope.next_before;
+  return { line: where + ": " + d.reports.length + " of " + d.scope.total + " shown.", canOlder };
+}

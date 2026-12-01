@@ -721,8 +721,20 @@ impl Handler {
         let Some(store) = self.store.as_deref() else {
             return;
         };
-        match store.skills(&self.addition_project(r)) {
-            Ok(list) => write_json(w, 200, json!({"skills": go_value(&list)})),
+        // The list leaves each skill's body out (TASK-207): the cards show the
+        // name and description, and a dialog reads `skills/<id>` for the body.
+        match store.skill_list(&self.addition_project(r)) {
+            Ok(list) => {
+                let mut rows = go_value(&list);
+                if let Some(rows) = rows.as_array_mut() {
+                    for row in rows {
+                        if let Some(row) = row.as_object_mut() {
+                            row.remove("body");
+                        }
+                    }
+                }
+                write_json(w, 200, json!({ "skills": rows }))
+            }
             Err(e) => addition_failure(w, e),
         }
     }
@@ -1321,7 +1333,14 @@ done
 
         let (code, body, _) = request(handler(&s), "GET", "/api/v1/skills", "", &[]);
         assert_eq!(code, 200);
-        assert_eq!(body["skills"].as_array().unwrap().len(), 2);
+        let rows = body["skills"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        // The list carries no body (TASK-207); the one-skill route does.
+        for row in rows {
+            assert!(row.get("body").is_none(), "{row:?}");
+            assert!(row["description"].as_str().is_some_and(|d| !d.is_empty()));
+            assert!(row["id"].as_str().is_some_and(|d| !d.is_empty()));
+        }
         let (code, body, _) = request(handler(&s), "GET", "/api/v1/skills/release", "", &[]);
         assert_eq!(code, 200);
         assert_eq!(body["skill"]["body"], "# Release\n\n1. Tag.");

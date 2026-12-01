@@ -1246,6 +1246,56 @@ fn compute_post_summary_limit() {
     }
 }
 
+/// A reason in any script fits the board's limit by characters: the clip
+/// never lands inside a character (which panicked the request and the
+/// owner's answer to it), and text under the limit in characters but over
+/// it in bytes is kept whole.
+#[test]
+fn compute_post_summary_clips_by_characters() {
+    let _serial = crate::test_helpers::serial();
+    const PREFIX: &str = "compute request CR-001: Standard_B2ms for 1h - ";
+    let room = hive_board::MAX_SUMMARY_CHARS - PREFIX.len();
+    let summary_of = |s: &TestStore, post: &str| -> String {
+        s.conn()
+            .unwrap()
+            .query_row("SELECT summary FROM posts WHERE id = ?", [post], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    // Fits in characters, not in bytes: kept whole.
+    let s = new_store();
+    let reason = "é".repeat(room);
+    let request = request_compute(&s, "demo", "demo-lead", "Standard_B2ms", 1, &reason).unwrap();
+    assert_eq!(
+        summary_of(&s, &request.proposal_post),
+        format!("{PREFIX}{reason}")
+    );
+    // Over the limit, with a multi-byte character across every byte cut.
+    let s = new_store();
+    let reason = format!("a{}", "🙂".repeat(room));
+    let request = request_compute(&s, "demo", "demo-lead", "Standard_B2ms", 1, &reason).unwrap();
+    let summary = summary_of(&s, &request.proposal_post);
+    assert_eq!(summary.chars().count(), hive_board::MAX_SUMMARY_CHARS);
+    assert!(summary.starts_with(&format!("{PREFIX}a🙂")), "{summary}");
+    assert!(summary.ends_with("🙂..."), "{summary}");
+    // The owner's answer quotes the proposal's summary, clipped the same way.
+    let denied = deny(&s, &request.id, "not now", "human").unwrap();
+    assert_eq!(denied.status, "denied");
+    let result: String = s
+        .conn()
+        .unwrap()
+        .query_row(
+            "SELECT summary FROM posts WHERE on_post = ? AND kind = 'result'",
+            [&request.proposal_post],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(result.starts_with("declined: compute request"), "{result}");
+    assert!(result.ends_with("🙂..."), "{result}");
+    assert_eq!(result.chars().count(), "declined: ".len() + 200);
+}
+
 #[test]
 fn compute_request_says_how_many_machine_runs_landed() {
     let _serial = crate::test_helpers::serial();
@@ -4359,6 +4409,44 @@ fn activity_tells_the_task_story_in_order() {
             "post:20260906T211100Z-cinder",
             "run:start:RUN-2"
         ]
+    );
+    assert_eq!(cut.next_before, "run:end:RUN-1");
+
+    // TASK-206: walking back with `before` gives every line once, in order.
+    let whole: Vec<String> = a.items.iter().map(|i| i.id.clone()).collect();
+    let mut got: Vec<String> = cut.items.iter().map(|i| i.id.clone()).collect();
+    let mut cursor = cut.next_before.clone();
+    while !cursor.is_empty() {
+        let page = activity_window(&s, &id, &ActivityWindow::Before(cursor, 4)).unwrap();
+        assert!(page.items.len() <= 4);
+        let mut older: Vec<String> = page.items.iter().map(|i| i.id.clone()).collect();
+        older.extend(got);
+        got = older;
+        cursor = page.next_before.clone();
+    }
+    assert_eq!(got, whole);
+    // `since` the newest line holds only what can still change: the live
+    // run's lines and the unfinished jobs; an unknown anchor resets.
+    let last = whole.last().unwrap().clone();
+    let since = activity_window(&s, &id, &ActivityWindow::Since(last)).unwrap();
+    assert!(!since.reset);
+    assert!(since.items.len() < whole.len());
+    assert!(
+        since
+            .items
+            .iter()
+            .all(|i| i.kind == "job" || i.kind == "quiet"),
+        "{:?}",
+        since.items.iter().map(|i| &i.id).collect::<Vec<_>>()
+    );
+    let gone = activity_window(&s, &id, &ActivityWindow::Since("msg:gone".into())).unwrap();
+    assert!(gone.reset);
+    assert_eq!(gone.items.len(), whole.len());
+    assert!(
+        activity_window(&s, &id, &ActivityWindow::Before("msg:gone".into(), 4))
+            .unwrap()
+            .items
+            .is_empty()
     );
     assert!(activity_for(&s, "TASK-999", 0).is_err());
 }

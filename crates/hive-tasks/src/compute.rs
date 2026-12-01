@@ -839,10 +839,7 @@ fn decide_compute(
                 [&cur.proposal_post],
                 |r| r.get(0),
             )?;
-            if summary.len() > 200 {
-                summary.truncate(197);
-                summary.push_str("...");
-            }
+            ellipsize(&mut summary, 200);
             let text = if words.is_empty() {
                 "(no words recorded)"
             } else {
@@ -966,6 +963,22 @@ pub fn note_compute(s: &hive_store::Store, id: &str, note: &str) -> Result<()> {
     Ok(())
 }
 
+/// Cuts `text` to at most `max` characters, the last three of them `...`
+/// when anything was cut. It counts characters as the board's summary limit
+/// does, so a reason in any script is cut on a character boundary rather
+/// than inside one (a byte cut there panics) or short of the limit.
+fn ellipsize(text: &mut String, max: usize) {
+    if text.chars().count() <= max {
+        return;
+    }
+    let keep = text
+        .char_indices()
+        .nth(max.saturating_sub(3))
+        .map_or(text.len(), |(at, _)| at);
+    text.truncate(keep);
+    text.push_str("...");
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_post(
     tx: &hive_store::Tx,
@@ -981,10 +994,7 @@ fn insert_post(
     resolution: &str,
 ) -> Result<String> {
     let mut summary = clean(summary);
-    if summary.len() > hive_board::MAX_SUMMARY_CHARS {
-        summary.truncate(hive_board::MAX_SUMMARY_CHARS - 3);
-        summary.push_str("...");
-    }
+    ellipsize(&mut summary, hive_board::MAX_SUMMARY_CHARS);
     let now = s.now();
     let base = format!("{}-{agent}", stamp(&now));
     let mut id = base.clone();

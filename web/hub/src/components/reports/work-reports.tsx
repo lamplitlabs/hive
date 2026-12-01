@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { FileTextIcon, FlaskConicalIcon, GitMergeIcon, ImageIcon, ListTodoIcon, RefreshCwIcon, SearchIcon, TagIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, FileTextIcon, FlaskConicalIcon, GitMergeIcon, ImageIcon, ListTodoIcon, RefreshCwIcon, SearchIcon, TagIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -12,11 +12,12 @@ import { Mono, ProjectLink, StatusBadge, When } from "@/components/hive/who";
 import { jobArtifactHref, workReportsPath, type ProjectsPayload, type WorkReport, type WorkReportJob, type WorkReportsPayload } from "@/lib/api";
 import { hrefs } from "@/lib/nav";
 import { plural, sentence, sizeText, truncate } from "@/lib/format";
-import { cleanSummary, commitURL, evidenceKind, landingWords, matchesReport, orderEvidence, reportsEmpty, reportsSummary, taskBadge, taskLine, taskReleases, taskTone, verifyState, type ReportTone } from "@/lib/reports";
+import { cleanSummary, commitURL, evidenceKind, landingWords, matchesReport, orderEvidence, reportsEmpty, reportsPage, reportsSummary, taskBadge, taskLine, taskReleases, taskTone, verifyState, type ReportTone } from "@/lib/reports";
 import { useApi } from "@/lib/use-api";
 import { InlineText } from "@/components/hive/inline-text";
 
-const LIMIT = 100;
+// A page of 30 done tasks; Older and Newer walk the rest (TASK-207).
+const LIMIT = 30;
 
 // A tone as the status badge's kind: an icon plus a word, never colour alone.
 const KIND: Record<ReportTone, string> = { ok: "done", warn: "queued", bad: "failed", neutral: "neutral" };
@@ -24,7 +25,9 @@ const KIND: Record<ReportTone, string> = { ok: "done", warn: "queued", bad: "fai
 const LINK = "inline-flex items-center gap-1 rounded-sm text-[13px] font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export function WorkReports({ project }: { project?: string }) {
-  const q = useApi<WorkReportsPayload>(workReportsPath({ project: project || undefined, limit: LIMIT }), { refresh: 30000 });
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const before = cursors[cursors.length - 1] ?? null;
+  const q = useApi<WorkReportsPayload>(workReportsPath({ project: project || undefined, limit: LIMIT, before }), { refresh: 30000 });
   const registry = useApi<ProjectsPayload>("projects", { refresh: 60000 });
   const remotes = new Map((registry.error ? [] : registry.data?.projects ?? []).map((p) => [p.slug, p.remote]));
   const [words, setWords] = useState("");
@@ -33,6 +36,8 @@ export function WorkReports({ project }: { project?: string }) {
   const shown = useMemo(() => (d ? d.reports.filter((t) => matchesReport(t, words)) : []), [d, words]);
   const sum = reportsSummary(d);
   const empty = d ? reportsEmpty(d, shown.length) : null;
+  const page = cursors.length;
+  const pager = d ? reportsPage(d, page) : null;
 
   return (
     <section id="work-reports" aria-label="Reports" className="scroll-mt-32">
@@ -43,7 +48,7 @@ export function WorkReports({ project }: { project?: string }) {
         <Stack gap={4}>
           {q.error ? <ErrorNotice error={q.error} onRetry={() => void q.reload()}>{"Couldn't refresh, so these are the earlier reports (" + q.error + ")."}</ErrorNotice> : null}
           <KpiGrid>
-            <Kpi icon={ListTodoIcon} n={sum.tasks} label="Tasks done" sub={d.scope.has_more ? "The latest " + d.reports.length + " are listed" : "Every done task is listed"} />
+            <Kpi icon={ListTodoIcon} n={sum.tasks} label="Tasks done" sub={pager && (pager.canOlder || page > 1) ? plural(d.reports.length, "task") + " on this page" : "Every done task is listed"} />
             <Kpi icon={GitMergeIcon} n={sum.landed} label="Merged" sub="Merged into the default branch" />
             <Kpi icon={TagIcon} n={sum.released} label="Released" sub="In a tagged version" />
             <Kpi icon={FlaskConicalIcon} n={sum.evidence} label="With evidence" sub="Reports, screenshots or files" />
@@ -77,6 +82,27 @@ export function WorkReports({ project }: { project?: string }) {
               <EmptyState title={empty.title} icon={<FileTextIcon className="size-[18px]" />}>
                 {empty.body}
               </EmptyState>
+            ) : null}
+            {pager && (pager.canOlder || page > 1) ? (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted-foreground">
+                <span>{pager.line}</span>
+                <span className="flex gap-2">
+                  <Button size="sm" variant="outline" disabled={page < 2} onClick={() => setCursors((cur) => cur.slice(0, -1))}>
+                    <ChevronLeftIcon /> Newer
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!pager.canOlder}
+                    onClick={() => {
+                      const next = d.scope.next_before;
+                      if (next) setCursors((cur) => [...cur, next]);
+                    }}
+                  >
+                    Show older <ChevronRightIcon />
+                  </Button>
+                </span>
+              </div>
             ) : null}
           </div>
         </Stack>

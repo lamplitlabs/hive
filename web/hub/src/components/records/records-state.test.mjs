@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { declineHappens, groupRecords, headings, RECORD_GROUPS, slugify, waitsOnYou, wantsContents } from "./records-state.ts";
+import { cappedRows, declineHappens, GROUP_CAP, groupRecords, headings, RECORD_GROUPS, slugify, waitsOnYou, wantsContents } from "./records-state.ts";
 
 test("headings: h2 and h3 in order, h1 and deeper levels skipped", () => {
   const md = "# Title\n\nIntro.\n\n## Context\ntext\n### Why now\n#### Not listed\n## Decision\n";
@@ -94,4 +94,21 @@ test("declineHappens: says one job takes merged work out, only when some is merg
     { task: "TASK-141", number: 290, url: "u", head: "h", at: "t" },
   ]);
   assert.match(two, /pull requests #280, #290 are on the default branch/);
+});
+
+test("a kind's group shows its 20 newest until Show all, never folding what waits", () => {
+  const rows = Array.from({ length: 45 }, (_, i) => ({ id: "ADR-" + i }));
+  assert.equal(GROUP_CAP, 20);
+  const capped = cappedRows(rows, false, false);
+  assert.equal(capped.shown.length, 20);
+  assert.equal(capped.hidden, 25);
+  assert.deepEqual(capped.shown.map((r) => r.id).slice(0, 2), ["ADR-0", "ADR-1"]);
+  assert.deepEqual(cappedRows(rows, false, true), { shown: rows, hidden: 0 });
+  assert.deepEqual(cappedRows(rows, true, false), { shown: rows, hidden: 0 });
+  assert.deepEqual(cappedRows(rows.slice(0, 20), false, false).hidden, 0);
+  // The record open in the side panel stays listed.
+  const open = cappedRows(rows, false, false, "ADR-40");
+  assert.equal(open.shown.length, 21);
+  assert.equal(open.shown.at(-1).id, "ADR-40");
+  assert.equal(open.hidden, 24);
 });
