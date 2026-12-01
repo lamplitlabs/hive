@@ -291,6 +291,42 @@ export interface ThreadRow {
   active_claims: string[];
 }
 
+// GET projects/<slug>/threads (crates/hive-hub/src/board_list.rs): the
+// open threads by default; ?status=stale|closed|all, in, q, limit and before
+// for the rest a page at a time, newest activity first. `counts` and `areas`
+// are the whole project's whatever was asked.
+export interface ThreadsPayload {
+  threads: ThreadRow[];
+  counts: Partial<Record<"open" | "stale" | "closed", number>>;
+  areas: string[];
+  total: number;
+  has_more: boolean;
+  next_before: string | null;
+  stale_days?: number;
+}
+
+// GET projects/<slug>/suggestions: the live ones (eligible, needs votes)
+// whole in rank order by default; ?status=finished|all|<status> with limit
+// and before a page at a time, newest first.
+export interface SuggestionsPayload {
+  suggestions: Suggestion[];
+  counts: Partial<Record<string, number>>;
+  live: number;
+  finished: number;
+  total: number;
+  has_more: boolean;
+  next_before: string | null;
+}
+
+// GET projects/<slug>/claims: the claims that ran out, newest expiry first,
+// with limit and before; the overview carries the first 20.
+export interface ClaimsPayload {
+  claims: Claim[];
+  total: number;
+  has_more: boolean;
+  next_before: string | null;
+}
+
 export interface Vote extends Who {
   vote: string;
   classification?: string;
@@ -2558,8 +2594,12 @@ export interface Overview {
   posts_without_kind: number;
   quorum: number;
   claims_active: number;
+  // Every open thread; open_threads holds the top five of them.
   threads_open: number;
   threads_stale: number;
+  threads_closed?: number;
+  // Every claim that ran out; stale_claims holds the newest 20 of them.
+  claims_expired?: number;
   posts: number;
   posts_without_provenance: number;
   suggestions_eligible: number;
