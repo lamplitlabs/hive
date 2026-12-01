@@ -23,8 +23,13 @@
 //! runs its check, and two reviews of pull requests that may conflict with
 //! each other waste that work, so the next pull request waits for the
 //! verdict on the first. A review job that ends without a verdict is a
-//! `review.failed`; the pass queues one more attempt for the same head and
-//! after a second failure hands the pull request to the owner.
+//! `review.failed`; the pass queues one more attempt for the same head,
+//! with the reason the first one failed in its brief and
+//! [`RETRY_BUDGET_FACTOR`] times the time and steps. After a second
+//! failure a small pull request with green checks and no reason of the
+//! owner's ([`reasons_for`]) merges on its checks; any other goes to the
+//! owner (TASK-212: #359, a 20-line green fix, held 17 pull requests
+//! stacked on it because its two reviews ended without a verdict).
 
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -44,6 +49,10 @@ pub(crate) const FIX_SOURCE_PREFIX: &str = "pr-fix:";
 pub(crate) const MAX_ATTEMPTS: i64 = 2;
 /// The reason a pull request goes to the owner after two failed reviews.
 pub(crate) const FAILED_TWICE: &str = "the reviewer failed twice";
+/// How many times the time (`minutes_per_job`) and the steps
+/// (`harness.max_steps`) of a first review a retry gets, after a review
+/// job ended without a verdict.
+pub(crate) const RETRY_BUDGET_FACTOR: i32 = 2;
 /// Minutes a review may take, written into the brief (no per-kind time
 /// budget exists in the runner; `minutes_per_job` is global).
 pub(crate) const REVIEW_MINUTES: i32 = 20;
@@ -993,6 +1002,16 @@ pub(crate) fn queue_review(
         brief.push_str("\n\n");
         brief.push_str(&merge_result_note(view, mr).join("\n"));
     }
+    // A retry after a review that ended without a verdict reads why the
+    // first one failed, and gets a bigger budget to finish (TASK-212).
+    let retry = s
+        .conn()
+        .ok()
+        .and_then(|c| failed_review_at(&c, &slug, pr, &view.head_sha));
+    if let Some(error) = &retry {
+        brief.push_str("\n\n");
+        brief.push_str(&retry_note(pr.number, error));
+    }
     let (job, _) = crate::jobs::add_job(
         s,
         slug.clone(),
@@ -1013,8 +1032,78 @@ pub(crate) fn queue_review(
     if !pr.task.is_empty() {
         detail["task"] = json!(pr.task);
     }
+    if let Some(error) = &retry {
+        detail["retry"] = json!(error);
+        detail["budget"] = json!(RETRY_BUDGET_FACTOR);
+    }
     event(s, now, ACTOR, "review.queued", &slug, detail);
     Ok(job)
+}
+
+/// The error of the newest `review.failed` of pull request `pr` that ended
+/// a review queued at `head` (the head unknown on either side counts), or
+/// None when no review of this head has failed: the next review is then a
+/// retry ([`retry_note`], [`budget_factor`]).
+fn failed_review_at(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    pr: &OpenPr,
+    head: &str,
+) -> Option<String> {
+    let head = if head.is_empty() {
+        pr.sha.as_str()
+    } else {
+        head
+    };
+    crate::util::query_rows(
+        q,
+        "SELECT COALESCE(json_extract(f.detail, '$.error'), '') AS error,
+                COALESCE((SELECT json_extract(qd.detail, '$.sha') FROM events qd
+                   WHERE qd.subject = f.subject AND qd.action = 'review.queued' AND json_valid(qd.detail)
+                     AND json_extract(qd.detail, '$.job') = json_extract(f.detail, '$.job')
+                   ORDER BY qd.seq DESC LIMIT 1), '') AS sha
+         FROM events f WHERE f.subject = ? AND f.action = 'review.failed'
+           AND json_extract(f.detail, '$.number') = ? AND f.seq > ?
+         ORDER BY f.seq DESC",
+        &[&slug, &pr.number, &pr.seq],
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .find(|r| head.is_empty() || r.str("sha").is_empty() || r.str("sha") == head)
+    .map(|r| r.str("error"))
+}
+
+/// What a retried review reads after its brief: the reason the review
+/// before it ended without a verdict, the bigger budget, and that it must
+/// end with a verdict - a merge the forge refuses is a verdict to give
+/// (`changes` or `owner`), not a reason to finish without one.
+pub(crate) fn retry_note(number: i64, error: &str) -> String {
+    format!(
+        "This is a retry. The review before it ended without a verdict: {}\n\
+         This review has {RETRY_BUDGET_FACTOR} times the time and steps of the first. End with one verdict whatever happens: when `hive review merge {number}` is refused (a conflict with the base, a red or missing check, a rule of the repository), give `hive review changes {number} --note` with what must change, or `hive review owner {number} --note` with why - never finish the job without a verdict. If this review also ends without one, a small pull request with green checks and nothing for the owner merges on its checks; any other goes to the owner.",
+        crate::util::trunc(error.trim(), 600)
+    )
+}
+
+/// How many times the time and steps of a first review the review job
+/// `job` gets: [`RETRY_BUDGET_FACTOR`] for a retry after a review that
+/// ended without a verdict (`review.queued` with `budget`), 1 otherwise.
+pub(crate) fn budget_factor(q: &(impl crate::util::Querier + ?Sized), job: &Row) -> i32 {
+    if !is_review_job(job) {
+        return 1;
+    }
+    crate::util::query_rows(
+        q,
+        "SELECT COALESCE(json_extract(detail, '$.budget'), 1) AS budget FROM events
+         WHERE action = 'review.queued' AND json_valid(detail) AND json_extract(detail, '$.job') = ?
+         ORDER BY seq DESC LIMIT 1",
+        &[&job.str("id")],
+    )
+    .unwrap_or_default()
+    .first()
+    .map(|r| r.int("budget"))
+    .unwrap_or(1)
+    .clamp(1, RETRY_BUDGET_FACTOR)
 }
 
 /// The maintenance pass over the projects' pull requests: honours the
@@ -2633,16 +2722,9 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
             continue;
         }
         if attempts_at(&conn, &slug, pr) >= MAX_ATTEMPTS {
-            let reasons = vec![FAILED_TWICE.to_string()];
-            let note = format!(
-                "Two review jobs of pull request #{} ended without a verdict; the pull request waits for you.",
-                pr.number
-            );
-            hand_to_owner(s, project, pr, &reasons, &note, ACTOR, now);
-            lines.push(format!(
-                "review {slug}: #{} handed to the owner: {FAILED_TWICE}",
-                pr.number
-            ));
+            if let Some(line) = merge_on_checks(s, project, pr, now) {
+                lines.push(line);
+            }
             continue;
         }
         let repo = repo_of(project, &pr.url);
@@ -2696,6 +2778,85 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
         return lines;
     }
     lines
+}
+
+/// Pull request `pr` after [`MAX_ATTEMPTS`] reviews of its head ended
+/// without a verdict (the second one a retry with the first one's reason
+/// and a bigger budget). A small pull request - within `review.max_files`
+/// and `review.max_lines`, not mostly deletions ([`care_for`]) - whose
+/// checks are green and that has no reason of the owner's ([`reasons_for`]:
+/// a guarded path, a Tier 2 record, `review.merge = ask`, a head not
+/// Hive's, a missing report) merges on its checks, through the forge's gate
+/// as a reviewer's merge does ([`merge_or_wait`]: checks still running
+/// wait, a conflict or a red check is refused). Any other goes to the
+/// owner with [`FAILED_TWICE`] and why it could not merge on its checks.
+/// None when the pull request could not be read: the next pass tries again.
+fn merge_on_checks(s: &hive_store::Store, project: &Row, pr: &OpenPr, now: &str) -> Option<String> {
+    let slug = project.str("slug");
+    let n = pr.number;
+    let repo = repo_of(project, &pr.url);
+    let view = match pr_view(s, &slug, &repo, n) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(format!(
+                "review {slug}: #{n} not merged on its checks after two reviews without a verdict: {e}"
+            ));
+        }
+    };
+    if view.state != "OPEN" && !view.state.is_empty() {
+        // Merged or closed on the forge: the landing poll records it.
+        return None;
+    }
+    let mut why_not = reasons_for(s, &view);
+    if why_not.is_empty() {
+        let merged = merge_result_at_root(project, &view).filter(|mr| mr.narrows(&view));
+        let sized = merged
+            .as_ref()
+            .map_or_else(|| view.clone(), |mr| mr.applied_to(&view));
+        why_not.extend(
+            care_for(s, &sized)
+                .into_iter()
+                .map(|c| format!("not small enough to merge on its checks alone: {c}")),
+        );
+    }
+    if why_not.is_empty() {
+        let recorded_green = s
+            .conn()
+            .is_ok_and(|c| crate::review_check::merge_gate(&c, &slug, n, &view.head_sha).is_ok());
+        if !view.failing_checks.is_empty() {
+            why_not.push(format!(
+                "its checks are not green: {} failed",
+                view.failing_checks.join(", ")
+            ));
+        } else if view.checks == 0 && !recorded_green {
+            why_not.push("no check reported on its head, so it cannot merge on its checks".into());
+        }
+    }
+    if why_not.is_empty() {
+        match merge_or_wait(s, project, n, Some(&view), ACTOR, ACTOR, now) {
+            Ok(Verdict::Merged(url)) => {
+                return Some(format!(
+                    "review {slug}: #{n} merged on its green checks after two reviews without a verdict {url}"
+                ));
+            }
+            Ok(Verdict::Waits(words)) => {
+                return Some(format!(
+                    "review {slug}: #{n} merges on its checks after two reviews without a verdict: {words}"
+                ));
+            }
+            Err(why) => why_not.push(format!("the merge on its checks did not go through: {why}")),
+        }
+    }
+    let mut reasons = vec![FAILED_TWICE.to_string()];
+    reasons.extend(why_not);
+    let note = format!(
+        "Two review jobs of pull request #{n} ended without a verdict and it could not merge on its checks; the pull request waits for you."
+    );
+    hand_to_owner(s, project, pr, &reasons, &note, ACTOR, now);
+    Some(format!(
+        "review {slug}: #{n} handed to the owner: {}",
+        reasons.join("; ")
+    ))
 }
 
 /// The newest review job of the pull request ended and no verdict (or
@@ -4453,11 +4614,16 @@ mod tests {
         );
     }
 
+    /// A review job that ends without a verdict is retried with the reason
+    /// it failed and a bigger budget; when the retry ends without one too,
+    /// a small pull request with green checks and nothing for the owner
+    /// merges on its checks instead of waiting for the owner (TASK-212:
+    /// #359, a 20-line green fix, held the 17 pull requests stacked on it).
     #[test]
-    fn a_review_without_a_verdict_fails_is_retried_once_then_goes_to_the_owner() {
+    fn a_review_without_a_verdict_is_retried_then_merged_on_its_green_checks() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
-        let (_bin, _path, _log, _view) = fake_gh();
+        let (_bin, _path, log, _view) = fake_gh();
         let s = new_store();
         let (proj, _repo, _bare) = push_fixture(&s);
         let task =
@@ -4466,10 +4632,13 @@ mod tests {
         let tend = |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
 
         tend(&s);
-        let first = jobs_of(&s, "review")[0].str("id");
+        let first_job = jobs_of(&s, "review")[0].clone();
+        let first = first_job.str("id");
+        assert!(!first_job.str("brief").contains("This is a retry"));
+        assert_eq!(budget_factor(&*s.conn().unwrap(), &first_job), 1);
         exec1(
             &s,
-            "UPDATE jobs SET status = 'done', result = 'SUMMARY: ran out of steps' WHERE id = ?",
+            "UPDATE jobs SET status = 'done', result = 'SUMMARY: reviewed #7: the merge was refused, so there is no verdict' WHERE id = ?",
             &[&first],
         );
         let lines = tend(&s);
@@ -4485,7 +4654,7 @@ mod tests {
             failed[0]["error"]
                 .as_str()
                 .unwrap()
-                .contains("ran out of steps"),
+                .contains("the merge was refused"),
             "{failed:?}"
         );
         assert_eq!(
@@ -4494,6 +4663,8 @@ mod tests {
             "the next pass re-queues, not this one"
         );
 
+        // The retry: the reason the first failed in its brief, and the
+        // bigger budget recorded for the runner.
         let lines = tend(&s);
         assert!(
             lines.iter().any(|l| l.contains("#7 queued for review")),
@@ -4501,14 +4672,44 @@ mod tests {
         );
         let jobs = jobs_of(&s, "review");
         assert_eq!(jobs.len(), 2);
-        // Both jobs carry the test clock, so their order is the ids' and
-        // the new one is whichever is not the first.
-        let second = jobs
+        let retry = jobs
             .iter()
-            .map(|j| j.str("id"))
-            .find(|id| *id != first)
-            .expect("a second review job");
-        assert_eq!(events(&s, "review.queued").len(), 2);
+            .find(|j| j.str("id") != first)
+            .expect("a second review job")
+            .clone();
+        let second = retry.str("id");
+        let brief = retry.str("brief");
+        assert!(brief.contains("This is a retry"), "{brief}");
+        assert!(brief.contains("the merge was refused"), "{brief}");
+        assert!(
+            brief.contains("never finish the job without a verdict"),
+            "{brief}"
+        );
+        let queued = events(&s, "review.queued");
+        assert_eq!(queued.len(), 2);
+        assert!(queued[0].get("budget").is_none(), "{queued:?}");
+        assert_eq!(queued[1]["budget"], RETRY_BUDGET_FACTOR);
+        assert!(
+            queued[1]["retry"]
+                .as_str()
+                .unwrap()
+                .contains("the merge was refused"),
+            "{queued:?}"
+        );
+        assert_eq!(
+            budget_factor(&*s.conn().unwrap(), &retry),
+            RETRY_BUDGET_FACTOR
+        );
+        // The run gets the factor on its deadline, steps and minutes.
+        assert_eq!(
+            crate::baseline::job_budget(&s, retry.clone()),
+            crate::daemon::run_budget(&s) * RETRY_BUDGET_FACTOR as u32
+        );
+        assert_eq!(
+            crate::baseline::job_budget(&s, first_job.clone()),
+            crate::daemon::run_budget(&s)
+        );
+
         // Still running: the failed event is not repeated.
         exec1(
             &s,
@@ -4531,34 +4732,151 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(events(&s, "review.failed").len(), 2);
+        assert!(
+            !calls(&log).iter().any(|c| c.starts_with("pr merge")),
+            "{:?}",
+            calls(&log)
+        );
+
+        // Two reviews without a verdict: the small green pull request
+        // merges on its checks, not through the owner.
         let lines = tend(&s);
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains(&format!("#7 handed to the owner: {FAILED_TWICE}"))),
+                .any(|l| l
+                    .contains("#7 merged on its green checks after two reviews without a verdict")),
             "{lines:?}"
         );
-        let owner = events(&s, "review.owner");
-        assert_eq!(owner.len(), 1);
-        assert_eq!(owner[0]["reasons"], json!([FAILED_TWICE]));
-        assert_eq!(owner[0]["number"], 7);
+        assert!(
+            calls(&log).iter().any(|c| c.starts_with("pr merge 7")),
+            "{:?}",
+            calls(&log)
+        );
+        let merged = events(&s, "review.merged");
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        assert_eq!(merged[0]["number"], 7);
+        assert_eq!(merged[0]["by"], ACTOR);
+        assert!(events(&s, "review.owner").is_empty());
         assert_eq!(jobs_of(&s, "review").len(), 2, "no third attempt");
         assert_eq!(
             count(
                 &s,
-                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND json_extract(extra, '$.for_owner') = 1 AND summary LIKE 'Merge pull request #7%'",
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND json_extract(extra, '$.for_owner') = 1",
                 &[]
             ),
-            1
-        );
-        let msgs = hive_tasks::messages(&s, "proj", &task.id, "", "").unwrap();
-        assert!(
-            msgs.iter().any(|m| m.body.contains("waits for your merge")),
-            "{msgs:?}"
+            0
         );
         // Settled: nothing more.
         assert!(tend(&s).is_empty());
-        assert_eq!(events(&s, "review.owner").len(), 1);
+        assert_eq!(events(&s, "review.merged").len(), 1);
+    }
+
+    /// Two reviews of the same head without a verdict, and the pull request
+    /// cannot merge on its checks: too large to merge unread, a red check,
+    /// or a reason of the owner's. Each goes to the owner with
+    /// [`FAILED_TWICE`] and why, and nothing is merged.
+    #[test]
+    fn two_reviews_without_a_verdict_go_to_the_owner_when_the_pull_request_is_not_small_and_green()
+    {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        for (case, edit, expect) in [
+            (
+                "large",
+                (|v: &mut Value| {
+                    v["files"] = json!([{"path": "src/a.rs", "additions": 900, "deletions": 10}]);
+                    v["additions"] = json!(900);
+                    v["deletions"] = json!(10);
+                }) as fn(&mut Value),
+                "not small enough to merge on its checks alone",
+            ),
+            (
+                "red",
+                |v: &mut Value| {
+                    v["statusCheckRollup"] = json!([{"__typename": "CheckRun", "name": "check", "status": "COMPLETED", "conclusion": "FAILURE"}]);
+                },
+                "its checks are not green: check failed",
+            ),
+            (
+                "guarded",
+                |v: &mut Value| {
+                    v["files"] = json!([{"path": ".github/workflows/ci.yml", "additions": 3, "deletions": 1}]);
+                },
+                "touches .github/workflows/ci.yml",
+            ),
+            (
+                "conflict",
+                |v: &mut Value| {
+                    v["mergeStateStatus"] = json!("DIRTY");
+                },
+                "the merge on its checks did not go through",
+            ),
+        ] {
+            let (_bin, _path, log, view) = fake_gh();
+            let s = new_store();
+            let (proj, _repo, _bare) = push_fixture(&s);
+            let task =
+                hive_tasks::new(&s, "proj", "Add the thing", "b", 0, hive_store::HUMAN_AGENT)
+                    .unwrap();
+            land_pr(&s, 7, "task", &task.id, "JOB-a");
+            let tend =
+                |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
+            for _ in 0..MAX_ATTEMPTS {
+                tend(&s);
+                exec1(
+                    &s,
+                    "UPDATE jobs SET status = 'done', result = 'SUMMARY: no verdict' WHERE kind = 'review' AND status = 'queued'",
+                    &[],
+                );
+                tend(&s);
+            }
+            assert_eq!(events(&s, "review.failed").len(), 2, "{case}");
+            // The forge shows the pull request as the case has it now.
+            view_with(&view, edit);
+            let lines = tend(&s);
+            assert!(
+                lines.iter().any(|l| l
+                    .contains(&format!("#7 handed to the owner: {FAILED_TWICE}"))
+                    && l.contains(expect)),
+                "{case}: {lines:?}"
+            );
+            let owner = events(&s, "review.owner");
+            assert_eq!(owner.len(), 1, "{case}");
+            assert_eq!(owner[0]["reasons"][0], FAILED_TWICE, "{case}");
+            assert!(
+                owner[0]["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.as_str().unwrap_or_default().contains(expect)),
+                "{case}: {owner:?}"
+            );
+            assert!(events(&s, "review.merged").is_empty(), "{case}");
+            assert!(
+                !calls(&log).iter().any(|c| c.starts_with("pr merge")),
+                "{case}: {:?}",
+                calls(&log)
+            );
+            assert_eq!(jobs_of(&s, "review").len(), 2, "{case}: no third attempt");
+            assert_eq!(
+                count(
+                    &s,
+                    "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND json_extract(extra, '$.for_owner') = 1 AND summary LIKE 'Merge pull request #7%'",
+                    &[]
+                ),
+                1,
+                "{case}"
+            );
+            let msgs = hive_tasks::messages(&s, "proj", &task.id, "", "").unwrap();
+            assert!(
+                msgs.iter().any(|m| m.body.contains("waits for your merge")),
+                "{case}: {msgs:?}"
+            );
+            // Settled: nothing more.
+            assert!(tend(&s).is_empty(), "{case}");
+            assert_eq!(events(&s, "review.owner").len(), 1, "{case}");
+        }
     }
 
     /// Queues the review of #7 and ends its job, as a reviewer that gave

@@ -1522,6 +1522,29 @@ pub(crate) fn with_commit_cap(mut cmd: Vec<String>, seconds: i64) -> Vec<String>
     cmd
 }
 
+/// The harness command with `factor` times its step cap and its minutes:
+/// the values after `--max-steps` and `--minutes` multiplied when they are
+/// numbers (an uncapped `none` stays uncapped; no `--minutes` stays none).
+/// A retried review after one that ended without a verdict runs so
+/// ([`crate::review::budget_factor`], TASK-212).
+pub(crate) fn with_budget_factor(mut cmd: Vec<String>, factor: i32) -> Vec<String> {
+    if factor <= 1 {
+        return cmd;
+    }
+    for flag in ["--max-steps", "--minutes"] {
+        if let Some(i) = cmd.iter().position(|a| a == flag)
+            && let Some(v) = cmd.get(i + 1).and_then(|v| v.trim().parse::<i64>().ok())
+            && v > 0
+        {
+            cmd[i + 1] = v
+                .saturating_mul(i64::from(factor))
+                .min(i64::from(i32::MAX))
+                .to_string();
+        }
+    }
+    cmd
+}
+
 pub(crate) fn worker_command(
     s: &hive_store::Store,
     kind: &str,
@@ -3111,6 +3134,40 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("no such file or directory"), "{err}");
+    }
+
+    #[test]
+    fn a_budget_factor_multiplies_the_steps_and_minutes_alone() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cmd = argv(&[
+            "hive",
+            "harness",
+            "run",
+            "--max-steps",
+            "60",
+            "--step-timeout",
+            "300",
+            "--minutes",
+            "9",
+        ]);
+        assert_eq!(with_budget_factor(cmd.clone(), 1), cmd);
+        assert_eq!(
+            with_budget_factor(cmd, 2),
+            argv(&[
+                "hive",
+                "harness",
+                "run",
+                "--max-steps",
+                "120",
+                "--step-timeout",
+                "300",
+                "--minutes",
+                "18"
+            ])
+        );
+        // An uncapped run stays uncapped; a run without --minutes gets none.
+        let cmd = argv(&["hive", "harness", "run", "--max-steps", "none"]);
+        assert_eq!(with_budget_factor(cmd.clone(), 2), cmd);
     }
 
     #[test]

@@ -115,7 +115,9 @@ shows them beside the pull request:
   of Hive's own (`hive/...` or `evolve/...`).
 - `changes 2 UI files with no before/after report (...)`: a change to a
   screen came without its [before/after report](../reports.md).
-- `the reviewer failed twice`: two review jobs ended without a verdict.
+- `the reviewer failed twice`: two review jobs ended without a verdict
+  (the second with the first one's reason and twice the budget), and the
+  pull request was not small and green enough to merge on its checks.
 
 Size alone hands nothing to you. One part of this is a barrier and one a
 rule: with a reason on the pull request, `hive review merge` refuses unless

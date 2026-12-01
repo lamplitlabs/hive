@@ -72,8 +72,9 @@ agree.
 
 The job runs like any other ([Runner](runner.md)): a clone of the project at
 its default branch, the worker's harness, the project's recipe, the run's
-time budget (`minutes_per_job`; the brief gives the reading twenty minutes
-and says a job that ends without a verdict counts as a failed review). Its
+time budget (`minutes_per_job`, twice that for a retry after a review
+without a verdict; the brief gives the reading twenty minutes and says a
+job that ends without a verdict counts as a failed review). Its
 brief names the pull request, what it carries (the work of a task, the
 branch of a job, an experiment's branch, a proposed branch), the project's
 check command, and the procedure in order: `hive review show <n>`
@@ -271,7 +272,7 @@ attempts, not from the pull request):
 | `touches <path>` | a guarded path: the files the landing refused to agents (`docs/evolution/constitution.md`, `docs/evolution/evaluators.md`, `docs/evolution/STOP`, `.github/workflows/`) and, for a branch under `hive/` (or `pulse/`, the prefix from before the rename), the owner's paths too (`docs/decisions/`, `.github/`, `.hive/agents/`, `.hive/roles/`, `.hive/kinds/`, and the same three folders under `.pulse/`); `.env*` files other than `.example` and `.sample`; anything whose name contains `secret`, `credential`, `password`, `.pem`, `id_rsa` or `id_ed25519`; the other forges' CI files (`.gitlab-ci.yml`, `.travis.yml`, `azure-pipelines.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `.circleci/`). An agent's merge must never move these on its own |
 | `opened by a human/other tool (branch <head>)` | the head branch is neither under `hive/` nor an experiment's `evolve/<id>`: a branch you proposed with `hive land --branch`, or one a person or another tool pushed. The reviewer reviews it - findings, a drafted review - and never merges it. An experiment's branch keeps its `evolve/<id>` name on the forge and counts as Hive's own. So does a head under `pulse/`: a pull request Hive opened before the rename is still Hive's |
 | `changes N UI files with no before/after report (...; landing.ui_report)` | the change touches a screen (a page, a view, a stylesheet) and the folder of the job, the task's jobs or the session that made it holds no `report.html` showing a change before and after, while `landing.ui_report` is `require` for the project ([Before/after reports](reports.md)). It names work the agent left undone rather than the shape of the change: a review queued once the report shows the change (a later commit on the pull request) no longer has it |
-| `the reviewer failed twice` | two review jobs of the same head ended without a verdict ([When the review fails](#when-the-review-fails)); this one is not read from the diff but from the attempts |
+| `the reviewer failed twice` | two review jobs of the same head ended without a verdict and the pull request could not merge on its checks: it is not small, a check is red, or another reason in this table stands ([When the review fails](#when-the-review-fails)); this one is not read from the diff but from the attempts |
 
 A pull request whose only reason is `review.merge=ask` is the common case
 when you want to approve everything yourself; the others are the shape of a
@@ -489,13 +490,29 @@ A review job that ends without a verdict - it failed, was cancelled, or
 finished without running a verdict command - is recorded by the next pass as
 `review.failed` (`review job <id> ended <status> without a verdict`, with the
 job's result when it left one), and one more review job is queued for the
-same head. When two review jobs at the same head have ended without a
-verdict, the pull request is handed to you with the reason `the reviewer
-failed twice` and the note *Two review jobs of pull request #n ended without
-a verdict; the pull request waits for you.*; no further review job is queued
-for that head until the pull request is pushed anew. The hub reads *The
-review of PR #n failed: <error>* with the Merge button after the first
-failure and *Being reviewed* again while the second job runs.
+same head. That retry is told why the first ended without a verdict (its
+brief opens a paragraph with *This is a retry.* and the error, and says a
+refused merge is a `changes` or `owner` verdict to give, never a reason to
+finish without one), and it runs on twice the budget: twice
+`minutes_per_job` for its run and its lease, twice `harness.max_steps`
+(`review.queued` carries `retry` and `budget: 2`; the run log says *a retried
+review after one without a verdict*).
+
+When two review jobs at the same head have ended without a verdict, the next
+pass reads the pull request once more. A small one - within
+`review.max_files` and `review.max_lines`, not mostly deletions - with green
+checks and none of the reasons above merges on its checks, through the same
+gate as a reviewer's merge: checks still running wait
+(`review.merge-wait`), and a conflict, a red check or a rule of the
+repository stops it (`review.merged` with `by: daemon`; the daemon log says
+*#n merged on its green checks after two reviews without a verdict*). Any
+other is handed to you with the reason `the reviewer failed twice`, why it
+could not merge on its checks, and the note *Two review jobs of pull
+request #n ended without a verdict and it could not merge on its checks;
+the pull request waits for you.*; no further review job is queued for that
+head until the pull request is pushed anew. The hub reads *The review of
+PR #n failed: <error>* with the Merge button after the first failure and
+*Being reviewed* again while the second job runs.
 
 A `gh` call that fails inside a verdict command - the merge, the review that
 requests changes, the comment that hands over - is `review.failed` with the
