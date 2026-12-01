@@ -310,6 +310,36 @@ pub(crate) fn create_pull_request(
     Ok((number, url))
 }
 
+/// Writes pull request `number`'s title and body again (`gh pr edit N
+/// --title T --body B`): a proposed branch's pull request describes the
+/// whole branch each time new commits reach it, not what it said when it
+/// opened.
+pub(crate) fn edit_pull_request(
+    s: &hive_store::Store,
+    root: &str,
+    repo: &str,
+    number: i64,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
+    gh(
+        s,
+        root,
+        repo,
+        &[
+            "pr",
+            "edit",
+            &number.to_string(),
+            "--title",
+            &crate::util::trunc(title, 200),
+            "--body",
+            body,
+        ],
+        Duration::from_secs(60),
+    )
+    .map(|_| ())
+}
+
 /// Points pull request `number` at `base`: a pull request stacked on one
 /// that merged or closed moves onto that one's base.
 pub(crate) fn retarget_pull_request(
