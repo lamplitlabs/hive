@@ -14,6 +14,8 @@ const ADDED = [
   "land.pr-held",
   "land.pr-refreshed",
   "land.pr-rebuilt",
+  "land.pr-unstacked",
+  "land.pr-kept-stacked",
   "land.rebase",
   "land.merge-broken",
   "land.merged",

@@ -1503,6 +1503,9 @@ mod tests {
     /// remote stays as it was.
     #[test]
     fn an_https_upstream_is_reached_over_ssh_with_the_daemons_key() {
+        // The second branch is stacked on the first below, independent or
+        // not: the stack's fetch of the head below is part of what is shown.
+        let _stack = crate::delivery::pin_stack_always();
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
         let gh = fake_gh();
