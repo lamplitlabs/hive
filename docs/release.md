@@ -400,6 +400,28 @@ orphans the release tags, and the version in `Cargo.toml` alone then gives
 the base; `v0.0.0-<stamp>-<rev>` is left for a tree whose `Cargo.toml` names
 no plain `X.Y.Z` either.
 
+### The release check
+
+A check automation, `.hive/automations/release-current.sh`, tells when a
+release went out broken or not at all. Every six hours the runner reads,
+with no login, the latest release (its `SHA256SUMS`, the four `hive` and
+four `hand` archives, and `Hive.dmg` once `release.yml` publishes one), the
+two formulae in the Homebrew tap, which must name that release, and this
+repository's `main`: a tag no release was published for, or commits more
+than 36 hours newer than the latest release tag, is a nightly release that
+was not cut. With `scripts/release-check.sh` in the tree it reads the
+release and the tap with `sh scripts/release-check.sh --quick latest`. It
+is red only for what it read and found wrong; a server that does not
+answer or a rate limit is a note. The steps that mend it are the owner's
+(the secret `HOMEBREW_TAP_TOKEN`, `gh workflow run cut-release.yml -f
+bump=patch`, `gh workflow run release.yml -f tag=vX.Y.Z`), so a red run
+ends with one `owner-question:` line naming them, and the job it queues
+asks the owner that question and changes nothing. Run it by hand from a
+checkout of `lamplitlabs/hive`: `sh .hive/automations/release-current.sh`.
+Its test, `scripts/tests/release-current-test.sh`, runs with the
+project's check (`crates/hive/tests/release_current.rs`) and needs no
+network.
+
 ### The Homebrew tap
 
 `brew install lamplitlabs/tap/hivefleet` reads the formula from the
