@@ -25,7 +25,7 @@ import { dayWords, fileHint, fileTitle, textRoom } from "@/lib/memory";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi, useNow } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
-import { chosenFile, emptyWords, fileChoices, fileNote, shownEntries, sourceOf, sourceWords, undoNote, type EntrySource, type FileChoice } from "./memory-state";
+import { MEMORY_REFRESH_MS, chosenFile, emptyWords, fileChoices, fileNote, shownEntries, sourceOf, sourceWords, undoNote, type EntrySource, type FileChoice } from "./memory-state";
 import { InlineText } from "@/components/hive/inline-text";
 
 // Memory (spec "Memory"): what the agents kept for later - a Markdown file
@@ -58,7 +58,9 @@ export function MemoryPageClient() {
   const search = sp.get("q") || "";
   const fileParam = sp.get("file");
   const legacyKey = sp.get("key");
-  const q = useApi<MemoryPayload>("memory", { refresh: 15000 });
+  // Every 60 s (TASK-207): the files change when a run remembers something,
+  // and a write from this page refreshes at once through refreshMemory.
+  const q = useApi<MemoryPayload>("memory", { refresh: MEMORY_REFRESH_MS });
   const [composing, setComposing] = useState(false);
   // Lines the owner kept from this page in this session, so their rows wear
   // the owner's icon rather than an agent's (the file itself keeps no author).

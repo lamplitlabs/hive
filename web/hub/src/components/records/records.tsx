@@ -18,7 +18,7 @@ import { SectionHeading } from "@/components/hive/section-heading";
 import { Mono, ProjectLink, StatusBadge, When, Who } from "@/components/hive/who";
 import { awaitsDecision, RecordDecisionButtons } from "@/components/records/decide-record";
 import { RecordDraftPanel } from "@/components/records/draft-panel";
-import { groupRecords, headings, slugify, wantsContents, type Heading } from "@/components/records/records-state";
+import { cappedRows, groupRecords, headings, slugify, wantsContents, type Heading } from "@/components/records/records-state";
 import { hrefs } from "@/lib/nav";
 import { evidenceLabel, recordEvidence } from "@/lib/record-evidence";
 import { enc, type RecordDetail, type RecordRow } from "@/lib/api";
@@ -243,21 +243,31 @@ function AreaChip({ areas }: { areas: string[] }) {
 // stands in for the old "N decisions wait" banner.
 export function RecordGroups({ rows, showProject, projectNames, activeId, onOpen }: { rows: RecordRow[]; showProject?: boolean; projectNames?: Map<string, string>; activeId?: string | null; onOpen: (r: RecordRow) => void }) {
   const groups = useMemo(() => groupRecords(rows), [rows]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   if (!groups.length) return null;
   return (
     <div className="grid gap-6">
       {groups.map(({ group, rows: mine }) => {
         const waiting = group.key === "waiting";
+        const { shown, hidden } = cappedRows(mine, waiting, opened.has(group.key), activeId);
         return (
           <section key={group.key} aria-labelledby={"records-" + group.key}>
             <SectionHeading id={"records-" + group.key} icon={GROUP_ICON[group.key] || FileTextIcon} count={mine.length} countTone={waiting ? "you" : "neutral"} note={waiting ? "Decline or accept each one here, or open it to read the reasoning first." : undefined}>
               {group.label}
             </SectionHeading>
             <ListRows ariaLabel={group.label}>
-              {mine.map((r) => (
+              {shown.map((r) => (
                 <RecordListRow key={r.project + "/" + r.id} r={r} showProject={showProject} projectName={projectNames?.get(r.project)} selected={activeId === r.id} onOpen={onOpen} decide={waiting} />
               ))}
             </ListRows>
+            {hidden > 0 ? (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted-foreground">
+                <span>{shown.length + " of " + mine.length + " shown."}</span>
+                <Button size="sm" variant="outline" onClick={() => setOpened((cur) => new Set(cur).add(group.key))}>
+                  {"Show all " + mine.length}
+                </Button>
+              </div>
+            ) : null}
           </section>
         );
       })}
