@@ -6,8 +6,9 @@
 //! What is delivered, each pass (`tend`):
 //! - a task whose jobs are all finished: the jobs' branches merged onto the
 //!   default branch as `hive/task-<id>`, one pull request (`land.pr`,
-//!   kind `task`); a branch that conflicts with the default branch goes to
-//!   a rebase job on the task once (`land.rebase`) before the task is held,
+//!   kind `task`); a branch that conflicts with the task's base goes to a
+//!   rebase job on the task (`land.rebase`), once for a base and three
+//!   times at most, before the task is held,
 //!   and branches of the task that conflict only with each other go to one
 //!   join job (`land.rebase` with `join` true); a branch whose commits
 //!   another side of the build carries already is not merged again
@@ -1533,7 +1534,7 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         return land_locally(s, project, now);
     };
     let ready = ready_work(s, project, now);
-    let retries = retries_this_pass(s, &root, &def, &slug, &ready, now);
+    let retries = retries_this_pass(s, &root, &def, &up, &slug, &ready, now);
     // A held work the pass would try again but has no room for this pass.
     let mut deferred = 0usize;
     let mut lines = Vec::new();
@@ -1549,8 +1550,14 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         // Whether the task has a pull request open, or a hold standing,
         // could not be read: held for that, never taken for "nothing open".
         let unread = match held_already(&conn, &slug, "task", task, &key, now) {
-            // The owner's "join once more" lifts a hold on the same work.
-            Ok(true) if !owner_asked_join(&conn, &slug, task) => continue,
+            // The owner's "join once more" lifts a hold on the same work,
+            // and so does a rebase the task still has for its base.
+            Ok(true)
+                if !owner_asked_join(&conn, &slug, task)
+                    && !rebase_left(&conn, &slug, rt, top.as_ref(), &up) =>
+            {
+                continue;
+            }
             Ok(true) => rt.unread.clone(),
             Ok(false) => rt.unread.clone(),
             Err(why) => Some(why),
@@ -1953,6 +1960,7 @@ fn retries_this_pass(
     s: &hive_store::Store,
     root: &str,
     def: &str,
+    up: &Upstream,
     slug: &str,
     ready: &Ready,
     now: &str,
@@ -1966,10 +1974,11 @@ fn retries_this_pass(
         let Some((seq, held)) = newest_hold(&conn, slug, "task", &rt.task) else {
             continue;
         };
-        let (key, _) = task_key(&conn, root, slug, rt);
+        let (key, top) = task_key(&conn, root, slug, rt);
         if same_work(&held, &key)
             && (held_already(&conn, slug, "task", &rt.task, &key, now) == Ok(false)
-                || owner_asked_join(&conn, slug, &rt.task))
+                || owner_asked_join(&conn, slug, &rt.task)
+                || rebase_left(&conn, slug, rt, top.as_ref(), up))
         {
             due.push((seq, ("task", rt.task.clone())));
         }
@@ -2956,10 +2965,17 @@ fn deliver_task(
     Ok(format!("{delivered}{skipped}"))
 }
 
-/// How many times a task's conflicting branch is handed to a job before the
-/// owner is asked: the rebase job starts from the base as it is, so a
-/// second conflict means the work itself is at odds with what landed.
-const REBASES_PER_TASK: usize = 1;
+/// How many rebase jobs a task gets before the owner is asked, and one of
+/// them for a base: the rebase job starts from the base as it is, so a
+/// second conflict with that base means the work itself is at odds with
+/// what landed there. A conflict with another base says no such thing, and
+/// a task without a pull request is built on the stack's top, which moves.
+/// TASK-205's one rebase went onto #371's head on 30 November; #374 was the
+/// top when that job finished, and the task was held "for you" there,
+/// through four more tops and then on the default branch, with no job
+/// queued and nothing asked (TASK-209 the same way, from #374). The bound
+/// is the joins' (`JOINS_PER_TASK`).
+const REBASES_PER_TASK: usize = 3;
 
 /// How many join jobs a task gets before the owner is asked. A join merges
 /// all the task's branches at once, but the stack under the task keeps
@@ -3067,9 +3083,10 @@ const MERGE_RECIPE: &str = "Merge, do not copy: `git merge --no-ff <commit>` for
 /// it is a question for the owner: a `task` job on the same task is queued
 /// to bring the branch over onto the base and resolve the conflict, the
 /// conflicting job keeps its result but loses the branch (the task's pull
-/// request opens from the rebased one), and `land.rebase` says so. After
-/// `REBASES_PER_TASK` such jobs the task is held with the conflict named,
-/// as before.
+/// request opens from the rebased one), and `land.rebase` says so. A
+/// conflict with a base the task was rebased onto already, or one after
+/// `REBASES_PER_TASK` such jobs, holds the task with the conflict named
+/// (`rebase_spent`).
 fn rebase_or_hold(
     s: &hive_store::Store,
     project: &Row,
@@ -3132,21 +3149,9 @@ fn rebase_or_hold(
     let Ok(conn) = s.conn() else {
         return format!("task pr {slug} {task}: {note}");
     };
-    let rebases = crate::util::query_rows(
-        &conn,
-        "SELECT detail FROM events WHERE subject = ? AND action = 'land.rebase' AND json_valid(detail)
-         AND json_extract(detail, '$.task') = ? AND coalesce(json_extract(detail, '$.join'), 0) = 0
-         ORDER BY seq DESC",
-        &[&slug, &task],
-    )
-    .unwrap_or_default();
-    if rebases.len() >= REBASES_PER_TASK {
-        let last: Value = serde_json::from_str(&rebases[0].str("detail")).unwrap_or(Value::Null);
+    if let Some(spent) = rebase_spent(&task_rebases(&conn, &slug, task), def, &onto) {
         drop(conn);
-        let note = format!(
-            "{note}; job {} already rebased the task's work once, so this one is for you",
-            field(&last, "follow_up")
-        );
+        let note = format!("{note}; {spent}, so this one is for you");
         hold(s, now, &slug, json!({"task": task, "work": key}), &note);
         return format!("task pr {slug} {task}: held: {note}");
     }
@@ -3231,6 +3236,81 @@ fn rebase_or_hold(
         ),
     );
     format!("task pr {slug} {task}: {note}; job {follow_up} rebases it")
+}
+
+/// What the note of a hold says when the task's rebases are spent for the
+/// conflict it names, whichever way they are spent (`rebase_spent`).
+const REBASE_SPENT: &str = "already rebased the task's work";
+
+/// The task's rebases so far as their `land.rebase` details, newest first.
+/// A join is not one.
+fn task_rebases(q: &(impl crate::util::Querier + ?Sized), slug: &str, task: &str) -> Vec<Value> {
+    crate::util::query_rows(
+        q,
+        "SELECT detail FROM events WHERE subject = ? AND action = 'land.rebase' AND json_valid(detail)
+         AND json_extract(detail, '$.task') = ? AND coalesce(json_extract(detail, '$.join'), 0) = 0
+         ORDER BY seq DESC",
+        &[&slug, &task],
+    )
+    .unwrap_or_default()
+    .iter()
+    .map(|r| serde_json::from_str(&r.str("detail")).unwrap_or(Value::Null))
+    .collect()
+}
+
+/// Why a conflict with the base whose branch is `def` (`onto` in words)
+/// gets no rebase job, given the task's rebases so far, newest first: one
+/// of them went onto that base, or they are `REBASES_PER_TASK`. `None`
+/// while the conflict is still a rebase job's work.
+fn rebase_spent(rebases: &[Value], def: &str, onto: &str) -> Option<String> {
+    if let Some(same) = rebases.iter().find(|r| field(r, "base") == def) {
+        return Some(format!(
+            "job {} {REBASE_SPENT} onto {onto} once",
+            field(same, "follow_up")
+        ));
+    }
+    let last = rebases.first()?;
+    (rebases.len() >= REBASES_PER_TASK).then(|| {
+        format!(
+            "job {} {REBASE_SPENT}, the last of the {REBASES_PER_TASK} rebases a task gets",
+            field(last, "follow_up")
+        )
+    })
+}
+
+/// Whether a task's standing hold is for a conflict it still has a rebase
+/// job for: the hold's note says the rebases were spent (`REBASE_SPENT`),
+/// and by the count as it is now (`rebase_spent`) they are not, for the
+/// base the task would be built on. Only a hold from before rebases were
+/// counted by base reads so - TASK-205 and TASK-209 stood on the default
+/// branch, each after its one rebase onto a pull request - because the
+/// pass that lifts it queues the rebase, which the count then finds.
+fn rebase_left(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    rt: &ReadyTask,
+    top: Option<&Value>,
+    up: &Upstream,
+) -> bool {
+    // A task with a pull request open is built on that one's base, which
+    // does not move as the stack's top does.
+    if rt.open.is_some() {
+        return false;
+    }
+    let spent = last_event(q, slug, "task", &rt.task, true)
+        .ok()
+        .flatten()
+        .is_some_and(|(action, held)| {
+            action == "land.pr-held" && field(&held, "note").contains(REBASE_SPENT)
+        });
+    if !spent {
+        return false;
+    }
+    let def = top.map_or_else(|| up.remote_branch.clone(), |top| field_of(top, "head"));
+    let rebases = task_rebases(q, slug, &rt.task);
+    // No rebase read where the hold names one: the store did not answer,
+    // and the hold stands.
+    !rebases.is_empty() && rebase_spent(&rebases, &def, &def).is_none()
 }
 
 /// A task whose own job branches conflict with each other - each merges
@@ -10992,7 +11072,8 @@ exit 0
 
     /// A job branch that conflicts with the default branch goes to a rebase
     /// job on the same task, once; the task's pull request opens from the
-    /// rebased branch, and a second conflict is held for the owner.
+    /// rebased branch, and a second conflict with the default branch is
+    /// held for the owner.
     #[test]
     fn a_conflicting_task_branch_is_handed_to_a_rebase_job_once_then_held() {
         let _serial = crate::test_helpers::serial();
@@ -11108,8 +11189,9 @@ exit 0
             ],
         );
 
-        // A later job of the task conflicts too: the task's one rebase is
-        // spent, so this one is held for the owner, with the conflict named.
+        // A later job of the task conflicts with the default branch too:
+        // the task's rebase onto it is spent, so this one is held for the
+        // owner, with the conflict named.
         let d = push_branch(&s, &proj, &repo, "hive/worker/d");
         exec1(
             &s,
@@ -11123,7 +11205,7 @@ exit 0
             lines.iter().any(|l| l.contains("held:")
                 && l.contains("conflicts in hive_worker_d.txt")
                 && l.contains(&format!(
-                    "job {follow_up} already rebased the task's work once"
+                    "job {follow_up} already rebased the task's work onto main once, so this one is for you"
                 ))),
             "{lines:?}"
         );
@@ -11173,6 +11255,188 @@ exit 0
                 && !brief.contains("or rebase the branch"),
             "{brief}"
         );
+    }
+
+    /// A rebase counts for the base it went onto. TASK-205's one rebase
+    /// went onto #371's head on 30 November; the stack's top was another
+    /// pull request when that job finished, and the task was held "for you"
+    /// there and on every base after it, the default branch among them. A
+    /// conflict with a base the task was not rebased onto is a rebase job
+    /// again, and a second one with the same base is the owner's.
+    #[test]
+    fn a_rebase_onto_one_base_leaves_the_task_a_rebase_onto_another() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let first = task_with_two_branches(&s, &proj, &repo);
+        tend_proj(&s, &proj, TEST_NOW);
+        let second =
+            task_with_branches(&s, &proj, &repo, "Add the other thing", &["hive/worker/c"]);
+        // c writes the file a's commit adds: it does not merge onto #7's
+        // head, and the task's first rebase goes onto that.
+        commit_on(&repo, "hive/worker/c", "hive_worker_a.txt");
+        tend_proj(&s, &proj, TEST_NOW);
+        let onto_first = last_detail(&s, "land.rebase");
+        assert_eq!(onto_first["task"], second);
+        assert_eq!(onto_first["base"], task_branch(&first));
+        let rebased = onto_first["follow_up"].as_str().unwrap().to_string();
+
+        // #7 merges while that job runs: the task's base is main now.
+        let first_head = bare_ref(&bare, &format!("refs/heads/{}", task_branch(&first)));
+        merge_on_forge(&gh, &bare, 7);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 merged; task done")),
+            "{lines:?}"
+        );
+        assert_eq!(ref_of(&repo, "refs/heads/main"), first_head);
+        // The job finishes on what it started from, and main has moved on
+        // the same lines since.
+        let finish = |job: &str, branch: &str, file: &str| {
+            run(&repo, &["git", "branch", branch, "main"]);
+            commit_on(&repo, branch, file);
+            commit_on(&repo, "main", file);
+            run(&repo, &["git", "push", "-q", "origin", "main"]);
+            exec1(
+                &s,
+                "UPDATE jobs SET status = 'done', finished_at = ?, branch = ? WHERE id = ?",
+                &[&TEST_NOW, &branch, &job],
+            );
+        };
+        finish(&rebased, "hive/worker/rebased", "rebased.txt");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains(&format!(
+                "task pr proj {second}: hive/worker/rebased (job {rebased}) does not merge cleanly onto main"
+            )) && l.contains("rebases it")),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-held"), 0, "{lines:?}");
+        assert_eq!(events(&s, "land.rebase"), 2);
+        let onto_main = last_detail(&s, "land.rebase");
+        assert_eq!(onto_main["task"], second);
+        assert_eq!(onto_main["base"], "main");
+        let again = onto_main["follow_up"].as_str().unwrap().to_string();
+        assert_eq!(job_row(&s, &again).str("status"), "queued");
+
+        // The rebase onto main meets main once more: that base is spent.
+        finish(&again, "hive/worker/again", "again.txt");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains("held:")
+                && l.contains("conflicts in again.txt")
+                && l.contains(&format!(
+                    "job {again} already rebased the task's work onto main once, so this one is for you"
+                ))),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.rebase"), 2);
+        assert_eq!(events(&s, "land.pr-held"), 1);
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty(), "the hold stands");
+        assert_eq!(events(&s, "land.pr-held"), 1);
+    }
+
+    /// The rule the rebases are counted by: one for a base, and
+    /// `REBASES_PER_TASK` in all, whatever their bases.
+    #[test]
+    fn a_rebase_is_spent_for_its_own_base_and_three_are_all_a_task_gets() {
+        let rebase = |base: &str, job: &str| json!({"base": base, "follow_up": job});
+        let below = "hive/task-TASK-207 (pull request #371)";
+        assert_eq!(rebase_spent(&[], "main", "main"), None);
+        let one = [rebase("hive/task-TASK-207", "job-1")];
+        assert_eq!(rebase_spent(&one, "main", "main"), None);
+        assert_eq!(
+            rebase_spent(&one, "hive/task-TASK-207", below).as_deref(),
+            Some(
+                "job job-1 already rebased the task's work onto hive/task-TASK-207 (pull request #371) once"
+            )
+        );
+        // Newest first.
+        let three = [
+            rebase("main", "job-3"),
+            rebase("hive/task-TASK-206", "job-2"),
+            rebase("hive/task-TASK-207", "job-1"),
+        ];
+        assert_eq!(
+            rebase_spent(&three, "hive/task-TASK-210", "hive/task-TASK-210").as_deref(),
+            Some(
+                "job job-3 already rebased the task's work, the last of the 3 rebases a task gets"
+            )
+        );
+        assert_eq!(
+            rebase_spent(&three, "hive/task-TASK-206", "hive/task-TASK-206").as_deref(),
+            Some("job job-2 already rebased the task's work onto hive/task-TASK-206 once")
+        );
+    }
+
+    /// A hold from before rebases were counted by base stands on the same
+    /// work for good: TASK-205 and TASK-209 stood on the default branch on
+    /// 1 December, each after its one rebase onto a pull request. Such a
+    /// hold is lifted for the rebase the task still has, and one for a base
+    /// the task was rebased onto stands.
+    #[test]
+    fn a_hold_from_when_a_task_got_one_rebase_is_lifted_for_a_base_it_was_not_rebased_onto() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let stays = task_with_branches(&s, &proj, &repo, "Add one", &["hive/worker/a"]);
+        let lifted = task_with_branches(&s, &proj, &repo, "Add the other", &["hive/worker/b"]);
+        // main changes the file each branch adds: neither merges onto it.
+        commit_on(&repo, "main", "hive_worker_a.txt");
+        commit_on(&repo, "main", "hive_worker_b.txt");
+        run(&repo, &["git", "push", "-q", "origin", "main"]);
+        // The record as the old rule left it: the task's one rebase, the
+        // job it queued finished on the branch that conflicts now, and the
+        // hold on the default branch.
+        let old_record = |task: &str, branch: &str, base: &str| {
+            let job = job_row_by_branch(&s, branch);
+            event(
+                &s,
+                TEST_NOW,
+                "land.rebase",
+                "proj",
+                json!({"project": "proj", "task": task, "job": "job-before", "branch": "hive/worker/before",
+                    "files": ["x.txt"], "follow_up": job, "base": base}),
+            );
+            hold(
+                &s,
+                TEST_NOW,
+                "proj",
+                json!({"task": task, "work": task_work_key(&repo, &[(job.clone(), branch.to_string())])}),
+                &format!(
+                    "{branch} (job {job}) does not merge cleanly onto main with the task's other branches: conflicts in x.txt; job {job} already rebased the task's work once, so this one is for you"
+                ),
+            );
+        };
+        old_record(&stays, "hive/worker/a", "main");
+        old_record(&lifted, "hive/worker/b", "hive/task-TASK-207");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(
+                |l| l.contains(&format!("task pr proj {lifted}: hive/worker/b"))
+                    && l.contains("does not merge cleanly onto main")
+                    && l.contains("rebases it")
+            ),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains(&format!("task pr proj {stays}"))),
+            "rebased onto main already, so its hold stands: {lines:?}"
+        );
+        assert_eq!(events(&s, "land.rebase"), 3);
+        let rebase = last_detail(&s, "land.rebase");
+        assert_eq!(rebase["task"], lifted);
+        assert_eq!(rebase["base"], "main");
+        assert_eq!(events(&s, "land.pr-held"), 2, "no hold written again");
+        assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
     }
 
     /// A join lists only the branches the build merges: one another branch

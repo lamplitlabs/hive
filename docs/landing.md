@@ -793,10 +793,20 @@ The reasons, one by one:
   in the merge commit. The landing accepts another agent's commits as they
   are when a merge reaches them and answers only for the worker's own; a
   `git cherry-pick` or `git rebase` writes them anew under the worker's
-  name, and the landing refuses them (TASK-128's were refused so). A second
-  conflict on the same task is held with the note naming the branch, the
-  files and the rebase job that already ran: the work itself is at odds with
-  what landed, and that is yours to settle.
+  name, and the landing refuses them (TASK-128's were refused so). A rebase
+  counts for the base it went onto - the default branch, or the pull
+  request the task would stack on - and a task gets three. A task without
+  a pull request is built on the stack's top, which can be another pull
+  request by the time the rebase job finishes: a conflict with that one is
+  a rebase job again, onto it (TASK-205 and TASK-209 were each held for you
+  on 30 November after one rebase onto a pull request that was no longer
+  the top, and stood so on every base after it). A second conflict with a
+  base the task was rebased onto, or one after the third rebase, is held
+  with the note naming the branch, the files and the rebase job that
+  already ran: the work itself is at odds with what landed there, and that
+  is yours to settle. A hold of this kind from before rebases were counted
+  by base is read again: when the task still has a rebase for the base it
+  would be built on now, the next pass queues it.
 - **A task's branches conflict with each other**: two jobs of one task
   changed the same lines, and each branch merges onto the base alone. That
   is one job's work, not a rebase of the branch that came last: the pass

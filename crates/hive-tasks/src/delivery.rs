@@ -494,13 +494,14 @@ pub struct LandEvent {
 /// runner tries a hold again on its own only when the hold names a fault on
 /// the way to the forge (`hive-runner` `delivery.rs` `hold_as` counts those
 /// as `tries` and waits a growing pause between them); any other hold - a
-/// conflict after the task's one rebase or join ("this one is for you"),
-/// a branch that does not build - stands until the work changes, and
-/// nothing changes the work unless someone is asked (TASK-153). A repeat
-/// join is a job up to three per task (TASK-143); past that, or when the
-/// same conflict comes back on the same base, the hold comes with one
-/// question to the owner with answers to pick, and is the owner's turn. A
-/// hold that waits for the fix of a pull request below (`waits_fix`) is not.
+/// conflict the task's rebases did not settle (one for a base, three for a
+/// task: "this one is for you"), a branch that does not build - stands
+/// until the work changes, and nothing changes the work unless someone is
+/// asked (TASK-153). A repeat join is a job up to three per task
+/// (TASK-143); past that, or when the same conflict comes back on the same
+/// base, the hold comes with one question to the owner with answers to
+/// pick, and is the owner's turn. A hold that waits for the fix of a pull
+/// request below (`waits_fix`) is not.
 pub const HELD_FOR_OWNER: &str = "held_for_owner";
 
 /// The state word of a `land.pr-held` detail: [`HELD_FOR_OWNER`] for a hold

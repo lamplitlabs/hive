@@ -467,8 +467,9 @@ Read more: [The reviewer](review.md),
   its reason (`land.pr-held`). A hold about the way to GitHub (a push, a
   fetch, a `gh` call, a credential) is tried again after 5, 15, 45 and
   135 minutes, then every 6 hours. A hold about the work itself stands
-  until the work changes. A task's branch that does not merge gets one
-  rebase job, and a second conflict is the owner's to settle. A local
+  until the work changes. A task's branch that does not merge onto its
+  base gets a rebase job, one for a base and three at most, and a second
+  conflict with the same base is the owner's to settle. A local
   default branch that has diverged from the upstream is never merged for
   the owner: when it holds no work of its own the runner realigns it and
   keeps the old tip, and otherwise it asks once.
