@@ -825,7 +825,8 @@ pub fn repo_skills(repo: &str, branch: &str) -> (Vec<RepoSkill>, Vec<String>) {
                 .collect();
             let more = files.len().saturating_sub(shown.len());
             body.push_str(&format!(
-                "\n\n---\nSupport files beside this SKILL.md in the repository, under `{folder_path}/`: {}{}",
+                "\n\n---\n{} under `{folder_path}/`: {}{}",
+                hive_store::SUPPORT_FILES_LEAD,
                 shown.join(", "),
                 if more > 0 {
                     format!(" and {more} more")
@@ -1217,7 +1218,9 @@ fn sync_needs(
 }
 
 /// Imports the repository's skills into the project's registry; returns
-/// their names.
+/// their names. The rows belong to this project - the one whose repository
+/// keeps them - and the store offers the enabled ones to every other
+/// project as well (`Store::skills_for`).
 fn sync_skills(
     s: &hive_store::Store,
     slug: &str,
@@ -1227,7 +1230,7 @@ fn sync_skills(
     problems: &mut Vec<String>,
 ) -> Result<Vec<String>> {
     let mine: Vec<hive_store::Skill> = s
-        .skills(slug)?
+        .skills_own(slug)?
         .into_iter()
         .filter(|k| k.project == slug && k.from_repo())
         .collect();

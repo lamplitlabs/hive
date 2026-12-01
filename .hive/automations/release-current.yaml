@@ -1,0 +1,29 @@
+# Hive's own releases: every six hours the runner reads, with no login,
+# the latest release's files, the two formulae in the Homebrew tap, and
+# whether main moved more than 36 hours past the latest release tag. The
+# steps that mend a red run are the owner's (a secret, a workflow started
+# on GitHub), so the job a red run queues changes nothing and asks the
+# owner once. The script's own header and docs/release.md ("The release
+# check") say the rest.
+title: Hive's latest release is whole and current
+every: 6h
+kind: check
+script: .hive/automations/release-current.sh
+job_kind: task
+brief: |
+  This check reads Hive's public release, the Homebrew tap and main. What
+  it found wrong is mended by the owner on GitHub (the secret
+  HOMEBREW_TAP_TOKEN, or starting cut-release.yml or release.yml), never by
+  a commit, so change nothing in the repository and open no pull request.
+
+  1. Run `sh .hive/automations/release-current.sh` once to see whether it
+     is still red. If it now exits 0, end with `SUMMARY: nothing-to-do -`
+     and what it printed.
+  2. If a line says UNKNOWN or the script itself is wrong (it calls a
+     whole, current release red), fix the script and its test
+     (scripts/tests/release-current-test.sh) instead; that is a commit.
+  3. Otherwise end the run with `SUMMARY: blocked: the release steps are
+     the owner's -` and the WRONG lines, and copy the script's last line,
+     the one that starts `owner-question: `, as your QUESTION: line, word
+     for word without that prefix. The runner posts it for the owner;
+     while the same question is open it is not posted again.

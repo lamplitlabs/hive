@@ -1,6 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { connectionState, dedupeSuggestions, servesProjects, skillUseText, toolCount, toolCountText, unconnectedSuggestions } from "./connections-state.ts";
+import { skillRepoPath } from "../../lib/api.ts";
+import {
+  connectionState,
+  dedupeSuggestions,
+  servesProjects,
+  skillAudience,
+  skillFile,
+  skillFileNote,
+  skillFrom,
+  skillKeptBy,
+  skillKeptByTitle,
+  skillReach,
+  skillServesTitle,
+  skillUpdatedLead,
+  skillUseText,
+  skillsInView,
+  skillsViewNote,
+  toolCount,
+  toolCountText,
+  unconnectedSuggestions,
+} from "./connections-state.ts";
 
 test("connectionState: Connected = done, Needs sign-in = waits, Off = paused, Failed, unchecked", () => {
   assert.deepEqual(connectionState({ status: "enabled", auth: "none", last_check_at: "2026-11-01T00:00:00Z", last_check_ok: true, last_check_note: "github 1.2: 3 tools: a, b, c" }), { kind: "connected", status: "connected", label: "Connected", detail: "github 1.2: 3 tools: a, b, c" });
@@ -69,4 +89,104 @@ test("unconnectedSuggestions drops tools already connected for the project or sh
     left.map((r) => r.name),
     ["linear"],
   );
+});
+
+// The three kinds of skill the page tells apart.
+const KEPT = { name: "release", project: "demo-app", origin: "repo:.hive/skills/release/SKILL.md", created_by: "daemon" };
+const BY_HAND = { name: "demo-app-local-setup", project: "demo-app", origin: "", created_by: "demo-app-w1" };
+const SHARED = { name: "release-check", project: "", origin: "", created_by: "human" };
+
+test("skillFile reads the path the way lib/api's skillRepoPath does", () => {
+  for (const origin of ["repo:.hive/skills/release/SKILL.md", "repo:", "", "manual", undefined, null]) assert.equal(skillFile({ origin }), skillRepoPath({ origin }), String(origin));
+  assert.equal(skillFile(KEPT), ".hive/skills/release/SKILL.md");
+  assert.equal(skillFile(BY_HAND), "");
+});
+
+test("skillReach: a skill a repository keeps serves every project and names its home", () => {
+  assert.deepEqual(skillReach(KEPT), { serves: "", home: "demo-app", path: ".hive/skills/release/SKILL.md" });
+  assert.deepEqual(skillReach(BY_HAND), { serves: "demo-app", home: "", path: "" });
+  assert.deepEqual(skillReach(SHARED), { serves: "", home: "", path: "" });
+  // `origin` missing from an older hub's answer reads as added by hand.
+  assert.deepEqual(skillReach({ project: "demo-app" }), { serves: "demo-app", home: "", path: "" });
+});
+
+test("who can use a skill: every project for a repository's, only its project for one added by hand", () => {
+  assert.equal(skillServesTitle(KEPT), "All projects");
+  assert.equal(skillServesTitle(BY_HAND), "Only demo-app");
+  assert.equal(skillServesTitle(SHARED), "All projects");
+  assert.equal(skillAudience(KEPT), "all projects");
+  assert.equal(skillAudience(BY_HAND), "demo-app");
+  assert.equal(skillAudience(SHARED), "all projects");
+});
+
+test("skillFrom names the project whose repository keeps the skill, and the file in its tooltip", () => {
+  assert.deepEqual(skillFrom(KEPT), { lead: "from", project: "demo-app", title: "Kept by demo-app's repository: .hive/skills/release/SKILL.md" });
+  assert.equal(skillFrom(BY_HAND), null);
+  assert.equal(skillFrom(SHARED), null);
+  // A repository skill with no project has no home to name.
+  assert.equal(skillFrom({ project: "", origin: "repo:x/SKILL.md" }), null);
+});
+
+test("who keeps a skill: the project's repository, or whoever added it", () => {
+  assert.equal(skillKeptBy(KEPT), "Kept by demo-app's repository");
+  assert.equal(skillKeptBy({ project: "", origin: "repo:x/SKILL.md" }), "Kept by the repository");
+  assert.equal(skillKeptBy(BY_HAND), "Added by demo-app-w1");
+  assert.equal(skillKeptBy(SHARED), "Added by you");
+  assert.equal(skillKeptBy({ project: "", origin: "", created_by: "owner" }), "Added by you");
+  assert.equal(skillKeptBy({ project: "" }), "");
+  assert.equal(skillKeptByTitle(KEPT), "Kept by demo-app's repository: .hive/skills/release/SKILL.md");
+  assert.equal(skillKeptByTitle(BY_HAND), "Added by demo-app-w1");
+  assert.equal(skillKeptByTitle({ project: "" }), "");
+  assert.equal(skillUpdatedLead(KEPT), "Kept by demo-app's repository, updated ");
+  assert.equal(skillUpdatedLead(SHARED), "Added by you, updated ");
+  assert.equal(skillUpdatedLead({ project: "" }), "Updated ");
+});
+
+test("skillFileNote names the file and the project, and says every project's agents can use it", () => {
+  const note = skillFileNote(KEPT);
+  assert.equal(note.before, " The text lives in ");
+  assert.equal(note.path, ".hive/skills/release/SKILL.md");
+  assert.equal(
+    note.after,
+    " on demo-app's default branch: edit it there and commit; Hive loads the new text by itself. Agents of every project can use it; in another project they apply it with that project's own paths, commands and settings. Turning it off here turns it off for every project, until the next commit that changes demo-app's skill folders or Hive file; to drop it, delete the folder.",
+  );
+  assert.match(skillFileNote({ project: "", origin: "repo:x/SKILL.md" }).after, /^ on the project's default branch: .* changes the project's skill folders/);
+  assert.equal(skillFileNote(BY_HAND), null);
+  assert.equal(skillFileNote(SHARED), null);
+});
+
+test("skillsInView: with no project picked, shared first, then by project and name", () => {
+  const rows = [
+    { project: "demo-app", name: "b" },
+    { project: "", name: "z" },
+    { project: "demo-app", name: "a" },
+    { project: "", name: "c" },
+    { project: "blog", name: "q" },
+  ];
+  assert.deepEqual(
+    skillsInView(rows, "").map((r) => r.project + "/" + r.name),
+    ["/c", "/z", "blog/q", "demo-app/a", "demo-app/b"],
+  );
+  assert.equal(rows[0].name, "b", "the rows given are left as they were");
+});
+
+test("skillsInView: with a project picked, shared, then its own, then other projects' by project and name", () => {
+  const rows = [
+    { project: "blog", name: "release" },
+    { project: "zeta", name: "a" },
+    { project: "demo-lib", name: "setup" },
+    { project: "", name: "z" },
+    { project: "blog", name: "deploy" },
+    { project: "demo-lib", name: "changelog" },
+    { project: "", name: "c" },
+  ];
+  assert.deepEqual(
+    skillsInView(rows, "demo-lib").map((r) => r.project + "/" + r.name),
+    ["/c", "/z", "demo-lib/changelog", "demo-lib/setup", "blog/deploy", "blog/release", "zeta/a"],
+  );
+});
+
+test("skillsViewNote: what agents do with a skill, or what a picked project's list holds", () => {
+  assert.equal(skillsViewNote(""), " Agents read one before work it covers.");
+  assert.equal(skillsViewNote("demo-lib"), " Showing demo-lib's own and the ones every project can use.");
 });

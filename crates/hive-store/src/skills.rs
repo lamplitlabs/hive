@@ -40,10 +40,66 @@ impl Skill {
     pub fn repo_path(&self) -> &str {
         self.origin.strip_prefix(REPO_ORIGIN).unwrap_or("")
     }
+    /// The folder of that `SKILL.md` in the repository, where its support
+    /// files sit; empty for a skill added here.
+    pub fn repo_folder(&self) -> &str {
+        self.repo_path()
+            .rsplit_once('/')
+            .map(|(folder, _)| folder)
+            .unwrap_or("")
+    }
+    /// Whether the text lists files beside its `SKILL.md`: the footer the
+    /// file sync appends ([`SUPPORT_FILES_LEAD`]).
+    pub fn names_support_files(&self) -> bool {
+        self.body.contains(SUPPORT_FILES_LEAD)
+    }
+    /// Whether `project` reads this skill from another project's
+    /// repository: a method there, applied with `project`'s own paths,
+    /// commands and settings ([`borrowed_skill_note`]).
+    pub fn borrowed_by(&self, project: &str) -> bool {
+        let project = project.trim();
+        self.from_repo()
+            && !project.is_empty()
+            && !self.project.is_empty()
+            && self.project != project
+    }
 }
 
 /// The prefix of an `origin` a repository file keeps: `repo:<path>`.
 pub const REPO_ORIGIN: &str = "repo:";
+
+/// How the footer begins that the file sync appends to a repository
+/// skill's text when files sit beside its `SKILL.md`.
+pub const SUPPORT_FILES_LEAD: &str = "Support files beside this SKILL.md in the repository";
+
+/// What an agent reads above a skill the repository of another project,
+/// `home`, keeps: the skill travels, the context does not. `read_file`
+/// says how this reader gets one of the files beside it ("passing file to
+/// the skill tool"); empty when the skill lists none.
+pub fn borrowed_skill_note(home: &str, read_file: &str) -> String {
+    let mut note = format!(
+        "This skill is kept by another project, {home}. Use it as a method: the paths, commands, names, accounts and settings it gives are {home}'s. Apply the steps with this project's own context - its files, its checks and its context records (`hive record list context`); where this project has no counterpart, say so instead of acting on {home}'s."
+    );
+    if !read_file.is_empty() {
+        note.push_str(&format!(
+            " The files it lists beside its SKILL.md are in {home}'s repository, not in this clone: read one by {read_file}."
+        ));
+    }
+    note
+}
+
+/// The test, on a `skills` row aliased `k`, for a skill project `?1` is
+/// offered from another project's repository: enabled, kept by the
+/// repository of an active project, and of a name that neither `?1`'s own
+/// view has (its own skill or a shared one, enabled or not) nor the
+/// repository of a project that sorts before this one - so each name
+/// reaches a project once.
+const OFFERED: &str = "(?1 <> '' AND k.status = 'enabled' AND k.origin LIKE 'repo:%' \
+     AND k.project NOT IN ('', ?1) \
+     AND EXISTS (SELECT 1 FROM projects p WHERE p.slug = k.project AND p.status = 'active') \
+     AND NOT EXISTS (SELECT 1 FROM skills m WHERE m.name = k.name AND (m.project IN ('', ?1) \
+     OR (m.status = 'enabled' AND m.origin LIKE 'repo:%' AND m.project < k.project \
+     AND EXISTS (SELECT 1 FROM projects q WHERE q.slug = m.project AND q.status = 'active')))))";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SkillInput {
@@ -70,6 +126,9 @@ pub struct SkillPatch {
 }
 
 const COLS: &str = "id, name, project, description, body, status, created_by, created_at, updated_at, uses, origin";
+/// The order of what one project (`?1`) sees, on rows aliased `k`.
+const SEEN_ORDER: &str =
+    "CASE WHEN k.project = '' THEN 0 WHEN k.project = ?1 THEN 1 ELSE 2 END, k.project, k.name";
 const MAX_BODY: usize = 64 * 1024;
 
 fn scan(r: &rusqlite::Row<'_>) -> rusqlite::Result<Skill> {
@@ -157,7 +216,157 @@ fn name_taken(
         .optional()?)
 }
 
+/// Where a repository keeps a skill: the project, its checkout on this
+/// machine, the branch the daemon loads the skill from, and the skill's
+/// folder there. The files beside a `SKILL.md` are read from that branch,
+/// so an agent of any project gets what the registry's text speaks of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillHome {
+    pub project: String,
+    pub repo: String,
+    pub branch: String,
+    pub folder: String,
+}
+
+/// What [`SkillHome::read`] found at a path of the skill's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillFile {
+    /// A file's bytes.
+    Text(Vec<u8>),
+    /// The names in a folder, folders ending in `/`.
+    Folder(Vec<String>),
+}
+
+/// Bytes of one support file read from a repository; a bigger one is
+/// named, not read.
+pub const SKILL_HOME_FILE_LIMIT: usize = 1024 * 1024;
+
+impl SkillHome {
+    /// One support file of the skill as the branch has it, or the names in
+    /// one of its folders. `file` is a path inside the skill's folder.
+    pub fn read(&self, file: &str) -> Result<SkillFile, String> {
+        use std::path::{Component, Path};
+        let rel = Path::new(file.trim());
+        let parts: Vec<String> = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(p) => Some(p.to_string_lossy().to_string()),
+                _ => None,
+            })
+            .collect();
+        if parts.is_empty()
+            || rel
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(format!(
+                "file must be a path inside the skill folder, not {file:?}"
+            ));
+        }
+        if self.repo.is_empty() || !Path::new(&self.repo).is_dir() {
+            return Err(format!(
+                "{}'s checkout is not on this machine, so the files beside its skills cannot be read here",
+                self.project
+            ));
+        }
+        let spec = format!("{}:{}/{}", self.branch, self.folder, parts.join("/"));
+        let missing = || {
+            format!(
+                "{}: no such file under {}/ in {}'s repository",
+                file.trim(),
+                self.folder,
+                self.project
+            )
+        };
+        let text = |args: &[&str]| {
+            home_git(&self.repo, args)
+                .filter(|(ok, _)| *ok)
+                .map(|(_, out)| String::from_utf8_lossy(&out).trim().to_string())
+        };
+        match text(&["cat-file", "-t", &spec]).as_deref() {
+            Some("tree") => {
+                let listing = text(&["ls-tree", &spec]).ok_or_else(missing)?;
+                // `<mode> <type> <sha>\t<name>`
+                Ok(SkillFile::Folder(
+                    listing
+                        .lines()
+                        .filter_map(|l| {
+                            let (meta, name) = l.split_once('\t')?;
+                            Some(if meta.contains(" tree ") {
+                                format!("{name}/")
+                            } else {
+                                name.to_string()
+                            })
+                        })
+                        .collect(),
+                ))
+            }
+            Some("blob") => {
+                let size: usize = text(&["cat-file", "-s", &spec])
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
+                if size > SKILL_HOME_FILE_LIMIT {
+                    return Err(format!(
+                        "{}: the file is {} KB; at most {} KB is read from another repository",
+                        file.trim(),
+                        size / 1024,
+                        SKILL_HOME_FILE_LIMIT / 1024
+                    ));
+                }
+                match home_git(&self.repo, &["cat-file", "blob", &spec]) {
+                    Some((true, out)) => Ok(SkillFile::Text(out)),
+                    _ => Err(missing()),
+                }
+            }
+            _ => Err(missing()),
+        }
+    }
+}
+
+/// A read-only git command in `repo`, with Hive's clean environment.
+fn home_git(repo: &str, args: &[&str]) -> Option<(bool, Vec<u8>)> {
+    let out = std::process::Command::new(hive_gitenv::git_program())
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env_clear()
+        .envs(hive_gitenv::env().into_iter().filter_map(|kv| {
+            kv.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        }))
+        .output()
+        .ok()?;
+    Some((out.status.success(), out.stdout))
+}
+
 impl Store {
+    /// Where the repository keeps `k`, for reading the files beside it;
+    /// `None` for a skill added here.
+    pub fn skill_home(&self, k: &Skill) -> Result<Option<SkillHome>> {
+        if !k.from_repo() || k.project.is_empty() {
+            return Ok(None);
+        }
+        let project = self.project(&k.project)?;
+        let (repo, branch) = project
+            .map(|p| {
+                (
+                    p.path.trim().to_string(),
+                    p.default_branch.trim().to_string(),
+                )
+            })
+            .unwrap_or_default();
+        Ok(Some(SkillHome {
+            project: k.project.clone(),
+            repo,
+            branch: if branch.is_empty() {
+                "main".to_string()
+            } else {
+                branch
+            },
+            folder: k.repo_folder().to_string(),
+        }))
+    }
+
     pub fn add_skill(&self, actor: &str, input: SkillInput) -> Result<Skill> {
         let now = self.now();
         let k = Skill {
@@ -225,8 +434,9 @@ impl Store {
                 || patch.body.is_some())
         {
             return Err(input_err(format!(
-                "{} is kept by the repository: edit {} on the project's default branch and commit; the daemon loads that file and would write over a change made here",
+                "{} is kept by {}'s repository: edit {} on its default branch and commit; the daemon loads that file and would write over a change made here",
                 old.id,
+                old.project,
                 old.repo_path()
             )));
         }
@@ -309,8 +519,11 @@ impl Store {
         Ok(k)
     }
 
-    /// Every skill when `project` is empty; otherwise the skills of every
-    /// project plus that project's own, enabled or not. Global first, by name.
+    /// Every skill when `project` is empty; otherwise what that project
+    /// sees: the skills shared with every project and its own, enabled or
+    /// not, then the enabled ones other projects' repositories keep
+    /// ([`Skill::borrowed_by`]). Shared first, then its own, then the
+    /// others by project; by name within each.
     pub fn skills(&self, project: &str) -> Result<Vec<Skill>> {
         let conn = self.conn()?;
         let project = project.trim();
@@ -322,7 +535,7 @@ impl Store {
         } else {
             (
                 format!(
-                    "SELECT {COLS} FROM skills WHERE project IN ('', ?1) ORDER BY project <> '', name"
+                    "SELECT {COLS} FROM skills k WHERE k.project IN ('', ?1) OR {OFFERED} ORDER BY {SEEN_ORDER}"
                 ),
                 vec![project],
             )
@@ -330,6 +543,21 @@ impl Store {
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(params), scan)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// A project's own registry: the skills shared with every project and
+    /// the ones it keeps itself, enabled or not, shared first, by name.
+    /// What other projects' repositories offer it is not in it
+    /// ([`Store::skills`] has those too).
+    pub fn skills_own(&self, project: &str) -> Result<Vec<Skill>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLS} FROM skills WHERE project IN ('', ?1) ORDER BY project <> '', name"
+        ))?;
+        let rows = stmt
+            .query_map([project.trim()], scan)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
@@ -346,7 +574,7 @@ impl Store {
             format!("SELECT {cols} FROM skills ORDER BY project <> '', project, name")
         } else {
             format!(
-                "SELECT {cols} FROM skills WHERE project IN ('', ?1) ORDER BY project <> '', name"
+                "SELECT {cols} FROM skills k WHERE k.project IN ('', ?1) OR {OFFERED} ORDER BY {SEEN_ORDER}"
             )
         };
         let mut stmt = conn.prepare(&sql)?;
@@ -359,12 +587,15 @@ impl Store {
         Ok(rows)
     }
 
-    /// The enabled skills a worker in `project` reads: global ones and the
-    /// project's own, in name order.
+    /// The enabled skills a worker in `project` reads: the shared ones and
+    /// the project's own in name order, then the ones other projects'
+    /// repositories keep ([`Skill::borrowed_by`]) in name order. A name
+    /// comes once: the project's own skill, or a shared one, takes the
+    /// place of another project's.
     pub fn skills_for(&self, project: &str) -> Result<Vec<Skill>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT {COLS} FROM skills WHERE status = 'enabled' AND project IN ('', ?1) ORDER BY name"
+            "SELECT {COLS} FROM skills k WHERE k.status = 'enabled' AND (k.project IN ('', ?1) OR {OFFERED}) ORDER BY k.project NOT IN ('', ?1), k.name"
         ))?;
         let rows = stmt
             .query_map([project.trim()], scan)?
@@ -392,9 +623,24 @@ impl Store {
     }
 
     /// Finds a skill by id, or by name as `project` sees it: its own skill
-    /// of that name first, then the one shared with every project, then -
-    /// when `project` is empty or has none - the only other project's.
+    /// of that name first, then the one shared with every project, then
+    /// the one another project's repository keeps and offers it, then -
+    /// when `project` is empty or is offered none - the only other
+    /// project's.
     pub fn skill_for(&self, project: &str, key: &str) -> Result<Skill> {
+        self.skill_lookup(project, key, true)
+    }
+
+    /// The skill a write names - update, enable, disable: by id, or by
+    /// name the project's own, then the shared one, then the only other
+    /// project's. A name several other projects use asks for the id even
+    /// when one of them is offered here, so a change made from one project
+    /// never lands on a skill picked for it.
+    pub fn skill_to_change(&self, project: &str, key: &str) -> Result<Skill> {
+        self.skill_lookup(project, key, false)
+    }
+
+    fn skill_lookup(&self, project: &str, key: &str, offered: bool) -> Result<Skill> {
         let key = key.trim();
         if key.starts_with("SKILL-") {
             return self.skill_by_id(key);
@@ -407,6 +653,9 @@ impl Store {
             .or_else(|| rows.iter().find(|k| k.project.is_empty()))
         {
             return Ok(k.clone());
+        }
+        if offered && let Some(k) = self.skill_offered(project, key)? {
+            return Ok(k);
         }
         match rows.len() {
             0 => Err(input_err(format!(
@@ -443,8 +692,23 @@ impl Store {
         Ok(self.skills_named(name)?.into_iter().next())
     }
 
-    /// The skill of that name as `project` sees it - its own or the shared
-    /// one, enabled or not; `None` when neither has it.
+    /// The skill of that name `project` is offered from another project's
+    /// repository; `None` when it has its own, a shared one, or none.
+    pub fn skill_offered(&self, project: &str, name: &str) -> Result<Option<Skill>> {
+        let conn = self.conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {COLS} FROM skills k WHERE k.name = ?2 AND {OFFERED} LIMIT 1"),
+                [project.trim(), name.trim()],
+                scan,
+            )
+            .optional()?)
+    }
+
+    /// The skill of that name in `project`'s own registry - its own or the
+    /// shared one, enabled or not; `None` when neither has it. Another
+    /// project's repository skill is not one of them ([`Store::skill_for`]
+    /// finds that): a name is taken only where the project keeps it.
     pub fn skill_in(&self, project: &str, name: &str) -> Result<Option<Skill>> {
         let conn = self.conn()?;
         Ok(conn
@@ -750,7 +1014,7 @@ mod tests {
         assert!(err.is::<crate::store::InputError>(), "{err}");
         assert!(
             err.to_string().starts_with(
-                "SKILL-001 is kept by the repository: edit .hive/skills/release/SKILL.md"
+                "SKILL-001 is kept by demo's repository: edit .hive/skills/release/SKILL.md on its default branch"
             ),
             "{err}"
         );
@@ -777,6 +1041,231 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    fn repo_input(name: &str, project: &str) -> SkillInput {
+        SkillInput {
+            origin: format!("{REPO_ORIGIN}.github/skills/{name}/SKILL.md"),
+            ..input(name, project)
+        }
+    }
+
+    fn add_project(s: &Store, slug: &str, status: &str) {
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (slug, name, path, status, added_at) VALUES (?1, ?1, ?2, ?3, ?4)",
+                params![slug, format!("/x/{slug}"), status, s.now()],
+            )
+            .unwrap();
+    }
+
+    /// The owner's rule: a skill one project's repository keeps is offered
+    /// to every project, and what a project keeps itself wins there.
+    #[test]
+    fn a_repository_skill_of_one_project_is_offered_to_every_project() {
+        let (_h, s) = new_store();
+        add_project(&s, "other", "active");
+        add_project(&s, "third", "active");
+        add_project(&s, "asleep", "inactive");
+        let pentest = s
+            .add_skill("daemon", repo_input("pentest", "other"))
+            .unwrap();
+        // Added by hand for one project: that project's alone, as before.
+        s.add_skill("human", input("notes", "other")).unwrap();
+        let shared = s.add_skill("human", input("triage", "")).unwrap();
+        let names = |rows: Vec<Skill>| rows.into_iter().map(|k| k.name).collect::<Vec<_>>();
+
+        // The worker's list: its own and the shared ones, then the others'.
+        assert_eq!(names(s.skills_for("demo").unwrap()), ["triage", "pentest"]);
+        assert_eq!(
+            names(s.skills_for("other").unwrap()),
+            ["notes", "pentest", "triage"]
+        );
+        assert_eq!(names(s.skills("demo").unwrap()), ["triage", "pentest"]);
+        assert_eq!(names(s.skill_list("demo").unwrap()), ["triage", "pentest"]);
+        // By name it is found from any project, and says whose it is.
+        let seen = s.skill_for("demo", "pentest").unwrap();
+        assert_eq!(seen, pentest);
+        assert!(seen.borrowed_by("demo") && !seen.borrowed_by("other"));
+        assert!(
+            !seen.borrowed_by(""),
+            "no project looking: nothing borrowed"
+        );
+        assert!(!shared.borrowed_by("demo"));
+        assert_eq!(seen.repo_folder(), ".github/skills/pentest");
+        assert_eq!(
+            s.skill_offered("demo", "pentest").unwrap(),
+            Some(pentest.clone())
+        );
+        assert_eq!(s.skill_offered("other", "pentest").unwrap(), None);
+        assert_eq!(s.skill_offered("demo", "notes").unwrap(), None);
+        // The name stays free in the borrowing project: it is not its own.
+        assert_eq!(s.skill_in("demo", "pentest").unwrap(), None);
+        assert_eq!(names(s.skills_own("demo").unwrap()), ["triage"]);
+        let note = borrowed_skill_note("other", "");
+        assert!(
+            note.starts_with("This skill is kept by another project, other.")
+                && note.contains("this project's own")
+                && !note.contains("SKILL.md"),
+            "{note}"
+        );
+        assert!(
+            borrowed_skill_note("other", "passing file to the skill tool").ends_with(
+                "The files it lists beside its SKILL.md are in other's repository, not in this clone: read one by passing file to the skill tool."
+            )
+        );
+        assert!(!seen.names_support_files());
+
+        // A project's own skill of that name takes its place there, enabled
+        // or turned off; the other projects still get the repository's.
+        let mine = s.add_skill("human", input("pentest", "demo")).unwrap();
+        assert_eq!(s.skill_for("demo", "pentest").unwrap(), mine);
+        assert_eq!(names(s.skills_for("demo").unwrap()), ["pentest", "triage"]);
+        assert_eq!(
+            s.skills_for("demo")
+                .unwrap()
+                .iter()
+                .filter(|k| k.name == "pentest")
+                .map(|k| k.project.as_str())
+                .collect::<Vec<_>>(),
+            ["demo"]
+        );
+        s.set_skill_status("human", &mine.id, "disabled").unwrap();
+        assert_eq!(names(s.skills_for("demo").unwrap()), ["triage"]);
+        assert_eq!(s.skill_offered("demo", "pentest").unwrap(), None);
+        assert_eq!(names(s.skills_for("third").unwrap()), ["triage", "pentest"]);
+
+        // Two repositories keeping one name: each project gets one of them,
+        // the first project's by slug, and each keeper its own.
+        let later = s
+            .add_skill("daemon", repo_input("pentest", "third"))
+            .unwrap();
+        assert_eq!(s.skill_for("third", "pentest").unwrap(), later);
+        assert_eq!(s.skill_for("other", "pentest").unwrap(), pentest);
+        add_project(&s, "zulu", "active");
+        assert_eq!(s.skill_for("zulu", "pentest").unwrap(), pentest);
+        // A write by name does not pick one of the two: it asks for the id.
+        let err = s
+            .skill_to_change("zulu", "pentest")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("pentest names") && err.contains("pass the id"),
+            "{err}"
+        );
+        assert_eq!(s.skill_to_change("third", "pentest").unwrap(), later);
+        assert_eq!(s.skill_to_change("zulu", &pentest.id).unwrap(), pentest);
+        assert_eq!(names(s.skills_for("zulu").unwrap()), ["triage", "pentest"]);
+
+        // Turned off at its home it is off everywhere, and the next keeper's
+        // is the one offered.
+        s.set_skill_status("daemon", &pentest.id, "disabled")
+            .unwrap();
+        assert_eq!(s.skill_for("zulu", "pentest").unwrap(), later);
+        s.set_skill_status("daemon", &later.id, "disabled").unwrap();
+        assert_eq!(names(s.skills_for("zulu").unwrap()), ["triage"]);
+        assert_eq!(names(s.skills("zulu").unwrap()), ["triage"]);
+
+        // A project that is not active offers nothing.
+        s.add_skill("daemon", repo_input("dream", "asleep"))
+            .unwrap();
+        assert_eq!(names(s.skills_for("zulu").unwrap()), ["triage"]);
+        assert_eq!(names(s.skills_for("asleep").unwrap()), ["dream", "triage"]);
+        // Every row, whoever looks, when no project is named.
+        assert_eq!(s.skills("").unwrap().len(), 6);
+    }
+
+    /// The files beside a repository skill are read from the branch of the
+    /// project that keeps it, wherever the reader works.
+    #[test]
+    fn a_repository_skills_files_are_read_from_its_own_repository() {
+        let (h, s) = new_store();
+        let repo = h.path().join("other-repo");
+        std::fs::create_dir_all(repo.join(".github/skills/pentest/references")).unwrap();
+        std::fs::write(repo.join(".github/skills/pentest/SKILL.md"), "# Pentest\n").unwrap();
+        std::fs::write(
+            repo.join(".github/skills/pentest/references/checklist.md"),
+            "1. Scope first.\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("secret.txt"), "not a skill file\n").unwrap();
+        let dir = repo.display().to_string();
+        for args in [
+            vec!["init", "-q", "-b", "trunk"],
+            vec!["config", "user.email", "t@example.com"],
+            vec!["config", "user.name", "t"],
+            vec!["add", "-A", "."],
+            vec!["commit", "-q", "-m", "skills"],
+        ] {
+            let mut full = vec!["-C", dir.as_str()];
+            full.extend_from_slice(&args);
+            hive_testutil::git(&full).unwrap();
+        }
+        // The working copy moves on; the branch is what is read.
+        std::fs::write(
+            repo.join(".github/skills/pentest/references/checklist.md"),
+            "uncommitted\n",
+        )
+        .unwrap();
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (slug, name, path, default_branch, added_at) VALUES ('other', 'Other', ?, 'trunk', ?)",
+                params![dir, s.now()],
+            )
+            .unwrap();
+        let k = s
+            .add_skill("daemon", repo_input("pentest", "other"))
+            .unwrap();
+        let home = s.skill_home(&k).unwrap().unwrap();
+        assert_eq!(
+            (
+                home.project.as_str(),
+                home.branch.as_str(),
+                home.folder.as_str()
+            ),
+            ("other", "trunk", ".github/skills/pentest")
+        );
+        assert_eq!(
+            home.read("references/checklist.md").unwrap(),
+            SkillFile::Text(b"1. Scope first.\n".to_vec())
+        );
+        assert_eq!(
+            home.read("references").unwrap(),
+            SkillFile::Folder(vec!["checklist.md".into()])
+        );
+        for outside in [
+            "../../../secret.txt",
+            "/etc/passwd",
+            "",
+            "references/../../x",
+        ] {
+            let err = home.read(outside).unwrap_err();
+            assert!(err.contains("inside the skill folder"), "{outside}: {err}");
+        }
+        let err = home.read("missing.md").unwrap_err();
+        assert_eq!(
+            err,
+            "missing.md: no such file under .github/skills/pentest/ in other's repository"
+        );
+        // A skill added here has no folder; a project without a checkout
+        // says so.
+        let mine = s.add_skill("human", input("mine", "")).unwrap();
+        assert_eq!(s.skill_home(&mine).unwrap(), None);
+        let gone = s
+            .add_skill("daemon", repo_input("release", "demo"))
+            .unwrap();
+        let err = s
+            .skill_home(&gone)
+            .unwrap()
+            .unwrap()
+            .read("notes.md")
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "demo's checkout is not on this machine, so the files beside its skills cannot be read here"
+        );
     }
 
     #[test]

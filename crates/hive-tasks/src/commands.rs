@@ -672,9 +672,9 @@ pub fn run_manifest(c: &mut Context, _fs: &FlagSet, args: &[String]) -> Result<(
                 .filter(schedules::Schedule::from_repo)
                 .collect();
             let skills: Vec<hive_store::Skill> = s
-                .skills(&slug)?
+                .skills_own(&slug)?
                 .into_iter()
-                .filter(hive_store::Skill::from_repo)
+                .filter(|k| k.project == slug && k.from_repo())
                 .collect();
             if c.json {
                 return hive_cli::write_json(

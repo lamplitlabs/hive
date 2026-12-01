@@ -493,18 +493,19 @@ Usage: hive show <post-id> [--json]
 
 ### skill
 
-Skills shared between agents - a setup, a debugging recipe, a check: add, list, show, update, enable, disable.
+Skills shared between agents - a setup, a debugging recipe, a check: add, list, show, file, update, enable, disable.
 
 ```text
-hive skill  skills shared between agents - a setup, a debugging recipe, a check: add, list, show, update, enable, disable
+hive skill  skills shared between agents - a setup, a debugging recipe, a check: add, list, show, file, update, enable, disable
 
 Usage: hive skill add --name N --description D (--file F | --body TEXT | stdin) [--project P]
 hive skill list [--project P] [--json]
 hive skill show N|SKILL-NNN [--json]      (prints the body)
+hive skill file N|SKILL-NNN PATH [--json] (prints a file a repository keeps beside the skill)
 hive skill update N|SKILL-NNN [--name N] [--description D] [--file F | --body TEXT | stdin] [--project P]
 hive skill enable|disable N|SKILL-NNN
 
-A skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; by name, show and update look from your shell's project first and ask for the id when several projects use it.
+A skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A skill a project's repository keeps (a SKILL.md folder on its default branch) is offered to every project too: list shows it with * and the keeping project under BY, and in another project show prints it under a note - use it as a method, with your own project's paths, commands and settings. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; a project's own skill of a name takes the place of another project's there, and by name show and update look from your shell's project first and ask for the id when several projects use it.
 
 Flags:
   -body string
@@ -1195,11 +1196,13 @@ Push finished branches to the upstream as pull requests and settle the open ones
 ```text
 hive land  push finished branches to the upstream as pull requests and settle the open ones (a project without an upstream lands them locally); --branch proposes one branch, --local merges it here instead
 
-Usage: hive land [--project SLUG] [--branch B] [--all] [--limit N] [--no-verify] [--dry-run] [--propose] [--local]
+Usage: hive land [--project SLUG] [--branch B] [--all] [--limit N] [--no-verify] [--dry-run] [--propose] [--local] [--title T] [--body-file F]
 
 Flags:
   -all
         every active project
+  -body-file string
+        with --branch: a file (- for stdin) whose text opens the pull request's description, above the commit list (wins over the report's summary, checks and notes)
   -branch string
         push this branch and open its pull request (with --local: merge it into the default branch here)
   -dry-run
@@ -1212,6 +1215,8 @@ Flags:
         skip the verify command (--local only)
   -propose
         with --branch: what --branch does by itself now; kept for scripts
+  -title string
+        with --branch: the pull request's title (wins over the session's report.json, whose title is used otherwise, and over the last commit's subject); written again on the open pull request
 ```
 
 ### onboard

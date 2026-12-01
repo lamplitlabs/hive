@@ -161,10 +161,20 @@ characters) followed by the job's id, kind and source (`suggestion:…`,
 change set out to do. An experiment's carries the measurement: the experiment
 and archive ids, the summary with the baseline and the variant scores, the
 fixtures that moved and the verdict, and the job and branch; merging it
-finalizes the experiment. A proposed branch's title is its last commit's
-subject, and its body says who proposed it (a conversation by id, or
-`hive land --branch` by hand) and lists the commits it adds over the
-upstream default branch.
+finalizes the experiment. A proposed branch's title is, in this order,
+the one given with `hive land --branch B --title T`, the title of the
+session's before/after report (`report.json` in its artifacts folder), or
+its last commit's subject. Its body opens with the text given with
+`--body-file F` or else the report's summary, checks and notes, then says who
+proposed it (a conversation by id, or `hive land --branch` by hand) and lists
+the commits it adds over the upstream default branch. Every push to the open
+pull request (`hive land --branch` again, or the daemon's pass) writes the
+title and body again from the same sources (`gh pr edit`), so the commit list
+is whole; a title or body given by hand is kept for those later pushes, and
+given when nothing new is pushed it is written at once. A report written
+before the branch's last pull request merged or closed belongs to that one and
+is not used. A job's, task's or experiment's pull request keeps the title it
+opened with.
 
 The commits are the runner's: each carries its `Hive-Agent`, `Hive-Job` and
 `Hive-Executor` trailers and the run key's signature, and `hive verify
