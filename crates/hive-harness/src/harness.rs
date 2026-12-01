@@ -12166,6 +12166,98 @@ mod tests {
         );
     }
 
+    /// The owner's rule end to end: a run in one project is offered the
+    /// skill another project's repository keeps, reads it under the note
+    /// that keeps its own project's context, and its own skill of a name
+    /// wins.
+    #[test]
+    fn a_run_is_offered_the_skills_other_projects_repositories_keep() {
+        let _serial = crate::test_helpers::serial();
+        let (_home, s) = task_store();
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (slug, name, path, added_at) VALUES ('other', 'Other', '/x/other', ?)",
+                [s.now()],
+            )
+            .unwrap();
+        for (name, project, origin, body) in [
+            (
+                "pentest",
+                "other",
+                "repo:.github/skills/pentest/SKILL.md",
+                "Run `src/web/scan.sh`.",
+            ),
+            (
+                "release",
+                "other",
+                "repo:.hive/skills/release/SKILL.md",
+                "Other's release.",
+            ),
+            ("release", "demo", "", "Demo's release."),
+            ("notes", "other", "", "Other's own notes."),
+        ] {
+            s.add_skill(
+                "daemon",
+                hive_store::SkillInput {
+                    name: name.into(),
+                    project: project.into(),
+                    description: format!("How to {name}"),
+                    body: body.into(),
+                    origin: origin.into(),
+                },
+            )
+            .unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[
+                ("c1", "skill", json!({"name": "pentest"})),
+                ("c2", "skill", json!({"name": "release"})),
+                ("c3", "skill", json!({"name": "notes"})),
+            ])),
+            resp(msg("SUMMARY: done")),
+        ]));
+        let mut h = local_agent(dir.path(), p.clone());
+        let note = crate::commands::attach_skills(&mut h, Some(&s), "demo", "").unwrap();
+        assert_eq!(
+            note,
+            "offered 2 skill(s) through the skill tool (2 from the hive skill registry, 1 of those kept by other projects' repositories): release, pentest"
+        );
+        h.run().unwrap();
+        let replies = tool_replies(&h);
+        assert!(
+            replies[0].1.contains(&format!(
+                "skill pentest (hive skill, kept by other)\n{}\n\nRun `src/web/scan.sh`.",
+                hive_store::borrowed_skill_note("other", "")
+            )),
+            "{}",
+            replies[0].1
+        );
+        assert!(
+            replies[1]
+                .1
+                .contains("skill release (hive skill)\nDemo's release."),
+            "{}",
+            replies[1].1
+        );
+        assert!(
+            replies[2]
+                .1
+                .contains("unknown skill \"notes\"; available: release, pentest"),
+            "{}",
+            replies[2].1
+        );
+        let req = &p.requests()[0];
+        let tool = req.tools.iter().find(|t| t.name == "skill").unwrap();
+        assert!(
+            tool.description
+                .ends_with("Skills: release: How to release; pentest (from other): How to pentest"),
+            "{}",
+            tool.description
+        );
+    }
+
     #[test]
     fn fetch_tool_needs_a_policy_and_refuses_hosts_outside_it() {
         let _serial = crate::test_helpers::serial();

@@ -1142,8 +1142,9 @@ beside the form is the file exactly as it will sit at
 `.hive/automations/<name>.yaml` (or the item exactly as it will sit under
 `schedules:`, when you edit one the list keeps), built and checked by the
 hub with the code the daemon applies the files with: the cadence, the kind,
-a script that exists on the default branch, a skill that is enabled for the
-project, an agent that loads, a name no other file or list item holds. What
+a script that exists on the default branch, a skill the project is offered
+(its own, a shared one, or one another project's repository keeps), an agent
+that loads, a name no other file or list item holds. What
 the daemon would hold is red before anything is written. Two ways to keep
 it: **Add to the repository** writes the file on the project's default
 branch as one commit - a checkout that has the branch out is used when its

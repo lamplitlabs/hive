@@ -66,13 +66,28 @@ open the page you changed, and say in your report what you saw.
 Commit it and merge it into the default branch. The runner (the console's
 word for the daemon, `hive daemon`) reads these folders from the default
 branch of the project's checkout, not from your working copy, and
-registers the skill for that project after a commit that changes them. It
+registers the skill under that project after a commit that changes them. It
 reads `.claude/skills`, `.github/skills` and `.agents/skills` the same way.
 `hive manifest sync --project my-app` applies the default branch now, and
 its answer ends with the count, here `skills: 1 added`.
 
 Such a skill is edited in its file. `hive skill update` refuses it, and the
-console shows **Kept by the repository** when you open it.
+console shows **Kept by my-app's repository** when you open it.
+
+Agents of your other projects are offered the skill too, so you write it
+once. There it is a method, not a script: an agent in another project sees
+it as `ui-review (from my-app)` and reads it under a note that the paths,
+commands and settings in it are my-app's, to be replaced by its own
+project's. Each agent still works from its own project's brief, goal,
+records and memory. Three things follow:
+
+- A project that needs its own version adds a skill of the same name, by
+  hand with **Who can use it** set to that project or in its own
+  repository. Its own skill wins there.
+- To keep the skill out of one project, add a skill of that name for that
+  project and turn it off.
+- A skill you add by hand for one project stays with that project. Only
+  the ones a repository keeps travel.
 
 ## 3. Add an MCP server
 
@@ -141,16 +156,18 @@ Add it with `--auth oauth`, then run `hive mcp login NAME` once, or press
 A skill or a server is for every project unless you name one, the narrowest
 scope there is: `--project my-app` on `add`, or **Who can use it** in the
 console, which starts at **All projects**. On a list, `--project` shows
-what one project's agents get, the shared ones (`*`) and its own:
+what one project's agents get: the shared ones and the ones a repository
+keeps (`*`), and the ones added for that project alone. The *BY* column
+names the project whose repository keeps a skill:
 
 ```bash
 hive skill list --project my-app
 ```
 
 ```text
-ID         NAME           PROJECT  STATUS   USES  BY          DESCRIPTION
-SKILL-001  release-check  *        enabled  1     human       Checks before a release is tagged
-SKILL-002  ui-review      my-app   enabled  0     repository  How to check a change to a screen
+ID         NAME           PROJECT  STATUS   USES  BY                 DESCRIPTION
+SKILL-001  release-check  *        enabled  1     human              Checks before a release is tagged
+SKILL-002  ui-review      *        enabled  0     my-app repository  How to check a change to a screen
 ```
 
 `hive skill update release-check --project my-app` moves a skill to one

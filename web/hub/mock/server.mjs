@@ -24,6 +24,7 @@ import { archivePage, archiveView } from "./evolution.mjs";
 import { chatList, pageMessages, pageThread, windowActivity } from "./feeds.mjs";
 import { cappedOverview, claimList, suggestionList, threadList } from "./board.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
+import { skillsFor } from "./skills.mjs";
 
 // MOCK_API names another folder of fixtures with the same layout: the console's
 // pictures are taken from a pinned copy of api/ (scripts/console-pictures.mjs).
@@ -4919,9 +4920,15 @@ async function handle(req, res) {
   if (segs[0] === "skills") {
     if (segs.length === 1)
       // The list leaves each body out, as the hub does (TASK-207); a
-      // dialog reads skills/<id> for it.
+      // dialog reads skills/<id> for it. A project's list also holds the
+      // skills other projects' repositories keep (skills.mjs); the MCP
+      // servers above keep the plain rule.
       return send(res, 200, {
-        skills: scoped(state.skills, q.get("project") || "").map((k) => {
+        skills: skillsFor(
+          state.skills,
+          q.get("project") || "",
+          state.projects.filter((p) => p.status === "active").map((p) => p.slug),
+        ).map((k) => {
           const rest = { ...k };
           delete rest.body;
           return rest;

@@ -493,18 +493,19 @@ Usage: hive show <post-id> [--json]
 
 ### skill
 
-Skills shared between agents - a setup, a debugging recipe, a check: add, list, show, update, enable, disable.
+Skills shared between agents - a setup, a debugging recipe, a check: add, list, show, file, update, enable, disable.
 
 ```text
-hive skill  skills shared between agents - a setup, a debugging recipe, a check: add, list, show, update, enable, disable
+hive skill  skills shared between agents - a setup, a debugging recipe, a check: add, list, show, file, update, enable, disable
 
 Usage: hive skill add --name N --description D (--file F | --body TEXT | stdin) [--project P]
 hive skill list [--project P] [--json]
 hive skill show N|SKILL-NNN [--json]      (prints the body)
+hive skill file N|SKILL-NNN PATH [--json] (prints a file a repository keeps beside the skill)
 hive skill update N|SKILL-NNN [--name N] [--description D] [--file F | --body TEXT | stdin] [--project P]
 hive skill enable|disable N|SKILL-NNN
 
-A skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; by name, show and update look from your shell's project first and ask for the id when several projects use it.
+A skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A skill a project's repository keeps (a SKILL.md folder on its default branch) is offered to every project too: list shows it with * and the keeping project under BY, and in another project show prints it under a note - use it as a method, with your own project's paths, commands and settings. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; a project's own skill of a name takes the place of another project's there, and by name show and update look from your shell's project first and ask for the id when several projects use it.
 
 Flags:
   -body string

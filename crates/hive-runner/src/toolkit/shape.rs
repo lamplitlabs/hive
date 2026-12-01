@@ -227,8 +227,10 @@ pub fn read(s: &hive_store::Store, slug: &str) -> Shape {
         .into_iter()
         .map(|m| m.name)
         .collect();
+    // The project's own registry: a recipe another project's repository
+    // keeps is that project's setup, not this one's.
     shape.skills = s
-        .skills(slug)
+        .skills_own(slug)
         .unwrap_or_default()
         .into_iter()
         .map(|k| k.name)

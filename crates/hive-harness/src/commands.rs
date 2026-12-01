@@ -2105,7 +2105,9 @@ pub fn attach_agents(
 }
 
 /// Offers the clone's, the owner's and the registry's skills through the
-/// `skill` tool. Returns the start note when there are any.
+/// `skill` tool: the registry's are the project's own, the shared ones and
+/// the ones other projects' repositories keep. Returns the start note when
+/// there are any.
 pub fn attach_skills(
     agent: &mut Agent,
     st: Option<&Store>,
@@ -2115,6 +2117,7 @@ pub fn attach_skills(
     let mut skills = load_skills(&agent.cfg.cwd, home);
     let folders = skills.len();
     let mut registry = 0;
+    let mut borrowed = 0;
     if let Some(s) = st {
         match s.skills_for(project) {
             Ok(list) => {
@@ -2122,12 +2125,12 @@ pub fn attach_skills(
                     if skills.iter().any(|x| x.name == k.name) {
                         continue;
                     }
-                    skills.push(Skill::inline(
-                        &k.name,
-                        &k.description,
-                        &k.body,
-                        "hive skill",
-                    ));
+                    let kept_in = s.skill_home(&k).ok().flatten();
+                    let skill = Skill::from_registry(&k, project, kept_in);
+                    if !skill.from.is_empty() {
+                        borrowed += 1;
+                    }
+                    skills.push(skill);
                     registry += 1;
                 }
             }
@@ -2141,22 +2144,30 @@ pub fn attach_skills(
     }
     let mut sources: Vec<String> = Vec::new();
     for k in &skills {
-        if !sources.contains(&k.source) {
+        if k.body.is_none() && !sources.contains(&k.source) {
             sources.push(k.source.clone());
         }
     }
     let names: Vec<&str> = skills.iter().take(12).map(|k| k.name.as_str()).collect();
+    // Where they came from, leaving out a source that gave none.
+    let mut from: Vec<String> = Vec::new();
+    if folders > 0 {
+        from.push(format!("{folders} from {}", sources.join(", ")));
+    }
+    if registry > 0 {
+        from.push(format!(
+            "{registry} from the hive skill registry{}",
+            if borrowed > 0 {
+                format!(", {borrowed} of those kept by other projects' repositories")
+            } else {
+                String::new()
+            }
+        ));
+    }
     let note = format!(
-        "offered {} skill(s) through the skill tool ({} from {}, {} from the hive skill registry): {}{}",
+        "offered {} skill(s) through the skill tool ({}): {}{}",
         skills.len(),
-        folders,
-        sources
-            .iter()
-            .filter(|s| s.as_str() != "hive skill")
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", "),
-        registry,
+        from.join(", "),
         names.join(", "),
         if skills.len() > names.len() {
             format!(" and {} more", skills.len() - names.len())

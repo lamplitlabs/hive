@@ -93,6 +93,24 @@ struct LogoutOut<'a> {
 #[derive(Serialize)]
 struct SkillOut<'a> {
     skill: &'a Skill,
+    /// How to use a skill another project's repository keeps; absent for
+    /// the project's own and the shared ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+/// The note above a skill that `project` reads from another project's
+/// repository; `None` for its own and the shared ones.
+fn borrowed_note(k: &Skill, project: &str) -> Option<String> {
+    if !k.borrowed_by(project) {
+        return None;
+    }
+    let read_file = if k.names_support_files() {
+        format!("`hive skill file {} PATH`", k.name)
+    } else {
+        String::new()
+    };
+    Some(hive_store::borrowed_skill_note(&k.project, &read_file))
 }
 
 #[derive(Serialize)]
@@ -103,7 +121,7 @@ struct SkillsOut<'a> {
 pub fn register() {
     REGISTER.call_once(|| {
         hive_cli::register(Command { name:"mcp".into(), group:"agents".into(), summary:"MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read".into(), usage:"hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--note TEXT]\nhive mcp list [--project P] [--json]\nhive mcp show N|MCP-NNN [--json]\nhive mcp update N|MCP-NNN [--name N] [--transport T] [--command CMD] [--arg A]... [--url U] [--auth A] [--auth-header NAME] [--secret REF] [--env K=V]... [--note TEXT] [--project P]\nhive mcp enable|disable N|MCP-NNN\nhive mcp login N [--client-id ID [--client-secret REF]] [--flow code|device] [--scope S] [--redirect-port N] [--no-browser] [--json]   (auth oauth: sign in once, in a browser or with a code)\nhive mcp logout N [--json]               (auth oauth: revoke and forget the tokens)\nhive mcp connect N [--json]              (initialize + tools/list; records the check)\nhive mcp tools N [--json]\nhive mcp call N TOOL [--args JSON | stdin] [--json]   (exit 1 when the tool reports an error)\nhive mcp resources N [--json]\nhive mcp read N URI [--json]\n\nThe secret is a hive_cred reference, never the value: op://VAULT/ITEM/FIELD, keychain://SERVICE/ACCOUNT or file:///ABSOLUTE/PATH. For basic auth it resolves to user:password. Env values may be references too.\n\nauth oauth (http, sse) takes no secret: hive mcp login N finds the server's authorization server, registers Hive as a client when the server allows it, signs in through your browser (OAuth 2.1, PKCE) and keeps the tokens in ~/.hive/secrets/mcp-oauth/, refreshing them itself. A provider that registers no clients (GitHub) signs in through a public client Hive carries - the GitHub CLI's app, the one github-models uses - with the device flow: Hive shows a code to type on github.com, where the page asks you to authorize GitHub CLI; nothing to register. --client-id and --client-secret are for a client you registered with the provider by hand instead; --redirect-port fixes the loopback port such a client was registered with. When the provider offers the device flow (RFC 8628) your client needs no secret and no port (--flow device, the default for such a client). The hub's Connections page runs the same sign-in from the browser.\n\nA server is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A project's own server replaces a shared one with the same name.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_mcp, flags:Some(mcp_flags) });
-        hive_cli::register(Command { name:"skill".into(), group:"agents".into(), summary:"skills shared between agents - a setup, a debugging recipe, a check: add, list, show, update, enable, disable".into(), usage:"hive skill add --name N --description D (--file F | --body TEXT | stdin) [--project P]\nhive skill list [--project P] [--json]\nhive skill show N|SKILL-NNN [--json]      (prints the body)\nhive skill update N|SKILL-NNN [--name N] [--description D] [--file F | --body TEXT | stdin] [--project P]\nhive skill enable|disable N|SKILL-NNN\n\nA skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; by name, show and update look from your shell's project first and ask for the id when several projects use it.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_skill, flags:Some(skill_flags) });
+        hive_cli::register(Command { name:"skill".into(), group:"agents".into(), summary:"skills shared between agents - a setup, a debugging recipe, a check: add, list, show, file, update, enable, disable".into(), usage:"hive skill add --name N --description D (--file F | --body TEXT | stdin) [--project P]\nhive skill list [--project P] [--json]\nhive skill show N|SKILL-NNN [--json]      (prints the body)\nhive skill file N|SKILL-NNN PATH [--json] (prints a file a repository keeps beside the skill)\nhive skill update N|SKILL-NNN [--name N] [--description D] [--file F | --body TEXT | stdin] [--project P]\nhive skill enable|disable N|SKILL-NNN\n\nA skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A skill a project's repository keeps (a SKILL.md folder on its default branch) is offered to every project too: list shows it with * and the keeping project under BY, and in another project show prints it under a note - use it as a method, with your own project's paths, commands and settings. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; a project's own skill of a name takes the place of another project's there, and by name show and update look from your shell's project first and ask for the id when several projects use it.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_skill, flags:Some(skill_flags) });
     });
 }
 
@@ -997,7 +1015,13 @@ pub fn run_skill(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                 },
             )?;
             if c.json {
-                return hive_cli::write_json(&mut c.out, &SkillOut { skill: &k });
+                return hive_cli::write_json(
+                    &mut c.out,
+                    &SkillOut {
+                        skill: &k,
+                        note: None,
+                    },
+                );
             }
             printf(
                 c,
@@ -1029,7 +1053,9 @@ pub fn run_skill(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     vec![
                         k.id.clone(),
                         k.name.clone(),
-                        if k.project.is_empty() {
+                        // Every project's agents may use a shared skill and
+                        // one a repository keeps; BY names that repository.
+                        if k.project.is_empty() || k.from_repo() {
                             "*".to_string()
                         } else {
                             k.project.clone()
@@ -1037,7 +1063,7 @@ pub fn run_skill(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                         k.status.clone(),
                         k.uses.to_string(),
                         if k.from_repo() {
-                            "repository".to_string()
+                            format!("{} repository", k.project)
                         } else {
                             k.created_by.clone()
                         },
@@ -1066,15 +1092,87 @@ pub fn run_skill(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             let s = store(c)?;
             let k = s.skill_for(&c.project, &rest[0])?;
             s.bump_skill_uses(&k.id)?;
+            // Another project's repository keeps it: the text comes under
+            // the note that keeps this project's context.
+            let note = borrowed_note(&k, &c.project);
             if c.json {
-                return hive_cli::write_json(&mut c.out, &SkillOut { skill: &k });
+                return hive_cli::write_json(&mut c.out, &SkillOut { skill: &k, note });
+            }
+            if let Some(note) = note {
+                printf(c, format_args!("{note}\n\n"))?;
             }
             printf(c, format_args!("{}\n", k.body))
+        }
+        "file" => {
+            need("skill", rest, 2, "a skill name or id and a file path")?;
+            let s = store(c)?;
+            let k = s.skill_for(&c.project, &rest[0])?;
+            let Some(home) = s.skill_home(&k)? else {
+                return Err(hive_cli::errorf(
+                    2,
+                    &format!("{} has no files beside it", k.name),
+                    "only a skill a repository keeps has a folder; this one was added here",
+                    &format!("hive skill show {}", k.id),
+                )
+                .into());
+            };
+            match home.read(&rest[1]) {
+                Ok(hive_store::SkillFile::Folder(names)) => {
+                    if c.json {
+                        return hive_cli::write_json(
+                            &mut c.out,
+                            &serde_json::json!({"skill": k.name, "project": k.project, "path": rest[1], "entries": names}),
+                        );
+                    }
+                    for n in names {
+                        c.println(&n)?;
+                    }
+                    Ok(())
+                }
+                Ok(hive_store::SkillFile::Text(bytes)) => {
+                    let text = match String::from_utf8(bytes) {
+                        Ok(text) if !text.contains('\0') => text,
+                        other => {
+                            let n = other
+                                .map(|t| t.len())
+                                .unwrap_or_else(|e| e.into_bytes().len());
+                            return Err(hive_cli::errorf(
+                                2,
+                                &format!("{} is a binary file ({n} bytes)", rest[1]),
+                                "hive skill file prints text",
+                                &format!(
+                                    "read it in {}'s checkout: git -C {} show {}:{}/{}",
+                                    home.project, home.repo, home.branch, home.folder, rest[1]
+                                ),
+                            )
+                            .into());
+                        }
+                    };
+                    if c.json {
+                        return hive_cli::write_json(
+                            &mut c.out,
+                            &serde_json::json!({"skill": k.name, "project": k.project, "path": rest[1], "text": text}),
+                        );
+                    }
+                    printf(c, format_args!("{text}"))?;
+                    if !text.ends_with('\n') {
+                        c.println("")?;
+                    }
+                    Ok(())
+                }
+                Err(why) => Err(hive_cli::errorf(
+                    2,
+                    &format!("Cannot read {} of skill {}", rest[1], k.name),
+                    &why,
+                    &format!("hive skill show {} lists the files beside it", k.name),
+                )
+                .into()),
+            }
         }
         "update" => {
             need("skill", rest, 1, "a skill name or id")?;
             let s = store(c)?;
-            let k = s.skill_for(&c.project, &rest[0])?;
+            let k = s.skill_to_change(&c.project, &rest[0])?;
             let body = read_body(&fs.get_string("body"), &fs.get_string("file"))?;
             let patch = SkillPatch {
                 name: fs.is_set("name").then(|| fs.get_string("name")),
@@ -1096,14 +1194,20 @@ pub fn run_skill(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             }
             let k = s.update_skill(&actor(c), &k.id, patch)?;
             if c.json {
-                return hive_cli::write_json(&mut c.out, &SkillOut { skill: &k });
+                return hive_cli::write_json(
+                    &mut c.out,
+                    &SkillOut {
+                        skill: &k,
+                        note: None,
+                    },
+                );
             }
             printf(c, format_args!("{} updated: {}\n", k.id, k.name))
         }
         "enable" | "disable" => {
             need("skill", rest, 1, "a skill name or id")?;
             let s = store(c)?;
-            let k = s.skill_for(&c.project, &rest[0])?;
+            let k = s.skill_to_change(&c.project, &rest[0])?;
             let status = if sub == "enable" {
                 "enabled"
             } else {
@@ -1111,9 +1215,34 @@ pub fn run_skill(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             };
             let k = s.set_skill_status(&actor(c), &k.id, status)?;
             if c.json {
-                return hive_cli::write_json(&mut c.out, &SkillOut { skill: &k });
+                return hive_cli::write_json(
+                    &mut c.out,
+                    &SkillOut {
+                        skill: &k,
+                        note: None,
+                    },
+                );
             }
-            printf(c, format_args!("{} {}: {}\n", k.id, k.status, k.name))
+            // A repository's skill is offered to every project, so turning
+            // it off or on is not one project's matter: say so.
+            let reach = if k.from_repo() {
+                format!(
+                    " (kept by {}'s repository: {} for every project{})",
+                    k.project,
+                    if k.enabled() { "on" } else { "off" },
+                    if k.enabled() {
+                        ""
+                    } else {
+                        ", until a commit changes that repository's skill folders"
+                    }
+                )
+            } else {
+                String::new()
+            };
+            printf(
+                c,
+                format_args!("{} {}: {}{reach}\n", k.id, k.status, k.name),
+            )
         }
         other => Err(usage("skill", other)),
     }
@@ -3375,5 +3504,166 @@ mod tests {
         );
         let err = run_cmd(&mut c, "skill", &["nope"]).unwrap_err();
         assert!(err.to_string().contains("unknown subcommand"), "{err}");
+    }
+
+    /// A skill one project's repository keeps is listed, shown and read
+    /// from every project; in another project it comes under the note that
+    /// keeps that project's context.
+    #[test]
+    fn a_repository_skill_is_shown_from_another_project_under_a_note() {
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        let repo = s._home.path().join("other-repo");
+        let folder = repo.join(".github/skills/pentest");
+        std::fs::create_dir_all(folder.join("references")).unwrap();
+        std::fs::write(folder.join("SKILL.md"), "# Pentest\n").unwrap();
+        std::fs::write(folder.join("references/checklist.md"), "1. Scope first.\n").unwrap();
+        std::fs::write(folder.join("logo.bin"), [0u8, 159, 146, 150]).unwrap();
+        let dir = repo.display().to_string();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "t@example.com"],
+            vec!["config", "user.name", "t"],
+            vec!["add", "-A", "."],
+            vec!["commit", "-q", "-m", "skills"],
+        ] {
+            let mut full = vec!["-C", dir.as_str()];
+            full.extend_from_slice(&args);
+            hive_testutil::git(&full).unwrap();
+        }
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (slug, name, path, default_branch, added_at) VALUES ('other', 'Other', ?, 'main', ?)",
+                rusqlite::params![dir, s.now()],
+            )
+            .unwrap();
+        let body = format!(
+            "# Pentest\n\nRun `src/web/scan.sh`.\n\n---\n{} under `.github/skills/pentest/`: references/checklist.md",
+            hive_store::SUPPORT_FILES_LEAD
+        );
+        s.add_skill(
+            "daemon",
+            SkillInput {
+                name: "pentest".into(),
+                project: "other".into(),
+                description: "Test the site from outside".into(),
+                body: body.clone(),
+                origin: "repo:.github/skills/pentest/SKILL.md".into(),
+            },
+        )
+        .unwrap();
+        s.add_skill(
+            "human",
+            SkillInput {
+                name: "notes".into(),
+                project: "other".into(),
+                description: "Other's own notes".into(),
+                body: "By hand.".into(),
+                origin: String::new(),
+            },
+        )
+        .unwrap();
+
+        // From another project: listed with * and the keeper under BY.
+        let (mut c, out) = ctx_for(&s, false);
+        c.project = "demo".into();
+        run_cmd(&mut c, "skill", &["list"]).unwrap();
+        let text = out.string();
+        let row = text.lines().find(|l| l.contains("pentest")).unwrap();
+        assert!(
+            row.contains(" * ") && row.contains("other repository"),
+            "{text}"
+        );
+        assert!(!text.contains("notes"), "{text}");
+        out.clear();
+        run_cmd(&mut c, "skill", &["show", "pentest"]).unwrap();
+        let note = hive_store::borrowed_skill_note("other", "`hive skill file pentest PATH`");
+        assert_eq!(out.string(), format!("{note}\n\n{body}\n"));
+        out.clear();
+        run_cmd(
+            &mut c,
+            "skill",
+            &["file", "pentest", "references/checklist.md"],
+        )
+        .unwrap();
+        assert_eq!(out.string(), "1. Scope first.\n");
+        out.clear();
+        run_cmd(&mut c, "skill", &["file", "pentest", "references"]).unwrap();
+        assert_eq!(out.string(), "checklist.md\n");
+        out.clear();
+        for (path, want) in [
+            ("../../../README.md", "inside the skill folder"),
+            (
+                "missing.md",
+                "no such file under .github/skills/pentest/ in other's repository",
+            ),
+            ("logo.bin", "logo.bin is a binary file (4 bytes)"),
+        ] {
+            let err = run_cmd(&mut c, "skill", &["file", "pentest", path])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(want), "{path}: {err}");
+        }
+
+        // Turning it off from another project says whom that reaches.
+        run_cmd(&mut c, "skill", &["disable", "pentest"]).unwrap();
+        assert_eq!(
+            out.string(),
+            "SKILL-001 disabled: pentest (kept by other's repository: off for every project, until a commit changes that repository's skill folders)\n"
+        );
+        out.clear();
+        run_cmd(&mut c, "skill", &["enable", "SKILL-001"]).unwrap();
+        assert_eq!(
+            out.string(),
+            "SKILL-001 enabled: pentest (kept by other's repository: on for every project)\n"
+        );
+        out.clear();
+
+        // In the project that keeps it: the text alone, and its own row.
+        let (mut o, oout) = ctx_for(&s, false);
+        o.project = "other".into();
+        run_cmd(&mut o, "skill", &["show", "pentest"]).unwrap();
+        assert_eq!(oout.string(), format!("{body}\n"));
+        oout.clear();
+        run_cmd(&mut o, "skill", &["list"]).unwrap();
+        assert!(oout.string().contains("notes"), "{}", oout.string());
+
+        // --json carries the same note beside the skill.
+        let (mut j, jout) = ctx_for(&s, true);
+        j.project = "demo".into();
+        run_cmd(&mut j, "skill", &["show", "pentest"]).unwrap();
+        let v: Value = serde_json::from_str(&jout.string()).unwrap();
+        assert_eq!(v["skill"]["project"], "other");
+        assert_eq!(v["note"], note.as_str());
+        jout.clear();
+        run_cmd(
+            &mut j,
+            "skill",
+            &["file", "pentest", "references/checklist.md"],
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&jout.string()).unwrap();
+        assert_eq!(
+            (v["project"].as_str(), v["text"].as_str()),
+            (Some("other"), Some("1. Scope first.\n"))
+        );
+        // A skill added here has no folder.
+        s.add_skill(
+            "human",
+            SkillInput {
+                name: "triage".into(),
+                project: String::new(),
+                description: "Sort the inbox".into(),
+                body: "Read it.".into(),
+                origin: String::new(),
+            },
+        )
+        .unwrap();
+        let err = run_cmd(&mut c, "skill", &["file", "triage", "x.md"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("triage has no files beside it"), "{err}");
+        assert_eq!(s.skill_for("demo", "pentest").unwrap().uses, 3);
     }
 }
