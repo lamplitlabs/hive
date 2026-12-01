@@ -17,6 +17,7 @@ import { createCodeDeliveryMock } from "./code-deliveries.mjs";
 import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createAutomationsMock } from "./automations.mjs";
+import { REMOTE_REFUSAL, createComputerMock, remotePending } from "./computer.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 
@@ -52,6 +53,8 @@ const state = {
   leads: null,
   toolkit: null,
   automations: null,
+  // Settings -> Computer use (mock/computer.mjs): the helper, the grants, the apps.
+  computer: null,
   tasks: null,
   suggestions: null,
   messages: null,
@@ -82,6 +85,9 @@ const state = {
   // and /lockdown), laid over the fixtures when they are served: the hub
   // keeps these on the row; here they live only until the mock restarts.
   chatFlips: {},
+  // The approval cards answered in this mock run (POST chat/<id>/approve),
+  // by conversation id: the card that was answered and how.
+  chatDecided: {},
   // Conversations started from the console in this mock run (POST chat), by
   // id, each held as the whole GET chat/<id> answer; listed ahead of the
   // fixtures, gone when the mock restarts.
@@ -336,6 +342,17 @@ async function init() {
     data: await loadJson("automations.json"),
     now,
     emit,
+  });
+  // MOCK_COMPUTER=missing|differs|no_toolchain|failed|unsupported|remote|silent
+  // starts Settings -> Computer use in that state (default: helper ready,
+  // mode Ask, never checked by this hub, Accessibility not granted), so each
+  // face of the card can be looked at.
+  state.computer = createComputerMock({
+    settings: state.settings.settings,
+    // The active projects only, as the hub lists them (5.1).
+    projects: () => state.projects.filter((p) => p.status === "active").map((p) => p.slug),
+    preset: process.env.MOCK_COMPUTER || "",
+    now,
   });
   state.jobRepairs = createJobRepairMock({
     projects: state.projects,
@@ -1308,6 +1325,8 @@ const MIME = {
   woff2: "font/woff2",
   ico: "image/x-icon",
   png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
   webp: "image/webp",
 };
 async function serveStatic(res, pathname) {
@@ -1677,6 +1696,62 @@ async function handle(req, res) {
       const flips = (state.chatFlips[segs[1]] ??= {});
       flips[segs[2] === "auto" ? "auto_approve" : "lockdown"] = body.on;
       return send(res, 200, { conversation: chatWithFlips(d.conversation) });
+    }
+    // An approval card answered (crates/hive-hub/src/chat.rs): the body names
+    // the card it was drawn from, { id, decision, reason? }, and an answer
+    // for any other card than the one that waits is refused with 409. A body
+    // without an id answers the card that waits, as an older console sends
+    // it. The mock ends the turn there: the card goes, the transcript keeps
+    // the answer.
+    if (segs[0] === "chat" && segs.length === 3 && segs[2] === "approve") {
+      const d = await fixture("chat/" + encodeURIComponent(segs[1]));
+      if (d === null)
+        return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
+      if (!["allow", "always", "deny"].includes(body.decision))
+        return fail(res, 400, "Invalid decision", "decision must be allow, always or deny.", "Send one of the three.");
+      const card = body.id === undefined || body.id === null ? null : Number.parseInt(String(body.id).trim(), 10);
+      if (card !== null && !(card >= 0 && String(card) === String(body.id).trim()))
+        return fail(res, 400, "Invalid id", "id is the number of the approval card the answer is for.", "Send the id of the card that is waiting.");
+      const pending = liveNow(segs[1], d.live)?.pending;
+      // A card that needs the owner's own answer is answered at the owner's Mac.
+      if (pending?.local_only)
+        return fail(
+          res,
+          403,
+          "This approval is answered on the Mac that runs Hive",
+          "It lets an agent act on that Mac's screen, so the team front does not answer it.",
+          REMOTE_REFUSAL.body.fix,
+        );
+      if (!pending || pending.kind !== "approval")
+        return fail(res, 409, "Nothing waits for an answer", "This session is not waiting for an approval.", "Reload the session.");
+      if (card !== null && card !== pending.id)
+        return fail(
+          res,
+          409,
+          "That approval is no longer waiting",
+          "The session moved on since this card was drawn.",
+          "Answer the card that waits now.",
+        );
+      if (body.decision === "always" && !pending.always)
+        return fail(res, 400, "Nothing to allow always", "This request has no rule to keep for the session.", "Allow it once, or deny it.");
+      state.chatDecided[segs[1]] = { id: pending.id, tool: pending.tool, summary: pending.summary, decision: body.decision, reason: String(body.reason ?? "").trim(), at: now() };
+      return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
+    }
+    // Computer use (crates/hive-hub/src/computer.rs): Set up builds the
+    // helper, Ask macOS has it request a permission, Check again asks it
+    // what macOS granted; each answers the state GET computer does. Like
+    // the hub, they want the intent header.
+    if (segs[0] === "computer" && segs.length === 2 && ["setup", "request", "check"].includes(segs[1])) {
+      if (req.headers["x-hive-computer"] !== "yes")
+        return fail(
+          res,
+          403,
+          "missing X-Hive-Computer: yes",
+          "An explicit confirmation header is required.",
+          "Confirm the change in the hub.",
+        );
+      const r = segs[1] === "setup" ? state.computer.setup() : segs[1] === "check" ? state.computer.check() : state.computer.request(body);
+      return send(res, r.status, r.body);
     }
     // Automations (`hive schedule`, `.hive/hive.yaml`): check a draft,
     // write it into the file or the store, remove an entry, act on a row.
@@ -4418,6 +4493,12 @@ async function handle(req, res) {
       roles: state.leads.roles,
     });
   }
+  // Computer use: the mode, the helper, what the last check saw and the apps
+  // per project. Answered from memory: it starts nothing.
+  if (segs[0] === "computer" && segs.length === 1) {
+    const r = state.computer.get();
+    return send(res, r.status, r.body);
+  }
   // Automations: every project's standing jobs and the file that keeps them.
   if (segs[0] === "automations" && segs.length === 1) {
     const r = state.automations.list(q);
@@ -4823,6 +4904,9 @@ async function handle(req, res) {
     segs.length === 4 &&
     (segs[2] === "artifacts" || segs[2] === "attachments")
   ) {
+    // Through the team's address a screenshot of the owner's screen is not served.
+    if (REMOTE && segs[2] === "artifacts" && /^shot-\d+\.jpe?g$/i.test(segs[3]))
+      return fail(res, 403, "Not shown from here", "A screenshot of the owner's screen is shown on the Mac that runs Hive only.", REMOTE_REFUSAL.body.fix);
     const file = normalize(join(root, "chat", segs[1], segs[2], segs[3]));
     if (file.startsWith(root)) {
       try {
@@ -4871,21 +4955,63 @@ async function handle(req, res) {
       ...d,
       conversations: [
         ...Object.values(state.chatNew).map((x) => x.conversation),
-        ...d.conversations.map(chatWithFlips),
+        ...d.conversations.map(chatRow),
       ],
     });
   if (segs[0] === "chat" && segs.length === 2 && d.conversation) {
-    const flips = state.chatFlips[d.conversation.id];
+    const id = d.conversation.id;
+    const flips = state.chatFlips[id];
+    const decided = state.chatDecided[id];
     return send(res, 200, {
       ...d,
-      conversation: chatWithFlips(d.conversation),
-      live: flips && d.live ? { ...d.live, ...flips } : d.live,
+      conversation: chatRow(d.conversation),
+      live: liveNow(id, flips && d.live ? { ...d.live, ...flips } : d.live),
+      // The answer stays in the transcript, the way the hub writes it.
+      messages:
+        decided && Array.isArray(d.messages)
+          ? [
+              ...d.messages,
+              {
+                conversation_id: id,
+                n: d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1,
+                at: decided.at,
+                role: "approval",
+                content: decided.summary,
+                extra: { tool: decided.tool, decision: decided.decision, ...(decided.reason ? { reason: decided.reason } : {}) },
+              },
+            ]
+          : d.messages,
       children: Array.isArray(d.children)
-        ? d.children.map(chatWithFlips)
+        ? d.children.map(chatRow)
         : d.children,
     });
   }
   return send(res, 200, d);
+}
+
+// MOCK_COMPUTER=remote: the console as the team's address serves it.
+const REMOTE = process.env.MOCK_COMPUTER === "remote";
+
+// A conversation's live state as this mock run left it: an approval the
+// owner answered is gone and the turn over, and through the team's address
+// a computer approval says only that it waits on the owner's Mac.
+function liveNow(id, live) {
+  if (!live) return live;
+  let out = live;
+  const decided = state.chatDecided[id];
+  if (decided && out.pending?.id === decided.id)
+    out = { ...out, status: "idle", pending: null, version: (out.version || 0) + 1 };
+  if (REMOTE && out.pending) out = { ...out, pending: remotePending(out.pending) };
+  return out;
+}
+
+// A conversation row as the lists show it: the owner's flips, then the above.
+function chatRow(c) {
+  const f = chatWithFlips(c);
+  if (!f) return f;
+  const live = liveNow(f.id, f.live);
+  const decided = state.chatDecided[f.id];
+  return { ...f, ...(decided ? { status: "idle" } : {}), ...(f.live ? { live } : {}) };
 }
 
 // A conversation row with the switches the owner flipped in this mock run

@@ -1570,6 +1570,34 @@
       "value": "3"
     },
     {
+      "choices": [
+        "off",
+        "ask",
+        "on"
+      ],
+      "default": "off",
+      "description": "whether an agent in one of your conversations may look at and work your screen with the computer tool (ADR-048): off, the default, offers no such tool and asks macOS for nothing; ask shows you every screenshot, click and keystroke for approval before it happens, whatever the conversation's Auto says; on lets actions inside the apps you allowed for the project run without a prompt. Either way the tool exists only in a conversation you are in, for a project listed in owner.computer_use.allow, every action is recorded as a computer.action event, and hive stop or your own mouse and keyboard halt it",
+      "kind": "choice",
+      "min": null,
+      "name": "owner.computer_use",
+      "secret": false,
+      "updated_at": "2026-09-01T11:20:00Z",
+      "updated_by": "human",
+      "value": "ask"
+    },
+    {
+      "choices": null,
+      "default": "",
+      "description": "the apps the computer tool may see and touch, per project, as project=bundle-id|bundle-id entries separated by commas or new lines: my-project=com.apple.Safari|com.apple.Notes. A project that is not listed gets no computer tool even while owner.computer_use is on; a screenshot shows only the windows of the listed apps and blanks the rest, and a click or keystroke is refused while another app is in front. No wildcard, and terminals, System Settings, Keychain Access and password managers are refused whatever you write; empty, the default, allows nothing",
+      "kind": "text",
+      "min": null,
+      "name": "owner.computer_use.allow",
+      "secret": false,
+      "updated_at": "2026-09-01T11:20:00Z",
+      "updated_by": "human",
+      "value": "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages"
+    },
+    {
       "choices": null,
       "default": "",
       "description": "what the console calls you: the greeting on Home and the owner row of the sidebar use it; one line of at most 64 characters, trimmed; empty means the console says you",

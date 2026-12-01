@@ -9,7 +9,7 @@ import type { EventsPayload, StoreEvent } from "@/lib/api";
 import { statusTone, type Tone } from "@/lib/format";
 import { settingLabel } from "@/lib/setting-labels";
 import { statusWord, threadName, loadFailed } from "@/lib/words";
-import { MOVED, eventDetailText, eventVerb, rec, scalar, str } from "@/lib/event-words";
+import { MOVED, computerStopped, eventDetailText, eventVerb, rec, scalar, str } from "@/lib/event-words";
 import { cn } from "@/lib/utils";
 
 function actionTone(a: string): Tone {
@@ -59,6 +59,8 @@ function verb(e: StoreEvent): string {
 
 function actorName(e: StoreEvent): string {
   if (e.action === "mention") return e.subject || "An agent";
+  // A computer action is written by a session, whose id is no name to read.
+  if (e.action === "computer.action") return "An agent";
   const a = (e.actor || "").trim();
   if (!a) return "Hive";
   if (a === "human" || a === "owner") return "You";
@@ -91,7 +93,7 @@ function detailText(e: StoreEvent, project?: string): string {
 function subjectText(e: StoreEvent, project?: string): string {
   const s = (e.subject || "").trim();
   if (!s || s === project) return "";
-  if (e.action === "mention" || e.action === "decide" || e.action === "message.sent" || e.action === "agent.retire" || e.action === "daemon.slow-stage" || isSetting(e.action) || isMachine(e.action)) return "";
+  if (e.action === "mention" || e.action === "decide" || e.action === "message.sent" || e.action === "agent.retire" || e.action === "daemon.slow-stage" || e.action === "computer.action" || isSetting(e.action) || isMachine(e.action)) return "";
   if (/^\d{8}T\d{6}Z/.test(s) || /^(job|msg)-/i.test(s) || /^[0-9a-f]{12,}$/i.test(s)) return "";
   return s;
 }
@@ -143,7 +145,8 @@ export function LiveFeed({ project, limit = 40, title = "What just happened", he
             const who = actorName(e);
             const text = detailText(e, project);
             const subject = subjectText(e, project);
-            const tone = actionTone(e.action);
+            // A computer action the owner denied or the helper refused stands out.
+            const tone = computerStopped(e) ? "warn" : actionTone(e.action);
             return (
               <li key={e.id} className="flex min-w-0 items-start gap-3 px-4 py-2.5 sm:px-5" title={[e.action, e.subject].filter(Boolean).join(" ")}>
                 <Avatar seed={who} size={24} human={who === "You"} className="mt-0.5" />

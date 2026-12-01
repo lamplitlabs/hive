@@ -123,6 +123,7 @@ export type ToolIconName =
   | "Globe"
   | "Search"
   | "Bot"
+  | "MousePointerClick"
   | "Wrench";
 
 export function toolIcon(name: string | null | undefined): ToolIconName {
@@ -152,6 +153,9 @@ export function toolIcon(name: string | null | undefined): ToolIconName {
     case "chat":
     case "task":
       return "Bot";
+    // The computer tool (ADR-048): the agent sees and works apps on screen.
+    case "computer":
+      return "MousePointerClick";
     default:
       return "Wrench";
   }
@@ -213,6 +217,7 @@ const TOOL_KINDS = new Set([
   "subagent",
   "task",
   "hook",
+  "computer",
 ]);
 
 export function isToolCall(it: ToolCallLike): boolean {

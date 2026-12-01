@@ -70,6 +70,11 @@ pub struct HarnessStep {
     /// 0 for the run's own steps, 1 for a subagent's.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub depth: i64,
+    /// The picture a step made, as a file name in the session's artifacts
+    /// folder (a `computer` screenshot); empty on every other step. The
+    /// bytes are never in the store.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image: String,
 }
 
 fn is_zero_i64(v: &i64) -> bool {
@@ -131,7 +136,7 @@ pub struct HarnessCounts {
     pub cost_today: f64,
 }
 const SESSION_COLS: &str = "id, run_id, job_id, agent, project, executor, provider, model, cwd, status, exit_status, submission, error, steps, calls, prompt_tokens, completion_tokens, cost, started_at, updated_at, ended_at, trajectory, cancel_requested_at, hold_requested_at";
-const STEP_COLS: &str = "session_id, n, at, kind, content, command, exit_code, duration_ms, prompt_tokens, completion_tokens, model, finish_reason, choices, depth, title";
+const STEP_COLS: &str = "session_id, n, at, kind, content, command, exit_code, duration_ms, prompt_tokens, completion_tokens, model, finish_reason, choices, depth, title, image";
 fn scan_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<HarnessSession> {
     Ok(HarnessSession {
         id: r.get(0)?,
@@ -177,6 +182,7 @@ fn scan_step(r: &rusqlite::Row<'_>) -> rusqlite::Result<HarnessStep> {
         choices: r.get(12)?,
         depth: r.get(13)?,
         title: r.get(14)?,
+        image: r.get(15)?,
     })
 }
 #[derive(Debug, thiserror::Error)]
@@ -211,7 +217,7 @@ impl Store {
             step.at = self.now();
         }
         let tx = self.begin()?;
-        tx.execute(&format!("INSERT OR REPLACE INTO harness_steps ({STEP_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),params![step.session_id,step.n,step.at,step.kind,step.content,step.command,step.exit_code,step.duration_ms,step.prompt_tokens,step.completion_tokens,step.model,step.finish_reason,step.choices,step.depth,step.title])?;
+        tx.execute(&format!("INSERT OR REPLACE INTO harness_steps ({STEP_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),params![step.session_id,step.n,step.at,step.kind,step.content,step.command,step.exit_code,step.duration_ms,step.prompt_tokens,step.completion_tokens,step.model,step.finish_reason,step.choices,step.depth,step.title,step.image])?;
         let n=tx.execute("UPDATE harness_sessions SET updated_at = ?, steps = (SELECT COUNT(*) FROM harness_steps WHERE session_id = ? AND kind IN ('command', 'read', 'grep', 'glob', 'edit', 'write', 'plan', 'mcp', 'skill', 'fetch', 'subagent')), calls = (SELECT COUNT(*) FROM harness_steps WHERE session_id = ? AND kind = 'assistant'), prompt_tokens = (SELECT COALESCE(SUM(prompt_tokens), 0) FROM harness_steps WHERE session_id = ?), completion_tokens = (SELECT COALESCE(SUM(completion_tokens), 0) FROM harness_steps WHERE session_id = ?) WHERE id = ?",params![self.now(),step.session_id,step.session_id,step.session_id,step.session_id,step.session_id])?;
         if n == 0 {
             return Err(input_err(format!(

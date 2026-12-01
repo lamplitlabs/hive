@@ -6,6 +6,7 @@
 // "API v1 additions" contract - the hive hub is checked against these types.
 import type { Transcript, VoiceStatus } from "@/lib/voice";
 import type { LimitHit, RentalPreview } from "@/components/compute/compute-state";
+import type { ComputerPayload, GrantKind } from "@/components/settings/computer-state";
 
 export class ApiError extends Error {
   status: number;
@@ -114,6 +115,9 @@ const WRITE_HEADERS: Record<string, string> = {
   settings: "X-Hive-Settings",
   heldout: "X-Hive-Heldout",
   cred: "X-Hive-Cred",
+  // Computer use (ADR-048): building the helper and asking macOS for a
+  // permission happen on the owner's click only, so they state it too.
+  computer: "X-Hive-Computer",
 };
 
 export function post<T>(path: string, payload: unknown): Promise<T> {
@@ -1754,6 +1758,7 @@ export type HarnessStepKind =
   | "subagent"
   | "task"
   | "hook"
+  | "computer"
   | "observation"
   | "note"
   | "error"
@@ -1774,6 +1779,8 @@ export interface HarnessStep {
   model: string;
   /** 0 for the run's own steps, 1 for a subagent's; absent means 0. */
   depth?: number;
+  /** A `computer` screenshot step: the picture's file name in the session's artifacts; absent otherwise. */
+  image?: string;
 }
 
 // Conversations (`/api/v1/chat`): an agent the owner talks to from the hub,
@@ -1802,6 +1809,19 @@ export interface ChatPendingApproval {
   detail: string;
   reason: string;
   always: string;
+  // A `computer` approval (docs/design/computer-use.md 5.2): the newest
+  // screenshot, a file of the session's artifacts, and where a click or
+  // scroll would land on it, as fractions of its width and height.
+  image?: string;
+  mark?: { x: number; y: number } | null;
+  /** The app's name, when the hub sends it; the summary names it otherwise. */
+  app_name?: string;
+  /** Auto does not answer this one: it waits for the owner whatever the session's switch says. */
+  must_ask?: boolean;
+  // Seen through the team's address: computer use is answered on the Mac
+  // that runs Hive only. `detail` is then empty and there is no `image`;
+  // the card shows the summary and no buttons.
+  local_only?: boolean;
 }
 export type ChatPending = ChatPendingQuestion | ChatPendingApproval;
 
@@ -4146,6 +4166,16 @@ export const writes = {
     }),
   setSetting: (name: string, value: string) =>
     post<{ ok?: boolean; setting?: Setting }>("settings", { name, value }),
+  // Settings -> Computer use (ADR-048): build the helper that holds the two
+  // macOS permissions (about ten seconds), and have it ask macOS for one of
+  // them. Both answer with what GET computer sends.
+  computerSetup: () => post<ComputerPayload>("computer/setup", {}),
+  // Check again: the hub starts the helper and asks it what macOS granted
+  // (GET computer starts nothing and answers from the last check). The
+  // first check after the hub starts can take 15 to 20 seconds.
+  computerCheck: () => post<ComputerPayload>("computer/check", {}),
+  computerRequest: (what: GrantKind) =>
+    post<ComputerPayload>("computer/request", { what }),
   // Restarting the runner: by default it drains - nothing new starts and it
   // swaps in the new build once the runs in flight have ended. `now` is the
   // fast path the operator confirms after seeing the runs in flight: they
@@ -4430,14 +4460,18 @@ export const writes = {
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/answer", {
       text,
     }),
+  // `pending` is the id of the approval the card was drawn from
+  // (live.pending.id): the hub answers 409 when another one waits by now,
+  // so a yes never lands on a card the owner did not see.
   chatApprove: (
     id: string,
+    pending: number,
     decision: "allow" | "always" | "deny",
     reason = "",
   ) =>
     post<{ conversation: Conversation }>(
       "chat/" + enc(id) + "/approve",
-      reason ? { decision, reason } : { decision },
+      reason ? { id: pending, decision, reason } : { id: pending, decision },
     ),
   chatCancel: (id: string) =>
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/cancel", {}),

@@ -68,6 +68,12 @@ test("pairSteps folds an observation under the call before it, at the same depth
   );
 });
 
+test("a computer step shows its request and stands without an observation", () => {
+  assert.equal(stepSummary(step(1, "computer", { command: "click left 412,233 · Safari", content: "clicked left at 412,233 in Safari" })), "click left 412,233 · Safari");
+  const rows = pairSteps([step(1, "computer", { command: "screenshot", content: "screenshot 1280x800 of Safari" }), step(2, "computer", { command: "click left 412,233 · Safari", content: "clicked" }), step(3, "exit", { content: "submitted" })]);
+  assert.deepEqual(rows.map((r) => [r.step.kind, !!r.output]), [["computer", false], ["computer", false], ["exit", false]]);
+});
+
 test("stepSummary shows the command, the request, or the first line", () => {
   assert.equal(stepSummary(step(1, "command", { command: "cargo test\n--workspace" })), "cargo test");
   assert.equal(stepSummary(step(1, "read", { content: "src/lib.rs" })), "src/lib.rs");

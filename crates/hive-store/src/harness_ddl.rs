@@ -88,4 +88,9 @@ pub const HARNESS_COLUMNS: &[Column] = &[
         name: r####"title"####,
         ddl: r####"TEXT NOT NULL DEFAULT ''"####,
     },
+    Column {
+        table: r####"harness_steps"####,
+        name: r####"image"####,
+        ddl: r####"TEXT NOT NULL DEFAULT ''"####,
+    },
 ];

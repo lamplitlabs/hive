@@ -4,6 +4,7 @@ pub mod archive;
 pub mod chat;
 pub mod chat_ddl;
 pub mod clouds;
+pub mod computer_use;
 /// Cancellation tokens and capability words live with the executor path
 /// (hive-hand-core, ADR-070); the names stay for every caller.
 pub use hive_hand_core::ctx;
@@ -41,6 +42,7 @@ pub mod vault_ddl;
 pub use archive::*;
 pub use chat::*;
 pub use chat_ddl::CHAT_DDL;
+pub use computer_use::*;
 pub use ctx::{CancellationToken, ContextError};
 pub use daily_cap::{DAILY_CAP_COUNT_SQL, DAILY_CAP_JOBS_SQL, daily_cap_of};
 pub use ddl::{DDL, JOB_COLUMNS};

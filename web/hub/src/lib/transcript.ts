@@ -13,7 +13,7 @@ import type { HarnessStep } from "@/lib/api";
 // words, in the order they happened. An observation is the result of the
 // action before it and rides along with that row.
 
-const ACTION_KINDS = new Set(["command", "read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "process", "memory", "search", "subagent", "task", "hook"]);
+const ACTION_KINDS = new Set(["command", "read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "process", "memory", "search", "subagent", "task", "hook", "computer"]);
 
 interface ActionItem {
   step: HarnessStep;
@@ -147,7 +147,7 @@ function countWords(items: ActionItem[]): string {
     if (it.thought) continue;
     rows++;
     if (!ACTION_KINDS.has(it.step.kind)) continue;
-    const k = it.step.kind === "command" ? "command" : it.step.kind === "read" ? "file read" : it.step.kind === "edit" || it.step.kind === "write" ? "edit" : it.step.kind === "grep" || it.step.kind === "glob" || it.step.kind === "search" ? "search" : it.step.kind === "subagent" ? "helper" : "tool call";
+    const k = it.step.kind === "command" ? "command" : it.step.kind === "read" ? "file read" : it.step.kind === "edit" || it.step.kind === "write" ? "edit" : it.step.kind === "grep" || it.step.kind === "glob" || it.step.kind === "search" ? "search" : it.step.kind === "subagent" ? "helper" : it.step.kind === "computer" ? "computer action" : "tool call";
     n[k] = (n[k] ?? 0) + 1;
   }
   const p = (v: number, word: string) => `${v.toLocaleString("en-US")} ${word}${v === 1 ? "" : "s"}`;

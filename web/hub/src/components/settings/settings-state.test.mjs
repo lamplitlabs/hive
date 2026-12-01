@@ -12,6 +12,7 @@ test("groupIcon names a lucide icon per settings group", () => {
   assert.equal(groupIcon("compute"), "Cloud");
   assert.equal(groupIcon("git"), "GitBranch");
   assert.equal(groupIcon("stop"), "ShieldAlert");
+  assert.equal(groupIcon("computer"), "MousePointerClick");
   assert.equal(groupIcon("nonsense"), "SlidersHorizontal");
 });
 

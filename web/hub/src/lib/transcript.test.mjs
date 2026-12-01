@@ -151,6 +151,19 @@ test("countWords counts the actions and skips the thought rows", () => {
   assert.equal(countWords(items), "2 commands, 1 file read");
 });
 
+test("countWords names computer actions as what they are", () => {
+  const item = (kind) => ({ step: { n: 1, at: "", kind, content: "", command: "", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "" }, result: null });
+  assert.equal(countWords([item("computer")]), "1 computer action");
+  assert.equal(countWords([item("command"), item("computer"), item("computer")]), "1 command, 2 computer actions");
+});
+
+test("a computer step is an action that holds its own result", () => {
+  const s = (n, kind, content = "") => ({ n, at: "2026-10-18T09:50:00Z", kind, content, command: kind === "computer" ? "screenshot" : "ls", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "" });
+  const beats = beatsOf([s(1, "computer", "screenshot 1280x800 of Safari"), s(2, "command"), s(3, "observation", "a")]);
+  assert.equal(beats.length, 1);
+  assert.deepEqual(beats[0].items.map((it) => [it.step.kind, it.result?.content ?? null]), [["computer", null], ["command", "a"]]);
+});
+
 test("countWords falls back to notes when nothing was an action", () => {
   const items = [{ step: step("note"), result: null }, { step: step("note"), result: null }];
   assert.equal(countWords(items), "2 notes");

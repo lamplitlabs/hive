@@ -267,6 +267,7 @@ impl RemoteStepsMirror {
                         finish_reason: ev.finish_reason,
                         choices: ev.choices,
                         depth: ev.depth,
+                        image: String::new(),
                     })?;
                 }
                 "finish" => {

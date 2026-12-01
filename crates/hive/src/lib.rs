@@ -164,6 +164,7 @@ pub fn register_all() {
         hive_tally::register();
         hive_tasks::register();
         hive_voice::register();
+        hive_computer::register();
         hive_evolve::init();
     });
 }

@@ -138,6 +138,9 @@ pub fn git(args: &[&str]) -> anyhow::Result<String> {
 /// Clear the runner's `HIVE_*` variables once per test process so a store
 /// created inside a Hive job (where `HIVE_JOB` trips the worker guard and
 /// `HIVE_AGENT` changes the caller's group) behaves like the owner's shell.
+/// The other run markers (`hive_store::RUN_MARKERS`) go too: the tests run
+/// inside a console session or a schedule as often as in a job, and what
+/// only the owner may do is refused where one of them is set.
 /// Call it from a crate's `temp_store()` before `Store::open`.
 ///
 /// The lock is taken before the `Once`, never inside it: a thread that
@@ -148,7 +151,15 @@ pub fn neutralize_runner_environment() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let _guard = env_lock();
     ONCE.call_once(|| {
-        for name in ["HIVE_JOB", "HIVE_AGENT", "HIVE_SESSION", "HIVE_PROJECT"] {
+        for name in [
+            "HIVE_JOB",
+            "HIVE_AGENT",
+            "HIVE_SESSION",
+            "HIVE_PROJECT",
+            "HIVE_CONVERSATION",
+            "HIVE_SCHEDULE",
+            "HIVE_HARNESS",
+        ] {
             // SAFETY: done once per process, behind env_lock, before any test
             // in this crate opens a store.
             unsafe { std::env::set_var(name, "") };
