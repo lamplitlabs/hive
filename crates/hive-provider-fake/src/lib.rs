@@ -6,6 +6,7 @@ use hive_provider::{
     TITLE_INITIATOR, Tool, ToolCall, Usage, register as register_provider,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::{Mutex, Once};
 
@@ -63,6 +64,57 @@ pub struct Script {
     /// replies are not consumed by it.
     #[serde(rename = "title", default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// Replies chosen by the depth of the conversation that asks: the
+    /// first list for a top-level session, the second for its
+    /// sub-session, the third for a sub-session of that one, and the last
+    /// list for anything deeper. Empty: every session replays `replies`.
+    /// A multi-session test gives each level its own part this way, so
+    /// what a session does no longer depends on which one asked first.
+    #[serde(rename = "by_depth", default, skip_serializing_if = "Vec::is_empty")]
+    pub by_depth: Vec<Vec<Reply>>,
+}
+
+/// The words a sub-session's brief opens with in the harness
+/// (`brief_text_with`): `You are working in sub-session CHILD of session
+/// PARENT:`. The fake reads its depth from them.
+const SUB_SESSION_MARKER: &str = "You are working in sub-session ";
+
+/// The parent of every sub-session a fake has seen in this process, so a
+/// grandchild's depth is its parent's plus one.
+static PARENTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// The depth of the conversation `req` comes from: 0 for a top-level
+/// session, 1 for its sub-session, and so on, read from the sub-session
+/// brief the harness puts in a session's first user message.
+fn session_depth(req: &Request) -> usize {
+    let Some((child, parent)) = req
+        .messages
+        .iter()
+        .find(|m| m.role == Role::User)
+        .and_then(|m| sub_session_of(&m.content))
+    else {
+        return 0;
+    };
+    let mut parents = PARENTS.lock().unwrap_or_else(|e| e.into_inner());
+    parents.insert(child.clone(), parent.clone());
+    let mut depth = 1;
+    let mut at = parent;
+    while let Some(up) = parents.get(&at) {
+        if up == &child || depth > parents.len() {
+            break;
+        }
+        depth += 1;
+        at = up.clone();
+    }
+    depth
+}
+
+/// The sub-session and its parent a brief names, when `text` holds one.
+fn sub_session_of(text: &str) -> Option<(String, String)> {
+    let rest = &text[text.find(SUB_SESSION_MARKER)? + SUB_SESSION_MARKER.len()..];
+    let (child, rest) = rest.split_once(" of session ")?;
+    let parent = rest.split([':', ' ', '\n']).next()?;
+    (!child.is_empty() && !parent.is_empty()).then(|| (child.to_string(), parent.to_string()))
 }
 
 fn is_default_f64(v: &f64) -> bool {
@@ -84,6 +136,9 @@ struct Inner {
     script: Script,
     next: usize,
     requests: Vec<Request>,
+    /// The session depth this provider answers for, read from its first
+    /// scripted request when the script has `by_depth` lists.
+    depth: Option<usize>,
 }
 
 /// Returns a scripted fake provider.
@@ -96,25 +151,33 @@ pub fn new(mut script: Script) -> FakeProvider {
             script,
             next: 0,
             requests: Vec::new(),
+            depth: None,
         }),
     }
 }
 
 impl FakeProvider {
-    fn next_reply(inner: &mut Inner) -> Reply {
-        if inner.script.replies.is_empty() {
+    fn next_reply(inner: &mut Inner, req: &Request) -> Reply {
+        let replies = if inner.script.by_depth.is_empty() {
+            &inner.script.replies
+        } else {
+            let depth = *inner.depth.get_or_insert_with(|| session_depth(req));
+            let last = inner.script.by_depth.len() - 1;
+            &inner.script.by_depth[depth.min(last)]
+        };
+        if replies.is_empty() {
             return Reply {
                 report: "SUMMARY: script exhausted".to_string(),
                 ..Reply::default()
             };
         }
-        if inner.next < inner.script.replies.len() {
-            let reply = inner.script.replies[inner.next].clone();
+        if inner.next < replies.len() {
+            let reply = replies[inner.next].clone();
             inner.next += 1;
             return reply;
         }
         if inner.script.loop_replies {
-            return inner.script.replies[inner.script.replies.len() - 1].clone();
+            return replies[replies.len() - 1].clone();
         }
         Reply {
             report: "SUMMARY: script exhausted".to_string(),
@@ -161,7 +224,7 @@ impl Provider for FakeProvider {
             });
         }
         let request_count = inner.requests.len();
-        let reply = Self::next_reply(&mut inner);
+        let reply = Self::next_reply(&mut inner, &req);
         let tokens_per_char = inner.script.tokens_per_char;
         drop(inner);
 
@@ -457,6 +520,97 @@ mod tests {
             assert_eq!(resp.usage.prompt_tokens, 12);
             assert_eq!(resp.usage.completion_tokens, 1);
         }
+    }
+
+    fn brief(text: &str) -> Request {
+        Request {
+            messages: vec![
+                Message {
+                    role: Role::System,
+                    content: "You are working in sub-session not-this of session nor-this:"
+                        .to_string(),
+                    ..Message::default()
+                },
+                Message {
+                    role: Role::User,
+                    content: text.to_string(),
+                    ..Message::default()
+                },
+            ],
+            ..Request::default()
+        }
+    }
+
+    fn depth_script() -> Script {
+        let say = |text: &str| Reply {
+            content: text.to_string(),
+            ..Reply::default()
+        };
+        Script {
+            replies: vec![say("flat")],
+            by_depth: vec![
+                vec![say("parent 1"), say("parent 2")],
+                vec![say("child 1")],
+                vec![say("grandchild 1")],
+            ],
+            ..Script::default()
+        }
+    }
+
+    fn said(p: &FakeProvider, req: Request) -> String {
+        p.chat(&CancelToken::new(), req)
+            .unwrap()
+            .message
+            .unwrap()
+            .content
+    }
+
+    #[test]
+    fn by_depth_gives_each_session_level_its_own_replies() {
+        let top =
+            "You are working with the owner of Hive in a session from the hub (session fk-a).";
+        let child = "You are working in sub-session fk-b of session fk-a: the agent of that session started you.";
+        let grandchild = "You are working in sub-session fk-c of session fk-b: the agent of that session started you.";
+        let deeper = "You are working in sub-session fk-d of session fk-c: the agent of that session started you.";
+        // Asked in the order the sessions start, deepest first or not,
+        // each provider plays the list of its own depth.
+        let g = new(depth_script());
+        let c = new(depth_script());
+        let p = new(depth_script());
+        let d = new(depth_script());
+        assert_eq!(said(&c, brief(child)), "child 1");
+        assert_eq!(said(&p, brief(top)), "parent 1");
+        assert_eq!(said(&g, brief(grandchild)), "grandchild 1");
+        // Past the last list, the last list plays.
+        assert_eq!(said(&d, brief(deeper)), "grandchild 1");
+        // A provider keeps the depth of its first request: a later turn
+        // (whose first user message is still the brief, or a summary
+        // that lost it) stays on its list.
+        assert_eq!(said(&p, brief("a later turn")), "parent 2");
+        assert_eq!(said(&c, brief("a later turn")), "SUMMARY: script exhausted");
+        // Without by_depth every session replays `replies`.
+        let flat = new(Script {
+            by_depth: Vec::new(),
+            ..depth_script()
+        });
+        assert_eq!(said(&flat, brief(child)), "flat");
+    }
+
+    #[test]
+    fn sub_session_names_the_child_and_its_parent() {
+        assert_eq!(
+            sub_session_of("x\nYou are working in sub-session chat-2 of session chat-1: the agent"),
+            Some(("chat-2".to_string(), "chat-1".to_string()))
+        );
+        assert_eq!(sub_session_of("You are working with the owner"), None);
+        assert_eq!(
+            sub_session_of("You are working in sub-session  of session :"),
+            None
+        );
+        let script: Script =
+            serde_json::from_str(r#"{"by_depth":[[{"content":"a"}],[{"content":"b"}]]}"#).unwrap();
+        assert_eq!(script.by_depth.len(), 2);
+        assert_eq!(script.by_depth[1][0].content, "b");
     }
 
     #[test]

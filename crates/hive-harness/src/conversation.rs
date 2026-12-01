@@ -4671,6 +4671,36 @@ mod tests {
         path
     }
 
+    /// A fake script whose sessions each play the list of their own depth:
+    /// the first for the top-level session, the second for its
+    /// sub-sessions, the third for theirs. One script serves every session
+    /// of a test, and each session's replies are its own, so a test can
+    /// assert the exact replies of each one.
+    fn depth_script(home: &Path, levels: serde_json::Value) -> PathBuf {
+        let path = home.join("depth-script.json");
+        std::fs::write(&path, json!({"by_depth": levels}).to_string()).expect("script");
+        path
+    }
+
+    /// The assistant replies in conversation `id`, in transcript order.
+    fn replies_of(s: &Store, id: &str) -> Vec<String> {
+        s.chat_messages(id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.role == "assistant")
+            .map(|x| x.content)
+            .collect()
+    }
+
+    /// A shell command that waits (up to 20 s) for `file` to appear in the
+    /// workspace: a scripted step that holds one session until another
+    /// has reached a point, so sessions run in one order every time.
+    fn wait_for_file(file: &str) -> String {
+        format!(
+            "for i in $(seq 400); do [ -f {file} ] && exit 0; sleep 0.05; done; echo {file} never came; exit 1"
+        )
+    }
+
     /// Waits until the conversation is at rest: idle, ended or closed,
     /// nothing queued.
     fn wait_settled(m: &Manager, id: &str) {
@@ -6890,39 +6920,6 @@ mod tests {
         );
     }
 
-    /// Waits until `id` has run a turn on message `n` (an assistant reply
-    /// after it) and settled: idle, ended or closed, nothing queued, the
-    /// row caught up. Closed counts: a turn on a report may end with the
-    /// agent's finish, and which turn that is depends on how reports
-    /// queued behind a turn were joined.
-    fn wait_turn_after(m: &Manager, id: &str, n: i64) -> Row {
-        for _ in 0..400 {
-            let row = m.row(id).expect("row");
-            let live = m.live(&row);
-            let replied = m
-                .store
-                .chat_messages(id, n)
-                .unwrap()
-                .iter()
-                .any(|x| x.role == "assistant");
-            if replied
-                && ["idle", "ended", "closed"].contains(&live.status.as_str())
-                && live.queued.is_empty()
-                && stored_as_live(m, &row, &live)
-            {
-                return row;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        let row = m.row(id).expect("row");
-        panic!(
-            "conversation {id} never settled after a turn on message {n}: it stands {} (stored {}): {:#?}",
-            m.live(&row).status,
-            row.status,
-            m.store.chat_messages(id, 0).unwrap()
-        );
-    }
-
     fn transcript(s: &Store, id: &str) -> Vec<(String, String)> {
         s.chat_messages(id, 0)
             .unwrap()
@@ -7080,26 +7077,26 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let script = depth_script(
+            home.path(),
+            json!([
+                [
+                    {"content": "Planned."},
+                    {"content": "Read the first reply."},
+                    {"content": "Read the second reply."}
+                ],
+                [
+                    {"tool": "bash", "args": {"command": "sleep 1", "description": "Wait for the build"}},
+                    {"content": "Done, README included."},
+                    {"content": "Second turn."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        let child_script = script(
-            home.path(),
-            json!([
-                {"tool": "bash", "args": {"command": "sleep 1", "description": "Wait for the build"}},
-                {"content": "Done, README included."},
-                {"content": "Second turn."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Docs", "Check the docs.")
             .expect("child")
@@ -7215,7 +7212,30 @@ mod tests {
         );
         assert!(msgs[3].extra.get("steered").is_none(), "{:?}", msgs[3]);
         wait_settled(&m, &cid);
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 3 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         wait_settled(&m, &pid);
+        // The parent read each reply in a turn of its own, in order.
+        assert_eq!(
+            replies_of(&s, &pid),
+            [
+                "Planned.",
+                "Read the first reply.",
+                "Read the second reply."
+            ]
+        );
+        let reports: Vec<String> = s
+            .chat_messages(&pid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.extra["report"]["child"] == cid.as_str())
+            .map(|x| x.content)
+            .collect();
+        assert_eq!(reports, ["Done, README included.", "Second turn."]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7229,25 +7249,21 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let script = depth_script(
+            home.path(),
+            json!([
+                [{"content": "Planned."}, {"content": "Read the soak."}],
+                [
+                    {"tool": "bash", "args": {"command": "sleep 2", "description": "Run the long soak"}},
+                    {"content": "Soaked."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        let child_script = script(
-            home.path(),
-            json!([
-                {"tool": "bash", "args": {"command": "sleep 2", "description": "Run the long soak"}},
-                {"content": "Soaked."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Soak", "Run the soak.")
             .expect("child")
@@ -7269,7 +7285,15 @@ mod tests {
         let read = m.read_children(&pid, &cid).unwrap();
         assert!(!read.contains("last step "), "{read}");
         assert!(read.contains("[agent] Soaked."), "{read}");
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         wait_settled(&m, &pid);
+        assert_eq!(replies_of(&s, &pid), ["Planned.", "Read the soak."]);
+        assert_eq!(replies_of(&s, &cid), ["Soaked."]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7285,26 +7309,22 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        let script = depth_script(
+            home.path(),
+            json!([
+                [{"content": "Planned."}, {"content": "Read the reopened reply."}],
+                [
+                    {"tool": "bash", "args": {"command": "sleep 300", "background": true, "wait": 0, "description": "Start the server"}},
+                    {"tool": "bash", "args": {"command": "sleep 30", "description": "Wait on the server"}},
+                    {"content": "Never said."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        let child_script = script(
-            home.path(),
-            json!([
-                {"tool": "bash", "args": {"command": "sleep 300", "background": true, "wait": 0, "description": "Start the server"}},
-                {"tool": "bash", "args": {"command": "sleep 30", "description": "Wait on the server"}},
-                {"content": "Never said."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Server", "Run the server.")
             .expect("child")
@@ -7382,8 +7402,11 @@ mod tests {
             "a second stop is a no-op"
         );
 
-        // A send reopens it.
-        let again = script(home.path(), json!([{"content": "Reopened."}]));
+        // A send reopens it, in a new session that plays its own list.
+        let again = depth_script(
+            home.path(),
+            json!([[{"content": "Not the parent's."}], [{"content": "Reopened."}]]),
+        );
         unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &again) };
         assert!(!m.send_from_parent(&cid, &pid, "Start over.").expect("send"));
         wait_note(&s, &pid, |x| {
@@ -7394,7 +7417,20 @@ mod tests {
             "Reopened."
         );
         wait_settled(&m, &cid);
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         wait_settled(&m, &pid);
+        // The parent's session kept its own list: one reply to its owner,
+        // one to the reopened child's report, and nothing for the stop.
+        assert_eq!(
+            replies_of(&s, &pid),
+            ["Planned.", "Read the reopened reply."]
+        );
+        assert_eq!(replies_of(&s, &cid), ["Reopened."]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7675,12 +7711,16 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let script = script(
+        let script = depth_script(
             home.path(),
             json!([
-                {"tool": "chat", "args": {"action": "start", "title": "Part", "text": "Do the part."}},
-                {"tool": "finish", "args": {"summary": "Too early."}},
-                {"content": "Waiting for the part."}
+                [
+                    {"tool": "chat", "args": {"action": "start", "title": "Part", "text": "Do the part."}},
+                    {"tool": "finish", "args": {"summary": "Too early."}},
+                    {"content": "Waiting for the part."},
+                    {"content": "Read the part."}
+                ],
+                [{"content": "Part done."}]
             ]),
         );
         unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
@@ -7710,40 +7750,75 @@ mod tests {
             refused,
             "the parent's finish was refused while {cid} was open"
         );
+        // The parent ended its turn and read the part's reply in the next.
+        for _ in 0..400 {
+            if replies_of(&s, &pid).len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        wait_settled(&m, &pid);
+        assert_eq!(
+            replies_of(&s, &pid),
+            ["Waiting for the part.", "Read the part."]
+        );
+        assert_eq!(replies_of(&s, &cid), ["Part done."]);
+        assert_eq!(m.row(&cid).unwrap().status, "idle", "the part stays open");
+        thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
     /// The chat tool starts a sub-conversation in the parent's workspace,
-    /// the sub-conversation's finish comes back to the parent as a report
-    /// (a note from it that runs a turn there, reopening the finished
-    /// parent), and the third level down is refused. Every session replays
-    /// the one script, so the parent's `chat start` cascades: parent,
-    /// child, grandchild - whose own start is the refused one.
+    /// the sub-conversation's reply and finish come back to the parent as
+    /// reports (each runs a turn there, the last one reopening the
+    /// finished parent), and the third level down is refused. Each session
+    /// plays the script of its own depth, and files in the shared
+    /// workspace hold the grandchild until the parent has read the child's
+    /// first reply, so the sessions run in one order every time: parent
+    /// starts child; child starts grandchild and replies; parent reads the
+    /// reply; grandchild's start is refused and it finishes; child
+    /// finishes; parent finishes.
     #[test]
     fn a_sub_conversation_reports_to_its_parent_and_stops_two_levels_down() {
         let _env = hive_testutil::env_lock();
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        let script = script(
-            home.path(),
-            json!([
-                {"tool": "chat", "args": {"action": "start", "title": "Docs check", "text": "Check that the docs match the code."}},
-                {"tool": "finish", "args": {"summary": "Started the docs check."}},
-                {"content": "Waiting on it."},
-                {"tool": "finish", "args": {"summary": "Docs checked."}},
-                {"content": "Done here."}
-            ]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let path = home.path().join("script.json");
+        let parent_script = json!([
+            {"tool": "chat", "args": {"action": "start", "title": "Docs check", "text": "Check that the docs match the code."}},
+            {"content": "Started the docs check."},
+            {"command": "touch parent-read-the-reply"},
+            {"content": "Waiting on it."},
+            {"tool": "finish", "args": {"summary": "Docs checked."}},
+            {"content": "Done here."},
+            {"content": "Noted."}
+        ]);
+        let child_script = json!([
+            {"tool": "chat", "args": {"action": "start", "title": "Deeper check", "text": "Check the examples too."}},
+            {"content": "Started the examples check."},
+            {"tool": "finish", "args": {"summary": "Docs match the code."}},
+            {"content": "Nothing left to check."},
+            {"content": "The README matches too."}
+        ]);
+        let grandchild_script = json!([
+            {"command": wait_for_file("parent-read-the-reply")},
+            {"tool": "chat", "args": {"action": "start", "title": "Too deep", "text": "Never runs."}},
+            {"tool": "finish", "args": {"summary": "Examples checked."}},
+            {"content": "All examples run."}
+        ]);
+        std::fs::write(
+            &path,
+            json!({"by_depth": [parent_script, child_script, grandchild_script]}).to_string(),
+        )
+        .expect("script");
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &path) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let parent = m
             .create("", "", true, "ship the feature", "owner")
             .expect("create");
         let pid = parent.id.clone();
-        let parent = wait_status(&m, &pid, &["closed", "idle"]);
-        assert!(!parent.cwd.is_empty(), "the parent works in scratch space");
 
         // The child: the parent's row, inherited.
         let started = wait_note(&s, &pid, |x| x.get("child").is_some());
@@ -7753,6 +7828,8 @@ mod tests {
         assert_eq!(child.parent, pid);
         assert_eq!(child.created_by, pid);
         assert_eq!(child.title, "Docs check");
+        let parent = m.row(&pid).expect("parent row");
+        assert!(!parent.cwd.is_empty(), "the parent works in scratch space");
         assert_eq!(
             child.cwd, parent.cwd,
             "a sub-conversation shares its parent's workspace"
@@ -7766,59 +7843,71 @@ mod tests {
         assert_eq!(brief.role, "user");
         assert_eq!(brief.content, "Check that the docs match the code.");
 
-        // The child's finish reaches the parent as a report, and the
-        // parent (finished by then) runs a turn on it.
-        let report = wait_note(&s, &pid, |x| x["report"]["kind"] == REPORT_FINISHED);
-        assert_eq!(report.extra["report"]["child"], cid);
-        assert_eq!(report.extra["report"]["title"], "Docs check");
-        // Every session replays the one script, so the child's report
-        // depends on a race: when its grandchild closed before the child's
-        // first finish, that finish is accepted and the next scripted reply
-        // ("Waiting on it.") closes it; otherwise the finish is refused and
-        // the second one closes with "Done here.". Both are correct.
-        assert!(
-            (report.content.starts_with("Docs checked.") && report.content.contains("Done here."))
-                || (report.content.starts_with("Started the docs check.")
-                    && report.content.contains("Waiting on it.")),
-            "{}",
-            report.content
-        );
-        // The parent runs a turn on the report and settles. Where it
-        // settles depends on the same race: a report that arrives alone
-        // (the child's reply while the child is still open) gets a refused
-        // finish and leaves the parent idle; reports that queued behind
-        // the parent's turn arrive together in one turn, by then the child
-        // is closed, so the parent's scripted finish is accepted and it
-        // closes - without ever showing "idle". Both are correct; what
-        // they share is a reply after the report and a parent at rest.
-        let parent = wait_turn_after(&m, &pid, report.n);
-        assert!(
-            ["idle", "closed"].contains(&parent.status.as_str()),
-            "the parent took the report up and settled: {}",
-            parent.status
+        // The child's reply reaches the parent as a report, then its
+        // finish does: two reports, in that order, each read in a turn of
+        // its own, the second reopening the parent, which finishes on it
+        // now that its child is closed.
+        let parent = wait_status(&m, &pid, &["closed"]);
+        let reports: Vec<_> = s
+            .chat_messages(&pid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.extra.get("report").is_some())
+            .collect();
+        let got: Vec<(&str, &str, &str, &str)> = reports
+            .iter()
+            .map(|x| {
+                (
+                    x.extra["report"]["kind"].as_str().unwrap_or_default(),
+                    x.extra["report"]["child"].as_str().unwrap_or_default(),
+                    x.extra["report"]["title"].as_str().unwrap_or_default(),
+                    x.content.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    REPORT_REPLIED,
+                    cid.as_str(),
+                    "Docs check",
+                    "Started the examples check."
+                ),
+                (
+                    REPORT_FINISHED,
+                    cid.as_str(),
+                    "Docs check",
+                    "Docs match the code.\n\nNothing left to check."
+                ),
+            ]
         );
         let msgs = s.chat_messages(&pid, 0).unwrap();
-        let after = msgs.iter().position(|x| x.n == report.n).unwrap();
-        assert!(
-            msgs[after + 1..].iter().any(|x| x.role == "assistant"),
-            "the parent's agent took the report up: {msgs:#?}"
+        let replies: Vec<&str> = msgs
+            .iter()
+            .filter(|x| x.role == "assistant")
+            .map(|x| x.content.as_str())
+            .collect();
+        assert_eq!(
+            replies,
+            ["Started the docs check.", "Waiting on it.", "Done here."],
+            "{msgs:#?}"
         );
-        if parent.status == "closed" {
-            // The finish came in the turn on the report, once its child
-            // had closed: the closing note follows the report.
-            assert!(
-                msgs[after + 1..]
-                    .iter()
-                    .any(|x| x.extra.get("closed").is_some()),
-                "the parent closed after reading the report: {msgs:#?}"
-            );
-        }
+        let last_report = msgs.iter().position(|x| x.n == reports[1].n).unwrap();
+        assert!(
+            msgs[last_report + 1..]
+                .iter()
+                .any(|x| x.extra.get("closed").is_some()),
+            "the parent closed after reading the report: {msgs:#?}"
+        );
+        assert_eq!(parent.status, "closed");
 
         // The grandchild: started by the child (one level down is fine),
         // refused its own start (two levels down).
         let g_started = wait_note(&s, &cid, |x| x.get("child").is_some());
         let gid = g_started.extra["child"].as_str().unwrap().to_string();
-        let grandchild = wait_status(&m, &gid, &["closed", "idle"]);
+        assert_eq!(g_started.content, "Started sub-session: Deeper check");
+        let grandchild = wait_status(&m, &gid, &["closed"]);
         assert_eq!(grandchild.parent, cid);
         assert_eq!(s.chat_depth(&gid).unwrap(), 2);
         assert!(s.chat_children(&gid, false).unwrap().is_empty());
@@ -7829,8 +7918,21 @@ mod tests {
                 .any(|st| st.content.contains("levels deep at most")),
             "{steps:#?}"
         );
-        // The grandchild's finish reaches the child.
-        wait_note(&s, &cid, |x| x["report"]["child"] == gid);
+        // The grandchild's finish reaches the child, which finished on it.
+        let g_report = wait_note(&s, &cid, |x| x["report"]["child"] == gid);
+        assert_eq!(g_report.extra["report"]["kind"], REPORT_FINISHED);
+        assert_eq!(g_report.content, "Examples checked.\n\nAll examples run.");
+        let child_replies: Vec<String> = s
+            .chat_messages(&cid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.role == "assistant")
+            .map(|x| x.content)
+            .collect();
+        assert_eq!(
+            child_replies,
+            ["Started the examples check.", "Nothing left to check."]
+        );
 
         // The parent's agent steers the child: a note from the parent in
         // the child's transcript, a turn there, and its reply back.
@@ -7843,9 +7945,10 @@ mod tests {
         let steer = wait_note(&s, &cid, |x| x["from"] == pid);
         assert_eq!(steer.content, "Also check the README.");
         wait_idle(&m, &cid);
-        wait_note_after(&s, &pid, before, |x| {
+        let steered = wait_note_after(&s, &pid, before, |x| {
             x["report"]["kind"] == REPORT_REPLIED && x["report"]["child"] == cid
         });
+        assert_eq!(steered.content, "The README matches too.");
         let listing = m.read_children(&pid, "").unwrap();
         assert!(
             listing.contains(&cid) && listing.contains("Docs check"),
@@ -7855,6 +7958,14 @@ mod tests {
         assert!(one.contains("[you] Also check the README."), "{one}");
         assert!(m.read_children(&pid, &gid).is_err(), "not this one's child");
         wait_idle(&m, &pid);
+        let last = s.chat_messages(&pid, steered.n).unwrap();
+        assert_eq!(
+            last.iter()
+                .filter(|x| x.role == "assistant")
+                .map(|x| x.content.as_str())
+                .collect::<Vec<_>>(),
+            ["Noted."]
+        );
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
@@ -7871,24 +7982,24 @@ mod tests {
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
         let s = store(home.path());
-        // The parent answers every report with a line.
-        let parent_script = home.path().join("parent.json");
-        std::fs::write(
-            &parent_script,
-            json!({"replies": [{"content": "Ok."}], "loop_replies": true}).to_string(),
-        )
-        .unwrap();
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &parent_script) };
+        // The parent answers its owner, then each report with its own
+        // line; the child works long enough to be cancelled, then answers.
+        let script = depth_script(
+            home.path(),
+            json!([
+                [
+                    {"content": "Planned."},
+                    {"content": "Noted the stop."},
+                    {"content": "Noted the reply."}
+                ],
+                [{"command": "sleep 5"}, {"content": "Carried on."}]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
         let m = Manager::new(&home.path().display().to_string(), s.clone())
             .with_provider("fake", "fake-1");
         let pid = m.create("", "", true, "plan", "owner").expect("create").id;
         wait_idle(&m, &pid);
-        // The child works long enough to be cancelled, then answers.
-        let child_script = script(
-            home.path(),
-            json!([{"command": "sleep 5"}, {"content": "Carried on."}]),
-        );
-        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &child_script) };
         let cid = m
             .create_child(&pid, "Long check", "Run the long check.")
             .expect("child")
@@ -7963,7 +8074,26 @@ mod tests {
             msgs.iter().filter(|x| x.content == CANCELLED_LINE).count(),
             1
         );
+        assert_eq!(
+            replies_of(&s, &cid),
+            ["Carried on."],
+            "the cancelled turn said nothing"
+        );
         wait_settled(&m, &pid);
+        // The parent read the stop report, then the reply, each in a turn
+        // of its own, in that order.
+        assert_eq!(
+            replies_of(&s, &pid),
+            ["Planned.", "Noted the stop.", "Noted the reply."]
+        );
+        let kinds: Vec<Value> = s
+            .chat_messages(&pid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.extra["report"]["child"] == cid.as_str())
+            .map(|x| x.extra["report"]["kind"].clone())
+            .collect();
+        assert_eq!(kinds, [REPORT_STOPPED, REPORT_REPLIED]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
