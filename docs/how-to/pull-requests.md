@@ -162,11 +162,23 @@ Merged #7 (https://github.com/you/my-app/pull/7) as owner
 
 Hive refuses a merge, from the button and from the command alike, while a
 check on the pull request is failing or still running, while it is a draft,
-while GitHub would refuse it (a conflict, a rule of the repository), while
-it holds a commit pushed after the review, or while it is stacked on another
-open pull request. Stacked means built on top: while one pull request of
+while GitHub would refuse it (a conflict, a rule of the repository), or while
+it is stacked on another open pull request. Stacked means built on top: while one pull request of
 Hive's is open, the next one targets its branch, and the lower one merges
 first ([Stacked pull requests](../landing.md#stacked-pull-requests)).
+
+When the pull request holds a commit pushed after its review, the command
+does not refuse. It reviews that commit again and keeps your merge:
+
+```text
+#7 is reviewed again before it merges: the pull request moved since it was reviewed: reviewed abc123, now def456; it is reviewed again; Hive merges it for you once the review of def456 hands it over.
+```
+
+The runner queues the review of the new commit on its next pass. When that
+review merges the pull request, or hands it to you, it is merged. When the
+review asks for changes, your merge ends, and the fix is reviewed as usual.
+When yet another commit arrives first, you are asked again, as for a press
+of **Merge** whose commit moved.
 
 A pull request that belongs to no task and no session (a conversation
 with one agent) has no **Merge** button in the console: merge it on GitHub

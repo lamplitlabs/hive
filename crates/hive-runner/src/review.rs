@@ -1039,6 +1039,10 @@ pub(crate) fn tend_reviews(s: &hive_store::Store, projects: &[Row], now: &str) -
 /// with no `review.merged` or `review.failed` after it is merged as the
 /// owner, whatever the complexity rule says - at the head Hive held when
 /// it was pressed: an ask a newer head outran ([`ask_outrun`]) lapses.
+/// An ask the owner's `hive review merge N --by owner` left on a pull
+/// request that moved since it was reviewed (`after_review`,
+/// [`merge_for_owner`]) waits for the review of its head and is merged
+/// once that review hands it over; a review that asks for changes drops it.
 fn honour_asks(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
     let slug = project.str("slug");
     let Ok(conn) = s.conn() else {
@@ -1050,8 +1054,9 @@ fn honour_asks(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         &[&slug],
     )
     .unwrap_or_default();
-    // Per number, the newest ask: its seq and the head it was pressed for.
-    let mut newest: std::collections::BTreeMap<i64, (i64, String)> = Default::default();
+    // Per number, the newest ask: its seq, the head it was pressed for, and
+    // whether it waits for that head's review first.
+    let mut newest: std::collections::BTreeMap<i64, (i64, String, bool)> = Default::default();
     for a in asks {
         let detail: Value = serde_json::from_str(&a.str("detail")).unwrap_or(Value::Null);
         if detail["action"].as_str().unwrap_or("merge") != "merge" {
@@ -1059,20 +1064,13 @@ fn honour_asks(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
         }
         if let Some(n) = detail["number"].as_i64() {
             let sha = detail["sha"].as_str().unwrap_or_default().to_string();
-            newest.insert(n, (a.int("seq") as i64, sha));
+            let after_review = detail[AFTER_REVIEW].as_bool() == Some(true) && !sha.is_empty();
+            newest.insert(n, (a.int("seq") as i64, sha, after_review));
         }
     }
     let mut lines = Vec::new();
-    for (number, (seq, asked)) in newest {
-        if !actions_after(
-            &conn,
-            &slug,
-            number,
-            seq,
-            "('review.merged', 'review.failed')",
-        )
-        .is_empty()
-        {
+    for (number, (seq, asked, after_review)) in newest {
+        if ask_ended(&conn, &slug, number, seq, after_review) {
             continue;
         }
         // A click on a pull request somebody merged or closed on GitHub in
@@ -1105,6 +1103,13 @@ fn honour_asks(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                 crate::recipe::short(&outrun.head, 12),
                 outrun.why,
             ));
+            continue;
+        }
+        // Asked to merge after the review of its head: nothing until that
+        // review hands it over (`review.owner`: the owner's rule, a reviewer
+        // who failed twice). A reviewer's own merge, or its changes verdict,
+        // ended the ask above.
+        if after_review && !handed_over_after(&conn, &slug, number, seq) {
             continue;
         }
         match merge_as_owner(s, project, number, &asked, now) {
@@ -1233,6 +1238,131 @@ pub(crate) fn merge_as_owner(
     now: &str,
 ) -> Result<String, String> {
     merge_pinned(s, project, number, None, pressed, "owner", ACTOR, now)
+}
+
+/// The `review.ask` field that makes an owner's merge wait for the review
+/// of the head it names ([`merge_for_owner`]).
+pub(crate) const AFTER_REVIEW: &str = "after_review";
+
+/// What the owner's `hive review merge N --by owner` came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OwnerMerge {
+    /// Merged on the forge; the pull request's url.
+    Merged(String),
+    /// The head moved since it was reviewed: it is reviewed again and the
+    /// daemon merges it for the owner afterwards. The words say so.
+    Reviewing(String),
+}
+
+/// The owner's `hive review merge N --by owner`, with the view the command
+/// read: [`merge_pinned`] as the owner, except that a pull request whose
+/// head moved since it was reviewed (or pushed) is not refused. That head
+/// is opened for review (`review.again`) and the owner's yes is kept as a
+/// `review.ask` pinned to it with `after_review`: [`honour_asks`] merges it
+/// once the review of that head hands it over, and drops it when the
+/// review merges it itself, asks for changes, or the head moves again
+/// (the lapse the owner is asked about). Every other gate refuses as before
+/// (TASK-212: `hive review merge 359 --by owner` failed with "the pull
+/// request moved since it was reviewed", so the owner's yes could not get
+/// through).
+pub(crate) fn merge_for_owner(
+    s: &hive_store::Store,
+    project: &Row,
+    number: i64,
+    view: &PrView,
+    actor: &str,
+    now: &str,
+) -> Result<OwnerMerge, String> {
+    let tried = try_merge(s, project, number, Some(view), "", "owner", actor, now);
+    let why = match tried {
+        Tried::Refused(Gate::Moved, why) if !view.head_sha.is_empty() => why,
+        other => {
+            return settle_tried(s, project, number, other, actor, now).map(OwnerMerge::Merged);
+        }
+    };
+    let slug = project.str("slug");
+    let head = view.head_sha.clone();
+    let known = s.conn().ok().and_then(|c| pr_state(&c, &slug, number));
+    let (url, task) = known
+        .as_ref()
+        .map(|(p, _)| (p.url.clone(), p.task.clone()))
+        .unwrap_or_default();
+    let url = if url.is_empty() {
+        view.url.clone()
+    } else {
+        url
+    };
+    // Open the moved head for review, unless Hive already holds it open
+    // at that very head (a refresh it pushed itself).
+    let open_at_head = known
+        .as_ref()
+        .is_some_and(|(p, action)| opens_review(action) && p.sha == head);
+    if !open_at_head {
+        let was = s
+            .conn()
+            .ok()
+            .and_then(|c| seen_head(&c, &slug, number))
+            .map(|h| h.sha)
+            .unwrap_or_default();
+        event(
+            s,
+            now,
+            ACTOR,
+            AGAIN_ACTION,
+            &slug,
+            json!({"project": slug, "number": number, "url": url,
+                "head_sha": head, "was": was, "note": why, "owner_merge": true}),
+        );
+    }
+    let mut detail = json!({
+        "project": slug, "number": number, "action": "merge", "sha": head, AFTER_REVIEW: true,
+    });
+    if !task.is_empty() {
+        detail["task"] = json!(task);
+    }
+    hive_bus::emit(s, actor, hive_tasks::MERGE_ASKED, &slug, detail)
+        .map_err(|e| format!("could not keep the owner's merge of #{number}: {e}"))?;
+    Ok(OwnerMerge::Reviewing(format!(
+        "{why}; Hive merges it for you once the review of {} hands it over",
+        crate::recipe::short(&head, 12)
+    )))
+}
+
+/// Whether the owner's `review.ask` at `seq` was answered: a merge (or a
+/// failed merge) after it. One kept until the review of its head
+/// (`after_review`) also ends at that review's changes verdict, and not at
+/// a review job that ended without a verdict (`review.failed` naming its
+/// `job`): the next review, or the hand-over after the second, answers it.
+fn ask_ended(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+    seq: i64,
+    after_review: bool,
+) -> bool {
+    let sql = if after_review {
+        "SELECT 1 AS one FROM events WHERE subject = ? AND seq > ? AND json_extract(detail, '$.number') = ?
+         AND (action IN ('review.merged', 'review.changes')
+              OR (action = 'review.failed' AND COALESCE(json_extract(detail, '$.job'), '') = ''))
+         LIMIT 1"
+    } else {
+        "SELECT 1 AS one FROM events WHERE subject = ? AND seq > ? AND json_extract(detail, '$.number') = ?
+         AND action IN ('review.merged', 'review.failed') LIMIT 1"
+    };
+    !crate::util::query_rows(q, sql, &[&slug, &seq, &number])
+        .unwrap_or_default()
+        .is_empty()
+}
+
+/// Whether pull request `number` was handed to the owner (`review.owner`)
+/// after the event at `seq`.
+fn handed_over_after(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+    seq: i64,
+) -> bool {
+    !actions_after(q, slug, number, seq, "('review.owner')").is_empty()
 }
 
 /// The head an event of a pull request records: the commit `land.pr`
@@ -1632,7 +1762,8 @@ fn ci_expected(s: &hive_store::Store, project: &Row) -> bool {
 /// the pull request ready. The `review.merged` records the head sha merged
 /// and how many checks reported (`no_checks` when none did although the
 /// project has workflows). The daemon's callers go through
-/// [`merge_viewed`] or [`merge_as_owner`]; the tests call this.
+/// [`merge_for_owner`], [`merge_or_wait`] or [`merge_as_owner`]; the
+/// tests call this.
 #[cfg(test)]
 pub(crate) fn merge(
     s: &hive_store::Store,
@@ -1642,26 +1773,12 @@ pub(crate) fn merge(
     actor: &str,
     now: &str,
 ) -> Result<String, String> {
-    merge_viewed(s, project, number, None, by, actor, now)
+    merge_pinned(s, project, number, None, "", by, actor, now)
 }
 
-/// [`merge`] with the `gh pr view` a caller has just read (`hive review
-/// merge` reads it for its own preconditions): the view is not read twice,
-/// and the gate judges the one given.
-pub(crate) fn merge_viewed(
-    s: &hive_store::Store,
-    project: &Row,
-    number: i64,
-    viewed: Option<&PrView>,
-    by: &str,
-    actor: &str,
-    now: &str,
-) -> Result<String, String> {
-    merge_pinned(s, project, number, viewed, "", by, actor, now)
-}
-
-/// [`merge_viewed`] pinned to `pin`, the commit the owner pressed Merge
-/// for (empty: the head the forge is read at).
+/// [`merge`] with the `gh pr view` a caller has read (or `None`), pinned
+/// to `pin`, the commit the owner pressed Merge for (empty: the head the
+/// forge is read at).
 #[allow(clippy::too_many_arguments)]
 fn merge_pinned(
     s: &hive_store::Store,
@@ -1673,7 +1790,27 @@ fn merge_pinned(
     actor: &str,
     now: &str,
 ) -> Result<String, String> {
-    match try_merge(s, project, number, viewed, pin, by, actor, now) {
+    settle_tried(
+        s,
+        project,
+        number,
+        try_merge(s, project, number, viewed, pin, by, actor, now),
+        actor,
+        now,
+    )
+}
+
+/// A merge attempt as a result: the url when it merged, the words why not
+/// otherwise; a failed `gh pr merge` is recorded as `review.failed`.
+fn settle_tried(
+    s: &hive_store::Store,
+    project: &Row,
+    number: i64,
+    tried: Tried,
+    actor: &str,
+    now: &str,
+) -> Result<String, String> {
+    match tried {
         Tried::Merged(url) => Ok(url),
         Tried::Refused(_, why) | Tried::Unread(why) | Tried::Outrun(why) => Err(why),
         Tried::Failed { url, error } => {
@@ -1725,7 +1862,7 @@ pub(crate) fn forge_head_moved(error: &str) -> bool {
 /// the forge was read at: a forge holding another commit than `pin` is
 /// refused before gh is asked, and a commit pushed between the read and
 /// the merge makes the forge refuse it ([`Tried::Outrun`]). A failure is
-/// returned, not recorded: [`merge_viewed`] records it as `review.failed`,
+/// returned, not recorded: [`merge_pinned`] records it as `review.failed`,
 /// [`merge_or_wait`] may wait instead.
 #[allow(clippy::too_many_arguments)]
 fn try_merge(
@@ -1984,7 +2121,7 @@ pub(crate) fn passing_forge_error(error: &str) -> bool {
         .any(|m| low.contains(m))
 }
 
-/// The reviewer's merge verdict: [`merge_viewed`], except that a verdict
+/// The reviewer's merge verdict: [`merge_pinned`], except that a verdict
 /// the forge cannot honour yet for a passing reason is kept rather than
 /// failed. Checks still running record `review.merge-wait` (`waiting:
 /// checks`) and the pass merges once they pass; a `gh pr merge` (or `gh pr

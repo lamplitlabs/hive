@@ -694,8 +694,19 @@ fn merge(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
     // The owner's merge is refused or failed outright, as the hub's button
     // shows it; a reviewer's verdict waits for running checks or a forge
     // that answered 5xx, and the daemon merges it later.
+    // A head that moved since it was reviewed is reviewed again first and
+    // merged for the owner afterwards (TASK-212).
     let url = if by == "owner" {
-        review::merge_viewed(s, &project, number, Some(&view), &by, &actor, &now).map_err(failed)?
+        match review::merge_for_owner(s, &project, number, &view, &actor, &now).map_err(failed)? {
+            review::OwnerMerge::Merged(url) => url,
+            review::OwnerMerge::Reviewing(words) => {
+                writeln!(
+                    c.out,
+                    "#{number} is reviewed again before it merges: {words}."
+                )?;
+                return Ok(());
+            }
+        }
     } else {
         match review::merge_or_wait(s, &project, number, Some(&view), &by, &actor, &now)
             .map_err(failed)?
@@ -1188,6 +1199,147 @@ mod tests {
         let (_, err, code) = invoke(&s, "review", "proj", &["merge", "7"]);
         assert_eq!(code, 2, "{err}");
         assert!(err.contains("already has a verdict"), "{err}");
+    }
+
+    /// TASK-212: `hive review merge 359 --by owner` failed with "the pull
+    /// request moved since it was reviewed", so the owner's yes could not
+    /// get through. The owner's merge of a moved pull request now opens the
+    /// new head for review and keeps the yes: the daemon does not merge
+    /// before that review, and merges for the owner once it hands the pull
+    /// request over.
+    #[test]
+    fn the_owners_merge_of_a_moved_pull_request_is_reviewed_again_then_merged() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "task", "TASK-001", "JOB-a");
+        // Reviewed at abc123, then a new commit reached it.
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            "review.queued",
+            "proj",
+            json!({"project": "proj", "number": 7, "job": "JOB-r1", "kind": "task", "reasons": [], "sha": "abc123"}),
+        );
+        let mut moved: Value = serde_json::from_str(&view_json(
+            7,
+            "hive/task/TASK-001",
+            &[("src/a.rs", 5, 2)],
+            "OPEN",
+        ))
+        .unwrap();
+        moved["headRefOid"] = json!("def456def456def456");
+        std::fs::write(&view, moved.to_string()).unwrap();
+
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "7", "--by", "owner"]);
+        assert_eq!(code, 0, "the owner's merge goes through: {out} {err}");
+        assert!(out.contains("reviewed again before it merges"), "{out}");
+        assert!(
+            !calls(&log).iter().any(|c| c.starts_with("pr merge")),
+            "nothing merged before the review of the new head: {:?}",
+            calls(&log)
+        );
+        assert!(events(&s, "review.failed").is_empty());
+        let again = events(&s, "review.again");
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0]["head_sha"], "def456def456def456");
+        let asks = events(&s, "review.ask");
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0]["sha"], "def456def456def456");
+        assert_eq!(asks[0]["after_review"], true);
+        assert_eq!(asks[0]["task"], "TASK-001");
+
+        // The daemon's pass queues the review of the new head and keeps the
+        // owner's yes until that review is done.
+        let lines = review::tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 queued for review")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            events(&s, "review.queued").last().unwrap()["sha"],
+            "def456def456def456"
+        );
+        assert!(events(&s, "review.merged").is_empty(), "{lines:?}");
+
+        // The review hands it over (the owner's rule, or a reviewer that
+        // failed twice): the owner's yes merges it, at the reviewed head.
+        let (out, err, code) = invoke(
+            &s,
+            "review",
+            "proj",
+            &["owner", "7", "--note", "for the owner"],
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        let lines = review::tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 merged for the owner")),
+            "{lines:?}"
+        );
+        let merged = events(&s, "review.merged");
+        assert_eq!(merged.len(), 1, "{lines:?}");
+        assert_eq!(merged[0]["by"], "owner");
+        assert_eq!(
+            calls(&log)
+                .iter()
+                .filter(|c| c.starts_with("pr merge"))
+                .count(),
+            1
+        );
+    }
+
+    /// The owner's yes kept for the review of a moved head ends at that
+    /// review's changes verdict: the fix is a new head, and a hand-over
+    /// after it does not merge on the old yes.
+    #[test]
+    fn the_owners_merge_kept_for_a_review_ends_at_its_changes_verdict() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "task", "TASK-001", "JOB-a");
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            "review.queued",
+            "proj",
+            json!({"project": "proj", "number": 7, "job": "JOB-r1", "kind": "task", "reasons": [], "sha": "abc123"}),
+        );
+        let mut moved: Value = serde_json::from_str(&view_json(
+            7,
+            "hive/task/TASK-001",
+            &[("src/a.rs", 5, 2)],
+            "OPEN",
+        ))
+        .unwrap();
+        moved["headRefOid"] = json!("def456def456def456");
+        std::fs::write(&view, moved.to_string()).unwrap();
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "7", "--by", "owner"]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert_eq!(events(&s, "review.ask").len(), 1);
+
+        for action in ["review.changes", "review.owner"] {
+            crate::util::event_at(
+                &s.conn().unwrap(),
+                TEST_NOW,
+                "reviewer",
+                action,
+                "proj",
+                json!({"project": "proj", "number": 7, "note": "fix the test"}),
+            );
+        }
+        let lines = review::tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+        assert!(
+            !lines.iter().any(|l| l.contains("merged for the owner")),
+            "{lines:?}"
+        );
+        assert!(events(&s, "review.merged").is_empty());
+        assert!(!calls(&log).iter().any(|c| c.starts_with("pr merge")));
     }
 
     /// TASK-147: one verdict per push binds the reviewer only. After the
