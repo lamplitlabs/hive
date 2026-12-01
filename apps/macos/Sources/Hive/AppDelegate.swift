@@ -24,6 +24,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var snapshotTaken = false
     /// `-Commands` not yet started: their clock starts with the first page.
     private var pendingCommands: [(at: Double, command: String)] = []
+    /// Keeps Hive.app itself current (docs/mac-app.md, "Keeping the app current").
+    private(set) lazy var updater = AppUpdater(hooks: .init(
+        stored: { [unowned self] in self.stored($0) },
+        store: { [unowned self] value, key in self.store(value, forKey: key) },
+        say: { [unowned self] line, button, action in self.windows.forEach { $0.showToast(line, button: button, action: action) } },
+        tell: { [unowned self] title, detail in self.tell(title, detail, window: NSApp.keyWindow) },
+        argument: { UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[$0] as? String },
+        ephemeral: ephemeral
+    ))
 
     // MARK: - Lifecycle
 
@@ -62,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         scheduleTestQuit()
         showJoinIfAsked()
         setUpHiveIfAsked()
+        updater.start()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -438,8 +448,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(showConsoleLog(_:)):
             return true
+        case #selector(updateApp(_:)):
+            item.title = updater.menuTitle
+            return !updater.busy
+        case #selector(toggleAppUpdateCheck(_:)):
+            item.state = updater.automatic ? .on : .off
+            return true
         default:
             return true
+        }
+    }
+
+    /// Hive > Update Hive.app… (Check for Hive.app Update… until a newer one is known).
+    @objc func updateApp(_ sender: Any?) {
+        updater.menuChosen()
+    }
+
+    /// Hive > Check for App Updates Automatically: the daily look, on or off.
+    @objc func toggleAppUpdateCheck(_ sender: Any?) {
+        updater.automatic.toggle()
+    }
+
+    /// Hive > Keep Hive Running…: the console's own third setup step (Get
+    /// started), which previews and installs the launchd service (ADR-038).
+    @objc func keepHiveRunning(_ sender: Any?) {
+        let target = windows.first(where: { $0.window?.isKeyWindow == true }) ?? windows.first
+        if let target {
+            target.showWindow(nil)
+            target.navigate(to: "/get-started/")
+        } else {
+            openWindow(path: "/get-started/")
+        }
+    }
+
+    /// Hive > Add hive to the Terminal…: one line in the login profile of the
+    /// owner's shell, on their yes, so `hive` works when typed (docs/mac-app.md
+    /// "First launch"). Says so when the terminal finds hive already.
+    @objc func addHiveToPath(_ sender: Any?) {
+        let window = NSApp.keyWindow
+        let shell = ProcessInfo.processInfo.environment["SHELL"]
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let bin = supervisor.setup.binary.deletingLastPathComponent()
+        let profile = ShellPath.profile(shell: shell, home: home)
+        let line = ShellPath.line(shell: shell, bin: bin, home: home)
+        Task { @MainActor in
+            let loginPath = await LoginShell.path(shell: shell)
+            if ShellPath.present(bin: bin, loginPath: loginPath, profile: profile, home: home) {
+                self.tell("The Terminal finds hive already", "\(bin.path) is on your shell's PATH, or \(profile.path) puts it there.", window: window)
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Add hive to the Terminal?"
+            alert.informativeText = "Hive adds this line to the end of \(profile.path), so a new terminal window runs hive when you type it:\n\n\(line)\n\nThe app itself does not need it."
+            alert.addButton(withTitle: "Add the Line")
+            alert.addButton(withTitle: "Cancel")
+            let chosen: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+                guard response == .alertFirstButtonReturn else { return }
+                if let why = ShellPath.add(shell: shell, bin: bin, home: home) {
+                    self.tell("Hive could not add the line", why, window: window)
+                } else {
+                    self.tell("hive is on the Terminal's PATH", "Open a new terminal window and type hive.", window: window)
+                }
+            }
+            if let window { alert.beginSheetModal(for: window) { chosen($0) } } else { chosen(alert.runModal()) }
         }
     }
 
@@ -506,6 +577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// the app without a screen recording permission.
     func pageFinished(in window: ConsoleWindowController) {
         startTestCommands()
+        updater.pageFinished()
         guard !snapshotTaken, let path = defaults.string(forKey: "SnapshotPath"), window === windows.first else { return }
         snapshotTaken = true
         let delay = defaults.double(forKey: "SnapshotDelay")
@@ -583,6 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // A web page in the browser panel, or the panel away without one.
             if let target = URL(string: argument), target.host != nil { window.showBeside(target) } else { window.toggleBeside(nil) }
         case "snapshot": writeSnapshot(of: window, to: argument, quitAfter: false)
+        case "menusnapshot": snapshotAppMenu(to: argument, over: window)
         case "click", "rightclick":
             // A real mouse click through AppKit's hit testing, at points from
             // the top left of the window's content; a right-click opens the
@@ -650,6 +723,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case "quit": NSApp.terminate(nil)
         default: log.error("test hook: unknown command \(verb, privacy: .public)")
         }
+    }
+
+    /// The Hive menu as it opens, drawn into a PNG (a test hook, for the
+    /// pictures of a change to it): the menu pops up over the window, its own
+    /// window draws itself into a bitmap, and the menu closes again. Like the
+    /// window's snapshot, this needs no screen recording permission.
+    private func snapshotAppMenu(to path: String, over window: ConsoleWindowController) {
+        guard let menu = NSApp.mainMenu?.items.first?.submenu, let view = window.window?.contentView else { return }
+        let log = self.log
+        let timer = Timer(timeInterval: 0.8, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                let shown = NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Menu") }
+                if let drawn = shown?.contentView?.superview ?? shown?.contentView,
+                   let rep = drawn.bitmapImageRepForCachingDisplay(in: drawn.bounds) {
+                    drawn.cacheDisplay(in: drawn.bounds, to: rep)
+                    if let png = rep.representation(using: .png, properties: [:]), (try? png.write(to: URL(fileURLWithPath: path))) != nil {
+                        log.notice("menu snapshot written to \(path, privacy: .public)")
+                    } else {
+                        log.error("menu snapshot failed: could not write \(path, privacy: .public)")
+                    }
+                } else {
+                    log.error("menu snapshot failed: the menu did not open")
+                }
+                NSApp.mainMenu?.items.first?.submenu?.cancelTracking()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        menu.popUp(positioning: nil, at: NSPoint(x: 24, y: view.bounds.height - 40), in: view)
     }
 
     private func writeSnapshot(of window: ConsoleWindowController, to path: String, quitAfter: Bool? = nil) {

@@ -244,4 +244,112 @@ for shot in tasks back; do
   size=$(wc -c < "$scratch/$shot.png" 2>/dev/null || echo 0)
   [ "$size" -gt 20000 ] || fail "$shot.png is missing or blank ($size bytes)"
 done
+
+# The app keeps itself current (docs/mac-app.md "Keeping the app current"):
+# a copy of the app, made 0.0.1, runs from an Applications folder of the
+# scratch as a pretend user (HOME and CFFIXED_USER_HOME name an empty folder)
+# against the mock on the free port, so neither ~/.hive nor port 8765 is
+# touched. Its releases are a folder laid out as GitHub serves them
+# (-AppReleaseBase), whose newest release carries a Hive.dmg of 0.0.2 signed
+# as build.sh signs the app. The first run must find it and say the quiet
+# line; the second presses Update (-AppUpdateInstall YES) and must leave
+# 0.0.2 in place, opened again, with the old app removed by its next launch.
+update_app() {
+  upd="$scratch/update"
+  uhome="$upd/home"
+  mkdir -p "$uhome" "$upd/Applications" "$upd/build"
+  version_as() { # app version
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $2" "$1/Contents/Info.plist"
+    codesign --force --sign - --identifier "$bundle_id" --requirements "=designated => identifier \"$bundle_id\"" \
+      --options runtime --entitlements "$here/Resources/Hive.entitlements" "$1" 2>/dev/null ||
+      fail "update: could not sign $1 again"
+  }
+  ditto "$app" "$upd/Applications/Hive.app"
+  version_as "$upd/Applications/Hive.app" 0.0.1
+  ditto "$app" "$upd/build/Hive.app"
+  version_as "$upd/build/Hive.app" 0.0.2
+  releases="$upd/releases"
+  mkdir -p "$releases/download/v0.0.2" "$releases/latest/download"
+  hdiutil create -quiet -srcfolder "$upd/build/Hive.app" -volname Hive -format UDZO -ov "$releases/download/v0.0.2/Hive.dmg" ||
+    fail "update: hdiutil could not make the release's Hive.dmg"
+  rm -rf "$upd/build"
+  {
+    printf '%s  hive-v0.0.2-aarch64-apple-darwin.tar.gz\n' "$(printf a | shasum -a 256 | cut -d ' ' -f 1)"
+    printf '%s  Hive.dmg\n' "$(shasum -a 256 < "$releases/download/v0.0.2/Hive.dmg" | cut -d ' ' -f 1)"
+  } > "$releases/latest/download/SHA256SUMS"
+  cp "$releases/latest/download/SHA256SUMS" "$releases/download/v0.0.2/"
+
+  run_copy() { # name extra-arguments...
+    name=$1; shift
+    env -i HOME="$uhome" CFFIXED_USER_HOME="$uhome" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/zsh \
+      PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$upd/" LANG=en_US.UTF-8 \
+      "$upd/Applications/Hive.app/Contents/MacOS/Hive" -EphemeralRun YES -HubURL "$console" \
+      -AppReleaseBase "$releases" "$@" >/dev/null 2>&1 &
+    pid=$!
+    note "update: $name started (pid $pid)"
+  }
+  wait_gone() { # pid what
+    i=0
+    while kill -0 "$1" 2>/dev/null; do
+      i=$((i + 1)); [ $i -lt 180 ] || fail "update: $2 did not quit"; sleep 0.5
+    done
+  }
+
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  run_copy "the look" -QuitAfter 30 \
+    -Commands "1:snapshot $scratch/update-line.png;3:menusnapshot $scratch/update-menu.png;5:quit"
+  wait_gone "$pid" "the app that looked"
+  wait "$pid" 2>/dev/null || true
+  pid=""
+  wait_logged "test hook: quit" 10 || true
+  /usr/bin/log show --start "$since" --predicate "$subsystem" --style compact > "$scratch/update-look.log" 2>/dev/null || true
+  cp "$scratch/update-look.log" "$scratch/remaining.log"
+  expect_prefix "launched: Hive.app 0.0.1 (pid "
+  expect "app update: found v0.0.2 (running 0.0.1)"
+  expect "app update: said Hive.app 0.0.2 is out (this is 0.0.1)."
+  expect "menu snapshot written to $scratch/update-menu.png"
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$upd/Applications/Hive.app/Contents/Info.plist")" = 0.0.1 ] ||
+    fail "update: the app changed without being asked"
+
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  run_copy "the update" -QuitAfter 40 -AppUpdateInstall YES
+  wait_gone "$pid" "the app that updated"
+  wait "$pid" 2>/dev/null || true
+  pid=""
+  # The new app is not this script's child: find it in the log, wait for it.
+  i=0
+  until /usr/bin/log show --start "$since" --predicate "$subsystem" --style compact 2>/dev/null | grep -q 'launched: Hive.app 0.0.2 (pid'; do
+    i=$((i + 1)); [ $i -lt 30 ] || fail "update: the new app was never opened"; sleep 1
+  done
+  newpid=$(/usr/bin/log show --start "$since" --predicate "$subsystem" --style compact 2>/dev/null |
+    grep -o 'launched: Hive.app 0.0.2 (pid [0-9]*' | head -1 | sed 's/.*pid //')
+  pid=$newpid
+  wait_gone "$newpid" "the new app"
+  pid=""
+  /usr/bin/log show --start "$since" --predicate "$subsystem" --style compact > "$scratch/update-install.log" 2>/dev/null || true
+  cp "$scratch/update-install.log" "$scratch/remaining.log"
+  expect "app update: found v0.0.2 (running 0.0.1)"
+  expect "test hook: Update Hive.app"
+  expect_prefix "app update: installed 0.0.2 at "
+  expect "app update: relaunching"
+  expect "launched: Hive.app 0.0.2 (pid $newpid)"
+  expect_prefix "app update: removed .Hive.app.update-"
+  expect "app update: up to date (v0.0.2, running 0.0.2)"
+  placed="$upd/Applications/Hive.app"
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$placed/Contents/Info.plist")" = 0.0.2 ] ||
+    fail "update: Applications/Hive.app is not 0.0.2"
+  codesign --verify --strict "$placed" || fail "update: the app put in place does not pass codesign --verify"
+  say "  ok: Hive.app 0.0.2 is in place, signed as the app it replaced"
+  leftover=$(find "$upd/Applications" -maxdepth 1 -name '.Hive.app.update-*' | head -1)
+  [ -z "$leftover" ] || fail "update: $leftover was left beside the app"
+  [ ! -e "$uhome/.hive" ] || fail "update: the pretend home got a .hive"
+  say "  ok: nothing left beside it, no ~/.hive written"
+  rm -rf "$upd/Applications" "$releases"
+}
+say "== the app updates itself from a release in a folder"
+update_app
+for shot in update-line update-menu; do
+  size=$(wc -c < "$scratch/$shot.png" 2>/dev/null || echo 0)
+  [ "$size" -gt 5000 ] || fail "$shot.png is missing or blank ($size bytes)"
+done
 say "Hive.app check passed (snapshots in $scratch)"
