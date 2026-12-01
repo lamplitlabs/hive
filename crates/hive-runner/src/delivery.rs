@@ -1880,6 +1880,7 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             cb.conversation(),
             next,
             None,
+            &Given::default(),
             now,
         ) {
             Ok(d) => lines.push(d.line),
@@ -2544,6 +2545,10 @@ struct Work<'a> {
     /// The tip the push expects to find on the remote, when it is known to
     /// differ from what `open` recorded; else the recorded tip is the lease.
     lease: Option<String>,
+    /// Write the title and body again on a pull request found open, so
+    /// they describe the whole branch as it is pushed now (a proposed
+    /// branch's; the other kinds keep what they opened with).
+    rewrite: bool,
 }
 
 /// A pull request opened or updated, and the log line saying so.
@@ -2636,6 +2641,24 @@ fn deliver_work(
             }
         },
     };
+    // A proposed branch's pull request is described again with every push:
+    // the title and body name the whole branch, not what it held when it
+    // opened. A forge that refuses the edit does not undo the push; the
+    // line says so.
+    let mut described = String::new();
+    if !opened
+        && work.rewrite
+        && let Err(why) = crate::landing_pr::edit_pull_request(
+            s,
+            &root,
+            &up.repo,
+            number,
+            &work.title,
+            &work.body,
+        )
+    {
+        described = format!(" (title and body not written again: {why})");
+    }
     let mut detail = json!({"project": slug, "kind": work.kind, "number": number, "url": url,
         "head": work.head, "base": work.base.branch, "remote": up.remote, "from": from, "to": work.sha,
         "jobs": work.jobs, "commits": commits, "opened": opened, "title": work.title});
@@ -2661,7 +2684,7 @@ fn deliver_work(
         url: url.clone(),
         opened,
         line: format!(
-            "{} pr {slug} {what}: #{number} {}{on} {url}",
+            "{} pr {slug} {what}: #{number} {}{on} {url}{described}",
             work.kind,
             if opened { "opened" } else { "updated" }
         ),
@@ -2931,6 +2954,7 @@ fn deliver_task(
         base: base.clone(),
         open: rt.open.clone(),
         lease,
+        rewrite: false,
     };
     if let Some((there, true)) = &retry {
         // Nothing to build and nothing to push: the pull request is what
@@ -3962,6 +3986,7 @@ fn deliver_job(
                 _ => None,
             },
             lease: None,
+            rewrite: false,
         },
         now,
     )
@@ -4091,6 +4116,7 @@ fn deliver_proposed(
     conversation: Option<String>,
     next: Next,
     top: Option<&Value>,
+    given: &Given,
     now: &str,
 ) -> Result<Delivered, String> {
     let root = project.str("path");
@@ -4102,39 +4128,20 @@ fn deliver_proposed(
     };
     let (base, sha) = stacked_tip(s, &root, up, branch, sha, &next, top)?;
     let sha = sha.as_str();
-    let subject = crate::util::git_timeout(
-        &root,
-        Duration::from_secs(10),
-        &["log", "-1", "--format=%s", sha],
-    )
-    .stdout
-    .trim()
-    .to_string();
-    let title = if subject.is_empty() {
-        branch.to_string()
-    } else {
-        subject
+    let open_number = match &next {
+        Next::Update(d) => Some(number_of(d)),
+        _ => None,
     };
-    let log = crate::util::git_timeout(
+    let (title, body) = proposal_text(
+        s,
+        &project.str("slug"),
         &root,
-        Duration::from_secs(30),
-        &[
-            "log",
-            "--format=- %h %s",
-            &format!("refs/heads/{def}..{sha}"),
-        ],
-    )
-    .stdout;
-    let mut body = match &conversation {
-        Some(id) => format!("Proposed from conversation {id} on branch `{branch}`.\n\n"),
-        None => format!("Branch `{branch}` proposed by hand with `hive land --branch`.\n\n"),
-    };
-    if !log.trim().is_empty() {
-        body.push_str("Commits:\n");
-        body.push_str(&crate::util::trunc(log.trim_end(), 4000));
-        body.push_str("\n\n");
-    }
-    body.push_str("The Hive reviewer reviews this pull request.\n");
+        &def,
+        branch,
+        sha,
+        conversation.as_deref(),
+        &given_for(s, &project.str("slug"), branch, given, open_number),
+    );
     let mut ids = Vec::new();
     if let Some(id) = &conversation {
         ids.push(("conversation", id.clone()));
@@ -4149,7 +4156,7 @@ fn deliver_proposed(
             .into_iter()
             .collect()
     };
-    deliver_work(
+    let d = deliver_work(
         s,
         project,
         up,
@@ -4168,10 +4175,205 @@ fn deliver_proposed(
                 _ => None,
             },
             lease: None,
+            rewrite: true,
         },
         now,
     )
-    .map_err(|why| why.note)
+    .map_err(|why| why.note)?;
+    if !given.is_empty() {
+        remember_given(s, &project.str("slug"), branch, d.number, given);
+    }
+    Ok(d)
+}
+
+/// A proposed pull request's title and description as given by hand:
+/// `hive land --branch B --title T --body-file F`. Either wins over the
+/// session's report.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Given {
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
+
+impl Given {
+    fn is_empty(&self) -> bool {
+        self.title.trim().is_empty() && self.body.trim().is_empty()
+    }
+}
+
+/// The `meta` key holding what was given by hand for `branch`'s pull
+/// request, so a later push (the daemon's, or `hive land --branch` without
+/// the flags) describes it the same way.
+fn given_key(slug: &str, branch: &str) -> String {
+    format!("land.given:{slug}:{branch}")
+}
+
+fn remember_given(s: &hive_store::Store, slug: &str, branch: &str, number: i64, given: &Given) {
+    if number <= 0 {
+        return;
+    }
+    let v = json!({"number": number, "title": given.title, "body": given.body});
+    let _ = s.set_meta(&given_key(slug, branch), &v.to_string());
+}
+
+/// What describes the pull request: what this call was given, field by
+/// field, else what an earlier call gave for the same pull request (open
+/// as `open_number`). A pull request opened since starts from nothing.
+fn given_for(
+    s: &hive_store::Store,
+    slug: &str,
+    branch: &str,
+    given: &Given,
+    open_number: Option<i64>,
+) -> Given {
+    let mut out = given.clone();
+    let Some(number) = open_number.filter(|n| *n > 0) else {
+        return out;
+    };
+    let (text, found) = s.meta(&given_key(slug, branch)).unwrap_or_default();
+    if !found {
+        return out;
+    }
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if v.get("number").and_then(Value::as_i64) != Some(number) {
+        return out;
+    }
+    if out.title.trim().is_empty() {
+        out.title = field_of(&v, "title");
+    }
+    if out.body.trim().is_empty() {
+        out.body = field_of(&v, "body");
+    }
+    out
+}
+
+/// The session's before/after report (`report.json` in its artifacts
+/// folder) when it is about this branch's work now: not written before the
+/// branch's last pull request merged or closed. One older than that is the
+/// report of work delivered already, and would title the new pull request
+/// with it.
+fn session_report(
+    s: &hive_store::Store,
+    slug: &str,
+    branch: &str,
+    conversation: &str,
+) -> Option<hive_harness::report::Manifest> {
+    let dir = hive_harness::conversation::artifacts_dir(&s.home, conversation);
+    let m = hive_harness::report::read_manifest(&dir).ok().flatten()?;
+    let written: chrono::DateTime<chrono::Utc> =
+        std::fs::metadata(dir.join(hive_harness::report::MANIFEST))
+            .and_then(|md| md.modified())
+            .ok()?
+            .into();
+    let conn = s.conn().ok()?;
+    let settled = last_events(&conn, slug, "head", branch, false, 20)
+        .ok()?
+        .into_iter()
+        .find(|(action, _, _)| action != "land.pr")
+        .and_then(|(_, _, at)| chrono::DateTime::parse_from_rfc3339(&at).ok());
+    match settled {
+        Some(at) if written < at => None,
+        _ => Some(m),
+    }
+}
+
+/// A proposed branch's pull request title and body. The title is the one
+/// given by hand (`--title`), else the session report's title, else the
+/// last commit's subject, else the branch. The body opens with the text
+/// given by hand (`--body-file`), else the report's summary, checks and
+/// notes, then says who proposed the branch and lists every commit it adds
+/// over `def`, so the description covers the whole branch as pushed now.
+#[allow(clippy::too_many_arguments)]
+fn proposal_text(
+    s: &hive_store::Store,
+    slug: &str,
+    root: &str,
+    def: &str,
+    branch: &str,
+    sha: &str,
+    conversation: Option<&str>,
+    given: &Given,
+) -> (String, String) {
+    let report = conversation.and_then(|id| session_report(s, slug, branch, id));
+    let subject = crate::util::git_timeout(
+        root,
+        Duration::from_secs(10),
+        &["log", "-1", "--format=%s", sha],
+    )
+    .stdout
+    .trim()
+    .to_string();
+    let report_title = report
+        .as_ref()
+        .map(|m| m.title.trim().to_string())
+        .unwrap_or_default();
+    let title = [
+        given.title.trim(),
+        report_title.as_str(),
+        subject.as_str(),
+        branch,
+    ]
+    .into_iter()
+    .find(|t| !t.is_empty())
+    .unwrap_or(branch)
+    .lines()
+    .next()
+    .unwrap_or(branch)
+    .to_string();
+    let log = crate::util::git_timeout(
+        root,
+        Duration::from_secs(30),
+        &[
+            "log",
+            "--format=- %h %s",
+            &format!("refs/heads/{def}..{sha}"),
+        ],
+    )
+    .stdout;
+    let mut body = String::new();
+    if !given.body.trim().is_empty() {
+        body.push_str(&crate::util::trunc(given.body.trim(), 6000));
+        body.push_str("\n\n");
+    } else if let Some(m) = &report {
+        body.push_str(&report_text(m));
+    }
+    body.push_str(&match conversation {
+        Some(id) => format!("Proposed from conversation {id} on branch `{branch}`.\n\n"),
+        None => format!("Branch `{branch}` proposed by hand with `hive land --branch`.\n\n"),
+    });
+    if !log.trim().is_empty() {
+        body.push_str("Commits:\n");
+        body.push_str(&crate::util::trunc(log.trim_end(), 4000));
+        body.push_str("\n\n");
+    }
+    body.push_str("The Hive reviewer reviews this pull request.\n");
+    (title, body)
+}
+
+/// A report's summary, checks and notes as the head of a pull request's
+/// body; empty parts are left out.
+fn report_text(m: &hive_harness::report::Manifest) -> String {
+    let mut out = String::new();
+    if !m.summary.trim().is_empty() {
+        out.push_str(&crate::util::trunc(m.summary.trim(), 4000));
+        out.push_str("\n\n");
+    }
+    for (head, lines) in [("Checks", &m.checks), ("Notes", &m.notes)] {
+        let lines: Vec<&str> = lines
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("{head}:\n"));
+        for l in lines {
+            out.push_str(&format!("- {}\n", crate::util::trunc(l, 500)));
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// The finished job whose branch `branch` is, if any.
@@ -4191,10 +4393,24 @@ fn job_of_branch(s: &hive_store::Store, slug: &str, branch: &str) -> Option<Stri
 /// `hive land --branch B`: pushes the branch and opens its pull request
 /// (or pushes the new commits to the one open). The project needs an
 /// upstream; the caller lands locally when it has none.
+#[cfg(test)]
 pub(crate) fn propose_branch(
     s: &hive_store::Store,
     project: &Row,
     branch: &str,
+    now: &str,
+) -> Result<Delivered, String> {
+    propose_branch_with(s, project, branch, &Given::default(), now)
+}
+
+/// [`propose_branch`] with a title and body given by hand (`hive land
+/// --branch B --title T --body-file F`): they win over the session's report
+/// and are kept for the later pushes to the same pull request.
+pub(crate) fn propose_branch_with(
+    s: &hive_store::Store,
+    project: &Row,
+    branch: &str,
+    given: &Given,
     now: &str,
 ) -> Result<Delivered, String> {
     let slug = project.str("slug");
@@ -4247,17 +4463,39 @@ pub(crate) fn propose_branch(
     drop(conn);
     if next == Next::Nothing {
         let conn = s.conn().map_err(|e| e.to_string())?;
-        let d = last_event(&conn, &slug, "head", branch, false)?
-            .map(|(_, d)| d)
-            .unwrap_or(Value::Null);
+        let last = last_event(&conn, &slug, "head", branch, false)?;
+        drop(conn);
+        let d = last.as_ref().map(|(_, d)| d.clone()).unwrap_or(Value::Null);
+        let mut line = format!(
+            "{slug}: {branch} is delivered at {} already",
+            crate::recipe::short(&sha, 12)
+        );
+        // Nothing new to push, but a title or body given by hand describes
+        // the pull request still open from now on.
+        if !given.is_empty()
+            && let Some(("land.pr", open)) = last.as_ref().map(|(a, d)| (a.as_str(), d))
+        {
+            let number = number_of(open);
+            let (title, body) = proposal_text(
+                s,
+                &slug,
+                &root,
+                &def,
+                branch,
+                &field_of(open, "to"),
+                conversation.as_deref(),
+                &given_for(s, &slug, branch, given, Some(number)),
+            );
+            crate::landing_pr::edit_pull_request(s, &root, &up.repo, number, &title, &body)
+                .map_err(|why| format!("#{number}: title and body not written: {why}"))?;
+            remember_given(s, &slug, branch, number, given);
+            line.push_str(&format!("; #{number} title and body written again"));
+        }
         return Ok(Delivered {
             number: number_of(&d),
             url: field_of(&d, "url"),
             opened: false,
-            line: format!(
-                "{slug}: {branch} is delivered at {} already",
-                crate::recipe::short(&sha, 12)
-            ),
+            line,
         });
     }
     let mut d = deliver_proposed(
@@ -4269,6 +4507,7 @@ pub(crate) fn propose_branch(
         conversation,
         next,
         top.as_ref(),
+        given,
         now,
     )?;
     if let Some((_, note)) = replayed {
@@ -4447,6 +4686,7 @@ pub(crate) fn deliver_experiment(
             base,
             open,
             lease: None,
+            rewrite: false,
         },
         now,
     )
@@ -12524,6 +12764,283 @@ exit 0
                 .unwrap_err()
                 .contains("is not in")
         );
+    }
+
+    /// One commit on `branch` with the subject `msg` (the fixture's
+    /// `commit_on` writes the same subject every time).
+    fn commit_said(repo: &str, branch: &str, file: &str, msg: &str) -> String {
+        let head = run(repo, &["git", "rev-parse", "--abbrev-ref", "HEAD"])
+            .trim()
+            .to_string();
+        run(repo, &["git", "checkout", "-q", branch]);
+        std::fs::write(std::path::Path::new(repo).join(file), format!("{msg}\n")).unwrap();
+        run(repo, &["git", "add", "-A"]);
+        let out = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", msg])
+            .current_dir(repo)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@x")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@x")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .expect("git commit");
+        assert!(
+            out.status.success(),
+            "git commit: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        run(repo, &["git", "checkout", "-q", &head]);
+        ref_of(repo, &format!("refs/heads/{branch}"))
+    }
+
+    /// Writes `report.json` into session `id`'s artifacts folder.
+    fn write_report(s: &hive_store::Store, id: &str, m: &hive_harness::report::Manifest) {
+        let dir = hive_harness::conversation::artifacts_dir(&s.home, id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(hive_harness::report::MANIFEST),
+            serde_json::to_string(m).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn release_report() -> hive_harness::report::Manifest {
+        hive_harness::report::Manifest {
+            title: "Hive for Mac: release, app, console and site".into(),
+            summary: "The release workflows build the Mac app and the site offers it.".into(),
+            checks: vec!["sh scripts/verify-check.sh ok".into()],
+            status: "On the session branch.".into(),
+            notes: vec!["The console names the Mac app in Settings.".into()],
+            ..Default::default()
+        }
+    }
+
+    /// TASK-213: a session's branch of three commits with a report.json in
+    /// its artifacts folder opens with the report's title, and the body
+    /// holds the report's summary, checks and notes above every commit. A
+    /// second `hive land --branch` after a new commit writes title and
+    /// body again, so the new commit is listed.
+    #[test]
+    fn a_session_pull_request_is_titled_and_described_by_its_report() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        seed_conversation(&s, "rep1", &repo);
+        let branch = "hive/chat-rep1";
+        run(&repo, &["git", "branch", branch, "main"]);
+        let mut subjects = Vec::new();
+        for (file, msg) in [
+            ("release.txt", "release: build the Mac app"),
+            ("app.txt", "mac: the app opens the console"),
+            ("site.txt", "site: the install page offers Hive for Mac"),
+        ] {
+            let tip = commit_said(&repo, branch, file, msg);
+            subjects.push((crate::recipe::short(&tip, 7).to_string(), msg));
+        }
+        write_report(&s, "rep1", &release_report());
+
+        let d = propose_branch(&s, &proj, branch, TEST_NOW).unwrap();
+        assert_eq!((d.number, d.opened), (7, true), "{}", d.line);
+        assert_eq!(
+            gh.title_of(7),
+            "Hive for Mac: release, app, console and site"
+        );
+        let body = gh.body_of(7);
+        assert!(
+            body.starts_with("The release workflows build the Mac app and the site offers it."),
+            "{body}"
+        );
+        assert!(
+            body.contains("Checks:\n- sh scripts/verify-check.sh ok\n"),
+            "{body}"
+        );
+        assert!(
+            body.contains("Notes:\n- The console names the Mac app in Settings.\n"),
+            "{body}"
+        );
+        for (short, msg) in &subjects {
+            assert!(body.contains(&format!("- {short} {msg}")), "{body}");
+        }
+        assert!(
+            body.find("The release workflows").unwrap() < body.find("Commits:").unwrap(),
+            "the report comes above the commits: {body}"
+        );
+        assert_eq!(
+            last_detail(&s, "land.pr")["title"],
+            "Hive for Mac: release, app, console and site"
+        );
+
+        // Two more commits and a new report title: the open pull request is
+        // updated and described again, every commit listed.
+        commit_said(&repo, branch, "console.txt", "console: a Mac app row");
+        let tip = commit_said(&repo, branch, "fix.txt", "release: sign the app");
+        let mut m = release_report();
+        m.title = "Hive for Mac, signed".into();
+        write_report(&s, "rep1", &m);
+        let again = propose_branch(&s, &proj, branch, TEST_NOW).unwrap();
+        assert_eq!((again.number, again.opened), (7, false), "{}", again.line);
+        assert!(again.line.contains("#7 updated"), "{}", again.line);
+        assert!(
+            gh.calls().contains(&"pr edit 7".to_string()),
+            "{:?}",
+            gh.calls()
+        );
+        assert_eq!(gh.title_of(7), "Hive for Mac, signed");
+        let body = gh.body_of(7);
+        assert!(
+            body.contains(&format!(
+                "- {} release: sign the app",
+                crate::recipe::short(&tip, 7)
+            )),
+            "{body}"
+        );
+        assert!(body.contains("console: a Mac app row"), "{body}");
+        for (short, msg) in &subjects {
+            assert!(body.contains(&format!("- {short} {msg}")), "{body}");
+        }
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{branch}")), tip);
+    }
+
+    /// TASK-213: without a report and without `--title` a proposed branch
+    /// is titled with its last commit's subject, as before; a second land
+    /// after a new commit edits title and body to the new last subject and
+    /// lists the new commit.
+    #[test]
+    fn a_proposed_branch_without_a_report_is_titled_by_its_last_commit() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        seed_conversation(&s, "norep", &repo);
+        let branch = "hive/chat-norep";
+        run(&repo, &["git", "branch", branch, "main"]);
+        commit_said(&repo, branch, "a.txt", "first part");
+        commit_said(&repo, branch, "b.txt", "second part");
+        let d = propose_branch(&s, &proj, branch, TEST_NOW).unwrap();
+        assert!(d.opened, "{}", d.line);
+        assert_eq!(gh.title_of(7), "second part");
+        let body = gh.body_of(7);
+        assert!(
+            body.starts_with("Proposed from conversation norep on branch `hive/chat-norep`."),
+            "{body}"
+        );
+        assert!(
+            body.contains("first part") && body.contains("second part"),
+            "{body}"
+        );
+
+        let tip = commit_said(&repo, branch, "c.txt", "third part");
+        let again = propose_branch(&s, &proj, branch, TEST_NOW).unwrap();
+        assert!(again.line.contains("#7 updated"), "{}", again.line);
+        assert_eq!(gh.title_of(7), "third part");
+        let body = gh.body_of(7);
+        assert!(
+            body.contains(&format!("- {} third part", crate::recipe::short(&tip, 7))),
+            "{body}"
+        );
+        assert!(body.contains("first part"), "{body}");
+    }
+
+    /// TASK-213: `hive land --branch B --title T --body-file F` wins over
+    /// the session's report, is kept for the next push to the same pull
+    /// request, and describes it again when nothing new is pushed.
+    #[test]
+    fn a_title_given_by_hand_wins_over_the_report() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        seed_conversation(&s, "hand1", &repo);
+        let branch = "hive/chat-hand1";
+        run(&repo, &["git", "branch", branch, "main"]);
+        commit_said(&repo, branch, "a.txt", "site: one page");
+        write_report(&s, "hand1", &release_report());
+        let given = Given {
+            title: "The whole release of Hive for Mac".into(),
+            body: "What the branch does, by hand.\n".into(),
+        };
+        let d = propose_branch_with(&s, &proj, branch, &given, TEST_NOW).unwrap();
+        assert!(d.opened, "{}", d.line);
+        assert_eq!(gh.title_of(7), "The whole release of Hive for Mac");
+        let body = gh.body_of(7);
+        assert!(body.starts_with("What the branch does, by hand."), "{body}");
+        assert!(!body.contains("The release workflows"), "{body}");
+        assert!(body.contains("site: one page"), "{body}");
+
+        // A later push without the flags keeps what was given.
+        commit_said(&repo, branch, "b.txt", "site: another page");
+        let again = propose_branch(&s, &proj, branch, TEST_NOW).unwrap();
+        assert!(again.line.contains("#7 updated"), "{}", again.line);
+        assert_eq!(gh.title_of(7), "The whole release of Hive for Mac");
+        let body = gh.body_of(7);
+        assert!(body.starts_with("What the branch does, by hand."), "{body}");
+        assert!(body.contains("site: another page"), "{body}");
+
+        // Nothing new to push: a new title still reaches the pull request.
+        let edits = gh.calls().iter().filter(|c| *c == "pr edit 7").count();
+        let renamed = Given {
+            title: "Hive for Mac".into(),
+            body: String::new(),
+        };
+        let same = propose_branch_with(&s, &proj, branch, &renamed, TEST_NOW).unwrap();
+        assert!(same.line.contains("is delivered at"), "{}", same.line);
+        assert!(
+            same.line.contains("#7 title and body written again"),
+            "{}",
+            same.line
+        );
+        assert_eq!(
+            gh.calls().iter().filter(|c| *c == "pr edit 7").count(),
+            edits + 1
+        );
+        assert_eq!(gh.title_of(7), "Hive for Mac");
+        assert!(
+            gh.body_of(7).starts_with("What the branch does, by hand."),
+            "the body given before stays: {}",
+            gh.body_of(7)
+        );
+    }
+
+    /// TASK-213: a report written before the branch's last pull request
+    /// merged belongs to the work delivered then; the next pull request of
+    /// the same session is not titled with it.
+    #[test]
+    fn a_report_older_than_the_last_merge_does_not_title_the_next_pull_request() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        seed_conversation(&s, "old1", &repo);
+        let branch = "hive/chat-old1";
+        run(&repo, &["git", "branch", branch, "main"]);
+        commit_said(&repo, branch, "a.txt", "first piece");
+        write_report(&s, "old1", &release_report());
+        let d = propose_branch(&s, &proj, branch, TEST_NOW).unwrap();
+        assert!(d.opened, "{}", d.line);
+        assert_eq!(
+            gh.title_of(7),
+            "Hive for Mac: release, app, console and site"
+        );
+        merge_on_forge(&gh, &bare, 7);
+        // The merge is settled after the report was written (the event's
+        // time is the far future against the report file's).
+        tend_proj(&s, &proj, "2099-01-01T00:00:00Z");
+        assert_eq!(events(&s, "land.merged"), 1);
+        run(&repo, &["git", "fetch", "-q", "origin"]);
+        commit_said(&repo, branch, "b.txt", "second piece");
+        let d = propose_branch(&s, &proj, branch, "2099-01-01T00:10:00Z").unwrap();
+        assert!(d.opened, "{}", d.line);
+        assert_eq!(gh.title_of(d.number), "second piece");
     }
 
     /// TASK-147: delivery merges main into a proposed pull request's head

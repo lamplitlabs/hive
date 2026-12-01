@@ -6441,6 +6441,89 @@ fn manifest_sync_skips_a_project_without_a_checkout() {
     assert!(err.contains("No project"), "{err}");
 }
 
+/// A schedule may name a skill another project's repository keeps: the
+/// worker of this project is offered it. One added by hand for another
+/// project stays that project's.
+#[test]
+fn a_schedule_may_name_a_skill_another_projects_repository_keeps() {
+    let _serial = crate::test_helpers::serial();
+    let t = new_store();
+    let s = &t;
+    s.conn()
+        .unwrap()
+        .execute(
+            "INSERT INTO projects (slug, name, path, added_at) VALUES ('other', 'Other', '/x/other', ?)",
+            params![s.now()],
+        )
+        .unwrap();
+    let add = |name: &str, origin: &str| {
+        s.add_skill(
+            "daemon",
+            hive_store::SkillInput {
+                name: name.into(),
+                project: "other".into(),
+                description: format!("How to {name}"),
+                body: format!("# {name}\n"),
+                origin: origin.into(),
+            },
+        )
+        .unwrap()
+    };
+    let kept = add("pentest", "repo:.github/skills/pentest/SKILL.md");
+    add("notes", "");
+    let sc = schedules::add(
+        s,
+        schedules::ScheduleInput {
+            skill: "pentest".into(),
+            ..sched_input("1d")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (sc.project.as_str(), sc.skill.as_str()),
+        ("demo", "pentest")
+    );
+    let err = schedules::add(
+        s,
+        schedules::ScheduleInput {
+            skill: "notes".into(),
+            ..sched_input("1d")
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("No enabled skill \"notes\" for demo") && err.contains("it belongs to other"),
+        "{err}"
+    );
+    // The repository's skill of a project that stopped being active is
+    // offered to nobody, and the refusal says why.
+    s.conn()
+        .unwrap()
+        .execute(
+            "UPDATE projects SET status = 'inactive' WHERE slug = 'other'",
+            [],
+        )
+        .unwrap();
+    let err = schedules::add(
+        s,
+        schedules::ScheduleInput {
+            skill: "pentest".into(),
+            title: "Again".into(),
+            ..sched_input("1d")
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains(&format!(
+            "other's repository keeps it ({}), and other is not an active project",
+            kept.id
+        )),
+        "{err}"
+    );
+}
+
 #[test]
 fn schedule_skill_flag_is_checked_and_shapes_the_brief() {
     let _serial = crate::test_helpers::serial();

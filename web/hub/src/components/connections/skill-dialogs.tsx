@@ -15,9 +15,10 @@ import { Markdown } from "@/components/hive/markdown";
 import { Notice } from "@/components/hive/panel";
 import { ChoiceCard, WizardBody, WizardDialog, WizardFooter, WizardHeader, useWizardLock, type WizardStep } from "@/components/hive/stepper";
 import { Mono, StatusBadge, When } from "@/components/hive/who";
-import { skillRepoPath, writes, type ProjectsPayload, type Skill, type SkillSuggestion, type SkillsPayload, type ToolkitPayload } from "@/lib/api";
+import { writes, type ProjectsPayload, type Skill, type SkillSuggestion, type SkillsPayload, type ToolkitPayload } from "@/lib/api";
 import { plural } from "@/lib/format";
-import { EMPTY_SKILL_FORM, formFromSkill, scopeLabel, scopeTitle, skillFormReady, skillInput, skillPatch, validateSkillForm, type SkillForm } from "@/lib/mcp";
+import { skillFileNote, skillServesTitle, skillUpdatedLead } from "@/components/connections/connections-state";
+import { EMPTY_SKILL_FORM, formFromSkill, scopeLabel, skillFormReady, skillInput, skillPatch, validateSkillForm, type SkillForm } from "@/lib/mcp";
 import { invalidate, useApi } from "@/lib/use-api";
 
 // A skill is a markdown recipe every worker of a project (or of every
@@ -442,6 +443,7 @@ function SkillFormBody({ skill, project, close }: { skill: Skill; project: strin
 // The body as an agent reads it, with the facts the brief does not carry.
 export function SkillViewDialog({ skill, onOpenChange, onEdit }: { skill: Skill | null; onOpenChange: (o: boolean) => void; onEdit?: (k: Skill) => void }) {
   const { full, error } = useFullSkill(skill);
+  const file = skill ? skillFileNote(skill) : null;
   return (
     <Dialog open={!!skill} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
@@ -455,10 +457,10 @@ export function SkillViewDialog({ skill, onOpenChange, onEdit }: { skill: Skill 
               <DialogDescription className="anywhere">{skill.description}</DialogDescription>
             </DialogHeader>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
-              <span>{scopeTitle(skill.project)}</span>
+              <span>{skillServesTitle(skill)}</span>
               <span>{skill.uses ? "Read " + (skill.uses === 1 ? "once" : skill.uses + " times") : "Not read yet"}</span>
               <span>
-                {(skillRepoPath(skill) ? "Kept by the repository" : "Added by " + (skill.created_by === "human" || skill.created_by === "owner" ? "you" : skill.created_by)) + ", updated "}
+                {skillUpdatedLead(skill)}
                 <When d={skill.updated_at} />
               </span>
             </div>
@@ -475,11 +477,11 @@ export function SkillViewDialog({ skill, onOpenChange, onEdit }: { skill: Skill 
             </div>
             <p className="text-xs text-muted-foreground">
               Agents read it with <Mono>hive skill show {skill.name}</Mono>; each read is counted.
-              {skillRepoPath(skill) ? (
+              {file ? (
                 <>
-                  {" The text lives in "}
-                  <Mono>{skillRepoPath(skill)}</Mono>
-                  {" on the project's default branch: edit it there and commit; Hive loads the new text by itself. Turning it off here lasts until the next commit that changes the project's skill folders or Hive file; to drop it, delete the folder."}
+                  {file.before}
+                  <Mono>{file.path}</Mono>
+                  {file.after}
                 </>
               ) : null}
             </p>

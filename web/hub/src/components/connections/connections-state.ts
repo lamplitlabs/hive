@@ -59,6 +59,130 @@ export function skillUseText(k: { uses?: number | null }): string {
   return "Used " + n + " times";
 }
 
+// ----- skills: who can use one, and where it comes from ----------------------
+
+// A skill as these helpers read it. `project` "" is shared with every
+// project. `origin` "repo:<path>" means a SKILL.md in the repository of
+// `project` keeps the skill: agents of every project can use it, and
+// `project` then says where it comes from, not who may use it. A skill
+// added by hand for one project (`origin` "") stays that project's only.
+export interface SkillRow {
+  project: string;
+  origin?: string | null;
+  created_by?: string | null;
+}
+
+const REPO_ORIGIN = "repo:";
+
+// The SKILL.md a repository keeps the skill in; "" for one added by hand.
+// The same rule as lib/api's skillRepoPath, written here so this file loads
+// with no import (the test holds the two together).
+export function skillFile(k: Pick<SkillRow, "origin">): string {
+  return k.origin?.startsWith(REPO_ORIGIN) ? k.origin.slice(REPO_ORIGIN.length) : "";
+}
+
+// Who can use a skill and where it comes from. `serves` is the project
+// whose agents can use it, "" for every project; `home` is the project
+// whose repository keeps it and `path` its file there, both "" for a skill
+// added by hand.
+export interface SkillReach {
+  serves: string;
+  home: string;
+  path: string;
+}
+
+export function skillReach(k: SkillRow): SkillReach {
+  const path = skillFile(k);
+  return path ? { serves: "", home: k.project || "", path } : { serves: k.project || "", home: "", path: "" };
+}
+
+// Who can use it, as a label of its own: "All projects" or "Only demo-app".
+export function skillServesTitle(k: SkillRow): string {
+  const { serves } = skillReach(k);
+  return serves ? "Only " + serves : "All projects";
+}
+
+// The same inside a sentence: "Agents of all projects …", "Agents of demo-app …".
+export function skillAudience(k: SkillRow): string {
+  return skillReach(k).serves || "all projects";
+}
+
+// Who keeps the skill: the repository of its project, or whoever added it.
+// "" when nothing is known.
+export function skillKeptBy(k: SkillRow): string {
+  const { home, path } = skillReach(k);
+  if (path) return home ? "Kept by " + home + "'s repository" : "Kept by the repository";
+  const by = k.created_by === "human" || k.created_by === "owner" ? "you" : k.created_by || "";
+  return by ? "Added by " + by : "";
+}
+
+// The same with the file named, for a tooltip.
+export function skillKeptByTitle(k: SkillRow): string {
+  const path = skillFile(k);
+  const by = skillKeptBy(k);
+  return path ? by + ": " + path : by;
+}
+
+// The words in front of the time a skill last changed, in the open skill:
+// "Kept by demo-app's repository, updated " + the time.
+export function skillUpdatedLead(k: SkillRow): string {
+  const by = skillKeptBy(k);
+  return by ? by + ", updated " : "Updated ";
+}
+
+// The second thing a card says about a skill a repository keeps: where it
+// comes from, as a word and the project ("from" demo-app), with the file
+// in the tooltip.
+export interface SkillOrigin {
+  lead: string;
+  project: string;
+  title: string;
+}
+
+// null for a skill added by hand, which says who can use it and nothing more.
+export function skillFrom(k: SkillRow): SkillOrigin | null {
+  const { home, path } = skillReach(k);
+  if (!path || !home) return null;
+  return { lead: "from", project: home, title: skillKeptByTitle(k) };
+}
+
+// What the open skill says under its text when a repository keeps it: the
+// file (the page sets it in code type), then where to edit it, who can use
+// it and what turning it off does. null for a skill added by hand.
+export function skillFileNote(k: SkillRow): { before: string; path: string; after: string } | null {
+  const { home, path } = skillReach(k);
+  if (!path) return null;
+  const whose = home ? home + "'s" : "the project's";
+  return {
+    before: " The text lives in ",
+    path,
+    after:
+      " on " +
+      whose +
+      " default branch: edit it there and commit; Hive loads the new text by itself. Agents of every project can use it; in another project they apply it with that project's own paths, commands and settings. Turning it off here turns it off for every project, until the next commit that changes " +
+      whose +
+      " skill folders or Hive file; to drop it, delete the folder.",
+  };
+}
+
+// The skills in the order the page lists them, which is the order the hub
+// sends them in. With no project picked: the shared ones, then each
+// project's by name. With one picked: the shared ones, then its own, then
+// the ones other projects' repositories keep, by project then name.
+export function skillsInView<T extends { project: string; name: string }>(rows: T[], project: string): T[] {
+  const rank = (r: T) => (r.project === "" ? 0 : !project || r.project === project ? 1 : 2);
+  return [...rows].sort((a, b) => rank(a) - rank(b) || a.project.localeCompare(b.project) || a.name.localeCompare(b.name));
+}
+
+// The sentence after the count in the Skills section's heading: what
+// agents do with a skill, or, once a project is picked, what the list
+// holds. "The ones every project can use" are the shared ones and the ones
+// a repository keeps, the two kinds whose cards say "All projects". One
+// short sentence: the heading holds it on one line beside the count.
+export function skillsViewNote(project: string): string {
+  return project ? " Showing " + project + "'s own and the ones every project can use." : " Agents read one before work it covers.";
+}
+
 // The suggestions row shows each tool once, even when several projects
 // want it; the first project's reason stays and the others are counted.
 export function dedupeSuggestions<T extends { name: string; project: string }>(rows: T[]): (T & { also: string[] })[] {

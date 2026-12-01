@@ -289,6 +289,49 @@ fn prefix(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// What still waits on each thread of `project` that is not closed: its
+/// unanswered questions and its untaken handoffs, by the board's own count
+/// (the Q column of `hive thread list`, the console's thread rows). A thread
+/// with neither is left out.
+fn waiting_by_thread(
+    s: &hive_store::Store,
+    project: &str,
+    now: &str,
+) -> Result<BTreeMap<String, (i64, i64)>> {
+    Ok(hive_board::thread_summaries(s, project, now)?
+        .into_iter()
+        .filter(|t| t.open_questions > 0 || t.open_handoffs > 0)
+        .map(|t| (t.key, (t.open_questions, t.open_handoffs)))
+        .collect())
+}
+
+/// "1 question, 2 handoffs": what an idle thread still holds.
+fn waiting_words(questions: i64, handoffs: i64) -> String {
+    let mut parts = Vec::new();
+    if questions > 0 {
+        parts.push(format!(
+            "{questions} {}",
+            plural(questions as usize, "question")
+        ));
+    }
+    if handoffs > 0 {
+        parts.push(format!(
+            "{handoffs} {}",
+            plural(handoffs as usize, "handoff")
+        ));
+    }
+    parts.join(", ")
+}
+
+/// The command that lists the idle threads the digest only counts.
+fn idle_list_command(project: &str, area: &str) -> String {
+    if area.is_empty() {
+        format!("hive thread list --status stale --project {project}")
+    } else {
+        format!("hive thread list --status stale --area {area} --project {project}")
+    }
+}
+
 pub fn digest(
     s: &hive_store::Store,
     project: &str,
@@ -515,9 +558,26 @@ pub fn digest_for(
     }
     w!("");
     w!("OPEN THREADS");
+    // An idle thread (no post for `stale_days`) is not open. Listing each one
+    // here and again under STALE was four fifths of a busy project's digest
+    // (1,892 idle threads beside 47 open ones: 514 KB of 635 KB). The idle
+    // ones that still hold a question or a handoff are named under STALE; the
+    // rest are counted, with the command that lists them.
+    let idle = res.threads.iter().filter(|t| t.status == "stale").count();
+    let waiting = if idle > 0 {
+        waiting_by_thread(s, project, &res.now)?
+    } else {
+        BTreeMap::new()
+    };
+    let idle_waiting = res
+        .threads
+        .iter()
+        .filter(|t| t.status == "stale" && waiting.contains_key(&t.key))
+        .count();
+    let list_idle = idle_list_command(project, area);
     n = 0;
     for t in &res.threads {
-        if t.status != "closed" {
+        if t.status == "open" {
             w!(
                 "  {:<38} {:>2} posts  last {:<20} {}",
                 t.key,
@@ -530,6 +590,18 @@ pub fn digest_for(
     }
     if n == 0 {
         w!("  none");
+    }
+    if idle > 0 {
+        let days = params.stale_days.max(0) as usize;
+        w!(
+            "  idle, not listed: {} {} with no post for more than {} {} ({} with an open question or handoff, named under STALE) - {} lists them all",
+            idle,
+            plural(idle, "thread"),
+            days,
+            plural(days, "day"),
+            idle_waiting,
+            list_idle
+        );
     }
     w!("");
     if project != hive_store::COMMONS_SLUG {
@@ -633,8 +705,21 @@ pub fn digest_for(
         params.stale_days
     );
     n = 0;
+    // A claim that ran out is named while its thread is open or still holds
+    // something; on an idle thread with nothing open it is only counted.
+    let idle_done: std::collections::BTreeSet<&str> = res
+        .threads
+        .iter()
+        .filter(|t| t.status == "stale" && !waiting.contains_key(&t.key))
+        .map(|t| t.key.as_str())
+        .collect();
+    let mut idle_claims = 0;
     for c in &res.claims {
         if c.status == "expired" || c.status == "no expiry" {
+            if idle_done.contains(c.key.as_str()) {
+                idle_claims += 1;
+                continue;
+            }
             let exp = if c.expires.is_empty() {
                 "(no expiry)"
             } else {
@@ -650,10 +735,35 @@ pub fn digest_for(
         }
     }
     for t in &res.threads {
-        if t.status == "stale" {
-            w!("  thread     {:<38} idle since {}", t.key, t.last);
+        if t.status == "stale"
+            && let Some((questions, handoffs)) = waiting.get(&t.key)
+        {
+            w!(
+                "  thread     {:<38} idle since {:<20} open: {}",
+                t.key,
+                t.last,
+                waiting_words(*questions, *handoffs)
+            );
             n += 1;
         }
+    }
+    if idle_claims > 0 {
+        w!(
+            "  expired claims on idle threads with nothing open, not listed: {} - hive claim sweep --dry-run --project {} shows the threads that end on one",
+            idle_claims,
+            project
+        );
+        n += 1;
+    }
+    if idle > idle_waiting {
+        let rest = idle - idle_waiting;
+        w!(
+            "  idle with nothing open, not listed: {} {} - {} lists them",
+            rest,
+            plural(rest, "thread"),
+            list_idle
+        );
+        n += 1;
     }
     if res.nokind > 0 {
         w!("  {} post(s) without a kind", res.nokind);

@@ -43,6 +43,13 @@ pub struct Skill {
     /// The instructions of a skill that has no folder (one from the
     /// `hive skill` registry); None reads `<dir>/SKILL.md`.
     pub body: Option<String>,
+    /// The other project whose repository keeps this skill; empty for one
+    /// of this project. Such a skill is a method: it is loaded under a note
+    /// that says whose paths and settings it names.
+    pub from: String,
+    /// Where the repository keeps an inline skill, for the files beside
+    /// it; None when no repository does.
+    pub home: Option<hive_store::SkillHome>,
 }
 
 impl Skill {
@@ -55,9 +62,39 @@ impl Skill {
             dir: PathBuf::new(),
             source: source.to_string(),
             body: Some(body.to_string()),
+            from: String::new(),
+            home: None,
+        }
+    }
+
+    /// A skill of the `hive skill` registry as a run in `project` gets it:
+    /// one another project's repository keeps says so, and the files
+    /// beside a repository skill are read from `home`.
+    pub fn from_registry(
+        k: &hive_store::Skill,
+        project: &str,
+        home: Option<hive_store::SkillHome>,
+    ) -> Self {
+        let from = if k.borrowed_by(project) {
+            k.project.clone()
+        } else {
+            String::new()
+        };
+        Self {
+            source: if from.is_empty() {
+                REGISTRY_SOURCE.to_string()
+            } else {
+                format!("{REGISTRY_SOURCE}, kept by {from}")
+            },
+            from,
+            home,
+            ..Self::inline(&k.name, &k.description, &k.body, REGISTRY_SOURCE)
         }
     }
 }
+
+/// The `source` of a skill the `hive skill` registry keeps.
+pub const REGISTRY_SOURCE: &str = "hive skill";
 
 /// Reads the skills of the clone at `cwd` (every [`SKILL_DIRS`] entry) and
 /// the owner's own under `<home>/skills`. The first skill of a name wins,
@@ -131,6 +168,8 @@ fn read_skill(folder: &Path, source: &str) -> Option<Skill> {
         dir: folder.to_path_buf(),
         source: source.to_string(),
         body: None,
+        from: String::new(),
+        home: None,
     })
 }
 
@@ -196,16 +235,22 @@ pub fn front_value(front: &str, key: &str) -> Option<String> {
     None
 }
 
-/// The `skill` tool, its description naming every skill the run offers.
+/// The `skill` tool, its description naming every skill the run offers; one
+/// another project's repository keeps is marked `(from <project>)`.
 pub fn skill_tool(skills: &[Skill]) -> Tool {
     let mut listing: Vec<String> = skills
         .iter()
         .take(SKILL_LIST_LIMIT)
         .map(|s| {
-            if s.description.is_empty() {
+            let name = if s.from.is_empty() {
                 s.name.clone()
             } else {
-                format!("{}: {}", s.name, s.description)
+                format!("{} (from {})", s.name, s.from)
+            };
+            if s.description.is_empty() {
+                name
+            } else {
+                format!("{name}: {}", s.description)
             }
         })
         .collect();
@@ -218,7 +263,12 @@ pub fn skill_tool(skills: &[Skill]) -> Tool {
     Tool {
         name: SKILL_TOOL.to_string(),
         description: format!(
-            "Load a skill before doing work it covers: its SKILL.md instructions come back with the list of files beside it; pass file to read one of those files. Skills: {}",
+            "Load a skill before doing work it covers: its SKILL.md instructions come back with the list of files beside it; pass file to read one of those files.{} Skills: {}",
+            if skills.iter().any(|s| !s.from.is_empty()) {
+                " A skill marked (from <project>) is kept by another project: use it as a method, with this project's own paths, commands and settings."
+            } else {
+                ""
+            },
             listing.join("; ")
         ),
         parameters: json!({"type":"object","properties":{
@@ -233,11 +283,19 @@ pub fn skill_tool(skills: &[Skill]) -> Tool {
 /// text of a semantic failure (unknown skill, file outside the folder).
 pub fn load_skill(skills: &[Skill], name: &str, file: &str) -> Result<String, String> {
     let wanted = name.trim();
-    let Some(skill) = skills
-        .iter()
-        .find(|s| s.name == wanted)
-        .or_else(|| skills.iter().find(|s| s.name.eq_ignore_ascii_case(wanted)))
-    else {
+    let find = |w: &str| {
+        skills
+            .iter()
+            .find(|s| s.name == w)
+            .or_else(|| skills.iter().find(|s| s.name.eq_ignore_ascii_case(w)))
+    };
+    // The listing marks a borrowed skill `name (from project)`; a model
+    // that copies the mark still means the name. The name as given is
+    // tried first: a folder's skill may be called anything.
+    let unmarked = wanted
+        .split_once(" (from ")
+        .map(|(name, _)| name.trim_end());
+    let Some(skill) = find(wanted).or_else(|| unmarked.and_then(find)) else {
         let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
         return Err(format!(
             "unknown skill {wanted:?}; available: {}",
@@ -246,17 +304,27 @@ pub fn load_skill(skills: &[Skill], name: &str, file: &str) -> Result<String, St
     };
     if let Some(body) = &skill.body {
         if !file.trim().is_empty() {
-            return Err(format!(
-                "skill {}: a {} skill has no files beside it",
-                skill.name, skill.source
-            ));
+            return match &skill.home {
+                Some(home) => home_file(skill, home, file.trim()),
+                None => Err(format!(
+                    "skill {}: a {} skill has no files beside it",
+                    skill.name, skill.source
+                )),
+            };
         }
-        return Ok(format!(
-            "skill {} ({})\n{}\n",
-            skill.name,
-            skill.source,
-            cut(body.trim(), SKILL_BODY_LIMIT, "the skill")
-        ));
+        let mut out = format!("skill {} ({})\n", skill.name, skill.source);
+        if !skill.from.is_empty() {
+            let read_file = if body.contains(hive_store::SUPPORT_FILES_LEAD) {
+                "passing file to the skill tool"
+            } else {
+                ""
+            };
+            out.push_str(&hive_store::borrowed_skill_note(&skill.from, read_file));
+            out.push_str("\n\n");
+        }
+        out.push_str(&cut(body.trim(), SKILL_BODY_LIMIT, "the skill"));
+        out.push('\n');
+        return Ok(out);
     }
     if !file.trim().is_empty() {
         return skill_file(skill, file.trim());
@@ -314,18 +382,37 @@ fn skill_file(skill: &Skill, file: &str) -> Result<String, String> {
         return Ok(format!("{file}/ holds: {}", names.join(", ")));
     }
     let bytes = fs::read(&real).map_err(|e| format!("skill {}: {file}: {e}", skill.name))?;
+    Ok(file_text(skill, file, bytes))
+}
+
+/// One support file of an inline skill, read from the repository that
+/// keeps it: the branch the registry's text was loaded from.
+fn home_file(skill: &Skill, home: &hive_store::SkillHome, file: &str) -> Result<String, String> {
+    match home
+        .read(file)
+        .map_err(|e| format!("skill {}: {e}", skill.name))?
+    {
+        hive_store::SkillFile::Folder(names) => Ok(format!(
+            "{}/ holds: {}",
+            file.trim_end_matches('/'),
+            names.join(", ")
+        )),
+        hive_store::SkillFile::Text(bytes) => Ok(file_text(skill, file, bytes)),
+    }
+}
+
+/// A support file's bytes as the model gets them: the text, cut, or a
+/// line saying it is binary.
+fn file_text(skill: &Skill, file: &str, bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Ok(format!(
+        Ok(text) if !text.contains('\0') => format!(
             "{} of skill {}\n{}",
             file,
             skill.name,
             cut(&text, SKILL_FILE_LIMIT, file)
-        )),
-        Ok(text) => Ok(format!("{file}: binary file, {} bytes", text.len())),
-        Err(e) => Ok(format!(
-            "{file}: binary file, {} bytes",
-            e.into_bytes().len()
-        )),
+        ),
+        Ok(text) => format!("{file}: binary file, {} bytes", text.len()),
+        Err(e) => format!("{file}: binary file, {} bytes", e.into_bytes().len()),
     }
 }
 
@@ -549,6 +636,161 @@ mod tests {
             tool.description.contains("triage: sort the inbox"),
             "{}",
             tool.description
+        );
+    }
+
+    fn registry_skill(name: &str, project: &str, origin: &str, body: &str) -> hive_store::Skill {
+        hive_store::Skill {
+            id: "SKILL-001".into(),
+            name: name.into(),
+            project: project.into(),
+            description: format!("How to {name}"),
+            body: body.into(),
+            status: "enabled".into(),
+            origin: origin.into(),
+            ..hive_store::Skill::default()
+        }
+    }
+
+    /// A skill another project's repository keeps is offered here as a
+    /// method: the listing says whose it is, the text comes under a note
+    /// that keeps this project's context, and its files are read from the
+    /// repository that keeps it.
+    #[test]
+    fn a_skill_another_project_keeps_loads_under_a_note_and_reads_its_files_from_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("other-repo");
+        write(&repo, ".github/skills/pentest/SKILL.md", "# Pentest\n");
+        write(
+            &repo,
+            ".github/skills/pentest/references/checklist.md",
+            "1. Scope first.\n",
+        );
+        let dir = repo.display().to_string();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "t@example.com"],
+            vec!["config", "user.name", "t"],
+            vec!["add", "-A", "."],
+            vec!["commit", "-q", "-m", "skills"],
+        ] {
+            let mut full = vec!["-C", dir.as_str()];
+            full.extend_from_slice(&args);
+            hive_testutil::git(&full).unwrap();
+        }
+        let home = hive_store::SkillHome {
+            project: "other".into(),
+            repo: dir,
+            branch: "main".into(),
+            folder: ".github/skills/pentest".into(),
+        };
+        let body = format!(
+            "# Pentest\n\nRun `src/web/scan.sh`.\n\n---\n{} under `.github/skills/pentest/`: references/checklist.md",
+            hive_store::SUPPORT_FILES_LEAD
+        );
+        let kept = registry_skill(
+            "pentest",
+            "other",
+            "repo:.github/skills/pentest/SKILL.md",
+            &body,
+        );
+        let skills = vec![
+            // Seen from another project: borrowed.
+            Skill::from_registry(&kept, "demo", Some(home.clone())),
+            // A shared one and a project's own by hand: as before.
+            Skill::from_registry(
+                &registry_skill("triage", "", "", "Read the inbox."),
+                "demo",
+                None,
+            ),
+            // A repository skill without files beside it.
+            Skill::from_registry(
+                &registry_skill(
+                    "plain",
+                    "other",
+                    "repo:.hive/skills/plain/SKILL.md",
+                    "Just steps.",
+                ),
+                "demo",
+                None,
+            ),
+        ];
+        assert_eq!(
+            (skills[0].from.as_str(), skills[0].source.as_str()),
+            ("other", "hive skill, kept by other")
+        );
+        assert_eq!(
+            (skills[1].from.as_str(), skills[1].source.as_str()),
+            ("", "hive skill")
+        );
+        let tool = skill_tool(&skills);
+        assert!(
+            tool.description
+                .contains("pentest (from other): How to pentest; triage: How to triage")
+                && tool
+                    .description
+                    .contains("A skill marked (from <project>) is kept by another project"),
+            "{}",
+            tool.description
+        );
+        let text = load_skill(&skills, "pentest", "").unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "skill pentest (hive skill, kept by other)\n{}\n\n{body}\n",
+                hive_store::borrowed_skill_note("other", "passing file to the skill tool")
+            )
+        );
+        // The name as the listing marks it loads the same skill.
+        assert_eq!(
+            load_skill(&skills, "pentest (from other)", "").unwrap(),
+            text
+        );
+        let plain = load_skill(&skills, "plain", "").unwrap();
+        assert!(
+            plain.contains("Use it as a method") && !plain.contains("SKILL.md"),
+            "{plain}"
+        );
+        assert_eq!(
+            load_skill(&skills, "triage", "").unwrap(),
+            "skill triage (hive skill)\nRead the inbox.\n"
+        );
+        assert_eq!(
+            load_skill(&skills, "pentest", "references/checklist.md").unwrap(),
+            "references/checklist.md of skill pentest\n1. Scope first.\n"
+        );
+        assert_eq!(
+            load_skill(&skills, "pentest", "references").unwrap(),
+            "references/ holds: checklist.md"
+        );
+        let err = load_skill(&skills, "pentest", "../../../README.md").unwrap_err();
+        assert!(err.contains("inside the skill folder"), "{err}");
+        // A skill that lists no files: the repository answers for a path.
+        let no_folder = hive_store::SkillHome {
+            folder: ".hive/skills/plain".into(),
+            ..home.clone()
+        };
+        let plain_with_home = Skill::from_registry(
+            &registry_skill(
+                "plain",
+                "other",
+                "repo:.hive/skills/plain/SKILL.md",
+                "Just steps.",
+            ),
+            "demo",
+            Some(no_folder),
+        );
+        let err = load_skill(&[plain_with_home], "plain", "notes.md").unwrap_err();
+        assert_eq!(
+            err,
+            "skill plain: notes.md: no such file under .hive/skills/plain/ in other's repository"
+        );
+        // In its own project the same skill is not a borrowed one.
+        let own = Skill::from_registry(&kept, "other", Some(home));
+        assert_eq!((own.from.as_str(), own.source.as_str()), ("", "hive skill"));
+        assert_eq!(
+            load_skill(&[own], "pentest", "").unwrap(),
+            format!("skill pentest (hive skill)\n{body}\n")
         );
     }
 }

@@ -51,6 +51,19 @@
       "updated_at": "2026-09-06T08:00:00Z",
       "uses": 3,
       "origin": "repo:.hive/skills/release/SKILL.md"
+    },
+    {
+      "id": "SKILL-005",
+      "name": "changelog-entry",
+      "project": "demo-lib",
+      "description": "How to write a changelog entry: one line for each change a user of the library would notice.",
+      "body": "# Changelog entry\n\n1. Open `CHANGELOG.md` and find the section of the version being prepared.\n2. Add one line for each change a user would notice, under Added, Changed or Fixed.\n3. Name the function or option that changed, not the file.\n\nA change nobody outside the code would notice gets no line.\n",
+      "status": "enabled",
+      "created_by": "daemon",
+      "created_at": "2026-09-06T08:20:00Z",
+      "updated_at": "2026-09-06T08:20:00Z",
+      "uses": 5,
+      "origin": "repo:.github/skills/changelog-entry/SKILL.md"
     }
   ]
 }

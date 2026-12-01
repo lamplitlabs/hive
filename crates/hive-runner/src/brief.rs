@@ -1034,23 +1034,58 @@ pub(crate) fn mcp_server_line(m: &hive_store::McpServer) -> String {
 /// How much of one skill a remote worker's brief carries inline.
 const REMOTE_SKILL_BODY_CAP: usize = 4000;
 
+/// How many skills of other projects' repositories a brief names; the rest
+/// are counted, so a fleet of many projects does not fill every brief.
+const BORROWED_SKILLS_BRIEF_CAP: usize = 40;
+
+/// How much of the description of another project's skill a brief carries:
+/// enough to tell whether it covers the work, at about half the room (on
+/// the owner's machine 22 such skills came to 5.3 KB of every brief uncut).
+const BORROWED_SKILL_DESCRIPTION_CAP: usize = 120;
+
 /// The enabled skills for `project`: name and description, read in full with
-/// `hive skill show`. A remote worker has no store, so the bodies ride
-/// along inline (capped) and new skills travel back through a FINDING: line.
+/// `hive skill show`. The project's own and the shared ones come first,
+/// then the ones other projects' repositories keep, marked `(from P)`: a
+/// method there, applied with this project's own context. A remote worker
+/// has no store, so the bodies of its own project's and the shared skills
+/// ride along inline (capped) and new skills travel back through a
+/// FINDING: line; other projects' skills stay with the store - their text
+/// is too much to copy into every remote brief.
 pub(crate) fn write_skills_brief_section(
     b: &mut Vec<String>,
     s: &hive_store::Store,
     project: &str,
     remote: bool,
 ) {
-    let skills = s.skills_for(project).unwrap_or_default();
-    if skills.is_empty() {
+    let (mut borrowed, skills): (Vec<_>, Vec<_>) = s
+        .skills_for(project)
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|k| k.borrowed_by(project));
+    if remote {
+        borrowed.clear();
+    }
+    if skills.is_empty() && borrowed.is_empty() {
         return;
     }
-    b.push(format!("## Skills ({})", skills.len()));
+    b.push(format!("## Skills ({})", skills.len() + borrowed.len()));
     b.push(String::new());
     for k in &skills {
         b.push(format!("- {} - {}", k.name, k.description));
+    }
+    for k in borrowed.iter().take(BORROWED_SKILLS_BRIEF_CAP) {
+        b.push(format!(
+            "- {} (from {}) - {}",
+            k.name,
+            k.project,
+            trunc(&k.description, BORROWED_SKILL_DESCRIPTION_CAP)
+        ));
+    }
+    if borrowed.len() > BORROWED_SKILLS_BRIEF_CAP {
+        b.push(format!(
+            "- ... and {} more from other projects: `hive skill list` shows them",
+            borrowed.len() - BORROWED_SKILLS_BRIEF_CAP
+        ));
     }
     b.push(String::new());
     if remote {
@@ -1076,6 +1111,10 @@ pub(crate) fn write_skills_brief_section(
     b.push(String::new());
     b.push("Read a skill before doing work it covers. When you finish something others will repeat here - a setup, a debugging recipe, a check - add it as a skill so the next worker does not rediscover it.".into());
     b.push(String::new());
+    if !borrowed.is_empty() {
+        b.push("A skill marked (from P) is kept by project P's repository and offered to every project. Use it as a method: the paths, commands, names, accounts and settings it gives are P's; apply the steps with this project's own. `hive skill show NAME` says so above the text, and `hive skill file NAME PATH` prints a file the skill lists beside its SKILL.md, from P's repository.".into());
+        b.push(String::new());
+    }
 }
 
 pub(crate) fn mention_lines(
@@ -2460,6 +2499,112 @@ mod tests {
         assert!(
             !remote.contains("hive skill show"),
             "remote brief offers a store command:\n{remote}"
+        );
+    }
+
+    /// A skill another project's repository keeps reaches this project's
+    /// brief, named with where it comes from and how to use it here.
+    #[test]
+    fn brief_names_the_skills_other_projects_repositories_keep() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        let (project, _) = new_bare_repo(&s);
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (slug, name, path, added_at) VALUES ('other', 'Other', '/x/other', ?)",
+                [s.now()],
+            )
+            .unwrap();
+        let add = |name: &str, project: &str, origin: &str| {
+            s.add_skill(
+                "daemon",
+                hive_store::SkillInput {
+                    name: name.into(),
+                    project: project.into(),
+                    description: format!("How to {name}"),
+                    body: format!("Steps of {name}."),
+                    origin: origin.into(),
+                },
+            )
+            .unwrap();
+        };
+        add("pentest", "other", "repo:.github/skills/pentest/SKILL.md");
+        add("notes", "other", "");
+        add("release", "", "");
+        // A long description of another project's skill is cut in the brief.
+        s.add_skill(
+            "daemon",
+            hive_store::SkillInput {
+                name: "screens".into(),
+                project: "other".into(),
+                description: format!("Checks {}", "every screen ".repeat(12))
+                    .trim()
+                    .to_string(),
+                body: "Steps.".into(),
+                origin: "repo:.hive/skills/screens/SKILL.md".into(),
+            },
+        )
+        .unwrap();
+        let opts = |remote: bool| BriefOpts {
+            job: brief_job(),
+            project: project.clone(),
+            agent: "aurora".into(),
+            clone: "/clone".into(),
+            minutes: 10,
+            store: Some((*s).clone()),
+            now: TEST_NOW.into(),
+            remote,
+            ..Default::default()
+        };
+        let brief = must_write_brief(opts(false));
+        for want in [
+            "## Skills (3)",
+            "- release - How to release\n- pentest (from other) - How to pentest\n- screens (from other) - Checks every screen",
+            "A skill marked (from P) is kept by project P's repository and offered to every project. Use it as a method: the paths, commands, names, accounts and settings it gives are P's; apply the steps with this project's own.",
+            "`hive skill file NAME PATH`",
+        ] {
+            assert!(brief.contains(want), "brief lacks {want:?}:\n{brief}");
+        }
+        assert!(
+            !brief.contains("How to notes"),
+            "another project's skill added by hand reached the brief:\n{brief}"
+        );
+        let line = brief
+            .lines()
+            .find(|l| l.starts_with("- screens (from other) - "))
+            .unwrap();
+        assert_eq!(
+            line.trim_start_matches("- screens (from other) - ")
+                .chars()
+                .count(),
+            BORROWED_SKILL_DESCRIPTION_CAP,
+            "{line}"
+        );
+        assert!(line.ends_with('~'), "{line}");
+        // A remote worker cannot ask the store: it gets its own project's
+        // and the shared skills copied, and no name it could not load.
+        let remote = must_write_brief(opts(true));
+        assert!(
+            remote.contains("## Skills (1)")
+                && remote.contains("### Skill release - How to release")
+                && !remote.contains("pentest"),
+            "{remote}"
+        );
+        // Past the cap the rest are counted.
+        for i in 0..BORROWED_SKILLS_BRIEF_CAP {
+            add(
+                &format!("zz-{i:02}"),
+                "other",
+                &format!("repo:.hive/skills/zz-{i:02}/SKILL.md"),
+            );
+        }
+        let brief = must_write_brief(opts(false));
+        assert!(
+            brief.contains(&format!("## Skills ({})", BORROWED_SKILLS_BRIEF_CAP + 3))
+                && brief
+                    .contains("- ... and 2 more from other projects: `hive skill list` shows them"),
+            "{brief}"
         );
     }
 

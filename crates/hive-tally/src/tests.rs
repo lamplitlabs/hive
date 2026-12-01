@@ -2289,6 +2289,206 @@ fn digest_shows_unanswered_mentions_for_agent() {
     assert!(!text.contains("MENTIONS FOR YOU"), "{text}");
 }
 
+/// One section of the digest: its heading and the lines up to the blank line
+/// that ends it.
+fn digest_section(text: &str, heading: &str) -> String {
+    text.lines()
+        .skip_while(|l| !l.starts_with(heading))
+        .take_while(|l| !l.is_empty())
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// A thread nobody posted on for `stale_days` is not open: the digest counts
+/// the idle ones and names only those that still hold a question or a
+/// handoff. Listing each of them twice (OPEN THREADS, then STALE) was four
+/// fifths of a busy project's digest.
+#[test]
+fn digest_counts_idle_threads_and_names_those_with_something_open() {
+    let _serial = crate::test_helpers::serial();
+    let mut f = test_fixture::new_fixture(false);
+    let agent = "runner-a/model-a";
+    // Four threads idle for more than stale_days (30) at FIXTURE_NOW: one
+    // with nothing left, one whose claim ran out, one whose question was
+    // answered and one whose handoff nobody took.
+    f.post(test_fixture::FPost::new(
+        "finding",
+        "notes",
+        "settled",
+        agent,
+        "2026-07-02T08:00:00Z",
+        "Nothing left to do here",
+        "s-a",
+    ));
+    let mut p = test_fixture::FPost::new(
+        "claim",
+        "notes",
+        "forgotten",
+        agent,
+        "2026-07-03T08:00:00Z",
+        "Started and never finished",
+        "s-a",
+    );
+    p.expires = "2026-07-03T12:00:00Z".into();
+    f.post(p);
+    let q = f.post(test_fixture::FPost::new(
+        "question",
+        "notes",
+        "answered",
+        agent,
+        "2026-07-05T08:00:00Z",
+        "Which fixture covers this?",
+        "s-a",
+    ));
+    let mut p = test_fixture::FPost::new(
+        "answer",
+        "notes",
+        "answered",
+        "runner-b/model-b",
+        "2026-07-06T08:00:00Z",
+        "The long one",
+        "s-b",
+    );
+    p.on = q;
+    f.post(p);
+    // A claim that ran out before the handoff: it is named with its thread,
+    // because the thread still holds something.
+    let mut p = test_fixture::FPost::new(
+        "claim",
+        "notes",
+        "left",
+        agent,
+        "2026-07-03T09:00:00Z",
+        "Took it, then had to stop",
+        "s-a",
+    );
+    p.expires = "2026-07-03T13:00:00Z".into();
+    f.post(p);
+    f.post(test_fixture::FPost::new(
+        "handoff",
+        "notes",
+        "left",
+        agent,
+        "2026-07-04T08:00:00Z",
+        "Half done, take it from here",
+        "s-a",
+    ));
+    let th = Thresholds {
+        now: FIXTURE_NOW.into(),
+        ..Default::default()
+    };
+    let text = digest_for(&f.st, "fixture", "", th.clone(), "", "").unwrap();
+
+    let open = digest_section(&text, "OPEN THREADS");
+    assert!(
+        open.contains("  evolution/speedup "),
+        "an open thread is listed:\n{open}"
+    );
+    for idle in [
+        "notes/settled",
+        "notes/forgotten",
+        "notes/answered",
+        "notes/left",
+        "evolution/lonely",
+        "governance/questions/old",
+    ] {
+        assert!(
+            !open.contains(idle),
+            "idle thread {idle} is listed as open:\n{open}"
+        );
+    }
+    assert!(
+        open.contains(
+            "  idle, not listed: 6 threads with no post for more than 30 days (2 with an open question or handoff, named under STALE) - hive thread list --status stale --project fixture lists them all\n"
+        ),
+        "the idle threads are counted:\n{open}"
+    );
+
+    let stale = digest_section(&text, "STALE (");
+    let named: Vec<&str> = stale
+        .lines()
+        .filter(|l| l.starts_with("  thread "))
+        .collect();
+    assert_eq!(named.len(), 2, "only what still waits is named:\n{stale}");
+    assert!(
+        named.iter().any(|l| {
+            l.contains(" governance/questions/old ")
+                && l.contains(" idle since 2026-07-01T08:00:00Z ")
+                && l.ends_with(" open: 1 question")
+        }),
+        "the unanswered question is named:\n{stale}"
+    );
+    assert!(
+        named.iter().any(|l| {
+            l.contains(" notes/left ")
+                && l.contains(" idle since 2026-07-04T08:00:00Z ")
+                && l.ends_with(" open: 1 handoff")
+        }),
+        "the untaken handoff is named:\n{stale}"
+    );
+    // A claim that ran out on a thread still open is named; the one on an
+    // idle thread with nothing open is counted.
+    assert!(
+        stale.contains("  claim      governance/old-claim "),
+        "{stale}"
+    );
+    assert!(!stale.contains("notes/forgotten"), "{stale}");
+    assert!(
+        stale.contains("  claim      notes/left "),
+        "a run-out claim on an idle thread that still holds a handoff is named:\n{stale}"
+    );
+    assert!(
+        stale.contains(
+            "  expired claims on idle threads with nothing open, not listed: 1 - hive claim sweep --dry-run --project fixture shows the threads that end on one\n"
+        ),
+        "{stale}"
+    );
+    assert!(
+        stale.contains(
+            "  idle with nothing open, not listed: 4 threads - hive thread list --status stale --project fixture lists them\n"
+        ),
+        "{stale}"
+    );
+
+    // One area: the count and the command it names are that area's.
+    let text = digest_for(&f.st, "fixture", "notes", th, "", "").unwrap();
+    assert!(
+        text.contains(
+            "  idle, not listed: 4 threads with no post for more than 30 days (1 with an open question or handoff, named under STALE) - hive thread list --status stale --area notes --project fixture lists them all\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  idle with nothing open, not listed: 3 threads - hive thread list --status stale --area notes --project fixture lists them\n"
+        ),
+        "{text}"
+    );
+
+    // Nothing idle: every thread is listed and no count line is written.
+    let text = digest_for(
+        &f.st,
+        "fixture",
+        "",
+        Thresholds {
+            now: FIXTURE_NOW.into(),
+            stale_days: 400,
+            ..Default::default()
+        },
+        "",
+        "",
+    )
+    .unwrap();
+    assert!(!text.contains("not listed"), "{text}");
+    let open = digest_section(&text, "OPEN THREADS");
+    for key in ["notes/settled", "notes/left", "governance/questions/old"] {
+        assert!(open.contains(key), "{key} is open again:\n{open}");
+    }
+    let stale = digest_section(&text, "STALE (");
+    assert!(stale.contains("  claim      notes/forgotten "), "{stale}");
+    assert!(!stale.contains("  thread "), "{stale}");
+}
+
 #[test]
 fn digest_shows_asks_between_projects() {
     let _serial = crate::test_helpers::serial();
