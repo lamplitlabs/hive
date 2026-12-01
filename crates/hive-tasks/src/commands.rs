@@ -255,12 +255,7 @@ fn actor(c: &Context) -> String {
 /// The environment variables that mark a caller as a run of Hive's rather than the owner at a
 /// terminal: a harness session, a job's worker, a console conversation's agent, a schedule's
 /// script. Each names what the caller is, in this order.
-const RUN_MARKERS: [&str; 4] = [
-    "HIVE_CONVERSATION",
-    "HIVE_JOB",
-    "HIVE_SCHEDULE",
-    "HIVE_HARNESS",
-];
+use hive_store::RUN_MARKERS;
 
 /// Who a `hive compute request|approve|deny` is from (PR 314 review): the owner only by the rule
 /// `hive_goals::require_owner` has - an owner-shaped name ("human" or "human:NAME"), no other

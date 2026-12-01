@@ -35,11 +35,19 @@ const tick = (minutes = 7) => stamp((clock += minutes * 60_000));
 const frozen = "2026-09-07T09:00:00Z";
 const rosterOnly = process.env.MOCK_ROSTER_ONLY === "1";
 
+// The seed plays the owner and the agents of a made-up fleet in a home of its
+// own (removed at the end), so nothing of the caller's Hive reaches it: no
+// HIVE_* variable is passed on, as in scripts/gen-reference.sh. Without this
+// a seed run from a session's or a job's shell is taken for that run, and
+// what only the owner may do (owner.* settings, a compute approval) is
+// refused or recorded under the run's name.
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("HIVE_")));
+
 function hive(args, { agent, json, input } = {}) {
   const argv = ["--home", home, "--no-color", "--now", tick()];
   if (agent) argv.push("--agent", agent, "--session", "s-" + agent);
   if (json) argv.push("--json");
-  const text = execFileSync(bin, [...argv, ...args], { encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] });
+  const text = execFileSync(bin, [...argv, ...args], { encoding: "utf8", input, env, stdio: ["pipe", "pipe", "pipe"] });
   return json ? JSON.parse(text) : text;
 }
 const post = (agent, project, kind, area, thread, summary, body, extra = []) =>
@@ -91,6 +99,9 @@ function seed() {
     ["evolve.heldout_dir", "/home/owner/private/heldout"],
     ["evolve.tolerance", "0.03"],
     ["owner.presence", "away"],
+    // Settings -> Computer use (mock/computer.mjs reads both): Ask, with apps for two projects.
+    ["owner.computer_use", "ask"],
+    ["owner.computer_use.allow", "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages"],
     ["workers", "4"],
   ])
     hive(["settings", "set", k, v]);
@@ -314,7 +325,7 @@ function write(rel, data) {
 }
 
 async function capture() {
-  const hub = spawn(bin, ["--home", home, "--now", frozen, "hub", "--port", String(port), "--no-browser"], { stdio: "ignore" });
+  const hub = spawn(bin, ["--home", home, "--now", frozen, "hub", "--port", String(port), "--no-browser"], { env, stdio: "ignore" });
   try {
     for (let i = 0; ; i++) {
       try {

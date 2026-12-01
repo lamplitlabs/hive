@@ -745,6 +745,21 @@ Flags:
         answer with the matching facts only, without a model call
 ```
 
+### computer
+
+Computer use: what it is set to, and the helper program that holds the macOS permissions - build it, try it, remove it.
+
+```text
+hive computer  computer use: what it is set to, and the helper program that holds the macOS permissions - build it, try it, remove it
+
+Usage: hive computer [status] [--json]   the mode, each project's apps, the helper, the two permissions
+       hive computer setup [--json]     build the helper into HIVE_HOME/computer (the owner, about fifteen seconds)
+       hive computer check [--json]     the helper captures, clicks and types in a window of its own (the owner, after granting)
+       hive computer remove [--json]    remove the helper (the owner); the settings stay, and so do the macOS permissions until you remove them in System Settings
+
+The permissions are read from the owner's own terminal only; a shell Hive started gets the mode, the apps and the helper's state.
+```
+
 ### cred
 
 The daemon's own push key, by reference: token, set, status, clear (ADR-041).

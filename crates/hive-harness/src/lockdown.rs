@@ -34,6 +34,10 @@ pub struct Lockdown {
     pub writable: Vec<PathBuf>,
     /// Folders the agent must not even read: credentials.
     pub unreadable: Vec<PathBuf>,
+    /// Folders whose programs the agent must not start either. A read deny
+    /// alone does not stop that (measured on macOS 27: a compiled program
+    /// in a folder denied for reading still runs).
+    pub unstartable: Vec<PathBuf>,
 }
 
 impl Lockdown {
@@ -42,6 +46,7 @@ impl Lockdown {
     /// `hive_home` denied for reading.
     pub fn new(worktree: impl Into<PathBuf>, home: &str, hive_home: &str) -> Self {
         let mut unreadable = Vec::new();
+        let mut unstartable = Vec::new();
         if !home.is_empty() {
             let h = Path::new(home);
             unreadable.push(h.join(".ssh"));
@@ -53,11 +58,20 @@ impl Lockdown {
         }
         if !hive_home.is_empty() {
             unreadable.push(Path::new(hive_home).join("private"));
+            // The computer-use helper (ADR-048), which holds the owner's
+            // Screen Recording and Accessibility permissions: a shell in
+            // lockdown can neither read nor start the installed one. (It
+            // can still build one from the sources in its worktree; what
+            // that is worth is docs/design/computer-use.md, section 2.)
+            let helper = Path::new(hive_home).join("computer");
+            unreadable.push(helper.clone());
+            unstartable.push(helper);
         }
         Lockdown {
             worktree: worktree.into(),
             writable: Vec::new(),
             unreadable,
+            unstartable,
         }
     }
 
@@ -158,6 +172,14 @@ pub fn profile(l: &Lockdown) -> String {
         let u = real(u);
         p.push_str(&format!(
             "(deny file-read* (subpath {}))\n(deny file-read* (literal {}))\n",
+            quote(&u),
+            quote(&u)
+        ));
+    }
+    for u in &l.unstartable {
+        let u = real(u);
+        p.push_str(&format!(
+            "(deny process-exec* (subpath {}))\n(deny process-exec* (literal {}))\n",
             quote(&u),
             quote(&u)
         ));
@@ -357,6 +379,11 @@ mod tests {
             "{p}"
         );
         assert!(
+            p.contains("(deny file-read* (subpath \"/Users/someone/.hive/computer\"))")
+                && p.contains("(deny process-exec* (subpath \"/Users/someone/.hive/computer\"))"),
+            "the computer-use helper can be neither read nor started: {p}"
+        );
+        assert!(
             p.contains("(allow network* (local ip \"localhost:*\"))"),
             "{p}"
         );
@@ -476,5 +503,52 @@ mod tests {
         }
         let (rc, _) = run("curl -s -m 5 https://example.com/");
         assert_ne!(rc, 0, "the network was reachable");
+    }
+
+    /// A program in a folder the profile hides (the computer-use helper's)
+    /// is not started from inside the sandbox, by its path or by a link.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_in_a_hidden_folder_is_not_started_on_macos() {
+        if !os_enforced() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        let hive_home = dir.path().join("hive");
+        let hidden = hive_home.join("computer");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&hidden).unwrap();
+        // A real program: this test binary, which lists its tests and ends.
+        let program = hidden.join("program");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let link = wt.join("link");
+        std::os::unix::fs::symlink(&program, &link).unwrap();
+        let list = |path: &Path| format!("'{}' --list >/dev/null", path.display());
+        let run = |l: &Lockdown, cmd: &str| {
+            std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(wrap_command(l, cmd))
+                .current_dir(&wt)
+                .output()
+                .unwrap()
+                .status
+                .code()
+                .unwrap_or(-1)
+        };
+        let open = Lockdown::new(&wt, "", "");
+        assert_eq!(
+            run(&open, &list(&program)),
+            0,
+            "the program does not run at all"
+        );
+        let l = Lockdown::new(&wt, "", &hive_home.display().to_string());
+        assert_ne!(run(&l, &list(&program)), 0, "started by its path");
+        assert_ne!(run(&l, &list(&link)), 0, "started through a link");
+        assert_ne!(
+            run(&l, &format!("cat '{}' >/dev/null", program.display())),
+            0,
+            "read"
+        );
     }
 }

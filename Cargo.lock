@@ -839,6 +839,7 @@ dependencies = [
  "hive-board",
  "hive-bus",
  "hive-cli",
+ "hive-computer",
  "hive-cred-command",
  "hive-evolve",
  "hive-goals-command",
@@ -952,6 +953,24 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "hive-computer"
+version = "0.1.14"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "fs2",
+ "hex",
+ "hive-cli",
+ "hive-store",
+ "hive-testutil",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -1113,6 +1132,7 @@ dependencies = [
  "hive-board",
  "hive-bus",
  "hive-cli",
+ "hive-computer",
  "hive-cred",
  "hive-gitenv",
  "hive-mcp",
@@ -1176,6 +1196,7 @@ dependencies = [
  "hive-bus",
  "hive-cli",
  "hive-codedelivery",
+ "hive-computer",
  "hive-cred",
  "hive-cred-setup",
  "hive-evolve",

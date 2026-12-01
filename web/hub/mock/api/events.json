@@ -1237,6 +1237,65 @@
       "action": "agent.retire",
       "subject": "basalt",
       "detail": "retired after its run; workers are not kept idle"
+    },
+    {
+      "id": 145,
+      "at": "2026-09-01T21:52:00Z",
+      "actor": "chat-20261018T095000-c0de42",
+      "action": "computer.action",
+      "subject": "chat-20261018T095000-c0de42",
+      "detail": {
+        "project": "demo-app",
+        "conversation": "chat-20261018T095000-c0de42",
+        "action": "screenshot",
+        "app_name": "Safari",
+        "allowed_by": "approval",
+        "outcome": "ok",
+        "shot": {
+          "file": "shot-0001.jpg",
+          "sha256": "5f1c0a7e9b2d4c6e8a0b1c3d5e7f90a1b2c3d4e5f60718293a4b5c6d7e8f9012",
+          "width": 1280,
+          "height": 800
+        }
+      }
+    },
+    {
+      "id": 146,
+      "at": "2026-09-01T21:53:00Z",
+      "actor": "chat-20261018T095000-c0de42",
+      "action": "computer.action",
+      "subject": "chat-20261018T095000-c0de42",
+      "detail": {
+        "project": "demo-app",
+        "conversation": "chat-20261018T095000-c0de42",
+        "action": "type",
+        "app": "com.apple.Safari",
+        "app_name": "Safari",
+        "text": "robin@example.test",
+        "text_len": 18,
+        "allowed_by": "rule",
+        "outcome": "ok"
+      }
+    },
+    {
+      "id": 147,
+      "at": "2026-09-01T21:54:00Z",
+      "actor": "chat-20261018T095000-c0de42",
+      "action": "computer.action",
+      "subject": "chat-20261018T095000-c0de42",
+      "detail": {
+        "project": "demo-app",
+        "conversation": "chat-20261018T095000-c0de42",
+        "action": "click",
+        "app": "com.apple.Safari",
+        "app_name": "Safari",
+        "x": 640,
+        "y": 12,
+        "button": "left",
+        "allowed_by": "approval",
+        "outcome": "refused",
+        "code": "outside"
+      }
     }
   ]
 }

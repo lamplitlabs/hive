@@ -44,6 +44,7 @@ hive-runner = { path = "crates/hive-runner" }
 hive-inspect = { path = "crates/hive-inspect" }
 hive-hub = { path = "crates/hive-hub" }
 hive-voice = { path = "crates/hive-voice" }
+hive-computer = { path = "crates/hive-computer" }
 
 # errors
 anyhow = "1.0"

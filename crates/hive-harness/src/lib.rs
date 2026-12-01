@@ -9,6 +9,7 @@ pub mod chat;
 pub mod chat_command;
 pub mod commands;
 pub mod compact;
+pub mod computer;
 pub mod conversation;
 pub mod fetch;
 pub mod harness;

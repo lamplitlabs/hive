@@ -22,6 +22,7 @@
 //! which the hub serves beside the conversation.
 use crate::background::{Managed, fmt_dur};
 use crate::commands::{PrepareOpts, Prepared, add_agent_flags, prepare_agent_with};
+use crate::computer::ComputerDesk;
 use crate::harness::{
     Agent, Approval, ApprovalRequest, ChatReply, ChatRequest, EXIT_ENDED, KeepResult, Sink,
     SteerSlot, Step, StreamSink, Trajectory, Turn, Ui, trim_dangling_tool_calls,
@@ -275,7 +276,7 @@ fn now() -> String {
 }
 
 /// What the agent waits for from the owner.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Pending {
     Question {
@@ -295,11 +296,27 @@ pub enum Pending {
         detail: String,
         reason: String,
         always: String,
+        /// A picture of what the call is about: a file of the session's
+        /// artifacts (the newest screenshot, for the `computer` tool).
+        #[serde(skip_serializing_if = "String::is_empty")]
+        image: String,
+        /// Where on the picture the call would land, as fractions of its
+        /// width and height.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mark: Option<crate::harness::Mark>,
+        /// The app the call works in, by name.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        app_name: String,
+        /// The owner's own answer is needed: switching Auto on does not
+        /// give it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        must_ask: bool,
     },
 }
 
 impl Pending {
-    fn id(&self) -> u64 {
+    /// The number of this question or card, new for each one of a session.
+    pub fn id(&self) -> u64 {
         match self {
             Pending::Question { id, .. } | Pending::Approval { id, .. } => *id,
         }
@@ -804,7 +821,9 @@ impl Ui for WebUi {
     }
 
     fn approve(&mut self, req: &ApprovalRequest) -> Approval {
-        if self.shared.lock().auto {
+        // Auto answers for the owner, except where the owner's own answer
+        // is the point (computer use set to ask).
+        if self.shared.lock().auto && !req.must_ask {
             return Approval::Allow;
         }
         let id = self.next_id();
@@ -815,6 +834,10 @@ impl Ui for WebUi {
             detail: req.detail.clone(),
             reason: req.reason.clone(),
             always: req.always.clone(),
+            image: req.image.clone(),
+            mark: req.mark,
+            app_name: req.app_name.clone(),
+            must_ask: req.must_ask,
         };
         let note = format!(
             "waiting for your approval: {} {}",
@@ -1982,6 +2005,46 @@ impl Runtime {
         }
     }
 
+    /// Computer use for this session (the `computer` tool): the owner's
+    /// settings decide before every model call whether it is offered; the
+    /// helper starts with the first action and ends with the session.
+    fn computer_desk(&self, row: &Row, prepared: &Prepared) -> ComputerDesk {
+        let (provider, model) = (prepared.provider.clone(), prepared.model_name.clone());
+        let home = self.home.clone();
+        let stand_in = self.manager.upgrade().and_then(|m| m.desktop.clone());
+        let pretend = stand_in.is_some();
+        let open: crate::computer::Opener = match stand_in {
+            Some(open) => Box::new(move || open()),
+            None => Box::new(move || {
+                hive_computer::HelperDesktop::start_verified(&home)
+                    .map(|d| Box::new(d) as Box<dyn hive_computer::Desktop>)
+            }),
+        };
+        let desk = ComputerDesk::new(
+            self.store.clone(),
+            row.project.clone(),
+            row.id.clone(),
+            artifacts_dir(&self.home, &row.id),
+            // Offered only to a model the provider lists as taking images:
+            // a list that does not answer or does not name the model is a
+            // no, asked again a minute later.
+            Box::new(move || {
+                let cancel = CancelToken::new().with_timeout(Duration::from_secs(10));
+                provider
+                    .models(&cancel)
+                    .ok()
+                    .and_then(|models| models.into_iter().find(|m| m.id == model))
+                    .is_some_and(|m| m.vision)
+            }),
+            open,
+        );
+        if pretend {
+            desk.assume_supported()
+        } else {
+            desk
+        }
+    }
+
     /// The session's model when `images` is not empty and the provider's
     /// model list says that model cannot see (`Model.vision` false). None
     /// when there are no images, the model takes them, or the list does
@@ -2174,6 +2237,9 @@ impl Runtime {
             })));
             a.offer_finish(true);
             a.offer_chat(true);
+            if !row.project.is_empty() {
+                a.set_computer(self.computer_desk(&row, &prepared));
+            }
             let shared = self.shared.clone();
             a.set_stream(Box::new(LiveStream { shared }));
         }
@@ -2312,12 +2378,26 @@ impl Runtime {
         Ok(())
     }
 
-    fn approve(&self, decision: Approval) -> Result<()> {
+    /// Answers the approval that waits. `card` is the id of the card the
+    /// answer was given on: cards can follow each other within
+    /// milliseconds, and an answer meant for the last one must not decide
+    /// the next. A card that needs the owner's own answer takes no answer
+    /// without it.
+    fn approve(&self, card: Option<u64>, decision: Approval) -> Result<()> {
         let mut st = self.shared.lock();
-        let Some(Pending::Approval { id, .. }) = &st.pending else {
+        let Some(Pending::Approval { id, must_ask, .. }) = &st.pending else {
             bail!("the agent is not waiting for an approval");
         };
         let id = *id;
+        match card {
+            Some(card) if card != id => bail!(
+                "that approval was already answered; another one waits now\n  why: the answer names card {card} and card {id} is the one waiting.\n  fix: read the card that shows now, then answer it."
+            ),
+            None if *must_ask => bail!(
+                "this approval needs the id of the card it answers\n  why: every computer action has its own card, and they follow each other closely.\n  fix: send the id of the card with the decision."
+            ),
+            _ => {}
+        }
         st.answer = Some((id, Answer::Approval(decision)));
         st.pending = None;
         self.shared.bump(&mut st);
@@ -2327,7 +2407,13 @@ impl Runtime {
     fn set_auto(&self, on: bool) {
         let mut st = self.shared.lock();
         st.auto = on;
-        if on && let Some(Pending::Approval { id, .. }) = &st.pending {
+        if on
+            && let Some(Pending::Approval {
+                id,
+                must_ask: false,
+                ..
+            }) = &st.pending
+        {
             let id = *id;
             st.answer = Some((id, Answer::Approval(Approval::Allow)));
             st.pending = None;
@@ -2611,8 +2697,15 @@ pub struct ManagerInner {
     store: Store,
     provider: String,
     model: String,
+    /// A stand-in for the computer-use helper (tests); None starts the
+    /// real one.
+    desktop: Option<DesktopOpener>,
     runtimes: Mutex<BTreeMap<String, Arc<Runtime>>>,
 }
+
+/// Starts a desktop for the `computer` tool: the helper, or a stand-in.
+pub type DesktopOpener =
+    Arc<dyn Fn() -> hive_computer::Reply<Box<dyn hive_computer::Desktop>> + Send + Sync>;
 
 impl std::ops::Deref for Manager {
     type Target = ManagerInner;
@@ -2670,9 +2763,19 @@ impl Manager {
                 store,
                 provider: String::new(),
                 model: String::new(),
+                desktop: None,
                 runtimes: Mutex::new(BTreeMap::new()),
             }),
         }
+    }
+
+    /// Gives every conversation a stand-in for the computer-use helper
+    /// (tests). Call it before the first conversation runs.
+    pub fn with_desktop(mut self, open: DesktopOpener) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("with_desktop is called before any conversation runs")
+            .desktop = Some(open);
+        self
     }
 
     fn from_inner(inner: Arc<ManagerInner>) -> Self {
@@ -3393,6 +3496,18 @@ impl Manager {
     /// The owner's decision on the call the agent wants to make:
     /// `allow`, `always` or `deny` (with a reason to pass on).
     pub fn approve(&self, id: &str, decision: &str, reason: &str) -> Result<()> {
+        self.approve_card(id, None, decision, reason)
+    }
+
+    /// [`Manager::approve`] for the card with this id: refused when another
+    /// card is the one that waits.
+    pub fn approve_card(
+        &self,
+        id: &str,
+        card: Option<u64>,
+        decision: &str,
+        reason: &str,
+    ) -> Result<()> {
         let decision = match decision {
             "allow" | "yes" => Approval::Allow,
             "always" | "all" => Approval::Always,
@@ -3402,7 +3517,7 @@ impl Manager {
         let rt = self
             .running(id)
             .ok_or_else(|| anyhow!("the agent is not waiting for an approval"))?;
-        rt.approve(decision)
+        rt.approve(card, decision)
     }
 
     pub fn cancel(&self, id: &str) -> Result<()> {
@@ -5898,6 +6013,170 @@ mod tests {
         m.archive(&id).unwrap();
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// Computer use in a hub session, end to end over a stand-in for the
+    /// helper: the tool is offered to a model that sees, every action
+    /// under `ask` is a card the owner answers - Auto does not - with the
+    /// newest screenshot and the spot, and the steps and the picture land
+    /// where the console reads them (docs/design/computer-use.md 5.2).
+    #[test]
+    fn a_computer_action_waits_for_the_owner_even_on_auto() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        project_repo(home.path(), &s, "demo");
+        s.set_setting("human", hive_store::COMPUTER_USE_SETTING, "ask")
+            .unwrap();
+        s.set_setting(
+            "human",
+            hive_store::COMPUTER_USE_ALLOW_SETTING,
+            "demo=com.apple.Safari",
+        )
+        .unwrap();
+        let model = json!({
+            "id": "fake-1", "name": "Fake 1", "vendor": "fake", "chat": true,
+            "tool_calls": true, "vision": true, "premium": 0.0, "preview": false,
+            "context_window": 128000, "max_output": 0, "default": true
+        });
+        let path = home.path().join("script.json");
+        std::fs::write(
+            &path,
+            json!({"models": [model], "replies": [
+                {"tool": "computer", "args": {"action": "screenshot"}},
+                {"tool": "computer", "args": {"action": "click", "x": 640, "y": 400}},
+                {"content": "Clicked."}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &path) };
+        let fake = hive_computer::FakeDesktop::new();
+        let stand_in = fake.clone();
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1")
+            .with_desktop(Arc::new(move || {
+                Ok(Box::new(stand_in.clone()) as Box<dyn hive_computer::Desktop>)
+            }));
+        // Auto is on from the start.
+        let row = m
+            .create("look", "demo", true, "open the page", "owner")
+            .expect("create");
+
+        let first = wait_pending(&m, &row.id);
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            json!({
+                "kind": "approval", "id": 1, "tool": "computer",
+                "summary": "take a screenshot of Safari",
+                "detail": "A picture of the windows of Safari; the rest of the screen is left blank. It is saved in this session's files and sent to the model.",
+                "reason": "Computer use is set to ask, so every action waits for you.",
+                "always": "computer(screenshot)",
+                "must_ask": true
+            })
+        );
+        assert!(fake.calls().iter().all(|c| !c.starts_with("screenshot")));
+        // Switching Auto on again does not answer it either.
+        m.set_auto_approve(&row.id, true).unwrap();
+        assert_eq!(wait_pending(&m, &row.id), first);
+        // The owner's card takes an answer that names it, and no other.
+        let words = m.approve(&row.id, "allow", "").unwrap_err().to_string();
+        assert!(words.contains("needs the id of the card"), "{words}");
+        let words = m
+            .approve_card(&row.id, Some(first.id() + 7), "allow", "")
+            .unwrap_err()
+            .to_string();
+        assert!(words.contains("already answered"), "{words}");
+        assert_eq!(
+            wait_pending(&m, &row.id),
+            first,
+            "a wrong answer decided the card"
+        );
+        assert!(fake.calls().iter().all(|c| !c.starts_with("screenshot")));
+        m.approve_card(&row.id, Some(first.id()), "allow", "")
+            .unwrap();
+
+        let second = loop {
+            match wait_pending(&m, &row.id) {
+                p if p == first => thread::sleep(Duration::from_millis(25)),
+                p => break p,
+            }
+        };
+        let card = serde_json::to_value(&second).unwrap();
+        assert_eq!(card["summary"], "click left at 640,400 in Safari");
+        assert_eq!(card["always"], "computer(click:com.apple.Safari)");
+        assert_eq!(card["image"], "shot-0001.jpg");
+        assert_eq!(card["mark"], json!({"x": 0.5, "y": 0.5}));
+        assert_eq!(card["app_name"], "Safari");
+        assert_eq!(card["must_ask"], true);
+        // The answer to the first card, sent again (a double click, a
+        // second tab), does not decide the second.
+        assert!(
+            m.approve_card(&row.id, Some(first.id()), "allow", "")
+                .is_err()
+        );
+        assert!(fake.calls().iter().all(|c| !c.starts_with("click")));
+        m.approve_card(&row.id, Some(second.id()), "allow", "")
+            .unwrap();
+        let row = wait_idle(&m, &row.id);
+
+        assert_eq!(
+            fake.calls()
+                .into_iter()
+                .filter(|c| !c.starts_with("consent") && !c.starts_with("probe"))
+                .collect::<Vec<_>>(),
+            ["screenshot 1280", "click left 640,400"]
+        );
+        // The picture is one of the session's files ...
+        assert!(
+            m.artifacts(&row.id)
+                .iter()
+                .any(|a| a.name == "shot-0001.jpg"),
+            "{:?}",
+            m.artifacts(&row.id)
+        );
+        // ... and the steps are in the store as the console reads them.
+        let steps: Vec<_> = s
+            .harness_steps(&row.session_id, -1)
+            .unwrap()
+            .into_iter()
+            .filter(|st| st.kind == "computer")
+            .map(|st| (st.command, st.content, st.exit_code, st.image))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (
+                    "screenshot".to_string(),
+                    "screenshot 1280x800 of Safari; frontmost Safari; saved as shot-0001.jpg"
+                        .to_string(),
+                    Some(0),
+                    "shot-0001.jpg".to_string()
+                ),
+                (
+                    "click left 640,400 · Safari".to_string(),
+                    "clicked left at 640,400 in Safari".to_string(),
+                    Some(0),
+                    String::new()
+                ),
+            ]
+        );
+        let said = transcript(&s, &row.id);
+        assert!(
+            said.contains(&("assistant".to_string(), "Clicked.".to_string())),
+            "{said:?}"
+        );
+        // Closing the session ends the helper, and the consent with it.
+        m.archive(&row.id).unwrap();
+        for _ in 0..200 {
+            if fake.with(|f| f.stopped) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(fake.with(|f| f.stopped && f.consent.is_none()));
     }
 
     #[test]

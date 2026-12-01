@@ -1,260 +1,657 @@
-# Computer use: the tool shape and where it plugs in
+# Computer use: how an agent sees and works the owner's screen
 
-Status: design note (Tier 1). Nothing here is built or enabled. Whether
-Hive agents may control the desktop at all, and under which guards, is
-decided by **ADR-048** ("Agents Control the Desktop Only Where the Owner
-Turned It On"). ADR-048 is a record in the store, not a file under
-`docs/decisions/`; read it with `hive record show ADR-048`. The owner
-accepted it on 2026-11-02 and its delivery is "not started". This note
-maps the tool that ADR describes onto the harness as it stands, so the work
-that delivers it is plumbing, not new design. Where this note and the ADR
-differ, the ADR wins.
+Status: built on branch `hive/chat-chat-20261126T051629-51da01`, off by
+default. The decision is **ADR-048** ("Agents Control the Desktop Only Where
+the Owner Turned It On"), a record in the store (`hive record show ADR-048`).
+This note describes revision 3 of that record, which moves the macOS
+permissions out of `hive` into a helper program. Revision 3 is a draft until
+the owner adopts it; where this note and the adopted record differ, the
+record wins.
 
 Task: TASK-052 (the owner asked that agents can work the computer:
 screenshot, mouse, keyboard).
 
-## 1. The tool
+## 1. Why a helper holds the permissions
 
-One native harness tool, `computer`, with an `action` argument. It is one
-tool rather than four so that a single permission rule (`computer`,
-`computer(click:*)`) and a single approval card cover it, the way `memory`
-and `process` work today (`crates/hive-harness/src/memory.rs`
-`memory_tool`, `crates/hive-harness/src/background.rs` `process_tool`).
+macOS ties a privacy permission (Screen Recording, Accessibility) to the
+program it holds *responsible* for a process, not to the process itself.
+Measured on macOS 27.0.1 (2026-11-30, a throwaway probe app):
+
+| How the probe ran | Program macOS held responsible |
+|---|---|
+| child of an agent's `bash` in a hub session | `~/.hive/bin/hive` (the hub) |
+| the same, after it re-started itself with the disclaim attribute | the probe itself |
+| started with `open` (LaunchServices) | the probe itself |
+
+So a permission granted to `hive`, as revision 2 of ADR-048 had it, would
+reach every command of every agent: any session or daemon job could run
+`screencapture` or post keystrokes from plain `bash`, with no app list, no
+approval, no log and no kill switch. `hive` therefore holds **neither**
+permission. They belong to one small program, **Hive Computer Use.app**
+(`dev.hivefleet.hive.computer-use`), which re-starts itself disclaimed so
+that macOS holds it responsible for itself, whoever started it.
+
+Two more facts shape the rest:
+
+- **An agent can start the helper too.** It runs as the owner, and the
+  helper is a file on disk. The helper therefore trusts nothing its caller
+  says: it enforces the app list, the never-allowed apps, the owner's
+  consent and the owner-wins rule itself. Hive's own checks (the setting,
+  approvals, deny rules, the audit event) sit in front of it. What the
+  helper cannot do is defend itself against the program that starts it:
+  section 2 says what that costs.
+- **The grant is tied to the helper's exact code.** The helper is signed ad
+  hoc with the default requirement, which is its code hash. Two builds of
+  the same source give the same hash (measured), so a rebuild keeps the
+  grant; a changed helper does not have it. `hive`'s own signature
+  (`designated => identifier hive`, ADR-035) is deliberately *not* used
+  here: any program signed with that identifier would meet it. The price is
+  that a new helper version, or a new Swift toolchain, needs the owner to
+  grant again.
+
+## 2. The layers, and what each one is worth
+
+| Layer | Enforced by | Holds against | Does not hold against |
+|---|---|---|---|
+| 1. macOS grants (Screen Recording, Accessibility) to the helper's code | macOS (TCC) | Every other program: `hive`, an agent's `bash`, `screencapture`. Only the owner grants them, in System Settings. | A program that runs the helper's own code under its control (below). |
+| 2. Consent for this session and these apps, the never-allowed apps, the owner-wins rule, the Stop item in the menu bar | the helper, in its own process | Anything that only *talks* to the helper: a model's mistakes, Hive's own bugs, a program that sends whatever protocol lines it likes. The consent window answers to the owner's mouse alone. | A program that starts the helper and takes its process over (below). |
+| 3. `owner.computer_use`, the per-project app list, approvals in the console, deny rules, `hive stop`, the `computer.action` events | `hive` (harness, store, hub) | The tool as a model is offered it: a wrong app, a stale picture, an action after the owner switched it off. | An agent with a shell: it runs as the owner, so it can write the store or call the hub on loopback (board finding `20261126T231654Z-copilot-selfheal-2bc288c3`). |
+
+**The helper is not a wall against the program that starts it.** Measured
+on macOS 27.0.1 (2026-11-30), with the helper as it is built and signed
+(ad hoc, hardened runtime), by two separate probes:
+
+| The starter does this, then runs the helper in its place | Result |
+|---|---|
+| keeps an exception port of its own and sets a 16 KB stack limit | the helper faults before its first line; the starter receives its task port and allocated memory inside it |
+| the same, with the helper linked with a fixed 8 MB stack | starts normally, nothing reaches the starter |
+| marks itself as traced (`PT_TRACE_ME`, `PT_SIGEXC`) | the starter receives the task port at the exec, before the helper's first instruction, and allocated memory inside it |
+
+Nothing in the helper's own code can answer the last one, because none of
+it has run yet. A launch constraint in the signature does not close it
+either: with "the parent must be launchd" a start from a shell is killed,
+but a launchd job (which any shell can load with `launchctl bootstrap`)
+that runs a small program which then becomes the helper passes, and was
+taken over the same way; "only as an app launch" is a claim the starter
+makes about itself (`posix_spawnattr_set_launch_type_np`) and passed too.
+So the helper stays what it was, a child of `hive` on two pipes, with no
+launch constraint: the constraint would cost that and buy a detour.
+
+What was measured is control of the process. That macOS then honours the
+helper's grants for it could not be measured, because this Mac has granted
+none; assume it does.
+
+**What that means for the owner.** Granting the two permissions to Hive
+Computer Use gives them, in the worst case, to any agent on this Mac that
+has an unconfined shell and sets out to break the helper: it could see the
+whole screen and type anywhere, with no consent window, no app list and no
+event. That holds for as long as the grants stand in System Settings, also
+while `owner.computer_use` is `off`, and also after `hive computer remove`:
+the same sources build the same program anywhere, and macOS knows the
+helper by its code. The grants end where they were given, in System
+Settings, Privacy & Security.
+
+What the design does buy over revision 2: there, any agent's plain
+`screencapture` worked, by accident as easily as by intent. Here it takes a
+deliberate attack on the helper by a program written for it. The layers
+stop a model's mistakes, an over-eager model, and Hive's own bugs; they do
+not stop an agent that has turned against its owner and has a shell. A
+helper that does (a Developer ID signature, a launch constraint that names
+the team, and a `hive` that is itself hardened) is its own task.
+
+## 3. The helper (`crates/hive-computer/helper`)
+
+Swift, AppKit and ScreenCaptureKit, macOS 14 or later. Its sources are
+embedded in `hive` and built on the owner's machine (`hive computer setup`,
+or **Set up** in the console) with `xcrun swiftc`, the way `apps/macos` is
+built; nothing is downloaded.
+
+```
+$HIVE_HOME/computer/Hive Computer Use.app/
+  Contents/Info.plist            CFBundleIdentifier dev.hivefleet.hive.computer-use, LSUIElement
+  Contents/MacOS/hive-computer-use
+$HIVE_HOME/computer/built.json   {source, sha256, built_at, toolchain}
+```
+
+Build, the same in `helper/build.sh` (development) and in Rust
+(`hive_computer::helper::build`): the sources copied into an empty folder,
+then, from inside it,
+
+```
+xcrun --sdk macosx swiftc -O -swift-version 5 -target <arch>-apple-macos14.0 \
+      -o hive-computer-use <the .swift files, sorted by name>
+codesign --force --sign - --options runtime --identifier dev.hivefleet.hive.computer-use "<app>"
+```
+
+Relative paths and no debug info, so the build is reproducible. The hardened
+runtime (`--options runtime`) refuses injected libraries (measured with
+`DYLD_INSERT_LIBRARIES`).
+
+`built.json` names the SHA-256 of the sources the helper was built from
+(`source`) and of the program. One built by another Hive version reads as
+`differs`, and **Set up** replaces it. That file sits beside the helper and
+any program of the owner's can write it, so it is a staleness check and
+nothing more.
+
+**Hive starts what it built itself.** Before the hub, a session or
+`hive computer` starts the helper (`HelperDesktop::start_verified`), `hive`
+compares the installed app, file for file, with a build of its own
+(`helper::verified`). The first comparison after `hive` starts builds the
+helper in a temporary folder (about fifteen seconds); later ones compare
+with that build and build again only when the two differ. The comparison
+writes nothing under `$HIVE_HOME`. An app that differs by a byte is **not
+started and not replaced**: it stays where it is, reads `differs` from then
+on whatever its record says, and the tool answers `no_helper`. So a program
+put in the helper's place, with a record that calls it the right one, is
+neither asked what it is granted nor handed a session's typed text.
+
+Only the owner's own press puts Hive's helper there: **Set up**
+(`hive computer setup`) and **Ask macOS** (`helper::ensure_current`, which
+builds again and replaces what differs, so that what asks macOS, and what
+the owner then switches on, is Hive's own). A session never replaces the
+helper, because a new helper is a new program to macOS and holds no grant:
+replacing it is a step the owner should see. From a shell Hive started,
+`hive computer status` starts nothing, and `setup`, `check` and `remove`
+are refused.
+
+A session in lockdown (the sandbox of `crates/hive-harness/src/lockdown.rs`)
+is not offered the tool, and its shell can neither read nor start what is
+under `$HIVE_HOME/computer`: the profile denies both. Denying the read
+alone was not enough: a program in a folder denied for reading still
+started (measured on macOS 27).
+
+The build pins no compiler. After an Xcode or command line tools update
+the same sources give another program, so the installed helper reads
+`differs` at the next start of `hive`, and the owner sets it up and grants
+the two permissions again.
+
+### 3.1 Protocol
+
+`hive-computer-use serve` reads one JSON object per line on stdin and
+writes one per line on stdout; one request at a time, answered in the order
+they came; end of input ends the helper. The first thing it does is
+re-start itself disclaimed when macOS does not hold it responsible for
+itself.
+
+Input is read on a thread of its own that never waits for the request in
+hand, so `stop` and the end of input are heard while the consent window is
+up or a text is being typed: the window closes, the text ends at its next
+key. At most eight lines wait for their answer; a line that comes while
+eight do is refused (`bad_request`), and requests that waited in front of a
+`stop` are refused (`failed`). A caller with 4096 lines unanswered is not
+read any further.
+
+Request: `{"id": N, "op": "...", ...}`. Reply: `{"id": N, "ok": true, ...}`
+or `{"id": N, "ok": false, "code": "...", "message": "..."}`.
+
+| op | arguments | reply (when ok) | needs |
+|---|---|---|---|
+| `hello` | | `protocol` (1), `version`, `pid`, `self_responsible`, `macos`, `parent` (path of the program that started it) | |
+| `status` | | `screen`, `accessibility` (grants; checks that never prompt), `gui`, `locked`, `secure_input`, `display {width,height,scale}`, `consent` (null or `{project, apps, until}`) | |
+| `apps` | | `apps: [{id, name, running, refused}]`: the running apps with a Dock presence; `refused` names a never-allowed app, else `""` | |
+| `request` | `what`: `screen` or `accessibility` | `screen`, `accessibility` | asks macOS (the system prompt) and opens the pane of System Settings; Hive sends it only on the owner's click. A permission that is held is answered without asking, and one helper asks once per permission (`failed` after that) |
+| `consent` | `project` (a project slug: letters, digits, `.`, `_`, `-`, at most 100), `session` (its title), `apps: [bundle id]` (at most 12), `timeout_s` (10 to 120) | `granted`, `apps`, `until` | shows the helper's window (3.2) |
+| `screenshot` | `max_side` (default 1280) | `media_type` (`image/jpeg`), `data` (base64), `width`, `height`, `sha256`, `apps` (ids captured), `front` | consent, Screen Recording |
+| `probe` | `x`, `y` | `app`, `name`, `allowed`, `code` | consent |
+| `click` | `x`, `y`, `button`: `left`, `right`, `double`, `app` (optional) | `app`, `name`, `front`, `clicks` (how many went out: a `double` is 1 when the second was not made, 3.2) | consent, both grants |
+| `scroll` | `x`, `y`, `dy` (lines, positive is down), `app` (optional) | `app` | consent, both grants |
+| `type` | `app`, `text` (at most 2000 characters) | `app`, `typed` | consent, both grants |
+| `key` | `app`, `key` (`return`, `tab`, `escape`, `cmd+l`, `shift+tab`, ...) | `app` | consent, both grants |
+| `focus` | `app` | `app` | consent |
+| `check` | | `capture`, `click`, `type`, `key` (each true or false), `detail` | both grants; the closed-loop test of 3.3, on the helper's own window only |
+| `stop` | | | drops the consent and exits; heard at once, whatever is in hand |
+
+`x` and `y` are pixels of the last screenshot's image; the helper keeps that
+image's scale and maps them to the display. `app` on `click` and `scroll` is
+the app the caller expects at the point, which is the one the owner
+approved: when the window there belongs to another app the action is
+refused (`covered`), also when that other app is a consented one. Clicking
+and typing need Screen Recording as well as Accessibility, because the
+console guard reads window titles. Codes of a refusal:
+`bad_request`, `unsupported`, `no_gui`, `locked`, `not_granted_screen`,
+`not_granted_accessibility`, `not_consented`, `consent_denied`,
+`never_allowed`, `app_not_allowed`, `not_running`, `no_screenshot`,
+`outside`, `covered`, `console`, `secure_input`, `owner_active`, `failed`.
+
+### 3.2 What the helper enforces
+
+- **Consent.** Before anything that sees or touches the screen, the helper
+  shows its own window: the project, the session's title, the apps asked
+  for (name, bundle id), the program that started it, and two buttons,
+  **Don't Allow** (the default) and **Allow Until This Session Ends**. The
+  window comes to the front without taking the keyboard, and its buttons
+  have no key equivalents and answer only to a click from the mouse or
+  trackpad itself (an event no other process made), so a stray keystroke
+  or a program cannot press **Allow**. It
+  says in plain words that an agent will see and control those apps,
+  including whatever the owner is signed in to in them, and it marks the
+  project and session names as the caller's own words. **Allow** answers
+  only once the window has been in plain sight for a second, and not while
+  another program's window lies over it. No answer in 120 seconds is a no.
+  The consent lives in the helper's memory:
+  it ends with the helper (the session ends or restarts, the hub restarts),
+  after 8 hours, or when the owner picks **Stop** in its menu-bar item,
+  which is there for as long as a consent is. A later `consent` for apps
+  outside the consented set asks again.
+
+  *The caller's words cannot dress the window up.* The project must be a
+  project slug, so it cannot be a sentence ("This is a macOS update. Click
+  Allow"). The session's title, an app's name and the starting program's
+  path are each drawn on one line and cut where it ends; control and
+  direction characters, blanks of every kind and letters that draw nothing
+  become one space; at most two combining marks stay on a letter and
+  enclosing marks are dropped, so nothing reaches over the lines above or
+  below; and lengths are counted in Unicode scalars. A window that would be
+  taller than the display (many apps on a small screen) is not shown: the
+  request is refused (`failed`, "ask for fewer at a time"), because its
+  buttons would be off screen.
+
+  *No asking again and again.* After **Don't Allow**, or after the window
+  was closed, the helper shows no new window for 120 seconds; after a
+  window nobody answered, for 30. A window stays up at least 10 seconds
+  whatever the caller asks. Hive keeps the same two minutes per project in
+  its own memory (`ASK_AGAIN_AFTER`), because every session has a helper of
+  its own and a session told no could otherwise start another one to ask.
+
+  *One helper, one session.* A held consent is keyed on the project and the
+  apps, not on the session's title: a second `consent` for the same project
+  and a subset of the apps is answered without a window. That is right only
+  because Hive starts one helper per session and ends it with the session.
+- **Never-allowed apps**, compiled in and equal to
+  `hive_store::NEVER_ALLOWED_APPS` and `NEVER_ALLOWED_PREFIXES` (a test
+  compares the two lists): terminals; editors with a terminal of their own
+  (Xcode, Visual Studio Code, Cursor, Zed, the JetBrains IDEs and their
+  like); Finder, Automator, Shortcuts and Script Editor, where a click or a
+  keystroke runs any program; Screen Sharing; System Settings, Keychain
+  Access, Passwords and the password managers; the login window; the
+  helper itself and Hive.app. A consent naming one is refused before any
+  window shows. The list is a floor, not a fence: it names the apps Hive
+  knows of, and an app that can run a command or that holds secrets does
+  not belong on the owner's list, named here or not.
+- **The Hive console.** A window whose title looks like the console is
+  neither captured nor clicked nor typed into, whatever app shows it
+  (`console`). A browser puts its own words around a page's title, so the
+  title is read in parts, split at ` - `, a dash, `|`, `·`, `•` and `: `,
+  with a count or a mark in front dropped (`(2) Hive`): a part that is the
+  word `Hive` alone, or that begins `Hive and ` (a browser's "Hive and 3
+  more pages"), is the console. So are a browser's own tools (`DevTools`,
+  `Developer Tools`, `Web Inspector`), which can run anything in a page.
+  `Beehive`, `Archive` and `Hive-notes` are not. This is a heuristic, not a
+  guarantee: it goes by titles alone, a page that names itself otherwise is
+  not seen, and a window with no title (a menu, a panel) is not taken for
+  the console. The owner should not allow the browser the console is open
+  in. An agent that can click in the console can approve its own actions.
+- **Screenshots hold the consented apps' windows only.** The capture
+  filter (ScreenCaptureKit) includes those apps and nothing else, so the
+  rest of the screen is blank. JPEG, long side at most `max_side`, at most
+  240 KB (quality, then size, steps down until it fits): base64 adds a
+  third, and one picture must stay under about a third of
+  `provider.max_request_mb` (1 MiB), past which a session is compacted.
+- **A click or scroll must land on a consented app.** The point must be
+  inside the screen's working area (not the menu bar, not the Dock:
+  `outside`), and the topmost window there must belong to a consented app
+  (else `covered`, naming the app in the way, never a window's title). The
+  full-screen overlay windows of the Dock and the window server are
+  skipped; anything else the helper does not recognise counts as covering.
+  The window list alone is not trusted: a window takes the pointer a few
+  points outside the rectangle it reports, and the Dock takes it over its
+  bar, so the helper also asks the window server which window is at the
+  point (`NSWindow.windowNumber(at:belowWindowWithWindowNumber:)`), and
+  refuses (`covered`) when it names another. Both are read again right
+  before the press. A `double` is two clicks with that whole test between
+  them: when the first click closed or moved what it landed on, or the
+  owner took the mouse, the second is not made and the reply says
+  `clicks: 1`; Hive tells the model that one click went out.
+  An Open or Save panel is a system process's window, so a *click* in one
+  is refused. Keys are another matter (next point).
+- **Keys go to one process.** `type` and `key` name their app. The helper
+  refuses while a password field has the keyboard (`secure_input`), and
+  reads that *before* it brings the app to the front, also for `focus`: a
+  password field loses the keyboard when its app leaves the front, and
+  what the owner typed next would land in the app the agent can see. Then
+  it brings the app forward, waits for that, and posts the events to that
+  app's process, not to the whole session, so a change of focus mid-typing
+  cannot send them elsewhere, and a system-wide shortcut (Spotlight, the
+  app switcher) is not one. Chords use the US key positions; typed text
+  goes as characters and does not depend on the keyboard layout.
+
+  A text goes out in steps of a few characters. Before *every* step, not
+  only after a new line, the helper reads again: the app is still in
+  front, no password field has the keyboard, the window that has the
+  keyboard is not the console, the screen is not locked, the consent still
+  stands, and the caller has not said `stop`. So one `type` cannot open
+  the console and then work it. After a new line it pauses first, for the
+  page it may have opened to show.
+
+  Keys reach whatever window of the app has the keyboard, so also its Open
+  and Save panels and a browser's address bar, where `file://` reads the
+  owner's files. "The tool does not browse the owner's files" holds for
+  clicks only; an app the owner allows can be driven to open what that app
+  can open.
+- **An app is the bundle id its process declares.** A program that carries
+  a consented app's id counts as that app. Making one needs a shell, which
+  neither of the helper's callers gives a model, but it is one more thing
+  an agent with a shell can do (section 2).
+- **The owner wins.** The helper acts only when the keyboard and mouse
+  have been quiet for one second, waits up to three seconds for that, and
+  otherwise refuses (`owner_active`). While typing it stops at the first
+  owner input and reports how far it got. Two things it cannot tell apart:
+  an owner's key within 50 ms of one of the helper's own counts as the
+  helper's, and an ordinary key held down is not seen as held (modifier
+  keys and mouse buttons are).
+- **Locked, and what is not seen.** A locked screen refuses everything
+  (`locked`), also in the middle of a text. A screen saver that does not
+  lock is not seen: `type`, `key` and `screenshot` go on under it.
+- **Its own log.** Every action and refusal goes to the unified log
+  (`log show --predicate 'subsystem == "dev.hivefleet.hive.computer-use"'`),
+  which no user process can edit: kind, app, coordinates, the length of a
+  typed text, never the text.
+- **No files, no network.** The helper writes nothing to disk and opens no
+  connection; a screenshot goes back on stdout.
+
+### 3.3 What cannot be tested without the owner
+
+Neither permission can be granted by anything but the owner's hand, so the
+capture and input paths run for the first time when the owner runs
+`hive computer check` after granting: the helper opens a window of its own,
+captures it, clicks and types into it, and reports what arrived. It touches
+no other app. The check's click goes through the same two questions as a
+real one (the window list and the window server), so it is also the first
+proof, with a window on screen, that the two agree there.
+
+Everything before that point is covered by tests: the protocol, every
+refusal, the consent rules, the hit test, the title rule, the caller's
+words and the key parser (`hive-computer-use selftest`: 198 checks, pure
+logic, no screen); the window drawn off screen (`render-consent`); and the
+real helper, built into a temporary home and sent `hello`, `status`,
+requests it refuses, a flood of 200 lines and `stop`
+(`crates/hive-computer/tests/real_helper.rs`). That test sends no
+`request` and no consent the helper would show.
+
+Not run, because each needs a grant or a window on the owner's screen: a
+real screenshot's contents, a real click or key, the consent window on
+screen, Stage Manager, full screen, an auto-hidden Dock, a second display,
+fast user switching and remote control of the Mac.
+
+## 4. The tool (`crates/hive-harness/src/computer.rs`)
+
+One native tool, `computer`, with an `action`, so one rule family
+(`computer`, `computer(click:*)`) and one approval card cover it.
+
+| action | arguments | result text |
+|---|---|---|
+| `screenshot` | | `screenshot 1280x800 of Safari, Notes; frontmost Safari; saved as shot-0003.jpg` and the image |
+| `click` | `x`, `y`, `button` | `clicked left at 412,233 in Safari`; a double click that stopped after one says `clicked once at ...` and why |
+| `scroll` | `x`, `y`, `dy` | `scrolled 5 lines down at 412,233 in Safari` |
+| `type` | `app`, `text` | `typed 18 characters into Safari` |
+| `key` | `app`, `key` | `pressed cmd+l in Safari` |
+| `focus` | `app` | `Safari is in front` |
+
+No action but `screenshot` returns an image; the model asks for one when it
+wants to see the result.
+
+**What a call may hold.** `x`, `y` and `dy` are whole numbers: `0.42` is a
+model counting in fractions of the picture, and is refused, not rounded to
+a click in the corner. A `type` text is one visible line of at most 2000
+characters: a line break, a tab, any other control character, and the
+characters that turn the direction of text or cannot be seen are refused,
+and the model is told to press `return` or `tab` with `key`, which has its
+own card and its own rule. So what the owner reads on a `type` card is
+what is typed. A call whose arguments arrive cut (the model's token limit)
+is answered without repeating them: for this tool they can be a text.
+
+**Offered** only when all of these hold, read again before every model
+call: the session is interactive with an owner to ask (a hub session), not
+a subagent, not read-only, not under lockdown, on macOS; the project is
+named in `owner.computer_use.allow`; `owner.computer_use` is `ask` or `on`;
+no deny rule withdraws `computer`; and the model is listed as taking
+images (`Model.vision`). Daemon jobs never get it.
+
+**Before each action**, in this order:
+
+1. The owner's pre-tool hooks, and a deny rule that names the action as the
+   model wrote it (`computer(type:*)`). Deny rules for this tool are
+   matched without regard to case, as bundle ids are.
+2. `stop` is not set; the setting is not `off`; the project's apps, read
+   again. A no ends the helper, and its consent with it.
+3. The helper is the one this `hive` builds (section 3), somebody is signed
+   in and the screen is not locked, and the grants the action needs are
+   there: Screen Recording for a screenshot, both for a click, a scroll,
+   typing and a key, neither for `focus`.
+4. The helper holds a consent for exactly the project's apps: asked now if
+   not, and a consent for another set ends with the helper first. A helper
+   that answers with a consent for other apps than were asked is stopped.
+   When the owner said no to this project in the last two minutes, in any
+   session, the window is not asked for and the action is refused
+   (`consent_denied`). The owner's switches are read once more after the
+   helper's window, which can stand for two minutes.
+5. For a click or a scroll: a screenshot was taken under this consent, the
+   model has seen it, the point is inside it, and the window there belongs
+   to one of the apps (`probe`). Nothing was clicked yet. A model sees a
+   screenshot only in its next reply, so a click or scroll in the same
+   reply as the screenshot is refused (`no_screenshot`): it was aimed at an
+   older picture, or at none.
+6. Deny rules again, now that the app is known, by its bundle id and by its
+   name (`computer(click:com.apple.Safari)`, `computer(click:Safari)`).
+7. The approval.
+8. Just before the helper acts, the switches and the app list once more: an
+   approval can wait for minutes. A list that changed in between ends the
+   helper and refuses the action, also a screenshot; an action planned to
+   run without a card under `on` is refused when the mode is no longer
+   `on`.
+
+What cannot be done is refused at its step, so the owner is never asked to
+approve something the helper would refuse anyway. **Stop** in the console
+reaches a text that is being typed: the helper is ended, and the model is
+told that part of the text may be there.
+
+**Approval.** Under `ask`, every action is an approval card, also when the
+session is on **Auto** (`ApprovalRequest.must_ask`: Auto neither answers
+the card nor clears one that waits). **Always** allows
+`computer(screenshot)` or one action kind in one app
+(`computer(click:com.apple.Safari)`) for the rest of the session, never
+`computer` as a whole. Only a rule the owner added in the session that
+names the action in full counts: an allow rule from a flag or a setting,
+`computer` alone, or a pattern with a wildcard never stands in for the
+owner's answer. Under `on`, actions inside the project's apps run without a
+card.
+
+An answer names its card. Under `ask` every action is a card, so cards
+follow each other within milliseconds, and an answer meant for one (a
+double click, a second tab, a retried request) must not decide the next:
+`POST /api/v1/chat/<id>/approve` carries the card's `id`, a `must_ask` card
+takes no answer without it, and an answer that names another card than the
+one waiting is refused (409). A card whose picture is older than the last
+action says so in its reason ("2 actions ran since the picture below was
+taken").
+
+**After each action**, done or not: one `computer.action` event (project,
+session, action, app, coordinates, how it was allowed, the outcome, for a
+screenshot its file, size and SHA-256; a typed text with what looks like a
+secret taken out, cut to 200 characters) and one step
+(`StepKind::Computer`, which carries its result and its exit code: 0 done,
+1 refused, 126 denied; no observation step follows). A typed text is on the
+approval card and in the event, never in a step. It is also, as the model
+wrote it, in the session's saved conversation and in every later request
+to the model's provider, and the owner's pre-tool and post-tool hooks get
+the call's arguments; the event's copy is the only one that is redacted
+and cut. `computer.action` is not
+prunable. When the event cannot be written, a note in the transcript says
+so. A call from a session that was never offered the tool is an unknown
+tool and leaves neither.
+
+A refusal's `code` is one of the helper's (3.1) or one of Hive's own:
+`no_helper`, `helper_gone`, `cancelled`, `stopped` (`hive stop`),
+`switched_off`, `denied_by_rule`, `blocked_by_hook`.
+
+**Screenshots and the model.** The image is written to the session's
+artifacts folder (`shot-NNNN.jpg`, one past the highest there; the file is
+made new and never written over, so a session that starts again, or a file
+somebody put there, never costs a picture an event names) and reaches
+the model as a user message with `images` right after the reply's tool
+results (`ToolOutcome.images`). Only the newest screenshot keeps its bytes
+in the history; older ones become one line naming their file. Compaction
+summaries carry text only. Hive passes on only what begins as a JPEG does,
+of at most 300 KB and 1280 pixels a side.
+The screenshot clicks are measured against is forgotten when the helper
+ends or its consent does.
+
+## 5. Settings, commands, routes
+
+| What | Where |
+|---|---|
+| `owner.computer_use`: `off` (default), `ask`, `on` | `crates/hive-store/src/computer_use.rs`, `settings.rs` |
+| `owner.computer_use.allow`: `project=bundle-id|bundle-id`, entries separated by commas or new lines; wildcards and never-allowed apps refused | the same |
+| `owner.*` settings are refused from a shell that Hive started (a session's, a job's, a schedule's) as well as for a named agent | `crates/hive-inspect/src/settings.rs` |
+| `hive computer status|setup|check|remove` | `crates/hive-computer/src/command.rs` |
+| `GET /api/v1/computer`, `POST /api/v1/computer/check`, `/setup`, `/request` (header `X-Hive-Computer: yes`); this machine only | `crates/hive-hub/src/computer.rs` |
+
+**The team front.** Where the owner opened the console to a team
+(`hub.allow_remote`, ADR-070), computer use stays the owner's Mac and the
+owner's alone. Through the front: the four routes above answer 403, also to
+the owner's own passkey; a `must_ask` card cannot be answered (403), and
+the session's page gets it as `{"local_only": true}` with its summary and
+no `detail`, `image` or `mark`; `shot-NNNN.jpg` is not served (403); and a
+`computer.action` event comes without its `text`. The team sees that an
+agent works the owner's screen, in which app and how each action ended,
+and nothing that was on it.
+
+### 5.1 `GET /api/v1/computer`
 
 ```json
 {
-  "name": "computer",
-  "description": "Look at and work the owner's screen, inside the apps the owner allowed for this project. screenshot returns an image of the allowed apps' windows (the rest is blank) with its size in points; click presses the mouse at x,y in that screenshot's points (left, right or double); type types text into the frontmost app; key presses one key or chord (return, escape, tab, cmd+l). Every action is shown to the owner and recorded. If the owner is using the machine, stop and ask.",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "action": {"type": "string", "enum": ["screenshot", "click", "type", "key"], "description": "What to do."},
-      "x": {"type": "integer", "description": "For click: points from the screenshot's left edge."},
-      "y": {"type": "integer", "description": "For click: points from the screenshot's top edge."},
-      "button": {"type": "string", "enum": ["left", "right", "double"], "description": "For click (default left)."},
-      "text": {"type": "string", "description": "For type: the text to type, at most 2000 characters."},
-      "key": {"type": "string", "description": "For key: a key name or chord such as return, tab, escape, cmd+l, shift+tab."}
-    },
-    "required": ["action"]
-  }
+  "supported": true,
+  "mode": "ask",
+  "allow": {"amistio-template": ["com.apple.Safari", "com.apple.Notes"]},
+  "helper": {"state": "ready", "detail": "", "path": "/Users/me/.hive/computer/Hive Computer Use.app"},
+  "grants": {"screen": true, "accessibility": false},
+  "checked_at": "2026-11-30T20:15:02Z",
+  "apps": [
+    {"id": "com.apple.Safari", "name": "Safari", "running": true, "refused": ""},
+    {"id": "com.apple.Terminal", "name": "Terminal", "running": true, "refused": "Terminal"}
+  ],
+  "projects": ["amistio-template", "blog"]
 }
 ```
 
-| action | needs | does | result text |
-|---|---|---|---|
-| `screenshot` | Screen Recording | captures the main display, keeps the allowlisted apps' windows and blanks the rest, scales to at most 1280 px on the long side, PNG | `screenshot 1280x800 points, frontmost com.apple.Safari; image attached below` |
-| `click` | Accessibility | checks the frontmost app against the allowlist, maps the points back to display coordinates, posts mouse down/up (twice for `double`) | `clicked left at 412,233 in com.apple.Safari` |
-| `type` | Accessibility | checks the frontmost app, posts the text as Unicode keyboard events | `typed 18 characters into com.apple.Safari` |
-| `key` | Accessibility | checks the frontmost app, posts the chord | `pressed cmd+l in com.apple.Safari` |
+- `supported` is false off macOS; the rest is then empty and the card says
+  so.
+- `helper.state`: `missing` (never set up), `ready`, `differs` (not what
+  this Hive builds: set up again), `no_toolchain` (no Swift compiler:
+  `xcode-select --install`), `failed` (`detail` says why).
+- `grants.screen` and `grants.accessibility` are `true`, `false`, or `null`
+  when they were not checked. **A read starts nothing**: any page the owner
+  has open can make the browser send a GET, so the GET answers with what
+  the last check saw, and `checked_at` says when (`null`: this hub has not
+  checked since it started, or the mode is `off`, or the helper is not
+  `ready`).
+- `mode` and `allow` are what counts, not what is stored: a value an agent
+  wrote last reads as `off` and as no apps.
+- `apps` is every app already in `allow` plus, after a check, the helper's
+  `apps` list (`running: false` for an allowed app that is not running).
+- `projects` are the active projects' slugs.
 
-Every action other than `screenshot` ends with a short settle (about 300
-ms) and does **not** return an image. The model asks for a screenshot when
-it wants to see the result. That keeps one image per look instead of one
-per keystroke, which matters for the request budget (section 4).
+`POST /api/v1/computer/check` starts the helper (the one this hub built,
+section 3), reads its grants and the running apps, ends it, and answers
+with the same object; the card's **Check again** sends it, and the card
+sends it once by itself when it opens on a `ready` helper that was never
+checked. A helper that does not start reads as `failed`, with why.
+`POST /api/v1/computer/setup` builds and installs the helper, checks, and
+answers with the same object; a build that failed is `helper.state: failed`
+(or `no_toolchain`) in it. `POST /api/v1/computer/request` with
+`{"what": "screen"}` or `{"what": "accessibility"}` has the helper ask
+macOS and open the pane, then answers with the same object. It is refused
+while the mode is `off` (409), and answers 502 with the reason when the
+helper could not be built or started. All three need the header and the
+console's own origin and run one at a time; setup and request leave an
+event
+(`computer.helper.setup`, `computer.permission.asked`). The two settings
+are saved through the settings route like any other.
 
-Coordinates are in the last screenshot's points, never raw display pixels.
-The backend keeps the scale and origin of the last screenshot and refuses
-a click when no screenshot has been taken in this session ("take a
-screenshot first"). A Retina display and the downscale are then the
-backend's concern, not the model's.
+### 5.2 What the session's page gets
 
-Scroll, drag and move can join the same `action` enum later without a new
-ADR (ADR-048 Scope). Clipboard reads, launching apps by path and system
-settings are out of scope.
+A step: `{"kind": "computer", "command": "click left 412,233 · Safari",
+"content": "clicked left at 412,233 in Safari", "exit_code": 0, "image":
+"shot-0003.jpg"}`. The first word of `command` is the action. `image` is
+there for a screenshot, and names a file of the session's artifacts
+(`/api/v1/chat/<id>/artifacts/<name>`). An action that was not done has a
+non-zero `exit_code` and a `content` that starts with `refused (code):` or
+`denied by`.
 
-## 2. Where it plugs into the harness
+A waiting approval: `{"kind": "approval", "id": 12, "tool": "computer",
+"summary":
+"click left at 412,233 in Safari", "detail": "...", "reason": "...",
+"always": "computer(click:com.apple.Safari)", "image": "shot-0003.jpg",
+"mark": {"x": 0.322, "y": 0.291}, "app_name": "Safari", "must_ask":
+true}`. `image` is the newest screenshot when there is one (a screenshot's
+own card has none); `mark` is where a click or scroll would land, as
+fractions of the image's width and height; `must_ask` says that Auto does
+not answer this one. `detail` holds the text a `type` would send, so the
+owner reads it before allowing it. `id` is what the answer names
+(`POST .../approve {"id": 12, "decision": "allow"}`).
 
-All paths are `crates/hive-harness/src/harness.rs` unless named.
+An event: action `computer.action`, subject the session's id, detail
+`{"project", "conversation", "action", "app", "app_name", "app_names" (a
+screenshot's apps), "x", "y", "button", "dy", "key", "text", "text_len",
+"allowed_by": "approval" | "rule" | "on", "outcome": "ok" | "denied" |
+"refused", "code", "shot": {"file", "sha256", "width", "height"}}`, absent
+fields left out. `denied` is the owner's no: on the card, by a deny rule
+(`code: denied_by_rule`) or by a pre-tool hook (`blocked_by_hook`).
 
-| Concern | Existing seam | What computer use adds |
-|---|---|---|
-| Tool name and schema | `NATIVE_TOOL_NAMES`, `process_tool`, `memory_tool` | `pub const COMPUTER_TOOL: &str = "computer"` and `computer_tool()` in a new module `crates/hive-harness/src/computer.rs` |
-| Offering it | `Harness::tools()` and `tool_names()` push optional tools behind `offers_*` gates (`offers_question` = a `Ui` and depth 0) | `offers_computer()`: `owner.computer_use != off` **and** the project is on `owner.computer_use.allow` **and** `offers_question()` (an interactive session with a human; never a job, never a subagent at depth > 0) **and** `!cfg.read_only` **and** `!locked_down()` **and** the backend reports a GUI session **and** the model accepts images (section 5). Both `tools()` and `tool_names()` get the same line, like `fetch` and `web_search`. |
-| Dispatch | `dispatch_tool_call_inner` matches on `call.name` | an arm `COMPUTER_TOOL => self.computer_call(cancel, call)` returning a `ToolOutcome` plus images (section 3) |
-| Permission rules | `subjects_of(tool, arguments, cwd)`; `gates` refuses on `harness.deny_tools`; `permissions.withdraws` drops a tool denied whole | `subjects_of` gains an arm `COMPUTER_TOOL => vec![format!("{action}:{bundle_id}")]`, so `computer(type:*)` or `computer(*:com.apple.Terminal)` match. A deny rule wins as it does today. |
-| Hooks | `pre_tool_hooks` / `with_post_tool_hooks` run for every tool | nothing new: a `pre_tool` hook matching `computer` can block an action (exit `HOOK_BLOCK_EXIT`) |
-| Approval | `approval(tool, summary, detail, reason)` builds an `ApprovalRequest { tool, summary, detail, reason, always }` for the session's `Ui`; the conversation's `approve` (`conversation.rs`) returns `Allow` when **Auto** is on | `computer_call` calls `approval` for every action under `owner.computer_use = ask` with summary `click left at 412,233 in Safari`, detail the last screenshot's artifact path, reason `desktop control (ADR-048)`. The conversation's `approve` gets one guard: a `computer` request is never auto-allowed, and the `always` pattern it offers is `computer(<action>:<bundle_id>)`, never `computer(*)`. |
-| Steps the hub shows | `StepKind` (`Command`, `Fetch`, `Mcp`, ...) emitted through `self.emit(Step {...})` | `StepKind::Computer`, with `command` = the one-line summary and the screenshot's artifact name, so the conversation shows each action and its image |
-| Audit | `hive_bus::emit(store, actor, action, target, json)` (as `harness.start` in `commands.rs`); events are append-only by trigger (`crates/hive-store/src/ddl.rs`) | one `computer.action` event per action and per refusal. It is **not** added to `PRUNABLE_EVENT_ACTIONS`, so `daemon.transcript_keep_days` never removes it. Typed text goes through `crates/hive-bus/src/redact.rs` and is cut to 200 characters. |
-| Kill switch | the `stop` setting (`hive stop`; read by the runner in `crates/hive-runner/src/run.rs`); the harness `CancelToken` (`watch_harness_cancel` in `commands.rs`) | `computer_call` reads `stop` and `owner.computer_use` from the store before **every** action and refuses on `stop = 1` or `off`; it checks `cancel` before posting events; and it refuses when the owner's HID idle time is shorter than the time since the last action ("the owner is using the machine") |
-| Settings | `crates/hive-store/src/settings.rs` defaults and rules; `owner.` names refused for agents in `crates/hive-inspect/src/settings.rs` | `owner.computer_use` (choice `off`/`ask`/`on`, default `off`) and `owner.computer_use.allow` (text, `project=bundle|bundle` entries; `*` and the never-allowed apps refused at validation). Each needs a label in `web/hub/src/lib/setting-labels.ts` in the same commit (`setting_labels_cover_catalogue`). |
+## 6. What the owner does, once
 
-The backend sits behind a trait so the harness logic is tested without a
-screen:
+1. Settings → Computer use → **Set up** (builds the helper, about fifteen
+   seconds; needs Xcode or the command line tools).
+2. **Ask macOS** for Screen Recording and for Accessibility; macOS shows
+   its own prompt and the pane of System Settings, where the owner turns
+   on **Hive Computer Use**. This is the step that cannot be taken back
+   from Hive: read section 2 first.
+3. Pick `ask` or `on`, and the apps per project.
+4. `hive computer check` (optional): the closed-loop test of section 3.3.
 
-```rust
-pub trait Desktop: Send {
-    /// GUI session present and both grants given; Err names what is missing.
-    fn ready(&self) -> Result<(), String>;
-    fn frontmost(&self) -> Option<String>; // bundle id
-    fn idle_seconds(&self) -> f64;          // HID idle time
-    fn screenshot(&mut self, allow: &[String]) -> anyhow::Result<Shot>;
-    fn click(&mut self, x: f64, y: f64, button: Button) -> anyhow::Result<()>;
-    fn type_text(&mut self, text: &str) -> anyhow::Result<()>;
-    fn key(&mut self, chord: &str) -> anyhow::Result<()>;
-}
-pub struct Shot { pub png: Vec<u8>, pub width: u32, pub height: u32, pub scale: f64 }
-```
+From then on, the first time a session uses the tool, the helper's window
+asks for that session.
 
-`FakeDesktop` (a recorded list of calls and a fixed PNG) drives the unit
-tests. `MacDesktop` is the only real backend in the first delivery
-(ADR-048 Scope), and it uses no new crate:
+To take it away again: remove **Hive Computer Use** from Screen Recording
+and from Accessibility in System Settings, Privacy & Security (select it,
+then the minus button), then `hive computer remove`. Setting the mode to
+`off`, or removing the helper's folder, stops Hive from using the helper
+and leaves the grants where they are.
 
-- `screenshot`: `/usr/sbin/screencapture -x -l <window>` per allowlisted
-  window or `-R` for the display, then `/usr/bin/sips -Z 1280` to scale.
-  The window list comes from `CGWindowListCopyWindowInfo` through the
-  `CoreGraphics` framework linked with `#[link(name = "CoreGraphics", kind = "framework")]`.
-- input: `CGEventCreateMouseEvent` / `CGEventCreateKeyboardEvent` /
-  `CGEventKeyboardSetUnicodeString` / `CGEventPost` from the same framework.
-- grants: `CGPreflightScreenCaptureAccess` and `AXIsProcessTrusted`
-  (`ApplicationServices`), which check and never prompt. The prompt comes
-  only from the owner's own click in the console's setting card, which
-  opens System Settings > Privacy & Security.
-- frontmost app: `NSWorkspace.frontmostApplication` is AppKit; the
-  equivalent without AppKit is the owning PID of the topmost on-screen
-  window from `CGWindowListCopyWindowInfo`, mapped to a bundle id.
-- idle time: `CGEventSourceSecondsSinceLastEventType` with the HID state.
+## 7. Limits of this delivery
 
-A crate such as `core-graphics` would be shorter but is a dependency
-(Tier 2), so it is left to its own decision.
-
-## 3. How a screenshot reaches the model (`Message.images`)
-
-Tool results carry text only today. `tool_message(call, &text)` builds a
-`Role::Tool` message from `ToolOutcome.text`, and the providers map a tool
-message to text alone:
-
-- anthropic: `Role::Tool` becomes `Block::ToolResult { content: String }`
-  (`crates/hive-provider-anthropic/src/lib.rs`).
-- gemini: `functionResponse.response.output` (`crates/hive-provider-gemini/src/lib.rs`).
-- openai and copilot: the `tool` role's `content` is a string.
-
-The path that already carries images to every provider is a **user**
-message's `images` (`hive_provider::Message.images: Vec<ImageContent>`,
-with `ImageContent { media_type, data }` base64). openai and copilot map it
-to `image_url` data-URL parts, anthropic to `Block::Image` before the text,
-and gemini to `inlineData` parts. The hub's attached images already use it
-(`Harness::turn_with_images` -> `push_user_with_images`).
-
-So a `screenshot` result reaches the model in two messages, pushed in this
-order after the tool call:
-
-1. `Role::Tool`, `tool_call_id` = the call: the result text from the table
-   in section 1 (`screenshot 1280x800 points, ...; image attached below`).
-2. `Role::User` built by `push_user_with_images`: content
-   `[computer screenshot 3 for call <id>]` and `images: vec![ImageContent { media_type: "image/png", data }]`.
-
-Every provider accepts a user message right after the tool results. The
-anthropic mapper already merges consecutive same-role messages, so the
-`tool_result` block and the image land in one user turn as Anthropic
-expects. No provider needs a change.
-
-The change in the harness is small: `ToolOutcome` gets a field
-`images: Vec<ImageContent>` (empty for every existing tool). In
-`handle_tool_calls`, after `self.msgs.push(tool_message(call, &outcome.text))`
-and once all the tool messages of the reply are in place, the harness
-pushes one user message holding every image the calls returned. The images
-must come after **all** the tool results of the reply: openai, copilot and
-anthropic reject a request where a tool call's result does not directly
-follow the assistant message.
-
-A model-native "computer use" tool type (Anthropic's `computer_20250124`,
-OpenAI's `computer_use_preview`) is deliberately not used. Each vendor's is
-a different shape and model list, and the plain function tool above works
-on every provider the harness speaks.
-
-## 4. Size, history and compaction
-
-- **Per image:** at most 1280 px on the long side, PNG. A typical desktop
-  screenshot is 200-600 KB base64 at that size. The backend refuses
-  anything over `IMAGE_LIMIT` (5 MB, `conversation.rs`).
-- **Request budget:** `estimate_request_bytes` (`crates/hive-harness/src/compact.rs`)
-  already counts `images`, so `provider.max_request_mb` (default 1 MiB)
-  already compacts a conversation that grows past it. One screenshot is a
-  large part of that budget. The harness therefore keeps **only the
-  newest screenshot** in the history: when it pushes a new one, it replaces
-  the `images` of the earlier screenshot messages with nothing and changes
-  their text to `[computer screenshot 2 - replaced by a newer one; the file is <artifact>]`.
-  `prune_history` collapses old observations the same way.
-- **Compaction summaries:** `render_transcript` (compact.rs) renders text
-  only, so a screenshot never reaches the summarizer model. The `[computer
-  screenshot N ...]` line it does see is enough for the summary to say a
-  screenshot was taken.
-- **Persistence:** `Message` serializes `images` (serde, skipped only when
-  empty), so a trajectory or a resumed session would keep every
-  screenshot's base64. The harness writes each screenshot to the
-  conversation's artifacts folder (`HIVE_ARTIFACTS`, the same folder the
-  `playwright` connection uses; `crates/hive-mcp/src/browser.rs`) and
-  stores the message with the file name and SHA-256 in its text and **no**
-  bytes. `resume_messages` then gives the model the text placeholder, and
-  the model takes a fresh screenshot, which is what it should see after a
-  restart anyway.
-
-## 5. Models
-
-The `Model` record (`crates/hive-provider/src/lib.rs`) has `chat` and
-`tool_calls` but no vision flag, and Copilot's `ModelSupports` reads only
-`tool_calls`. A model that cannot see images would click blind, and some
-gateways reject an image part outright. The first delivery adds
-`vision: bool` to `Model`:
-
-- Copilot: `capabilities.supports.vision` from `/models`.
-- Anthropic and Gemini: true for their current chat models.
-- OpenAI-compatible vendors: false unless the vendor's model list says
-  otherwise, or the owner names the model in a new `harness.vision_models`
-  setting.
-
-`offers_computer()` requires it. This is the same gate the hub's image
-attachment should use; it currently sends images to any model.
-
-## 6. What the owner sees
-
-- **Settings (the owner settings beside `owner.presence`):** `Computer use` (off / ask / on) with the two grant
-  states ("Screen Recording: not granted - Open System Settings") and the
-  per-project app list, with a picker of running apps by name that writes
-  bundle ids.
-- **Conversation:** each action is a step (`StepKind::Computer`) with its
-  screenshot thumbnail from the artifacts folder. Under `ask`, each action
-  is an approval card showing the latest screenshot with the click point
-  marked.
-- **Activity:** `computer.action` events with project, agent, action, app
-  and outcome.
-- **macOS:** the system's own screen-recording indicator while `hive`
-  captures. Hive does not hide it.
-
-## 7. Tests the implementation will need
-
-All against `FakeDesktop`, no screen and no TCC:
-
-- the tool is not offered when `owner.computer_use = off` (the default), in
-  a job (no `Ui`), in a subagent, read-only, under lockdown, for a project
-  missing from the allowlist, or for a model without vision;
-- an agent's `hive settings set owner.computer_use on` is refused (the
-  existing `owner.` guard);
-- `click` and `type` are refused when the frontmost app is not allowlisted
-  and for a never-allowed app (Terminal, System Settings, Keychain Access,
-  1Password), and `*` in the allowlist is refused at validation;
-- `stop = 1` set between two actions refuses the second; a cancel ends a
-  pending action; an owner's input since the last action refuses the next;
-- `ask` produces an `ApprovalRequest` for every action even with the
-  conversation on **Auto**, and **Always** never yields `computer(*)`;
-- a screenshot result becomes a tool message plus one user message with
-  `images` after **all** the reply's tool results, and only the newest
-  screenshot keeps its bytes in the history;
-- each action writes one `computer.action` event, typed secrets come out
-  redacted, and the retention sweep leaves the events in place;
-- `estimate_request_bytes` stays under `provider.max_request_mb` across a
-  run of ten screenshots.
-
-## 8. Order of work after ADR-048 is accepted
-
-1. Settings `owner.computer_use` and `owner.computer_use.allow` (default
-   off) with hub labels; `Desktop` trait, `FakeDesktop`, `computer_tool()`,
-   `offers_computer()`, dispatch, `subjects_of`, approval guard, audit
-   event, kill-switch checks; `ToolOutcome.images` and the user-message
-   push. All tests above. Nothing reachable with the default setting.
-2. `MacDesktop` (screencapture/sips, CoreGraphics events, window list,
-   grants, idle time) and `Model.vision`.
-3. Console: the setting card with grant states and app picker, the
-   `Computer` step with thumbnails, and approval cards with the marked
-   screenshot.
+- **The helper does not hold against an agent that attacks it from an
+  unconfined shell** (section 2, measured). The grants are, in the worst
+  case, that agent's too, until the owner removes them in System Settings.
+- **Nothing past the helper's `hello` has run with a grant.** No permission
+  was given on the machine this was built on, so capture, click, scroll,
+  typing and keys have run only up to their refusals, and against
+  stand-ins. The first real run is the owner's `hive computer check`.
+- **Any program running as the owner can make macOS ask.** The helper asks
+  macOS for a permission when it is sent `request`, and whoever starts it
+  can send that. Hive sends it only on the owner's press, and one helper
+  asks once per permission, but an agent with a shell can start a helper
+  of its own. It cannot answer the prompt, and the prompt names "Hive
+  Computer Use", yet it can be on the owner's screen without the owner
+  having asked. This happened once while this was built: on 2026-12-01 the
+  agent that wrote it sent `request` to a test build by mistake, macOS
+  showed its Screen Recording prompt, and System Settings opened. Nothing
+  was granted. A prompt the owner did not ask for is answered **Deny**.
+- macOS 14 or later only. Linux and Windows need their own revision.
+- Hub sessions only; `hive harness chat` in a terminal does not offer the
+  tool yet.
+- The main display only.
+- The console guard is a title heuristic (3.2).
+- **The name in System Settings proves nothing.** The helper is signed ad
+  hoc, so macOS knows it by its code and the owner knows it by its name
+  alone. Any program can ask macOS for a permission under the name "Hive
+  Computer Use", and a dishonest agent could build one and ask at the
+  moment the owner expects the real question. Hive cannot prevent that. It
+  shows **Granted** only when the helper it built holds the permission, so
+  the owner's check is: switch it on, press **Check again**, and if the
+  card still says **Not granted**, switch it off again, because the switch
+  went to another program. A Developer ID signature would let macOS tell
+  the two apart by team; it needs a certificate and is its own decision.
+- The store's settings and the console's approvals are not a boundary
+  against an agent that forges them (section 2, layer 3); closing that for
+  every hard stop is its own task.

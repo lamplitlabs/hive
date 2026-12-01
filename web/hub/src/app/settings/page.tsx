@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { BellIcon, ChevronDownIcon, ChevronRightIcon, CloudIcon, CpuIcon, GaugeIcon, GitBranchIcon, KeyRoundIcon, PaletteIcon, PlayIcon, PlugIcon, SearchIcon, ServerIcon, Settings2Icon, ShieldAlertIcon, SlidersHorizontalIcon, SparklesIcon, UserRoundIcon } from "lucide-react";
+import { BellIcon, ChevronDownIcon, ChevronRightIcon, CloudIcon, CpuIcon, GaugeIcon, GitBranchIcon, KeyRoundIcon, MousePointerClickIcon, PaletteIcon, PlayIcon, PlugIcon, SearchIcon, ServerIcon, Settings2Icon, ShieldAlertIcon, SlidersHorizontalIcon, SparklesIcon, UserRoundIcon } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,8 @@ import { AppearanceSection } from "@/components/settings/appearance-section";
 import { SecretsSection } from "@/components/settings/secrets";
 import { RunningStrip } from "@/components/settings/running";
 import { BackupSetup, CloudSetup } from "@/components/settings/cloud-setup";
+import { COMPUTER_WORDS } from "@/components/settings/computer-state";
+import { COMPUTER_SETTING_KEYS, ComputerUseCard, isComputerSetting } from "@/components/settings/computer-use";
 import { CredentialRow } from "@/components/settings/credential";
 import { GitAppStrip } from "@/components/settings/git-app";
 import { HARNESS_SETTING_KEYS, HarnessSettingsCard, isHarnessSetting } from "@/components/settings/harness";
@@ -39,6 +41,7 @@ const ICONS: Record<GroupIcon, Icon> = {
   Play: PlayIcon,
   Bell: BellIcon,
   KeyRound: KeyRoundIcon,
+  MousePointerClick: MousePointerClickIcon,
   Cloud: CloudIcon,
   ShieldAlert: ShieldAlertIcon,
   Gauge: GaugeIcon,
@@ -201,13 +204,15 @@ const OTHER: Group = { id: "other", title: "Other", note: "Settings this page do
 // search shows every section with a match. General holds the brake, You,
 // Appearance and Notifications, whose own anchors (#stop #owner
 // #appearance #notify) open it. Icons come from groupIcon (settings-state).
-// The first four are what a new owner touches; the rest fold under
-// Advanced in the picker until opened (or searched, or linked to).
+// The first four are what a new owner touches, Computer use (ADR-048) is
+// the owner's own to turn on; the rest fold under Advanced in the picker
+// until opened (or searched, or linked to).
 const NAV: { id: string; title: string; icon: Icon; advanced?: boolean }[] = [
   { id: "general", title: "General", icon: iconOf("general") },
   { id: "appearance", title: "Appearance", icon: iconOf("appearance") },
   { id: "harness", title: "Harness", icon: iconOf("harness") },
   { id: "secrets", title: "Secrets", icon: iconOf("secrets") },
+  { id: "computer", title: "Computer use", icon: iconOf("computer") },
   { id: "runner", title: "Limits", icon: iconOf("runner"), advanced: true },
   { id: "compute", title: "Machines", icon: iconOf("compute"), advanced: true },
   { id: "git", title: "Git", icon: iconOf("git"), advanced: true },
@@ -532,7 +537,8 @@ export default function SettingsPage() {
   const hash = useHash();
   const groups = useMemo(() => {
     const all = q.data ? withExtraDefaults(q.data.settings) : [];
-    const used = new Set<string>(all.filter((s) => isHarnessSetting(s.name)).map((s) => s.name));
+    // The Harness and Computer use cards draw their own settings.
+    const used = new Set<string>(all.filter((s) => isHarnessSetting(s.name) || isComputerSetting(s.name)).map((s) => s.name));
     const out: { g: Group; rows: Setting[] }[] = [];
     for (const g of GROUPS) {
       const rows: Setting[] = [];
@@ -571,20 +577,24 @@ export default function SettingsPage() {
   const harnessRows = HARNESS_SETTING_KEYS.map((k) => everything.find((s) => s.name === k)).filter((s): s is Setting => !!s);
   const harnessHits = harnessRows.filter(match).length;
   const harnessShown = !needle || harnessHits > 0 || HARNESS_WORDS.includes(needle);
+  // So does the Computer use card: its two settings and the words on it.
+  const computerRows = COMPUTER_SETTING_KEYS.map((k) => everything.find((s) => s.name === k)).filter((s): s is Setting => !!s);
+  const computerHits = computerRows.filter(match).length;
+  const computerShown = computerRows.length > 0 && (!needle || computerHits > 0 || COMPUTER_WORDS.includes(needle));
   const notifyShown = !needle || NOTIFY_WORDS.includes(needle);
   const secretsShown = !needle || SECRETS_WORDS.includes(needle);
   const appearanceShown = !needle || APPEARANCE_WORDS.includes(needle);
   // The kill switch has its own card at the top, so it leaves the Limits section.
   const killShown = !!stop && (match(stop) || "pause stop kill switch emergency brake resume".includes(needle));
   const base = groups.map(({ g, rows }) => ({ g, rows: rows.filter((s) => (!stop || s.name !== "stop") && awake(s)) }));
-  const total = base.reduce((n, x) => n + x.rows.length, 0) + (stop ? 1 : 0) + harnessRows.length;
+  const total = base.reduce((n, x) => n + x.rows.length, 0) + (stop ? 1 : 0) + harnessRows.length + computerRows.length;
   const shown = base.map(({ g, rows }) => ({ g, all: rows.length, rows: rows.filter(match) })).filter((x) => x.rows.length);
-  const matched = shown.reduce((n, x) => n + x.rows.length, 0) + (killShown ? 1 : 0) + harnessHits;
-  const hits: Record<string, number> = { ...Object.fromEntries(shown.map((x) => [x.g.id, x.rows.length])), harness: harnessHits };
+  const matched = shown.reduce((n, x) => n + x.rows.length, 0) + (killShown ? 1 : 0) + harnessHits + computerHits;
+  const hits: Record<string, number> = { ...Object.fromEntries(shown.map((x) => [x.g.id, x.rows.length])), harness: harnessHits, computer: computerHits };
   const generalHit = killShown || notifyShown || appearanceShown || !!hits.owner;
-  const present = new Set<string>(["general", "appearance", "harness", "secrets", ...groups.map((x) => x.g.id)]);
+  const present = new Set<string>(["general", "appearance", "harness", "secrets", ...(computerRows.length ? ["computer"] : []), ...groups.map((x) => x.g.id)]);
   const navItems = NAV.filter((n) => present.has(n.id)).map((n) => {
-    const hit = !needle || (n.id === "general" ? generalHit : n.id === "appearance" ? appearanceShown : n.id === "harness" ? harnessShown : n.id === "secrets" ? secretsShown : !!hits[n.id]);
+    const hit = !needle || (n.id === "general" ? generalHit : n.id === "appearance" ? appearanceShown : n.id === "harness" ? harnessShown : n.id === "secrets" ? secretsShown : n.id === "computer" ? computerShown : !!hits[n.id]);
     const count = needle && hit ? (n.id === "general" ? (killShown ? 1 : 0) + (hits.owner ?? 0) : hits[n.id]) : undefined;
     return { ...n, hit, count: count || undefined };
   });
@@ -592,7 +602,7 @@ export default function SettingsPage() {
   const page = present.has(pageOf(hash)) ? pageOf(hash) : "general";
   const show = (id: string) => !!needle || pageOf(id) === page;
   // While searching every section with a hit shows, in page order.
-  const order = needle ? [killShown && stopped ? "stop" : "", hits.owner ? "owner" : "", appearanceShown ? "appearance" : "", notifyShown ? "notify" : "", killShown && !stopped ? "stop" : "", harnessShown ? "harness" : "", secretsShown ? "secrets" : "", ...shown.map((x) => x.g.id).filter((id) => id !== "owner")].filter(Boolean).join(" ") : "";
+  const order = needle ? [killShown && stopped ? "stop" : "", hits.owner ? "owner" : "", appearanceShown ? "appearance" : "", notifyShown ? "notify" : "", killShown && !stopped ? "stop" : "", harnessShown ? "harness" : "", secretsShown ? "secrets" : "", computerShown ? "computer" : "", ...shown.map((x) => x.g.id).filter((id) => id !== "owner")].filter(Boolean).join(" ") : "";
   // Appearance lives on the General page (#appearance scrolls to its card) but
   // has its own nav item, so the marker names it rather than General.
   const navOf = (id: string) => (id === "appearance" ? id : pageOf(id));
@@ -695,12 +705,12 @@ export default function SettingsPage() {
         </div>
         <p id="settings-search-hint" className="min-w-0 flex-1 text-[13px] text-muted-foreground" aria-live="polite">
           {needle ? (
-            matched || (!harnessShown && !notifyShown && !appearanceShown) ? (
+            matched || (!harnessShown && !notifyShown && !appearanceShown && !computerShown) ? (
               <span className="tnum">
                 {matched} of {total} settings match
               </span>
             ) : (
-              ((names) => "No single setting matches, but the " + names.join(" and ") + (names.length > 1 ? " sections do." : " section does."))([appearanceShown ? "Appearance" : "", notifyShown ? "Notifications" : "", harnessShown ? "Harness" : ""].filter(Boolean))
+              ((names) => "No single setting matches, but the " + names.join(" and ") + (names.length > 1 ? " sections do." : " section does."))([appearanceShown ? "Appearance" : "", notifyShown ? "Notifications" : "", harnessShown ? "Harness" : "", computerShown ? "Computer use" : ""].filter(Boolean))
             )
           ) : null}
         </p>
@@ -765,9 +775,15 @@ export default function SettingsPage() {
             </Section>
           ) : null}
 
+          {computerShown && show("computer") ? (
+            <Section id="computer" title="Computer use" note="Let an agent see and control apps on this Mac. Off until you turn it on." count={needle && computerHits ? computerHits + " of " + computerRows.length : undefined}>
+              <ComputerUseCard canEdit={d.can_edit} settings={computerRows} />
+            </Section>
+          ) : null}
+
           {shown.filter((x) => x.g.id !== "owner" && show(x.g.id)).map(groupSection)}
 
-          {needle && !matched && !harnessShown && !notifyShown && !appearanceShown && !secretsShown ? (
+          {needle && !matched && !harnessShown && !notifyShown && !appearanceShown && !secretsShown && !computerShown ? (
             <EmptyState
               icon={<SearchIcon className="size-[18px]" />}
               title={<>No setting matches &ldquo;{find.trim()}&rdquo;</>}

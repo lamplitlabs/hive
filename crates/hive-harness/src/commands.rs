@@ -2363,6 +2363,7 @@ impl Sink for StoreSink {
             finish_reason: step.finish_reason.clone(),
             choices: step.choices,
             depth: i64::from(step.depth),
+            image: step.image.clone(),
         }) {
             self.warn(&e);
             return;
@@ -2653,6 +2654,7 @@ impl Sink for ProgressSink {
             | StepKind::Memory
             | StepKind::Task
             | StepKind::Search
+            | StepKind::Computer
             | StepKind::Hook => {
                 let _ = writeln!(
                     self.w,

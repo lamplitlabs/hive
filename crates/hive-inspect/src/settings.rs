@@ -231,17 +231,26 @@ pub fn run_settings(c: &mut Context, _fs: &FlagSet, args: &[String]) -> Result<(
             if args.len() < 3 {
                 return Err(hive_cli::errorf(2, "hive: settings set NAME VALUE", "", "").into());
             }
-            if args[1].starts_with("owner.")
-                && !c.agent.is_empty()
-                && c.agent != hive_store::HUMAN_AGENT
-            {
-                return Err(hive_cli::errorf(
-                    2,
-                    &format!("hive: {} is the owner's setting", args[1]),
-                    "it hands the owner's decisions to the leads, so only the owner sets it - in the console or here without HIVE_AGENT",
-                    &format!("hive settings get {}", args[1]),
-                )
-                .into());
+            if args[1].starts_with("owner.") {
+                let named = !c.agent.is_empty() && c.agent != hive_store::HUMAN_AGENT;
+                // A console session's shell carries no agent name, and a
+                // write from it used to be recorded as the owner's.
+                let started_by_hive = hive_store::run_marker();
+                if named || started_by_hive.is_some() {
+                    let why = match started_by_hive {
+                        Some(marker) if !named => format!(
+                            "only the owner sets it - in the console, or from a terminal of their own; this shell was started by Hive ({marker} is set), so the write would be an agent's"
+                        ),
+                        _ => "only the owner sets it - in the console, or from a terminal of their own without HIVE_AGENT".to_string(),
+                    };
+                    return Err(hive_cli::errorf(
+                        2,
+                        &format!("hive: {} is the owner's setting", args[1]),
+                        &why,
+                        &format!("hive settings get {}", args[1]),
+                    )
+                    .into());
+                }
             }
             let s = c.store.as_ref().expect("settings store open").clone();
             if args[1] == "push.credential"
@@ -357,6 +366,9 @@ mod tests {
     #[test]
     fn settings_report() {
         let (_dir, s) = temporary_store();
+        // It sets an owner setting as the owner; a test that marks the
+        // process as a run of Hive's must not run beside it.
+        let _env = hive_testutil::env_lock();
         let before = event_count(&s);
         let report = super::settings_report(&s).unwrap();
         let mut want = hive_store::setting_names();
@@ -484,6 +496,80 @@ mod tests {
         assert_eq!(set.code, 0, "{set:?}");
         assert_eq!(set.out, "push.credential=file:///tmp/key\n");
         assert_eq!(s.setting("push.credential", ""), "file:///tmp/key");
+    }
+
+    /// A console session's shell carries no agent name, so its write of an
+    /// owner setting used to be recorded as the owner's (board finding
+    /// 20261126T231654Z-copilot-selfheal-2bc288c3). Each run marker refuses.
+    #[test]
+    fn a_shell_hive_started_cannot_set_an_owner_setting() {
+        let (_dir, s) = temporary_store();
+        let _env = hive_testutil::env_lock();
+        for (marker, value) in [
+            ("HIVE_CONVERSATION", "chat-20261126T051629-51da01"),
+            ("HIVE_JOB", "job-20261130T101010Z-abcdef"),
+            ("HIVE_SCHEDULE", "nightly"),
+            ("HIVE_HARNESS", "1"),
+        ] {
+            let _marker = hive_testutil::setenv(marker, value);
+            for (name, value) in [
+                ("owner.computer_use", "on"),
+                ("owner.computer_use.allow", "web=com.apple.Safari"),
+                ("owner.presence", "away"),
+            ] {
+                let set = invoke(
+                    Some(s.clone()),
+                    false,
+                    "",
+                    "settings",
+                    &["set", name, value],
+                );
+                assert_eq!(set.code, 2, "{marker}: {set:?}");
+                assert!(
+                    set.err.contains(&format!("{name} is the owner's setting"))
+                        && set.err.contains(marker),
+                    "{marker}: {set:?}"
+                );
+            }
+            // Reading stays open, and so does every setting that is not the
+            // owner's.
+            let get = invoke(
+                Some(s.clone()),
+                false,
+                "",
+                "settings",
+                &["get", "owner.computer_use"],
+            );
+            assert_eq!((get.code, get.out.as_str()), (0, "off\n"), "{marker}");
+            let set = invoke(
+                Some(s.clone()),
+                false,
+                "",
+                "settings",
+                &["set", "light_model", "claude-sonnet-5"],
+            );
+            assert_eq!(set.code, 0, "{marker}: {set:?}");
+        }
+        assert_eq!(s.computer_use(), hive_store::ComputerUse::Off);
+        assert!(s.computer_use_apps("web").is_empty());
+        assert!(!s.owner_away());
+
+        // The owner's own terminal carries none of them.
+        for (name, value) in [
+            ("owner.computer_use.allow", "web=com.apple.Safari"),
+            ("owner.computer_use", "ask"),
+        ] {
+            let set = invoke(
+                Some(s.clone()),
+                false,
+                "",
+                "settings",
+                &["set", name, value],
+            );
+            assert_eq!(set.code, 0, "{set:?}");
+        }
+        assert_eq!(s.computer_use(), hive_store::ComputerUse::Ask);
+        assert_eq!(s.computer_use_apps("web"), vec!["com.apple.Safari"]);
     }
 
     #[test]

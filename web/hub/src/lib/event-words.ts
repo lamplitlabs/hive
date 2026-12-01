@@ -38,6 +38,9 @@ export const MOVED: Record<string, string> = {
 // review events "a pull request" becomes "pull request #41" and "main" the
 // branch it targets when the event names them (see eventVerb).
 export const VERB: Record<string, string> = {
+  // hive-hub computer.rs: the owner's two buttons on the Computer use card.
+  "computer.helper.setup": "set up the helper for computer use",
+  "computer.permission.asked": "asked macOS for a permission for computer use",
   "compute.requested": "asked for an extra machine",
   "compute.approved": "approved an extra machine",
   "compute.denied": "turned down an extra machine",
@@ -293,6 +296,117 @@ export function durationWords(ms: number): string {
   return unit(h, "hour") + (min % 60 ? " " + unit(min % 60, "minute") : "");
 }
 
+// ----- computer use (ADR-048, hive-harness computer.rs) ------------------------
+//
+// One `computer.action` event per screenshot, click, keystroke or refusal.
+// detail: { action, app, app_name, x, y, button, key, text, text_len,
+// allowed_by: approval | rule | on, outcome: ok | denied | refused, code,
+// shot: { file, sha256, width, height } }, absent fields left out.
+
+// Why the helper refused, by its code (docs/design/computer-use.md 3.1).
+const REFUSED: Record<string, string> = {
+  bad_request: "the request made no sense",
+  unsupported: "this machine cannot do that",
+  no_gui: "nobody is signed in at the screen",
+  locked: "the screen is locked",
+  not_granted_screen: "macOS has not granted Screen Recording",
+  not_granted_accessibility: "macOS has not granted Accessibility",
+  not_consented: "you have not allowed this session yet",
+  consent_denied: "you did not allow this session",
+  never_allowed: "that app is never allowed",
+  app_not_allowed: "that app is not one you picked for the project",
+  not_running: "the app is not open",
+  no_screenshot: "it has to take a screenshot first",
+  outside: "the spot is outside the windows of the apps you picked",
+  covered: "another app\u2019s window is in the way",
+  console: "that window is the Hive console",
+  secure_input: "a password field has the keyboard",
+  owner_active: "you were using the mouse or keyboard",
+  failed: "the action failed",
+  // Hive's own (hive-computer desktop.rs, hive-harness computer.rs).
+  no_helper: "the helper is not set up",
+  helper_gone: "the helper stopped answering",
+  cancelled: "the turn was stopped",
+  stopped: "Hive is stopped",
+  switched_off: "you switched computer use off",
+  denied_by_rule: "a deny rule of yours forbids it",
+  blocked_by_hook: "one of your hooks blocked it",
+};
+
+/** A refusal code in words; an unknown code reads as itself, spaced out. */
+export function refusalWords(code: string): string {
+  const k = code.trim();
+  return REFUSED[k] ?? (k ? k.replace(/_/g, " ") : "no reason was given");
+}
+
+// The app (or, for a screenshot, the apps) an action was about: its name,
+// else its bundle id.
+function computerApp(d: Record<string, unknown>): string {
+  const many = Array.isArray(d.app_names) ? d.app_names.filter((n): n is string => typeof n === "string" && !!n.trim()) : [];
+  return str(d.app_name).trim() || many.join(", ") || str(d.app).trim();
+}
+
+const chars = (n: number) => n + (n === 1 ? " character" : " characters");
+
+// What an action reads as: done ("clicked in Safari") or to do ("click in Safari").
+function computerDeed(d: Record<string, unknown>, done: boolean): string {
+  const app = computerApp(d);
+  const at = app ? " in " + app : "";
+  switch (str(d.action)) {
+    case "screenshot":
+      return (done ? "took" : "take") + " a screenshot" + (app ? " of " + app : "");
+    case "click":
+      return (done ? "clicked" : "click") + at;
+    case "scroll":
+      return (done ? "scrolled" : "scroll") + at;
+    case "type": {
+      const n = typeof d.text_len === "number" ? d.text_len : str(d.text).length;
+      return (done ? "typed" : "type") + (n > 0 ? " " + chars(n) : "") + (app ? " into " + app : "");
+    }
+    case "key":
+      return (done ? "pressed" : "press") + " " + (str(d.key).trim() || "a key") + at;
+    case "focus":
+      return (done ? "brought " : "bring ") + (app || "an app") + " to the front";
+    default:
+      return (done ? "used" : "use") + " the computer" + at;
+  }
+}
+
+function computerVerb(d: Record<string, unknown>): string {
+  const outcome = str(d.outcome);
+  if (outcome === "denied") return "was not allowed to " + computerDeed(d, false);
+  if (outcome === "refused") return "was refused: " + refusalWords(str(d.code));
+  return computerDeed(d, true);
+}
+
+const ALLOWED_BY: Record<string, string> = {
+  approval: "You approved it",
+  rule: "Allowed by your Always choice for the session",
+  on: "Not asked: computer use is On",
+};
+
+// The second line of a computer.action: what was tried when it was refused,
+// what was typed, the screenshot's file, and how the action was allowed.
+function computerDetail(d: Record<string, unknown>): string {
+  const outcome = str(d.outcome);
+  if (outcome === "refused") return "It tried to " + computerDeed(d, false);
+  if (outcome === "denied") {
+    const code = str(d.code);
+    if (code === "denied_by_rule") return "A deny rule of yours forbids it";
+    return code === "blocked_by_hook" ? "One of your hooks blocked it" : "You said no";
+  }
+  const shot = rec(d.shot);
+  const what = str(d.action) === "type" && str(d.text) ? "\u201c" + str(d.text) + "\u201d" : str(shot?.file);
+  return [what, ALLOWED_BY[str(d.allowed_by)] ?? ""].filter(Boolean).join(" \u00b7 ");
+}
+
+/** Whether a computer.action was not done (denied by the owner or refused by the helper): the feed marks it. */
+export function computerStopped(e: Pick<StoreEvent, "action" | "detail">): boolean {
+  if (e.action !== "computer.action") return false;
+  const outcome = str(rec(e.detail)?.outcome);
+  return outcome === "denied" || outcome === "refused";
+}
+
 // Names a pull request and its target branch when the event carries them.
 function namePr(sentence: string, d: Record<string, unknown> | null): string {
   let s = sentence;
@@ -310,6 +424,7 @@ export function eventVerb(e: Pick<StoreEvent, "action" | "subject" | "detail">):
   const d = rec(e.detail);
   const a = e.action;
   if (a === "mention") return "was mentioned" + (str(d?.by) ? " by " + str(d?.by) : "");
+  if (a === "computer.action") return d ? computerVerb(d) : "used the computer";
   // hive-board remove.rs: repeated posts cleared out, not a new post.
   if (a === "post.remove.duplicates") {
     const n = typeof d?.removed === "number" ? d.removed : 0;
@@ -370,6 +485,7 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
   const o = rec(e.detail);
   if (!o) return "";
   const a = e.action;
+  if (a === "computer.action") return computerDetail(o);
   // A red base names the checks main itself fails (the runner's `failures`),
   // not its 1500-char verify tail.
   if (a === "land.base-red") {
