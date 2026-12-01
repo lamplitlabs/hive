@@ -20,9 +20,26 @@
 # with no cargo (or --universal without HIVE_HAND_BIN) the app has none and
 # its join screen says so.
 #
+# HIVE_BIN=<path> also bundles hive itself (Contents/Helpers/hive), for a Mac
+# that has none: the app copies it to ~/.hive/bin/hive on its first launch
+# (docs/mac-app.md "First launch"). It is never built here, because hive
+# carries the console and that build is the release's; a release names its
+# own (.github/workflows/release.yml). With --universal each bundled program
+# must hold both architectures.
+#
 # Distribution outside this Mac needs a Developer ID certificate:
 #   SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" apps/macos/scripts/build.sh --dmg
-#   NOTARY_PROFILE=<notarytool keychain profile> ...      also notarizes and staples the disk image
+# and, to notarize and staple the disk image, one of
+#   NOTARY_PROFILE=<notarytool keychain profile>
+#   NOTARY_KEY=<AuthKey_XXXX.p8> NOTARY_KEY_ID=<key id> NOTARY_ISSUER=<issuer id>
+# (an App Store Connect API key: what a CI runner has in place of a keychain).
+# NOTARY_TIMEOUT=<duration> is how long to wait for Apple's answer (30m when
+# not set; 90s, 45m and 2h are durations), so a notary service that does not
+# answer ends the build and does not hold it.
+#
+# The app's version is the one in Cargo.toml ([workspace.package] version).
+# APP_VERSION=<x.y.z> names it instead: a release is built from its tag
+# (apps/macos/scripts/release.sh), and the tag is what the app must say.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -39,15 +56,34 @@ for arg in "$@"; do
     --dmg) dmg=1 ;;
     --universal) universal=1 ;;
     --debug) configuration=debug ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -eu/p' "$0" | sed -e '/^set -eu/d' -e 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "build.sh: unknown option $arg (see --help)" >&2; exit 2 ;;
   esac
 done
 
 say() { printf '%s\n' "$*" >&2; }
 
-# The version Hive's workspace carries, and a build number from the commit time.
-version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$repo/Cargo.toml" | head -1)
+# Notarizing is asked for by naming a keychain profile or an API key; say
+# what is missing before the build, not after it.
+notarize=0
+if [ -n "${NOTARY_PROFILE:-}" ] || [ -n "${NOTARY_KEY:-}" ]; then
+  notarize=1
+  [ "$dmg" = 1 ] || { say "build.sh: notarizing needs --dmg (the disk image is what Apple checks)"; exit 2; }
+  [ -n "${SIGN_IDENTITY:-}" ] || { say "build.sh: notarizing needs SIGN_IDENTITY (a Developer ID Application certificate)"; exit 2; }
+  if [ -z "${NOTARY_PROFILE:-}" ]; then
+    [ -f "$NOTARY_KEY" ] || { say "build.sh: NOTARY_KEY $NOTARY_KEY is not a file"; exit 2; }
+    [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER:-}" ] \
+      || { say "build.sh: NOTARY_KEY needs NOTARY_KEY_ID and NOTARY_ISSUER beside it"; exit 2; }
+  fi
+fi
+
+# The version Hive's workspace carries (or the one APP_VERSION names), and a
+# build number from the commit time.
+version=${APP_VERSION:-}
+case "$version" in
+  *[!0123456789.]*) say "build.sh: APP_VERSION $version is not a version (digits and dots, as in 0.2.0, with no v in front)"; exit 2 ;;
+esac
+[ -n "$version" ] || version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$repo/Cargo.toml" | head -1)
 [ -n "$version" ] || version=0.1.0
 build=$(git -C "$repo" log -1 --format=%cd --date=format:%Y%m%d.%H%M 2>/dev/null || date +%Y%m%d.%H%M)
 revision=$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
@@ -88,6 +124,30 @@ if [ -n "$hand" ]; then
   cp "$hand" "$app/Contents/Helpers/hive-hand"
 else
   say "build.sh: no hive-hand bundled (set HIVE_HAND_BIN, or install cargo)"
+fi
+# hive itself, for a Mac that has none. The app never runs this copy: it
+# puts it where install.sh would (~/.hive/bin/hive), and `hive update` keeps
+# that one fresh.
+if [ -n "${HIVE_BIN:-}" ]; then
+  [ -x "$HIVE_BIN" ] || { say "build.sh: HIVE_BIN $HIVE_BIN is not a program"; exit 1; }
+  mkdir -p "$app/Contents/Helpers"
+  cp "$HIVE_BIN" "$app/Contents/Helpers/hive"
+fi
+# A universal app that carried a one-architecture program would start on
+# both kinds of Mac and set Hive up on one.
+if [ "$universal" = 1 ] && [ -d "$app/Contents/Helpers" ]; then
+  for bundled in "$app/Contents/Helpers"/*; do
+    [ -f "$bundled" ] || continue
+    # lipo names the slices with one blank between them, so each is looked
+    # for by itself: one pattern for both would need that blank twice.
+    archs=" $(lipo -archs "$bundled") "
+    for slice in arm64 x86_64; do
+      case "$archs" in
+        *" $slice "*) ;;
+        *) say "build.sh: --universal needs $(basename "$bundled") for arm64 and x86_64; it holds$archs(join the two with lipo -create)"; exit 1 ;;
+      esac
+    done
+  done
 fi
 # The linker adds a search path into the Xcode that built it; the app only
 # uses the Swift runtime macOS ships in /usr/lib/swift. A universal binary
@@ -176,16 +236,22 @@ entitlements="$here/Resources/Hive.entitlements"
 plutil -lint "$entitlements" >/dev/null
 
 # Ad hoc by default: no certificate, and a requirement every build meets.
-# The helper first: the app's signature seals it as nested code.
-helper="$app/Contents/Helpers/hive-hand"
-if [ -f "$helper" ]; then
+# The bundled programs first: the app's signature seals them as nested code.
+# $1 is the file under Contents/Helpers, $2 its signing identifier.
+sign_helper() {
+  helper="$app/Contents/Helpers/$1"
+  [ -f "$helper" ] || return 0
   if [ -n "${SIGN_IDENTITY:-}" ]; then
-    codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp --identifier "$bundle_id.hand" "$helper"
+    codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp --identifier "$2" "$helper"
   else
-    codesign --force --sign - --identifier "$bundle_id.hand" \
-      --requirements "=designated => identifier \"$bundle_id.hand\"" --options runtime "$helper"
+    codesign --force --sign - --identifier "$2" \
+      --requirements "=designated => identifier \"$2\"" --options runtime "$helper"
   fi
-fi
+}
+sign_helper hive-hand "$bundle_id.hand"
+# The copy the app installs is signed again as `hive` (ADR-035), so this
+# identifier is only the bundle's name for it.
+sign_helper hive "$bundle_id.cli"
 if [ -n "${SIGN_IDENTITY:-}" ]; then
   codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp --entitlements "$entitlements" "$app"
 else
@@ -226,9 +292,19 @@ if [ "$dmg" = 1 ]; then
   if [ -n "${SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$out/Hive.dmg"
   fi
-  if [ -n "${NOTARY_PROFILE:-}" ]; then
-    xcrun notarytool submit "$out/Hive.dmg" --keychain-profile "$NOTARY_PROFILE" --wait
-    xcrun stapler staple "$out/Hive.dmg"
+  if [ "$notarize" = 1 ]; then
+    notary_timeout=${NOTARY_TIMEOUT:-30m}
+    say "Notarizing Hive.dmg (Apple usually answers within a few minutes; this waits $notary_timeout at most)"
+    if [ -n "${NOTARY_PROFILE:-}" ]; then
+      xcrun notarytool submit "$out/Hive.dmg" --keychain-profile "$NOTARY_PROFILE" --wait --timeout "$notary_timeout" >&2
+    else
+      xcrun notarytool submit "$out/Hive.dmg" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout "$notary_timeout" >&2
+    fi
+    # No ticket to staple means Apple turned the image down, or had not
+    # answered when the wait ended; the lines above printed the submission
+    # id that `xcrun notarytool log` explains.
+    xcrun stapler staple "$out/Hive.dmg" >&2 \
+      || { say "build.sh: Apple gave no ticket for Hive.dmg: it turned the image down, or had not answered after $notary_timeout (xcrun notarytool log <the id above> says which)"; exit 1; }
   fi
   say "Made $out/Hive.dmg"
 fi

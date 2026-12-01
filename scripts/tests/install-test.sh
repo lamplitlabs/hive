@@ -154,6 +154,18 @@ printf '%s' "$odd" > "$rel/download/v9.3.0/SHA256SUMS"
 # v9.2.0: something answered in place of the checksums file.
 make_release v9.2.0 "$mac"
 echo '<html><body>Not Found</body></html>' > "$rel/download/v9.2.0/SHA256SUMS"
+# v9.1.0, the latest release of a second place: a release as it is since it
+# carries the Mac app. Hive.dmg is beside the archives and SHA256SUMS lists
+# it with them, as the workflow writes it.
+rel_app="$work/www/app-releases"
+(
+  rel=$rel_app
+  mkdir -p "$rel/latest/download"
+  make_release v9.1.0 "$mac" "$linux"
+  echo "the Mac app of v9.1.0" > "$rel/download/v9.1.0/Hive.dmg"
+  cd "$rel/download/v9.1.0" && sha256_files -- *.tar.gz Hive.dmg > SHA256SUMS
+  cp SHA256SUMS "$rel/latest/download/SHA256SUMS"
+)
 
 # ---- stand-ins for what a Linux says about its C library -------------------
 
@@ -673,6 +685,41 @@ run_installer --version v9.2.0
 want_status 1
 want_err "lists no checksums, so no download could be checked. Nothing was installed."
 want_empty "$t_home"
+finish
+
+# The Mac app is one more line in SHA256SUMS, with a name that is no
+# archive's. The installer must still find the latest release in that file
+# and take the archive of this machine, for hive and for hive-hand.
+begin "a release whose SHA256SUMS also lists Hive.dmg installs as before, the latest and by tag"
+t_base="${base%/releases}/app-releases"
+if ! grep -q '  Hive.dmg$' "$rel_app/latest/download/SHA256SUMS" ||
+  [ "$(grep -c . "$rel_app/latest/download/SHA256SUMS")" -ne 5 ]; then
+  wrong "the made-up release does not list Hive.dmg beside its four archives"
+fi
+run_installer
+want_status 0
+want_runs "$t_home/.hive/bin/hive" "hive v9.1.0 $mac"
+want_out "Installed hive v9.1.0 at $t_home/.hive/bin/hive"
+want_out "The archive matches its SHA-256 in SHA256SUMS"
+want_quiet_err
+run_installer --hand
+want_status 0
+want_runs "$t_home/.hive-hand/bin/hive-hand" "hive-hand v9.1.0 $mac"
+want_quiet_err
+run_installer --version v9.1.0 --dir "$t_home/by-tag"
+want_status 0
+want_runs "$t_home/by-tag/hive" "hive v9.1.0 $mac"
+t_path="$work/bin-glibc:$PATH"
+t_os=Linux
+t_arch=x86_64
+run_installer --dir "$t_home/linux"
+want_status 0
+want_runs "$t_home/linux/hive" "hive v9.1.0 $linux"
+# A machine the release has nothing for is still told which release it is.
+t_arch=aarch64
+run_installer --dir "$t_home/none"
+want_status 1
+want_err "the latest release, v9.1.0, has no hive for this machine (aarch64-unknown-linux-gnu)."
 finish
 
 begin "a target the latest release does not have fails and names the release and the target"

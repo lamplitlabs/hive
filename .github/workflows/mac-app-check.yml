@@ -1,0 +1,119 @@
+name: Mac app check
+
+# Builds the Mac app on the kind of machine a release builds it on, when a
+# pull request changes the app: a change that does not build on GitHub's
+# runner is seen here, and not in the release that would have carried it.
+# A release without its app is not published (release.yml, job `app`), so
+# a break found there costs a whole release.
+#
+#   tests     swift test, the HiveKit tests
+#   build     apps/macos/scripts/build.sh --universal --dmg: Hive.app for
+#             Apple silicon and Intel and its disk image, with no hive and
+#             no hive-hand inside, signed ad hoc
+#   release   apps/macos/scripts/release.sh, the script a release runs,
+#             with the macOS archives of the newest published release: it
+#             joins the two hive and the two hive-hand programs, builds
+#             the app around them and checks the app inside the disk image
+#
+# The release step proves the script and this runner, not the hive of this
+# pull request: the programs inside are the last release's. A repository
+# that has no release yet says so and leaves that step out.
+#
+# The runner is the one the job `app` of release.yml names, so the Xcode
+# and the macOS are the release's. Change the two together.
+#
+# It reads no secret and writes nothing: the token it runs with can only
+# read, and nothing here is signed with a certificate or sent to Apple.
+# That path needs the release's secrets and is tried by a release alone
+# (docs/release.md, "The Mac app").
+
+on:
+  pull_request:
+    paths:
+      - "apps/macos/**"
+      - "web/hub/public/fonts/**"
+      - ".github/workflows/mac-app-check.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Hive.app, built as a release builds it
+    runs-on: macos-15
+    # A build that hangs must not hold the pull request for the six hours a
+    # job may run.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The machine
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          swift --version
+      - name: Tests
+        run: |
+          set -euo pipefail
+          swift test --package-path apps/macos
+      # With no HIVE_BIN and no HIVE_HAND_BIN the app carries neither
+      # program, and --universal never builds hive-hand with cargo, so this
+      # needs no Rust.
+      - name: Build Hive.app and Hive.dmg
+        run: |
+          set -euo pipefail
+          apps/macos/scripts/build.sh --universal --dmg
+          app=apps/macos/build/Hive.app
+          archs="$(lipo -archs "$app/Contents/MacOS/Hive")"
+          echo "Hive holds $archs"
+          for arch in arm64 x86_64; do
+            case " $archs " in
+              *" $arch "*) ;;
+              *) echo "::error::the app's program holds '$archs' and no $arch"; exit 1 ;;
+            esac
+          done
+          codesign --verify --deep --strict "$app"
+          ls -l apps/macos/build/Hive.dmg
+      # The archives are public, and the workflow's own token is enough to
+      # ask for them.
+      - name: The newest release's macOS archives
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)"
+          if [[ -z "$tag" ]]; then
+            echo "::notice::$GITHUB_REPOSITORY has no published release, so the release's script (apps/macos/scripts/release.sh) was not tried here."
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*apple-darwin*' --dir "$RUNNER_TEMP/archives"
+          ls -l "$RUNNER_TEMP/archives"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      # The tag reaches the script through `env`: it is text read from the
+      # release, and is never pasted into a command.
+      - name: Build the release's Hive.dmg
+        if: steps.release.outputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          apps/macos/scripts/release.sh --tag "$RELEASE_TAG" --archives "$RUNNER_TEMP/archives" --out "$RUNNER_TEMP/out"
+          ls -l "$RUNNER_TEMP/out"
+      # The app of this pull request, to open on a Mac: this change's app
+      # around the last release's programs, signed ad hoc.
+      - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.tag != ''
+        with:
+          name: Hive.dmg
+          path: ${{ runner.temp }}/out/Hive.dmg
+          if-no-files-found: error
+          retention-days: 7

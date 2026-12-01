@@ -5,19 +5,36 @@
 # A release carries, for macOS and Linux on arm64 and x86_64 (four targets):
 #   hive-<tag>-<target>.tar.gz    hive
 #   hand-<tag>-<target>.tar.gz    hive-hand
-#   SHA256SUMS                    one line per archive
+#   Hive.dmg                      the Mac app, for both kinds of Mac
+#   SHA256SUMS                    one line per archive, and one for Hive.dmg
 # scripts/install.sh and `hive update` read exactly these names
 # (docs/release.md), so a name changed here must change there too. Only
 # hive's archives may start with `hive`: when `hive update` finds no archive
 # under the exact name, it takes the one asset that starts with `hive` and
-# names its target (crates/hive-cli/src/update.rs, pick_asset).
+# names its target (crates/hive-cli/src/update.rs, pick_asset). Hive.dmg
+# starts with a capital and is no archive, so it is never that asset.
+#
+# Hive.dmg has no version in its name, so one address gives the newest app
+# for as long as releases are made: <repository>/releases/latest/download/Hive.dmg.
+# The site and the console link to it. The job `app` builds it from the
+# macOS archives of this same run (apps/macos/scripts/release.sh), so the
+# app carries the hive and the hive-hand of its own release. It is signed
+# with a Developer ID certificate and notarized by Apple when the five
+# MACOS_ secrets are set, and signed ad hoc when none is (docs/release.md,
+# "The Mac app").
 #
 # A release also has two Homebrew formulae, written from its SHA256SUMS by
 # scripts/brew-formula.sh. They are not release assets (hivefleet.rb would
 # be a second name that starts with `hive`): the run keeps them as the
-# artifact `homebrew-formulae`, and the last job pushes them to the tap
+# artifact `homebrew-formulae`, and the job `tap` pushes them to the tap
 # repository when the secret HOMEBREW_TAP_TOKEN is set (docs/release.md,
-# "Homebrew"). Without the secret that job says so and ends green.
+# "Homebrew"). Without the secret that job says so and ends green, and the
+# job after it does not.
+#
+# The last job, `check`, downloads what was published and compares every
+# file with SHA256SUMS, then reads the tap (scripts/release-check.sh): the
+# run is green only when what people download is whole and `brew install`
+# gives this release.
 #
 # Tags come from cut-release.yml (or `git tag vX.Y.Z && git push --tags` by
 # hand). Windows is not built here yet: the runner and daemon use unix-only
@@ -33,7 +50,7 @@ on:
         description: "Existing tag to build (vX.Y.Z)"
         required: true
 
-# Reading is enough to build; publish alone asks to write.
+# Reading is enough to build and to check; publish alone asks to write.
 permissions:
   contents: read
 
@@ -202,8 +219,191 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  publish:
+  # The Mac app. One Hive.app for Apple silicon and Intel, in a disk image,
+  # with the hive and the hive-hand the build jobs above just made inside
+  # it: a Mac that has no hive gets this release's from the app, the same
+  # one the installer would bring. apps/macos/scripts/release.sh does the
+  # work and checks what it made, and it is a script so that it can be run
+  # on any Mac; .github/workflows/mac-app-check.yml runs it on a pull
+  # request that changes the app, before a release depends on it.
+  #
+  # This job fails for a tag that has no such script: a tag from before a
+  # release carried the app cannot be built whole by this workflow.
+  app:
+    name: Hive.dmg
     needs: build
+    runs-on: macos-15
+    # The build takes a few minutes. Apple's notary service is given 30
+    # (NOTARY_TIMEOUT below), and the job a little more than both, so
+    # neither can hold the release for the six hours a job may run.
+    timeout-minutes: 60
+    outputs:
+      # true when Apple has checked (notarized) the disk image: written
+      # after release.sh found Apple's ticket on it, not before.
+      notarized: ${{ steps.build.outputs.notarized }}
+    steps:
+      - name: Check the tag
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::not a release tag (vX.Y.Z)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
+      # What built this release's app, for the day one release's app
+      # differs from the one before it.
+      - name: The machine
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Check the tag can build the app
+        run: |
+          set -euo pipefail
+          if [[ ! -f apps/macos/scripts/release.sh ]]; then
+            echo "::error::$TAG has no apps/macos/scripts/release.sh: it is from before a release carried the Mac app, so it cannot be built whole. Cut a new release."
+            exit 1
+          fi
+      # The four macOS archives of this run, and no Linux one.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: assets-*-apple-darwin
+          path: archives
+          merge-multiple: true
+      # A Mac opens a downloaded app without complaint only when it is
+      # signed with a Developer ID Application certificate and Apple has
+      # checked it (notarized). That needs five secrets, which reach this
+      # script through `env` and are never pasted into it:
+      #   MACOS_CERTIFICATE_P12        the certificate and its key, a .p12 file in base64
+      #   MACOS_CERTIFICATE_PASSWORD   the password of that file
+      #   MACOS_NOTARY_KEY             an App Store Connect API key, the text of the .p8 file
+      #   MACOS_NOTARY_KEY_ID          the id of that key
+      #   MACOS_NOTARY_ISSUER          the issuer id of that key
+      # docs/release.md, "The Mac app", says how to make them. With none of
+      # them the app is signed ad hoc and the release still goes out; its
+      # notes then say how to open the app the first time. With some of
+      # them the job stops: a half set is a mistake, and a release that
+      # was meant to be notarized must not go out as one that is not.
+      #
+      # The certificate goes into a keychain made for this job, with a
+      # password made here, and the last step removes it.
+      - name: Signing
+        id: signing
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          given="" absent=""
+          for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD MACOS_NOTARY_KEY MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER; do
+            if [[ -n "${!name:-}" ]]; then given="$given $name"; else absent="$absent $name"; fi
+          done
+          if [[ -z "$given" ]]; then
+            echo "::notice::None of the five MACOS_ secrets is set, so the Hive.dmg of $TAG is signed ad hoc and not notarized. macOS will ask whoever downloads it to allow the app under System Settings > Privacy & Security, and the release notes say so (docs/release.md, The Mac app)."
+            exit 0
+          fi
+          if [[ -n "$absent" ]]; then
+            echo "::error::Signing and notarizing the Mac app needs all five MACOS_ secrets (docs/release.md, The Mac app). Set:$given. Not set:$absent. Set the rest, or remove them all for an app signed ad hoc, and run this workflow again for $TAG."
+            exit 1
+          fi
+
+          keychain="$RUNNER_TEMP/hive-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          umask 077
+          if ! printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"; then
+            echo "::error::MACOS_CERTIFICATE_P12 is not base64. Make it with: base64 -i Certificates.p12 | pbcopy"
+            exit 1
+          fi
+          security create-keychain -p "$keychain_password" "$keychain"
+          # No lock while the job runs: a locked keychain would ask for its
+          # password in a window nobody sees.
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          if ! security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"; then
+            echo "::error::could not read the certificate in MACOS_CERTIFICATE_P12 with MACOS_CERTIFICATE_PASSWORD. Export it again from Keychain Access as a .p12 and set both secrets."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          # Lets codesign use the key without asking.
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          # codesign looks for an identity in the keychains of this list.
+          # GitHub's macOS image already holds the certificate Apple signs
+          # a Developer ID with (Developer ID G2), which completes the chain.
+          security list-keychains -d user -s "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/^ *[0-9][0-9]*) [0-9A-F]* "\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          if [[ -z "$identity" ]]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no valid Developer ID Application certificate with its key. Other kinds (Apple Distribution, Apple Development, Mac App Distribution) cannot sign an app for download. What it holds:"
+            security find-identity -p codesigning "$keychain" || true
+            exit 1
+          fi
+          echo "Signing as $identity"
+
+          printf '%s\n' "$MACOS_NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+          if ! grep -q 'BEGIN PRIVATE KEY' "$RUNNER_TEMP/notary-key.p8"; then
+            echo "::error::MACOS_NOTARY_KEY is not the text of an App Store Connect API key (an AuthKey_XXXXXXXXXX.p8 file, which starts with -----BEGIN PRIVATE KEY-----)."
+            exit 1
+          fi
+          {
+            echo "identity=$identity"
+            echo "notary_key=$RUNNER_TEMP/notary-key.p8"
+          } >> "$GITHUB_OUTPUT"
+      # release.sh stops unless hive in the archives prints exactly this
+      # tag, joins each pair of programs into one for both processors,
+      # builds the app with the tag's version, and checks the app inside
+      # the image: both programs are there, for both processors, the
+      # signature is whole, and with a notary key Apple's ticket is on it.
+      # An empty SIGN_IDENTITY and NOTARY_KEY are the ad hoc build.
+      - name: Build Hive.dmg
+        id: build
+        env:
+          SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          NOTARY_KEY: ${{ steps.signing.outputs.notary_key }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+          NOTARY_TIMEOUT: 30m
+        run: |
+          set -euo pipefail
+          ls -l archives
+          apps/macos/scripts/release.sh --tag "$TAG" --archives archives --out dist
+          ls -l dist
+          # With a notary key release.sh ends well only when Apple's ticket
+          # is on the image (xcrun stapler validate).
+          if [[ -n "$NOTARY_KEY" ]]; then
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-app
+          path: dist/Hive.dmg
+          if-no-files-found: error
+      - name: Remove the keychain and the key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary-key.p8"
+          if [[ -f "$RUNNER_TEMP/hive-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/hive-signing.keychain-db"
+          fi
+
+  # Nothing is published unless every build job and the app job ended
+  # well: a release goes out whole, or not at all. The installer asks a
+  # release for the archive of whichever machine runs it, and the site
+  # links to the Hive.dmg of the latest release, so a release that lacked
+  # one of them would break for somebody. When a job fails for a reason
+  # that has passed (no runner to give, Apple's notary service not
+  # answering), run this workflow again by hand for the same tag: Actions,
+  # release, Run workflow, with the tag. That builds everything again and
+  # publishes it; a release that is already there gets its files replaced.
+  publish:
+    needs: [build, app]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -229,8 +429,12 @@ jobs:
           pattern: assets-*
           path: dist
           merge-multiple: true
-      # A release goes out whole: both programs for all four targets, and
-      # nothing else.
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: dist
+      # A release goes out whole: both programs for all four targets, the
+      # Mac app, and nothing else.
       - name: Checksums
         run: |
           set -euo pipefail
@@ -258,7 +462,18 @@ jobs:
             echo "::error::dist holds ${#archives[@]} archives, not the eight a release carries: ${archives[*]}"
             exit 1
           fi
-          sha256sum -- *.tar.gz > SHA256SUMS
+          if [[ ! -s Hive.dmg ]]; then
+            echo "::error::Hive.dmg was not built"
+            exit 1
+          fi
+          # Everything in dist is uploaded, so it holds these nine files
+          # and, once it is written, SHA256SUMS.
+          files=(*)
+          if [[ "${#files[@]}" -ne 9 ]]; then
+            echo "::error::dist holds ${#files[@]} files, not the eight archives and Hive.dmg: ${files[*]}"
+            exit 1
+          fi
+          sha256sum -- *.tar.gz Hive.dmg > SHA256SUMS
           cat SHA256SUMS
       # What is about to be published must install with the installer: the
       # names, the checksums file and the layout are the ones it reads, and
@@ -282,6 +497,18 @@ jobs:
           case "$out" in *"$TAG"*) ;; *) echo "::error::the installed hive reports $out, not $TAG"; exit 1 ;; esac
           sh scripts/install.sh --hand --version "$TAG"
           "$HOME/.hive-hand/bin/hive-hand" --version
+      # The same check the last job makes of the published release, made
+      # here of the files that are about to be published, laid out as
+      # GitHub serves them: what is wrong is found before anybody can
+      # download it. The tap is left out: it gets this release after it is
+      # published.
+      - name: Check the release is whole
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/whole"
+          mkdir -p "$release/download/$TAG"
+          cp dist/* "$release/download/$TAG/"
+          HIVE_RELEASE_BASE="$release" sh scripts/release-check.sh --no-tap "$TAG"
       # The Homebrew formulae of this release, from the checksums that are
       # about to be published. Written before anything is published, so a
       # release whose formulae cannot be written does not go out, and kept
@@ -309,6 +536,8 @@ jobs:
           # Only whether there is a tap to name in the notes, never the token.
           HAS_TAP: ${{ secrets.HOMEBREW_TAP_TOKEN != '' && steps.formulae.outputs.written == 'true' }}
           TAP_REPOSITORY: ${{ vars.HOMEBREW_TAP_REPOSITORY || 'lamplitlabs/homebrew-tap' }}
+          # What the app job did, so the notes say what this Hive.dmg is.
+          NOTARIZED: ${{ needs.app.outputs.notarized }}
         run: |
           set -euo pipefail
           prev="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -vx "$TAG" | head -1 || true)"
@@ -328,6 +557,18 @@ jobs:
             echo "curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --version $TAG"
             echo "curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --hand"
             echo '```'
+            echo
+            echo "### Mac app"
+            echo
+            echo "[Hive.dmg]($files/Hive.dmg) is Hive as a Mac app, for Apple silicon and Intel, on macOS 13.3 and newer. It carries the \`hive\` and \`hive-hand\` of this release. Open the disk image and drag Hive onto Applications."
+            echo
+            if [[ "$NOTARIZED" == "true" ]]; then
+              echo "This Hive.dmg is signed with a Developer ID and notarized by Apple, so macOS opens the app as it does any app from the internet."
+            else
+              echo "This Hive.dmg is not notarized: it is not signed with a Developer ID, and Apple has not checked it. macOS will not open the app the first time. Open it once, close the message, then go to **System Settings > Privacy & Security** and choose **Open Anyway**. Right-click and **Open** no longer does this since macOS 15."
+            fi
+            echo
+            echo "The newest app is always at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/Hive.dmg."
             echo
             if [[ "$HAS_TAP" == "true" ]]; then
               # OWNER/homebrew-NAME is the tap Homebrew calls OWNER/NAME.
@@ -374,10 +615,21 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTARIZED: ${{ needs.app.outputs.notarized }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            # The notes that are there stay, with whatever was written into
+            # them by hand, unless they would now say the wrong thing: the
+            # Hive.dmg just uploaded may be notarized where the one it
+            # replaced was not, or the other way round.
+            says="$(grep -m 1 '^This Hive.dmg is ' notes.md)"
+            body="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body)"
+            if [[ "$body" != *"$says"* ]]; then
+              gh release edit "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+              echo "::notice::The notes of $TAG were written again: they did not say of this Hive.dmg that it $([[ "$NOTARIZED" == "true" ]] && echo "is notarized" || echo "is not notarized")."
+            fi
           else
             gh release create "$TAG" dist/* --title "Hive $TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
           fi
@@ -388,7 +640,9 @@ jobs:
   # this job needs the secret HOMEBREW_TAP_TOKEN, a token that may write
   # the contents of the tap repository and nothing else (docs/release.md,
   # "Homebrew", says how to make one). Without it the job says so and ends
-  # green: the release is out either way.
+  # green: the release is out either way. The job `check` below then ends
+  # red, because the tap does not hold this release: a tap nobody pushes
+  # to must not go unseen, as it did from v0.1.9 to v0.1.14.
   tap:
     name: Homebrew tap
     needs: publish
@@ -454,3 +708,71 @@ jobs:
           git commit -m "hivefleet $new"
           git push origin HEAD
           echo "pushed the formulae of $TAG to $TAP_REPOSITORY"
+
+  # The release as people get it. This downloads SHA256SUMS and then every
+  # file a release holds from the release that was just published, and
+  # compares each with its line (scripts/release-check.sh): the eight
+  # archives and Hive.dmg are there, each is listed once, and each is the
+  # file its checksum was taken of. `publish` made the same check of the
+  # files before it uploaded them; this one proves the upload.
+  #
+  # It then reads the two formulae in the tap, which is why it waits for
+  # the job `tap`: they must name this release, with the checksums that
+  # were just published, or `brew install` gives people an older hive or a
+  # download Homebrew refuses. A tap that holds a later release is right:
+  # that is a tag built again after a newer one came out. This job runs
+  # whenever `publish` ended well, also when `tap` failed or was skipped,
+  # so every way the tap can be left behind ends here, in red.
+  #
+  # When this job is red the release is out, and the lines it marks as
+  # errors say why.
+  #   MISSING, WRONG, TWICE or EXTRA before a file of the release: the
+  #   release is not whole. Run this workflow again by hand for the same
+  #   tag (Actions, release, Run workflow). It builds everything again, and
+  #   `publish` puts every file in place of the one that is there.
+  #   MISSING or WRONG before a formula of the tap: the secret
+  #   HOMEBREW_TAP_TOKEN is not set, or has expired (the job `tap` says
+  #   which). Set it (docs/release.md, "The Homebrew tap") and run this
+  #   workflow again by hand for the same tag.
+  #   UNKNOWN: a download failed for another reason than a file that is
+  #   not there, so nothing is known to be wrong. Run this one job again
+  #   (Re-run failed jobs); that builds nothing.
+  check:
+    name: The published release is whole
+    needs: [publish, tap]
+    if: always() && needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # This repository's releases, also when it is a fork.
+      HIVE_RELEASE_BASE: ${{ github.server_url }}/${{ github.repository }}/releases
+      TAP_REPOSITORY: ${{ vars.HOMEBREW_TAP_REPOSITORY || 'lamplitlabs/homebrew-tap' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
+      # A clone, and not the address a formula is read from one at a time:
+      # GitHub serves that from a copy that may be five minutes old, which
+      # is longer ago than the push the job before this one made. A tap is
+      # public, so this needs no token. With no tap to clone the folder is
+      # left empty, and the check says that the formulae are missing.
+      - name: Fetch the tap
+        run: |
+          set -euo pipefail
+          if ! git clone --quiet --depth 1 "$GITHUB_SERVER_URL/$TAP_REPOSITORY" "$RUNNER_TEMP/tap"; then
+            echo "::warning::could not clone $TAP_REPOSITORY, so it is read as a tap that holds no formula"
+            mkdir -p "$RUNNER_TEMP/tap"
+          fi
+      - name: Check the release
+        env:
+          HIVE_TAP_BASE: ${{ runner.temp }}/tap
+        run: |
+          set -euo pipefail
+          if ! sh scripts/release-check.sh "$TAG" | tee "$RUNNER_TEMP/check.txt"; then
+            # The lines that say what is wrong, where the run's page shows them.
+            { grep -E '^(MISSING|WRONG|TWICE|EXTRA|UNKNOWN) ' "$RUNNER_TEMP/check.txt" || true; } | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
