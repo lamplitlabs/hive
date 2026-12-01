@@ -941,6 +941,16 @@ pub fn validate_setting(name: &str, value: &str) -> Result<String> {
                     trim_float(rule.max)
                 )));
             }
+            // Every other declared maximum holds too: past it a percent
+            // means nothing, a count runs more at once than the machine is
+            // meant to give, and a minutes bound added to the clock
+            // (daemon.self_update_lane_minutes) overflows near 1.4e11.
+            if rule.has_max && n as f64 > rule.max {
+                return Err(input_err(format!(
+                    "{name} is at most {}, not {n}",
+                    trim_float(rule.max)
+                )));
+            }
             Ok(n.to_string())
         }
         "fraction" => {
@@ -2371,6 +2381,62 @@ mod go_settings_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("empty, default, minimal"), "{err}");
+    }
+
+    /// Every whole-number setting that declares a maximum refuses a value
+    /// past it and names the limit, not only the restart bounds: before,
+    /// harness.compact_at took 400 (a percent of the context window),
+    /// evolve.experiments_in_flight took 1000 and
+    /// daemon.self_update_lane_minutes took a bound that overflows the clock.
+    #[test]
+    fn every_declared_count_maximum_is_enforced() {
+        let mut checked = Vec::new();
+        for rules in [
+            &*SETTING_RULES,
+            &*MODEL_RULES,
+            &*HARNESS_RULES,
+            &*COMPUTE_RULES,
+            &*EVOLVE_RULES,
+            &*DAEMON_RULES,
+            &*LEAD_RULES,
+            &*OWNER_RULES,
+        ] {
+            for (name, rule) in rules {
+                if !rule.has_max
+                    || !matches!(rule.kind.as_str(), "count" | "count-or-none" | "credits")
+                {
+                    continue;
+                }
+                let max = rule.max as i64;
+                assert_eq!(
+                    validate_setting(name, &max.to_string()).unwrap(),
+                    max.to_string(),
+                    "{name} refused its own maximum"
+                );
+                let over = (max + 1).to_string();
+                let err = validate_setting(name, &over)
+                    .expect_err(&format!("{name} took {over}, past its maximum {max}"))
+                    .to_string();
+                assert!(err.contains(&max.to_string()), "{name}: {err}");
+                checked.push(name.clone());
+            }
+        }
+        for name in [
+            "harness.compact_at",
+            "evolve.experiments_in_flight",
+            "daemon.self_update_lane_minutes",
+        ] {
+            assert!(
+                checked.iter().any(|c| c == name),
+                "{name} declares a maximum"
+            );
+        }
+        assert_eq!(
+            validate_setting("harness.compact_at", "400")
+                .unwrap_err()
+                .to_string(),
+            "harness.compact_at is at most 95, not 400"
+        );
     }
 
     /// Claude models offer `max` above `xhigh`; every effort setting takes
