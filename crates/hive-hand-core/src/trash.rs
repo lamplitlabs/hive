@@ -215,13 +215,30 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
+    /// How long a test waits for the background remover. Each entry is one
+    /// `taskpolicy -b nice -n 15 rm -rf` (background QoS, throttled I/O) and
+    /// a 20 ms pause, and the one remover thread is shared by every test of
+    /// the process: on a loaded machine (the scheduled check runs a pool of
+    /// test processes beside other jobs' builds) an entry took over 0.3 s, so
+    /// a fixed 10 s per home ran out before the remover reached the later
+    /// homes. The tests prove that every home is drained, not how fast.
+    const DRAIN_DEADLINE: Duration = Duration::from_secs(180);
+
+    fn wait_for_empty_trash(home: &Path, deadline: std::time::Instant) {
+        while trash_entries(home) != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     #[test]
     fn empty_trash_later_drains_every_home_queued_while_a_pass_runs() {
         // Two homes discarded back to back (the test suite does this across
-        // tempdirs) must both be emptied without a further call.
+        // tempdirs) must both be emptied without a further call. Five
+        // entries a home keep each pass at least 100 ms (a 20 ms pause after
+        // each), far longer than queueing the other homes takes.
         let homes: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         for home in &homes {
-            for n in 0..20 {
+            for n in 0..5 {
                 mkfile(&trash_dir(home.path()).join(format!("c{n}/deep/file")), "x");
             }
         }
@@ -270,12 +287,7 @@ mod tests {
         // The background thread may have taken it already; emptying by hand is idempotent.
         let report = empty_trash(home.path());
         assert!(report.errors.is_empty(), "{report:?}");
-        for _ in 0..200 {
-            if trash_entries(home.path()) == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        wait_for_empty_trash(home.path(), std::time::Instant::now() + DRAIN_DEADLINE);
         assert_eq!(trash_entries(home.path()), 0, "trash not emptied");
         assert!(!dest.exists());
         assert_eq!(
