@@ -927,7 +927,9 @@ case "$1 $2 $3" in
     echo "https://github.com/o/r/pull/$n" ;;
   "pr edit "*)
     [ -e "$d/state/$3" ] || {{ echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; }}
-    echo "$base" > "$d/bases/$3"
+    [ -n "$base" ] && echo "$base" > "$d/bases/$3"
+    [ -n "$title" ] && echo "$title" > "$d/titles/$3"
+    for a in "$@"; do [ "$a" = "--body" ] && printf '%s' "$body" > "$d/titles/body-$3"; done
     echo "https://github.com/o/r/pull/$3" ;;
   "pr view "*)
     [ -e "$d/state/$3" ] || {{ echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; }}

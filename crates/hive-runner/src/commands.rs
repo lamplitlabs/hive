@@ -42,7 +42,7 @@ pub fn register() {
 
         cli_register(Command { name:"plan".into(), group:"runner".into(), summary:"the job planner: turn the tally into queued jobs".into(), usage:"hive plan [--project SLUG] [--now T]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_plan, flags:None });
         cli_register(Command { name:"work".into(), group:"runner".into(), summary:"lease the next job and run one worker here".into(), usage:"hive work [--project SLUG] [--job ID] [--dry-run] [--worker-cmd CMD] [--executor NAME] [--agent A] [--now T]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_work, flags:Some(work_flags) });
-        cli_register(Command { name:"land".into(), group:"runner".into(), summary:"push finished branches to the upstream as pull requests and settle the open ones (a project without an upstream lands them locally); --branch proposes one branch, --local merges it here instead".into(), usage:"hive land [--project SLUG] [--branch B] [--all] [--limit N] [--no-verify] [--dry-run] [--propose] [--local]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_land, flags:Some(land_flags) });
+        cli_register(Command { name:"land".into(), group:"runner".into(), summary:"push finished branches to the upstream as pull requests and settle the open ones (a project without an upstream lands them locally); --branch proposes one branch, --local merges it here instead".into(), usage:"hive land [--project SLUG] [--branch B] [--all] [--limit N] [--no-verify] [--dry-run] [--propose] [--local] [--title T] [--body-file F]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_land, flags:Some(land_flags) });
         cli_register(Command { name:"pipeline".into(), group:"runner".into(), summary:"the GitHub Actions runs of the pushes hive made and of each project's default branch head, whoever pushed it: what is still watched, the last verdicts (pipeline.watch); --check reads GitHub now instead of waiting for the daemon's pass".into(), usage:"hive pipeline [--project SLUG] [--all] [--check] [--limit N] [--json]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_pipeline, flags:Some(pipeline_flags) });
         cli_register(Command { name:"review".into(), group:"runner".into(), summary:"review the pull requests Hive opened: list and read them, check one out in the job's clone and run its check there, then merge it, ask for changes, or hand it to the owner".into(), usage:"hive review list [--project SLUG] | show N | diff N | checkout N | check N | merge N [--by owner] | changes N --note TEXT | owner N --note TEXT".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:crate::review_cli::cmd_review, flags:Some(crate::review_cli::review_flags) });
         cli_register(Command { name:"daemon".into(), group:"runner".into(), summary:"the runner loop: land, plan, dispatch workers, sweep".into(), usage:DAEMON_USAGE.into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_daemon, flags:Some(daemon_flags) });
@@ -101,6 +101,16 @@ fn land_flags(fs: &mut FlagSet) {
         "local",
         false,
         "with --branch: merge the branch into the local default branch instead of opening a pull request; the local branch then diverges from the upstream",
+    );
+    fs.string_var(
+        "title",
+        "",
+        "with --branch: the pull request's title (wins over the session's report.json, whose title is used otherwise, and over the last commit's subject); written again on the open pull request",
+    );
+    fs.string_var(
+        "body-file",
+        "",
+        "with --branch: a file (- for stdin) whose text opens the pull request's description, above the commit list (wins over the report's summary, checks and notes)",
     );
 }
 
@@ -579,6 +589,28 @@ fn target_text(v: &serde_json::Value) -> String {
     }
 }
 
+/// The text `hive land --body-file F` gives (`-` reads stdin); empty
+/// without the flag.
+fn land_body(file: &str) -> Result<String> {
+    if file.is_empty() {
+        return Ok(String::new());
+    }
+    if file == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(file).map_err(|e| {
+        hive_cli::errorf(
+            2,
+            &format!("Cannot read {file}"),
+            &e.to_string(),
+            "--body-file FILE (- for stdin)",
+        )
+        .into()
+    })
+}
+
 pub(crate) fn cmd_land(c: &mut Context, fs: &FlagSet, _args: &[String]) -> Result<()> {
     let s = c
         .store
@@ -617,6 +649,19 @@ pub(crate) fn cmd_land(c: &mut Context, fs: &FlagSet, _args: &[String]) -> Resul
             "land --propose needs --branch",
             "--propose names the branch to open a pull request for",
             "hive land --project SLUG --branch B",
+        )
+        .into());
+    }
+    let given = crate::delivery::Given {
+        title: str_flag(fs, "title").trim().to_string(),
+        body: land_body(&str_flag(fs, "body-file"))?,
+    };
+    if (!given.title.is_empty() || !given.body.trim().is_empty()) && (branch.is_empty() || local) {
+        return Err(hive_cli::errorf(
+            2,
+            "land --title and --body-file need --branch",
+            "they describe the pull request one branch opens (not with --local)",
+            "hive land --project SLUG --branch B --title T --body-file F",
         )
         .into());
     }
@@ -665,7 +710,7 @@ pub(crate) fn cmd_land(c: &mut Context, fs: &FlagSet, _args: &[String]) -> Resul
                 worst = worst.max(1);
                 continue;
             }
-            match crate::delivery::propose_branch(&s, &proj, &branch, &now) {
+            match crate::delivery::propose_branch_with(&s, &proj, &branch, &given, &now) {
                 Ok(d) => c.printf(format_args!("{}\n", d.line))?,
                 Err(why) => {
                     c.printf(format_args!("{slug} not proposed: {why}\n"))?;

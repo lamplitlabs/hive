@@ -1196,11 +1196,13 @@ Push finished branches to the upstream as pull requests and settle the open ones
 ```text
 hive land  push finished branches to the upstream as pull requests and settle the open ones (a project without an upstream lands them locally); --branch proposes one branch, --local merges it here instead
 
-Usage: hive land [--project SLUG] [--branch B] [--all] [--limit N] [--no-verify] [--dry-run] [--propose] [--local]
+Usage: hive land [--project SLUG] [--branch B] [--all] [--limit N] [--no-verify] [--dry-run] [--propose] [--local] [--title T] [--body-file F]
 
 Flags:
   -all
         every active project
+  -body-file string
+        with --branch: a file (- for stdin) whose text opens the pull request's description, above the commit list (wins over the report's summary, checks and notes)
   -branch string
         push this branch and open its pull request (with --local: merge it into the default branch here)
   -dry-run
@@ -1213,6 +1215,8 @@ Flags:
         skip the verify command (--local only)
   -propose
         with --branch: what --branch does by itself now; kept for scripts
+  -title string
+        with --branch: the pull request's title (wins over the session's report.json, whose title is used otherwise, and over the last commit's subject); written again on the open pull request
 ```
 
 ### onboard
