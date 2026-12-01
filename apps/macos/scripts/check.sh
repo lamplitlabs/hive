@@ -17,6 +17,12 @@
 # nothing (-EphemeralRun). Needs Xcode or the command line tools, and Node
 # for the mock (without Node only the tests and the build run).
 #
+# When the built app carries hive (HIVE_BIN=<path>, as a release's does), the
+# first launch is checked too (docs/mac-app.md "First launch"): a copy of the
+# app whose hive carries the download mark runs as a user with an empty home,
+# the button is pressed, and hive must be at that home's ~/.hive/bin/hive,
+# signed as hive, without the mark, serving the console the window shows.
+#
 #   apps/macos/scripts/check.sh            the evidence lands in a temporary folder it names
 set -eu
 
@@ -52,6 +58,58 @@ if [ -x "$helper" ] && "$helper" --help 2>&1 | grep -q 'hive-hand join'; then
   HIVE_HAND_BIN="$helper" swift test --package-path "$here" --filter HandJoinTests >&2
 else
   say "== join with the bundled hive-hand: skipped (no hive-hand with join in the app)"
+fi
+
+# The first launch on a Mac with no Hive, with the hive the app carries. The
+# user is a pretend one (HOME and CFFIXED_USER_HOME name an empty folder) in
+# a clean environment, so neither this Mac's hive nor a HIVE_HOME of the
+# caller's is seen; the port is one where nothing listens. Only the copy's
+# bundled hive is marked as downloaded: the app copies that file and never
+# runs it, so macOS has nothing to ask about.
+first_launch() {
+  fhome="$scratch/first-home"
+  fport=18931
+  while nc -z 127.0.0.1 "$fport" >/dev/null 2>&1; do fport=$((fport + 1)); done
+  mkdir -p "$fhome"
+  cp -R "$app" "$scratch/Hive.app"
+  xattr -w com.apple.quarantine "0081;00000000;Safari;" "$scratch/Hive.app/Contents/Helpers/hive"
+  env -i HOME="$fhome" CFFIXED_USER_HOME="$fhome" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/zsh \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$scratch/" LANG=en_US.UTF-8 \
+    "$scratch/Hive.app/Contents/MacOS/Hive" -EphemeralRun YES -HubPort "$fport" -SetUpHive YES \
+    -SnapshotPath "$scratch/first-launch.png" -QuitAfterSnapshot YES -QuitAfter 120 >/dev/null 2>&1 &
+  pid=$!
+  note "first launch: app started (pid $pid, port $fport)"
+  i=0
+  while kill -0 "$pid" 2>/dev/null; do
+    i=$((i + 1)); [ $i -lt 280 ] || fail "first launch: the app did not quit"; sleep 0.5
+  done
+  wait "$pid" && code=0 || code=$?
+  pid=""
+  [ "$code" = 0 ] || fail "first launch: the app exited with $code"
+  installed="$fhome/.hive/bin/hive"
+  [ -x "$installed" ] || fail "first launch: no hive at $installed"
+  say "  ok: hive is at ~/.hive/bin/hive of the new home"
+  codesign -d -r- "$installed" 2>&1 | tr -d '"' | grep -q 'designated => identifier hive' ||
+    fail "first launch: $installed is not signed as hive (ADR-035)"
+  say "  ok: signed as hive"
+  if xattr -p com.apple.quarantine "$installed" >/dev/null 2>&1; then
+    fail "first launch: $installed carries the download mark"
+  fi
+  say "  ok: no download mark"
+  grep -q "Serving on http://127.0.0.1:$fport " "$fhome/.hive/logs/hub-app.log" 2>/dev/null ||
+    fail "first launch: hive did not serve the console on $fport (see first-home/.hive/logs/hub-app.log)"
+  size=$(wc -c < "$scratch/first-launch.png" 2>/dev/null || echo 0)
+  [ "$size" -gt 20000 ] || fail "first launch: the console's first page was never shown (first-launch.png: $size bytes)"
+  say "  ok: the console opened on port $fport"
+  # Tens of megabytes each: the evidence is the log and the snapshot.
+  rm -rf "$scratch/Hive.app"
+  rm -f "$installed"
+}
+if [ -x "$app/Contents/Helpers/hive" ]; then
+  say "== first launch with the bundled hive"
+  first_launch
+else
+  say "== first launch with the bundled hive: skipped (the app carries none; build with HIVE_BIN=<path>)"
 fi
 
 if ! command -v node >/dev/null 2>&1; then

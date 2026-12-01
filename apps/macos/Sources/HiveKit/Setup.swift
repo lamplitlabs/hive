@@ -59,6 +59,11 @@ public struct HiveSetup: Equatable, Sendable {
         self.hubOverride = hubOverride
     }
 
+    /// Where hive goes when it is put on this Mac for this home: scripts/install.sh
+    /// puts it there, and so does the app on a Mac that has none (HiveInstall).
+    public var installedBinary: URL { Self.installedBinary(home: home) }
+    public static func installedBinary(home: URL) -> URL { home.appendingPathComponent("bin/hive") }
+
     public var store: URL { home.appendingPathComponent("hive.sqlite") }
     /// The store's name before the rename; `hive` renames it to `store` the
     /// first time it opens the home.
@@ -337,7 +342,7 @@ public enum SetupReader {
     /// where it looked. ~/.hive/bin/hive is among the others: the installer
     /// puts the program there even when the home is still ~/.pulse.
     static func defaultBinary(home: URL, userHome: URL, fileManager: FileManager) -> URL {
-        let primary = home.appendingPathComponent("bin/hive")
+        let primary = HiveSetup.installedBinary(home: home)
         let candidates = [
             primary,
             userHome.appendingPathComponent(".hive/bin/hive"),

@@ -16,6 +16,12 @@ struct StatusContent: Equatable {
     var logTail: String?
     /// The join screen's fields (ADR-070 step 2): the brain and the code.
     var form: JoinFields?
+    /// Buttons over the form: the screen's first choice when the form is
+    /// its second (the welcome of a Mac with no Hive).
+    var lead: [Action] = []
+    /// A heading and a line over the form, when the form is a second choice.
+    var formTitle: String?
+    var formDetail: String?
 }
 
 /// The join screen's two fields and the line under them.
@@ -126,6 +132,10 @@ final class StatusView: NSView {
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private let buttons = NSStackView()
+    private let leadButtons = NSStackView()
+    private let formRule = NSBox()
+    private let formTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let formDetailLabel = NSTextField(wrappingLabelWithString: "")
     private let logScroll = NSScrollView()
     private let logText = NSTextView()
     private let form = NSStackView()
@@ -156,9 +166,23 @@ final class StatusView: NSView {
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
 
-        buttons.orientation = .horizontal
-        buttons.spacing = 10
-        buttons.alignment = .centerY
+        for row in [buttons, leadButtons] {
+            row.orientation = .horizontal
+            row.spacing = 10
+            row.alignment = .centerY
+            // As wide as its buttons and no wider, so the column keeps it centred
+            // (a row stretched to the column put Join at the left edge after a refused join).
+            row.setHuggingPriority(.required, for: .horizontal)
+        }
+
+        formRule.boxType = .separator
+        formTitleLabel.font = Fonts.text(15, weight: .semibold)
+        formTitleLabel.textColor = Palette.ink
+        formTitleLabel.alignment = .center
+        formDetailLabel.font = Fonts.text(13)
+        formDetailLabel.textColor = Palette.muted
+        formDetailLabel.alignment = .center
+        formDetailLabel.isSelectable = true
 
         logText.isEditable = false
         logText.isSelectable = true
@@ -179,13 +203,20 @@ final class StatusView: NSView {
         logScroll.backgroundColor = Palette.card
 
         setUpForm()
-        let column = NSStackView(views: [mark, spinner, titleLabel, detailLabel, form, buttons, logScroll])
+        let column = NSStackView(views: [
+            mark, spinner, titleLabel, detailLabel, leadButtons, formRule, formTitleLabel, formDetailLabel, form, buttons,
+            logScroll,
+        ])
         column.orientation = .vertical
         column.alignment = .centerX
         column.spacing = 14
         column.setCustomSpacing(22, after: mark)
         column.setCustomSpacing(6, after: titleLabel)
         column.setCustomSpacing(22, after: detailLabel)
+        column.setCustomSpacing(30, after: leadButtons)
+        column.setCustomSpacing(24, after: formRule)
+        column.setCustomSpacing(6, after: formTitleLabel)
+        column.setCustomSpacing(18, after: formDetailLabel)
         column.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
 
@@ -199,6 +230,9 @@ final class StatusView: NSView {
             mark.heightAnchor.constraint(equalToConstant: 56),
             titleLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
             detailLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
+            formRule.widthAnchor.constraint(equalTo: column.widthAnchor),
+            formTitleLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
+            formDetailLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
             logScroll.widthAnchor.constraint(equalTo: column.widthAnchor),
             logScroll.heightAnchor.constraint(equalToConstant: 150),
             form.widthAnchor.constraint(equalTo: column.widthAnchor),
@@ -264,12 +298,13 @@ final class StatusView: NSView {
         form.isHidden = true
     }
 
-    /// Return in a field: the brain moves on to the code; the code joins.
+    /// Return in a field: the brain moves on to the code; the code joins,
+    /// also where the screen's first choice is another button.
     @objc private func fieldReturned(_ sender: NSTextField) {
         if sender === brainField, codeField.stringValue.isEmpty {
             window?.makeFirstResponder(codeField)
-        } else if content?.form?.editable == true, let primary = content?.actions.first(where: \.primary) {
-            onAction?(primary.id)
+        } else if content?.form?.editable == true {
+            onAction?("join-submit")
         }
     }
 
@@ -287,9 +322,13 @@ final class StatusView: NSView {
             formMessage.isHidden = (fields.message ?? "").isEmpty
             form.isHidden = false
             if previous == nil {
+                let second = !next.lead.isEmpty
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.form.isHidden else { return }
-                    self.window?.makeFirstResponder(self.brainField.stringValue.isEmpty ? self.brainField : self.codeField)
+                    // Where the form is the second choice no field takes the
+                    // typing: Return presses the first choice, Tab reaches the fields.
+                    let target: NSView = second ? self : (self.brainField.stringValue.isEmpty ? self.brainField : self.codeField)
+                    self.window?.makeFirstResponder(target)
                 }
             }
         } else {
@@ -300,21 +339,31 @@ final class StatusView: NSView {
         detailLabel.alignment = .center
         if next.busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
 
-        buttons.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for action in next.actions {
-            let button = NSButton(title: action.title, target: self, action: #selector(clicked(_:)))
-            button.identifier = NSUserInterfaceItemIdentifier(action.id)
-            button.isEnabled = next.form?.editable ?? true
-            button.bezelStyle = .rounded
-            button.controlSize = .large
-            button.font = Fonts.text(13, weight: action.primary ? .semibold : .regular)
-            if action.primary {
-                button.keyEquivalent = "\r"
-                button.bezelColor = Palette.primary
+        let formTitle = next.form == nil ? "" : (next.formTitle ?? "")
+        let formDetail = next.form == nil ? "" : (next.formDetail ?? "")
+        formTitleLabel.stringValue = formTitle
+        formDetailLabel.stringValue = formDetail
+        formTitleLabel.isHidden = formTitle.isEmpty
+        formDetailLabel.isHidden = formDetail.isEmpty
+        formRule.isHidden = formTitle.isEmpty
+
+        for (row, actions) in [(leadButtons, next.lead), (buttons, next.actions)] {
+            row.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for action in actions {
+                let button = NSButton(title: action.title, target: self, action: #selector(clicked(_:)))
+                button.identifier = NSUserInterfaceItemIdentifier(action.id)
+                button.isEnabled = next.form?.editable ?? true
+                button.bezelStyle = .rounded
+                button.controlSize = .large
+                button.font = Fonts.text(13, weight: action.primary ? .semibold : .regular)
+                if action.primary {
+                    button.keyEquivalent = "\r"
+                    button.bezelColor = Palette.primary
+                }
+                row.addArrangedSubview(button)
             }
-            buttons.addArrangedSubview(button)
+            row.isHidden = actions.isEmpty
         }
-        buttons.isHidden = next.actions.isEmpty
 
         if let tail = next.logTail, !tail.isEmpty {
             logText.string = tail

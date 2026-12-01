@@ -56,8 +56,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
+        supervisor.onNotice = { [weak self] line in
+            self?.windows.forEach { $0.showToast(line, button: nil, action: nil) }
+        }
         scheduleTestQuit()
         showJoinIfAsked()
+        setUpHiveIfAsked()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -351,6 +355,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Task { @MainActor in
             await Launchd.kickstart(supervisor.setup.hubService?.label ?? HiveSetup.hubLabel, restart: true)
             supervisor.retry()
+        }
+    }
+
+    /// `-SetUpHive YES` presses "Set up Hive on this Mac" as soon as the
+    /// first screen offers it, for a picture of what follows and for checks
+    /// (docs/mac-app.md "First launch").
+    private func setUpHiveIfAsked() {
+        guard defaults.bool(forKey: "SetUpHive") else { return }
+        var pressed = false
+        supervisor.observe { [weak self] state in
+            guard !pressed, case .problem(let problem) = state, problem.canSetUp, !problem.setUpFailed else { return }
+            pressed = true
+            // After the windows have drawn the screen the press belongs to.
+            Task { @MainActor in
+                guard let self, let window = self.windows.first else { return }
+                self.log.notice("test hook: Set up Hive on this Mac")
+                window.setUpHive()
+            }
         }
     }
 
