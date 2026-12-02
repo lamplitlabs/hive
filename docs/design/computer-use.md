@@ -1,15 +1,22 @@
 # Computer use: how an agent sees and works the owner's screen
 
-Status: built on branch `hive/chat-chat-20261126T051629-51da01`, off by
-default. The decision is **ADR-048** ("Agents Control the Desktop Only Where
-the Owner Turned It On"), a record in the store (`hive record show ADR-048`).
-This note describes revision 3 of that record, which moves the macOS
-permissions out of `hive` into a helper program. Revision 3 was filed as a
-draft on 2026-12-01 and adopted two minutes later by the daemon, not by the
-owner (`records.auto_adopt`, "while the owner was away"); the record's
-history names the adopter as `human`. Until the owner has read it, treat it
-as proposed. Revision 2 is `hive record show ADR-048 --rev 2`. Where this
-note and the record differ, the record wins.
+Status: built, off by default. The decision is **ADR-048** ("Agents Control
+the Desktop Only Where the Owner Turned It On"), a record in the store
+(`hive record show ADR-048`). Revision 3 of that record moved the macOS
+permissions out of `hive` into a helper program. It was filed as a draft on
+2026-12-01 and adopted two minutes later by the daemon, not by the owner
+(`records.auto_adopt`, "while the owner was away"); the record's history
+names the adopter as `human`. Revision 2 is
+`hive record show ADR-048 --rev 2`.
+
+On 2026-12-02 the owner tried it, could not get either permission to read
+granted, and found it too complex. Two lines of revision 3 change for that,
+each on the owner's own answer in the session that fixed it
+(chat-20261202T060726-a73ac6): Hive clears macOS's old entry for the helper
+before it asks (revision 3: "never runs `tccutil`"), and the owner's
+**Set up** starts the helper while the mode is `off` (revision 3: "`off`:
+Hive starts no helper"). Sections 3.4 and 6 describe both. Where this note
+and the record differ on anything else, the record wins.
 
 Task: TASK-052 (the owner asked that agents can work the computer:
 screenshot, mouse, keyboard).
@@ -50,7 +57,8 @@ Two more facts shape the rest:
   (`designated => identifier hive`, ADR-035) is deliberately *not* used
   here: any program signed with that identifier would meet it. The price is
   that a new helper version, or a new Swift toolchain, needs the owner to
-  grant again.
+  grant again, and that macOS's entry for the old helper stands in the way
+  of that until it is cleared (section 3.4).
 
 ## 2. The layers, and what each one is worth
 
@@ -111,10 +119,21 @@ built; nothing is downloaded.
 
 ```
 $HIVE_HOME/computer/Hive Computer Use.app/
-  Contents/Info.plist            CFBundleIdentifier dev.hivefleet.hive.computer-use, LSUIElement
+  Contents/Info.plist            CFBundleIdentifier dev.hivefleet.hive.computer-use, LSUIElement, CFBundleIconFile
   Contents/MacOS/hive-computer-use
+  Contents/Resources/AppIcon.icns   Hive's own mark
 $HIVE_HOME/computer/built.json   {source, sha256, built_at, toolchain}
+$HIVE_HOME/computer/cleared.json {program, cleared}   which of macOS's old entries were cleared for this build (3.4)
 ```
+
+The icon is Hive's (`apps/macos/Resources/AppIcon.svg`), up to 256 pixels:
+the helper has no window in the Dock, so its picture is seen in lists only,
+and the list that matters is System Settings, Privacy & Security, where the
+owner looks for it. `helper/icon.sh` makes `helper/AppIcon.icns` from the
+SVG and the file is committed, not made at build time: the icon is inside
+the signature, so every build must carry the same bytes whichever macOS
+drew them. Run the script when the SVG changes; a new icon is a new helper
+to macOS, like any other change.
 
 Build, the same in `helper/build.sh` (development) and in Rust
 (`hive_computer::helper::build`): the sources copied into an empty folder,
@@ -123,8 +142,12 @@ then, from inside it,
 ```
 xcrun --sdk macosx swiftc -O -swift-version 5 -target <arch>-apple-macos14.0 \
       -o hive-computer-use <the .swift files, sorted by name>
+<the program, Info.plist and AppIcon.icns put into the app>
 codesign --force --sign - --options runtime --identifier dev.hivefleet.hive.computer-use "<app>"
 ```
+
+`crates/hive-computer/tests/real_helper.rs` builds it both ways and compares
+the two apps file for file, signature included.
 
 Relative paths and no debug info, so the build is reproducible. The hardened
 runtime (`--options runtime`) refuses injected libraries (measured with
@@ -148,10 +171,12 @@ on whatever its record says, and the tool answers `no_helper`. So a program
 put in the helper's place, with a record that calls it the right one, is
 neither asked what it is granted nor handed a session's typed text.
 
-Only the owner's own press puts Hive's helper there: **Set up**
-(`hive computer setup`) and **Ask macOS** (`helper::ensure_current`, which
-builds again and replaces what differs, so that what asks macOS, and what
-the owner then switches on, is Hive's own). A session never replaces the
+Only the owner's own press puts Hive's helper there: **Set up** in the
+console and `hive computer setup`. Before the console asks macOS for a
+permission it makes sure once more that what is installed is what this hub
+builds (`helper::ensure_current`, which builds again and replaces what
+differs), so that what asks macOS, and what the owner then switches on, is
+Hive's own. A session never replaces the
 helper, because a new helper is a new program to macOS and holds no grant:
 replacing it is a step the owner should see. From a shell Hive started,
 `hive computer status` starts nothing, and `setup`, `check` and `remove`
@@ -166,7 +191,7 @@ started (measured on macOS 27).
 The build pins no compiler. After an Xcode or command line tools update
 the same sources give another program, so the installed helper reads
 `differs` at the next start of `hive`, and the owner sets it up and grants
-the two permissions again.
+the two permissions again (section 3.4 is what makes that work).
 
 ### 3.1 Protocol
 
@@ -364,17 +389,144 @@ proof, with a window on screen, that the two agree there.
 
 Everything before that point is covered by tests: the protocol, every
 refusal, the consent rules, the hit test, the title rule, the caller's
-words and the key parser (`hive-computer-use selftest`: 198 checks, pure
+words and the key parser (`hive-computer-use selftest`: 203 checks, pure
 logic, no screen); the window drawn off screen (`render-consent`); and the
 real helper, built into a temporary home and sent `hello`, `status`,
 requests it refuses, a flood of 200 lines and `stop`
 (`crates/hive-computer/tests/real_helper.rs`). That test sends no
 `request` and no consent the helper would show.
 
+The clearing and the asking of section 3.4 are tested against stand-ins
+only: `tccutil`, `open` and `lsregister` as shell scripts
+(`crates/hive-computer/src/permissions.rs`), and with them a helper in
+`/bin/sh` that grants only once its entry was cleared, which is the
+macOS of 2026-12-02 (`crates/hive-hub/src/computer.rs`,
+`a_stale_entry_of_macos_is_cleared_before_the_helper_asks` and
+`without_the_clearing_the_same_macos_never_grants`). No test runs the real
+`tccutil` for the helper's id or sends the real helper `request`: both act
+on the owner's Mac. `tccutil reset` was run for real once, on a throwaway
+app id that held nothing, to learn its answers and exit codes. So the
+first time the real sequence runs is the owner's **Set up**.
+
 Not run, because each needs a grant or a window on the owner's screen: a
 real screenshot's contents, a real click or key, the consent window on
 screen, Stage Manager, full screen, an auto-hidden Dock, a second display,
 fast user switching and remote control of the Mac.
+
+### 3.4 macOS's entry for an older helper, and `hive`'s own permissions
+
+**What went wrong on 2026-12-02.** The owner pressed **Ask macOS** four
+times in four minutes, switched **Hive Computer Use** on in System
+Settings, and the card went on saying "Not granted". macOS's own log of
+that morning says why, once per press:
+
+```
+tccd  Failed to match existing code requirement for subject
+      dev.hivefleet.hive.computer-use and service kTCCServiceScreenCapture
+        cdhash H"35dba3ea…"     the helper macOS has on file
+        cdhash H"fbcd4e2a…"     the helper that is installed
+```
+
+macOS keeps **one entry per bundle id** and binds it to the code of the
+program that first asked. The helper is signed ad hoc, so that binding is
+its code hash, and a helper built from changed sources (or by a new
+compiler) is another program under the same id. Entries for two earlier
+builds were on file, one per permission. In the three days of macOS's log
+that were read, it first refuses them on 2026-12-01, the day the feature
+was written and a test build was sent `request` by mistake (section 7), so
+that is where they most likely came from. From then on:
+
+- the installed helper never matched it, so every check read "not granted";
+- every request came back denied within the same second. Whether macOS
+  put its question on the screen is not in the log (it logs none for any
+  app in the two days kept), so that is not known;
+- the switch in System Settings was the old entry's. The owner turned it
+  on (System Settings then listed the id as allowed) and the next request
+  failed on the same two hashes.
+
+Nothing the card offered could get past that, and the owner cannot be
+expected to know that the remedy is to select the row and press the minus
+button.
+
+**What Hive does now.** On the owner's press for a permission the hub
+(`crates/hive-hub/src/computer.rs` `ask`):
+
+1. makes the installed helper the one this hub builds;
+2. starts it and reads its grants. A permission that is held is left
+   alone: nothing is cleared, nothing is asked. Where macOS cannot ask (no
+   desktop session, a locked screen) it stops here with 502: the helper
+   reads every permission as not granted there, and clearing on that word
+   would take a working permission away;
+3. otherwise runs `/usr/bin/tccutil reset <service> dev.hivefleet.hive.computer-use`
+   (`hive_computer::permissions::clear_stale`): `ScreenCapture` for Screen
+   Recording; `Accessibility` and `PostEvent` for Accessibility. When
+   macOS does not know the id (`No such bundle identifier`, as for a
+   helper that was only ever started from a pipe) the installed app is
+   shown to LaunchServices (`lsregister -f`) and the reset tried again.
+   This happens once for each build of the helper, noted in
+   `$HIVE_HOME/computer/cleared.json` by the program's hash, so it holds
+   across restarts of the hub: after it the entry macOS makes is the
+   installed helper's own, and a second clearing could take away a switch
+   the owner has just turned on (the helper reads Accessibility as held
+   only when macOS also lets it post events, which it asks for at the next
+   press);
+4. starts the helper afresh and sends `request`: with no entry on file
+   macOS makes a new one for the helper that asks, so the row the owner
+   switches on is the installed helper's.
+
+`tccutil reset` only removes: it grants nothing, and macOS offers no
+command that does. Hive runs it for the helper's bundle id, a constant, and
+never for another id or for `All`. It is the same thing the owner does with
+the minus button, and it is why revision 3's "never runs `tccutil`" no
+longer holds. When the reset fails the hub asks macOS all the same and says
+so (`asked.cleared: false` with macOS's words), and the card tells the
+owner the minus button.
+
+An agent with a shell could run the same `tccutil` line. What it gains is
+that the owner's grant to the helper is gone and the owner is asked again;
+it cannot grant.
+
+**"The owner's press" is what the console sends, not something the hub can
+prove.** The routes are refused to another site's page, to the team front
+and without the console's header, but a program running as the owner on
+this Mac can send the same request to the hub, an agent's shell included.
+Before this change `request` answered 409 while the mode was `off`; now it
+does what the card's button does, in any mode: the helper built, the old
+entry cleared once, macOS asked, System Settings opened. That adds nothing
+such a program could not do before by starting the helper itself and
+running `tccutil` (section 7), and none of it grants a permission; but
+`off` no longer stops it at the hub. It is the limit section 2 names for
+layer 3, and closing it for every write the console makes is its own task.
+
+**What `hive` itself holds.** The same morning showed a second thing:
+`~/.hive/bin/hive` held Screen Recording on the owner's Mac. When it was
+given is not in the logs macOS keeps; revision 2 of the record gave the
+permissions to `hive`, which is the likely source. Section 1 says what
+that means: every agent's shell can capture the screen, around the app
+list, the approval, the log and the kill switch. An agent's shell in a hub
+session read its own grant as `true` that day, and macOS named `hive` as
+the program it judged.
+
+Hive cannot take that away: only the owner can, in System Settings. So the
+card says it. The helper has a mode for the question,
+`hive-computer-use caller` (`Caller.swift`): started without the disclaim
+of `serve`, it is the responsibility of whoever started it, and the two
+checks that never prompt (`CGPreflightScreenCaptureAccess`,
+`AXIsProcessTrusted`) answer for that program. It prints
+`{"responsible": "<path>", "screen": bool, "accessibility": bool}`, the
+two grants left out when it cannot tell (no desktop session, or it answers
+for itself). The hub runs it at each check, after the installed helper was
+found to be its own, and the card shows a warning with a button that opens
+the pane. Measured: from an agent's shell on the owner's Mac it printed
+`"responsible":"/Users/…/.hive/bin/hive","screen":true`, and macOS's log
+of that request names the same program as its subject.
+
+A hub started from a terminal answers for the terminal, by its app's name,
+and the card then says that the console was started from it. What the
+daemon's `hive` holds is not read in that case.
+
+`POST /api/v1/computer/open` opens a pane at most once in two seconds: a
+second press inside that answers without opening it again.
 
 ## 4. The tool (`crates/hive-harness/src/computer.rs`)
 
@@ -512,12 +664,13 @@ ends or its consent does.
 | `owner.computer_use.allow`: `project=bundle-id|bundle-id`, entries separated by commas or new lines; wildcards and never-allowed apps refused | the same |
 | `owner.*` settings are refused from a shell that Hive started (a session's, a job's, a schedule's) as well as for a named agent | `crates/hive-inspect/src/settings.rs` |
 | `hive computer status|setup|check|remove` | `crates/hive-computer/src/command.rs` |
-| `GET /api/v1/computer`, `GET /api/v1/computer/icon`, `POST /api/v1/computer/check`, `/setup`, `/request` (header `X-Hive-Computer: yes`); this machine only | `crates/hive-hub/src/computer.rs` |
+| `GET /api/v1/computer`, `GET /api/v1/computer/icon`, `POST /api/v1/computer/check`, `/setup`, `/request`, `/open` (header `X-Hive-Computer: yes`); this machine only | `crates/hive-hub/src/computer.rs` |
+| Clearing macOS's old entry for the helper, opening a pane of System Settings, reading what `hive` itself holds | `crates/hive-computer/src/permissions.rs` |
 | The apps installed on this Mac and their pictures, for the picker | `crates/hive-computer/src/installed.rs` |
 
 **The team front.** Where the owner opened the console to a team
 (`hub.allow_remote`, ADR-070), computer use stays the owner's Mac and the
-owner's alone. Through the front: the four routes above answer 403, also to
+owner's alone. Through the front: the routes above answer 403, also to
 the owner's own passkey; a `must_ask` card cannot be answered (403), and
 the session's page gets it as `{"local_only": true}` with its summary and
 no `detail`, `image` or `mark`; `shot-NNNN.jpg` is not served (403); and a
@@ -534,6 +687,7 @@ and nothing that was on it.
   "allow": {"amistio-template": ["com.apple.Safari", "com.apple.Notes"]},
   "helper": {"state": "ready", "detail": "", "path": "/Users/me/.hive/computer/Hive Computer Use.app"},
   "grants": {"screen": true, "accessibility": false},
+  "hive": {"screen": false, "accessibility": false, "name": "hive", "program": "/Users/me/.hive/bin/hive"},
   "checked_at": "2026-11-30T20:15:02Z",
   "apps": [
     {"id": "com.apple.Notes", "name": "Notes", "running": true, "installed": true, "icon": true, "several": false, "refused": ""},
@@ -554,8 +708,14 @@ and nothing that was on it.
   when they were not checked. **A read starts nothing**: any page the owner
   has open can make the browser send a GET, so the GET answers with what
   the last check saw, and `checked_at` says when (`null`: this hub has not
-  checked since it started, or the mode is `off`, or the helper is not
-  `ready`).
+  checked since it started, or the helper is not `ready`). The mode does
+  not matter: what a check saw is shown while the mode is `off` too.
+- `hive` is what macOS grants the program responsible for the hub, read at
+  the same check (section 3.4): `screen` and `accessibility` are `true`,
+  `false`, or `null` when it could not be told; `name` is what the owner
+  knows the program as (`hive`, or a terminal's name when the hub was
+  started in one) and `program` its path, both `""` while the grants are
+  `null`. `true` is the owner's to switch off, and the card warns.
 - `mode` and `allow` are what counts, not what is stored: a value an agent
   wrote last reads as `off` and as no apps.
 - `apps` is what the owner picks from: **every app installed on this
@@ -617,21 +777,42 @@ page made (`Sec-Fetch-Site` other than `same-origin` or `none`) gets 403,
 so a page cannot learn which apps are on this Mac from which pictures
 load. The browser keeps a picture for an hour.
 
+The four writes are the owner's press on the card and work in every mode,
+`off` too: setting up comes before switching on.
+
 `POST /api/v1/computer/check` starts the helper (the one this hub built,
-section 3), reads its grants and the running apps, ends it, and answers
-with the same object; the card's **Check again** sends it, and the card
-sends it once by itself when it opens on a `ready` helper that was never
-checked. A helper that does not start reads as `failed`, with why.
+section 3), reads its grants, the running apps and what `hive` itself
+holds, ends it, and answers with the same object. The card sends it every
+two seconds while it waits for the owner to switch a permission on, when
+the window comes back to the front, on **Check**, and once by itself when
+it opens on a `ready` helper that was never checked and the mode is not
+`off`. A helper that does not start reads as `failed`, with why.
+
 `POST /api/v1/computer/setup` builds and installs the helper, checks, and
 answers with the same object; a build that failed is `helper.state: failed`
-(or `no_toolchain`) in it. `POST /api/v1/computer/request` with
-`{"what": "screen"}` or `{"what": "accessibility"}` has the helper ask
-macOS and open the pane, then answers with the same object. It is refused
-while the mode is `off` (409), and answers 502 with the reason when the
-helper could not be built or started. All three need the header and the
-console's own origin and run one at a time; setup and request leave an
-event
-(`computer.helper.setup`, `computer.permission.asked`). Both events name
+(or `no_toolchain`) in it.
+
+`POST /api/v1/computer/request` with `{"what": "screen"}` or
+`{"what": "accessibility"}` is section 3.4: the helper is made this hub's
+own, macOS's old entry for it is cleared unless the permission is held, and
+a helper started afresh asks macOS, which shows its question and opens the
+pane. It does not wait for the owner, so the grant in its answer is
+normally still `false`; the checks that follow see the switch. Its answer
+is the same object plus
+`"asked": {"what": "screen", "cleared": true, "why": ""}`: `cleared` is
+false, with macOS's words in `why`, when the old entry could not be
+removed and macOS was asked all the same. It answers 502
+(`macOS was not asked`) with the reason and what the owner can do by hand
+when the helper could not be built or started.
+
+`POST /api/v1/computer/open` with the same body opens that pane of System
+Settings and asks macOS nothing: the card's **Open System Settings**, and
+the button of the warning about `hive`'s own permissions.
+
+All four need the header and the console's own origin; check, setup and
+request run one at a time; setup and request leave an event
+(`computer.helper.setup`, `computer.permission.asked` with `cleared`). Both
+events name
 the owner whoever sent the request: the routes take any request from this
 machine that carries the header and no foreign origin, so a shell's `curl`
 passes for the console (section 2, layer 3). The two settings are saved
@@ -669,17 +850,24 @@ fields left out. `denied` is the owner's no: on the card, by a deny rule
 
 ## 6. What the owner does, once
 
-1. Settings → Computer use → **Set up** (builds the helper, about fifteen
-   seconds; needs Xcode or the command line tools).
-2. **Ask macOS** for Screen Recording and for Accessibility; macOS shows
-   its own prompt and the pane of System Settings, where the owner turns
-   on **Hive Computer Use**. This is the step that cannot be taken back
-   from Hive: read section 2 first.
-3. Pick `ask` or `on`, and the apps per project: **Choose apps** lists
+1. Settings → Computer use → **Set up**, one button, in any mode. It
+   builds the helper (about fifteen seconds; needs Xcode or the command
+   line tools), asks macOS for Screen Recording, waits until the owner has
+   switched **Hive Computer Use** on in the pane macOS opens, does the same
+   for Accessibility, and says when all three are done. The card sees each
+   switch by itself; there is nothing to press in between. The button reads
+   **Continue** when part of it is done and **Set up again** after Hive was
+   updated and builds a new helper. Granting is the step that cannot be
+   taken back from Hive: read section 2 first.
+2. Pick `ask` or `on`, and the apps per project: **Choose apps** lists
    the apps installed on this Mac by name and picture, with a search. This
    step needs neither the helper nor a permission, so it can come first.
    Nothing counts until **Save**.
-4. `hive computer check` (optional): the closed-loop test of section 3.3.
+3. `hive computer check` (optional): the closed-loop test of section 3.3.
+
+Before this the same thing was six presses in three places: **Set up**,
+the mode switched from `off` and saved, **Ask macOS** and **Check again**
+for one permission, then both again for the other.
 
 From then on, the first time a session uses the tool, the helper's window
 asks for that session.
@@ -719,10 +907,9 @@ and leaves the grants where they are.
   alone. Any program can ask macOS for a permission under the name "Hive
   Computer Use", and a dishonest agent could build one and ask at the
   moment the owner expects the real question. Hive cannot prevent that. It
-  shows **Granted** only when the helper it built holds the permission, so
-  the owner's check is: switch it on, press **Check again**, and if the
-  card still says **Not granted**, switch it off again, because the switch
-  went to another program. A Developer ID signature would let macOS tell
+  marks a permission done only when the helper it built holds it, so the
+  owner's check is: switch it on, and if the card goes on waiting, switch
+  it off again, because the switch went to another program. A Developer ID signature would let macOS tell
   the two apart by team; it needs a certificate and is its own decision.
 - The store's settings and the console's approvals are not a boundary
   against an agent that forges them (section 2, layer 3); closing that for
@@ -730,9 +917,13 @@ and leaves the grants where they are.
 - A sub-session is a session: it gets a helper of its own and the helper's
   window asks for it separately. The two-minute pause after a no is per
   project, so it holds across them.
-- **What has run together.** The console, this branch's hub and the real
-  helper ran together once, in a temporary home (2026-12-01): the card on
-  first open, **Set up** building the helper, the mode set to `ask`, and
-  the card's own check, which read "Not granted" twice. **Ask macOS** was
-  not pressed. Everything else the console shows was checked against mock
-  data only.
+- **What has run together.** The console, the hub and the real helper ran
+  together once, in a temporary home (2026-12-01): the card on first open,
+  **Set up** building the helper, the mode set to `ask`, and the card's own
+  check, which read "Not granted" twice. The owner then pressed **Ask
+  macOS** on their own Mac on 2026-12-02, which is how section 3.4 was
+  found. The one-step **Set up** that replaced it has run against the mock
+  (the card) and against stand-ins (the hub) only: its first run with the
+  real `tccutil`, the real helper and the real prompt is the owner's.
+- **`hive` is not stripped of a permission it holds.** Hive only says so
+  (section 3.4). Until the owner switches it off, an agent's shell has it.

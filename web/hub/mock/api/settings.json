@@ -1576,7 +1576,7 @@
         "on"
       ],
       "default": "off",
-      "description": "whether an agent in one of your conversations may look at and work your screen with the computer tool (ADR-048): off, the default, offers no such tool and asks macOS for nothing; ask shows you every screenshot, click and keystroke for approval before it happens, whatever the conversation's Auto says; on lets actions inside the apps you allowed for the project run without a prompt. Either way the tool exists only in a conversation you are in, for a project listed in owner.computer_use.allow, every action is recorded as a computer.action event, and hive stop or your own mouse and keyboard halt it",
+      "description": "whether an agent in one of your conversations may look at and work your screen with the computer tool (ADR-048): off, the default, offers no such tool to any agent; ask shows you every screenshot, click and keystroke for approval before it happens, whatever the conversation's Auto says; on lets actions inside the apps you allowed for the project run without a prompt. Either way the tool exists only in a conversation you are in, for a project listed in owner.computer_use.allow, every action is recorded as a computer.action event, and hive stop or your own mouse and keyboard halt it",
       "kind": "choice",
       "min": null,
       "name": "owner.computer_use",

@@ -436,6 +436,16 @@ func runSelftest() -> Int32 {
     test("reply: stop", okLine(id: 13) == "{\"id\":13,\"ok\":true}")
     test("reply: the time is RFC 3339 in UTC", rfc3339(Date(timeIntervalSince1970: 0)) == "1970-01-01T00:00:00Z")
 
+    // MARK: What the caller's program holds
+    let callerOwn = callerFields(responsible: "/x/hive", own: true, gui: true, screen: true, accessibility: true)
+    test("caller: a helper that answers for itself says nothing of a caller", callerOwn["screen"] == nil && callerOwn["accessibility"] == nil && callerOwn["responsible"] as? String == "")
+    let callerNoScreen = callerFields(responsible: "/x/hive", own: false, gui: false, screen: true, accessibility: true)
+    test("caller: with no desktop session nothing is claimed", callerNoScreen["screen"] == nil && callerNoScreen["responsible"] as? String == "/x/hive")
+    test("caller: an unknown program holds nothing that is said", callerFields(responsible: "", own: false, gui: true, screen: true, accessibility: true)["screen"] == nil)
+    let callerHolds = callerFields(responsible: "/x/hive", own: false, gui: true, screen: true, accessibility: false)
+    test("caller: what the program holds is said as it is", callerHolds["screen"] as? Bool == true && callerHolds["accessibility"] as? Bool == false && callerHolds["responsible"] as? String == "/x/hive")
+    test("caller: one line of JSON", keys(encodeLine(callerHolds)) == "accessibility,responsible,screen")
+
     // MARK: The log
     test("log: a click", logLine(ActionRecord(op: "click", app: safari, x: 640.4, y: 413, code: "ok")) == "op=click app=\(safari) x=640 y=413 code=ok")
     test("log: a typed text is a length", logLine(ActionRecord(op: "type", app: notes, code: "owner_active", length: 12)) == "op=type app=\(notes) len=12 code=owner_active")

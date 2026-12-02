@@ -5,18 +5,35 @@
 // Pure functions over in-memory state, so the shape is testable without a
 // server: createComputerMock({ settings, projects, names, preset }).
 //
-// GET computer answers { supported, mode, allow, helper, grants, checked_at,
-// apps, projects, project_names } from memory and starts nothing. `apps` is
+// GET computer answers { supported, mode, allow, helper, grants, hive,
+// checked_at, apps, projects, project_names } from memory and starts
+// nothing. `apps` is
 // every app installed on the Mac (the hub reads the Applications folders
 // itself, so they are listed while the mode is Off and before the helper
 // exists), plus every app in `allow`; `running` is what the last check saw,
-// and so are `grants`; `checked_at` says when that was (null: this hub has
-// not checked since it started). GET computer/icon?id= answers an app's
-// picture: here a drawn tile, a rounded square in a colour of the id with
-// the app's first letter, never an app's own artwork. POST computer/check
-// asks the helper and answers the same object; so do POST computer/setup
-// (the helper becomes ready) and POST computer/request (the helper asks
-// macOS; the mock grants at once), so Settings -> Computer use can be
+// and so are `grants` (what macOS grants the helper) and `hive` (what it
+// grants the program `hive` itself, with that program's name and path: true
+// there is a problem the card warns about); `checked_at` says when that was
+// (null: this hub has not checked since it started). None of it depends on
+// the mode: a check is the owner's press and works while Off too. GET
+// computer/icon?id= answers an app's picture: here a drawn tile, a rounded
+// square in a colour of the id with the app's first letter, never an app's
+// own artwork.
+//
+// The four writes each answer the same object. POST computer/setup builds
+// the helper and checks. POST computer/check asks the helper what macOS
+// grants (nothing while the helper is not ready). POST computer/request
+// {what} builds the helper first when it is missing or differs, forgets
+// macOS's old entry and has the helper ask: it answers at once, with the
+// grant still false, and the grant turns true at a later check, as it does
+// once the owner has switched it on in System Settings (the first check
+// here, the fifth under `waiting`). Its answer, and only its, also carries
+// `asked` {what, cleared, why}: cleared is true when the old entry was
+// removed first, or the permission was held already and nothing was asked;
+// false, with why, when it could not be removed and macOS was asked all
+// the same (`uncleared`). 502 "macOS was not asked" when the helper could
+// not be started. POST computer/open {what} opens that pane of
+// System Settings and asks nothing. So Settings -> Computer use can be
 // clicked through offline. The mode and the allowlist are the two settings
 // owner.computer_use and owner.computer_use.allow, saved through POST
 // settings like any other; checkAllow refuses what the store refuses.
@@ -35,9 +52,35 @@
 //                 and the session's screenshots are not served
 //   silent         the helper is built but does not answer: a check answers
 //                 the object with the helper as `failed` and the reason, and
-//                 nothing checked; the read after it says ready, not checked
-export const COMPUTER_PRESETS = ["", "missing", "differs", "no_toolchain", "failed", "unsupported", "remote", "silent"];
+//                 nothing checked; the read after it says ready, not checked;
+//                 a request answers 502
+//   waiting       the helper is ready and neither permission is granted; a
+//                 request's grant turns true only at the fifth check after
+//                 it, so the card's waiting line stays for ten seconds
+//   hive_holds    both permissions are granted to the helper, and macOS also
+//                 grants Screen Recording to `hive` itself; computer/open for
+//                 that pane lets the next check see it switched off
+//   not_asked     checks work, and a request answers 502 "macOS was not
+//                 asked" with why and what to do by hand
+//   uncleared     a request could not remove macOS's old entry for the
+//                 helper and asked all the same (asked.cleared false, with
+//                 why); the grant comes at the fifth check, as in `waiting`
+export const COMPUTER_PRESETS = ["", "missing", "differs", "no_toolchain", "failed", "unsupported", "remote", "silent", "waiting", "hive_holds", "not_asked", "uncleared"];
+// Why the old entry could not be removed, as the hub would say it.
+const UNCLEARED = "tccutil reset exited 1";
 const SILENT = "the helper did not answer within 20 seconds";
+const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const UNSUPPORTED = { status: 409, body: { error: "Computer use needs macOS", why: "This machine is not a Mac.", fix: "Run Hive on a Mac to use it." } };
+const BAD_WHAT = { status: 400, body: { error: "Invalid body", why: "what must be screen or accessibility.", fix: "Send {\"what\":\"screen\"} or {\"what\":\"accessibility\"}." } };
+// The two panes of System Settings, Privacy & Security, as macOS names them.
+const PANES = { screen: "Screen & System Audio Recording", accessibility: "Accessibility" };
+// The program whose own grants `hive` reports, as the hub names it.
+const HIVE_NAME = "hive";
+const HIVE_PROGRAM = "/Users/owner/.hive/bin/hive";
+const NO_HIVE = { screen: null, accessibility: null, name: "", program: "" };
+const KINDS = ["screen", "accessibility"];
+// How many checks after a request the grant shows up.
+const WAITING_CHECKS = 5;
 
 // What the team's address answers on every computer route.
 export const REMOTE_REFUSAL = {
@@ -237,14 +280,28 @@ export function createComputerMock({ settings, projects, names = () => ({}), pre
   const helper = { state: "ready", detail: "", path: HELPER_PATH };
   // What macOS has granted the helper. The hub learns it only by asking.
   const grants = { screen: true, accessibility: false };
+  // What macOS has granted `hive` itself: nothing, as it should be.
+  const hive = { screen: false, accessibility: false };
+  // A permission the owner is about to switch on (the helper's) or off (hive's): how many checks until it shows.
+  const coming = { screen: 0, accessibility: 0 };
+  const going = { screen: 0, accessibility: 0 };
+  // The panes of System Settings computer/open and computer/request opened, in order.
+  const opened = [];
   // What the last check saw and when; null until the hub asked the helper once.
   let seen = null;
   const mode = () => (["ask", "on"].includes(value(MODE)) ? value(MODE) : "off");
-  // Hive starts the helper only while the mode is not off and the helper is this build's.
+  // Hive starts the helper only while it is this build's. The mode does not matter: a check is the owner's press.
   const look = () => {
-    if (mode() === "off" || helper.state !== "ready") return false;
-    seen = { screen: grants.screen, accessibility: grants.accessibility, at: now() };
+    if (helper.state !== "ready") return false;
+    seen = { screen: grants.screen, accessibility: grants.accessibility, hive: { ...hive }, at: now() };
     return true;
+  };
+  // One check later: what the owner switched in System Settings meanwhile shows.
+  const tick = () => {
+    for (const what of KINDS) {
+      if (coming[what] && --coming[what] === 0) grants[what] = true;
+      if (going[what] && --going[what] === 0) hive[what] = false;
+    }
   };
   if (preset === "missing") {
     helper.state = "missing";
@@ -260,17 +317,22 @@ export function createComputerMock({ settings, projects, names = () => ({}), pre
     helper.state = "failed";
     helper.path = "";
     helper.detail = "swiftc exited 1: error: no such module 'ScreenCaptureKit' (this macOS is older than 13)";
+  } else if (preset === "waiting") {
+    grants.screen = false;
+  } else if (preset === "hive_holds") {
+    grants.accessibility = true;
+    hive.screen = true;
   }
 
   const byName = (a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.id.localeCompare(b.id, "en");
   // The object of 5.1, from memory: nothing is started to answer it.
   function view() {
     if (preset === "unsupported")
-      return { supported: false, mode: "off", allow: {}, helper: { state: "missing", detail: "", path: "" }, grants: { screen: null, accessibility: null }, checked_at: null, apps: [], projects: [], project_names: {} };
+      return { supported: false, mode: "off", allow: {}, helper: { state: "missing", detail: "", path: "" }, grants: { screen: null, accessibility: null }, hive: { ...NO_HIVE }, checked_at: null, apps: [], projects: [], project_names: {} };
     // As a plain object, the way the hub's JSON arrives.
     const allow = { ...parseAllow(value(ALLOW)) };
-    // What was seen counts while the feature is open and the helper is the one that was asked.
-    const s = mode() !== "off" && helper.state === "ready" ? seen : null;
+    // What was seen counts while the helper is the one that was asked, whatever the mode.
+    const s = helper.state === "ready" ? seen : null;
     // Every installed app, whatever the mode and the helper: the hub reads the Applications folders itself.
     // An id several apps carry is sent as its own name and without a picture.
     const apps = INSTALLED.map((a) => ({
@@ -294,6 +356,8 @@ export function createComputerMock({ settings, projects, names = () => ({}), pre
       allow,
       helper: { ...helper },
       grants: s ? { screen: s.screen, accessibility: s.accessibility } : { screen: null, accessibility: null },
+      // What macOS grants `hive` itself, read at the same check; its name and path only once it was read.
+      hive: s ? { screen: s.hive.screen, accessibility: s.hive.accessibility, name: HIVE_NAME, program: HIVE_PROGRAM } : { ...NO_HIVE },
       checked_at: s ? s.at : null,
       apps,
       projects: slugs,
@@ -302,6 +366,17 @@ export function createComputerMock({ settings, projects, names = () => ({}), pre
     };
   }
   const remote = preset === "remote";
+  // Building the helper, as Set up and a request without one do. Another program from here on, so what was seen of the old one says nothing about it.
+  const build = () => {
+    seen = null;
+    if (preset === "no_toolchain" || preset === "failed") return;
+    // A new program: macOS gives its permissions to the exact program, so it holds none yet.
+    if (helper.state !== "ready") grants.screen = grants.accessibility = false;
+    helper.state = "ready";
+    helper.detail = "";
+    helper.path = HELPER_PATH;
+    look();
+  };
 
   return {
     view,
@@ -324,42 +399,72 @@ export function createComputerMock({ settings, projects, names = () => ({}), pre
       if (!app || app.several) return { status: 404, body: { error: "No picture for " + id, why: "Hive has no picture of an app with that id on this Mac.", fix: "Ask only for the apps GET computer lists with icon: true." } };
       return { status: 200, type: "image/svg+xml", body: iconSvg(app.id, app.name) };
     },
-    /** POST computer/check: the helper is started and asked what macOS granted and which apps are open. */
+    /** POST computer/check: the helper is started and asked what macOS granted and which apps are open. In every mode; nothing while the helper is not ready. */
     check() {
       if (remote) return REMOTE_REFUSAL;
       // A check that could not be made says why in the helper's place, this once.
-      if (preset === "silent" && mode() !== "off" && helper.state === "ready")
-        return { status: 200, body: { ...view(), helper: { ...helper, state: "failed", detail: SILENT } } };
-      if (preset !== "unsupported") look();
-      return { status: 200, body: view() };
-    },
-    /** POST computer/setup: builds the helper; the two stuck presets stay stuck. */
-    setup() {
-      if (remote) return REMOTE_REFUSAL;
-      if (preset === "unsupported") return { status: 409, body: { error: "Computer use needs macOS", why: "This machine is not a Mac.", fix: "Run Hive on a Mac to use it." } };
-      // Another program from here on: what was seen of the old one says nothing about it.
-      seen = null;
-      if (preset !== "no_toolchain" && preset !== "failed") {
-        helper.state = "ready";
-        helper.detail = "";
-        helper.path = HELPER_PATH;
+      if (preset === "silent" && helper.state === "ready") return { status: 200, body: { ...view(), helper: { ...helper, state: "failed", detail: SILENT } } };
+      if (preset !== "unsupported" && helper.state === "ready") {
+        tick();
         look();
       }
       return { status: 200, body: view() };
     },
-    /** POST computer/request {what}: the helper asks macOS; the mock grants at once. */
-    request(body) {
+    /** POST computer/setup: builds the helper, then checks; the two stuck presets stay stuck. */
+    setup() {
       if (remote) return REMOTE_REFUSAL;
-      const what = String(body?.what ?? "");
-      if (what !== "screen" && what !== "accessibility")
-        return { status: 400, body: { error: "Invalid what", why: "what must be screen or accessibility.", fix: "Send {\"what\":\"screen\"} or {\"what\":\"accessibility\"}." } };
-      if (helper.state !== "ready")
-        return { status: 409, body: { error: "The helper is not set up", why: "Hive asks macOS through its helper, and there is none yet.", fix: "Set up the helper first." } };
-      if (mode() === "off") return { status: 409, body: { error: "Computer use is off", why: "Nothing asks macOS about the screen while it is off.", fix: "Set Computer use to Ask first, then ask macOS." } };
-      grants[what] = true;
-      // The helper was started to ask, so it was seen too.
-      look();
+      if (preset === "unsupported") return UNSUPPORTED;
+      build();
       return { status: 200, body: view() };
     },
+    /**
+     * POST computer/request {what}: the helper asks macOS and the pane of
+     * System Settings opens. It answers at once, before the owner did
+     * anything, so the grant is still false; a later check sees it. A
+     * helper that is missing or differs is built first.
+     */
+    request(body) {
+      if (remote) return REMOTE_REFUSAL;
+      const what = body?.what;
+      if (!KINDS.includes(what)) return BAD_WHAT;
+      if (preset === "unsupported") return UNSUPPORTED;
+      if (helper.state !== "ready") build();
+      if (helper.state !== "ready")
+        return { status: 502, body: { error: "macOS was not asked", why: helper.detail || "Hive could not build the helper: this Mac has no Swift compiler.", fix: "Run xcode-select --install in Terminal, wait for the install to finish, then set up again." } };
+      if (preset === "silent" || preset === "not_asked")
+        return {
+          status: 502,
+          body: {
+            error: "macOS was not asked",
+            why: preset === "silent" ? capital(SILENT) + "." : "The helper stopped before it could ask (exit 1).",
+            fix: "Open System Settings, Privacy & Security, " + PANES[what] + ", and switch on Hive Computer Use there. Then press Continue.",
+          },
+        };
+      // Held already: nothing is cleared and nothing is asked.
+      if (grants[what] === true) {
+        look();
+        return { status: 200, body: { ...view(), asked: { what, cleared: true, why: "" } } };
+      }
+      // macOS's old entry for the helper is forgotten, then the helper asks: granted is what the owner does next.
+      grants[what] = false;
+      coming[what] = preset === "waiting" || preset === "uncleared" ? WAITING_CHECKS : 1;
+      opened.push(what);
+      // The helper was started to ask, so it was seen too.
+      look();
+      return { status: 200, body: { ...view(), asked: preset === "uncleared" ? { what, cleared: false, why: UNCLEARED } : { what, cleared: true, why: "" } } };
+    },
+    /** POST computer/open {what}: that pane of System Settings opens; macOS is asked nothing. */
+    open(body) {
+      if (remote) return REMOTE_REFUSAL;
+      const what = body?.what;
+      if (!KINDS.includes(what)) return BAD_WHAT;
+      if (preset === "unsupported") return UNSUPPORTED;
+      opened.push(what);
+      // The owner went there to switch `hive` off: the next check sees it.
+      if (hive[what]) going[what] = 1;
+      return { status: 200, body: view() };
+    },
+    /** The panes of System Settings that were opened, oldest first (for the tests). */
+    opened: () => [...opened],
   };
 }

@@ -811,6 +811,7 @@ mod tests {
             "/api/v1/computer/setup",
             "/api/v1/computer/check",
             "/api/v1/computer/request",
+            "/api/v1/computer/open",
         ]
         .into_iter()
         .enumerate()

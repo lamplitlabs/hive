@@ -21,6 +21,13 @@ use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/helper_sources.rs"));
 
+/// The helper's icon, `Contents/Resources/AppIcon.icns`: Hive's own mark
+/// (`helper/icon.sh`), so the owner finds the helper as Hive's in System
+/// Settings.
+pub const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIcon.icns"));
+/// The icon's file name inside the app; the plist names it without `.icns`.
+pub const ICON_NAME: &str = "AppIcon.icns";
+
 /// The app's folder name under `<home>/computer`.
 pub const APP_NAME: &str = "Hive Computer Use.app";
 /// The program inside the app.
@@ -43,13 +50,14 @@ pub fn supported() -> bool {
 }
 
 /// SHA-256 (hex) of what the helper is built from: each source's name and
-/// text, then the plist, each followed by a zero byte. `built.json` names
-/// it, so a helper built by another Hive version is told apart.
+/// text, then the plist, each followed by a zero byte, then the icon.
+/// `built.json` names it, so a helper built by another Hive version is told
+/// apart.
 pub fn source_hash() -> String {
-    hash_sources(SOURCES, INFO_PLIST)
+    hash_sources(SOURCES, INFO_PLIST, ICON)
 }
 
-fn hash_sources(sources: &[(&str, &str)], plist: &str) -> String {
+fn hash_sources(sources: &[(&str, &str)], plist: &str, icon: &[u8]) -> String {
     let mut hash = Sha256::new();
     for (name, text) in sources {
         hash.update(name.as_bytes());
@@ -59,6 +67,7 @@ fn hash_sources(sources: &[(&str, &str)], plist: &str) -> String {
     }
     hash.update(plist.as_bytes());
     hash.update([0u8]);
+    hash.update(icon);
     hex::encode(hash.finalize())
 }
 
@@ -216,7 +225,7 @@ fn file_sha256(path: &Path) -> Result<String> {
 /// A developer tool with a small clean environment: what it finds must not
 /// depend on the shell `hive` was started from (`SDKROOT` in particular is
 /// set wrongly in some).
-fn tool(program: &str) -> Command {
+pub(crate) fn tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear().env("PATH", "/usr/bin:/bin");
     for key in ["HOME", "TMPDIR", "DEVELOPER_DIR"] {
@@ -292,16 +301,16 @@ fn toolchain_version(compiler: &str) -> String {
         .unwrap_or_else(|| compiler.to_string())
 }
 
-struct Ran {
-    ok: bool,
+pub(crate) struct Ran {
+    pub(crate) ok: bool,
     /// What it wrote, both streams.
-    output: String,
+    pub(crate) output: String,
 }
 
 /// Runs a tool to its end with a bound: its output goes to an unnamed file
 /// (no pipe to drain), and one that outlasts `limit` is ended with
 /// everything it started.
-fn run_tool(mut cmd: Command, what: &str, limit: Duration) -> Result<Ran> {
+pub(crate) fn run_tool(mut cmd: Command, what: &str, limit: Duration) -> Result<Ran> {
     let mut log = tempfile::tempfile().context("a file for the tool's output")?;
     cmd.stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log.try_clone()?));
@@ -397,10 +406,16 @@ pub fn build(into: &Path) -> Result<PathBuf> {
     }
     let macos = app.join("Contents").join("MacOS");
     fs::create_dir_all(&macos).with_context(|| format!("creating {}", macos.display()))?;
+    let resources = app.join("Contents").join("Resources");
+    fs::create_dir_all(&resources).with_context(|| format!("creating {}", resources.display()))?;
     fs::write(app.join("Contents").join("Info.plist"), INFO_PLIST)
         .with_context(|| format!("writing Info.plist into {}", app.display()))?;
     fs::copy(work.path().join(BINARY_NAME), macos.join(BINARY_NAME))
         .with_context(|| format!("copying the program into {}", macos.display()))?;
+    // Hive's own icon, so System Settings and the console show the helper
+    // as Hive's. It is part of what is signed.
+    fs::write(resources.join(ICON_NAME), ICON)
+        .with_context(|| format!("writing the icon into {}", resources.display()))?;
 
     // Ad hoc, with the default requirement (the code's own hash) and the
     // hardened runtime: a changed helper is another program to macOS and
@@ -768,32 +783,77 @@ mod tests {
     }
 
     #[test]
+    fn the_helper_carries_hives_icon_under_the_name_its_plist_gives() {
+        assert!(ICON.starts_with(b"icns"), "an icon file");
+        // The length the file states is the length it has: it is whole.
+        let stated = u32::from_be_bytes([ICON[4], ICON[5], ICON[6], ICON[7]]) as usize;
+        assert_eq!(stated, ICON.len());
+        let stem = ICON_NAME.strip_suffix(".icns").expect("an .icns name");
+        assert!(
+            INFO_PLIST.contains(&format!(
+                "<key>CFBundleIconFile</key>\n\t<string>{stem}</string>"
+            )),
+            "the plist names the icon, so macOS shows it: {INFO_PLIST}"
+        );
+        // Read the way the console reads any app on this Mac: the bundle's
+        // plist names an icon file that is there and holds a picture.
+        let dir = tempfile::tempdir().unwrap();
+        let contents = dir.path().join(APP_NAME).join("Contents");
+        fs::create_dir_all(contents.join("Resources")).unwrap();
+        fs::write(contents.join("Info.plist"), INFO_PLIST).unwrap();
+        fs::write(contents.join("Resources").join(ICON_NAME), ICON).unwrap();
+        let apps = crate::installed::installed_in(&[dir.path().to_path_buf()]);
+        assert_eq!(apps.len(), 1, "{apps:?}");
+        assert_eq!(apps[0].id, crate::desktop::HELPER_BUNDLE_ID);
+        assert!(apps[0].has_icon(), "the icon holds no picture to show");
+        let png = crate::installed::icon_png(&apps[0]).expect("the helper's picture");
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
     fn the_source_hash_follows_every_source_and_the_plist() {
         let hash = source_hash();
         assert_eq!(hash.len(), 64);
         assert_eq!(hash, source_hash(), "the same sources, the same hash");
-        assert_eq!(hash, hash_sources(SOURCES, INFO_PLIST));
+        assert_eq!(hash, hash_sources(SOURCES, INFO_PLIST, ICON));
 
         let mut changed: Vec<(&str, &str)> = SOURCES.to_vec();
         let text = format!("{}\n// one more line\n", changed[0].1);
         changed[0].1 = &text;
-        assert_ne!(hash_sources(&changed, INFO_PLIST), hash, "a changed text");
+        assert_ne!(
+            hash_sources(&changed, INFO_PLIST, ICON),
+            hash,
+            "a changed text"
+        );
 
         let mut renamed: Vec<(&str, &str)> = SOURCES.to_vec();
         renamed[0].0 = "Other.swift";
-        assert_ne!(hash_sources(&renamed, INFO_PLIST), hash, "a changed name");
+        assert_ne!(
+            hash_sources(&renamed, INFO_PLIST, ICON),
+            hash,
+            "a changed name"
+        );
 
         let plist = INFO_PLIST.replace("14.0", "15.0");
-        assert_ne!(hash_sources(SOURCES, &plist), hash, "a changed plist");
+        assert_ne!(hash_sources(SOURCES, &plist, ICON), hash, "a changed plist");
+
+        // The icon is signed with the rest, so another icon is another helper.
+        let mut icon = ICON.to_vec();
+        *icon.last_mut().unwrap() ^= 1;
+        assert_ne!(
+            hash_sources(SOURCES, INFO_PLIST, &icon),
+            hash,
+            "a changed icon"
+        );
 
         // Where one text ends and the next begins is part of the hash.
         assert_ne!(
-            hash_sources(&[("a", "bc")], ""),
-            hash_sources(&[("ab", "c")], "")
+            hash_sources(&[("a", "bc")], "", b""),
+            hash_sources(&[("ab", "c")], "", b"")
         );
         assert_ne!(
-            hash_sources(&[("a", "b")], "c"),
-            hash_sources(&[("a", "b"), ("c", "")], "")
+            hash_sources(&[("a", "b")], "c", b""),
+            hash_sources(&[("a", "b"), ("c", "")], "", b"")
         );
     }
 

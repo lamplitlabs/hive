@@ -356,10 +356,13 @@ async function init() {
     now,
     emit,
   });
-  // MOCK_COMPUTER=missing|differs|no_toolchain|failed|unsupported|remote|silent
+  // MOCK_COMPUTER=missing|differs|no_toolchain|failed|unsupported|remote|silent|waiting|hive_holds|not_asked|uncleared
   // starts Settings -> Computer use in that state (default: helper ready,
   // mode Ask, never checked by this hub, Accessibility not granted), so each
-  // face of the card can be looked at.
+  // face of the card can be looked at: `waiting` grants a permission only
+  // at the fifth check after it was asked for, `hive_holds` has macOS grant
+  // Screen Recording to hive itself, `not_asked` refuses a request (502),
+  // `uncleared` asks without having removed macOS's old entry.
   state.computer = createComputerMock({
     settings: state.settings.settings,
     // The active projects only, as the hub lists them (5.1).
@@ -1758,11 +1761,12 @@ async function handle(req, res) {
       state.chatDecided[segs[1]] = { id: pending.id, tool: pending.tool, summary: pending.summary, decision: body.decision, reason: String(body.reason ?? "").trim(), at: now() };
       return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
     }
-    // Computer use (crates/hive-hub/src/computer.rs): Set up builds the
-    // helper, Ask macOS has it request a permission, Check again asks it
-    // what macOS granted; each answers the state GET computer does. Like
-    // the hub, they want the intent header.
-    if (segs[0] === "computer" && segs.length === 2 && ["setup", "request", "check"].includes(segs[1])) {
+    // Computer use (crates/hive-hub/src/computer.rs): setup builds the
+    // helper, request has it ask macOS for a permission, check asks it
+    // what macOS granted, open shows that pane of System Settings; each
+    // answers the state GET computer does. Like the hub, they want the
+    // intent header.
+    if (segs[0] === "computer" && segs.length === 2 && ["setup", "request", "check", "open"].includes(segs[1])) {
       if (req.headers["x-hive-computer"] !== "yes")
         return fail(
           res,
@@ -1771,7 +1775,7 @@ async function handle(req, res) {
           "An explicit confirmation header is required.",
           "Confirm the change in the hub.",
         );
-      const r = segs[1] === "setup" ? state.computer.setup() : segs[1] === "check" ? state.computer.check() : state.computer.request(body);
+      const r = segs[1] === "setup" ? state.computer.setup() : segs[1] === "check" ? state.computer.check() : segs[1] === "open" ? state.computer.open(body) : state.computer.request(body);
       return send(res, r.status, r.body);
     }
     // Automations (`hive schedule`, `.hive/hive.yaml`): check a draft,

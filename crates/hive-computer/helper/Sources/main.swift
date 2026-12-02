@@ -7,15 +7,19 @@
 //   hive-computer-use render-consent [--dark]
 //                                the consent window for a fixed example, as
 //                                a base64 PNG on stdout; nothing on screen
+//   hive-computer-use caller     what macOS grants the program responsible
+//                                for the caller, as one JSON line; asks
+//                                nothing and shows nothing (Caller.swift)
 
 import Foundation
 
 func usage() -> Never {
     let words = """
-    usage: hive-computer-use serve | selftest | render-consent [--dark]
+    usage: hive-computer-use serve | selftest | render-consent [--dark] | caller
     serve: one JSON request per line on stdin, one reply per line on stdout.
     selftest: checks the helper's rules with no screen and no permission.
     render-consent: prints the consent window for a fixed example as a base64 PNG.
+    caller: prints what macOS grants the program responsible for the caller.
 
     """
     FileHandle.standardError.write(Data(words.utf8))
@@ -32,6 +36,10 @@ case "serve" where commandLineWords.count == 1:
     Server(responsible: selfResponsible(), cleanStart: !foreignEnvironment()).run()
 case "selftest" where commandLineWords.count == 1:
     exit(runSelftest())
+case "caller" where commandLineWords.count == 1:
+    // Not disclaimed, on purpose: the answer is the caller's, not the helper's.
+    print(callerLine())
+    exit(0)
 case "render-consent" where commandLineWords.count == 1 || commandLineWords == ["render-consent", "--dark"]:
     guard Platform.session().gui else {
         FileHandle.standardError.write(Data("hive-computer-use: render-consent needs a desktop session\n".utf8))

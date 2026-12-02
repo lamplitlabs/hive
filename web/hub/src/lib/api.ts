@@ -4315,16 +4315,26 @@ export const writes = {
     }),
   setSetting: (name: string, value: string) =>
     post<{ ok?: boolean; setting?: Setting }>("settings", { name, value }),
-  // Settings -> Computer use (ADR-048): build the helper that holds the two
-  // macOS permissions (about ten seconds), and have it ask macOS for one of
-  // them. Both answer with what GET computer sends.
+  // Settings -> Computer use (ADR-048): the four writes of setting up on
+  // this Mac, in every mode (Off too); each answers with what GET computer
+  // sends. Setup builds the helper that holds the two macOS permissions
+  // (about fifteen seconds), then checks.
   computerSetup: () => post<ComputerPayload>("computer/setup", {}),
-  // Check again: the hub starts the helper and asks it what macOS granted
-  // (GET computer starts nothing and answers from the last check). The
-  // first check after the hub starts can take 15 to 20 seconds.
+  // Check: the hub starts the helper and reads what macOS grants it, and
+  // what it grants hive itself (GET computer starts nothing and answers
+  // from the last check). The first check after the hub starts can take 15
+  // to 20 seconds. Nothing happens while the helper is not ready.
   computerCheck: () => post<ComputerPayload>("computer/check", {}),
+  // Request: the helper asks macOS for one permission (macOS's own prompt)
+  // and that pane of System Settings opens. It answers at once, before the
+  // owner did anything, so the grant in the answer is normally still
+  // false; a later check sees it. 502 "macOS was not asked", with why and
+  // what to do by hand, when the helper could not be started.
   computerRequest: (what: GrantKind) =>
     post<ComputerPayload>("computer/request", { what }),
+  // Open: that pane of System Settings, with no new question from macOS.
+  computerOpen: (what: GrantKind) =>
+    post<ComputerPayload>("computer/open", { what }),
   // Restarting the runner: by default it drains - nothing new starts and it
   // swaps in the new build once the runs in flight have ended. `now` is the
   // fast path the operator confirms after seeing the runs in flight: they

@@ -3,8 +3,9 @@
 // setting read and written (owner.computer_use.allow, "project=a|b,
 // other=c"), adding and removing apps and projects, what the app picker
 // lists and how its search matches, which browser this console is open in,
-// what a save changes, and the words each state of the helper and of the
-// two macOS permissions gets. No React and no "@/" imports, so
+// what a save changes, the three steps of setting up on this Mac (the
+// helper and the two macOS permissions), what one press of Set up does next,
+// and the words each state gets. No React and no "@/" imports, so
 // computer-state.test.mjs drives it under node --test;
 // components/settings/computer-use.tsx only renders.
 
@@ -39,8 +40,24 @@ export interface ComputerPayload {
   /** Project slug to the bundle ids allowed there. */
   allow: Record<string, string[]>;
   helper: { state: HelperState | string; detail: string; path: string };
-  /** What the last check saw; null: not checked (the helper is asked only while it is ready and the mode is not off). */
+  /** What macOS grants the helper, as the last check saw it, whatever the mode; null: not checked since Hive started, or the helper is not ready. */
   grants: { screen: boolean | null; accessibility: boolean | null };
+  /**
+   * What macOS grants `hive` itself, read at the same checks (never by GET).
+   * true is a problem: every agent's shell then has that permission, around
+   * the rules of this card. null: not checked. `name` is what to call the
+   * program ("hive", or the app the hub was started from) and `program` its
+   * path; both "" while nothing was checked. Absent from an older hub.
+   */
+  hive?: { screen: boolean | null; accessibility: boolean | null; name?: string; program?: string } | null;
+  /**
+   * Only in the answer of POST computer/request: what the hub did before
+   * the helper asked. `cleared` true: macOS's old entry for the helper was
+   * removed first (or the permission was held already and nothing was
+   * asked). false, with `why`: it could not be removed and macOS was asked
+   * all the same, so the switch may not stay on (unclearedLine).
+   */
+  asked?: { what: GrantKind | string; cleared: boolean; why?: string } | null;
   /** When the helper was last asked (RFC 3339); null: not since Hive started. GET computer starts nothing, POST computer/check does. */
   checked_at?: string | null;
   /** Every app installed on this Mac, plus every app already in `allow`, by name; listed also while Off and before the helper exists. */
@@ -693,103 +710,229 @@ export function modeNote(mode: string | null | undefined): string {
   }
 }
 
-export type Tone = "ok" | "warn" | "bad" | "neutral";
+export type Tone = "ok" | "warn" | "bad" | "neutral" | "info";
 
-export interface HelperView {
-  tone: Tone;
-  /** The short state: Ready, Not set up... */
-  status: string;
-  /** The sentence under it. */
-  detail: string;
-  /** The button that POSTs computer/setup; "" for none. */
-  action: "" | "Set up" | "Set up again";
-  /** A command to show as copyable text; "" for none. */
-  command: string;
-}
+// ----- setting up on this Mac: the helper and the two permissions -----------------
 
-export const SETTING_UP = "Setting up… this takes about ten seconds.";
-
-/** What the Helper block says for each `helper.state`. */
-export function helperView(helper: { state: string; detail?: string } | null | undefined): HelperView {
-  const detail = (helper?.detail || "").trim();
-  switch (helper?.state) {
-    case "ready":
-      return { tone: "ok", status: "Ready", detail: "The helper is set up on this Mac.", action: "", command: "" };
-    case "differs":
-      // The hub says `differs` for an older Hive's helper, for one a newer
-      // Xcode built, and for a program that is not Hive's build at all.
-      return { tone: "warn", status: "Not the helper this Hive builds", detail: "What is installed differs from what this Hive builds: another version of Hive or of Xcode built it, or the program was changed. Hive does not start it. Set it up again; macOS then asks for the two permissions once more.", action: "Set up again", command: "" };
-    case "no_toolchain":
-      return { tone: "warn", status: "Needs Xcode's command line tools", detail: "Hive builds the helper on this Mac, and that needs Xcode's command line tools. Run this in Terminal, wait for the install to finish, then check again.", action: "", command: "xcode-select --install" };
-    case "failed":
-      return { tone: "bad", status: "Setting up failed", detail: detail || "Hive could not build the helper.", action: "Set up again", command: "" };
-    default:
-      return { tone: "neutral", status: "Not set up", detail: "A small program Hive builds on this Mac. It holds the two macOS permissions, so they belong to it and not to Hive.", action: "Set up", command: "" };
-  }
-}
+export const SETUP_TITLE = "Set up on this Mac";
+/** Why there is a helper, said once. */
+export const SETUP_HINT = "macOS gives the two permissions to a small helper, “" + HELPER_APP + "”, and not to hive, so no agent's shell has them.";
 
 export const GRANTS: { what: GrantKind; title: string; purpose: string }[] = [
   { what: "screen", title: "Screen Recording", purpose: "to see" },
   { what: "accessibility", title: "Accessibility", purpose: "to click and type" },
 ];
 
-export interface GrantView {
-  tone: Tone;
-  /** Granted, Not granted or Not checked. */
-  status: string;
-  /** Why it was not checked; "" otherwise. */
-  note: string;
-  /** Whether the row offers Ask macOS. */
-  canAsk: boolean;
-}
+/** The list in System Settings, Privacy & Security, that holds each permission, as macOS names it. */
+export const PANES: Record<GrantKind, string> = { screen: "Screen & System Audio Recording", accessibility: "Accessibility" };
 
-export const NOT_CHECKED = "Checked once the helper is set up and the mode is not Off.";
-export const NOT_CHECKED_YET = "Not checked since Hive started. Press Check again.";
-export const CHECKING = "Checking… the first check after Hive starts can take up to 20 seconds.";
-export const ASK_NOTE = "macOS shows its own question and opens its settings, where you switch on “" + HELPER_APP + "”. Then come back and press Check again. Grant it only right after you pressed Ask macOS here.";
-
-/** What a permission row says: true is Granted, false Not granted (with Ask macOS), null Not checked (with why). */
-export function grantView(granted: boolean | null | undefined, why: string = NOT_CHECKED): GrantView {
-  if (granted === true) return { tone: "ok", status: "Granted", note: "", canAsk: false };
-  if (granted === false) return { tone: "warn", status: "Not granted", note: "", canAsk: true };
-  return { tone: "neutral", status: "Not checked", note: why, canAsk: false };
-}
+const grantTitle = (what: GrantKind) => GRANTS.find((g) => g.what === what)!.title;
 
 type Checkable = Pick<ComputerPayload, "supported" | "mode" | "helper"> & Partial<Pick<ComputerPayload, "grants" | "checked_at">>;
 
-/** Whether a check can see anything: Hive starts the helper only while it is this build's and the mode is not Off. */
+/** Whether a check can see anything: Hive starts the helper only while it is this build's. The mode does not matter; a check is the owner's press. */
 export function canCheck(d: Checkable | null | undefined): boolean {
-  return !!d && d.supported && modeOf(d.mode) !== "off" && d.helper?.state === "ready";
+  return !!d && d.supported && d.helper?.state === "ready";
 }
 
 /**
  * Whether the card asks once on its own: reading the card starts nothing
  * (GET computer answers from memory), so a hub that has not checked since
  * it started says `checked_at: null`, and the card then sends one check.
+ * Not while the mode is Off: then nothing starts until the owner presses.
  */
 export function needsFirstCheck(d: Checkable | null | undefined): boolean {
-  return canCheck(d) && !d?.checked_at;
+  return canCheck(d) && modeOf(d?.mode) !== "off" && !d?.checked_at;
+}
+
+/** What the card is doing on the Mac right now, and for which permission. */
+export interface SetupNow {
+  doing: "" | "building" | "checking" | "asking" | "waiting";
+  what: GrantKind | null;
+}
+export const IDLE: SetupNow = { doing: "", what: null };
+
+export type StepKey = "helper" | GrantKind;
+
+export interface SetupStep {
+  key: StepKey;
+  title: string;
+  /** What the permission is for: "to see". "" for the helper. */
+  purpose: string;
+  /** done: nothing left; now: being worked on; todo: the press does it; unknown: not checked; stuck: the press alone does not help, or did not. */
+  state: "done" | "now" | "todo" | "unknown" | "stuck";
+  tone: Tone;
+  /** The short state: Done, To do, Not checked, Waiting for you... */
+  status: string;
+  /** A sentence under the line, where the state needs one; "" otherwise. */
+  note: string;
+  /** A command to show as copyable text; "" for none. */
+  command: string;
+}
+
+const DONE = { state: "done", tone: "ok", status: "Done", note: "", command: "" } as const;
+const TODO = { state: "todo", tone: "neutral", status: "To do", note: "", command: "" } as const;
+
+function helperStep(helper: { state: string; detail?: string } | null | undefined, now: SetupNow): SetupStep {
+  const line = { key: "helper", title: "Helper", purpose: "" } as const;
+  if (helper?.state === "ready") return { ...line, ...DONE };
+  if (now.doing === "building") return { ...line, state: "now", tone: "info", status: "Building…", note: "", command: "" };
+  switch (helper?.state) {
+    case "differs":
+      // The hub says `differs` for an older Hive's helper, for one a newer
+      // Xcode built, and for a program that is not Hive's build at all.
+      return { ...line, state: "stuck", tone: "warn", status: "Needs a new build", note: "Hive was updated and builds a new helper. macOS gives its permissions to the exact program, so set it up again.", command: "" };
+    case "no_toolchain":
+      return { ...line, state: "stuck", tone: "warn", status: "Needs Xcode's command line tools", note: "Hive builds the helper on this Mac. Run this in Terminal, wait for the install to finish, then press Set up.", command: "xcode-select --install" };
+    case "failed":
+      // Why is told once, under the three lines (buildTrouble).
+      return { ...line, state: "stuck", tone: "bad", status: "Failed", note: "", command: "" };
+    default:
+      return { ...line, ...TODO };
+  }
 }
 
 /**
- * One permission row for the state the hub sent. While a check runs an
- * unknown row says so and a known one stays. The hub sends what it saw
- * only while the mode is not Off; should a grant come under Off all the
- * same it is shown without Ask macOS, which is offered only when Hive may
- * start the helper.
+ * The three lines of the set-up block: the helper, then the two
+ * permissions, each with what is left of it. A permission is not known
+ * before there is a helper to hold it, so it is still to do; with a helper
+ * and no check it is Not checked. The line being worked on says what is
+ * happening to it.
  */
-export function grantRow(d: Checkable | null | undefined, what: GrantKind, checking = false, failed = false): GrantView {
-  const granted = d?.grants?.[what];
-  if (granted !== true && granted !== false) {
-    if (checking) return { tone: "neutral", status: "Checking…", note: "", canAsk: false };
-    // A check that just failed is told once, under the rows, with what to do.
-    return grantView(null, !canCheck(d) ? NOT_CHECKED : failed ? "" : NOT_CHECKED_YET);
-  }
-  const v = grantView(granted);
-  return { ...v, canAsk: v.canAsk && canCheck(d) };
+export function setupSteps(d: Checkable | null | undefined, now: SetupNow = IDLE): SetupStep[] {
+  const ready = d?.helper?.state === "ready";
+  return [
+    helperStep(d?.helper, now),
+    ...GRANTS.map((g): SetupStep => {
+      const line = { key: g.what, title: g.title, purpose: g.purpose };
+      const granted = ready ? d?.grants?.[g.what] : false;
+      if (granted === true) return { ...line, ...DONE };
+      if (now.what === g.what && now.doing === "asking") return { ...line, state: "now", tone: "info", status: "Asking macOS…", note: "", command: "" };
+      if (now.what === g.what && now.doing === "waiting") return { ...line, state: "now", tone: "info", status: "Waiting for you", note: "", command: "" };
+      if (granted !== false)
+        return now.doing === "checking" ? { ...line, state: "now", tone: "info", status: "Checking…", note: "", command: "" } : { ...line, state: "unknown", tone: "neutral", status: "Not checked", note: "", command: "" };
+      return { ...line, ...TODO };
+    }),
+  ];
 }
 
-/** Beside Check again: when the helper was last asked; `ago` is the console's relative time ("5 minutes ago"). "" when it never was. */
+/** Whether nothing is left to set up: the helper is this build's and macOS grants it both permissions. The block then shrinks to one line. */
+export function setupDone(d: Checkable | null | undefined): boolean {
+  return canCheck(d) && GRANTS.every((g) => d?.grants?.[g.what] === true);
+}
+
+/**
+ * The one button of the block: Set up with nothing done, Set up again for
+ * a helper that differs or failed, Continue with the helper there and a
+ * permission missing. "" when there is nothing to press it for: all done,
+ * not a Mac, or the permissions not checked yet (then Check is the button).
+ */
+export function setupButton(d: Checkable | null | undefined): "" | "Set up" | "Continue" | "Set up again" {
+  if (!d || !d.supported) return "";
+  const state = d.helper?.state;
+  if (state === "differs" || state === "failed") return "Set up again";
+  if (state !== "ready") return "Set up";
+  return GRANTS.some((g) => d.grants?.[g.what] === false) ? "Continue" : "";
+}
+
+/**
+ * Whether the button can be pressed: at rest, and while the card waits for
+ * the owner in System Settings. Pressed then, the wait ends and the press
+ * starts over: it looks first and asks macOS again only for what is still
+ * off (what the owner does after removing an old entry by hand). Not while
+ * a write is on its way.
+ */
+export function canPress(now: SetupNow): boolean {
+  return now.doing === "" || now.doing === "waiting";
+}
+
+/** How long the card must have been waiting before the button starts the press over: the second click of a double-click must not ask macOS twice. */
+export const PRESS_AGAIN_MS = 800;
+
+/** Whether a press of the button while the card waits starts over: `since` is when the waiting began (0: not waiting). */
+export function mayPressAgain(since: number, now: number): boolean {
+  return since > 0 && now - since >= PRESS_AGAIN_MS;
+}
+
+/** What one press has already done, so each thing is done once. */
+export interface SetupDone {
+  /** POST computer/setup was sent. */
+  built: boolean;
+  /** POST computer/check was sent. */
+  checked: boolean;
+  /** The permissions macOS was asked for. */
+  asked: GrantKind[];
+}
+export const NOTHING_DONE = (): SetupDone => ({ built: false, checked: false, asked: [] });
+
+export type SetupMove =
+  | { do: "setup" }
+  | { do: "check" }
+  | { do: "request"; what: GrantKind }
+  /** macOS was asked: check again every WAIT_MS until the owner has switched it on. */
+  | { do: "wait"; what: GrantKind }
+  | { do: "done" }
+  /** Nothing more this press can do; stopTrouble says why. */
+  | { do: "stop" };
+
+/** How long between two looks while the owner is in System Settings. */
+export const WAIT_MS = 2000;
+/** How long the card keeps looking for one permission. */
+export const GIVE_UP_MS = 5 * 60 * 1000;
+/** How many looks in a row may fail before the card stops waiting. */
+export const MISSES = 3;
+
+/**
+ * What one press of the button does next, for the state the hub last
+ * answered: build the helper when it is not this build's; look before
+ * asking (asking makes macOS forget what it had, so a permission that is
+ * already on is never asked for again); then Screen Recording and
+ * Accessibility in turn, each asked for once and waited for.
+ */
+export function setupMove(d: Checkable | null | undefined, done: SetupDone): SetupMove {
+  if (!d || !d.supported) return { do: "stop" };
+  if (d.helper?.state !== "ready") return done.built ? { do: "stop" } : { do: "setup" };
+  for (const g of GRANTS) {
+    const granted = d.grants?.[g.what];
+    if (granted === true) continue;
+    // Asked for: it is the owner's turn, whatever the hub knows of it meanwhile.
+    if (done.asked.includes(g.what)) return { do: "wait", what: g.what };
+    // Setting up checks too; a helper that was there before is looked at first.
+    if (!done.checked && (granted !== false || !done.built)) return { do: "check" };
+    return granted === false ? { do: "request", what: g.what } : { do: "stop" };
+  }
+  return { do: "done" };
+}
+
+export const CHECKING = "Checking… the first check after Hive starts can take up to 20 seconds.";
+
+/** The one line under the three (role=status) while something runs on the Mac; "" at rest. */
+export function setupLine(now: SetupNow): string {
+  switch (now.doing) {
+    case "building":
+      return "Building the helper… this takes about fifteen seconds.";
+    case "checking":
+      return CHECKING;
+    case "asking":
+      return now.what ? "Asking macOS for " + grantTitle(now.what) + "…" : "";
+    case "waiting":
+      return "macOS is asking you. Switch on “" + HELPER_APP + "” in System Settings. This page sees it by itself.";
+    default:
+      return "";
+  }
+}
+
+/** After GIVE_UP_MS of waiting: what was waited for, and what to press. */
+export function gaveUpLine(what: GrantKind): string {
+  return (
+    grantTitle(what) +
+    " is still off after five minutes, so Hive stopped looking. Press Continue when you are ready. If you did switch it on: select “" +
+    HELPER_APP +
+    "” in that list in System Settings, press the minus button, then press Continue."
+  );
+}
+
+/** Beside Check: when the helper was last asked; `ago` is the console's relative time ("5 minutes ago"). "" when it never was. */
 export function checkedLine(checkedAt: string | null | undefined, ago: string): string {
   return checkedAt && ago ? "Last checked " + ago : "";
 }
@@ -804,53 +947,275 @@ export function checkedLine(checkedAt: string | null | undefined, ago: string): 
 export function appsNote(d: (Checkable & { apps?: readonly ComputerApp[] }) | null | undefined, checking = false): string {
   if (d?.checked_at || d?.apps?.some((a) => a.running || a.installed)) return "";
   if (checking) return "Looking for the apps open on this Mac…";
-  return canCheck(d) ? "The apps open on this Mac are listed after a check. Press Check again." : "The apps open on this Mac are listed once the helper is set up and the mode is not Off.";
+  return canCheck(d) ? "The apps open on this Mac are listed after a check. Press Check." : "The apps open on this Mac are listed once the helper is set up.";
 }
 
 /**
  * Why a check saw nothing: the hub answers a check it could not make with
  * the helper as `failed` and the reason in `detail`, though the helper was
  * built. "" when the check went through, or when the helper was not ready
- * before (then `failed` is the helper's own state, said in its block).
+ * before (then `failed` is the helper's own state, said on its line).
  */
 export function checkFailure(before: Pick<ComputerPayload, "helper"> | null | undefined, after: Pick<ComputerPayload, "helper"> | null | undefined): string {
   if (before?.helper?.state !== "ready" || after?.helper?.state !== "failed") return "";
   return (after.helper.detail || "").trim() || "The helper did not start.";
 }
 
-const troubleLine = (lead: string, why: string | null | undefined, then: string): string => {
-  const t = (why ?? "").trim();
-  return t ? lead + t + (/[.!?…]$/.test(t) ? "" : ".") + " " + then : "";
+const sentence = (text: string | null | undefined): string => {
+  const t = (text ?? "").trim();
+  return t ? t + (/[.!?…]$/.test(t) ? "" : ".") : "";
 };
 
-/** The line under the permission rows when a check did not go through: what happened, as one sentence, and what to do. "" without a reason. */
-export function checkFailedLine(why: string | null | undefined): string {
-  return troubleLine("Hive couldn't check the permissions: ", why, "Press Check again.");
+/** What went wrong in the block, said in the block (role=alert) until the next press. */
+export interface SetupTrouble {
+  /** What went wrong, as a sentence: "macOS was not asked." */
+  title: string;
+  why: string;
+  /** What the owner does about it, by hand where Hive could not. */
+  fix: string;
 }
 
-/** The same for Ask macOS, when the helper could not be started to ask. */
-export function askFailedLine(why: string | null | undefined): string {
-  return troubleLine("Hive couldn't ask macOS: ", why, "Press Ask macOS again.");
+/** A write of the set-up that was refused or did not arrive: the hub's error, why and fix, each as a sentence. */
+export function setupTrouble(e: { error?: string; why?: string; fix?: string } | null | undefined): SetupTrouble {
+  return { title: sentence(e?.error) || "Hive couldn't finish setting up.", why: sentence(e?.why), fix: sentence(e?.fix) };
+}
+
+/** What the hub calls a request that never reached macOS (its 502). */
+export const NOT_ASKED = "macOS was not asked";
+
+/**
+ * A check that did not go through: what happened as one sentence (the
+ * reason is the helper's, in its own lower-case words), and what to press.
+ * `d` is what the card shows, so the button named is the one that is there:
+ * Continue while a permission is known to be off, Check otherwise.
+ */
+export function checkTrouble(why?: string | null, d?: Checkable | null): SetupTrouble {
+  const t = sentence(why);
+  return { title: t ? "Hive couldn't check the permissions: " + t : "Hive couldn't check the permissions.", why: "", fix: "Press " + (setupButton(d) || "Check") + " to try again." };
+}
+
+/** A helper that could not be built or started, in the hub's own words. null for every other state: a missing compiler has its own line. */
+export function buildTrouble(d: Pick<ComputerPayload, "helper"> | null | undefined): SetupTrouble | null {
+  if (d?.helper?.state !== "failed") return null;
+  return { title: "Hive couldn't set up the helper.", why: sentence(d.helper.detail), fix: "Press Set up again to try once more." };
+}
+
+/** Why a press stopped (setupMove said stop): the build failed, or the helper is there and its permissions could not be read. null when the helper's own line says it. */
+export function stopTrouble(d: Checkable | null | undefined): SetupTrouble | null {
+  if (!d || !d.supported) return null;
+  return d.helper?.state === "ready" ? checkTrouble(null, d) : buildTrouble(d);
+}
+
+// ----- one press of the button, from the first write to the last -------------------
+
+/** What the walk needs from the page: the writes, the clock, and where to say what it is doing. */
+export interface SetupIo {
+  /** POST computer/setup, computer/check and computer/request; each answers the card's object or throws the hub's error. */
+  setup(): Promise<ComputerPayload>;
+  check(): Promise<ComputerPayload>;
+  request(what: GrantKind): Promise<ComputerPayload>;
+  /** Waits `ms`, or less when the owner comes back to the window. */
+  sleep(ms: number): Promise<void>;
+  /** The time, in milliseconds. */
+  clock(): number;
+  /** False once the card is gone from the page: nothing more is sent or said. */
+  alive(): boolean;
+  /** What is happening now, for the three lines and the line under them. */
+  say(now: SetupNow): void;
+  /** Something the owner should know while the press goes on (unclearedLine); it stays until the next press. */
+  warn(line: string): void;
+  /** A newer answer of the hub, for the card to show. */
+  take(data: ComputerPayload): void;
+}
+
+export type SetupEnd =
+  /** The helper is this build's and holds both permissions. */
+  | { end: "done" }
+  /** The press could not go on; `trouble` says why (null: the helper's own line does). */
+  | { end: "stopped"; trouble: SetupTrouble | null }
+  /** The owner did not switch `what` on within GIVE_UP_MS. */
+  | { end: "gave_up"; what: GrantKind }
+  /** The card went away. */
+  | { end: "gone" };
+
+/**
+ * Under the waiting line when the hub could not remove macOS's old entry
+ * for the helper before asking: the switch in System Settings may then
+ * not stay on, and this is what to do about it by hand. "" when the entry
+ * was cleared, or the answer says nothing of it.
+ */
+export function unclearedLine(asked: ComputerPayload["asked"]): string {
+  if (!asked || asked.cleared !== false) return "";
+  const why = (asked.why ?? "").trim().replace(/[.\s]+$/, "");
+  return "Hive could not clear macOS's old entry for the helper" + (why ? " (" + why + ")" : "") + ". If the switch does not stay on: in System Settings select “" + HELPER_APP + "” in the list, press the minus button, then press Continue here.";
+}
+
+/** What a write threw, as the hub's error, why and fix (the console's ApiError carries the three). */
+function told(e: unknown): { error: string; why: string; fix: string } {
+  const o = (e ?? {}) as { message?: unknown; why?: unknown; fix?: unknown };
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  return { error: text(o.message) || (typeof e === "string" ? e : ""), why: text(o.why), fix: text(o.fix) };
+}
+
+/**
+ * One press of Set up, Continue or Set up again: the moves of setupMove in
+ * order, one write at a time, each answer taken before the next. After
+ * macOS was asked it looks every WAIT_MS (sooner when `sleep` is cut
+ * short) until the permission is on, for GIVE_UP_MS at most, and then goes
+ * on to the next one. A write the hub refuses stops the press with the
+ * hub's words (macOS was not asked, and what to do by hand); a look that
+ * fails is tried again, MISSES times in a row at most.
+ */
+export async function runSetup(start: ComputerPayload, io: SetupIo): Promise<SetupEnd> {
+  const done = NOTHING_DONE();
+  let cur = start;
+  // When macOS was last asked, and how many looks in a row failed since.
+  let since = 0;
+  let misses = 0;
+  let missed = "";
+  const take = (data: ComputerPayload) => {
+    cur = data;
+    io.take(data);
+  };
+  try {
+    for (;;) {
+      if (!io.alive()) return { end: "gone" };
+      const move = setupMove(cur, done);
+      if (move.do === "done") return { end: "done" };
+      if (move.do === "stop") return { end: "stopped", trouble: stopTrouble(cur) };
+      if (move.do === "setup") {
+        io.say({ doing: "building", what: null });
+        done.built = true;
+        // Another program from here on: what macOS was asked for the old one does not count.
+        done.asked = [];
+        const data = await io.setup();
+        if (!io.alive()) return { end: "gone" };
+        take(data);
+        continue;
+      }
+      if (move.do === "check") {
+        io.say({ doing: "checking", what: null });
+        done.checked = true;
+        const data = await io.check();
+        if (!io.alive()) return { end: "gone" };
+        // A check that could not start the helper says why in the helper's place, this once: said, not shown as the helper's state.
+        const why = checkFailure(cur, data);
+        if (why) return { end: "stopped", trouble: checkTrouble(why, cur) };
+        take(data);
+        continue;
+      }
+      if (move.do === "request") {
+        io.say({ doing: "asking", what: move.what });
+        done.asked.push(move.what);
+        // A refusal (502, macOS was not asked) ends the press below, with the hub's why and what to do by hand.
+        const data = await io.request(move.what);
+        if (!io.alive()) return { end: "gone" };
+        const why = checkFailure(cur, data);
+        if (why) return { end: "stopped", trouble: setupTrouble({ error: NOT_ASKED + ": " + why }) };
+        take(data);
+        // macOS's old entry for the helper is still there: asked all the same, and said.
+        const uncleared = unclearedLine(data.asked);
+        if (uncleared) io.warn(uncleared);
+        since = io.clock();
+        misses = 0;
+        continue;
+      }
+      io.say({ doing: "waiting", what: move.what });
+      if (io.clock() - since >= GIVE_UP_MS) return { end: "gave_up", what: move.what };
+      await io.sleep(WAIT_MS);
+      if (!io.alive()) return { end: "gone" };
+      try {
+        const data = await io.check();
+        if (!io.alive()) return { end: "gone" };
+        missed = checkFailure(cur, data);
+        if (!missed) take(data);
+      } catch (e) {
+        if (!io.alive()) return { end: "gone" };
+        missed = told(e).error || "Hive did not answer";
+      }
+      misses = missed ? misses + 1 : 0;
+      if (misses >= MISSES) return { end: "stopped", trouble: checkTrouble(missed, cur) };
+    }
+  } catch (e) {
+    if (!io.alive()) return { end: "gone" };
+    return { end: "stopped", trouble: setupTrouble(told(e)) };
+  }
+}
+
+// ----- hive itself holding a permission ------------------------------------------
+
+export interface HiveWarning {
+  /** The permissions macOS grants the program itself. */
+  kinds: GrantKind[];
+  title: string;
+  body: string;
+  /** The program's path, shown small; "" when the hub sent none. */
+  program: string;
+}
+
+const CAN: Record<GrantKind, string> = { screen: "see the screen", accessibility: "click and type" };
+
+/**
+ * The warning when macOS grants a permission to the program that runs the
+ * agents (hive, or the app it was started from) and not only to the
+ * helper: every agent's shell then has it, around the rules of this card.
+ * null when it holds none, or nothing was checked.
+ */
+export function hiveWarning(d: Pick<ComputerPayload, "hive"> | null | undefined): HiveWarning | null {
+  const h = d?.hive;
+  const kinds = GRANTS.filter((g) => h?.[g.what] === true).map((g) => g.what);
+  if (!h || !kinds.length) return null;
+  const plain = (h.name || "").trim() || "hive";
+  const own = plain.toLowerCase() === "hive";
+  const name = "“" + plain + "”";
+  return {
+    kinds,
+    title: name + " itself also has " + kinds.map(grantTitle).join(" and ") + " on this Mac.",
+    body:
+      // hive itself is what runs every agent; another program (a terminal) is what this console was started from.
+      (own ? "Hive's agents run under it, so every agent's shell can " : "This console was started from it, so the shell of every agent in your sessions can ") +
+      kinds.map((k) => CAN[k]).join(", and ") +
+      " without the rules of this card. Switch " +
+      name +
+      " off in System Settings, Privacy & Security, under " +
+      kinds.map((k) => PANES[k]).join(" and under ") +
+      ". Nothing in Hive needs it.",
+    program: (h.program || "").trim(),
+  };
+}
+
+/**
+ * What the card shows: the last read of GET computer, or what a write
+ * answered when that is newer. The hub reads hive's own grants on the
+ * owner's press only; should a read of the same check know nothing of
+ * them, what the write saw stands, so the warning does not go away by
+ * itself a moment after it came.
+ */
+export function cardState(read: ComputerPayload | undefined, readAt: number, answered: { data: ComputerPayload; at: number } | null): ComputerPayload | undefined {
+  if (!answered) return read;
+  if (!read || answered.at >= readAt) return answered.data;
+  const seen = answered.data.hive;
+  const unknown = read.hive?.screen == null && read.hive?.accessibility == null;
+  return unknown && seen && !!read.checked_at && read.checked_at === answered.data.checked_at ? { ...read, hive: seen } : read;
+}
+
+/** The button that opens a pane of System Settings: named by its permission when the block shows more than one. */
+export function openLabel(what: GrantKind, alone = true): string {
+  return alone ? "Open System Settings" : "Open " + grantTitle(what) + " settings";
 }
 
 // ----- what the permissions mean, and how to take them away ---------------------
 
+/** The small fold under the block: closed until the owner opens it. */
+export const PERMISSIONS_SUMMARY = "What these permissions mean";
 export const PERMISSIONS_NOTE =
-  "macOS gives these two permissions to the helper on this Mac, not to one session. Hive's rules stop an agent's mistakes. They do not stop an agent that sets out to break the helper from its own shell. To take the permissions away, remove " +
+  "The permissions belong to the helper, not to one session, and stay while Computer use is Off. Hive's rules stop an agent's mistakes, not an agent that sets out to break the helper from its own shell. To take them away, switch “" +
   HELPER_APP +
-  " from Screen Recording and from Accessibility in System Settings, Privacy & Security.";
-export const OFF_NOTE = "Off stops Hive from using the helper; the two macOS permissions stay granted until you remove them.";
-
-/**
- * The standing caution of the permissions block: shown once there is a
- * helper that can hold the permissions, also while the mode is Off (Off
- * takes none away, and says so first). "" when there is nothing to say:
- * not a Mac, or no helper yet.
- */
-export function permissionsNote(d: Pick<ComputerPayload, "supported" | "mode" | "helper"> | null | undefined): string {
-  if (!d || !d.supported || !d.helper || d.helper.state === "missing") return "";
-  return modeOf(d.mode) === "off" ? OFF_NOTE + " " + PERMISSIONS_NOTE : PERMISSIONS_NOTE;
-}
+  "” off in System Settings, Privacy & Security, under " +
+  PANES.screen +
+  " and under " +
+  PANES.accessibility +
+  ".";
 
 // ----- the console opened at the team's address ---------------------------------
 
@@ -866,4 +1231,4 @@ export function isRemote(status: number | null | undefined): boolean {
 }
 
 /** Whether the owner's search words bring the card up. */
-export const COMPUTER_WORDS = "computer use screen mouse keyboard click type screenshot desktop apps app helper permission permissions screen recording accessibility macos mac control safari";
+export const COMPUTER_WORDS = "computer use screen mouse keyboard click type screenshot desktop apps app helper set up setup permission permissions screen recording accessibility system settings macos mac control safari";

@@ -36,9 +36,12 @@ files=$(cd "$work" && LC_ALL=C ls *.swift)
 )
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$work/hive-computer-use" "$app/Contents/MacOS/hive-computer-use"
+# Hive's own icon (icon.sh makes it), so System Settings and the console
+# show the helper as Hive's. It is part of what is signed.
+cp "$here/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 # Ad hoc, with the default requirement (the code's own hash) and the
 # hardened runtime: a changed helper is a different program to macOS and
 # holds no permission, and no library can be injected into this one.

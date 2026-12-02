@@ -21,7 +21,7 @@ const NO_DESKTOP: &str = "there is no desktop session here: the permissions are 
 /// (`docs/design/computer-use.md`, section 2).
 const BEFORE_GRANTING: &str = "macOS gives the two permissions to this helper on this Mac, not to one session. Hive's rules stop an agent's mistakes; they do not stop an agent that sets out to break the helper from its own shell. The permissions stay until you remove Hive Computer Use in System Settings";
 
-const HOW_TO_GRANT: &str = "in the console: Settings, Computer use, Ask macOS - macOS shows its prompt and opens System Settings, Privacy & Security; turn on Hive Computer Use there";
+const HOW_TO_GRANT: &str = "in the console: Settings, Computer use, Set up (it reads Continue once the helper is built) - macOS shows its question and opens System Settings, Privacy & Security; switch on Hive Computer Use there, and the console sees it by itself";
 
 pub fn register() {
     REGISTER.call_once(|| {
@@ -684,7 +684,7 @@ done
             text.contains("permissions: Screen Recording granted, Accessibility not granted"),
             "{text}"
         );
-        assert!(text.contains("Ask macOS"), "{text}");
+        assert!(text.contains("Computer use, Set up"), "{text}");
         assert!(text.contains("consent: none"), "{text}");
         let pid = started_pid(&home).expect("no helper was asked");
         // SAFETY: signal 0 sends nothing; it only asks whether the pid is.
@@ -749,7 +749,7 @@ done
         assert_eq!(code, 1);
         assert!(words.contains("is not granted Accessibility"), "{words}");
         assert!(!words.contains("Screen Recording or"), "{words}");
-        assert!(words.contains("Ask macOS"), "{words}");
+        assert!(words.contains("Computer use, Set up"), "{words}");
         assert!(
             !asked(&home).contains("\"op\":\"check\""),
             "the check ran without the grant"
