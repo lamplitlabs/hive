@@ -159,6 +159,12 @@ pub(crate) fn pre_commit_hook_script(
     }
     prepend_verify_memo_skip(&mut b, memo_cmd, clone, hive_home, project);
     prepend_verify_scope(&mut b, base);
+    // A recipe or a check that names its own target dir keeps it.
+    let names_target_dir = recipe.is_some_and(|r| r.env.contains_key("CARGO_TARGET_DIR"))
+        || crate::sweep::cargo_target_dir_from_verify(check_cmd).is_some();
+    if !names_target_dir {
+        prepend_default_cargo_target_dir(&mut b, check_cmd, hive_home, project);
+    }
     // The verify runs in a subshell: the lock wrapper ends in `exit`, which
     // would otherwise leave the hook before the memo below is written.
     b.push_str(VERIFY_RAN_OPEN);
@@ -175,6 +181,46 @@ pub(crate) fn pre_commit_hook_script(
     b.push_str("if [ -n \"$hive_scoped\" ]; then\n  echo \"hive: the commit's check was scoped to what changed since the job's base; no verified-tree memo is written, so the run's check and the landing run the full check\" >&2\n  exit 0\nfi\n");
     append_verify_memo_hook(&mut b, memo_cmd, clone, hive_home, project, agent);
     b
+}
+
+/// The Cargo target dir the hook's check builds into when neither the recipe
+/// nor the committing shell names one: the project's landing lane under the
+/// installer's home, `<hive_home>/cache/cargo-target-land/<project>`, baked
+/// in like the memo's home - never a fixed `/Users/...` path, which a Linux
+/// hand does not have. Without it a check whose command names no target dir
+/// builds into the clone, cold, every run. The dir is shared with the other
+/// clones and the landing, so when the check does not freshen the tree's
+/// sources itself (`exec::freshen_before_check`) the hook touches them before
+/// the check, and Cargo rebuilds this tree's crates instead of serving
+/// another tree's binary. A shell's own `CARGO_TARGET_DIR` wins.
+fn prepend_default_cargo_target_dir(
+    b: &mut String,
+    check_cmd: &str,
+    hive_home: &str,
+    project: &str,
+) {
+    let dir_q = crate::util::shell_quote(&default_cargo_target_dir(hive_home, project));
+    let touch = if check_cmd.contains("xargs -0 -r touch -c") {
+        String::new()
+    } else {
+        let freshen = crate::exec::freshen_before_check("", "the clone's");
+        format!("  {}\n", freshen.trim_end())
+    };
+    let _ = writeln!(
+        b,
+        "if [ -z \"${{CARGO_TARGET_DIR:-}}\" ]; then
+  export CARGO_TARGET_DIR={dir_q}
+{touch}fi"
+    );
+}
+
+/// `<hive_home>/cache/cargo-target-land/<project>`: the shared landing lane
+/// the hook falls back to (see [`prepend_default_cargo_target_dir`]).
+pub(crate) fn default_cargo_target_dir(hive_home: &str, project: &str) -> String {
+    format!(
+        "{}/cache/cargo-target-land/{project}",
+        hive_home.trim_end_matches('/')
+    )
 }
 
 /// Exports `HIVE_VERIFY_BASE` and `HIVE_VERIFY_SCOPE_FILE` for the check
@@ -863,6 +909,114 @@ mod tests {
         assert!(script.contains(&hash), "{script}");
         assert!(script.contains("\"by\":\"hook\""), "{script}");
         assert!(script.contains("\"agent\":\"aurora\""), "{script}");
+    }
+
+    /// On a Linux hand there is no `/Users/work`: the hook's default target
+    /// dir and its memo both live under the home it was given, a shell's own
+    /// `CARGO_TARGET_DIR` wins, and a recipe that names one gets no default.
+    #[test]
+    fn pre_commit_hook_default_target_dir_follows_hive_home() {
+        let _serial = crate::test_helpers::serial();
+        let home = "/home/hand/.hive";
+        let script = pre_commit_hook_script(
+            "cargo test -p hive-runner",
+            "cargo test -p hive-runner",
+            None,
+            &[],
+            "/home/hand/work/clone",
+            home,
+            "proj",
+            "aurora",
+            "",
+        );
+        assert!(!script.contains("/Users/"), "{script}");
+        assert!(
+            script
+                .contains("export CARGO_TARGET_DIR=/home/hand/.hive/cache/cargo-target-land/proj"),
+            "{script}"
+        );
+        assert!(
+            script.contains("if [ -z \"${CARGO_TARGET_DIR:-}\" ]"),
+            "{script}"
+        );
+        assert!(script.contains("memo_home=/home/hand/.hive"), "{script}");
+        assert!(
+            script.contains("\"/home/hand/.hive/verified/\"proj"),
+            "{script}"
+        );
+        // The default comes before the check, and freshens the shared dir.
+        let export = script.find("export CARGO_TARGET_DIR=").unwrap();
+        let check = script.rfind("cargo test -p hive-runner").unwrap();
+        let touch = script.find("xargs -0 -r touch -c").unwrap();
+        assert!(export < touch && touch < check, "{script}");
+        assert_eq!(
+            default_cargo_target_dir("/home/hand/.hive/", "proj"),
+            "/home/hand/.hive/cache/cargo-target-land/proj"
+        );
+
+        // The hook really exports it, under the given home, unless the shell
+        // already names one.
+        let dir = tempfile::tempdir().unwrap();
+        let clone = dir.path().join("clone");
+        std::fs::create_dir_all(&clone).unwrap();
+        git_in(&clone, &["init", "-q", "-b", "main"]);
+        let seen = dir.path().join("seen");
+        let probe = format!(
+            "printf '%s' \"$CARGO_TARGET_DIR\" > {}",
+            crate::util::shell_quote(&seen.display().to_string())
+        );
+        let home_s = dir.path().join("home").display().to_string();
+        let script = pre_commit_hook_script(
+            &probe,
+            &probe,
+            None,
+            &[],
+            &clone.display().to_string(),
+            &home_s,
+            "proj",
+            "aurora",
+            "",
+        );
+        let run = |target: Option<&str>| {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg(&script).current_dir(&clone);
+            match target {
+                Some(t) => cmd.env("CARGO_TARGET_DIR", t),
+                None => cmd.env_remove("CARGO_TARGET_DIR"),
+            };
+            // Each run checks the same tree; drop the memo the last one left.
+            let _ = std::fs::remove_dir_all(std::path::Path::new(&home_s).join("verified"));
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            std::fs::read_to_string(&seen).unwrap()
+        };
+        assert_eq!(run(None), format!("{home_s}/cache/cargo-target-land/proj"));
+        assert_eq!(run(Some("/elsewhere/target")), "/elsewhere/target");
+
+        // A recipe that names its own target dir gets no default.
+        let recipe = crate::recipe::Recipe {
+            env: [("CARGO_TARGET_DIR".to_string(), "/srv/target".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let script = pre_commit_hook_script(
+            "cargo test",
+            "cargo test",
+            Some(&recipe),
+            &[],
+            "/clone",
+            home,
+            "proj",
+            "aurora",
+            "",
+        );
+        assert!(!script.contains("cargo-target-land"), "{script}");
+        // Nor does a check that names its own.
+        let own = "env CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/srv/t} cargo test";
+        let script =
+            pre_commit_hook_script(own, own, None, &[], "/clone", home, "proj", "aurora", "");
+        assert!(!script.contains("export CARGO_TARGET_DIR="), "{script}");
     }
 
     fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
