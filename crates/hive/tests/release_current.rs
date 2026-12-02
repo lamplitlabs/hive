@@ -34,6 +34,8 @@ fn the_release_check_is_red_for_what_it_read_wrong_and_asks_the_owner_once() {
         "RELEASE_REMOTE",
         "RELEASE_ANY_REMOTE",
         "RELEASE_STALE_HOURS",
+        "RELEASE_GRACE_HOURS",
+        "RELEASE_NOW",
         "RELEASE_RETRY_SECONDS",
     ] {
         cmd.env_remove(name);

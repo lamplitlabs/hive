@@ -736,7 +736,15 @@ four `hand` archives, and `Hive.dmg`, which `release.yml` publishes
 two formulae in the Homebrew tap, which must name that release, and this
 repository's `main`: a tag no release was published for, or commits more
 than 36 hours newer than the latest release tag, is a nightly release that
-was not cut. With `scripts/release-check.sh` in the tree it reads the
+was not cut or not built. A new tag gets a grace period first:
+`release.yml` can take about 2.5 hours to build one when Apple's notary
+service is slow, so while the tag's commit is younger than 3 hours
+(`RELEASE_GRACE_HOURS`) the check prints an `ok` line saying the release
+may still be building and when the tag counts as not published, and is
+not red for it; after that it is red and names `gh workflow run
+release.yml -f tag=vX.Y.Z`. The check runs in a worktree of the local
+`main`, so it sees a tag once that `main` holds the commit `release:
+vX.Y.Z`. With `scripts/release-check.sh` in the tree it reads the
 release and the tap with `sh scripts/release-check.sh --quick latest`. It
 is red only for what it read and found wrong; a server that does not
 answer or a rate limit is a note. The steps that mend it are the owner's
