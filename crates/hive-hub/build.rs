@@ -16,6 +16,9 @@
 //! bundle. Without `npm` the binary still builds, with a one-page export
 //! that says how to get the console, and cargo prints a warning; that build
 //! is not cached, so the first one with Node present makes the console.
+//! Inside a hive run (`HIVE_JOB` set) a missing `npm` fails the build at
+//! once instead: the run's recipe puts Node on PATH, and a placeholder there
+//! only fails two hive-hub server tests minutes later, far from the cause.
 //! `HIVE_HUB_SKIP_BUILD=1` skips npm and embeds whatever `out/` holds, for
 //! work on the Rust side that does not touch the console.
 //!
@@ -47,6 +50,9 @@ const INPUTS: &[&str] = &[
 ];
 
 const SKIP_ENV: &str = "HIVE_HUB_SKIP_BUILD";
+/// Set in every hive run's shell; there a missing npm is a broken
+/// environment, not a machine without Node.
+const JOB_ENV: &str = "HIVE_JOB";
 /// npm as a program to start. On Windows it is a batch file, and a batch
 /// file is only found under its full name.
 const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
@@ -84,6 +90,13 @@ fn main() {
     // runs there, whatever the mtimes of the clone's inputs say.
     println!("{}", build_stamp::rerun_line(&out));
     if !npm_available() {
+        if let Some(job) = std::env::var_os(JOB_ENV).filter(|v| !v.is_empty()) {
+            panic!(
+                "hive run {}: node missing from PATH (npm is not on PATH), so the console cannot be built; \
+                 run cargo through the recipe's `mise exec` or set {SKIP_ENV}=1 to embed the existing web/hub/out",
+                job.to_string_lossy()
+            );
+        }
         placeholder(&out, "npm is not on PATH");
         return;
     }
