@@ -14,6 +14,12 @@ name: Mac app check
 #             with the macOS archives of the newest published release: it
 #             joins the two hive and the two hive-hand programs, builds
 #             the app around them and checks the app inside the disk image
+#   notary    scripts/tests/mac-notarize-test.sh --release: the same script
+#             again with a stand-in for Apple's notary service, once for an
+#             image Apple has not answered for and once for one it turns
+#             down. A release must say which of the two stopped it
+#             (release.yml, the step Build Hive.dmg), and nothing but a
+#             release asks the real service.
 #
 # The release step proves the script and this runner, not the hive of this
 # pull request: the programs inside are the last release's. A repository
@@ -28,13 +34,15 @@ name: Mac app check
 # It reads no secret and writes nothing: the token it runs with can only
 # read, and nothing here is signed with a certificate or sent to Apple.
 # That path needs the release's secrets and is tried by a release alone
-# (docs/release.md, "The Mac app").
+# (docs/release.md, "The Mac app"). The notary step is tried here against a
+# stand-in for Apple's tools, which sends nothing either.
 
 on:
   pull_request:
     paths:
       - "apps/macos/**"
       - "web/hub/public/fonts/**"
+      - "scripts/tests/mac-notarize-test.sh"
       - ".github/workflows/mac-app-check.yml"
   workflow_dispatch:
 
@@ -120,3 +128,14 @@ jobs:
           path: ${{ runner.temp }}/out/Hive.dmg
           if-no-files-found: error
           retention-days: 7
+      # The notary step with a stand-in for Apple: no secret is read and
+      # nothing is sent. It builds the app twice more, signed ad hoc, and
+      # writes apps/macos/build again. It is the last step, so the app of
+      # this pull request is already uploaded when it fails.
+      - name: The release's script when Apple is slow, and when Apple says no
+        if: steps.release.outputs.tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sh scripts/tests/mac-notarize-test.sh --release "$RELEASE_TAG" "$RUNNER_TEMP/archives"

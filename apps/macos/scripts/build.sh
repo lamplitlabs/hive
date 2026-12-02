@@ -35,7 +35,11 @@
 # (an App Store Connect API key: what a CI runner has in place of a keychain).
 # NOTARY_TIMEOUT=<duration> is how long to wait for Apple's answer (30m when
 # not set; 90s, 45m and 2h are durations), so a notary service that does not
-# answer ends the build and does not hold it.
+# answer ends the build and does not hold it. apps/macos/scripts/notarize.sh
+# does this step, and build.sh ends as it does: with 75 when Apple took the
+# image and had not answered by then (Apple has said neither yes nor no, and
+# the same build is worth running again when Apple answers sooner), with 1
+# when Apple turned the image down or never got it.
 #
 # The app's version is the one in Cargo.toml ([workspace.package] version).
 # APP_VERSION=<x.y.z> names it instead: a release is built from its tag
@@ -293,18 +297,18 @@ if [ "$dmg" = 1 ]; then
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$out/Hive.dmg"
   fi
   if [ "$notarize" = 1 ]; then
-    notary_timeout=${NOTARY_TIMEOUT:-30m}
-    say "Notarizing Hive.dmg (Apple usually answers within a few minutes; this waits $notary_timeout at most)"
-    if [ -n "${NOTARY_PROFILE:-}" ]; then
-      xcrun notarytool submit "$out/Hive.dmg" --keychain-profile "$NOTARY_PROFILE" --wait --timeout "$notary_timeout" >&2
-    else
-      xcrun notarytool submit "$out/Hive.dmg" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout "$notary_timeout" >&2
+    # notarize.sh sends the image, waits, and says which of three things
+    # happened: Apple accepted it (the ticket is attached), turned it down
+    # (1, with Apple's reasons), or had not answered when the wait ended
+    # (75). The app and the image are built either way; without the ticket
+    # the image is not the one that was asked for, so the build ends as
+    # notarize.sh did and whoever called it can tell the three apart.
+    notarized=0
+    "$here/scripts/notarize.sh" "$out/Hive.dmg" || notarized=$?
+    if [ "$notarized" -ne 0 ]; then
+      say "build.sh: $out/Hive.dmg is built and signed, and not notarized"
+      exit "$notarized"
     fi
-    # No ticket to staple means Apple turned the image down, or had not
-    # answered when the wait ended; the lines above printed the submission
-    # id that `xcrun notarytool log` explains.
-    xcrun stapler staple "$out/Hive.dmg" >&2 \
-      || { say "build.sh: Apple gave no ticket for Hive.dmg: it turned the image down, or had not answered after $notary_timeout (xcrun notarytool log <the id above> says which)"; exit 1; }
   fi
   say "Made $out/Hive.dmg"
 fi

@@ -242,7 +242,10 @@ jobs:
     runs-on: macos-26
     # The build takes a few minutes. Apple's notary service is given 30
     # (NOTARY_TIMEOUT below), and the job a little more than both, so
-    # neither can hold the release for the six hours a job may run.
+    # neither can hold the release for the six hours a job may run. An
+    # image Apple took and had not answered for by then fails this job, and
+    # with it the release, under the name of what happened (the step Build
+    # Hive.dmg): Apple found nothing wrong with the app, it said nothing.
     timeout-minutes: 60
     outputs:
       # true when Apple has checked (notarized) the disk image: written
@@ -367,6 +370,23 @@ jobs:
       # the image: both programs are there, for both processors, the
       # signature is whole, and with a notary key Apple's ticket is on it.
       # An empty SIGN_IDENTITY and NOTARY_KEY are the ad hoc build.
+      #
+      # release.sh ends with 75 when Apple took the image and had not
+      # answered when the wait ended (apps/macos/scripts/notarize.sh). The
+      # job fails then as it does for any other reason, because a release
+      # that was meant to be notarized does not go out as one that is not.
+      # But the cure is another one: Apple has said neither yes nor no, the
+      # secrets work, and the same tag is worth building again on a day
+      # Apple answers sooner. So the run's page says that, with the id
+      # Apple knows the image by, where it would say only that a script
+      # failed.
+      #
+      # Started with `gh workflow run`, as cut-release starts it, this file
+      # is main's and the scripts are the tag's. A tag from before
+      # notarize.sh ends with 1 for the same thing, so for such a tag, and
+      # for no other, notarytool's own last line is read. A tag that has
+      # the script is taken at its word: it prints that line too for an
+      # image Apple turned down just after the wait ended.
       - name: Build Hive.dmg
         id: build
         env:
@@ -375,10 +395,34 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
           NOTARY_TIMEOUT: 30m
+          NOTARY_ID_FILE: ${{ runner.temp }}/notary-submission-id
         run: |
           set -euo pipefail
           ls -l archives
-          apps/macos/scripts/release.sh --tag "$TAG" --archives archives --out dist
+          built=0
+          apps/macos/scripts/release.sh --tag "$TAG" --archives archives --out dist 2>&1 \
+            | tee "$RUNNER_TEMP/app-build.log" || built="${PIPESTATUS[0]}"
+          if [[ "$built" -ne 0 && "$built" -ne 75 && ! -f apps/macos/scripts/notarize.sh ]] \
+            && grep -q 'was reached before processing completed' "$RUNNER_TEMP/app-build.log"; then
+            built=75
+          fi
+          if [[ "$built" -eq 75 ]]; then
+            id="$(cat "$NOTARY_ID_FILE" 2>/dev/null || true)"
+            if [[ -z "$id" ]]; then
+              id="$(tr '\r' '\n' < "$RUNNER_TEMP/app-build.log" | sed -n 's/^ *id: *\([0-9A-Fa-f-]\{36\}\) *$/\1/p' | head -n 1)"
+            fi
+            if [[ -n "$id" ]]; then
+              known="as $id"
+            else
+              known="under the id printed above"
+              id="<id>"
+            fi
+            echo "::error title=Apple has not answered::Apple took the Hive.dmg of $TAG to notarize and had not answered when this job stopped waiting ($NOTARY_TIMEOUT at most), so $TAG was not published. Nothing was turned down: Apple had said neither yes nor no by then. The five MACOS_ secrets work: the certificate signed the app, and Apple took the image with the notary key. Apple knows the image $known; whoever holds the notary key asks how it stands with: xcrun notarytool info $id --key AuthKey_XXXXXXXXXX.p8 --key-id <key id> --issuer <issuer id>. Build the tag again when Apple answers sooner: gh workflow run release.yml -f tag=$TAG (docs/release.md, When Apple does not answer)."
+            exit 75
+          fi
+          if [[ "$built" -ne 0 ]]; then
+            exit "$built"
+          fi
           ls -l dist
           # With a notary key release.sh ends well only when Apple's ticket
           # is on the image (xcrun stapler validate).
