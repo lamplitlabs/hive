@@ -1691,7 +1691,9 @@ pub(crate) fn recipe_blocker(
     let slug = project.str("slug");
     let mut joined = why.join("; ");
     if joined.len() > 120 {
-        joined.truncate(120);
+        // A byte cut inside a multi-byte character panics; the problems
+        // quote the recipe's own text, which may be in any language.
+        joined.truncate(joined.floor_char_boundary(120));
     }
     let bullets: Vec<String> = why.iter().map(|p| format!("- {p}")).collect();
     let (summary, body) = match source {
@@ -2508,6 +2510,34 @@ mod tests {
             "{git_line}"
         );
         let _ = proj;
+    }
+
+    #[test]
+    fn recipe_blocker_clips_problems_that_quote_non_english_text() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        let (proj, _root) = crate::test_helpers::new_bare_repo(&s);
+        // Byte 120 falls inside an "ä" (two bytes each after one ASCII byte).
+        let problems = vec![format!("x{}", "ä".repeat(100))];
+        let post = recipe_blocker(
+            &s,
+            proj,
+            &problems,
+            "abc123",
+            None,
+            crate::test_helpers::TEST_NOW,
+        );
+        assert!(!post.0.is_empty(), "no question posted");
+        assert!(
+            post.str("summary").contains("does not parse"),
+            "{}",
+            post.str("summary")
+        );
+        assert!(
+            post.str("body").contains(&problems[0]),
+            "the body keeps the whole problem: {}",
+            post.str("body")
+        );
     }
 
     #[test]
