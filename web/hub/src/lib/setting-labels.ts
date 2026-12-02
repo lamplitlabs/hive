@@ -386,7 +386,7 @@ const HELP: Record<string, string> = {
   "heartbeat.dead_after": "How long an agent may stay silent before it shows as offline and its run is started again.",
   "schedule.script_timeout_minutes": "How long a check or watch script may run before it is stopped and counted as failed.",
   "schedule.scripts_per_tick": "How many check and watch scripts run in one pass, the most overdue first.",
-  "manifest.load": "Whether Hive reads each project's .hive/hive.yaml and SKILL.md folders from the default branch: the schedules the file names and the skills in those folders appear here by themselves, and change when the file does.",
+  "manifest.load": "Whether Hive reads each project's .hive/hive.yaml and SKILL.md folders from the default branch: the schedules the file names and the skills in those folders appear here by themselves, and change when the file does. The skills in those folders are offered to the agents of every project, not only the project that keeps them.",
   "lead.suggest_days": "How many days pass before Hive asks again to seat a lead for a concern nobody owns (RSI, docs, security, monitoring). 0 turns the suggestions off.",
   "toolkit.suggest_days": "How many days pass before Hive asks again about a tool (MCP server) or skill you declined for a project. 0 turns the suggestions off.",
   "goal.recheck_days": "How often the daemon drafts the project goal again from the README, docs, commits, accepted decisions, tasks and your words. A draft that differs from the goal in force and from drafts you dismissed waits on the project page for your yes; nothing changes the goal without it. 0 turns it off.",
@@ -424,7 +424,7 @@ const HELP: Record<string, string> = {
   "harness.mcp_tools":
     "On: a run connects the project's enabled MCP servers at its start and the model calls their tools directly as mcp__server__tool; a server that does not answer is skipped. Off: workers reach servers through hive mcp call only.",
   "harness.skills":
-    "On: the model can load a skill's instructions on demand - the clone's .hive/skills, .claude/skills, .github/skills and .agents/skills, your ~/.hive/skills, and the enabled entries of the skill registry; only the names and descriptions sit in the prompt. Off: skills reach the model through the brief alone.",
+    "On: the model can load a skill's instructions on demand - the clone's .hive/skills, .claude/skills, .github/skills and .agents/skills, your ~/.hive/skills, and the enabled entries of the skill registry (the project's own skills, the shared ones and the ones other projects' repositories keep); only the names and descriptions sit in the prompt. Off: skills reach the model through the brief alone.",
   "harness.hooks":
     "On: your hooks from the clone's .hive/hooks.json and ~/.hive/hooks.json run around the run: run_start output joins the prompt, a pre_tool hook can block a call (exit 2), post_tool output is appended to the result, run_end hears the outcome. Off: no hooks run.",
   "harness.memory":

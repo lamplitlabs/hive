@@ -4760,6 +4760,7 @@ pub fn brief_text_with(
         ));
         b.push_str(&format!(
             "When the work is complete and verified, or when the owner asks, `hive land --project {} --branch {}` pushes the branch and opens a pull request against {} for review; another agent reviews and merges it, or asks the owner when it is complex. \
+             The pull request's title is the title of report.json in your artifacts folder and its description the report's summary, checks and notes above the commit list (`--title T` and `--body-file F` on `hive land` win over it; without either it is the last commit's subject), and both are written again on every push. \
              The daemon opens that pull request on its own once your last commit is ten minutes old, so commit only what is ready. \
              Other projects: `hive session attach SLUG` moves this session into that project's worktree after your reply.\n",
             row.project, row.branch, base
@@ -6805,6 +6806,9 @@ mod tests {
         assert!(text.contains("`hive land --project demo --branch hive/chat-chat-1` pushes the branch and opens a pull request against main for review"));
         assert!(text.contains(
             "The daemon opens that pull request on its own once your last commit is ten minutes old"
+        ));
+        assert!(text.contains(
+            "The pull request's title is the title of report.json in your artifacts folder"
         ));
         assert!(text.contains("The owner's checkout at /srv/demo is not yours to edit"));
         assert!(text.contains("`hive ask --all \"...\"` answers from the shared board"));
