@@ -52,9 +52,13 @@ enum MainMenu {
     private static func appMenu() -> NSMenu {
         let menu = NSMenu(title: "Hive")
         menu.addItem(item("About Hive", #selector(AppDelegate.showAbout(_:))))
+        menu.addItem(item("Check for Hive.app Update…", #selector(AppDelegate.updateApp(_:))))
+        menu.addItem(item("Check for App Updates Automatically", #selector(AppDelegate.toggleAppUpdateCheck(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(ConsoleWindowController.goToRoute(_:)), ",", represented: "/settings/"))
         menu.addItem(item("Join a Brain…", #selector(ConsoleWindowController.joinBrain(_:))))
+        menu.addItem(item("Keep Hive Running…", #selector(AppDelegate.keepHiveRunning(_:))))
+        menu.addItem(item("Add hive to the Terminal…", #selector(AppDelegate.addHiveToPath(_:))))
         menu.addItem(.separator())
         let services = NSMenu(title: "Services")
         let servicesItem = item("Services", nil)

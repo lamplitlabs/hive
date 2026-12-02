@@ -166,14 +166,21 @@ screen says **Setting up Hive…** while it works.
 - **It never replaces a hive.** The app installs only when nothing is at the
   destination. A hive that is there is run as it is, whatever its version;
   updating it is [`hive update`](release.md#hive-update)'s work.
-- **It does not change your shell.** `~/.hive/bin` is not put on the PATH of
-  your terminal. The app runs hive by its full path, so this only matters for
-  typing `hive` yourself. Add this line to your shell profile (`~/.zprofile`
-  for zsh), then open a new terminal:
+- **It changes your shell only when you ask.** `~/.hive/bin` is not put on
+  the PATH of your terminal by itself. The app runs hive by its full path, so
+  this only matters for typing `hive` yourself. **Hive > Add hive to the
+  Terminal…** shows the line and, on **Add the Line**, appends it to the login
+  profile of your shell (`~/.zprofile` for zsh, `~/.bash_profile` for bash,
+  `config.fish` for fish); it says so instead when a terminal finds hive
+  already. By hand it is this line, then a new terminal:
 
   ```bash
   export PATH="$HOME/.hive/bin:$PATH"
   ```
+
+  The console's third first step, **Keep Hive running** (the launchd service
+  that starts Hive at login), is also in the Hive menu: **Keep Hive
+  Running…** opens it in the window.
 
 The app can be opened straight from the disk image: it finds its copy of hive
 from wherever it is running and writes nothing inside itself.
@@ -195,7 +202,8 @@ The copy is `HiveKit/HiveInstall.swift`, tested in `HiveInstallTests` in
 temporary folders (a missing hive is installed and runs, one that is there is
 kept, the download mark does not come along, the signature reads back as
 `designated => identifier hive`). What the app offers and does is
-`HubSupervisor.setUpHive`, tested in `FirstLaunchTests`. `-SetUpHive YES` on
+`HubSupervisor.setUpHive`, tested in `FirstLaunchTests`; the PATH line is
+`HiveKit/ShellPath.swift`, tested in `ShellPathTests` in a temporary home. `-SetUpHive YES` on
 the app's command line presses the button, for a picture or a check.
 
 ## Joining a brain
@@ -250,6 +258,62 @@ stand-in hand script; `HIVE_HAND_BIN=<real hive-hand> swift test --filter
 HandJoinTests` runs them against the real one, which `check.sh` does with the
 hand bundled in the app when that hand knows `join`.
 
+## Keeping the app current
+
+hive keeps itself current ([`hive update`](release.md#hive-update), or the
+runner); the app keeps itself current on its own, from the same releases.
+
+- **It looks once a day.** At launch, when a day has passed since it last
+  looked, the app reads the newest release's `SHA256SUMS` - the file
+  `scripts/install.sh` reads, at
+  `https://github.com/lamplitlabs/hive/releases/latest/download/SHA256SUMS`.
+  The release names itself in its hive archives, and the file lists
+  `Hive.dmg`. The look downloads nothing else and sends nothing about you.
+- **It says so once per release.** When that release is newer than the app
+  (its `CFBundleShortVersionString`, compared as hive compares versions), one
+  quiet line shows at the bottom of the window - *Hive.app 0.2.0 is out (this
+  one is 0.1.15). Hive > Update Hive.app… installs it.* - with an **Update…**
+  button, and goes away by itself. It is not said again for that release; the
+  Hive menu's **Update Hive.app…** stays until the app is current. With no
+  newer app known, the same item reads **Check for Hive.app Update…** and
+  looks at once.
+- **It installs only on your yes.** **Update and Relaunch** downloads
+  `Hive.dmg` of that release and refuses it unless:
+  - its SHA-256 matches the release's line for `Hive.dmg` in `SHA256SUMS`;
+  - the app inside is newer than the running one (an older or equal app is
+    never put in place, whatever the release calls itself);
+  - the app inside meets the running app's designated requirement: the same
+    Developer ID, or for an ad hoc build the same `designated => identifier
+    "dev.hivefleet.hive"` (see [Building and checking](#building-and-checking)
+    for what that proves).
+
+  The new app is copied out of the disk image into a hidden folder beside the
+  running one (`.Hive.app.update-…`, on the same disk), and only then are the
+  two swapped in one atomic rename. The app quits and the new one opens; its
+  launch removes the old app from the hidden folder. A download, a check or a
+  copy that is interrupted leaves the old app as it was (the next launch
+  removes a half-made copy); once the swap is done the new app is whole. The
+  console keeps running through it when it is a service.
+- **Where it cannot.** An app opened straight from the disk image, or from a
+  folder you cannot write, says to drag Hive onto Applications first. A
+  build run with `swift run` has no app to replace.
+- **Turning it off.** **Hive > Check for App Updates Automatically** turns the
+  daily look off (the setting `AppUpdateCheck`; `defaults write
+  dev.hivefleet.hive AppUpdateCheck -bool NO` does the same). **Update
+  Hive.app…** still looks when you choose it. Downloading `Hive.dmg` from the
+  release page and dragging it onto Applications always works too.
+
+The app uses no updater framework: the check, the swap and the signature test
+are `HiveKit/AppUpdate.swift` (Security.framework's
+`SecStaticCodeCheckValidity` against the running app's requirement,
+`hdiutil` and `ditto` for the image, `renamex_np` for the swap), tested in
+`AppUpdateTests` against a made-up release in a temporary folder: a newer
+app is found and an older or equal one ignored, a wrong checksum and an app
+signed otherwise are refused, and an install stopped after each step leaves a
+working app. `-AppReleaseBase <folder or URL>` points the app at another
+release folder, laid out as GitHub serves one (`latest/download/SHA256SUMS`,
+`download/<tag>/Hive.dmg`), for a check.
+
 ## Building and checking
 
 `build.sh` signs ad hoc with a requirement every build meets (`designated =>
@@ -270,7 +334,13 @@ windows, a handover, a console that keeps stopping, quitting), a release
 build, and a run of the built app against the mock console that goes to Tasks,
 loses the console in the middle of a reload and has to come back on its own,
 then clicks a web link that must open in the browser panel beside the console
-(never the default browser) and puts the panel away. Between the build and
+(never the default browser) and puts the panel away. Then the app
+[updates itself](#keeping-the-app-current): a copy made 0.0.1 runs from an
+Applications folder of the check's own, as a user with an empty home, against
+the mock on its free port, with releases in a folder whose newest carries a
+`Hive.dmg` of 0.0.2. It must say the line, and on the second run install 0.0.2
+in place, open it again and leave nothing beside it - never touching
+`~/.hive` or port 8765. Between the build and
 that run, the join tests run again with the app's bundled `hive-hand`
 against the stub brain, and when the app carries hive (`HIVE_BIN=<path>
 apps/macos/scripts/check.sh`) the [first launch](#first-launch) runs for
