@@ -145,14 +145,16 @@ function taskClosed(status: string): boolean {
 // the owner's turn first, then what the agents are doing. The pull request
 // outranks "Done" - the task is not on main until it is merged - but not an
 // agent still at another step; the owner's Merge outranks everything but the
-// lead's question.
+// lead's question. A finished task gets no pull request (the delivery takes
+// up no done or cancelled task), so a step of one that still names its
+// branch waits for nothing: TASK-146, closed and done again as TASK-203,
+// read "Opening a pull request" for two days.
 export function taskMoodOf(t: TaskState): Mood {
   if (t.needs_you) return { word: "Asked you", tone: "wait", pip: "waiting", dot: "bg-warn" };
   const pr = prMood(t.pr);
   if (pr && PR_NEEDS_OWNER.has(t.pr!)) return pr;
   if (taskClosed(t.status)) {
     if (pr) return pr;
-    if (t.waiting_for_pr) return WAITING_FOR_PR;
     if (t.status === "done") return { word: "Done", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
     return { word: "Cancelled", tone: "neutral", pip: "asleep", dot: "bg-muted-foreground/40" };
   }
@@ -202,14 +204,15 @@ export function taskFinished(t: ChatTask): boolean {
 // review while its pull request waits on the owner, working while the lead
 // waits on you or an agent is at a step, in review while its pull request
 // is open or a finished step still waits for one, open while it is new or
-// planned, finished once done or cancelled (a task is never archived).
+// planned, finished once done or cancelled (a task is never archived, and a
+// finished one waits for no pull request).
 export function taskGroupOf(t: TaskState): ListGroup {
   if (t.pr && PR_NEEDS_OWNER.has(t.pr)) return "needs_review";
   if (t.needs_you || (!taskClosed(t.status) && t.working)) return "working";
   const pr = prGroupOf(t.pr);
   if (pr) return pr;
-  if (t.waiting_for_pr) return "review";
   if (taskClosed(t.status)) return "finished";
+  if (t.waiting_for_pr) return "review";
   return "open";
 }
 
@@ -219,12 +222,13 @@ export function taskGroup(t: ChatTask): ListGroup {
 
 // A step's state: the job's word, except while an agent's session runs it;
 // a done step with its branch still on it reads where the task's pull
-// request stands (`pr`), or that it waits for one.
-export function stepWords(jobStatus: string, running: boolean, branch?: string, pr?: string | null): { word: string; tone: Tone } {
+// request stands (`pr`), or that it waits for one - unless its task is
+// finished (`finished`), which gets none.
+export function stepWords(jobStatus: string, running: boolean, branch?: string, pr?: string | null, finished = false): { word: string; tone: Tone } {
   if (running) return { word: "Working", tone: "run" };
   if (jobWaitingForPr(jobStatus, branch)) {
-    const m = prMood(pr) ?? WAITING_FOR_PR;
-    return { word: m.word, tone: m.tone };
+    const m = prMood(pr) ?? (finished ? null : WAITING_FOR_PR);
+    if (m) return { word: m.word, tone: m.tone };
   }
   switch (jobStatus) {
     case "queued":

@@ -1014,7 +1014,7 @@ function StepList({
         >
           {jobs.map((j) => {
             const w = progress.working.find((x) => x.job === j.id);
-            const s = stepWords(j.status, !!w, j.branch, pr);
+            const s = stepWords(j.status, !!w, j.branch, pr, closed);
             const at =
               j.finished_at ||
               j.leased_at ||
