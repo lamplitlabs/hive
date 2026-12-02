@@ -59,6 +59,86 @@ fn the_helper_this_crate_builds_answers_and_refuses_without_a_consent() {
     );
     assert_eq!(inspect(&home).state, HelperState::Ready);
 
+    // It carries Hive's icon under the name its plist gives, inside what
+    // is signed: the owner finds it as Hive's in System Settings.
+    let icon = paths.app.join("Contents/Resources").join(helper::ICON_NAME);
+    assert_eq!(fs::read(&icon).expect("the app's icon"), helper::ICON);
+    let signed = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(&paths.app)
+        .output()
+        .expect("codesign");
+    assert!(
+        signed.status.success(),
+        "the app's signature does not hold with the icon in it: {}",
+        String::from_utf8_lossy(&signed.stderr)
+    );
+
+    // helper/build.sh and `hive` build the same app, file for file: macOS
+    // grants to the code, so a helper built by the script must be the one
+    // Hive compares with.
+    let by_script = dir.path().join("by-script");
+    let script = hive_testutil::manifest_dir(env!("CARGO_MANIFEST_DIR")).join("helper/build.sh");
+    let ran = std::process::Command::new("/bin/sh")
+        .arg(&script)
+        .arg(&by_script)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+        .env("TMPDIR", dir.path())
+        .output()
+        .expect("helper/build.sh");
+    assert!(
+        ran.status.success(),
+        "helper/build.sh failed: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let scripted = by_script.join("Hive Computer Use.app");
+    for file in [
+        "Contents/Info.plist",
+        "Contents/MacOS/hive-computer-use",
+        "Contents/Resources/AppIcon.icns",
+        "Contents/_CodeSignature/CodeResources",
+    ] {
+        assert_eq!(
+            sha256_hex(&fs::read(scripted.join(file)).unwrap_or_default()),
+            sha256_hex(&fs::read(paths.app.join(file)).expect(file)),
+            "{file} differs between helper/build.sh and hive's own build"
+        );
+    }
+
+    // `caller` answers for the program that started it, without starting
+    // again disclaimed, asks macOS nothing and shows nothing. What it says
+    // depends on who runs this test, so only its shape is checked here.
+    let said = std::process::Command::new(&paths.binary)
+        .arg("caller")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("the helper's caller mode");
+    assert!(said.status.success());
+    let said: serde_json::Value =
+        serde_json::from_slice(&said.stdout).expect("one line of JSON from `caller`");
+    assert!(said["responsible"].is_string(), "{said}");
+    assert_eq!(
+        said["screen"].is_boolean(),
+        said["accessibility"].is_boolean(),
+        "both grants or neither: {said}"
+    );
+    // The helper's own rules, with the ones for `caller` among them.
+    let selftest = std::process::Command::new(&paths.binary)
+        .arg("selftest")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("the helper's selftest");
+    let lines = String::from_utf8_lossy(&selftest.stdout).to_string();
+    assert!(selftest.status.success(), "{lines}");
+    assert!(
+        lines.contains("ok   caller: what the program holds is said as it is"),
+        "{lines}"
+    );
+
     // It starts, and macOS holds it responsible for itself.
     let mut desktop = HelperDesktop::start(&home).expect("the helper started");
     let hello = desktop.hello().clone();
@@ -158,7 +238,7 @@ fn the_helper_this_crate_builds_answers_and_refuses_without_a_consent() {
     assert_eq!(
         fs::read(&paths.binary).unwrap(),
         planted,
-        "a start replaced the helper: only the owner's Set up or Ask macOS does"
+        "a start replaced the helper: only the owner's Set up does"
     );
     let seen = inspect(&home);
     assert_eq!(seen.state, HelperState::Differs, "{}", seen.detail);
@@ -166,7 +246,7 @@ fn the_helper_this_crate_builds_answers_and_refuses_without_a_consent() {
     let refused = HelperDesktop::start_verified(&home).unwrap_err();
     assert_eq!(refused.code, code::NO_HELPER, "{refused}");
 
-    // The owner's press (Ask macOS in the console) puts Hive's own back.
+    // The owner's press (Set up in the console) puts Hive's own back.
     assert!(
         ensure_current(&home).expect("ensure_current"),
         "the planted program was left in place"

@@ -7,6 +7,7 @@ pub mod command;
 pub mod desktop;
 pub mod helper;
 pub mod installed;
+pub mod permissions;
 
 pub use client::{Check, Hello, HelperDesktop};
 pub use command::register;
@@ -19,3 +20,6 @@ pub use helper::{
     supported, toolchain, verified,
 };
 pub use installed::{InstalledApp, app_folders, clean_name, icon_png, installed_in};
+pub use permissions::{
+    Caller, Cleared, Permission, Tools, caller_as_installed, clear_stale_once, open_pane,
+};

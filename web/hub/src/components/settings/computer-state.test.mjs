@@ -1,19 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ASK_NOTE,
   CAUTION,
   DRAFT_DROPPED,
   GRANTS,
   INTRO,
   MODES,
-  NOT_CHECKED,
-  NOT_CHECKED_YET,
   NOT_FOUND,
   NOT_INSTALLED,
   NO_APPS,
   NO_PROJECTS,
-  OFF_NOTE,
   OWN_BROWSER,
   OWN_BROWSER_MAYBE,
   PERMISSIONS_NOTE,
@@ -27,27 +23,21 @@ import {
   appLabel,
   applyPicks,
   appsNote,
-  askFailedLine,
   browserMark,
   browserName,
   browserWarning,
   bundleIdShaped,
   canCheck,
   cautionLine,
-  checkFailedLine,
   checkFailure,
   checkedLine,
   consoleBrowser,
   draftNow,
   enterTicks,
-  grantRow,
-  grantView,
   iconPath,
   isBrowser,
   isRemote,
   needsFirstCheck,
-  permissionsNote,
-  helperView,
   modeLabel,
   modeNote,
   modeOf,
@@ -72,6 +62,34 @@ import {
   typedId,
   unsavedCount,
   unsavedLine,
+  CHECKING,
+  GIVE_UP_MS,
+  IDLE,
+  MISSES,
+  NOTHING_DONE,
+  PANES,
+  PERMISSIONS_SUMMARY,
+  SETUP_HINT,
+  SETUP_TITLE,
+  WAIT_MS,
+  buildTrouble,
+  checkTrouble,
+  gaveUpLine,
+  hiveWarning,
+  openLabel,
+  runSetup,
+  setupButton,
+  setupDone,
+  setupLine,
+  setupMove,
+  setupSteps,
+  setupTrouble,
+  stopTrouble,
+  cardState,
+  unclearedLine,
+  canPress,
+  PRESS_AGAIN_MS,
+  mayPressAgain,
 } from "./computer-state.ts";
 
 const APPS = [
@@ -647,46 +665,25 @@ test("each mode has a label and says what it does", () => {
   assert.equal(modeNote("off"), "Agents cannot see or control anything on this Mac.");
 });
 
-test("each helper state gets its words and its button", () => {
-  const missing = helperView({ state: "missing", detail: "" });
-  assert.equal(missing.status, "Not set up");
-  assert.equal(missing.action, "Set up");
-  assert.match(missing.detail, /holds the two macOS permissions/);
-
-  const ready = helperView({ state: "ready", detail: "" });
-  assert.equal(ready.status, "Ready");
-  assert.equal(ready.action, "");
-  assert.equal(ready.tone, "ok");
-
-  const differs = helperView({ state: "differs", detail: "" });
-  assert.equal(differs.status, "Not the helper this Hive builds");
-  // One sentence for every cause the hub reports as `differs`, and what Hive does about it.
-  assert.match(differs.detail, /another version of Hive or of Xcode built it, or the program was changed/);
-  assert.match(differs.detail, /Hive does not start it/);
-  assert.equal(differs.action, "Set up again");
-
-  const tools = helperView({ state: "no_toolchain", detail: "" });
-  assert.match(tools.status, /Xcode's command line tools/);
-  assert.equal(tools.command, "xcode-select --install");
-  assert.equal(tools.action, "");
-
-  const failed = helperView({ state: "failed", detail: "swiftc exited 1" });
-  assert.equal(failed.detail, "swiftc exited 1");
-  assert.equal(failed.tone, "bad");
-  assert.equal(failed.action, "Set up again");
-  assert.equal(helperView({ state: "failed", detail: " " }).detail, "Hive could not build the helper.");
-
-  // A state this console does not know, or none at all, reads as not set up.
-  assert.equal(helperView({ state: "later" }).action, "Set up");
-  assert.equal(helperView(null).status, "Not set up");
+const state = (over = {}) => ({
+  supported: true,
+  mode: "ask",
+  allow: {},
+  helper: { state: "ready", detail: "", path: "" },
+  grants: { screen: null, accessibility: null },
+  hive: { screen: null, accessibility: null, name: "", program: "" },
+  checked_at: null,
+  apps: [],
+  projects: [],
+  ...over,
 });
+const helperIn = (s, detail = "") => ({ state: s, detail, path: "" });
+const AT = "2026-10-18T10:00:00Z";
+const grants = (screen, accessibility) => ({ checked_at: AT, grants: { screen, accessibility } });
+const faces = (steps) => steps.map((x) => [x.key, x.state, x.status]);
 
-test("each grant state gets its words", () => {
-  assert.deepEqual(grantView(true), { tone: "ok", status: "Granted", note: "", canAsk: false });
-  assert.deepEqual(grantView(false), { tone: "warn", status: "Not granted", note: "", canAsk: true });
-  assert.deepEqual(grantView(null), { tone: "neutral", status: "Not checked", note: NOT_CHECKED, canAsk: false });
-  assert.equal(grantView(undefined).status, "Not checked");
-  assert.equal(NOT_CHECKED, "Checked once the helper is set up and the mode is not Off.");
+test("the set-up block has three lines, each with what is left of it", () => {
+  assert.equal(SETUP_TITLE, "Set up on this Mac");
   assert.deepEqual(
     GRANTS.map((g) => [g.what, g.title, g.purpose]),
     [
@@ -694,80 +691,482 @@ test("each grant state gets its words", () => {
       ["accessibility", "Accessibility", "to click and type"],
     ],
   );
+  // Nothing done: no helper, so no permission is held either. All three are to do, none "not checked".
+  const fresh = setupSteps(state({ mode: "off", helper: helperIn("missing") }));
+  assert.deepEqual(faces(fresh), [
+    ["helper", "todo", "To do"],
+    ["screen", "todo", "To do"],
+    ["accessibility", "todo", "To do"],
+  ]);
+  assert.deepEqual(fresh.map((x) => [x.title, x.purpose]), [
+    ["Helper", ""],
+    ["Screen Recording", "to see"],
+    ["Accessibility", "to click and type"],
+  ]);
+  // The helper is there and one permission is on.
+  assert.deepEqual(faces(setupSteps(state(grants(true, false)))), [
+    ["helper", "done", "Done"],
+    ["screen", "done", "Done"],
+    ["accessibility", "todo", "To do"],
+  ]);
+  // The same while the mode is Off: setting up does not wait for the mode.
+  assert.deepEqual(faces(setupSteps(state({ mode: "off", ...grants(true, false) }))), faces(setupSteps(state(grants(true, false)))));
+  // A helper and no check since Hive started: not checked, and Checking… while the check runs.
+  assert.deepEqual(faces(setupSteps(state())).slice(1), [
+    ["screen", "unknown", "Not checked"],
+    ["accessibility", "unknown", "Not checked"],
+  ]);
+  assert.deepEqual(faces(setupSteps(state(), { doing: "checking", what: null })).slice(1), [
+    ["screen", "now", "Checking…"],
+    ["accessibility", "now", "Checking…"],
+  ]);
+  // What was seen before stays while a check runs.
+  assert.deepEqual(faces(setupSteps(state(grants(true, false)), { doing: "checking", what: null })).slice(1), [
+    ["screen", "done", "Done"],
+    ["accessibility", "todo", "To do"],
+  ]);
+  // The line being worked on says so; the ones after it wait.
+  assert.deepEqual(faces(setupSteps(state({ helper: helperIn("missing") }), { doing: "building", what: null })), [
+    ["helper", "now", "Building…"],
+    ["screen", "todo", "To do"],
+    ["accessibility", "todo", "To do"],
+  ]);
+  assert.deepEqual(faces(setupSteps(state(grants(false, false)), { doing: "asking", what: "screen" })).slice(1), [
+    ["screen", "now", "Asking macOS…"],
+    ["accessibility", "todo", "To do"],
+  ]);
+  assert.deepEqual(faces(setupSteps(state(grants(true, false)), { doing: "waiting", what: "accessibility" })).slice(1), [
+    ["screen", "done", "Done"],
+    ["accessibility", "now", "Waiting for you"],
+  ]);
+  // Asked for and the hub knows nothing of it yet: it is still the owner's turn.
+  assert.deepEqual(faces(setupSteps(state({ checked_at: AT }), { doing: "waiting", what: "screen" })).slice(1), [
+    ["screen", "now", "Waiting for you"],
+    ["accessibility", "unknown", "Not checked"],
+  ]);
+  // A grant the hub still remembers of another build's helper says nothing about this one.
+  assert.deepEqual(faces(setupSteps(state({ helper: helperIn("differs"), ...grants(true, true) }))).slice(1), [
+    ["screen", "todo", "To do"],
+    ["accessibility", "todo", "To do"],
+  ]);
+  assert.deepEqual(faces(setupSteps(null)), faces(fresh));
 });
 
-test("the card's standing words name the helper and the risk", () => {
-  assert.match(INTRO, /see and control the apps you pick/);
-  assert.match(INTRO, /asks you once per session/);
-  assert.match(ASK_NOTE, /Hive Computer Use/);
-  assert.match(ASK_NOTE, /Check again/);
-  assert.match(CAUTION, /approve its own actions/);
+test("a helper that cannot be used says why in plain words", () => {
+  const [differs] = setupSteps(state({ helper: helperIn("differs", "the installed helper is not, file for file, the one this Hive builds") }));
+  assert.deepEqual([differs.state, differs.tone, differs.status], ["stuck", "warn", "Needs a new build"]);
+  assert.equal(differs.note, "Hive was updated and builds a new helper. macOS gives its permissions to the exact program, so set it up again.");
+  const [tools] = setupSteps(state({ helper: helperIn("no_toolchain") }));
+  assert.match(tools.status, /Xcode's command line tools/);
+  assert.equal(tools.command, "xcode-select --install");
+  assert.match(tools.note, /then press Set up/);
+  // A failed build: the line only says Failed; the reason is the block's alert, once.
+  const failedState = state({ helper: helperIn("failed", "swiftc exited 1") });
+  const [failed] = setupSteps(failedState);
+  assert.deepEqual([failed.state, failed.tone, failed.status, failed.note], ["stuck", "bad", "Failed", ""]);
+  assert.deepEqual(buildTrouble(failedState), { title: "Hive couldn't set up the helper.", why: "swiftc exited 1.", fix: "Press Set up again to try once more." });
+  assert.equal(buildTrouble(state({ helper: helperIn("failed", " ") })).why, "");
+  for (const s of ["ready", "missing", "differs", "no_toolchain"]) assert.equal(buildTrouble(state({ helper: helperIn(s) })), null, s);
+  // A state this console does not know, or none at all, reads as to do.
+  assert.equal(setupSteps(state({ helper: helperIn("later") }))[0].status, "To do");
+  // Building says so whatever the helper was.
+  assert.equal(setupSteps(state({ helper: helperIn("differs") }), { doing: "building", what: null })[0].status, "Building…");
 });
 
-const state = (over = {}) => ({
-  supported: true,
-  mode: "ask",
-  allow: {},
-  helper: { state: "ready", detail: "", path: "" },
-  grants: { screen: null, accessibility: null },
-  checked_at: null,
-  apps: [],
-  projects: [],
-  ...over,
+test("one button: Set up, Continue or Set up again, and none when nothing is left", () => {
+  assert.equal(setupButton(state({ mode: "off", helper: helperIn("missing") })), "Set up");
+  assert.equal(setupButton(state({ helper: helperIn("no_toolchain") })), "Set up");
+  assert.equal(setupButton(state({ helper: helperIn("later") })), "Set up");
+  assert.equal(setupButton(state({ helper: helperIn("differs") })), "Set up again");
+  assert.equal(setupButton(state({ helper: helperIn("failed") })), "Set up again");
+  assert.equal(setupButton(state(grants(true, false))), "Continue");
+  assert.equal(setupButton(state(grants(false, false))), "Continue");
+  assert.equal(setupButton(state({ mode: "off", ...grants(false, true) })), "Continue");
+  // All three done: the block is one line with Check.
+  assert.equal(setupButton(state(grants(true, true))), "");
+  assert.equal(setupDone(state(grants(true, true))), true);
+  assert.equal(setupDone(state({ mode: "off", ...grants(true, true) })), true);
+  assert.equal(setupDone(state(grants(true, false))), false);
+  assert.equal(setupDone(state()), false);
+  assert.equal(setupDone(state({ helper: helperIn("differs"), ...grants(true, true) })), false);
+  assert.equal(setupDone(null), false);
+  // Pressable at rest and while the card waits for the owner (the old entry removed by hand, then Continue); not while a write is on its way.
+  assert.equal(canPress(IDLE), true);
+  assert.equal(canPress({ doing: "waiting", what: "screen" }), true);
+  for (const doing of ["building", "checking", "asking"]) assert.equal(canPress({ doing, what: doing === "asking" ? "screen" : null }), false, doing);
+  // The second click of a double-click lands before the card has waited: it starts nothing over, so macOS is asked once.
+  assert.equal(mayPressAgain(1000, 1200), false);
+  assert.equal(mayPressAgain(1000, 1000 + PRESS_AGAIN_MS), true);
+  assert.equal(mayPressAgain(1000, 60000), true);
+  assert.equal(mayPressAgain(0, 60000), false);
+  // Not checked yet: Check is the button, there is nothing known to continue with.
+  assert.equal(setupButton(state()), "");
+  assert.equal(setupButton(state({ supported: false })), "");
+  assert.equal(setupButton(null), "");
 });
-const helperIn = (s) => ({ state: s, detail: "", path: "" });
 
-test("the card checks once on its own only when nothing was checked and a check can see something", () => {
+test("the card checks once on its own only while the mode is not Off", () => {
   assert.equal(needsFirstCheck(state()), true);
   assert.equal(needsFirstCheck(state({ mode: "on" })), true);
   // Already checked: reading the card again starts nothing.
-  assert.equal(needsFirstCheck(state({ checked_at: "2026-10-18T10:00:00Z", grants: { screen: true, accessibility: false } })), false);
-  // Off, no helper, another build's helper, not a Mac, nothing loaded: Hive would not start the helper.
+  assert.equal(needsFirstCheck(state(grants(true, false))), false);
+  // Off: nothing starts by itself; the owner's Check does.
   assert.equal(needsFirstCheck(state({ mode: "off" })), false);
-  for (const s of ["missing", "differs", "no_toolchain", "failed"]) assert.equal(needsFirstCheck(state({ helper: helperIn(s) })), false, s);
+  assert.equal(canCheck(state({ mode: "off" })), true);
+  // No helper, another build's helper, not a Mac, nothing loaded: there is nothing to start.
+  for (const s of ["missing", "differs", "no_toolchain", "failed"]) {
+    assert.equal(needsFirstCheck(state({ helper: helperIn(s) })), false, s);
+    assert.equal(canCheck(state({ helper: helperIn(s) })), false, s);
+  }
   assert.equal(needsFirstCheck(state({ supported: false })), false);
   assert.equal(needsFirstCheck(null), false);
   assert.equal(canCheck(state()), true);
-  assert.equal(canCheck(state({ mode: "off" })), false);
+  assert.equal(canCheck(null), false);
   // A hub that sends no checked_at at all reads as never checked.
   const older = state();
   delete older.checked_at;
   assert.equal(needsFirstCheck(older), true);
 });
 
-test("a permission row says what the last check saw, and why when there was none", () => {
-  const seen = state({ checked_at: "2026-10-18T10:00:00Z", grants: { screen: true, accessibility: false } });
-  assert.deepEqual(grantRow(seen, "screen"), { tone: "ok", status: "Granted", note: "", canAsk: false });
-  assert.deepEqual(grantRow(seen, "accessibility"), { tone: "warn", status: "Not granted", note: "", canAsk: true });
-  // Never checked, and a check could see it: say so and point at the button.
-  assert.deepEqual(grantRow(state(), "screen"), { tone: "neutral", status: "Not checked", note: NOT_CHECKED_YET, canAsk: false });
-  // While the check runs the row says that, and what was seen before stays.
-  assert.deepEqual(grantRow(state(), "screen", true), { tone: "neutral", status: "Checking…", note: "", canAsk: false });
-  assert.equal(grantRow(seen, "screen", true).status, "Granted");
-  // A check that just failed is told once under the rows, so the row only says Not checked.
-  assert.deepEqual(grantRow(state(), "screen", false, true), { tone: "neutral", status: "Not checked", note: "", canAsk: false });
-  assert.equal(grantRow(state({ mode: "off" }), "screen", false, true).note, NOT_CHECKED);
-  // Never checked and Hive would not start the helper: the standing reason.
-  assert.equal(grantRow(state({ mode: "off" }), "screen").note, NOT_CHECKED);
-  assert.equal(grantRow(state({ helper: helperIn("missing") }), "accessibility").note, NOT_CHECKED);
-  // The hub sends no grant under Off; should one come all the same, it is shown without Ask macOS: Hive asks for nothing while Off.
-  const off = { ...seen, mode: "off" };
-  assert.deepEqual(grantRow(off, "screen"), { tone: "ok", status: "Granted", note: "", canAsk: false });
-  assert.deepEqual(grantRow(off, "accessibility"), { tone: "warn", status: "Not granted", note: "", canAsk: false });
-  assert.equal(grantRow(null, "screen").status, "Not checked");
+test("one press does what is left, in order, each thing once", () => {
+  const none = NOTHING_DONE();
+  // No helper: build it. After the build the answer carries the grants, so nothing is checked twice.
+  assert.deepEqual(setupMove(state({ mode: "off", helper: helperIn("missing") }), none), { do: "setup" });
+  assert.deepEqual(setupMove(state({ helper: helperIn("differs") }), none), { do: "setup" });
+  assert.deepEqual(setupMove(state({ helper: helperIn("failed") }), none), { do: "setup" });
+  assert.deepEqual(setupMove(state(grants(false, false)), { built: true, checked: false, asked: [] }), { do: "request", what: "screen" });
+  // The build did not make a helper: stop, the helper's line and the alert say why.
+  assert.deepEqual(setupMove(state({ helper: helperIn("failed") }), { built: true, checked: false, asked: [] }), { do: "stop" });
+  assert.deepEqual(setupMove(state({ helper: helperIn("no_toolchain") }), { built: true, checked: false, asked: [] }), { do: "stop" });
+  // A helper that was there before: look first. Asking makes macOS forget what it had, so a permission that is on must not be asked for.
+  assert.deepEqual(setupMove(state(grants(false, false)), none), { do: "check" });
+  assert.deepEqual(setupMove(state(), none), { do: "check" });
+  // The build answered without grants: one check, and a stop when that saw nothing either.
+  assert.deepEqual(setupMove(state(), { built: true, checked: false, asked: [] }), { do: "check" });
+  assert.deepEqual(setupMove(state(), { built: true, checked: true, asked: [] }), { do: "stop" });
+  assert.deepEqual(setupMove(state({ checked_at: AT, grants: { screen: true, accessibility: null } }), { built: false, checked: true, asked: [] }), { do: "stop" });
+  // Asked for, and the hub's answer says nothing of it (macOS forgot its old entry): wait, do not stop.
+  assert.deepEqual(setupMove(state({ checked_at: AT }), { built: false, checked: true, asked: ["screen"] }), { do: "wait", what: "screen" });
+  assert.deepEqual(setupMove(state({ checked_at: AT, grants: { screen: true, accessibility: null } }), { built: false, checked: true, asked: ["screen", "accessibility"] }), { do: "wait", what: "accessibility" });
+  // Screen Recording first: ask once, then wait for it.
+  const looked = { built: false, checked: true, asked: [] };
+  assert.deepEqual(setupMove(state(grants(false, false)), looked), { do: "request", what: "screen" });
+  assert.deepEqual(setupMove(state(grants(false, false)), { ...looked, asked: ["screen"] }), { do: "wait", what: "screen" });
+  // Then Accessibility.
+  assert.deepEqual(setupMove(state(grants(true, false)), { ...looked, asked: ["screen"] }), { do: "request", what: "accessibility" });
+  assert.deepEqual(setupMove(state(grants(true, false)), { ...looked, asked: ["screen", "accessibility"] }), { do: "wait", what: "accessibility" });
+  // What is on is skipped.
+  assert.deepEqual(setupMove(state(grants(true, false)), looked), { do: "request", what: "accessibility" });
+  assert.deepEqual(setupMove(state(grants(false, true)), looked), { do: "request", what: "screen" });
+  assert.deepEqual(setupMove(state(grants(true, true)), looked), { do: "done" });
+  // The mode does not matter.
+  assert.deepEqual(setupMove(state({ mode: "off", ...grants(false, false) }), looked), { do: "request", what: "screen" });
+  assert.deepEqual(setupMove(state({ supported: false }), none), { do: "stop" });
+  assert.deepEqual(setupMove(null, none), { do: "stop" });
+});
+
+// A Mac for runSetup: what the hub would answer, and what the card sent, in order.
+function mac({ helper = "missing", screen = false, accessibility = false, grantAfter = 1, build = "ready", buildDetail = "", fail = {}, clockStep = 0, uncleared = "" } = {}) {
+  const sent = [];
+  const said = [];
+  const taken = [];
+  const warned = [];
+  let clock = 0;
+  let alive = true;
+  let seen = null;
+  const real = { screen, accessibility };
+  const coming = { screen: 0, accessibility: 0 };
+  let h = helperIn(helper);
+  const view = () => state({ mode: "off", helper: h, ...(h.state === "ready" && seen ? { checked_at: AT, grants: { ...seen } } : {}) });
+  const look = () => {
+    for (const k of ["screen", "accessibility"]) if (coming[k] && --coming[k] === 0) real[k] = true;
+    seen = { ...real };
+  };
+  const io = {
+    setup: async () => {
+      sent.push("setup");
+      if (fail.setup) throw fail.setup;
+      h = helperIn(build, buildDetail);
+      seen = null;
+      if (build === "ready") look();
+      return view();
+    },
+    check: async () => {
+      sent.push("check");
+      const f = typeof fail.check === "function" ? fail.check(sent.filter((x) => x === "check").length) : fail.check;
+      if (f === "silent") return { ...view(), helper: helperIn("failed", "the helper did not answer within 20 seconds") };
+      if (f) throw f;
+      if (h.state === "ready") look();
+      return view();
+    },
+    request: async (what) => {
+      sent.push("request " + what);
+      if (fail.request) throw fail.request;
+      real[what] = false;
+      coming[what] = grantAfter;
+      seen = { ...real };
+      // Only this answer says what the hub did before the helper asked.
+      return { ...view(), asked: uncleared ? { what, cleared: false, why: uncleared } : { what, cleared: true, why: "" } };
+    },
+    sleep: async (ms) => {
+      sent.push("sleep " + ms);
+      clock += clockStep || ms;
+    },
+    clock: () => clock,
+    alive: () => alive,
+    say: (now) => said.push(now.doing + (now.what ? " " + now.what : "")),
+    warn: (line) => warned.push(line),
+    take: (data) => taken.push(data),
+  };
+  return { io, sent, said, taken, warned, start: view, stop: () => (alive = false), last: () => taken[taken.length - 1] };
+}
+
+test("Set up from nothing: build, ask for Screen Recording, wait, ask for Accessibility, wait, done", async () => {
+  const m = mac();
+  assert.deepEqual(await runSetup(m.start(), m.io), { end: "done" });
+  assert.deepEqual(m.sent, ["setup", "request screen", "sleep 2000", "check", "request accessibility", "sleep 2000", "check"]);
+  assert.deepEqual(m.said, ["building", "asking screen", "waiting screen", "asking accessibility", "waiting accessibility"]);
+  assert.deepEqual(m.last().grants, { screen: true, accessibility: true });
+  assert.equal(WAIT_MS, 2000);
+  // macOS's old entry was cleared each time: nothing to warn about.
+  assert.deepEqual(m.warned, []);
+});
+
+test("an old entry macOS kept is said under the waiting line, with what to do by hand", async () => {
+  const LINE = "Hive could not clear macOS's old entry for the helper (tccutil exited 1). If the switch does not stay on: in System Settings select “Hive Computer Use” in the list, press the minus button, then press Continue here.";
+  assert.equal(unclearedLine({ what: "screen", cleared: false, why: "tccutil exited 1" }), LINE);
+  // The reason sits in brackets, without its own full stop.
+  assert.equal(unclearedLine({ what: "accessibility", cleared: false, why: " tccutil exited 1. " }), LINE);
+  // No reason from the hub: the same advice, without the brackets.
+  assert.equal(
+    unclearedLine({ what: "screen", cleared: false, why: "" }),
+    "Hive could not clear macOS's old entry for the helper. If the switch does not stay on: in System Settings select “Hive Computer Use” in the list, press the minus button, then press Continue here.",
+  );
+  assert.equal(unclearedLine({ what: "screen", cleared: false }), unclearedLine({ what: "screen", cleared: false, why: "" }));
+  // Cleared (or held already, nothing asked), and every answer that is not a request's: nothing.
+  assert.equal(unclearedLine({ what: "screen", cleared: true, why: "" }), "");
+  assert.equal(unclearedLine({ what: "screen", cleared: true, why: "left over" }), "");
+  assert.equal(unclearedLine(null), "");
+  assert.equal(unclearedLine(undefined), "");
+  // The press goes on all the same: macOS was asked, and the card waits as ever.
+  const m = mac({ helper: "ready", screen: true, uncleared: "tccutil exited 1" });
+  assert.deepEqual(await runSetup(m.start(), m.io), { end: "done" });
+  assert.deepEqual(m.sent, ["check", "request accessibility", "sleep 2000", "check"]);
+  assert.deepEqual(m.warned, [LINE]);
+  // Said once per request that could not clear.
+  const both = mac({ helper: "ready", uncleared: "tccutil exited 1" });
+  await runSetup(both.start(), both.io);
+  assert.deepEqual(both.warned, [LINE, LINE]);
+});
+
+test("the card keeps looking every two seconds until the owner has switched it on", async () => {
+  const m = mac({ grantAfter: 4 });
+  assert.deepEqual(await runSetup(m.start(), m.io), { end: "done" });
+  assert.deepEqual(m.sent.filter((x) => x.startsWith("request")), ["request screen", "request accessibility"]);
+  // Four looks for each, a pause before every one, and never two writes at once.
+  assert.equal(m.sent.filter((x) => x === "check").length, 8);
+  assert.equal(m.sent.filter((x) => x === "sleep 2000").length, 8);
+  for (let i = 0; i < m.sent.length; i++) if (m.sent[i] === "check") assert.equal(m.sent[i - 1], "sleep 2000");
+});
+
+test("Continue skips what is done and never asks for a permission that is on", async () => {
+  // The helper is there, Screen Recording is on: look first, then only Accessibility.
+  const m = mac({ helper: "ready", screen: true });
+  assert.deepEqual(await runSetup(m.start(), m.io), { end: "done" });
+  assert.deepEqual(m.sent, ["check", "request accessibility", "sleep 2000", "check"]);
+  // The owner switched both on behind the card's back: one look, nothing asked.
+  const on = mac({ helper: "ready", screen: true, accessibility: true });
+  assert.deepEqual(await runSetup(state({ mode: "off", ...grants(false, false) }), on.io), { end: "done" });
+  assert.deepEqual(on.sent, ["check"]);
+  // Set up again after Hive was updated: a new build, then both permissions again.
+  const again = mac({ helper: "differs" });
+  assert.deepEqual(await runSetup(again.start(), again.io), { end: "done" });
+  assert.deepEqual(again.sent.slice(0, 2), ["setup", "request screen"]);
+});
+
+test("after five minutes without the permission the card stops looking and says so", async () => {
+  const m = mac({ helper: "ready", grantAfter: 1e9, clockStep: 60000 });
+  assert.deepEqual(await runSetup(m.start(), m.io), { end: "gave_up", what: "screen" });
+  // Five looks a minute apart, then no more; Accessibility was never asked for.
+  assert.deepEqual(m.sent, ["check", "request screen", ...Array(5).fill(["sleep 2000", "check"]).flat()]);
+  assert.equal(GIVE_UP_MS, 300000);
+  // What to do when the switch was turned on and the page still waited: macOS kept an entry for another build of the helper.
+  const BY_HAND = " If you did switch it on: select “Hive Computer Use” in that list in System Settings, press the minus button, then press Continue.";
+  assert.equal(gaveUpLine("screen"), "Screen Recording is still off after five minutes, so Hive stopped looking. Press Continue when you are ready." + BY_HAND);
+  assert.equal(gaveUpLine("accessibility"), "Accessibility is still off after five minutes, so Hive stopped looking. Press Continue when you are ready." + BY_HAND);
+});
+
+test("a request the hub refuses stops the press with the hub's why and fix", async () => {
+  const refused = { message: "macOS was not asked", why: "The helper did not answer within 20 seconds", fix: "Open System Settings, Privacy & Security, Screen & System Audio Recording, and switch on Hive Computer Use there." };
+  const m = mac({ helper: "ready", fail: { request: refused } });
+  assert.deepEqual(await runSetup(m.start(), m.io), {
+    end: "stopped",
+    trouble: { title: "macOS was not asked.", why: "The helper did not answer within 20 seconds.", fix: "Open System Settings, Privacy & Security, Screen & System Audio Recording, and switch on Hive Computer Use there." },
+  });
+  // The second permission refused: the first stays done, and nothing follows the refusal.
+  const second = mac({ helper: "ready", screen: true, fail: { request: refused } });
+  assert.equal((await runSetup(second.start(), second.io)).end, "stopped");
+  assert.deepEqual(second.sent, ["check", "request accessibility"]);
+  // Nothing after the refusal: no waiting, no second permission.
+  assert.deepEqual(m.sent, ["check", "request screen"]);
+  // An error with no words of the hub's still says something.
+  assert.deepEqual(setupTrouble(null), { title: "Hive couldn't finish setting up.", why: "", fix: "" });
+  assert.deepEqual(setupTrouble({ error: "Hive is not reachable" }), { title: "Hive is not reachable.", why: "", fix: "" });
+});
+
+test("a build that fails, or a Mac without a compiler, stops the press at the helper", async () => {
+  const failed = mac({ build: "failed", buildDetail: "swiftc exited 1" });
+  assert.deepEqual(await runSetup(failed.start(), failed.io), { end: "stopped", trouble: { title: "Hive couldn't set up the helper.", why: "swiftc exited 1.", fix: "Press Set up again to try once more." } });
+  assert.deepEqual(failed.sent, ["setup"]);
+  // No compiler: the helper's own line says what to run, so there is no second telling.
+  const tools = mac({ helper: "no_toolchain", build: "no_toolchain" });
+  assert.deepEqual(await runSetup(tools.start(), tools.io), { end: "stopped", trouble: null });
+  assert.deepEqual(tools.sent, ["setup"]);
+  // The build itself was refused.
+  const refused = mac({ fail: { setup: { message: "Computer use needs macOS", why: "This machine is not a Mac.", fix: "Run Hive on a Mac to use it." } } });
+  assert.deepEqual((await runSetup(refused.start(), refused.io)).trouble, { title: "Computer use needs macOS.", why: "This machine is not a Mac.", fix: "Run Hive on a Mac to use it." });
+});
+
+test("a look that fails is tried again, and three in a row stop the waiting", async () => {
+  // One look fails while waiting: the next one sees the grant.
+  const once = mac({ helper: "ready", screen: true, grantAfter: 2, fail: { check: (n) => (n === 2 ? new Error("Hive is not reachable") : null) } });
+  assert.deepEqual(await runSetup(once.start(), once.io), { end: "done" });
+  assert.equal(once.sent.filter((x) => x === "check").length, 4);
+  // Three in a row: stop, with why and what to press.
+  const dead = mac({ helper: "ready", screen: true, fail: { check: (n) => (n > 1 ? new Error("Hive is not reachable") : null) } });
+  // Accessibility is known to be off there, so the button on the card is Continue, and that is the one named.
+  assert.deepEqual(await runSetup(dead.start(), dead.io), { end: "stopped", trouble: { title: "Hive couldn't check the permissions: Hive is not reachable.", why: "", fix: "Press Continue to try again." } });
+  assert.equal(dead.sent.filter((x) => x === "check").length, 1 + MISSES);
+  // The first look of a press could not start the helper: said, and the helper's line stays Done.
+  const silent = mac({ helper: "ready", fail: { check: "silent" } });
+  assert.deepEqual(await runSetup(silent.start(), silent.io), { end: "stopped", trouble: { title: "Hive couldn't check the permissions: the helper did not answer within 20 seconds.", why: "", fix: "Press Check to try again." } });
+  assert.deepEqual(silent.taken, []);
+  assert.deepEqual(checkTrouble(), { title: "Hive couldn't check the permissions.", why: "", fix: "Press Check to try again." });
+  // The helper is there and nothing could be read of it: the same words.
+  assert.deepEqual(stopTrouble(state()), checkTrouble());
+  // The button named is the one the card shows: Check with nothing known, Continue with a permission known to be off.
+  assert.equal(checkTrouble("x", state()).fix, "Press Check to try again.");
+  assert.equal(checkTrouble("x", state({ grants: { screen: true, accessibility: false }, checked_at: "2026-12-02T10:00:00Z" })).fix, "Press Continue to try again.");
+  assert.equal(setupButton(state({ grants: { screen: true, accessibility: false }, checked_at: "2026-12-02T10:00:00Z" })), "Continue");
+  assert.equal(stopTrouble(state({ helper: helperIn("no_toolchain") })), null);
+  assert.equal(stopTrouble(null), null);
+});
+
+test("the press ends without a word once the card is gone", async () => {
+  const m = mac({ grantAfter: 1e9 });
+  const sleep = m.io.sleep;
+  let naps = 0;
+  m.io.sleep = async (ms) => {
+    await sleep(ms);
+    if (++naps === 2) m.stop();
+  };
+  assert.deepEqual(await runSetup(m.start(), m.io), { end: "gone" });
+  // The write that was due after the second pause never left.
+  assert.deepEqual(m.sent, ["setup", "request screen", "sleep 2000", "check", "sleep 2000"]);
+  // Gone during a write: its answer is not shown.
+  const during = mac();
+  const setup = during.io.setup;
+  during.io.setup = async () => {
+    const data = await setup();
+    during.stop();
+    return data;
+  };
+  assert.deepEqual(await runSetup(during.start(), during.io), { end: "gone" });
+  assert.deepEqual(during.taken, []);
+});
+
+test("the line under the three says what is happening on the Mac", () => {
+  assert.equal(setupLine(IDLE), "");
+  assert.equal(setupLine({ doing: "building", what: null }), "Building the helper… this takes about fifteen seconds.");
+  assert.equal(setupLine({ doing: "checking", what: null }), CHECKING);
+  assert.equal(setupLine({ doing: "asking", what: "screen" }), "Asking macOS for Screen Recording…");
+  assert.equal(setupLine({ doing: "asking", what: "accessibility" }), "Asking macOS for Accessibility…");
+  assert.equal(setupLine({ doing: "waiting", what: "screen" }), "macOS is asking you. Switch on “Hive Computer Use” in System Settings. This page sees it by itself.");
+  assert.equal(setupLine({ doing: "waiting", what: "accessibility" }), setupLine({ doing: "waiting", what: "screen" }));
+});
+
+test("the card's standing words name the helper and the risk", () => {
+  assert.match(INTRO, /see and control the apps you pick/);
+  assert.match(INTRO, /asks you once per session/);
+  assert.match(CAUTION, /approve its own actions/);
+  // Why there is a helper, once.
+  assert.equal(SETUP_HINT, "macOS gives the two permissions to a small helper, “Hive Computer Use”, and not to hive, so no agent's shell has them.");
+  // What the permissions mean and how to take them away: one short caution, behind its fold.
+  assert.equal(PERMISSIONS_SUMMARY, "What these permissions mean");
+  assert.equal(
+    PERMISSIONS_NOTE,
+    "The permissions belong to the helper, not to one session, and stay while Computer use is Off. Hive's rules stop an agent's mistakes, not an agent that sets out to break the helper from its own shell. To take them away, switch “Hive Computer Use” off in System Settings, Privacy & Security, under Screen & System Audio Recording and under Accessibility.",
+  );
+  assert.deepEqual(PANES, { screen: "Screen & System Audio Recording", accessibility: "Accessibility" });
+});
+
+test("hive itself holding a permission is warned about, by the program's name", () => {
+  const holds = (hive) => hiveWarning(state({ hive }));
+  const screen = holds({ screen: true, accessibility: false, name: "hive", program: "/Users/work/.hive/bin/hive" });
+  assert.deepEqual(screen, {
+    kinds: ["screen"],
+    title: "“hive” itself also has Screen Recording on this Mac.",
+    body: "Hive's agents run under it, so every agent's shell can see the screen without the rules of this card. Switch “hive” off in System Settings, Privacy & Security, under Screen & System Audio Recording. Nothing in Hive needs it.",
+    program: "/Users/work/.hive/bin/hive",
+  });
+  // The hub was started from an app: its name is the one in System Settings.
+  const terminal = holds({ screen: false, accessibility: true, name: "Terminal", program: "/System/Applications/Utilities/Terminal.app" });
+  assert.equal(terminal.title, "“Terminal” itself also has Accessibility on this Mac.");
+  assert.equal(terminal.body, "This console was started from it, so the shell of every agent in your sessions can click and type without the rules of this card. Switch “Terminal” off in System Settings, Privacy & Security, under Accessibility. Nothing in Hive needs it.");
+  const both = holds({ screen: true, accessibility: true, name: "hive", program: "" });
+  assert.deepEqual(both.kinds, ["screen", "accessibility"]);
+  assert.equal(both.title, "“hive” itself also has Screen Recording and Accessibility on this Mac.");
+  assert.match(both.body, /can see the screen, and click and type without the rules of this card/);
+  assert.match(both.body, /under Screen & System Audio Recording and under Accessibility\./);
+  assert.equal(both.program, "");
+  // No name from the hub: hive.
+  assert.match(holds({ screen: true, accessibility: null }).title, /^“hive” itself/);
+  // Nothing held, not checked, or a hub that sends no such field: no warning.
+  assert.equal(holds({ screen: false, accessibility: false, name: "hive", program: "/x" }), null);
+  assert.equal(holds({ screen: null, accessibility: null, name: "", program: "" }), null);
+  assert.equal(holds(null), null);
+  assert.equal(hiveWarning({}), null);
+  assert.equal(hiveWarning(null), null);
+  // One button per pane; named by the permission only when there are two.
+  assert.equal(openLabel("screen"), "Open System Settings");
+  assert.equal(openLabel("screen", false), "Open Screen Recording settings");
+  assert.equal(openLabel("accessibility", false), "Open Accessibility settings");
+});
+
+test("the card shows the newer of the last read and what a write answered", () => {
+  // A read of an earlier check, and what a later check answered.
+  const read = state({ checked_at: "2026-10-18T09:00:00Z", grants: { screen: true, accessibility: false } });
+  const wrote = state({ ...grants(true, true), hive: { screen: true, accessibility: false, name: "hive", program: "/x/hive" } });
+  assert.equal(cardState(read, 100, null), read);
+  assert.equal(cardState(undefined, 0, null), undefined);
+  // The write is newer: it is what shows. An older one gives way to the read.
+  assert.equal(cardState(read, 100, { data: wrote, at: 100 }), wrote);
+  assert.equal(cardState(undefined, 0, { data: wrote, at: 5 }), wrote);
+  assert.equal(cardState(read, 200, { data: wrote, at: 100 }), read);
+  // A read of the same check that knows nothing of hive's own grants keeps what the write saw.
+  const blind = state({ ...grants(true, true), hive: { screen: null, accessibility: null, name: "", program: "" } });
+  assert.deepEqual(cardState(blind, 200, { data: wrote, at: 100 }).hive, wrote.hive);
+  const older = state(grants(true, true));
+  delete older.hive;
+  assert.deepEqual(cardState(older, 200, { data: wrote, at: 100 }).hive, wrote.hive);
+  // A read that does know stands, and so does a read of another check (the hub restarted, or checked again).
+  const knows = state({ ...grants(true, true), hive: { screen: false, accessibility: false, name: "hive", program: "/x/hive" } });
+  assert.equal(cardState(knows, 200, { data: wrote, at: 100 }), knows);
+  assert.equal(cardState(state({ ...blind, checked_at: "2026-10-18T11:00:00Z" }), 200, { data: wrote, at: 100 }).hive.screen, null);
+  assert.equal(cardState(state({ ...blind, checked_at: null }), 200, { data: wrote, at: 100 }).hive.screen, null);
 });
 
 test("the card says when it last checked, and why no app is listed", () => {
-  assert.equal(checkedLine("2026-10-18T10:00:00Z", "5 minutes ago"), "Last checked 5 minutes ago");
-  assert.equal(checkedLine("2026-10-18T10:00:00Z", "just now"), "Last checked just now");
+  assert.equal(checkedLine(AT, "5 minutes ago"), "Last checked 5 minutes ago");
+  assert.equal(checkedLine(AT, "just now"), "Last checked just now");
   assert.equal(checkedLine(null, ""), "");
   assert.equal(checkedLine(undefined, "just now"), "");
   assert.equal(appsNote(state({ apps: APPS })), "");
-  assert.equal(appsNote(state({ checked_at: "2026-10-18T10:00:00Z" })), "");
-  assert.equal(appsNote(state()), "The apps open on this Mac are listed after a check. Press Check again.");
+  assert.equal(appsNote(state({ checked_at: AT })), "");
+  assert.equal(appsNote(state()), "The apps open on this Mac are listed after a check. Press Check.");
   // The apps already allowed are listed before any check, by their bundle id: that is not this Mac seen.
-  assert.equal(appsNote(state({ apps: [{ id: "com.apple.Safari", name: "com.apple.Safari", running: false, refused: "" }] })), "The apps open on this Mac are listed after a check. Press Check again.");
-  assert.equal(appsNote(state({ apps: [{ id: "com.example.gone", name: "com.example.gone", running: false, installed: false, icon: false, several: false, refused: "" }] })), "The apps open on this Mac are listed after a check. Press Check again.");
+  assert.equal(appsNote(state({ apps: [{ id: "com.apple.Safari", name: "com.apple.Safari", running: false, refused: "" }] })), "The apps open on this Mac are listed after a check. Press Check.");
+  assert.equal(appsNote(state({ apps: [{ id: "com.example.gone", name: "com.example.gone", running: false, installed: false, icon: false, several: false, refused: "" }] })), "The apps open on this Mac are listed after a check. Press Check.");
   // The hub lists the installed apps whatever the mode and the helper: there is something to pick from, and nothing to explain.
   const installed = [{ id: "com.apple.Safari", name: "Safari", running: false, installed: true, icon: true, several: false, refused: "" }];
   assert.equal(appsNote(state({ apps: installed })), "");
@@ -775,29 +1174,9 @@ test("the card says when it last checked, and why no app is listed", () => {
   assert.equal(appsNote(state({ apps: installed, helper: helperIn("missing"), mode: "off" })), "");
   assert.equal(appsNote(state({ apps: installed }), true), "");
   assert.equal(appsNote(state(), true), "Looking for the apps open on this Mac…");
-  assert.equal(appsNote(state({ mode: "off" })), "The apps open on this Mac are listed once the helper is set up and the mode is not Off.");
-  assert.equal(appsNote(state({ helper: helperIn("missing") })), "The apps open on this Mac are listed once the helper is set up and the mode is not Off.");
-});
-
-test("the permissions caution shows once there is a helper, also while Off", () => {
-  const words =
-    "macOS gives these two permissions to the helper on this Mac, not to one session. Hive's rules stop an agent's mistakes. They do not stop an agent that sets out to break the helper from its own shell. To take the permissions away, remove Hive Computer Use from Screen Recording and from Accessibility in System Settings, Privacy & Security.";
-  const off = "Off stops Hive from using the helper; the two macOS permissions stay granted until you remove them.";
-  assert.equal(PERMISSIONS_NOTE, words);
-  assert.equal(OFF_NOTE, off);
-  assert.equal(permissionsNote(state()), words);
-  assert.equal(permissionsNote(state({ mode: "on" })), words);
-  assert.equal(permissionsNote(state({ mode: "off" })), off + " " + words);
-  // Every helper state but missing: a helper that was built once may still hold the permissions.
-  for (const s of ["ready", "differs", "no_toolchain", "failed"]) {
-    assert.equal(permissionsNote(state({ helper: helperIn(s) })), words, s);
-    assert.equal(permissionsNote(state({ helper: helperIn(s), mode: "off" })), off + " " + words, s);
-  }
-  // No helper yet, or not a Mac: nothing holds a permission.
-  assert.equal(permissionsNote(state({ helper: helperIn("missing") })), "");
-  assert.equal(permissionsNote(state({ helper: helperIn("missing"), mode: "off" })), "");
-  assert.equal(permissionsNote(state({ supported: false })), "");
-  assert.equal(permissionsNote(null), "");
+  // A check works while Off; without a helper there is nothing to check with.
+  assert.equal(appsNote(state({ mode: "off" })), "The apps open on this Mac are listed after a check. Press Check.");
+  assert.equal(appsNote(state({ helper: helperIn("missing") })), "The apps open on this Mac are listed once the helper is set up.");
 });
 
 test("a 403 on the card's read is the console at the team's address, not Hive out of reach", () => {
@@ -808,25 +1187,22 @@ test("a 403 on the card's read is the console at the team's address, not Hive ou
   assert.match(REMOTE.body, /Open the console on the Mac itself/);
 });
 
-test("a check that could not start the helper says why, in the permissions block", () => {
+test("a check that could not start the helper says why", () => {
   const ready = state();
-  const failed = state({ helper: { state: "failed", detail: "the helper did not answer within 20 seconds", path: "" } });
+  const failed = state({ helper: helperIn("failed", "the helper did not answer within 20 seconds") });
   assert.equal(checkFailure(ready, failed), "the helper did not answer within 20 seconds");
-  assert.equal(checkFailure(ready, state({ helper: { state: "failed", detail: "  ", path: "" } })), "The helper did not start.");
+  assert.equal(checkFailure(ready, state({ helper: helperIn("failed", "  ") })), "The helper did not start.");
   // The check went through.
-  assert.equal(checkFailure(ready, state({ checked_at: "2026-10-18T10:00:00Z" })), "");
-  // The helper was not ready before: failed is its own state, told in its block.
+  assert.equal(checkFailure(ready, state({ checked_at: AT })), "");
+  // The helper was not ready before: failed is its own state, told on its line.
   assert.equal(checkFailure(failed, failed), "");
   assert.equal(checkFailure(state({ helper: helperIn("missing") }), failed), "");
   assert.equal(checkFailure(null, failed), "");
   assert.equal(checkFailure(ready, null), "");
-  // Said as one sentence, whether or not the reason ends in a full stop.
-  assert.equal(checkFailedLine("the helper did not answer within 20 seconds"), "Hive couldn't check the permissions: the helper did not answer within 20 seconds. Press Check again.");
-  assert.equal(checkFailedLine("Hive is not reachable."), "Hive couldn't check the permissions: Hive is not reachable. Press Check again.");
-  assert.equal(checkFailedLine("  "), "");
-  assert.equal(checkFailedLine(null), "");
-  assert.equal(askFailedLine("the helper did not start"), "Hive couldn't ask macOS: the helper did not start. Press Ask macOS again.");
-  assert.equal(askFailedLine(""), "");
+  // Said in the block as one sentence, whether or not the reason ends in a full stop, and what to press.
+  assert.deepEqual(checkTrouble("the helper did not answer within 20 seconds"), { title: "Hive couldn't check the permissions: the helper did not answer within 20 seconds.", why: "", fix: "Press Check to try again." });
+  assert.equal(checkTrouble("Hive is not reachable.").title, "Hive couldn't check the permissions: Hive is not reachable.");
+  assert.equal(checkTrouble("  ").title, "Hive couldn't check the permissions.");
 });
 
 test("an id that is not a bundle id is never offered, ticked or written into the value", () => {

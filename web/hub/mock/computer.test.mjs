@@ -12,7 +12,12 @@ const json = async (rel) => JSON.parse(await readFile(join(here, "api", rel), "u
 
 // The keys docs/design/computer-use.md 5.1 names and the console's
 // components/settings/computer-state.ts reads.
-const KEYS = ["allow", "apps", "checked_at", "grants", "helper", "mode", "project_names", "projects", "supported"];
+const KEYS = ["allow", "apps", "checked_at", "grants", "helper", "hive", "mode", "project_names", "projects", "supported"];
+// What macOS grants `hive` itself: not read yet, and read with nothing granted.
+const NO_HIVE = { screen: null, accessibility: null, name: "", program: "" };
+const HIVE = { screen: false, accessibility: false, name: "hive", program: "/Users/owner/.hive/bin/hive" };
+// The answer of POST computer/request carries one more: what the hub did before the helper asked.
+const REQUEST_KEYS = [...KEYS, "asked"].sort();
 // What every row of `apps` carries.
 const APP_KEYS = ["icon", "id", "installed", "name", "refused", "running", "several"];
 // The mock's Mac: fifteen apps the owner may pick and four he may not.
@@ -30,7 +35,7 @@ test("GET computer answers from memory: nothing was checked until a check asks",
   const cold = m.get();
   assert.equal(cold.status, 200);
   assert.deepEqual(Object.keys(cold.body).sort(), KEYS);
-  assert.deepEqual([cold.body.checked_at, cold.body.grants], [null, { screen: null, accessibility: null }]);
+  assert.deepEqual([cold.body.checked_at, cold.body.grants, cold.body.hive], [null, { screen: null, accessibility: null }, NO_HIVE]);
   // No app is known to be open, and every installed one is listed by its name all the same: the hub reads the Applications folders itself.
   assert.equal(cold.body.apps.length, INSTALLED + 1);
   assert.deepEqual(cold.body.apps.filter((a) => a.running), []);
@@ -47,18 +52,24 @@ test("GET computer answers from memory: nothing was checked until a check asks",
   assert.deepEqual(Object.keys(checked.body).sort(), KEYS);
   assert.equal(checked.body.checked_at, AT);
   assert.deepEqual(checked.body.grants, { screen: true, accessibility: false });
+  // What macOS grants hive itself is read at the same check, with the program's name and path.
+  assert.deepEqual(checked.body.hive, HIVE);
   // And the read after it carries what the check saw.
   assert.deepEqual(m.get().body, checked.body);
 });
 
-test("a check asks nothing while the mode is Off or the helper is not this build's", () => {
+test("a check works while the mode is Off, and asks nothing while the helper is not this build's", () => {
   const rows = settings();
   rows[0].value = "off";
-  const off = mock("", rows).check().body;
-  assert.deepEqual([off.checked_at, off.grants], [null, { screen: null, accessibility: null }]);
+  const m = mock("", rows);
+  // Off: a read starts nothing, and the owner's check sees the grants all the same.
+  assert.deepEqual([m.get().body.checked_at, m.get().body.grants], [null, { screen: null, accessibility: null }]);
+  const off = m.check().body;
+  assert.deepEqual([off.mode, off.checked_at, off.grants, off.hive], ["off", AT, { screen: true, accessibility: false }, HIVE]);
+  assert.deepEqual(off.apps.filter((a) => a.running).map((a) => a.name), ["Figma", "Notes", "Safari", "Terminal"]);
   for (const preset of ["missing", "differs", "no_toolchain", "failed"]) {
     const v = mock(preset).check().body;
-    assert.deepEqual([v.checked_at, v.grants, v.apps.some((a) => a.running)], [null, { screen: null, accessibility: null }, false], preset);
+    assert.deepEqual([v.checked_at, v.grants, v.hive, v.apps.some((a) => a.running)], [null, { screen: null, accessibility: null }, NO_HIVE, false], preset);
   }
 });
 
@@ -180,51 +191,157 @@ test("the mode and the allowlist follow the two settings", () => {
   assert.deepEqual(off.grants, { screen: null, accessibility: null });
   assert.deepEqual(off.apps.filter((a) => a.running), []);
   assert.equal(off.helper.state, "ready");
-  // Off after a check: what was seen is not shown (it counts while the feature is open), and comes back with the mode.
+  // The apps are listed, none of them as open, so the card can show them and the owner can pick.
+  assert.equal(off.apps.length, INSTALLED);
+  assert.deepEqual(off.apps.find((a) => a.id === "com.apple.Safari"), { id: "com.apple.Safari", name: "Safari", running: false, installed: true, icon: true, several: false, refused: "" });
+  // Off after a check: what was seen stays. The grants are macOS's, and Off takes none away.
   rows[0].value = "ask";
   m.check();
   rows[0].value = "off";
   const later = m.view();
-  assert.deepEqual([later.mode, later.checked_at, later.grants], ["off", null, { screen: null, accessibility: null }]);
-  // The apps are still listed, none of them as open, so the card can show them and the owner can pick.
-  assert.equal(later.apps.length, INSTALLED);
-  assert.deepEqual(later.apps.filter((a) => a.running), []);
-  assert.deepEqual(later.apps.find((a) => a.id === "com.apple.Safari"), { id: "com.apple.Safari", name: "Safari", running: false, installed: true, icon: true, several: false, refused: "" });
-  // And Hive asks macOS for nothing while it is Off.
-  assert.equal(m.request({ what: "accessibility" }).status, 409);
-  rows[0].value = "ask";
-  assert.deepEqual([m.view().checked_at, m.view().grants], [AT, { screen: true, accessibility: false }]);
+  assert.deepEqual([later.mode, later.checked_at, later.grants], ["off", AT, { screen: true, accessibility: false }]);
+  // Setting up does not wait for the mode: macOS is asked while it is Off too.
+  assert.equal(m.request({ what: "accessibility" }).status, 200);
+  assert.deepEqual(m.opened(), ["accessibility"]);
+  assert.deepEqual(m.check().body.grants, { screen: true, accessibility: true });
 });
 
-test("Set up makes the helper ready and Ask macOS grants", () => {
+test("Set up builds the helper and checks while Off; a request answers at once and a later check sees the grant", () => {
   const rows = settings();
   const m = mock("missing", rows);
   const first = m.view();
   assert.equal(first.helper.state, "missing");
   assert.equal(first.mode, "off");
   assert.deepEqual(first.allow, {});
-  assert.deepEqual(first.grants, { screen: null, accessibility: null });
-  assert.equal(m.request({ what: "screen" }).status, 409);
+  assert.deepEqual([first.grants, first.hive], [{ screen: null, accessibility: null }, NO_HIVE]);
 
   const set = m.setup();
   assert.equal(set.status, 200);
   assert.deepEqual(Object.keys(set.body).sort(), KEYS);
   assert.equal(set.body.helper.state, "ready");
-  // Still Off: ready, but not asked.
-  assert.deepEqual(set.body.grants, { screen: null, accessibility: null });
+  // Still Off, and checked all the same: a Mac that never had the helper has granted it nothing.
+  assert.deepEqual([set.body.mode, set.body.checked_at, set.body.grants, set.body.hive], ["off", AT, { screen: false, accessibility: false }, HIVE]);
 
-  rows[0].value = "ask";
-  assert.deepEqual(m.check().body.grants, { screen: true, accessibility: false });
-  const asked = m.request({ what: "accessibility" });
+  // The helper asks macOS and the answer does not wait for the owner: still not granted.
+  const asked = m.request({ what: "screen" });
   assert.equal(asked.status, 200);
-  assert.deepEqual(asked.body.grants, { screen: true, accessibility: true });
+  assert.deepEqual(Object.keys(asked.body).sort(), REQUEST_KEYS);
+  assert.deepEqual(asked.body.grants, { screen: false, accessibility: false });
+  // macOS's old entry for the helper was removed before it asked.
+  assert.deepEqual(asked.body.asked, { what: "screen", cleared: true, why: "" });
   assert.equal(asked.body.checked_at, AT);
+  // Only the request's own answer says so: the read after it does not.
+  assert.deepEqual(Object.keys(m.get().body).sort(), KEYS);
+  assert.deepEqual(m.get().body.grants, { screen: false, accessibility: false });
+  // The owner switched it on in System Settings: the next check sees it.
+  assert.deepEqual(m.check().body.grants, { screen: true, accessibility: false });
+  m.request({ what: "accessibility" });
+  assert.deepEqual(m.check().body.grants, { screen: true, accessibility: true });
+  assert.deepEqual(m.opened(), ["screen", "accessibility"]);
   assert.equal(m.request({ what: "camera" }).status, 400);
   assert.equal(m.request({}).status, 400);
 });
 
+test("a request builds a helper that is missing or differs first, and says 502 when macOS could not be asked", () => {
+  for (const preset of ["missing", "differs"]) {
+    const m = mock(preset);
+    const asked = m.request({ what: "screen" });
+    // A new program holds no permission, whatever the old one held.
+    assert.deepEqual([asked.status, asked.body.helper.state, asked.body.grants], [200, "ready", { screen: false, accessibility: false }], preset);
+    assert.deepEqual(m.check().body.grants, { screen: true, accessibility: false }, preset);
+  }
+  // Set up again on a helper that differs: built anew, so both permissions are to ask for again.
+  assert.deepEqual(mock("differs").setup().body.grants, { screen: false, accessibility: false });
+  // Set up on a helper that is this build's changes nothing macOS granted.
+  assert.deepEqual(mock().setup().body.grants, { screen: true, accessibility: false });
+  // No compiler, a failed build, a helper that does not answer: macOS was not asked, with why and what to do by hand.
+  for (const preset of ["no_toolchain", "failed", "silent"]) {
+    const r = mock(preset).request({ what: "accessibility" });
+    assert.deepEqual([r.status, r.body.error], [502, "macOS was not asked"], preset);
+    assert.ok(r.body.why && r.body.fix, preset);
+  }
+  assert.match(mock("failed").request({ what: "screen" }).body.why, /swiftc exited 1/);
+  assert.equal(mock("silent").request({ what: "screen" }).body.fix, "Open System Settings, Privacy & Security, Screen & System Audio Recording, and switch on Hive Computer Use there. Then press Continue.");
+  // not_asked: the check before it works, so the card gets as far as asking.
+  const refusing = mock("not_asked");
+  assert.deepEqual(refusing.check().body.grants, { screen: true, accessibility: false });
+  const refusal = refusing.request({ what: "accessibility" });
+  assert.deepEqual([refusal.status, refusal.body.error, refusal.body.why], [502, "macOS was not asked", "The helper stopped before it could ask (exit 1)."]);
+  assert.match(refusal.body.fix, /under|Privacy & Security, Accessibility, and switch on Hive Computer Use there/);
+  // Nothing was opened and nothing changed.
+  assert.deepEqual([refusing.opened(), refusing.check().body.grants], [[], { screen: true, accessibility: false }]);
+  assert.equal(mock("unsupported").request({ what: "screen" }).status, 409);
+});
+
+test("a request for a permission that is held asks nothing, and uncleared says the old entry stayed", () => {
+  // Held already: nothing is cleared, nothing is asked, no pane opens, and it stays granted.
+  const m = mock();
+  const held = m.request({ what: "screen" });
+  assert.deepEqual([held.status, held.body.asked, held.body.grants.screen], [200, { what: "screen", cleared: true, why: "" }, true]);
+  assert.deepEqual(m.opened(), []);
+  assert.equal(m.check().body.grants.screen, true);
+  // uncleared: macOS was asked though its old entry could not be removed, and says why.
+  const u = mock("uncleared");
+  assert.deepEqual(u.check().body.grants, { screen: true, accessibility: false });
+  const asked = u.request({ what: "accessibility" });
+  assert.deepEqual([asked.status, asked.body.asked], [200, { what: "accessibility", cleared: false, why: "tccutil reset exited 1" }]);
+  assert.deepEqual(u.opened(), ["accessibility"]);
+  // The owner gets there all the same, at the fifth look.
+  const seen = [];
+  for (let i = 0; i < 5; i++) seen.push(u.check().body.grants.accessibility);
+  assert.deepEqual(seen, [false, false, false, false, true]);
+  // No other write carries `asked`.
+  for (const r of [u.check(), u.setup(), u.open({ what: "screen" }), u.get()]) assert.equal("asked" in r.body, false);
+});
+
+test("computer/open opens a pane of System Settings and asks macOS nothing", () => {
+  const m = mock();
+  m.check();
+  const before = m.get().body;
+  const r = m.open({ what: "accessibility" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, before);
+  assert.deepEqual(m.opened(), ["accessibility"]);
+  // The grant is as it was at the next check too: nothing was asked.
+  assert.deepEqual(m.check().body.grants, { screen: true, accessibility: false });
+  assert.equal(m.open({ what: "camera" }).status, 400);
+  assert.equal(m.open({}).status, 400);
+  assert.equal(mock("unsupported").open({ what: "screen" }).status, 409);
+  // It needs no helper: the pane is macOS's.
+  assert.equal(mock("missing").open({ what: "screen" }).status, 200);
+});
+
+test("waiting: the grant turns true only at the fifth check after the request", () => {
+  const m = mock("waiting");
+  assert.deepEqual(m.check().body.grants, { screen: false, accessibility: false });
+  assert.equal(m.request({ what: "screen" }).body.grants.screen, false);
+  const seen = [];
+  for (let i = 0; i < 6; i++) seen.push(m.check().body.grants.screen);
+  assert.deepEqual(seen, [false, false, false, false, true, true]);
+  // The other permission was not asked for, and stays as it is.
+  assert.equal(m.get().body.grants.accessibility, false);
+  m.request({ what: "accessibility" });
+  const next = [];
+  for (let i = 0; i < 5; i++) next.push(m.check().body.grants.accessibility);
+  assert.deepEqual(next, [false, false, false, false, true]);
+});
+
+test("hive_holds: macOS grants Screen Recording to hive itself until the owner switches it off", () => {
+  const m = mock("hive_holds");
+  // Read on the owner's press only, like the grants.
+  assert.deepEqual(m.get().body.hive, NO_HIVE);
+  const seen = m.check().body;
+  assert.deepEqual(seen.grants, { screen: true, accessibility: true });
+  assert.deepEqual(seen.hive, { ...HIVE, screen: true });
+  // Another check changes nothing.
+  assert.equal(m.check().body.hive.screen, true);
+  // The owner opens the pane and switches hive off: the answer is as before, the next check sees it.
+  assert.equal(m.open({ what: "screen" }).body.hive.screen, true);
+  assert.deepEqual(m.check().body.hive, HIVE);
+});
+
 test("every preset is a state the card has words for", () => {
-  assert.deepEqual(COMPUTER_PRESETS, ["", "missing", "differs", "no_toolchain", "failed", "unsupported", "remote", "silent"]);
+  assert.deepEqual(COMPUTER_PRESETS, ["", "missing", "differs", "no_toolchain", "failed", "unsupported", "remote", "silent", "waiting", "hive_holds", "not_asked", "uncleared"]);
   // A helper that does not answer: the check says why, once, and nothing was checked.
   const silent = mock("silent");
   const tried = silent.check().body;
@@ -240,13 +357,13 @@ test("every preset is a state the card has words for", () => {
   assert.equal(failed.setup().body.helper.state, "failed");
   const none = mock("unsupported").view();
   assert.equal(none.supported, false);
-  assert.deepEqual([none.apps, none.projects, none.project_names, none.allow], [[], [], {}, {}]);
+  assert.deepEqual([none.apps, none.projects, none.project_names, none.allow, none.hive], [[], [], {}, {}, NO_HIVE]);
   assert.equal(mock("unsupported").setup().status, 409);
 });
 
 test("through the team's address every computer route is refused and a computer approval is local only", () => {
   const m = mock("remote");
-  for (const r of [m.get(), m.check(), m.setup(), m.request({ what: "screen" })]) {
+  for (const r of [m.get(), m.check(), m.setup(), m.request({ what: "screen" }), m.open({ what: "screen" })]) {
     assert.equal(r.status, 403);
     assert.deepEqual(Object.keys(r.body).sort(), ["error", "fix", "why"]);
   }
@@ -387,13 +504,25 @@ test("the mock server serves the card's routes and the session's pictures", asyn
       assert.equal((await fetch(api + "computer/icon")).status, 400);
       assert.equal((await fetch(api + "computer/icon?id=com.apple.Safari", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
 
-      // Like the hub, the two writes want the intent header.
+      // Like the hub, the four writes want the intent header.
       assert.equal((await post("computer/setup", {})).status, 403);
       assert.equal((await post("computer/request", { what: "screen" })).status, 403);
       assert.equal((await post("computer/check", {})).status, 403);
+      assert.equal((await post("computer/open", { what: "screen" })).status, 403);
       const set = await post("computer/setup", {}, yes);
       assert.equal(set.status, 200);
-      assert.equal((await set.json()).helper.state, "ready");
+      const built = await set.json();
+      // Set up checks too, while the mode is still Off.
+      assert.deepEqual([built.helper.state, built.mode, built.grants], ["ready", "off", { screen: false, accessibility: false }]);
+      assert.match(built.checked_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+      // The whole set-up runs while Off: ask, then a check sees what the owner switched on.
+      const first_ask = await post("computer/request", { what: "screen" }, yes);
+      const first_answer = await first_ask.json();
+      assert.deepEqual([first_ask.status, first_answer.grants.screen, first_answer.asked], [200, false, { what: "screen", cleared: true, why: "" }]);
+      assert.equal((await (await post("computer/check", {}, yes)).json()).grants.screen, true);
+      const pane = await post("computer/open", { what: "accessibility" }, yes);
+      assert.deepEqual([pane.status, (await pane.json()).grants], [200, { screen: true, accessibility: false }]);
+      assert.equal((await post("computer/open", { what: "camera" }, yes)).status, 400);
 
       // The mode is a setting like any other; the card's state follows it.
       const saved = await post("settings", { name: "owner.computer_use", value: "ask" }, { "X-Hive-Settings": "yes" });
@@ -407,15 +536,17 @@ test("the mock server serves the card's routes and the session's pictures", asyn
       assert.match(why.error, /^owner\.computer_use\.allow: Terminal \(com\.apple\.Terminal\) is never allowed: /);
       assert.deepEqual([why.why, why.fix], ["The value does not satisfy this setting's rule.", "Use a value shown in GET /api/v1/settings."]);
       assert.deepEqual((await (await fetch(api + "computer")).json()).allow, { hive: ["com.apple.Safari"] });
-      // A read starts nothing; the check does, and the read after it carries what it saw.
-      assert.equal((await (await fetch(api + "computer")).json()).checked_at, null);
+      // The read after a check carries what it saw.
       const checked = await (await post("computer/check", {}, yes)).json();
       assert.match(checked.checked_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
       assert.deepEqual(checked.grants, { screen: true, accessibility: false });
+      assert.deepEqual(checked.hive, { screen: false, accessibility: false, name: "hive", program: "/Users/owner/.hive/bin/hive" });
       assert.deepEqual(await (await fetch(api + "computer")).json(), checked);
       const asked = await post("computer/request", { what: "accessibility" }, yes);
       assert.equal(asked.status, 200);
-      const now = await asked.json();
+      // Answered at once: not granted yet. The check after it is.
+      assert.deepEqual((await asked.json()).grants, { screen: true, accessibility: false });
+      const now = await (await post("computer/check", {}, yes)).json();
       assert.deepEqual(now.grants, { screen: true, accessibility: true });
       assert.equal(now.mode, "ask");
       assert.deepEqual(now.allow, { hive: ["com.apple.Safari"] });
@@ -473,7 +604,7 @@ test("the mock as the team's address: 403 on the card's routes, a local-only app
       const get = await fetch(api + "computer");
       assert.equal(get.status, 403);
       assert.deepEqual(Object.keys(await get.json()).sort(), ["error", "fix", "why"]);
-      for (const path of ["computer/check", "computer/setup", "computer/request"])
+      for (const path of ["computer/check", "computer/setup", "computer/request", "computer/open"])
         assert.equal((await fetch(api + path, { method: "POST", headers: yes, body: JSON.stringify({ what: "screen" }) })).status, 403, path);
       // Nor is a picture of an app on that Mac.
       assert.equal((await fetch(api + "computer/icon?id=com.apple.Safari")).status, 403);

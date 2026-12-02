@@ -1,22 +1,27 @@
 //! Computer use in the console (ADR-048, `docs/design/computer-use.md`
-//! section 5): what the Settings card shows, the helper's setup, and the
-//! owner's "Ask macOS".
+//! section 5): what the Settings card shows and the owner's one **Set up**
+//! there: the helper built, macOS asked for its two permissions, and the
+//! card told when each is on.
 //!
 //! `GET  /api/v1/computer`           the mode, the apps per project, the apps on this Mac, the helper, what the last check saw
 //! `GET  /api/v1/computer/icon?id=`  one installed app's picture (PNG)
-//! `POST /api/v1/computer/check`     starts the helper, reads its grants and the running apps
-//! `POST /api/v1/computer/setup`     builds and installs the helper; answers with the same object
-//! `POST /api/v1/computer/request`   `{what: screen|accessibility}`: the helper asks macOS
+//! `POST /api/v1/computer/check`     starts the helper, reads its grants, the running apps, and what `hive` itself holds
+//! `POST /api/v1/computer/setup`     builds and installs the helper, then checks; answers with the same object
+//! `POST /api/v1/computer/request`   `{what: screen|accessibility}`: macOS's old entry for the helper is cleared, then the helper asks macOS
+//! `POST /api/v1/computer/open`      `{what: screen|accessibility}`: opens that pane of System Settings
 //!
 //! Every route answers this machine only: a request that came through the
-//! team front, or that names another host, gets 403. The three writes need
-//! `X-Hive-Computer: yes` and come from the console's own origin. The two
+//! team front or names another host is refused, because the screen is the
+//! owner's Mac. A write also carries `X-Hive-Computer: yes`. The mode and
+//! the app list are not written here: they are owner settings and those
 //! settings are saved through the settings route.
 //!
 //! A read starts nothing: it answers with what the last check saw
 //! (`checked_at`, null when this hub has not checked yet). The helper is
-//! started by the three writes only, while the mode is not `off`, and is
-//! ended before the answer. It never holds a consent here.
+//! started by the writes only, which are the owner's press on the card, in
+//! every mode: setting up comes before switching on. It is ended before
+//! the answer and never holds a consent here. A session is offered nothing
+//! while the mode is `off`, whatever was set up.
 //!
 //! The apps the owner picks from are read by the hub itself from the
 //! Applications folders (`hive_computer::installed`): no helper and no
@@ -26,8 +31,11 @@
 use crate::additions::{addition_method, addition_not_found};
 use crate::httpx::{Request, ResponseWriter};
 use crate::server::{Handler, read_payload, same_origin_write, write_error, write_json};
-use hive_computer::{App, Desktop, Helper, HelperDesktop, HelperState, InstalledApp};
-use hive_store::{ComputerUse, Store};
+use hive_computer::{
+    App, Caller, Cleared, Desktop, Helper, HelperDesktop, HelperState, InstalledApp, Permission,
+    Tools,
+};
+use hive_store::Store;
 use hyper::header::{self, HeaderValue};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -43,12 +51,20 @@ const HEADER: &str = "X-Hive-Computer";
 /// the reads that start the helper do not overlap.
 static HELPER: Mutex<()> = Mutex::new(());
 
-/// What a started helper said: its two grants and the apps it lists.
+/// When a pane of System Settings was last opened, and how soon the next
+/// opening counts as the same press.
+static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
+const OPEN_AGAIN: Duration = Duration::from_secs(2);
+
+/// What a started helper said: its two grants and the apps it lists. And
+/// what macOS grants the program responsible for this hub (`hive` itself),
+/// read at the same time; None when that could not be told.
 #[derive(Clone)]
 struct Seen {
     screen: bool,
     accessibility: bool,
     apps: Vec<App>,
+    hive: Option<Caller>,
 }
 
 /// What the last check of each Hive home saw, and when. Kept in memory: a
@@ -188,77 +204,82 @@ impl Handler {
                 }
             }
             [_, action] if action == "request" => {
-                let Some(payload) = self.computer_write(w, r) else {
+                let Some(what) = self.computer_permission(w, r) else {
                     return;
                 };
-                let what = payload
-                    .get("what")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if what != "screen" && what != "accessibility" {
-                    write_error(
-                        w,
-                        400,
-                        "what must be screen or accessibility".to_string(),
-                        "The request names the macOS permission to ask for.".to_string(),
-                        "Send {\"what\": \"screen\"} or {\"what\": \"accessibility\"}.".to_string(),
-                    );
-                    return;
-                }
                 let Some(store) = self.computer_store(w) else {
                     return;
                 };
-                if store.computer_use() == ComputerUse::Off {
-                    write_error(
-                        w,
-                        409,
-                        "Computer use is off".to_string(),
-                        "Nothing asks macOS about the screen while it is off.".to_string(),
-                        "Set Computer use to Ask first, then ask macOS.".to_string(),
-                    );
-                    return;
+                if !hive_computer::supported() {
+                    return needs_macos(w);
                 }
                 let _one = HELPER.lock().unwrap_or_else(|e| e.into_inner());
-                // What asks macOS, and what the owner then switches on, is
-                // what this Hive builds, not whatever sits in the folder:
-                // on this press of the owner's it is built again and put in
-                // place when the installed one is another.
-                let asked = hive_computer::ensure_current(&store.home)
-                    .map_err(|e| format!("{e:#}"))
-                    .and_then(|_| {
-                        let mut helper =
-                            HelperDesktop::start(&store.home).map_err(|r| r.message)?;
-                        let seen = helper
-                            .request(&what)
-                            .map(|granted| Seen {
-                                screen: granted.screen,
-                                accessibility: granted.accessibility,
-                                apps: helper.apps().unwrap_or_default(),
-                            })
-                            .map_err(|r| r.message);
-                        helper.stop();
-                        seen
-                    });
+                let asked = ask(&store.home, what);
                 let _ = store.event(
                     hive_store::HUMAN_AGENT,
                     "computer.permission.asked",
-                    &what,
-                    json!({"what": what, "ok": asked.is_ok()}),
+                    what.as_str(),
+                    json!({
+                        "what": what.as_str(),
+                        "ok": asked.is_ok(),
+                        "cleared": asked.as_ref().is_ok_and(|a| a.cleared.ok),
+                    }),
                 );
                 match asked {
-                    Ok(seen) => {
-                        remember(&store.home, &seen);
-                        write_json(w, 200, status(store, None))
+                    Ok(asked) => {
+                        remember(&store.home, &asked.seen);
+                        let mut body = status(store, None);
+                        body["asked"] = json!({
+                            "what": what.as_str(),
+                            "cleared": asked.cleared.ok,
+                            "why": asked.cleared.why,
+                        });
+                        write_json(w, 200, body)
                     }
-                    // The card keeps what it shows and says why in a toast.
-                    Err(why) => write_error(
+                    // Said on the card, with what the owner can do by hand.
+                    Err(not_asked) => {
+                        // What was seen before says nothing about a helper
+                        // that was built again or could not be started.
+                        forget(&store.home);
+                        write_error(
+                            w,
+                            502,
+                            "macOS was not asked".to_string(),
+                            one_line(&not_asked.why),
+                            not_asked.fix(what),
+                        )
+                    }
+                }
+            }
+            [_, action] if action == "open" => {
+                let Some(what) = self.computer_permission(w, r) else {
+                    return;
+                };
+                let Some(store) = self.computer_store(w) else {
+                    return;
+                };
+                if !hive_computer::supported() {
+                    return needs_macos(w);
+                }
+                // One at a time, and not over and over: a pane that was
+                // just opened is in front already.
+                let _one = HELPER.lock().unwrap_or_else(|e| e.into_inner());
+                let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+                if opened.is_some_and(|at| at.elapsed() < OPEN_AGAIN) {
+                    return write_json(w, 200, status(store, None));
+                }
+                *opened = Some(Instant::now());
+                match hive_computer::open_pane(&tools(), what) {
+                    Ok(()) => write_json(w, 200, status(store, None)),
+                    Err(e) => write_error(
                         w,
                         502,
-                        "macOS was not asked".to_string(),
-                        one_line(&why),
-                        "Press Set up, then Ask macOS again.".to_string(),
+                        "System Settings was not opened".to_string(),
+                        one_line(&format!("{e:#}")),
+                        format!(
+                            "Open System Settings yourself: Privacy & Security, {}.",
+                            pane_name(what)
+                        ),
                     ),
                 }
             }
@@ -303,15 +324,231 @@ impl Handler {
         let (payload, ok) = read_payload(w, r);
         ok.then_some(payload)
     }
+
+    /// A write that names one of the two permissions in `what`.
+    fn computer_permission(&self, w: &mut ResponseWriter, r: &Request) -> Option<Permission> {
+        let payload = self.computer_write(w, r)?;
+        let what = payload
+            .get("what")
+            .and_then(Value::as_str)
+            .and_then(|what| Permission::parse(what.trim()));
+        if what.is_none() {
+            write_error(
+                w,
+                400,
+                "what must be screen or accessibility".to_string(),
+                "The request names the macOS permission.".to_string(),
+                "Send {\"what\": \"screen\"} or {\"what\": \"accessibility\"}.".to_string(),
+            );
+        }
+        what
+    }
 }
 
-/// Starts the helper where the owner opened the feature and it is set up,
-/// and remembers what it said. Some(why) when it could not be asked;
-/// nothing is started, and None is the answer, while the mode is `off` or
-/// the helper is not ready.
+fn needs_macos(w: &mut ResponseWriter) {
+    write_error(
+        w,
+        409,
+        "Computer use needs macOS".to_string(),
+        "This machine is not a Mac.".to_string(),
+        "Run Hive on a Mac to use it.".to_string(),
+    );
+}
+
+/// The pane of System Settings, Privacy & Security, as macOS names it.
+fn pane_name(what: Permission) -> &'static str {
+    match what {
+        Permission::Screen => "Screen & System Audio Recording",
+        Permission::Accessibility => "Accessibility",
+    }
+}
+
+/// macOS's own tools, by their fixed paths.
+#[cfg(not(test))]
+fn tools() -> Tools {
+    Tools::system()
+}
+
+/// In a test: the stand-ins the test named, else programs that are not
+/// there. No test of this crate runs `tccutil` or opens System Settings.
+#[cfg(test)]
+fn tools() -> Tools {
+    TEST_TOOLS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| Tools {
+            tccutil: PathBuf::from("/nonexistent/hive-hub-test/tccutil"),
+            open: PathBuf::from("/nonexistent/hive-hub-test/open"),
+            lsregister: PathBuf::from("/nonexistent/hive-hub-test/lsregister"),
+        })
+}
+
+#[cfg(test)]
+static TEST_TOOLS: Mutex<Option<Tools>> = Mutex::new(None);
+
+/// Makes sure the installed helper is the one this hub builds, building it
+/// when there is none or another: the owner's press, so what asks macOS,
+/// and what the owner then switches on, is Hive's own.
+///
+/// A helper this hub set up or compared before is compared file for file
+/// with that build and nothing is compiled, so the second permission of a
+/// Set up does not wait another fifteen seconds for the compiler.
+#[cfg(not(test))]
+fn make_current(home: &str) -> Result<(), String> {
+    // Only with a record that reads ready too: the same program with a
+    // lost record is not started, and `ensure_current` writes it again.
+    if hive_computer::inspect(home).state == HelperState::Ready
+        && matches!(hive_computer::verified(home), Ok(true))
+    {
+        return Ok(());
+    }
+    hive_computer::ensure_current(home)
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// A test's helper is a stand-in in `/bin/sh` that no build compares to,
+/// and nothing is ever built: the real helper would ask the real macOS.
+#[cfg(test)]
+fn make_current(home: &str) -> Result<(), String> {
+    let helper = hive_computer::inspect(home);
+    if helper.state == HelperState::Ready {
+        Ok(())
+    } else {
+        Err(format!("the helper is not set up: {}", helper.detail))
+    }
+}
+
+/// Starts the helper for a check: only the one this hub builds.
+#[cfg(not(test))]
+fn start_checked(home: &str) -> hive_computer::Reply<HelperDesktop> {
+    HelperDesktop::start_verified(home)
+}
+
+#[cfg(test)]
+fn start_checked(home: &str) -> hive_computer::Reply<HelperDesktop> {
+    HelperDesktop::start(home)
+}
+
+/// What a request for a permission came to.
+struct Asked {
+    seen: Seen,
+    /// Whether macOS's old entry for the helper was taken away first.
+    cleared: Cleared,
+}
+
+/// Why macOS was not asked.
+struct NotAsked {
+    why: String,
+    at: Stopped,
+}
+
+/// Where a request for a permission stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stopped {
+    /// The helper could not be put in place: nothing in System Settings
+    /// helps before there is one.
+    NoHelper,
+    /// The helper has no screen to ask on: no desktop session, or the
+    /// screen is locked. Nothing was cleared.
+    NoScreen,
+    /// The helper did not start, or did not ask.
+    Helper,
+}
+
+impl NotAsked {
+    /// What the owner can do instead.
+    fn fix(&self, what: Permission) -> String {
+        match self.at {
+            Stopped::NoHelper if hive_computer::toolchain().is_none() => {
+                "Run xcode-select --install in Terminal, wait for the install to finish, then set up again.".to_string()
+            }
+            Stopped::NoHelper => {
+                "Press Set up again. If it fails again, run `hive computer setup` in Terminal to see why.".to_string()
+            }
+            Stopped::NoScreen => {
+                "Unlock this Mac and open the console on it, in your own desktop session. Then press Continue.".to_string()
+            }
+            Stopped::Helper => format!(
+                "Open System Settings, Privacy & Security, {}, and switch on Hive Computer Use there. Then press Continue.",
+                pane_name(what)
+            ),
+        }
+    }
+}
+
+/// The owner's press for one permission. The installed helper is made the
+/// one this hub builds; when it does not hold the permission, macOS's entry
+/// for it is cleared and a helper started afresh asks macOS, which shows
+/// its question and opens the pane of System Settings. It does not wait
+/// for the owner: what comes back is what the helper holds right then, and
+/// a later check sees the switch.
+///
+/// The clearing is what makes the switch work after the helper changed:
+/// macOS ties its entry to the code of the helper that first asked, and a
+/// helper built since is another program under the same id (section 3.4).
+/// Nothing is cleared for a permission that is held.
+fn ask(home: &str, what: Permission) -> Result<Asked, NotAsked> {
+    make_current(home).map_err(|why| NotAsked {
+        why,
+        at: Stopped::NoHelper,
+    })?;
+    let failed = |why: String| NotAsked {
+        why,
+        at: Stopped::Helper,
+    };
+    let (situation, before) = read_all(home, false).map_err(failed)?;
+    // Without a screen the helper reads every permission as not granted
+    // (its grants count only in the owner's desktop session), so nothing
+    // may be cleared on its word: a permission that works would go.
+    if !situation.gui || situation.locked {
+        return Err(NotAsked {
+            why: if situation.gui {
+                "The screen is locked, so macOS cannot ask.".to_string()
+            } else {
+                "The helper is not in your desktop session (Hive was reached over ssh, or another user has the screen), so macOS cannot ask.".to_string()
+            },
+            at: Stopped::NoScreen,
+        });
+    }
+    let held = match what {
+        Permission::Screen => before.screen,
+        Permission::Accessibility => before.accessibility,
+    };
+    if held {
+        return Ok(Asked {
+            seen: before,
+            cleared: Cleared {
+                ok: true,
+                why: String::new(),
+            },
+        });
+    }
+    // Once for each build of the helper, also across restarts of this hub.
+    let cleared = hive_computer::clear_stale_once(&tools(), what, home);
+    // A helper of its own for the question: one that read its grants before
+    // the entry went may not see macOS's answer.
+    let mut helper = HelperDesktop::start(home).map_err(|r| failed(r.message))?;
+    let after = helper.request(what.as_str()).map_err(|r| r.message);
+    helper.stop();
+    let after = after.map_err(failed)?;
+    Ok(Asked {
+        seen: Seen {
+            screen: after.screen,
+            accessibility: after.accessibility,
+            ..before
+        },
+        cleared,
+    })
+}
+
+/// Starts the helper where it is set up and remembers what it said, in
+/// every mode: a check is the owner's press. Some(why) when it could not be
+/// asked; nothing is started, and None is the answer, while the helper is
+/// not ready.
 fn check(store: &Store) -> Option<String> {
     if !hive_computer::supported()
-        || store.computer_use() == ComputerUse::Off
         || hive_computer::inspect(&store.home).state != HelperState::Ready
     {
         return None;
@@ -344,6 +581,7 @@ fn status(store: &Store, failed: Option<String>) -> Value {
             "allow": {},
             "helper": hive_computer::inspect(&store.home),
             "grants": {"screen": null, "accessibility": null},
+            "hive": hive_json(None),
             "checked_at": null,
             "apps": [],
             "projects": [],
@@ -353,9 +591,9 @@ fn status(store: &Store, failed: Option<String>) -> Value {
     let mode = store.computer_use();
     let allow = store.computer_use_allow();
     let mut helper = hive_computer::inspect(&store.home);
-    // What was seen counts while the feature is open and the helper is the
-    // one that was asked.
-    let mut seen = (mode != ComputerUse::Off && helper.state == HelperState::Ready)
+    // What was seen counts while the helper is the one that was asked,
+    // whatever the mode.
+    let mut seen = (helper.state == HelperState::Ready)
         .then(|| remembered(&store.home))
         .flatten();
     if let Some(why) = failed {
@@ -370,14 +608,16 @@ fn status(store: &Store, failed: Option<String>) -> Value {
         }
         seen = None;
     }
-    let (grants, checked_at, running) = match seen {
+    let (grants, hive, checked_at, running) = match seen {
         Some((at, s)) => (
             json!({"screen": s.screen, "accessibility": s.accessibility}),
+            hive_json(s.hive.as_ref()),
             json!(at),
             s.apps,
         ),
         None => (
             json!({"screen": null, "accessibility": null}),
+            hive_json(None),
             Value::Null,
             Vec::new(),
         ),
@@ -413,6 +653,7 @@ fn status(store: &Store, failed: Option<String>) -> Value {
         "allow": allow,
         "helper": helper,
         "grants": grants,
+        "hive": hive,
         "checked_at": checked_at,
         "apps": apps,
         "projects": projects,
@@ -484,23 +725,59 @@ fn icon(w: &mut ResponseWriter, r: &Request) {
     crate::httpx::serve_content(w, r, "icon.png", &png);
 }
 
+/// What macOS grants `hive` itself, as the card reads it: true is the
+/// owner's to switch off, because every agent's shell then holds it too.
+/// Nulls and empty names while it was not read.
+fn hive_json(hive: Option<&Caller>) -> Value {
+    match hive {
+        Some(c) => json!({
+            "screen": c.screen,
+            "accessibility": c.accessibility,
+            "name": c.name,
+            "program": c.program,
+        }),
+        None => json!({"screen": null, "accessibility": null, "name": "", "program": ""}),
+    }
+}
+
 /// Starts the helper, reads its grants and its apps, and ends it. What is
 /// started is what this hub builds: a program somebody put in its place,
 /// with a record that calls it the right one, is not started and reads
 /// `differs` afterwards, so "Granted" on the card is said by Hive's own
 /// helper.
 fn look(home: &str) -> Result<Seen, String> {
-    let mut helper = HelperDesktop::start_verified(home).map_err(|r| r.message)?;
-    let seen = helper
-        .status()
-        .map(|s| Seen {
-            screen: s.screen,
-            accessibility: s.accessibility,
+    read_all(home, true).map(|(_, seen)| seen)
+}
+
+/// What [`look`] reads, with the helper's own words about the session.
+/// With `compared` false the helper is started as it is installed: for a
+/// caller that made it this hub's own a moment ago ([`make_current`]).
+fn read_all(home: &str, compared: bool) -> Result<(hive_computer::Status, Seen), String> {
+    let mut helper = if compared {
+        start_checked(home)
+    } else {
+        HelperDesktop::start(home)
+    }
+    .map_err(|r| r.message)?;
+    let read = helper.status().map_err(|r| r.message).map(|status| {
+        let seen = Seen {
+            screen: status.screen,
+            accessibility: status.accessibility,
             apps: helper.apps().unwrap_or_default(),
-        })
-        .map_err(|r| r.message);
+            hive: None,
+        };
+        (status, seen)
+    });
     helper.stop();
-    seen
+    // The helper was just found to be this hub's own, so it is asked as it
+    // is installed. It answers for the program responsible for this hub.
+    read.map(|(status, seen)| {
+        let seen = Seen {
+            hive: hive_computer::caller_as_installed(home),
+            ..seen
+        };
+        (status, seen)
+    })
 }
 
 /// One app as the card reads it (section 5.1).
@@ -756,13 +1033,34 @@ mod tests {
                 400,
             ),
             ("POST", "/api/v1/computer/request", "{}", &[YES][..], 400),
-            // Off: nothing asks macOS, whatever is asked for.
+            ("GET", "/api/v1/computer/open", "", &[][..], 405),
             (
                 "POST",
-                "/api/v1/computer/request",
+                "/api/v1/computer/open",
                 r#"{"what":"screen"}"#,
+                &[][..],
+                403,
+            ),
+            (
+                "POST",
+                "/api/v1/computer/open",
+                r#"{"what":"screen"}"#,
+                &[YES, ("Origin", "https://example.com")][..],
+                403,
+            ),
+            (
+                "POST",
+                "/api/v1/computer/open",
+                r#"{"what":"screen"}"#,
+                &[YES, ("Host", "hive.example.com")][..],
+                403,
+            ),
+            (
+                "POST",
+                "/api/v1/computer/open",
+                r#"{"what":"microphone"}"#,
                 &[YES][..],
-                409,
+                400,
             ),
             ("POST", "/api/v1/computer/remove", "{}", &[YES][..], 404),
         ] {
@@ -783,6 +1081,526 @@ mod tests {
             )
             .unwrap();
         assert_eq!(events, 0);
+    }
+
+    /// Stand-ins for a test of the owner's press: a helper in `/bin/sh`
+    /// under the store's home, and `tccutil`, `open` and `lsregister` in a
+    /// folder of their own. Nothing of macOS is asked, cleared or opened.
+    ///
+    /// The helper holds a permission when its file under `granted/` is
+    /// there, and reads that when it starts, as the real one does. What
+    /// `request` does to that is the test's (`on_request`), which is how a
+    /// test says whether macOS still had an entry for another build.
+    #[cfg(target_os = "macos")]
+    struct Mac {
+        home: String,
+        dir: tempfile::TempDir,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Mac {
+        /// `on_request`: shell run when the helper is asked to ask macOS;
+        /// `$what` is the permission, `$tools` the stand-ins' folder,
+        /// `$granted` the helper's folder of grants.
+        fn new(home: &str, tccutil: &str, on_request: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let tools = dir.path().display().to_string();
+            let write = |path: &std::path::Path, script: String| {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, script).unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            for (name, body) in [
+                ("tccutil", tccutil),
+                ("open", "exit 0"),
+                ("lsregister", "exit 0"),
+            ] {
+                write(
+                    &dir.path().join(name),
+                    format!(
+                        "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"{name} $*\" >> \"$here/calls.log\"\n{body}\n"
+                    ),
+                );
+            }
+            let paths = hive_computer::paths(home);
+            let script = format!(
+                r##"#!/bin/sh
+tools='{tools}'
+granted="$tools/granted"
+if [ "$1" = caller ]; then
+  echo "helper caller" >> "$tools/calls.log"
+  cat "$tools/caller.json" 2>/dev/null
+  exit 0
+fi
+echo "helper serve" >> "$tools/calls.log"
+screen=false; [ -e "$granted/screen" ] && screen=true
+accessibility=false; [ -e "$granted/accessibility" ] && accessibility=true
+gui=true; [ -e "$tools/no-desktop" ] && gui=false
+locked=false; [ -e "$tools/locked" ] && locked=true
+while IFS= read -r line; do
+  id=${{line#*\"id\":}}; id=${{id%%[,\}}]*}}
+  op=${{line#*\"op\":\"}}; op=${{op%%\"*}}
+  case "$op" in
+    hello) printf '{{"id":%s,"ok":true,"protocol":1,"version":"t","pid":%s,"self_responsible":true,"macos":"15","parent":"hive"}}\n' "$id" "$$" ;;
+    status) printf '{{"id":%s,"ok":true,"screen":%s,"accessibility":%s,"gui":%s,"locked":%s,"secure_input":false,"consent":null}}\n' "$id" "$screen" "$accessibility" "$gui" "$locked" ;;
+    apps) printf '{{"id":%s,"ok":true,"apps":[]}}\n' "$id" ;;
+    request)
+      what=${{line#*\"what\":\"}}; what=${{what%%\"*}}
+      echo "helper request $what" >> "$tools/calls.log"
+      {on_request}
+      printf '{{"id":%s,"ok":true,"screen":%s,"accessibility":%s}}\n' "$id" "$screen" "$accessibility" ;;
+    stop) exit 0 ;;
+  esac
+done
+"##
+            );
+            write(&paths.binary, script.clone());
+            let built = json!({
+                "source": hive_computer::source_hash(),
+                "sha256": hive_computer::desktop::sha256_hex(script.as_bytes()),
+                "built_at": "2026-12-02T10:00:00Z",
+                "toolchain": "test",
+            });
+            std::fs::write(&paths.built, built.to_string()).unwrap();
+            assert_eq!(hive_computer::inspect(home).state, HelperState::Ready);
+            *TEST_TOOLS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Tools {
+                tccutil: dir.path().join("tccutil"),
+                open: dir.path().join("open"),
+                lsregister: dir.path().join("lsregister"),
+            });
+            forget(home);
+            *OPENED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Self {
+                home: home.to_string(),
+                dir,
+            }
+        }
+
+        /// What macOS has on file as the owner's switch for the helper.
+        fn grant(&self, what: &str) {
+            let granted = self.dir.path().join("granted");
+            std::fs::create_dir_all(&granted).unwrap();
+            std::fs::write(granted.join(what), "").unwrap();
+        }
+
+        /// What the helper's `caller` mode prints.
+        fn caller_says(&self, line: &str) {
+            std::fs::write(self.dir.path().join("caller.json"), line).unwrap();
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.path().join("calls.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+
+        fn forget_calls(&self) {
+            let _ = std::fs::remove_file(self.dir.path().join("calls.log"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Mac {
+        fn drop(&mut self) {
+            *TEST_TOOLS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            forget(&self.home);
+        }
+    }
+
+    /// `tccutil` as macOS answers when it removed an entry. It leaves a
+    /// mark, so the helper stand-in can tell an entry that was cleared.
+    #[cfg(target_os = "macos")]
+    const TCCUTIL_CLEARS: &str =
+        ": > \"$here/cleared-$2\"; echo \"Successfully reset $2 approval status for $3\"; exit 0";
+
+    /// macOS as it is: while its entry for another build of the helper is
+    /// there (not cleared), a request changes nothing and nothing is asked.
+    /// Once the entry is gone, macOS asks and the owner switches it on.
+    #[cfg(target_os = "macos")]
+    const MACOS_ASKS_ONLY_AFTER_CLEARING: &str = r#"service=ScreenCapture; [ "$what" = accessibility ] && service=Accessibility
+      if [ -e "$tools/cleared-$service" ]; then mkdir -p "$granted"; : > "$granted/$what"; fi"#;
+
+    #[cfg(target_os = "macos")]
+    fn post(h: &Handler, path: &str, body: &str) -> (u16, crate::server::JsonMap, String) {
+        request(h.clone_for_test(), "POST", path, body, &[YES])
+    }
+
+    /// A second press for the same helper asks again and clears nothing:
+    /// the entry macOS holds by then is that helper's own, and where the
+    /// owner has switched it on, clearing would switch it off again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_entry_is_cleared_once_for_a_helper_build() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        // A macOS that never grants: the helper reads "not granted" at
+        // every press, as it does while Accessibility alone is not enough.
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, "");
+        let h = handler(&store);
+        let reset = "tccutil reset Accessibility dev.hivefleet.hive.computer-use".to_string();
+        let ask = |mac: &Mac| {
+            mac.forget_calls();
+            let (code, body, raw) = post(
+                &h,
+                "/api/v1/computer/request",
+                r#"{"what":"accessibility"}"#,
+            );
+            assert_eq!(code, 200, "{raw}");
+            assert_eq!(body["asked"]["cleared"], true, "{raw}");
+            mac.calls()
+        };
+        let first = ask(&mac);
+        assert!(first.contains(&reset), "{first:?}");
+        let second = ask(&mac);
+        assert!(
+            !second.iter().any(|call| call.starts_with("tccutil")),
+            "cleared a second time: {second:?}"
+        );
+        assert_eq!(
+            second.last().map(String::as_str),
+            Some("helper request accessibility"),
+            "macOS is asked all the same: {second:?}"
+        );
+        // The other permission is its own entry.
+        mac.forget_calls();
+        let (code, _, raw) = post(&h, "/api/v1/computer/request", r#"{"what":"screen"}"#);
+        assert_eq!(code, 200, "{raw}");
+        assert!(
+            mac.calls().contains(
+                &"tccutil reset ScreenCapture dev.hivefleet.hive.computer-use".to_string()
+            ),
+            "{:?}",
+            mac.calls()
+        );
+
+        // What was cleared is on file, not in this hub's memory: a hub
+        // that started again clears nothing either.
+        let note = std::path::Path::new(&store.home).join("computer/cleared.json");
+        let note: Value = serde_json::from_slice(&std::fs::read(note).unwrap()).unwrap();
+        assert_eq!(
+            note["cleared"],
+            json!(["accessibility", "screen"]),
+            "{note}"
+        );
+
+        // Another build of the helper is another program to macOS: the
+        // entry that is on file now is not its own.
+        drop(mac);
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, ": another build");
+        let third = ask(&mac);
+        assert!(third.contains(&reset), "{third:?}");
+    }
+
+    /// With no screen to ask on the helper reads every permission as not
+    /// granted. Clearing on that word would take a working permission away.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nothing_is_cleared_where_macos_cannot_ask() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, "");
+        mac.grant("screen");
+        let h = handler(&store);
+        for (flag, word) in [("no-desktop", "desktop session"), ("locked", "locked")] {
+            std::fs::write(mac.dir.path().join(flag), "").unwrap();
+            mac.forget_calls();
+            let (code, body, raw) = post(
+                &h,
+                "/api/v1/computer/request",
+                r#"{"what":"accessibility"}"#,
+            );
+            assert_eq!(code, 502, "{raw}");
+            assert_eq!(body["error"], "macOS was not asked", "{raw}");
+            assert!(body["why"].as_str().unwrap().contains(word), "{raw}");
+            let fix = body["fix"].as_str().unwrap();
+            assert!(
+                fix.contains("Unlock this Mac") && !fix.contains("System Settings"),
+                "{fix}"
+            );
+            assert_eq!(
+                mac.calls(),
+                ["helper serve", "helper caller"],
+                "{flag}: something was cleared or asked"
+            );
+            std::fs::remove_file(mac.dir.path().join(flag)).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stale_entry_of_macos_is_cleared_before_the_helper_asks() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, MACOS_ASKS_ONLY_AFTER_CLEARING);
+        let h = handler(&store);
+
+        // The mode is Off, as on a Mac where nothing was set up yet: the
+        // owner's press works all the same.
+        assert_eq!(store.computer_use(), hive_store::ComputerUse::Off);
+        let (code, body, raw) = post(&h, "/api/v1/computer/request", r#"{"what":"screen"}"#);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(
+            body["asked"],
+            json!({"what": "screen", "cleared": true, "why": ""}),
+            "{raw}"
+        );
+        assert_eq!(
+            mac.calls(),
+            [
+                "helper serve",
+                "helper caller",
+                "tccutil reset ScreenCapture dev.hivefleet.hive.computer-use",
+                "helper serve",
+                "helper request screen",
+            ],
+            "read, cleared, then asked by a helper started afresh"
+        );
+        // The request does not wait for the owner: the helper that asked
+        // read its grants before macOS had an answer.
+        assert_eq!(
+            body["grants"],
+            json!({"screen": false, "accessibility": false}),
+            "{raw}"
+        );
+        assert!(body["checked_at"].is_string(), "{raw}");
+
+        // The owner switched it on; the card's next look sees it, Off or not.
+        let (code, body, raw) = post(&h, "/api/v1/computer/check", "{}");
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["mode"], "off");
+        assert_eq!(
+            body["grants"],
+            json!({"screen": true, "accessibility": false}),
+            "{raw}"
+        );
+        // And a read after it says the same, starting nothing.
+        mac.forget_calls();
+        let (_, body, raw) = request(h.clone_for_test(), "GET", "/api/v1/computer", "", &[]);
+        assert_eq!(body["grants"]["screen"], true, "{raw}");
+        assert!(
+            mac.calls().is_empty(),
+            "a read started something: {:?}",
+            mac.calls()
+        );
+
+        let asked: String = store
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT detail FROM events WHERE action = 'computer.permission.asked'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        assert_eq!(
+            asked,
+            json!({"what": "screen", "ok": true, "cleared": true})
+        );
+    }
+
+    /// What went wrong on 2026-12-02, kept as a test: without the clearing
+    /// the same macOS never asks, whatever the owner switches on.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn without_the_clearing_the_same_macos_never_grants() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        // A tccutil that removes nothing, and says so.
+        let mac = Mac::new(
+            &store.home,
+            "echo \"tccutil: Failed to reset $2 approval status for $3\"; exit 0",
+            MACOS_ASKS_ONLY_AFTER_CLEARING,
+        );
+        let h = handler(&store);
+        let (code, body, raw) = post(&h, "/api/v1/computer/request", r#"{"what":"screen"}"#);
+        assert_eq!(code, 200, "macOS is asked all the same: {raw}");
+        assert_eq!(body["asked"]["cleared"], false, "{raw}");
+        let why = body["asked"]["why"].as_str().unwrap();
+        assert!(why.contains("Failed to reset ScreenCapture"), "{why}");
+        assert!(mac.calls().contains(&"helper request screen".to_string()));
+        let (_, body, raw) = post(&h, "/api/v1/computer/check", "{}");
+        assert_eq!(body["grants"]["screen"], false, "{raw}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_permission_that_is_held_is_neither_cleared_nor_asked_for() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, "");
+        mac.grant("screen");
+        let h = handler(&store);
+        let (code, body, raw) = post(&h, "/api/v1/computer/request", r#"{"what":"screen"}"#);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(
+            body["asked"],
+            json!({"what": "screen", "cleared": true, "why": ""})
+        );
+        assert_eq!(body["grants"]["screen"], true, "{raw}");
+        assert_eq!(
+            mac.calls(),
+            ["helper serve", "helper caller"],
+            "a working permission was touched"
+        );
+
+        // The other one is not held: only its own entries go.
+        mac.forget_calls();
+        let (code, body, raw) = post(
+            &h,
+            "/api/v1/computer/request",
+            r#"{"what":"accessibility"}"#,
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(
+            body["grants"],
+            json!({"screen": true, "accessibility": false}),
+            "{raw}"
+        );
+        let calls = mac.calls();
+        assert!(
+            calls.contains(
+                &"tccutil reset Accessibility dev.hivefleet.hive.computer-use".to_string()
+            ) && !calls.iter().any(|c| c.contains("ScreenCapture")),
+            "{calls:?}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_card_is_told_what_hive_itself_holds() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, "");
+        let h = handler(&store);
+        let none = json!({"screen": null, "accessibility": null, "name": "", "program": ""});
+
+        // Not read by a GET, and not known before a check.
+        let (_, body, raw) = request(h.clone_for_test(), "GET", "/api/v1/computer", "", &[]);
+        assert_eq!(body["hive"], none, "{raw}");
+        assert!(mac.calls().is_empty(), "{:?}", mac.calls());
+
+        mac.caller_says(
+            r#"{"accessibility":false,"responsible":"/Users/owner/.hive/bin/hive","screen":true}"#,
+        );
+        let (code, body, raw) = post(&h, "/api/v1/computer/check", "{}");
+        assert_eq!(code, 200, "{raw}");
+        let holds = json!({
+            "screen": true,
+            "accessibility": false,
+            "name": "hive",
+            "program": "/Users/owner/.hive/bin/hive",
+        });
+        assert_eq!(body["hive"], holds, "{raw}");
+        // It stays on the card: a read serves what the check saw.
+        let (_, body, raw) = request(h.clone_for_test(), "GET", "/api/v1/computer", "", &[]);
+        assert_eq!(body["hive"], holds, "{raw}");
+
+        // A helper that cannot tell says nothing, and the card warns of nothing.
+        mac.caller_says(r#"{"responsible":""}"#);
+        let (_, body, raw) = post(&h, "/api/v1/computer/check", "{}");
+        assert_eq!(body["hive"], none, "{raw}");
+        assert!(body["checked_at"].is_string(), "{raw}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_shows_the_pane_and_asks_macos_nothing() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, "");
+        let h = handler(&store);
+        let (code, body, raw) = post(&h, "/api/v1/computer/open", r#"{"what":"accessibility"}"#);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["supported"], true, "the card's object: {raw}");
+        assert_eq!(
+            mac.calls(),
+            ["open x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
+            "no helper, no tccutil"
+        );
+        // Pressed again at once: the pane is in front already, nothing opens twice.
+        let (code, _, raw) = post(&h, "/api/v1/computer/open", r#"{"what":"accessibility"}"#);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(mac.calls().len(), 1, "{:?}", mac.calls());
+        *OPENED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+        // System Settings that does not open: said, with what to do by hand.
+        std::fs::write(
+            mac.dir.path().join("open"),
+            "#!/bin/sh\necho 'No application knows how to open it' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let (code, body, raw) = post(&h, "/api/v1/computer/open", r#"{"what":"screen"}"#);
+        assert_eq!(code, 502, "{raw}");
+        assert_eq!(body["error"], "System Settings was not opened");
+        assert!(
+            body["fix"]
+                .as_str()
+                .unwrap()
+                .contains("Screen & System Audio Recording"),
+            "{raw}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_helper_that_cannot_ask_is_told_with_what_to_do_by_hand() {
+        let _serial = crate::test_helpers::serial();
+        let store = additions_store(true);
+        // No helper at all: nothing is built in a test, so this is the
+        // "could not be built" answer.
+        let h = handler(&store);
+        let (code, body, raw) = post(&h, "/api/v1/computer/request", r#"{"what":"screen"}"#);
+        assert_eq!(code, 502, "{raw}");
+        assert_eq!(body["error"], "macOS was not asked");
+        // What to do depends on whether this Mac can build the helper.
+        let fix = body["fix"].as_str().unwrap();
+        assert!(
+            fix.contains("xcode-select --install") || fix.contains("hive computer setup"),
+            "{raw}"
+        );
+        assert!(
+            !fix.contains("System Settings"),
+            "no switch helps without a helper: {fix}"
+        );
+
+        // A helper that dies when it is asked to ask.
+        let mac = Mac::new(&store.home, TCCUTIL_CLEARS, "exit 1");
+        let (code, body, raw) = post(
+            &h,
+            "/api/v1/computer/request",
+            r#"{"what":"accessibility"}"#,
+        );
+        assert_eq!(code, 502, "{raw}");
+        assert_eq!(body["error"], "macOS was not asked");
+        let fix = body["fix"].as_str().unwrap();
+        assert!(
+            fix.contains("Privacy & Security, Accessibility")
+                && fix.contains("Hive Computer Use")
+                && fix.contains("Continue"),
+            "{fix}"
+        );
+        assert!(!body["why"].as_str().unwrap().contains('\n'), "{raw}");
+        // Nothing is remembered of a helper that failed.
+        let (_, body, raw) = request(h.clone_for_test(), "GET", "/api/v1/computer", "", &[]);
+        assert_eq!(body["checked_at"], Value::Null, "{raw}");
+        drop(mac);
+    }
+
+    #[test]
+    fn no_test_of_this_crate_reaches_the_real_tools() {
+        let _serial = crate::test_helpers::serial();
+        let named = tools();
+        for tool in [&named.tccutil, &named.open, &named.lsregister] {
+            assert!(
+                tool.starts_with("/nonexistent/"),
+                "a test would run {}",
+                tool.display()
+            );
+        }
     }
 
     #[test]

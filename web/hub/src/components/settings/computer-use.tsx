@@ -1,13 +1,21 @@
 "use client";
 
 // Settings -> Computer use (ADR-048, docs/design/computer-use.md): whether an
-// agent in a session may see and work apps on this Mac, the helper that
-// holds the two macOS permissions, the grants, and the apps picked per
-// project. It reads GET /api/v1/computer, which starts nothing and answers
-// from the hub's last check; POST computer/check asks the helper, once on
-// the card's own when nothing was checked yet and on Check again. The mode
-// and the apps are the settings owner.computer_use and
-// owner.computer_use.allow, saved through the page's one save dialog.
+// agent in a session may see and work apps on this Mac, setting that up on
+// the Mac (the helper and the two macOS permissions it holds), and the apps
+// picked per project. It reads GET /api/v1/computer, which starts nothing
+// and answers from the hub's last check. The mode and the apps are the
+// settings owner.computer_use and owner.computer_use.allow, saved through
+// the page's one save dialog.
+//
+// Setting up is one block and one button, whatever the mode. A press does
+// what is left, in order (computer-state.ts runSetup): build the helper,
+// ask macOS for Screen Recording, look every two seconds until the owner
+// has switched it on in System Settings, then the same for Accessibility.
+// It looks at once when the owner comes back to this window, and stops
+// when the card goes away. One write is in flight at a time. With the mode
+// not Off the card also checks once by itself when the hub has not checked
+// since it started; while Off nothing starts until the owner presses.
 //
 // The apps: each project by its name, its apps as chips with their picture,
 // and a picker (app-picker.tsx) that searches every app the hub lists for
@@ -17,21 +25,19 @@
 // in computer-state.ts so node --test can check them; this file only
 // renders.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangleIcon, CheckIcon, CopyIcon, ListChecksIcon, Loader2Icon, PlusIcon, RefreshCwIcon, RotateCcwIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckCircle2Icon, CheckIcon, CircleDashedIcon, CircleIcon, CopyIcon, ExternalLinkIcon, ListChecksIcon, Loader2Icon, PlusIcon, RefreshCwIcon, RotateCcwIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { showApiError } from "@/components/hive/confirm";
-import { ErrorNotice, Notice } from "@/components/hive/panel";
+import { Disclosure, ErrorNotice, Notice } from "@/components/hive/panel";
 import { ToneBadge } from "@/components/hive/who";
 import { AppIcon, AppPicker } from "@/components/settings/app-picker";
 import { RowMeta, SettingRow, SettingSaveDialog } from "@/components/settings/setting-row";
 import {
   ALLOW_SETTING,
   APPS_HINT,
-  ASK_NOTE,
-  CHECKING,
-  GRANTS,
+  IDLE,
   INTRO,
   MODES,
   MODE_SETTING,
@@ -41,10 +47,13 @@ import {
   NO_PROJECTS_READ,
   NO_PROJECTS_YET,
   OFF_APPS,
+  PERMISSIONS_NOTE,
+  PERMISSIONS_SUMMARY,
   REFUSED_FIX,
   REFUSED_TITLE,
   REMOTE,
-  SETTING_UP,
+  SETUP_HINT,
+  SETUP_TITLE,
   UNSUPPORTED,
   addProject,
   allowChanges,
@@ -55,28 +64,36 @@ import {
   appLabel,
   applyPicks,
   appsNote,
-  askFailedLine,
+  buildTrouble,
   canCheck,
+  canPress,
+  mayPressAgain,
+  cardState,
   cautionLine,
-  checkFailedLine,
   checkFailure,
+  checkTrouble,
   checkedLine,
   consoleBrowser,
-  grantRow,
-  helperView,
+  gaveUpLine,
+  hiveWarning,
   isRemote,
   modeNote,
   modeOf,
   needsFirstCheck,
-  permissionsNote,
+  openLabel,
   projectFace,
   projectsToAdd,
   removeApp,
   removeProject,
   renderAllow,
+  runSetup,
   sameAsSaved,
   saveRefusal,
   saveWarning,
+  setupButton,
+  setupDone,
+  setupLine,
+  setupSteps,
   togglePick,
   unsavedCount,
   unsavedLine,
@@ -86,6 +103,9 @@ import {
   type ComputerApp,
   type ComputerPayload,
   type GrantKind,
+  type SetupNow,
+  type SetupStep,
+  type SetupTrouble,
 } from "@/components/settings/computer-state";
 import { ApiError, errorText, writes, type Setting } from "@/lib/api";
 import { rel } from "@/lib/format";
@@ -226,20 +246,70 @@ function ProjectApps({
   );
 }
 
+// One line of the set-up block: a mark for its state, what it is, and the state in a word.
+function StepLine({ step }: { step: SetupStep }) {
+  const Mark = step.state === "done" ? CheckCircle2Icon : step.state === "now" ? Loader2Icon : step.state === "stuck" ? AlertTriangleIcon : step.state === "unknown" ? CircleDashedIcon : CircleIcon;
+  const ink = step.state === "done" ? "text-ok" : step.state === "now" ? "animate-spin text-info" : step.state === "stuck" ? (step.tone === "bad" ? "text-bad" : "text-warn") : "text-muted-foreground/70";
+  return (
+    <li className="flex min-w-0 items-start gap-2.5 px-3 py-2.5" data-step={step.key} data-state={step.state}>
+      <Mark className={cn("mt-0.5 size-4 shrink-0", ink)} aria-hidden />
+      <div className="grid min-w-0 flex-1 gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-sm font-medium text-foreground">{step.title}</span>
+          {step.purpose ? <span className="text-[13px] text-muted-foreground">{step.purpose}</span> : null}
+          <ToneBadge tone={step.tone}>{step.status}</ToneBadge>
+        </div>
+        {step.note ? <p className="max-w-2xl text-[13px] leading-snug text-muted-foreground anywhere">{step.note}</p> : null}
+        {step.command ? <CopyCommand command={step.command} /> : null}
+      </div>
+    </li>
+  );
+}
+
 // The card's own check went wrong, or saw nothing, since this page was
 // loaded: it is not sent again when the card comes back (the section picker
 // and the search unmount it), because each one starts the helper for up to
 // 20 seconds. A check that lands clears it, and so does a reload of the page.
 let ownCheckFailed = false;
 
+// The writes of the set-up leave one after another, never two at once: each
+// starts the helper on the Mac, and an answer must not be overtaken by an
+// older one. Shared by the card wherever it is mounted.
+let lane: Promise<unknown> = Promise.resolve();
+function inTurn<T>(write: () => Promise<T>): Promise<T> {
+  const mine = lane.then(write, write);
+  lane = mine.catch(() => undefined);
+  return mine;
+}
+
+// One press of the button while it runs: `alive` goes false when the card
+// leaves the page or the button is pressed again, `wake` cuts the pause
+// between two looks short, `waiting` is when it became the owner's turn in
+// System Settings (0 before that): the only time the button can be pressed
+// again.
+interface Press {
+  alive: boolean;
+  wake: (() => void) | null;
+  waiting: number;
+}
+
 export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; settings: Setting[] }) {
   const q = useApi<ComputerPayload>("computer", { refresh: 60000 });
   const now = useNow();
-  // What Set up, Ask macOS or a check answered: the same object, newer than the last read.
+  // What a write of the set-up answered: the same object, newer than the last read.
   const [answered, setAnswered] = useState<{ data: ComputerPayload; at: number } | null>(null);
-  const [busy, setBusy] = useState<"" | "setup" | "check" | GrantKind>("");
-  // The line under the permission rows when a check or Ask macOS could not reach the helper.
-  const [checkFailed, setCheckFailed] = useState("");
+  // What is happening on the Mac right now, for the three lines and the line under them.
+  const [doing, setDoing] = useState<SetupNow>(IDLE);
+  // The button's word when it was pressed: it stays when a press has nothing known to name the button by.
+  const [pressed, setPressed] = useState("");
+  // What stopped a press or a check, said in the block until the next one.
+  const [trouble, setTrouble] = useState<SetupTrouble | null>(null);
+  // The permission the card stopped waiting for after five minutes.
+  const [gaveUp, setGaveUp] = useState<GrantKind | null>(null);
+  // The hub could not clear macOS's old entry for the helper before asking: said until the next press of the button.
+  const [uncleared, setUncleared] = useState("");
+  // The pane of System Settings being opened.
+  const [opening, setOpening] = useState<"" | GrantKind>("");
   // The save dialog of the apps is open: the saved list it was opened over, null while closed. It saves the draft as it stands when Save is pressed in it, not as it stood when it opened.
   const [saving, setSaving] = useState<string | null>(null);
   const [draft, setDraft] = useState<AllowDraft | null>(null);
@@ -255,48 +325,171 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
   const block = useRef<HTMLElement>(null);
   const browser = useSyncExternalStore(never, readBrowser, () => "");
 
-  const d = answered && answered.at >= q.updatedAt ? answered.data : q.data;
+  const d = cardState(q.data, q.updatedAt, answered);
   const reload = q.reload;
 
-  // Reading the card starts nothing on the Mac. A hub that has not asked the
-  // helper since it started says so (checked_at: null), and the card then
-  // asks once: one POST for as long as this card is on the page, whatever
-  // it answers. After that it is the owner's Check again.
-  const first = useRef(false);
   const shown = useRef(true);
+  // The press that is running, if any.
+  const press = useRef<Press | null>(null);
+  // The owner was sent to System Settings to switch something off: look once when they are back.
+  const lookWhenBack = useRef(false);
+  // When coming back to the window last cut a pause short: focus and visibility both tell of one return.
+  const cameBack = useRef(0);
+  const take = (data: ComputerPayload) => {
+    setAnswered({ data, at: Date.now() });
+    if (data.checked_at) ownCheckFailed = false;
+  };
+
+  // Check: Hive starts the helper and reads what macOS grants it, and what
+  // it grants hive itself. In a console that may not change settings, and
+  // without a helper of this build, there is nothing to ask, so the card
+  // is read again. `own` is the card's one check of its own.
+  const look = async (own = false) => {
+    if (press.current || doing.doing) return;
+    setTrouble(null);
+    setGaveUp(null);
+    setDoing({ doing: "checking", what: null });
+    try {
+      if (canEdit && canCheck(d)) {
+        const data = await inTurn(writes.computerCheck);
+        if (own) ownCheckFailed = !data.checked_at;
+        if (!shown.current) return;
+        // A check that could not start the helper says why in the helper's place, this once: said, not shown as the helper's state.
+        const why = checkFailure(d, data);
+        if (why) setTrouble(checkTrouble(why, d));
+        else take(data);
+        // The cache holds what was seen, so coming back to the page does not ask again.
+        void reload();
+      } else await reload();
+    } catch (e) {
+      if (own) ownCheckFailed = true;
+      if (shown.current) setTrouble(checkTrouble(errorText(e).error, d));
+    } finally {
+      if (shown.current) setDoing(IDLE);
+    }
+  };
+
+  // The one button: what is left of the set-up, in order (computer-state.ts runSetup).
+  const setUp = async (word: string) => {
+    const old = press.current;
+    if (!d || !canPress(doing) || (old && !mayPressAgain(old.waiting, Date.now()))) return;
+    // Pressed again while the card waits for the owner: that wait ends here and the press starts over.
+    if (old) {
+      old.alive = false;
+      old.wake?.();
+    }
+    const mine: Press = { alive: true, wake: null, waiting: 0 };
+    press.current = mine;
+    setPressed(word);
+    setTrouble(null);
+    setGaveUp(null);
+    setUncleared("");
+    const end = await runSetup(d, {
+      setup: () => inTurn(writes.computerSetup),
+      check: () => inTurn(writes.computerCheck),
+      request: (what) => inTurn(() => writes.computerRequest(what)),
+      // Two seconds, or until the owner is back in this window.
+      sleep: (ms) =>
+        new Promise<void>((ok) => {
+          const id = setTimeout(() => mine.wake?.(), ms);
+          mine.wake = () => {
+            clearTimeout(id);
+            mine.wake = null;
+            ok();
+          };
+        }),
+      clock: () => Date.now(),
+      alive: () => mine.alive,
+      say: (now) => {
+        mine.waiting = now.doing === "waiting" ? mine.waiting || Date.now() : 0;
+        setDoing(now);
+      },
+      warn: setUncleared,
+      take,
+    });
+    if (press.current === mine) press.current = null;
+    if (end.end === "gone") return;
+    setDoing(IDLE);
+    setPressed("");
+    if (end.end === "stopped") setTrouble(end.trouble);
+    if (end.end === "gave_up") setGaveUp(end.what);
+    // Everything is on, so the switch stayed on: the advice for when it does not is over.
+    if (end.end === "done") setUncleared("");
+    void reload();
+  };
+
+  // That pane of System Settings, with no new question from macOS.
+  const openPane = async (what: GrantKind, thenLook = false) => {
+    setOpening(what);
+    try {
+      const data = await inTurn(() => writes.computerOpen(what));
+      if (!shown.current) return;
+      take(data);
+      if (thenLook) lookWhenBack.current = true;
+    } catch (e) {
+      showApiError(e, "Hive couldn't open System Settings. Open it yourself, under Privacy & Security.");
+    } finally {
+      if (shown.current) setOpening("");
+    }
+  };
+
+  // The newest of the above for the two effects below, which are set up once.
+  const act = useRef({ look });
+  useEffect(() => {
+    act.current = { look };
+  });
+
+  // The card leaves the page: the press ends, and nothing more is sent or said.
   useEffect(() => {
     shown.current = true;
     return () => {
       shown.current = false;
+      const mine = press.current;
+      press.current = null;
+      if (mine) {
+        mine.alive = false;
+        mine.wake?.();
+      }
     };
   }, []);
-  const wantsFirst = canEdit && !busy && needsFirstCheck(d);
+
+  // The owner comes back from System Settings: look at once. Timers in a
+  // window that is not in front are slowed down, so the two seconds alone
+  // would not do.
+  useEffect(() => {
+    const back = () => {
+      if (document.hidden) return;
+      if (press.current) {
+        // One look per return: each one starts the helper.
+        if (Date.now() - cameBack.current < 1000) return;
+        cameBack.current = Date.now();
+        press.current.wake?.();
+      } else if (lookWhenBack.current) {
+        lookWhenBack.current = false;
+        void act.current.look();
+      }
+    };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, []);
+
+  // Reading the card starts nothing on the Mac. A hub that has not asked the
+  // helper since it started says so (checked_at: null), and with the mode
+  // not Off the card then asks once: one POST for as long as this card is
+  // on the page, whatever it answers. After that it is the owner's Check.
+  const first = useRef(false);
+  const wantsFirst = canEdit && !doing.doing && needsFirstCheck(d);
   useEffect(() => {
     if (!wantsFirst || first.current || ownCheckFailed) return;
     // Set before the write leaves, and never cleared: a second run of this
     // effect (React runs it twice in development) sends nothing.
     first.current = true;
-    setBusy("check");
-    writes
-      .computerCheck()
-      .then((data) => {
-        ownCheckFailed = !data.checked_at;
-        if (!shown.current) return;
-        setAnswered({ data, at: Date.now() });
-        setCheckFailed(checkFailedLine(checkFailure(d, data)));
-        // The cache holds what was seen, so coming back to the page does not ask again.
-        void reload();
-      })
-      .catch((e: unknown) => {
-        ownCheckFailed = true;
-        if (shown.current) setCheckFailed(checkFailedLine(errorText(e).error));
-      })
-      .finally(() => {
-        if (shown.current) setBusy("");
-      });
-    // `d` is read once, when the check leaves: it is what the check is compared with.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantsFirst, reload]);
+    void act.current.look(true);
+  }, [wantsFirst]);
 
   // Through the team's address the hub refuses the card (403): say where it is set up, not that Hive is out of reach.
   if (isRemote(q.status))
@@ -319,7 +512,6 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
     );
 
   const mode = modeOf(d.mode);
-  const helper = helperView(d.helper);
   const apps = d.apps ?? [];
   const saved = allowEntries(d.allow);
   const savedValue = renderAllow(saved);
@@ -368,50 +560,27 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
   const modeRow = row(MODE_SETTING);
   const allowRow = row(ALLOW_SETTING);
 
-  const run = async (what: "setup" | GrantKind) => {
-    setBusy(what);
-    try {
-      const data = what === "setup" ? await writes.computerSetup() : await writes.computerRequest(what);
-      setAnswered({ data, at: Date.now() });
-      // Ask macOS that could not start the helper: the hub says why in the
-      // helper's place, this once. Say it under the rows and read the card
-      // again, so the helper's own block says what the helper is.
-      const why = what === "setup" ? "" : checkFailure(d, data);
-      setCheckFailed(askFailedLine(why));
-      if (why) await q.reload();
-    } catch (e) {
-      showApiError(e, what === "setup" ? "Hive couldn't set up the helper. Try again." : "Hive couldn't ask macOS. Try again.");
-    } finally {
-      setBusy("");
-    }
-  };
-  // Check again: Hive starts the helper and asks it what macOS granted and
-  // which apps are open. While it may not start the helper (Off, or no
-  // helper of this build), and in a console that may not change settings,
-  // there is nothing to ask, so the card is read again.
-  const check = async () => {
-    setBusy("check");
-    try {
-      let failed = "";
-      if (canEdit && canCheck(d)) {
-        const data = await writes.computerCheck();
-        setAnswered({ data, at: Date.now() });
-        failed = checkFailedLine(checkFailure(d, data));
-        if (data.checked_at) ownCheckFailed = false;
-      }
-      setCheckFailed(failed);
-      await q.reload();
-    } catch (e) {
-      showApiError(e, "Hive couldn't check the permissions. Try again.");
-    } finally {
-      setBusy("");
-    }
-  };
-  const checking = busy === "check";
-  const asking = GRANTS.some((g) => grantRow(d, g.what).canAsk);
+  const busy = doing.doing !== "";
+  const checking = doing.doing === "checking";
+  const waiting = doing.doing === "waiting" ? doing.what : null;
+  const steps = setupSteps(d, doing);
+  // Nothing left: the block is one line.
+  const done = setupDone(d);
+  // The one button, in a console that may set up; Check where there is a helper and nothing known to go on with.
+  const word = canEdit ? setupButton(d) || pressed : "";
+  const offerCheck = !word && canCheck(d);
+  const line = setupLine(doing) || (gaveUp ? gaveUpLine(gaveUp) : "");
+  // Why the last press or check stopped, or why the build failed before this page was opened.
+  const problem = trouble ?? (busy ? null : buildTrouble(d));
+  const hive = hiveWarning(d);
   const lastChecked = checkedLine(d.checked_at, d.checked_at ? rel(d.checked_at, now) : "");
-  const permissions = permissionsNote(d);
   const noApps = appsNote(d, checking);
+  const checkButton = (
+    <Button type="button" variant={done ? "outline" : "default"} size="sm" disabled={busy} onClick={() => void look()} data-check>
+      {checking ? <Loader2Icon className="animate-spin" aria-hidden /> : <RefreshCwIcon aria-hidden />}
+      Check
+    </Button>
+  );
 
   return (
     <div className="grid min-w-0 gap-4">
@@ -420,86 +589,117 @@ export function ComputerUseCard({ canEdit, settings }: { canEdit: boolean; setti
           <p className={hint}>{INTRO}</p>
         </div>
 
-        {/* The mode is a setting like any other: the page's own row, its Save and its confirm. */}
-        {modeRow ? <SettingRow s={modeRow} canEdit={canEdit} labels={MODE_LABELS} note={modeNote} /> : null}
-
-        <section className={blockClass} aria-label="Helper">
-          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start md:gap-x-8">
-            <div className="flex min-w-0 flex-col gap-1">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <h3 className={heading}>Helper</h3>
-                <ToneBadge tone={helper.tone}>{helper.status}</ToneBadge>
+        {/* Setting up on this Mac: the helper and the two permissions, one button. It does not wait for the mode. */}
+        <section className={blockClass} aria-label={SETUP_TITLE} data-setup={done ? "done" : "open"}>
+          {done ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <CheckCircle2Icon className="size-4 shrink-0 text-ok" aria-hidden />
+                <h3 className={heading}>{SETUP_TITLE}</h3>
+                <span className="sr-only">Done</span>
               </div>
-              <p className={hint}>{helper.detail}</p>
-            </div>
-            {helper.action && canEdit ? (
-              <Button type="button" size="sm" variant={d.helper?.state === "missing" ? "default" : "outline"} disabled={!!busy} onClick={() => void run("setup")} className="md:justify-self-end">
-                {busy === "setup" ? <Loader2Icon className="animate-spin" aria-hidden /> : null}
-                {helper.action}
-              </Button>
-            ) : null}
-          </div>
-          {busy === "setup" ? (
-            <p className={hint} role="status">
-              {SETTING_UP}
-            </p>
-          ) : null}
-          {helper.command ? <CopyCommand command={helper.command} /> : null}
-        </section>
-
-        <section className={blockClass} aria-label="macOS permissions">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h3 className={cn(heading, "min-w-0 flex-1")}>macOS permissions</h3>
-            {lastChecked && !checking ? (
-              <span className="text-xs text-muted-foreground" title={d.checked_at ?? undefined} data-checked>
-                {lastChecked}
+              {/* The time moves by itself, so it is not a live region; that a check runs is said in one beside it. */}
+              {lastChecked && !checking ? (
+                <span className="text-xs text-muted-foreground" title={d.checked_at ?? undefined} data-checked>
+                  {lastChecked}
+                </span>
+              ) : null}
+              <span className="text-xs text-muted-foreground" role="status">
+                {checking ? "Checking…" : ""}
               </span>
-            ) : null}
-            <Button type="button" variant="outline" size="sm" disabled={!!busy} onClick={() => void check()}>
-              {checking ? <Loader2Icon className="animate-spin" aria-hidden /> : <RefreshCwIcon aria-hidden />}
-              Check again
-            </Button>
-          </div>
-          <ul className="grid min-w-0 divide-y rounded-lg border" role="list">
-            {GRANTS.map((g) => {
-              const v = grantRow(d, g.what, checking, !!checkFailed);
-              return (
-                <li key={g.what} className="grid min-w-0 gap-2 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-x-4">
-                  <div className="grid min-w-0 gap-0.5">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium text-foreground">{g.title}</span>
-                      <span className="text-[13px] text-muted-foreground">{g.purpose}</span>
-                      <ToneBadge tone={v.tone}>{v.status}</ToneBadge>
-                    </div>
-                    {v.note ? <p className="text-[13px] leading-snug text-muted-foreground">{v.note}</p> : null}
-                  </div>
-                  {v.canAsk && canEdit ? (
-                    <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => void run(g.what)} aria-label={"Ask macOS for " + g.title}>
-                      {busy === g.what ? <Loader2Icon className="animate-spin" aria-hidden /> : null}
-                      Ask macOS
+              {checkButton}
+            </div>
+          ) : (
+            <>
+              <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start md:gap-x-8">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <h3 className={heading}>{SETUP_TITLE}</h3>
+                  <p className={hint}>{SETUP_HINT}</p>
+                </div>
+                {word ? (
+                  <Button type="button" size="sm" disabled={!canPress(doing)} onClick={() => void setUp(word)} className="justify-self-start md:justify-self-end" data-set-up>
+                    {canPress(doing) ? null : <Loader2Icon className="animate-spin" aria-hidden />}
+                    {word}
+                  </Button>
+                ) : offerCheck ? (
+                  <div className="justify-self-start md:justify-self-end">{checkButton}</div>
+                ) : null}
+              </div>
+              <div className="grid min-w-0">
+                <ol className="grid min-w-0 divide-y rounded-lg border" role="list">
+                  {steps.map((step) => (
+                    <StepLine key={step.key} step={step} />
+                  ))}
+                </ol>
+                {/* What is happening on the Mac, in one line; it stays in the page so a screen reader hears it change. */}
+                <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2", line && "mt-3")}>
+                  <p className={cn(hint, "min-w-0 flex-1 basis-64")} role="status" data-setup-line>
+                    {line}
+                  </p>
+                  {waiting && canEdit ? (
+                    <Button type="button" variant="outline" size="sm" disabled={!!opening} onClick={() => void openPane(waiting)} data-open-settings>
+                      {opening === waiting ? <Loader2Icon className="animate-spin" aria-hidden /> : <ExternalLinkIcon aria-hidden />}
+                      {openLabel(waiting)}
                     </Button>
                   ) : null}
-                </li>
-              );
-            })}
-          </ul>
-          {checking ? (
-            <p className={hint} role="status">
-              {CHECKING}
-            </p>
-          ) : checkFailed ? (
-            <p className={hint} role="alert" data-check-failed>
-              {checkFailed}
-            </p>
+                </div>
+                {/* macOS kept its old entry for the helper: the switch may not stay on, and what to do then. */}
+                {uncleared ? (
+                  <Notice tone="warn" className="mt-3">
+                    <span className="block text-pretty" data-uncleared>
+                      {uncleared}
+                    </span>
+                  </Notice>
+                ) : null}
+              </div>
+            </>
+          )}
+          {/* Why a press or a check stopped: what happened, why, and what to do by hand. */}
+          {problem ? (
+            <div role="alert" className="min-w-0" data-setup-trouble>
+              <Notice tone="bad">
+                <span className="block font-medium">{problem.title}</span>
+                {problem.why ? <span className="block">{problem.why}</span> : null}
+                {problem.fix ? <span className="block text-pretty text-muted-foreground">{problem.fix}</span> : null}
+              </Notice>
+            </div>
           ) : null}
-          {asking ? <p className={hint}>{ASK_NOTE}</p> : null}
-          {/* What the two permissions are given to, and how to take them away: shown once a helper can hold them, also while Off. */}
-          {permissions ? (
+          {/* macOS grants a permission to the program that runs the agents itself: every agent's shell has it, around this card's rules. */}
+          {hive ? (
             <Notice tone="warn">
-              <span data-permissions-note>{permissions}</span>
+              <div className="grid min-w-0 gap-2.5" data-hive-holds>
+                <div className="grid min-w-0 gap-0.5">
+                  <span className="font-medium">{hive.title}</span>
+                  <span className="text-pretty">{hive.body}</span>
+                  {hive.program ? <span className="font-mono text-xs text-muted-foreground anywhere">{hive.program}</span> : null}
+                </div>
+                {canEdit ? (
+                  <div className="flex min-w-0 flex-wrap gap-2">
+                    {hive.kinds.map((what) => (
+                      <Button key={what} type="button" variant="outline" size="sm" disabled={!!opening} onClick={() => void openPane(what, true)} data-open-hive={what}>
+                        {opening === what ? <Loader2Icon className="animate-spin" aria-hidden /> : <ExternalLinkIcon aria-hidden />}
+                        {openLabel(what, hive.kinds.length === 1)}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </Notice>
           ) : null}
+          {/* What the two permissions are given to, and how to take them away: there before they are granted and after, also while Off. */}
+          <Disclosure summary={PERMISSIONS_SUMMARY}>
+            <div className="grid min-w-0 gap-2">
+              {/* Why there is a helper is said over the three lines; once they are folded away it is kept here. */}
+              {done ? <p className={hint}>{SETUP_HINT}</p> : null}
+              <p className={hint} data-permissions-note>
+                {PERMISSIONS_NOTE}
+              </p>
+            </div>
+          </Disclosure>
         </section>
+
+        {/* The mode is a setting like any other: the page's own row, its Save and its confirm. */}
+        {modeRow ? <SettingRow s={modeRow} canEdit={canEdit} labels={MODE_LABELS} note={modeNote} /> : null}
 
         <section className={blockClass} aria-label={settingLabel(ALLOW_SETTING)} ref={block} tabIndex={-1}>
           <div className="flex min-w-0 flex-col gap-1">

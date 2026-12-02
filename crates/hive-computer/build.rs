@@ -1,6 +1,7 @@
 //! Puts the helper's sources inside the crate: `helper/Sources/*.swift` and
 //! `helper/Info.plist` become string constants in
-//! `$OUT_DIR/helper_sources.rs`, which `src/helper.rs` includes. `hive`
+//! `$OUT_DIR/helper_sources.rs`, which `src/helper.rs` includes, and
+//! `helper/AppIcon.icns` is copied beside it for `include_bytes!`. `hive`
 //! builds the helper from these on the owner's machine, so a `hive` binary
 //! needs no checkout beside it.
 //!
@@ -35,6 +36,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=helper/Sources");
     println!("cargo:rerun-if-changed=helper/Info.plist");
+    println!("cargo:rerun-if-changed=helper/AppIcon.icns");
 
     let mut names: Vec<String> = fs::read_dir(&sources)
         .unwrap_or_else(|e| panic!("reading {}: {e}", sources.display()))
@@ -81,6 +83,20 @@ fn main() {
         "/// The helper's `Contents/Info.plist`.\npub const INFO_PLIST: &str = {plist:?};"
     )
     .expect("writing to a string");
+
+    // The app's icon (helper/icon.sh makes it from Hive's own). It is part
+    // of what is signed, so it is carried as the bytes that were committed.
+    let icon_path = helper.join("AppIcon.icns");
+    let icon =
+        fs::read(&icon_path).unwrap_or_else(|e| panic!("reading {}: {e}", icon_path.display()));
+    assert!(
+        icon.starts_with(b"icns"),
+        "{} is not an icon file: run helper/icon.sh",
+        icon_path.display()
+    );
+    let icon_target = out_dir.join("AppIcon.icns");
+    fs::write(&icon_target, icon)
+        .unwrap_or_else(|e| panic!("writing {}: {e}", icon_target.display()));
 
     let target = out_dir.join("helper_sources.rs");
     fs::write(&target, out).unwrap_or_else(|e| panic!("writing {}: {e}", target.display()));
