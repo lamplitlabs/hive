@@ -35,6 +35,13 @@
 # the signature is ad hoc, and macOS asks whoever downloads the app to allow
 # it under System Settings > Privacy & Security.
 #
+# It ends with 75 when Apple took the image to notarize and had not
+# answered when the wait ended (apps/macos/scripts/notarize.sh): the app is
+# built and signed, Apple has said neither yes nor no, and the same command
+# is worth running again on a day Apple answers sooner. Every other failure
+# ends with 1. NOTARY_ID_FILE=<path> gets the id Apple knows the image by,
+# as notarize.sh says.
+#
 # Needs a Mac with Xcode. It runs no cargo: the programs come out of the
 # archives. It writes in apps/macos/build, in <out> and in a temporary
 # folder it removes.
@@ -217,9 +224,20 @@ esac
 
 say "== Hive.app $version"
 # build.sh says what it does on stderr and prints the app's path on stdout.
+built=0
 APP_VERSION="$version" HIVE_BIN="$work/hive" HIVE_HAND_BIN="$work/hive-hand" \
-  "$here/scripts/build.sh" --universal --dmg > /dev/null \
-  || fail "build.sh did not build the app (its own lines above say why)"
+  "$here/scripts/build.sh" --universal --dmg > /dev/null || built=$?
+case "$built" in
+  0) ;;
+  75)
+    # The app is built and signed. Apple has the image and has said
+    # neither yes nor no, so there is no Hive.dmg to hand over yet, and
+    # nothing Apple found in this one to look for.
+    say "release.sh: Hive.app $version is built and signed, and Apple had not answered when the wait ended, so there is no notarized Hive.dmg (the lines above name the image Apple has and how to ask about it). Apple had said neither yes nor no by then: run this again when Apple answers sooner."
+    exit 75
+    ;;
+  *) fail "build.sh did not finish (its own lines above say why)" ;;
+esac
 dmg="$here/build/Hive.dmg"
 [ -s "$dmg" ] || fail "build.sh ended without leaving $dmg"
 

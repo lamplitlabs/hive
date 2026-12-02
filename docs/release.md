@@ -537,7 +537,10 @@ tests, builds the app, and then runs `release.sh` with the macOS archives
 of the newest published release, on the same kind of runner. A change
 that breaks the app there is seen before a release depends on it. It
 signs ad hoc: signing with a certificate and notarizing are tried by a
-release alone.
+release alone. What a release does when Apple is slow, or says no, is
+tried there all the same: the check runs `release.sh` twice more with a
+stand-in for Apple's notary service
+(`scripts/tests/mac-notarize-test.sh --release`), which sends nothing.
 
 **Signed, or not.** macOS opens a downloaded app without complaint only
 when the app is signed with a Developer ID Application certificate and
@@ -554,11 +557,14 @@ Actions secrets are set:
 
 - **With all five**, the job puts the certificate in a keychain it makes
   for itself and removes at its end, signs the app and the disk image,
-  sends the image to Apple and waits up to 30 minutes for the answer
+  sends the image to Apple and waits up to 2 hours for the answer
   (`NOTARY_TIMEOUT`), and attaches Apple's ticket to the image. The job
   fails when the certificate is no Developer ID Application certificate,
-  or when Apple gives no ticket. The release notes then say that the app
-  is signed with a Developer ID and notarized.
+  when Apple turns the image down, or when Apple has not answered by
+  then, and says which
+  ([When Apple does not answer](#when-apple-does-not-answer)). The
+  release notes then say that the app is signed with a Developer ID and
+  notarized.
 - **With none**, the job says so in a notice and signs ad hoc: a
   signature with no certificate behind it. The release goes out all the
   same. macOS will not open that app the first time. Whoever downloads it
@@ -628,7 +634,9 @@ done once, by whoever holds the Apple developer account:
 6. **Cut a release**, or build the newest tag again
    (`gh workflow run release.yml -f tag=vX.Y.Z`). The job `app` prints
    `Signing as Developer ID Application: …`, and the release notes say
-   that the app is notarized.
+   that the app is notarized. When the job fails with **Apple has not
+   answered**, the five secrets are right and Apple is slow:
+   [When Apple does not answer](#when-apple-does-not-answer).
 7. **Check it** on a Mac:
 
    ```sh
@@ -662,6 +670,61 @@ SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=hive \
 On Apple silicon the script asks the Intel `hive` for its version too,
 which needs Rosetta. Without Rosetta it says that it could not ask, and
 goes on with the answer of the other one.
+
+### When Apple does not answer
+
+The job sends the signed disk image to Apple's notary service and waits
+up to 2 hours for the answer. Apple's documentation says the check
+usually takes less than an hour. When the wait ends with no answer, the
+job fails, the release is not published, and the run's page says **Apple
+has not answered**.
+
+Apple has then said neither yes nor no about the app, and the five
+secrets work. The certificate signed the app, and Apple took the image
+with the notary key: a key Apple does not know is refused before
+anything is sent. Apple goes on checking the image without the job.
+
+`apps/macos/scripts/notarize.sh` does this step, and tells three endings
+apart. `build.sh` and `release.sh` end the way it does:
+
+| It ends with | What happened | What to do |
+| --- | --- | --- |
+| 0 | Apple accepted the image, and its ticket is attached | nothing |
+| 75 | Apple took the image and had not answered when the wait ended | build the tag again later |
+| 1 | Apple turned the image down, and its reasons are printed | change what the reasons name, then cut a release |
+| 1 | the image did not reach Apple, and `notarytool` says why | read its lines: a `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID` or `MACOS_NOTARY_ISSUER` that Apple does not know is refused here |
+
+After a 75, the message on the run's page names the id Apple knows the
+image by. Whoever holds the notary key can ask Apple how that image
+stands, and see every image the account has sent:
+
+```sh
+xcrun notarytool info <id> --key AuthKey_XXXXXXXXXX.p8 --key-id <key id> --issuer <issuer id>
+xcrun notarytool history --key AuthKey_XXXXXXXXXX.p8 --key-id <key id> --issuer <issuer id>
+```
+
+`In Progress` means Apple is still checking. Once `info` shows an answer,
+Apple is answering again, and that is a good time to build the tag again
+(`gh workflow run release.yml -f tag=vX.Y.Z`). The new run sends its own
+image and waits for its own answer: the ticket of the first image is of
+no use to it.
+
+The first run that signed with a certificate, for `v0.1.15` on 2026-12-02,
+ended this way. A release waited 30 minutes then, and the wait is 2 hours
+since. Why Apple took longer that day is not known. Apple's status page
+(<https://developer.apple.com/system-status/>, **Developer ID Notary
+Service**) showed no fault that morning. On Apple's developer forums,
+people with a new Developer ID write that their first images stayed
+`In Progress` for more than a day
+([one such thread](https://developer.apple.com/forums/thread/821552),
+[another](https://developer.apple.com/forums/thread/821976)).
+
+A nightly release that ends this way is not published either. Its tag
+stays, with no release behind it, until it is built again: the next
+night's run cuts a new version only when `main` has moved since, and
+leaves the tag that failed as it is
+([The release check](#the-release-check) says when a tag has no
+release). The newest published release stays the one people get.
 
 ### The release check
 
@@ -1162,6 +1225,9 @@ scripts/tests/brew-formula-test.sh (its test),
 .github/workflows/release.yml (what a release carries),
 apps/macos/scripts/release.sh (the Hive.dmg of a release),
 apps/macos/scripts/build.sh (the app: universal, signed, notarized),
+apps/macos/scripts/notarize.sh (what Apple said of the disk image),
+scripts/tests/mac-notarize-test.sh (its test),
+crates/hive/tests/mac_notarize.rs (that test, with the workspace's),
 .github/workflows/mac-app-check.yml (the app built on a pull request),
 scripts/release-check.sh (whether a published release is whole),
 scripts/tests/release-check-test.sh (its test),
