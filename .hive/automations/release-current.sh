@@ -16,10 +16,14 @@
 #   the tap       Formula/hivefleet.rb and Formula/hivefleet-hand.rb in
 #                 lamplitlabs/homebrew-tap must name the latest release,
 #                 with the checksums its SHA256SUMS lists;
-#   main          a tag on main that no release was published for, and
-#                 commits more than 36 hours newer than the latest
-#                 release's tag: the nightly cut-release.yml did not cut
-#                 one (docs/release.md, "How a release is cut").
+#   main          a tag on main that no release was published for (once
+#                 its commit is 3 hours old: before that release.yml may
+#                 still be building it, which takes up to about 2.5 hours
+#                 when Apple's notary service is slow, and the line is an
+#                 ok that says so), and commits more than 36 hours newer
+#                 than the latest release's tag: the nightly
+#                 cut-release.yml did not cut one (docs/release.md, "How a
+#                 release is cut").
 #
 # When the tree has scripts/release-check.sh, the release and the tap are
 # read by `sh scripts/release-check.sh --quick latest`; without it, by this
@@ -54,8 +58,12 @@
 # https://raw.githubusercontent.com/lamplitlabs/homebrew-tap/HEAD; a folder
 # holds Formula/), RELEASE_REPOSITORY, RELEASE_REMOTE (origin),
 # RELEASE_ANY_REMOTE (set: read from a checkout of
-# another remote, or of none, all the same), RELEASE_STALE_HOURS (36) and RELEASE_RETRY_SECONDS (10, the pause before
-# the one retry of a download that failed).
+# another remote, or of none, all the same), RELEASE_STALE_HOURS (36),
+# RELEASE_GRACE_HOURS (3, how long a new tag may wait for its release
+# before it counts as not published), RELEASE_NOW (the time the check
+# reads as now, in seconds since 1970; the clock's by default) and
+# RELEASE_RETRY_SECONDS (10, the pause before the one retry of a download
+# that failed).
 set -u
 
 case "${1:-}" in
@@ -75,6 +83,8 @@ base=${base%/}
 tap=${HIVE_TAP_BASE:-https://raw.githubusercontent.com/lamplitlabs/homebrew-tap/HEAD}
 tap=${tap%/}
 stale_hours=${RELEASE_STALE_HOURS:-36}
+grace_hours=${RELEASE_GRACE_HOURS:-3}
+now=${RELEASE_NOW:-$(date +%s)}
 retry_seconds=${RELEASE_RETRY_SECONDS:-10}
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu"
 CUT="gh workflow run cut-release.yml -f bump=patch"
@@ -82,6 +92,18 @@ TOKEN_STEP="set the secret HOMEBREW_TAP_TOKEN (docs/release.md, \"The Homebrew t
 case "$stale_hours" in
   '' | *[!0-9]*)
     say "RELEASE_STALE_HOURS is not a number of hours: $stale_hours"
+    exit 2
+    ;;
+esac
+case "$grace_hours" in
+  '' | *[!0-9]*)
+    say "RELEASE_GRACE_HOURS is not a number of hours: $grace_hours"
+    exit 2
+    ;;
+esac
+case "$now" in
+  '' | *[!0-9]*)
+    say "RELEASE_NOW is not a time in seconds since 1970: $now"
     exit 2
     ;;
 esac
@@ -386,22 +408,36 @@ fi
 # ---- main ----------------------------------------------------------------------
 
 # A tag on main that is later than the latest release: cut, not published.
+# release.yml builds a tag for up to about 2.5 hours (Apple's notary
+# service is the slow part), so while the tag's commit is younger than
+# the grace period the release may still be building: a note, not red.
 newest_tag=$(git tag --merged HEAD --list 'v[0-9]*' 2> /dev/null |
   grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' |
   sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
 newest_tag=${newest_tag:+v$newest_tag}
+building=
 if [ -n "$tag" ] && [ -n "$newest_tag" ] && later "$newest_tag" "$tag"; then
-  bad "tag $newest_tag: main holds it, but the latest release is $tag, so release.yml did not publish it. Build it: gh workflow run release.yml -f tag=$newest_tag (docs/release.md, \"How a release is cut\")"
-  publish_bad=$newest_tag
+  tag_time=$(git log -1 --format=%ct "refs/tags/$newest_tag^{commit}" 2> /dev/null)
+  age=$((now - ${tag_time:-0}))
+  [ "$age" -lt 0 ] && age=0
+  if [ -n "$tag_time" ] && [ "$age" -lt $((grace_hours * 3600)) ]; then
+    left=$(((grace_hours * 3600 - age + 59) / 60))
+    line ok "tag $newest_tag: main holds it and the latest release is $tag; its commit is $((age / 60)) minutes old, so release.yml may still be building it. It counts as not published $grace_hours hours after its commit, in $left minutes"
+    building=$newest_tag
+  else
+    bad "tag $newest_tag: main holds it, but the latest release is $tag, so release.yml did not publish it. Build it: gh workflow run release.yml -f tag=$newest_tag (docs/release.md, \"How a release is cut\")"
+    publish_bad=$newest_tag
+  fi
 fi
 
 # How long main has moved past the newest release tag it holds: the
-# latest release's, or a later one that was cut and not published (then
-# cut-release.yml did its part, and the build is what is missing).
+# latest release's, or a later one that was cut and not published or is
+# still building (then cut-release.yml did its part, and the build is what
+# is missing or pending).
 since=$tag
 since_commit=$tag_commit
-if [ -n "$publish_bad" ]; then
-  since=$publish_bad
+if [ -n "$publish_bad$building" ]; then
+  since=${publish_bad:-$building}
   since_commit=$(git rev-parse --verify --quiet "refs/tags/$since^{commit}" 2> /dev/null)
 fi
 if [ -z "$since" ]; then
@@ -434,6 +470,10 @@ fi
 echo
 if [ "$wrong" -eq 0 ] && [ "$unknown" -gt 0 ]; then
   say "cannot tell: $unknown of the lines above could not be read. Nothing that was read is wrong; the next run reads again."
+  exit 0
+fi
+if [ "$wrong" -eq 0 ] && [ -n "$building" ]; then
+  say "$tag is whole and the Homebrew tap installs it; the release of $building may still be building, and the next run reads again."
   exit 0
 fi
 if [ "$wrong" -eq 0 ]; then
