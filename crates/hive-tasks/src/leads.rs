@@ -1272,8 +1272,11 @@ pub fn end(s: &hive_store::Store, id: &str, note: &str, author: &str) -> Result<
         stmt.query_map([format!("{}%", lead.source_prefix())], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?
     };
+    // Every sitting gets its try; one that could not be cancelled is said,
+    // never left in the queue without a word.
+    let mut stuck: Vec<String> = Vec::new();
     for job in queued {
-        let _ = hive_board::finish_job(
+        if let Err(e) = hive_board::finish_job(
             s,
             &job,
             author,
@@ -1281,7 +1284,22 @@ pub fn end(s: &hive_store::Store, id: &str, note: &str, author: &str) -> Result<
             &format!("lead {} ended", lead.id),
             "",
             None,
-        );
+        ) {
+            stuck.push(format!("{job} ({e:#})"));
+        }
+    }
+    if !stuck.is_empty() {
+        let first = stuck[0].split(' ').next().unwrap_or_default().to_string();
+        return Err(input(
+            1,
+            format!(
+                "Lead {} has ended, but its queued sitting {} could not be cancelled",
+                lead.id,
+                stuck.join(", ")
+            ),
+            "a sitting left in the queue would still run for the ended lead",
+            format!("hive job finish {first} cancelled"),
+        ));
     }
     Ok(lead)
 }
@@ -1771,6 +1789,55 @@ list: [a, 'b c', 2]\nnested:\n  one: 1\n  deep:\n    - x\n    - y\n---\nBody {sl
         assert_eq!(e.status, "ended");
         assert!(resume(&s, &l.id, hive_store::HUMAN_AGENT).is_err());
         assert_eq!(list(&s, "demo", "ended").unwrap().len(), 1);
+    }
+
+    fn queue_sitting(s: &hive_store::Store, l: &Lead, id: &str) {
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO jobs (id, project, kind, title, source, status, created_at) VALUES (?, 'demo', 'lead', 'Sit', ?, 'queued', ?)",
+                params![id, l.source("20260101T000000Z"), s.now()],
+            )
+            .unwrap();
+    }
+
+    fn job_status(s: &hive_store::Store, id: &str) -> String {
+        s.conn()
+            .unwrap()
+            .query_row("SELECT status FROM jobs WHERE id = ?", [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn end_cancels_queued_sittings() {
+        let s = store();
+        let l = seat(&s, "docs");
+        queue_sitting(&s, &l, "J-1");
+        let e = end(&s, &l.id, "", hive_store::HUMAN_AGENT).unwrap();
+        assert_eq!(e.status, "ended");
+        assert_eq!(job_status(&s, "J-1"), "cancelled");
+    }
+
+    #[test]
+    fn end_says_when_a_queued_sitting_could_not_be_cancelled() {
+        let s = store();
+        let l = seat(&s, "docs");
+        queue_sitting(&s, &l, "J-1");
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_cancel BEFORE UPDATE OF status ON jobs \
+                 WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, 'jobs table is locked'); END;",
+            )
+            .unwrap();
+        let err = end(&s, &l.id, "", hive_store::HUMAN_AGENT)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("could not be cancelled"), "{err}");
+        assert!(err.contains("J-1"), "{err}");
+        // The lead itself has ended; only the sitting is left to cancel.
+        assert_eq!(get(&s, &l.id).unwrap().status, "ended");
+        assert_eq!(job_status(&s, "J-1"), "queued");
     }
 
     #[test]
