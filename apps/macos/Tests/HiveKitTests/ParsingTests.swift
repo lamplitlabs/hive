@@ -464,6 +464,25 @@ import Testing
         #expect(missing.status == 127)
     }
 
+    /// Every worker of the global queues busy elsewhere, as on a loaded CI
+    /// machine running the suites in parallel: the output is still read.
+    @Test func outputIsReadWhileTheGlobalQueuesAreBusy() {
+        let release = DispatchSemaphore(value: 0)
+        let held = 300
+        for index in 0..<held {
+            DispatchQueue.global(qos: index.isMultiple(of: 2) ? .utility : .userInitiated).async {
+                _ = release.wait(timeout: .now() + 10)
+            }
+        }
+        defer { for _ in 0..<held { release.signal() } }
+        let busy = Command.runBlocking(
+            "/bin/sh", ["-c", "echo out; echo err >&2; exit 3"], environment: nil, currentDirectory: nil, timeout: 20
+        )
+        #expect(busy.status == 3)
+        #expect(busy.stdout == "out\n")
+        #expect(busy.output == "err")
+    }
+
     /// The shared dispatch pool runs a limited number of blocks that wait.
     /// With every place in it taken, a command's output must still come
     /// back: on GitHub's runner, where all the tests run at once on three
