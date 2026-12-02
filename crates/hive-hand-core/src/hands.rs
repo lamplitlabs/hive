@@ -1798,6 +1798,113 @@ mod tests {
         );
     }
 
+    /// A push that fails over GitHub's https url and then over its ssh form
+    /// too says both answers: what https said (it asked for a credential)
+    /// and what ssh said (the key was refused), in that order, so the
+    /// owner reading the hold sees why each way failed, not only the last.
+    #[test]
+    fn hands_push_failing_over_https_then_ssh_says_both_answers() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        if !hive_testutil::githttp::available() {
+            return;
+        }
+        let job = "job-20261126T000000Z-push05";
+        let workdir = tempfile::tempdir().unwrap();
+        let clone = workdir.path().join(job).join("clone");
+        std::fs::create_dir_all(&clone).unwrap();
+        let run = |args: &[&str]| crate::test_helpers::run(&clone, args);
+        run(&["git", "init", "-q", "-b", "main"]);
+        run(&["git", "config", "user.name", "t"]);
+        run(&["git", "config", "user.email", "t@x"]);
+        run(&["git", "commit", "-q", "--allow-empty", "-m", "work"]);
+        let sha = crate::util::git(&clone.display().to_string(), &["rev-parse", "HEAD"])
+            .stdout
+            .trim()
+            .to_string();
+        // GitHub as seen from here: an https server that opens to nobody,
+        // and an ssh that refuses the leased key.
+        let served_root = workdir.path().join("served");
+        let served = served_root.join("owner").join("repo.git");
+        std::fs::create_dir_all(served.parent().unwrap()).unwrap();
+        crate::test_helpers::run(
+            workdir.path(),
+            &["git", "init", "-q", "--bare", served.to_str().unwrap()],
+        );
+        let srv = hive_testutil::githttp::Server::new(&served_root, "Basic nothing-has-this");
+        let seen = workdir.path().join("seen");
+        let fake = workdir.path().join("fake-ssh");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho 'git@127.0.0.1: Permission denied (publickey).' >&2\nexit 255\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ssh = hive_testutil::setenv("HIVE_HANDS_SSH", &fake);
+        let _web = hive_testutil::setenv("HIVE_FORGE_WEB", srv.url());
+        let url = format!("{}/owner/repo.git", srv.url());
+        let key =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nleased\n-----END OPENSSH PRIVATE KEY-----\n";
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (out, err) = (Buf::default(), Buf::default());
+        let mut h = make_hands(&workdir.path().display().to_string(), key);
+        h.stdout = Box::new(out.clone());
+        h.stderr = Box::new(err.clone());
+        let res = h.push(job, &url, &sha, "hive/a/job");
+        let said = String::from_utf8(err.0.lock().unwrap().clone()).unwrap();
+        assert!(res.is_err(), "the push failed both ways: {said}");
+        assert!(seen.exists(), "the push was not tried over ssh: {said}");
+
+        let https = said
+            .find("failed over https (")
+            .unwrap_or_else(|| panic!("https's answer is missing: {said}"));
+        let asked = said
+            .find("could not read Username")
+            .unwrap_or_else(|| panic!("what https said is missing: {said}"));
+        let then = said
+            .find("then over ssh with the leased key:")
+            .unwrap_or_else(|| panic!("the ssh retry is not named: {said}"));
+        let refused = said
+            .find("Permission denied (publickey)")
+            .unwrap_or_else(|| panic!("what ssh said is missing: {said}"));
+        assert!(https < asked && asked < then && then < refused, "{said}");
+        let stdout = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert!(!stdout.contains("pushed"), "{stdout}");
+        assert_eq!(
+            crate::util::git(
+                &served.display().to_string(),
+                &["rev-parse", "-q", "--verify", "refs/heads/hive/a/job"],
+            )
+            .stdout
+            .trim(),
+            "",
+            "nothing reached the repository"
+        );
+        let left: Vec<_> = std::fs::read_dir(workdir.path().join(job))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(left, vec!["clone".to_string()], "the key outlived the push");
+    }
+
     /// ADR-070 step 3: a lease that carries a GitHub App installation
     /// token pushes over https through a credential helper the hand writes
     /// beside the clone for that one push and removes after it; the token
