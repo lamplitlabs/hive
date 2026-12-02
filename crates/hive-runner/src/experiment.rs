@@ -1000,6 +1000,7 @@ pub(crate) fn land_experiment_context(
                     exact: true,
                     scope: Some(scope.clone()),
                     card_check: card_check.clone(),
+                    look: "again".into(),
                     ..Default::default()
                 },
             )
@@ -1067,6 +1068,9 @@ pub(crate) fn land_experiment_context(
             hive_evolve::MeasureOptions {
                 scope: Some(scope.clone()),
                 card_check: card_check.clone(),
+                // Its own look: interrupted by the budget, the next try carries
+                // on from the runs it scored instead of measuring it afresh.
+                look: "confirm".into(),
                 ..Default::default()
             },
         );
@@ -2585,6 +2589,15 @@ mod tests {
                 "the confirmation measures the same fixtures as the first look: {:?} exact={}",
                 opts.fixtures,
                 opts.exact
+            );
+            // The confirmation is a look of its own, so its checkpoint
+            // survives the next try's first look (see hive-evolve's
+            // an_interrupted_confirmation_keeps_its_own_runs_past_the_first_look).
+            assert_eq!(
+                opts.look,
+                if n == 3 { "confirm" } else { "" },
+                "measurement {n} of {}",
+                r#ref
             );
             Ok(hive_evolve::Scores {
                 project: slug.into(),

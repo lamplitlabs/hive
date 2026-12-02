@@ -45,10 +45,12 @@ const CHECKPOINT_HOURS: i64 = 24;
 /// from nothing (TASK-198: a 70-minute measurement and a restart every 90
 /// minutes chased each other for hours). A run is keyed by everything its
 /// score depends on - the project, the measured tree, the fixture as
-/// measured, the diff scope and the settings the cached baseline is keyed
-/// by (`baseline_fixture_hash`) - so a changed fixture, tree or model is
-/// measured again. The rows of a measurement are removed when it ends,
-/// whatever its outcome, unless it was cancelled or yielded.
+/// measured, the diff scope, the settings the cached baseline is keyed
+/// by (`baseline_fixture_hash`) and the look (`MeasureOptions::look`) - so
+/// a changed fixture, tree or model is measured again, and a confirmation
+/// is never handed the first look's runs nor loses its own to it. The rows
+/// of a measurement are removed when it ends, whatever its outcome, unless
+/// it was cancelled or yielded.
 struct Checkpoint {
     store: hive_store::Store,
     /// The key's common part; empty when it could not be read (the
@@ -62,13 +64,21 @@ impl Checkpoint {
         project: &str,
         tree: &str,
         scope: Option<&crate::api::DiffScope>,
+        look: &str,
     ) -> Self {
         let base = crate::baseline_cache::baseline_fixture_hash(s, project)
             .map(|settings| {
                 let scope = scope
                     .map(|scope| serde_json::to_string(scope).unwrap_or_default())
                     .unwrap_or_default();
-                format!("{project}\n{tree}\n{settings}\n{scope}")
+                // The first look keeps the key it always had, so rows an
+                // interrupted measurement left before this field existed
+                // still count.
+                if look.is_empty() {
+                    format!("{project}\n{tree}\n{settings}\n{scope}")
+                } else {
+                    format!("{project}\n{tree}\n{settings}\n{scope}\nlook: {look}")
+                }
             })
             .unwrap_or_default();
         let checkpoint = Self {
@@ -459,7 +469,7 @@ pub(crate) fn measure(
         ],
     )
     .unwrap_or_else(|_| commit.clone());
-    let checkpoint = Checkpoint::new(s, project, &tree, scope);
+    let checkpoint = Checkpoint::new(s, project, &tree, scope, opts.look.trim());
     let mut scores = crate::api::Scores {
         project: project.to_string(),
         repo: repo.clone(),
@@ -1740,6 +1750,131 @@ printf 'score: 0.75\n'
         assert!((scores.total - 0.5).abs() < 1e-9, "{}", scores.total);
         // The measurement ended: its checkpoint is gone, so the next
         // measurement of the same tree measures afresh.
+        assert_eq!(checkpoint_rows(&s), 0);
+        assert_no_clones(&s);
+    }
+
+    /// The lane's confirmation of a gain measures the variant a second time
+    /// under the same 90-minute budget as the first look. Its checkpoint used
+    /// to share the first look's key, and the first look of the next try
+    /// cleared it when it ended, so an interrupted confirmation began again
+    /// from nothing on every try (job-20261129T170434Z-002586: deferred 2 days
+    /// on "again to confirm the gain failed: context deadline exceeded"). A
+    /// later look keeps its own runs: the first look neither takes nor clears
+    /// them, and the next confirmation carries on from them.
+    #[test]
+    fn an_interrupted_confirmation_keeps_its_own_runs_past_the_first_look() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = measure_test_lock();
+        super::yield_measurements(false);
+        let s = test_store();
+        let repo = test_project(&s, "demo");
+        s.set_setting("human", "evolve.measure_parallel", "1")
+            .unwrap();
+        let tmp = crate::test_helpers::temp_path();
+        let (first_calls, second_calls, second_started) = (
+            tmp.join("first"),
+            tmp.join("second"),
+            tmp.join("second-started"),
+        );
+        for (name, scorer) in [
+            ("m1-first", scripted_scorer(&first_calls, &["0.25", "0.25"])),
+            (
+                "m2-second",
+                // The first call hangs until the budget runs out; later
+                // calls answer.
+                format!(
+                    "n=$(cat '{c}' 2>/dev/null || echo 0)\nn=$((n + 1))\nprintf '%s' \"$n\" > '{c}'\nif [ \"$n\" = 1 ]; then touch '{m}'; sleep 30; fi\nprintf 'score: 0.75\\n'\n",
+                    c = second_calls.display(),
+                    m = second_started.display()
+                ),
+            ),
+        ] {
+            crate::fixtures::add_fixture(
+                &s,
+                crate::fixtures::FixtureInput {
+                    project: "demo".into(),
+                    name: name.into(),
+                    scorer,
+                    metric: true,
+                    weight: 1.0,
+                    actor: "human".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        fake_harness(&s, "exit 9");
+        let calls = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let confirm = || crate::api::MeasureOptions {
+            look: "confirm".into(),
+            ..Default::default()
+        };
+        // The confirmation runs out of budget once the second fixture is under way.
+        let cancel = hive_bus::CancellationToken::new();
+        let budget = {
+            let cancel = cancel.clone();
+            let started = second_started.clone();
+            std::thread::spawn(move || {
+                for _ in 0..600 {
+                    if started.exists() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                cancel.cancel();
+            })
+        };
+        super::measure(&cancel, &s, "demo", &repo, "HEAD", confirm())
+            .expect_err("an interrupted confirmation reported success");
+        budget.join().unwrap();
+        assert_eq!(calls(&first_calls), "1");
+        assert_eq!(
+            checkpoint_rows(&s),
+            1,
+            "the confirmation's run was not kept"
+        );
+        // The next try's first look measures the same tree: it does not take
+        // the confirmation's run, and ending does not remove it.
+        let first = super::measure(
+            &hive_bus::CancellationToken::new(),
+            &s,
+            "demo",
+            &repo,
+            "HEAD",
+            crate::api::MeasureOptions::default(),
+        )
+        .unwrap();
+        assert!((first.total - 0.5).abs() < 1e-9, "{}", first.total);
+        assert_eq!(calls(&first_calls), "2", "the first look measures afresh");
+        assert_eq!(calls(&second_calls), "2");
+        assert_eq!(
+            checkpoint_rows(&s),
+            1,
+            "the first look cleared the confirmation's run"
+        );
+        // The confirmation carries on from its own run.
+        let mut out = Vec::new();
+        let again = super::measure(
+            &hive_bus::CancellationToken::new(),
+            &s,
+            "demo",
+            &repo,
+            "HEAD",
+            crate::api::MeasureOptions {
+                out: Some(&mut out),
+                ..confirm()
+            },
+        )
+        .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(calls(&first_calls), "2", "{out}");
+        assert_eq!(calls(&second_calls), "3", "{out}");
+        assert!(
+            out.contains("m1-first: run 1 kept from an interrupted measurement"),
+            "{out}"
+        );
+        assert!((again.total - 0.5).abs() < 1e-9, "{}", again.total);
         assert_eq!(checkpoint_rows(&s), 0);
         assert_no_clones(&s);
     }
