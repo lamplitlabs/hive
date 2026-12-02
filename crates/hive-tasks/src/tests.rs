@@ -1794,6 +1794,38 @@ fn a_request_for_more_hours_than_a_day_allows_is_refused() {
     assert_eq!(n, 2);
 }
 
+/// A pending request filed before the door refused absurd hours (here written straight into
+/// the store) is refused at `hive compute approve` with the reason: approved, it would count
+/// `i32::MAX` against the day and the worker would refuse it after the owner said yes. It can
+/// still be denied, and a request inside a day is approved as before.
+#[test]
+fn approving_a_request_for_absurd_hours_is_refused_with_the_reason() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    let conn = s.conn().unwrap();
+    for (id, hours) in [("CR-001", i32::MAX), ("CR-002", 25), ("CR-003", 24)] {
+        conn.execute(
+            "INSERT INTO compute_requests(id,project,requested_by,size,hours,reason,status,decided_by,executor,at,updated_at) VALUES(?,'demo','demo-lead','Standard_B2ms',?,'more hands','pending','','',?,?)",
+            params![id, hours, "2026-09-06T08:00:00Z", "2026-09-06T08:00:00Z"],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    for (id, hours) in [("CR-001", i32::MAX), ("CR-002", 25)] {
+        let err = approve(&s, id, "yes", "human").expect_err("absurd hours are refused");
+        let said = format!("{err:#}");
+        assert!(
+            said.contains(&format!("{id} asks for {hours} hours")) && said.contains("1 to 24"),
+            "{said}"
+        );
+        assert_eq!(get_compute(&s, id).unwrap().status, "pending");
+    }
+    let denied = deny(&s, "CR-001", "too many hours", "human").unwrap();
+    assert_eq!(denied.status, "denied", "{denied:?}");
+    let fine = approve(&s, "CR-003", "a day", "human").unwrap();
+    assert_eq!(fine.status, "approved", "{fine:?}");
+}
+
 /// A day whose sum passes what an i32 holds (rows written before the door refused such asks)
 /// counts as over every cap; it never wraps round to a small or negative number.
 #[test]

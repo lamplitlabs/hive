@@ -247,10 +247,18 @@ so its hours count as well;
 an open request also holds the asked hours it has not run yet, and a
 pending one the hours it asks. `0` means no machine-hours at all, both when
 a request would be approved on its own and when the worker provisions it.
-One request asks for at most `compute.max_hours_per_day` hours, and never
-more than 24: `hive compute request --hours 2147483647` is refused before it
-is filed, with the most it may ask in the error. A sum past what the count
-holds is past every cap.
+One request asks for 1 to 24 hours. An agent's or the daemon's request asks
+no more than `compute.max_hours_per_day` either, when that is 1 or more; at
+`0` (or `none`) it may still ask up to 24 hours, and at `0` the limit then
+keeps it from being rented on its own (it waits for you, or is not rented).
+Your own request may always ask up to 24, whatever the limit says.
+`hive compute request --hours 2147483647` is refused before it is filed,
+with the most it may ask in the error. The console's form offers only what
+the hub takes and says the agents' limit beside the field. A
+pending request filed before this rule with more than 24 hours is refused at
+`hive compute approve` (`CR-012 asks for 2147483647 hours; one request may
+ask 1 to 24`): deny it and file it again. A sum past what the count holds is
+past every cap.
 Measured before this rule: two machines approved for 4 hours ran 5.2 and
 8.0, and the day counted 4 for each.
 

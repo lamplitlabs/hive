@@ -818,6 +818,24 @@ fn decide_compute(
             "hive compute list",
         ));
     }
+    // A request filed before `request_compute` had its door (or written straight into the
+    // store) may ask absurd hours: approved, it would count `i32::MAX` against the day and the
+    // worker would refuse it after the owner said yes. Approval lifts the limits but not the
+    // day: refuse it here with the reason, and let a deny through.
+    let most = max_request_hours(NO_LIMIT);
+    if yes && !(1..=most).contains(&cur.hours) {
+        return Err(input(
+            2,
+            format!(
+                "{id} asks for {} hours; one request may ask 1 to {most}",
+                cur.hours
+            ),
+            "a machine is rented for at most a day, and approving the limits away does not lift that",
+            format!(
+                "hive compute deny {id} --words 'too many hours' and file it again with --hours {most} or fewer"
+            ),
+        ));
+    }
     let (status, action, answer) = if yes {
         ("approved", "compute.approved", "yes")
     } else {

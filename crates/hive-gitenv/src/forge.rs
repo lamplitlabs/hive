@@ -199,23 +199,47 @@ mod tests {
 
     /// A url the repository's config puts another in place of is not asked
     /// as given; one it leaves alone is. The push's own variables are read:
-    /// a config they name decides too.
+    /// a config they name decides too. The test's own git runs with a clean
+    /// environment ([`hive_testutil::git_env`]), not the inherited one: an
+    /// absolute `GIT_DIR` from the caller (or one another test of this crate
+    /// left set) would send `git init` and the insteadOf line to that
+    /// repository instead of the temp one.
     #[test]
     fn asks_as_given_reads_the_config_the_command_reads() {
         // another test of this crate points PATH elsewhere while it holds this lock
         let _guard = hive_testutil::env_lock();
         let dir = tempfile::tempdir().expect("temp dir");
-        let repo = dir.path().to_str().expect("utf-8 path");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let repo = repo.to_str().expect("utf-8 path");
+        // The caller's repository, named by an absolute GIT_DIR it exported
+        // (a hook's, say); put back when the test ends, pass or fail.
+        let callers = dir.path().join("callers.git");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => unsafe { std::env::set_var("GIT_DIR", v) },
+                    None => unsafe { std::env::remove_var("GIT_DIR") },
+                }
+            }
+        }
+        let _restore = Restore(std::env::var_os("GIT_DIR"));
+        unsafe { std::env::set_var("GIT_DIR", &callers) };
+        let env = hive_testutil::git_env();
         let git = |args: &[&str]| {
             let ok = std::process::Command::new(crate::git_program())
                 .args(["-C", repo])
                 .args(args)
+                .env_clear()
+                .envs(env.iter().filter_map(|kv| kv.split_once('=')))
                 .status()
                 .expect("git")
                 .success();
             assert!(ok, "git {args:?}");
         };
         git(&["init", "-q"]);
+        assert!(!callers.exists(), "git init wrote to the caller's GIT_DIR");
         let url = "https://github.com/owner/repo";
         assert!(asks_as_given(repo, &[], url));
         let other = dir.path().join("other.config");
@@ -240,6 +264,10 @@ mod tests {
         ]);
         assert!(!asks_as_given(repo, &[], url));
         assert!(!asks_as_given(&format!("{repo}/missing"), &[], url));
+        assert!(
+            !callers.exists(),
+            "the insteadOf line went to the caller's GIT_DIR"
+        );
     }
 
     #[test]

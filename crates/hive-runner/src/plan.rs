@@ -1267,18 +1267,6 @@ fn close_moved_on_stuck_questions(
     if moved_by.is_empty() {
         return;
     }
-    // Every reader of the board (`open_questions`, the hub's inbox) takes a later answer in a
-    // thread as settling every earlier question of that thread, whatever post it names. So the
-    // closing answer is posted only while the stuck question is the one open question of its
-    // thread: an owner's question beside it stays open, and the stuck one closes on a later pass,
-    // once that question is settled.
-    let mut open_in_thread: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for r in open_questions(s, slug.to_string(), now.to_string()) {
-        open_in_thread
-            .entry(format!("{}/{}", r.str("area"), r.str("thread")))
-            .or_default()
-            .push(r.str("id"));
-    }
     let like = format!("{STUCK_THREAD_SUMMARY}%");
     let open = must_rows(
         conn,
@@ -1288,6 +1276,22 @@ fn close_moved_on_stuck_questions(
          ORDER BY q.date, q.id",
         &[&slug, &like],
     );
+    if open.is_empty() {
+        return;
+    }
+    // Every reader of the board (`open_questions`, the hub's inbox) takes a later answer in a
+    // thread as settling every earlier question of that thread, whatever post it names. So the
+    // closing answer is posted only while the stuck question is the one open question of its
+    // thread: an owner's question beside it stays open, and the stuck one closes on a later pass,
+    // once that question is settled. Read only once a stuck question is open: the project's
+    // questions and answers are not read on every planning pass.
+    let mut open_in_thread: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for r in open_questions(s, slug.to_string(), now.to_string()) {
+        open_in_thread
+            .entry(format!("{}/{}", r.str("area"), r.str("thread")))
+            .or_default()
+            .push(r.str("id"));
+    }
     for q in open {
         let key = format!("{}/{}", q.str("area"), q.str("thread"));
         let Some(job) = moved_by.get(&key) else {

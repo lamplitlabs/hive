@@ -6117,9 +6117,11 @@ mod tests {
         assert_eq!(req.hours, AUTO_COMPUTE_HOURS, "{req:?}");
     }
 
-    /// A release that began on the tick the hours ran out but whose provider delete took 15
+    /// A release that began on the tick the hours ran out but whose provider delete took 17
     /// minutes (the budget is 20) is no overrun: the grace is measured to when the release
-    /// began, not to the `released_at` stamped after the delete returned.
+    /// began, not to the `released_at` stamped after the delete returned. Released at 09:58, so
+    /// that counted to `released_at` (4.3 hours on 4) the first pause would run to 10:03 and
+    /// still stand at TEST_NOW (10:00): without the fix the daemon would not ask at once.
     #[test]
     fn a_slow_teardown_is_no_overrun() {
         let _serial = crate::test_helpers::serial();
@@ -6132,7 +6134,7 @@ mod tests {
             4,
             "2026-09-06T05:30:00Z",
             "2026-09-06T05:40:00Z",
-            "2026-09-06T09:55:00Z",
+            "2026-09-06T09:58:00Z",
         );
         crate::util::event_at(
             &s.conn().unwrap(),

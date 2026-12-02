@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, approveWords, capsUseLine, choiceLabel, limitHitOf, needsFileNote, refileLine, refileResult, rentReady, rentSteps, requestHoursOk, diskMeter, fitChoices, limitChoices, limitFieldHelp, noRentalWarning, refileOffer, requestState, keepAwakeOn, machineLabels, machineLogoKey, machineOs, machineProjects, meterPercent, meterTone, requestProject, requestProjectHint, requestReason, requestTitle, runnerState, slotsMeter, thisMachineOs, waitingNote } from "./compute-state.ts";
+import { readFileSync } from "node:fs";
+import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, approveWords, capsUseLine, choiceLabel, limitHitOf, needsFileNote, refileLine, refileResult, rentReady, rentSteps, requestHoursHint, requestHoursOk, diskMeter, fitChoices, limitChoices, limitFieldHelp, noRentalWarning, refileOffer, requestState, keepAwakeOn, machineLabels, machineLogoKey, machineOs, machineProjects, meterPercent, meterTone, requestProject, requestProjectHint, requestReason, requestTitle, runnerState, slotsMeter, thisMachineOs, waitingNote } from "./compute-state.ts";
 
 test("meterTone: ok below 70, warning below 90, failed from 90", () => {
   assert.equal(meterTone(0), "ok");
@@ -244,4 +245,27 @@ test("past requests: the page path, the fold's hint, one row per request and the
   assert.equal(pastShownLine(20, 11126), "20 of 11,126 shown");
   assert.equal(pastShownLine(24, 24), "");
   assert.equal(pastShownLine(0, 0), "");
+});
+
+// PR 279 review item 3: the Hours field says the agents' daily limit beside its range, and
+// the form and the hub name the same most.
+test("requestHoursHint: says the range and the agents' daily limit beside it", () => {
+  assert.equal(requestHoursHint(undefined), "1 to 24 hours, then it stops.");
+  assert.equal(requestHoursHint({ max_hours_per_day: -1, hours_today: 3 }), "1 to 24 hours, then it stops. No daily limit for agents.");
+  assert.equal(requestHoursHint({ max_hours_per_day: 0, hours_today: 0 }), "1 to 24 hours, then it stops. Agents' daily limit is 0 - Hive rents nothing by itself; yours still goes through.");
+  assert.equal(requestHoursHint({ max_hours_per_day: 12, hours_today: 5 }), "1 to 24 hours, then it stops. Agents' daily limit: 12 hours, 5 used today; yours may pass it.");
+  assert.equal(requestHoursHint({ max_hours_per_day: 1, hours_today: 0 }), "1 to 24 hours, then it stops. Agents' daily limit: 1 hour, 0 used today; yours may pass it.");
+});
+
+test("the form's hours field and the hub's cap name the same most", () => {
+  const form = readFileSync(new URL("./add-machine.tsx", import.meta.url), "utf8");
+  assert.match(form, /id="request-hours"[^>]*max=\{MAX_REQUEST_HOURS\}/);
+  assert.doesNotMatch(form, /hoursN <= 72|max=\{72\}|1 to 72/);
+  // hive_tasks::max_request_hours: the owner's request (NO_LIMIT) may ask a day.
+  const server = readFileSync(new URL("../../../../../crates/hive-tasks/src/compute.rs", import.meta.url), "utf8");
+  const body = server.slice(server.indexOf("pub fn max_request_hours"));
+  const day = body.slice(0, body.indexOf("\n}\n")).match(/\.min\((\d+)\)[\s\S]*else \{\s*(\d+)\s*\}/);
+  assert.ok(day, "max_request_hours reads as before");
+  assert.equal(Number(day[1]), MAX_REQUEST_HOURS);
+  assert.equal(Number(day[2]), MAX_REQUEST_HOURS);
 });
