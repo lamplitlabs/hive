@@ -134,6 +134,13 @@ pub struct MeasureOptions<'a> {
     /// status scores 1 or 0, a single integer on stdout a lower-is-better
     /// count against the base tree's. The score is `Scores::card_check`.
     pub card_check: String,
+    /// Which look at the tree this is: empty for the first, a name for a
+    /// later one - the runner's confirmation of a gain (`confirm`) or its
+    /// second look at a disputed fixture (`again`). It keys the
+    /// measurement's checkpoint, so a later look interrupted by the lane's
+    /// budget carries on from its own runs on the next try: the first look
+    /// at the same tree neither takes them nor clears them when it ends.
+    pub look: String,
 }
 
 /// MeasuredPair is one card's base and variant measured in the same scope.
