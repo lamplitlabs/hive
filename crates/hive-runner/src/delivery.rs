@@ -351,6 +351,20 @@ fn pipeline_fix_of(conn: &rusqlite::Connection, slug: &str, job: &Row) -> Option
     (n > 0 && open_prs(conn, slug).iter().any(|pr| number_of(pr) == n)).then_some(n)
 }
 
+/// The open pull request a done job's branch is owed to instead of standing
+/// on its own: the one a `pr-fix` job fixes, or the one a pipeline fix job
+/// was planned on. `None` once that pull request is merged or closed, and
+/// for every other job.
+fn owed_to(conn: &rusqlite::Connection, slug: &str, job: &Row) -> Option<i64> {
+    match fix_number(&job.str("source")) {
+        Some(n) => open_prs(conn, slug)
+            .iter()
+            .any(|pr| number_of(pr) == n)
+            .then_some(n),
+        None => pipeline_fix_of(conn, slug, job),
+    }
+}
+
 /// Whether a done job's branch is delivered on its own: task work goes with
 /// its task, review jobs never produce a branch, experiments go through the
 /// experiment lane once measured.
@@ -3179,12 +3193,14 @@ fn pending_fix(
 }
 
 /// Whether fix job `fix` has not reached its pull request: still to run or
-/// running, or done and not yet pushed onto it (no `land.pr` naming it).
-/// A failed or cancelled fix changes nothing, so nothing waits on it.
+/// running, or done with its branch not yet pushed onto it (no `land.pr`
+/// naming it). A failed or cancelled fix changes nothing, and neither does
+/// a done one that left no branch - it committed nothing, or its branch was
+/// cleared - so nothing waits on those.
 fn fix_open(q: &(impl crate::util::Querier + ?Sized), slug: &str, fix: &str) -> bool {
     let job = crate::util::query_rows(
         q,
-        "SELECT status, EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running') AS running FROM jobs WHERE id = ?",
+        "SELECT status, branch, EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running') AS running FROM jobs WHERE id = ?",
         &[&fix],
     )
     .unwrap_or_default();
@@ -3194,6 +3210,7 @@ fn fix_open(q: &(impl crate::util::Querier + ?Sized), slug: &str, fix: &str) -> 
     match job.str("status").as_str() {
         "queued" | "leased" | "blocked" => true,
         _ if job.int("running") != 0 => true,
+        "done" if job.str("branch").is_empty() => false,
         "done" => crate::util::query_rows(
             q,
             "SELECT 1 AS x FROM events WHERE subject = ? AND action = 'land.pr' AND json_valid(detail)
@@ -8799,6 +8816,106 @@ mod tests {
         assert_eq!(ref_of(&repo, "refs/heads/main"), fix_tip);
     }
 
+    /// #389, 1 December: main held the pull request's change already, so the
+    /// job that resolved its conflict merged main in and kept main's side -
+    /// its tree was main's. The sweep for work already on main cleared that
+    /// branch as landed before it was pushed: #389 stood under its changes
+    /// verdict and TASK-215 waited five hours for a fix that could not
+    /// come. A fix goes onto its pull request whatever its tree, and with it
+    /// there the pull request merges to nothing and is closed as landed.
+    #[test]
+    fn a_fix_that_keeps_mains_side_still_goes_onto_its_pull_request() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let job = push_branch(&s, &proj, &repo, "hive/worker/a");
+        let id = job.str("id");
+        exec1(
+            &s,
+            "UPDATE jobs SET kind = 'suggestion' WHERE id = ?",
+            &[&id],
+        );
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.head_of(7), "hive/worker/a");
+        let head = bare_ref(&bare, "refs/heads/hive/worker/a");
+
+        // Main writes the same file its own way: #7 conflicts, a fix job
+        // is queued, and the review's changes verdict names it.
+        let base = move_base_on_forge(&repo, &bare, "hive_worker_a.txt");
+        gh.set_mergeable(7, "CONFLICTING");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let fix = fix_jobs(&s, 7);
+        assert_eq!(fix.len(), 1, "{lines:?}");
+        event(
+            &s,
+            TEST_NOW,
+            "review.changes",
+            "proj",
+            json!({"project": "proj", "number": 7, "url": "u", "note": "conflicts with main", "follow_up": fix[0]}),
+        );
+
+        // The fix merges main into the head and keeps main's side.
+        run(
+            &repo,
+            &["git", "checkout", "-q", "-b", "hive/fixer/f", &head],
+        );
+        run(
+            &repo,
+            &[
+                "git",
+                "merge",
+                "-q",
+                "-X",
+                "theirs",
+                "-m",
+                "Merge main: it holds the change",
+                &base,
+            ],
+        );
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        let fix_tip = ref_of(&repo, "refs/heads/hive/fixer/f");
+        assert_eq!(
+            ref_of(&repo, &format!("{fix_tip}^{{tree}}")),
+            ref_of(&repo, &format!("{base}^{{tree}}")),
+            "the fix holds nothing main has not"
+        );
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done', finished_at = ?, branch = 'hive/fixer/f' WHERE id = ?",
+            &[&TEST_NOW, &fix[0]],
+        );
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with(&format!("fix pr proj {}: #7 updated with", fix[0]))),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("is landed")), "{lines:?}");
+        assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/a"), fix_tip);
+        assert_eq!(last_detail(&s, "land.pr")["fix"], fix[0]);
+        assert_eq!(job_row(&s, &fix[0]).str("branch"), "hive/fixer/f");
+
+        gh.set_mergeable(7, "MERGEABLE");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 closed as landed")),
+            "{lines:?}"
+        );
+        assert!(
+            gh.calls().iter().any(|c| c.starts_with("pr close 7")),
+            "{:?}",
+            gh.calls()
+        );
+        assert_eq!(last_detail(&s, "land.merged")["landed"], "base unchanged");
+        assert_eq!(job_row(&s, &id).str("branch"), "");
+        assert_eq!(job_row(&s, &fix[0]).str("branch"), "");
+    }
+
     /// A pipeline fix job planned on a pull request's push started on that
     /// pull request's head (`carry::pipeline_base`), so its branch is pushed
     /// onto that pull request, not opened as a second one (TASK-190).
@@ -12577,6 +12694,27 @@ exit 0
         assert!(lines.iter().any(|l| l.contains("joins them")), "{lines:?}");
         assert_eq!(events(&s, "land.rebase"), 1);
         assert_eq!(last_detail(&s, "land.rebase")["stack_on"], 7);
+    }
+
+    /// A done fix with no branch has nothing to push onto its pull request,
+    /// so nothing waits for it: TASK-215's hold named a fix of #389 that was
+    /// done and whose branch had been cleared.
+    #[test]
+    fn nothing_waits_for_a_done_fix_that_left_no_branch() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        queued_job(&s, "job-fix7", "proj", "improve", "pr-fix:proj:7");
+        let open = |s: &hive_store::Store| fix_open(&s.conn().unwrap(), "proj", "job-fix7");
+        assert!(open(&s), "queued");
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done', branch = 'hive/fixer/f' WHERE id = 'job-fix7'",
+            &[],
+        );
+        assert!(open(&s), "its branch is still to push");
+        exec1(&s, "UPDATE jobs SET branch = '' WHERE id = 'job-fix7'", &[]);
+        assert!(!open(&s), "nothing is left to push");
     }
 
     #[test]

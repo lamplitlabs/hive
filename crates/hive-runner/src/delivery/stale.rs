@@ -20,6 +20,10 @@
 //! same is done when the forge answers a pull request onto the default
 //! branch with "No commits between" ([`forge_says_landed`]).
 //!
+//! The fix of a pull request still open is not read: its branch is owed to
+//! that pull request (`owed_to`), where a merge that leaves the default
+//! branch as it is is what lets the pull request be closed as landed.
+//!
 //! The `land.merged` names the job (`job`, `jobs`) and not its task: the
 //! task's pull request is another, and a task-level `land.merged` would
 //! read as the task's pull request merged.
@@ -85,6 +89,17 @@ pub(super) fn sweep(s: &hive_store::Store, project: &Row, now: &str) -> Vec<Stri
         match open_pr_for_job(&conn, &slug, &id) {
             Ok(None) => {}
             _ => continue,
+        }
+        // A fix goes onto the pull request it fixes while that one is open
+        // (`deliver_fix`), whatever its tree. One that merged the default
+        // branch in and found the pull request's change there already
+        // merges to nothing, and the pull request needs that head all the
+        // same: with it the pull request merges cleanly and is closed as
+        // landed (`landed.rs`). Cleared here on 1 December, the fix of #389
+        // never reached it: the pull request stood under its changes
+        // verdict and TASK-215 waited for a fix that could not come.
+        if owed_to(&conn, &slug, &job).is_some() {
+            continue;
         }
         let task = hive_store::task_source_id(&job.str("source"))
             .map(str::to_string)
