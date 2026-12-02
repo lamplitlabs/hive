@@ -240,13 +240,15 @@ jobs:
     name: Hive.dmg
     needs: build
     runs-on: macos-26
-    # The build takes a few minutes. Apple's notary service is given 30
-    # (NOTARY_TIMEOUT below), and the job a little more than both, so
-    # neither can hold the release for the six hours a job may run. An
-    # image Apple took and had not answered for by then fails this job, and
-    # with it the release, under the name of what happened (the step Build
-    # Hive.dmg): Apple found nothing wrong with the app, it said nothing.
-    timeout-minutes: 60
+    # The build takes a few minutes. Apple's notary service is given two
+    # hours (NOTARY_TIMEOUT below): the first run that asked it, for
+    # v0.1.15 on 2026-12-02, was given 30 minutes and got no answer. The
+    # job is given a little more than both, so neither can hold the
+    # release for the six hours a job may run. An image Apple took and had
+    # not answered for by then fails this job, and with it the release,
+    # under the name of what happened (the step Build Hive.dmg): Apple
+    # found nothing wrong with the app, it said nothing.
+    timeout-minutes: 150
     outputs:
       # true when Apple has checked (notarized) the disk image: written
       # after release.sh found Apple's ticket on it, not before.
@@ -394,7 +396,7 @@ jobs:
           NOTARY_KEY: ${{ steps.signing.outputs.notary_key }}
           NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
-          NOTARY_TIMEOUT: 30m
+          NOTARY_TIMEOUT: 2h
           NOTARY_ID_FILE: ${{ runner.temp }}/notary-submission-id
         run: |
           set -euo pipefail

@@ -557,7 +557,7 @@ Actions secrets are set:
 
 - **With all five**, the job puts the certificate in a keychain it makes
   for itself and removes at its end, signs the app and the disk image,
-  sends the image to Apple and waits up to 30 minutes for the answer
+  sends the image to Apple and waits up to 2 hours for the answer
   (`NOTARY_TIMEOUT`), and attaches Apple's ticket to the image. The job
   fails when the certificate is no Developer ID Application certificate,
   when Apple turns the image down, or when Apple has not answered by
@@ -674,10 +674,10 @@ goes on with the answer of the other one.
 ### When Apple does not answer
 
 The job sends the signed disk image to Apple's notary service and waits
-30 minutes for the answer. Apple's documentation says the check usually
-takes less than an hour. When the wait ends with no answer, the job
-fails, the release is not published, and the run's page says **Apple has
-not answered**.
+up to 2 hours for the answer. Apple's documentation says the check
+usually takes less than an hour. When the wait ends with no answer, the
+job fails, the release is not published, and the run's page says **Apple
+has not answered**.
 
 Apple has then said neither yes nor no about the app, and the five
 secrets work. The certificate signed the app, and Apple took the image
@@ -710,11 +710,12 @@ image and waits for its own answer: the ticket of the first image is of
 no use to it.
 
 The first run that signed with a certificate, for `v0.1.15` on 2026-12-02,
-ended this way. Why Apple took longer than 30 minutes that day is not
-known. Apple's status page (<https://developer.apple.com/system-status/>,
-**Developer ID Notary Service**) showed no fault that morning. On Apple's
-developer forums, people with a new Developer ID write that their first
-images stayed `In Progress` for more than a day
+ended this way. A release waited 30 minutes then, and the wait is 2 hours
+since. Why Apple took longer that day is not known. Apple's status page
+(<https://developer.apple.com/system-status/>, **Developer ID Notary
+Service**) showed no fault that morning. On Apple's developer forums,
+people with a new Developer ID write that their first images stayed
+`In Progress` for more than a day
 ([one such thread](https://developer.apple.com/forums/thread/821552),
 [another](https://developer.apple.com/forums/thread/821976)).
 
