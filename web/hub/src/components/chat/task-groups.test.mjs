@@ -65,14 +65,20 @@ test("work done without a pull request yet waits for one: a step by its branch, 
   assert.deepEqual(stepWords("done", true, "hive/iris/job-1"), { word: "Working", tone: "run" }, "a session at it outranks the branch");
   assert.deepEqual(stepWords("done", false, ""), { word: "Done", tone: "ok" });
   // The task: the section sits between working and open; a step waiting for
-  // the pull request outranks Done (the task is not on main yet) but not an
-  // agent at another step, nor the owner's turn.
+  // the pull request does not outrank an agent at another step, nor the
+  // owner's turn.
   assert.deepEqual(GROUP_ORDER, ["needs_review", "working", "review", "open", "finished", "archived"]);
   assert.equal(taskMood(task({ sessions: [waiting] })).word, "Opening a pull request");
   assert.equal(taskGroup(task({ sessions: [waiting] })), "review");
-  assert.equal(taskMood(task({ status: "done", sessions: [waiting] })).word, "Opening a pull request");
-  assert.equal(taskGroup(task({ status: "done", sessions: [waiting] })), "review");
-  assert.equal(taskGroup(task({ status: "cancelled", sessions: [waiting] })), "review");
+  // A finished task gets no pull request, so the branch a step of it still
+  // names waits for nothing: TASK-146 read "Opening a pull request" for two
+  // days after it was closed.
+  assert.equal(taskMood(task({ status: "done", sessions: [waiting] })).word, "Done");
+  assert.equal(taskGroup(task({ status: "done", sessions: [waiting] })), "finished");
+  assert.equal(taskMood(task({ status: "cancelled", sessions: [waiting] })).word, "Cancelled");
+  assert.equal(taskGroup(task({ status: "cancelled", sessions: [waiting] })), "finished");
+  assert.deepEqual(stepWords("done", false, "hive/iris/job-1", null, true), { word: "Done", tone: "ok" });
+  assert.deepEqual(stepWords("done", false, "hive/iris/job-1", "in_review", true), { word: "Being reviewed", tone: "run" }, "its open pull request is still read");
   assert.equal(taskMood(task({ sessions: [waiting, session({ job_status: "leased", status: "running" })] })).word, "In progress");
   assert.equal(taskGroup(task({ sessions: [waiting, session({ job_status: "leased" })] })), "working");
   assert.equal(taskMood(task({ status: "review", needs_you: true, sessions: [waiting] })).word, "Asked you");
@@ -82,10 +88,10 @@ test("work done without a pull request yet waits for one: a step by its branch, 
   const state = (over = {}) => ({ status: "in_progress", lead: "one-lead", needs_you: false, working: false, waiting_for_pr: true, ...over });
   assert.equal(taskMoodOf(state()).word, "Opening a pull request");
   assert.equal(taskGroupOf(state()), "review");
-  assert.equal(taskMoodOf(state({ status: "done" })).word, "Opening a pull request");
+  assert.equal(taskMoodOf(state({ status: "done" })).word, "Done");
+  assert.equal(taskGroupOf(state({ status: "done" })), "finished");
   assert.equal(taskMoodOf(state({ working: true })).word, "In progress");
-  assert.equal(taskMoodOf(state({ status: "done", working: true })).word, "Opening a pull request", "a done task's running session does not hide the step without a pull request");
-  assert.equal(taskGroupOf(state({ status: "done", working: true })), "review");
+  assert.equal(taskGroupOf(state({ status: "done", working: true })), "finished", "a session still running in a done task changes nothing");
   assert.deepEqual(taskMoodOf(state()), taskMood(task({ sessions: [waiting] })));
   // A conversation: the hub's answer puts a finished or idle one in the
   // section; one being worked on, asked about or put away keeps its own.

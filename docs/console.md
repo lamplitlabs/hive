@@ -568,7 +568,10 @@ opened, while it is open or being reviewed, while changes are made and
 while a merge you asked for runs). **Done**: finished, folded until opened,
 five shown and *Show N more* for the rest, with **Show archived** (put away
 is your word, so an archived session stays there whatever its branch
-holds). Each row's chip says where it stands in the same words everywhere:
+holds). A `done` or `cancelled` task with no pull request open is there
+whatever branches its steps still name: a finished task gets no new pull
+request ([Work for a closed task](landing.md#work-for-a-closed-task)). Each
+row's chip says where it stands in the same words everywhere:
 *Working*, *Asked you*, *Needs a yes*, *Idle*, *Opening a pull request*,
 *Waiting for review*, *Being reviewed*, *Needs your review*, *Changes
 requested*, *Merging*, *Approved, merging soon*, *Review failed*, *Merge

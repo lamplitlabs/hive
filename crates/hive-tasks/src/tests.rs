@@ -4590,6 +4590,21 @@ fn delivery_follows_a_landing_to_the_forge() {
         (d.state.as_str(), d.waiting, d.landed, d.can_ask),
         ("waiting", 1, 0, false)
     );
+    // Closed with the branch still named: a finished task gets no pull
+    // request, so the step waits for nothing.
+    let status = get(&s, &id).unwrap().0.status;
+    for closed in ["done", "cancelled", status.as_str()] {
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET status = ? WHERE id = ?",
+                params![closed, id],
+            )
+            .unwrap();
+        let d = delivery_for(&s, &id).unwrap();
+        let want = if closed == status { "waiting" } else { "none" };
+        assert_eq!((d.state.as_str(), d.waiting), (want, 1), "{closed}");
+    }
 
     // The landing empties the job's branch and names the project.
     s.conn()

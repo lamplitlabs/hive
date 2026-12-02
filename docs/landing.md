@@ -965,7 +965,11 @@ and the daemon merges as you on its next pass - the same as `hive review
 merge <n> --by owner`), *Changes requested on PR #n: <note>. Follow-up <job>
 is queued.*, *Merging PR #n…*, *The review of PR #n failed* (with the button
 too) and *Merged*. A finished step whose branch still waits for the task's
-pull request reads *Opening a pull request*. The Sessions page's list
+pull request reads *Opening a pull request*. A finished task gets no new
+pull request ([Work for a closed task](#work-for-a-closed-task)): unless
+one of it is still open, a step of a `done` or `cancelled` task that still
+names its branch reads *Done*, the task reads *Done* or *Cancelled*, and
+its delivery line says nothing of steps waiting. The Sessions page's list
 puts a pull request handed to you under **Needs you**, with its **Merge**
 button, and the rest under **Your sessions** with the pull request's word on
 the row (*Waiting for review*, *Being reviewed*, *Merging*)

@@ -59,8 +59,10 @@ pub const PR_ANSWERS: [&str; 3] = ["land.pr", "land.pushed", "land.pr-answered"]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskDelivery {
-    /// `none`: nothing finished yet. `waiting`: finished steps' branches
-    /// wait for the task's pull request (opened once every job is done).
+    /// `none`: nothing finished yet, or the task is finished and gets no
+    /// pull request for the branches its steps still name. `waiting`:
+    /// finished steps' branches wait for the task's pull request (opened
+    /// once every job is done).
     /// `held`: the pull request could not be opened (`note` says why).
     /// `pr_open`: the task's pull request is open (`url`, `number`) and no
     /// review has started; `in_review`: the reviewer is at it;
@@ -818,7 +820,17 @@ pub fn delivery_for(s: &hive_store::Store, task_id: &str) -> Result<TaskDelivery
         }
     }
     let Some(last) = landings.last() else {
-        d.state = if work.waiting > 0 { "waiting" } else { "none" }.into();
+        // A finished task gets no pull request - the delivery takes up no
+        // done or cancelled task - so the branches its steps still name
+        // wait for nothing: TASK-146 read "2 finished steps wait for
+        // their pull request" for two days after it was closed.
+        let finished = matches!(task.status.as_str(), "done" | "cancelled");
+        d.state = if work.waiting > 0 && !finished {
+            "waiting"
+        } else {
+            "none"
+        }
+        .into();
         return Ok(d);
     };
     d.sha = serde_json::from_str::<serde_json::Value>(&last.detail)
