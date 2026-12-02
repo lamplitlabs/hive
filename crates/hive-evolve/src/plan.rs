@@ -140,7 +140,7 @@ pub(crate) fn loop_claims(
     let candidates = experiment_candidates(s, project, &status, &result, agent, true, None, None)?;
     let mut has: BTreeMap<String, bool> = claims.iter().map(|id| (id.clone(), true)).collect();
     for candidate in candidates {
-        if has.contains_key(&candidate.post.id) {
+        if has.contains_key(&candidate.post.id) || candidate.needs_check {
             continue;
         }
         if crate::card::make_card(s, &candidate.post, &status).is_ok() {
@@ -369,6 +369,29 @@ pub(crate) fn plan_experiment_locked(
         if busy.contains(&p.id) {
             continue;
         }
+        if candidate.needs_check {
+            // Only a checked card becomes an experiment: this one gets one
+            // card job asking for its check, unless its thread already holds
+            // a card that names one (or another card job is open).
+            let satisfied = thread_has_card(s, project, &p, &status, true)?;
+            if !satisfied && card_job.is_none() {
+                let (job, created) = crate::card_job::queue_card_job(
+                    tx,
+                    project,
+                    &p,
+                    candidate.suggestion,
+                    &status,
+                    opts.clone(),
+                    crate::card_job::CardJobWhy::NoCheck,
+                )?;
+                card_job = Some(job);
+                card_created = created;
+            }
+            if let Some(seen) = seen.as_deref_mut() {
+                seen.insert(p.id, true);
+            }
+            continue;
+        }
         let mut card = match crate::card::make_card(s, &p, &status) {
             Ok(card) => card,
             Err(e) => {
@@ -402,7 +425,8 @@ pub(crate) fn plan_experiment_locked(
                 if e.downcast_ref::<hive_cli::Error>().is_none() {
                     return Err(e);
                 }
-                let satisfied = thread_has_card(s, project, &p, &status)?;
+                let require_check = s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK);
+                let satisfied = thread_has_card(s, project, &p, &status, require_check)?;
                 if !satisfied && card_job.is_none() {
                     let (job, created) = crate::card_job::queue_card_job(
                         tx,
@@ -411,6 +435,7 @@ pub(crate) fn plan_experiment_locked(
                         candidate.suggestion,
                         &status,
                         opts.clone(),
+                        crate::card_job::CardJobWhy::NoCard,
                     )?;
                     card_job = Some(job);
                     card_created = created;
@@ -687,7 +712,7 @@ fn retire_green_cards_inner(
     let mut ran = 0;
     for candidate in candidates {
         let p = candidate.post;
-        if busy.contains(&p.id) {
+        if busy.contains(&p.id) || candidate.needs_check {
             continue;
         }
         // A card the planner cannot build (it gets a card job) is passed
@@ -874,6 +899,10 @@ pub(crate) fn experiment_carrier_reason(job: &hive_board::Job) -> String {
 pub(crate) struct ExperimentCandidate {
     pub(crate) post: hive_tally::Post,
     pub(crate) suggestion: hive_tally::Suggestion,
+    /// A voted card that names no check while evolve.require_check is on:
+    /// it is never an experiment, but it may get a card job that asks for
+    /// its check.
+    pub(crate) needs_check: bool,
 }
 
 /// A voted card the planner passed over because the constitution closes its `File:`.
@@ -932,7 +961,12 @@ pub(crate) fn experiment_candidates(
         {
             continue;
         }
-        if !suggestion.checked && s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK) {
+        // A card that names no check is no experiment when cards must prove
+        // themselves; a voted one (net votes > 0) still goes on as a
+        // candidate for a card job that asks for its check, so it is not held
+        // forever with nobody asked to write it.
+        let needs_check = !suggestion.checked && s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK);
+        if needs_check && suggestion.score <= 0 {
             continue;
         }
         let conn = s.conn()?;
@@ -955,9 +989,12 @@ pub(crate) fn experiment_candidates(
         // gone from the checkout, whose Signal does not resolve, or that targets owner paths
         // sends no worker anywhere, measured or not. The in-flight gate is left out: the
         // carrier job of a suggestion is this planner's own to report.
+        // A card that needs its check is held to every other gate: only the
+        // no-check gate is what its card job answers.
         let ungated = hive_tally::Suggestion {
             job: String::new(),
             job_status: String::new(),
+            checked: suggestion.checked || needs_check,
             ..suggestion.clone()
         };
         if !hive_tally::plan_gate_with(s, loop_ctx.clone(), &project_path, &ungated, Some(&p))
@@ -1000,6 +1037,7 @@ pub(crate) fn experiment_candidates(
         out.push(ExperimentCandidate {
             post: p,
             suggestion,
+            needs_check,
         });
     }
     Ok(out)
@@ -1083,6 +1121,7 @@ pub(crate) fn thread_has_card(
     project: &str,
     p: &hive_tally::Post,
     status: &crate::status::LoopStatus,
+    checked: bool,
 ) -> Result<bool> {
     let conn = s.conn()?;
     let mut stmt = conn.prepare(
@@ -1094,6 +1133,11 @@ pub(crate) fn thread_has_card(
         .collect::<rusqlite::Result<_>>()?;
     for id in ids {
         let other = hive_tally::load_post(s, &id)?;
+        // With `checked`, only a card that names a check answers: a card
+        // without one is held by evolve.require_check like the post itself.
+        if checked && !hive_tally::card_has_check(&other.body) {
+            continue;
+        }
         if crate::card::make_card(s, &other, status).is_ok() {
             return Ok(true);
         }

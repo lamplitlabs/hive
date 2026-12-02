@@ -146,6 +146,24 @@ pub(crate) fn planning_status(
     let mut cardless = None;
     let mut refused = None;
     for candidate in candidates {
+        if candidate.needs_check {
+            // Never an experiment as written: the planner queues a card job
+            // asking for its check (one at a time), reported below.
+            if cardless.is_none()
+                && !crate::plan::thread_has_card(s, project, &candidate.post, status, true)?
+            {
+                cardless = Some(PlanningStatus {
+                    state: "waiting".to_string(),
+                    suggestion: candidate.post.id.clone(),
+                    reason: format!(
+                        "suggestion {} names no check; the planner queues a card job asking for its check on its next tick",
+                        candidate.post.id
+                    ),
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
         match crate::card::make_card(s, &candidate.post, status) {
             Ok(_) => {
                 if let Some(existing) =
