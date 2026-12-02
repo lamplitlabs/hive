@@ -464,12 +464,22 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   told: there was nothing to decide.
 - **Conflicting, and the merge conflicts** - nothing is pushed; `land.pr-conflict`
   records the paths left unmerged (`files`) and the origin is told: a task
-  through a message in its conversation (its lead reads it and plans the fix;
-  the message names the pull request, the sha, the paths and what to do), a
+  through a message in its conversation (the message names the pull request,
+  the sha, the paths and the fix job, or what to do when none is queued), a
   conversation through a `chat.wake` on the bus with the same text (its agent
   gets a turn on it, as on any wake), a job or an experiment only through the
-  daemon log line. No job is queued: the work itself is at odds with what
-  landed, which is the agent's to resolve. A head that moved since GitHub
+  daemon log line. A task's or a job's pull request onto the default branch
+  gets one fix job (`improve` on `pr-fix:<slug>:<N>`, recorded as `job`)
+  that merges the base into the head and resolves the conflicts; a fix job
+  still queued or running serves a new head too, and after two the origin
+  is only told. Its branch is pushed onto the head when it finishes,
+  whatever it holds: a fix that found the pull request's change on the
+  default branch already and kept that side throughout holds nothing new,
+  and the pull request needs that head all the same - with it the merge is
+  clean and leaves the default branch as it is, and the pull request is
+  closed as landed (`land.merged` with `landed` `base unchanged`).
+  A conversation's or an experiment's pull request, and one whose base is
+  another pull request, gets no job. A head that moved since GitHub
   was read, or a fetch or push that fails, leaves no record and is read
   again next pass.
 - **Checks failing** (a `statusCheckRollup` entry concluded `FAILURE`,
@@ -593,7 +603,7 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | --- | --- | --- |
 | `land.pr` | a pull request opened, updated or moved onto another base | `project`, `kind` (`task`, `job`, `experiment`, `proposed`), `number`, `url`, `title`, `head`, `base`, `remote`, `from`, `to`, `commits`, `jobs`, `opened`; the ids: `task`, `job`, `experiment` with `archive` and `run_id`, `conversation`; `stack_on` (the pull request `base` is the head of) when it is stacked; `fix` (the follow-up job) when a follow-up was pushed onto it; `refreshed` true when the pass merged the base into the head; `retargeted_from` (the old base) when the pull request below merged or closed; `forge_base` true when the forge had already moved it off a closed stack (rebuilt by hand) and the pass recorded that |
 | `land.pr-refreshed` | an open pull request conflicted with its base, or inherited a red check from the pull request below that is green now, and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base`; for an inherited red `reason` (`checks`) and `below` |
-| `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged) |
+| `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged), `job` (the fix job queued for it, when one was) |
 | `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is) |
 | `land.merged` | the poll found the pull request merged | `project`, `kind`, `number`, `url`, `head`, `base`, `jobs`, `merged_at`, the same ids |
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
@@ -869,14 +879,15 @@ The reasons, one by one:
   with no question so on 26-27 November).
 - **The pull request below waits for its fix**: when the pull request a
   task would stack on - or one lower in that stack - has a changes verdict
-  whose fix job has not reached it yet (queued, running, or done and not yet
-  pushed onto it), a join or rebase onto it now would be made again once the
-  fix lands. The task is held instead, with no join queued: `land.pr-held`
-  carries `waits_on` (the pull request's number) and `waits_fix` (the fix
-  job) and its note says "waits for the fix of #N". The hold is not your
-  turn and lapses by itself: once the fix is on the pull request (a
-  `land.pr` naming it as `fix`), or the fix job failed or was cancelled, the
-  next pass tries the task again on the new head. The project's pull
+  whose fix job has not reached it yet (queued, running, or done with its
+  branch not yet pushed onto it), a join or rebase onto it now would be made
+  again once the fix lands. The task is held instead, with no join queued:
+  `land.pr-held` carries `waits_on` (the pull request's number) and
+  `waits_fix` (the fix job) and its note says "waits for the fix of #N". The
+  hold is not your turn and lapses by itself: once the fix is on the pull
+  request (a `land.pr` naming it as `fix`), or the fix job failed, was
+  cancelled or ended with no branch to push, the next pass tries the task
+  again on the head the pull request has. The project's pull
   requests (`GET /projects/<slug>/prs`) list under each one the tasks so
   held on it (`held`, how many wait), and a held task's delivery names the
   pull request (`waits_on`). Before this, a join was queued onto #278 forty

@@ -352,7 +352,9 @@ of PR #<n>: <title>`:
   `pr-fix:<slug>:<n>` (one at a time per pull request) whose branch, when it
   finishes, is pushed onto the pull request's head - the same pull request,
   more commits, a `land.pr` with `fix` naming the job - rather than becoming
-  a pull request of its own. The branch must descend from the pull request's
+  a pull request of its own, and whatever it holds: one that merged the
+  default branch in and holds nothing the default branch lacks goes onto the
+  head too. The branch must descend from the pull request's
   head; one that does not is held with the head to rebase onto
   ([When delivery fails](landing.md#when-delivery-fails)).
 
