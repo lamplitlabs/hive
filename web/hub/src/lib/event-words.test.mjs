@@ -22,6 +22,23 @@ const ADDED = [
   "land.evidence",
   "land.missing",
   "land.measured",
+  "land.conflict",
+  "land.deferred",
+  "land.dropped",
+  "land.failed-verify",
+  "land.fast-forward",
+  "land.kept-waiting",
+  "land.realigned",
+  "land.refused",
+  "land.release-age",
+  "land.report-asked",
+  "land.stale",
+  "land.stale-lock",
+  "land.swept",
+  "land.sync-skipped",
+  "land.unmeasured",
+  "land.upstream-red",
+  "land.verify-memo",
   "review.queued",
   "review.changes",
   "review.merged",
@@ -46,6 +63,21 @@ test("every landing, review and runner event has a plain-words sentence", () => 
       assert.doesNotMatch(said, /\b(lease|tier|executor|daemon|pr)\b/i, action + " uses no jargon: " + said);
     }
   }
+});
+
+test("keeping main in step with the forge names the branch and says when it could not", () => {
+  assert.equal(eventVerb({ action: "land.fast-forward", subject: "demo-app", detail: { branch: "main", ok: true } }), "brought main up to date with the forge");
+  assert.equal(eventVerb({ action: "land.fast-forward", subject: "demo-app", detail: { branch: "develop", ok: false, why: "diverged" } }), "could not bring develop up to date with the forge");
+  assert.equal(eventVerb({ action: "land.sync-skipped", subject: "demo-app", detail: { branch: "trunk" } }), "left trunk behind the forge because the checkout has unsaved changes");
+  assert.equal(eventVerb({ action: "land.realigned", subject: "demo-app", detail: null }), VERB["land.realigned"]);
+  assert.equal(eventDetailText({ action: "land.fast-forward", detail: { ok: false, why: "diverged" } }), "diverged");
+});
+
+test("a refused or failed landing says why in its detail line", () => {
+  assert.equal(eventDetailText({ action: "land.failed-verify", detail: { failures: ["a", "b"], tail: "long" } }), "Failing: a, b");
+  assert.equal(eventDetailText({ action: "land.upstream-red", detail: { failures: ["c"] } }), "Failing: c");
+  assert.equal(eventDetailText({ action: "land.refused", detail: { why: "touches a hard-stop path" } }), "touches a hard-stop path");
+  assert.equal(eventDetailText({ action: "land.swept", detail: { why: "every commit is on main" } }), "every commit is on main");
 });
 
 test("a pull request event names the pull request and its branch", () => {
