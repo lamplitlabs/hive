@@ -94,6 +94,27 @@ export const VERB: Record<string, string> = {
   "land.evidence": "read which files a merged pull request changed",
   "land.missing": "found a finished job's branch missing, so it never arrived",
   "land.measured": "measured how a merged change affected the work after it",
+  // land.rs: the steps of one landing that do not end in a merge, or speed it.
+  "land.conflict": "could not merge finished work because it conflicts with main",
+  "land.deferred": "put off merging finished work until it can be checked",
+  "land.failed-verify": "did not merge finished work because its checks failed",
+  "land.refused": "refused to merge finished work and kept its commits aside",
+  "land.release-age": "checked how long ago the updated dependencies were published",
+  "land.stale-lock": "cleared a leftover lock that blocked merging",
+  "land.upstream-red": "merged finished work whose only failing checks fail on the forge too",
+  "land.verify-memo": "reused an earlier passing check of the same files",
+  // experiment.rs: what became of a measured experiment's branch.
+  "land.dropped": "set aside an experiment's branch without merging it",
+  "land.kept-waiting": "kept a measured experiment waiting to be merged",
+  "land.unmeasured": "could not measure an experiment, so its branch waits in review",
+  // forge.rs: keeping main in step with the forge.
+  "land.fast-forward": "brought main up to date with the forge",
+  "land.realigned": "lined main up with the forge again after its history was rewritten",
+  "land.sync-skipped": "left main behind the forge because the checkout has unsaved changes",
+  // sweep.rs, delivery/stale.rs, ui_evidence.rs.
+  "land.swept": "removed a finished branch that was no longer needed",
+  "land.stale": "told you a finished task's work never reached main",
+  "land.report-asked": "asked a chat for the before-and-after report its change needs",
   // review.rs: the pull request review loop.
   "review.queued": "asked an agent to review a pull request",
   "review.changes": "asked for changes on a pull request",
@@ -462,6 +483,12 @@ export function eventVerb(e: Pick<StoreEvent, "action" | "subject" | "detail">):
   // worker merges them all (`join` true) instead of redoing the last one.
   if (a === "land.rebase" && d?.join === true) return "asked a worker to merge a task\u2019s finished pieces that clash with each other";
   if (a === "land.measured" && d?.regressed === true) return "measured a merged change and found the work after it got slower";
+  // forge.rs: {"branch": the default branch, "ok": false with a "why"}.
+  if (a === "land.fast-forward" || a === "land.sync-skipped" || a === "land.realigned") {
+    const said = d?.ok === false && a === "land.fast-forward" ? "could not bring main up to date with the forge" : VERB[a];
+    const branch = str(d?.branch).trim();
+    return branch && branch !== "main" ? said.replace(/\bmain\b/, branch) : said;
+  }
   if (a === "suggestion.review") return REVIEWED[str(d?.status)] ?? VERB[a];
   if (a === "evolution.archived") return ARCHIVED[str(d?.outcome)] ?? VERB[a];
   if (a === "evolution.fixture.enabled" && typeof d?.enabled === "boolean") return (d.enabled ? "switched on" : "switched off") + " a measurement of the improvement loop";
@@ -516,6 +543,12 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
     const errors = names(o.errors);
     if (errors.length) return "First error: " + errors[0];
   }
+  // land.rs: the checks a refused merge failed, not its verify tail.
+  if (a === "land.failed-verify" || a === "land.upstream-red") {
+    const failures = names(o.failures);
+    if (failures.length) return "Failing: " + firstFive(failures);
+  }
+  if ((a === "land.refused" || a === "land.swept" || a === "land.fast-forward" || a === "land.sync-skipped") && str(o.why)) return str(o.why);
   if (a === "review.failed" && str(o.error)) return str(o.error);
   if (a === "review.merge-wait" && str(o.note)) return str(o.note);
   if (a === "review.check" && str(o.note)) return str(o.note);
