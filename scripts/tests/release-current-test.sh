@@ -139,12 +139,15 @@ fresh() {
 
 out=
 code=
+# clock: what the check reads as now (RELEASE_NOW), in seconds since 1970;
+# empty, the machine's clock, which is long past every commit here.
+clock=
 # run [ARGS]: runs the check in the scratch repository.
 run() {
   out=$(cd "$repo" && unset RELEASE_REPOSITORY RELEASE_REMOTE RELEASE_ANY_REMOTE &&
     env PATH="$bin:$PATH" STUB="$stub" WEB="$web" \
       HIVE_RELEASE_BASE=https://releases.test HIVE_TAP_BASE=https://tap.test \
-      RELEASE_RETRY_SECONDS=0 RELEASE_STALE_HOURS=36 \
+      RELEASE_RETRY_SECONDS=0 RELEASE_STALE_HOURS=36 RELEASE_GRACE_HOURS=3 RELEASE_NOW="$clock" \
       "$test_shell" "$script" "$@" 2>&1)
   code=$?
 }
@@ -255,6 +258,26 @@ check "a tag on main that was not published is red and names the build" 1 \
   "tag v0.1.15: main holds it, but the latest release is v0.1.14" \
   'question | grep -q "Run them - \`gh workflow run release.yml -f tag=v0.1.15\`"' \
   'printf "%s\n" "$out" | grep -q "^ok .*main: 1 commits since v0.1.15, the newest 10 hours after it"'
+
+# release.yml builds a tag for up to about 2.5 hours: inside the grace
+# period (RELEASE_GRACE_HOURS, 3) a tag with no release is a note.
+fresh
+commit 30 "release: v0.1.15" && g tag v0.1.15
+clock=$((t0 + 31 * 3600))
+run
+check "a tag on main 1 hour old with no release may still be building: not red" 0 \
+  "tag v0.1.15: main holds it and the latest release is v0.1.14; its commit is 60 minutes old, so release.yml may still be building it" \
+  "$no_question" \
+  'printf "%s\n" "$out" | grep -q "^ok .*It counts as not published 3 hours after its commit, in 120 minutes"' \
+  'printf "%s\n" "$out" | grep -q "the release of v0.1.15 may still be building"' \
+  '! printf "%s\n" "$out" | grep -q "^WRONG"'
+clock=$((t0 + 33 * 3600 + 60))
+run
+check "the same tag past the grace period is red and names the build" 1 \
+  "tag v0.1.15: main holds it, but the latest release is v0.1.14, so release.yml did not publish it" \
+  "$asks_once" "$answers" \
+  'question | grep -q "Run them - \`gh workflow run release.yml -f tag=v0.1.15\`"'
+clock=
 
 fresh
 rm "$web/releases/download/v0.1.14/hand-v0.1.14-x86_64-apple-darwin.tar.gz"

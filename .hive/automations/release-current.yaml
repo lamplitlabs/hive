@@ -1,6 +1,7 @@
 # Hive's own releases: every six hours the runner reads, with no login,
 # the latest release's files, the two formulae in the Homebrew tap, and
-# whether main moved more than 36 hours past the latest release tag. The
+# whether main moved more than 36 hours past the latest release tag or
+# holds a tag more than 3 hours old that no release was published for. The
 # steps that mend a red run are the owner's (a secret, a workflow started
 # on GitHub), so the job a red run queues changes nothing and asks the
 # owner once. The script's own header and docs/release.md ("The release
