@@ -20,7 +20,7 @@ import { errorText, writes, type AddMachineInput, type Compute, type ComputeCaps
 import { rel } from "@/lib/format";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
-import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, choiceLabel, fitChoices, limitChoices, needsFileNote, rentReady, rentSteps, requestHoursOk, requestProject, requestProjectHint, type RentalPreview, type RentChoice } from "./compute-state";
+import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, choiceLabel, fitChoices, limitChoices, needsFileNote, rentReady, rentSteps, requestHoursHint, requestHoursOk, requestProject, requestProjectHint, type RentalPreview, type RentChoice } from "./compute-state";
 import { TUNNEL_LOGIN, joinTunnelLines, parseJoinAddress } from "./join-address";
 
 // Adding a machine from the console, as a few short steps instead of a
@@ -631,8 +631,8 @@ function MachineWizard({ caps, close, lockRef }: { caps?: ComputeCaps; close: ()
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="request-hours">Hours</Label>
-                <Input id="request-hours" type="number" min={1} max={MAX_REQUEST_HOURS} inputMode="numeric" value={hours} onChange={(e) => setHours(e.target.value)} aria-invalid={!hoursOk || undefined} />
-                <p className={hint}>Then it stops.</p>
+                <Input id="request-hours" type="number" min={1} max={MAX_REQUEST_HOURS} inputMode="numeric" value={hours} onChange={(e) => setHours(e.target.value)} aria-invalid={!hoursOk || undefined} aria-describedby="request-hours-hint" />
+                <p id="request-hours-hint" className={hint}>{requestHoursHint(caps)}</p>
               </div>
             </div>
             <fieldset className="grid gap-2">

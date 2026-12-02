@@ -311,6 +311,19 @@ export function limitFieldHelp(value: string | null | undefined): string {
   return "Agents and the daemon rent up to this; your own requests are never refused by it. 0 - Hive rents nothing.";
 }
 
+// The line under the Hours field: the range the hub takes, then the day's limit for agents as
+// the caps say it (-1 none, 0 nothing) and the hours used today. The owner's own request passes
+// the limit, so it is said, not enforced.
+export function requestHoursHint(caps: { max_hours_per_day: number; hours_today: number } | null | undefined): string {
+  const range = "1 to " + MAX_REQUEST_HOURS + " hours, then it stops.";
+  if (!caps) return range;
+  const max = caps.max_hours_per_day;
+  const used = Math.max(0, caps.hours_today);
+  if (max < 0) return range + " No daily limit for agents.";
+  if (max === 0) return range + " Agents' daily limit is 0 - Hive rents nothing by itself; yours still goes through.";
+  return range + " Agents' daily limit: " + max + (max === 1 ? " hour" : " hours") + ", " + used + " used today; yours may pass it.";
+}
+
 // Said after a change of a limit that leaves no rental possible for agents and
 // the daemon (item 2); "" otherwise.
 export function noRentalWarning(maxVms: string | null | undefined, maxHours: string | null | undefined): string {
