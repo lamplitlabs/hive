@@ -96,6 +96,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
         configuration.userContentController.addScriptMessageHandler(
             WeakReplyHandler(self), contentWorld: .page, name: NotifyRequest.handlerName
         )
+        // Seen by the console's Browser tab, which frames the agent's dev
+        // server: this app lets that frame load (LinkPolicy.allowsFrame).
+        configuration.userContentController.add(
+            SilentHandler(), contentWorld: .page, name: LinkPolicy.framesHandlerName
+        )
         setUpWindow(window)
         setUpWebView()
         setUpBeside()
@@ -493,18 +498,24 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
         let plainClick = action.navigationType == .linkActivated
             && action.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control])
             && action.buttonNumber != Self.middleButton
-        // Subframes hold the console's own files (the chat's artifact viewer:
-        // sandboxed HTML, PDF). They never load another site inside the
-        // console; a link clicked in one opens beside it, or in the browser.
+        // A frame holds the console's own files (the chat's artifact viewer:
+        // sandboxed HTML, PDF) or a page served on this machine (the dev
+        // server a session's Browser tab frames), never a site on the web
+        // (LinkPolicy.allowsFrame). A link clicked in one that may not load
+        // there opens beside the console, or in the browser.
         if let frame = action.targetFrame, !frame.isMainFrame {
             let scheme = url.scheme?.lowercased() ?? ""
-            if policy.isConsole(url) || scheme == "about" || scheme == "blob" || scheme == "data" {
+            if policy.allowsFrame(url, askedBy: Self.url(of: action.sourceFrame.securityOrigin)) {
                 decisionHandler(.allow)
                 return
             }
             decisionHandler(.cancel)
             if action.navigationType == .linkActivated, scheme == "http" || scheme == "https" {
                 if plainClick { showBeside(url) } else { NSWorkspace.shared.open(url) }
+            } else {
+                // Said, so an empty frame in the console can be told from a
+                // page that is not being served.
+                log.notice("refused a frame's navigation to \(url.absoluteString, privacy: .public)")
             }
             return
         }
@@ -971,7 +982,9 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func openSearch(_ sender: Any?) { press("[data-palette-trigger]") }
     @objc func openAsk(_ sender: Any?) { press("[data-ask-trigger]") }
 
-    private func press(_ selector: String) {
+    /// Presses a control of the page by CSS selector (the Go menu's Search and
+    /// Ask, and the `press` test hook).
+    func press(_ selector: String) {
         window?.makeFirstResponder(webView)
         webView.evaluateJavaScript(PageBridge.press(selector), in: nil, in: PageBridge.world, completionHandler: nil)
     }

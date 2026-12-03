@@ -31,11 +31,20 @@ public enum MediaCapture: Equatable, Sendable {
     case cameraAndMicrophone
 }
 
-/// Decides where main-frame navigations and new-window requests go; subframes
-/// (the chat's artifact viewer) are the console's own business, except that
-/// a link clicked in one goes where a clicked link goes.
+/// Decides where main-frame navigations and new-window requests go, and what
+/// a frame inside the console may hold (`allowsFrame`): the console's own
+/// files and a page served on this machine. A link clicked in a frame goes
+/// where a clicked link goes.
 public struct LinkPolicy: Equatable, Sendable {
     public var console: URL
+
+    /// A message handler the console's page can see (`window.webkit.
+    /// messageHandlers.hiveFrames`) in an app that frames local pages
+    /// (`allowsFrame`). An app from before it cancelled the Browser tab's
+    /// frame without a word, and the page could not tell why it stayed
+    /// empty; with this the console knows which app it is in
+    /// (web/hub/src/components/chat/browser-state.ts). Nothing is posted to it.
+    public static let framesHandlerName = "hiveFrames"
 
     public init(console: URL) {
         self.console = console
@@ -75,6 +84,37 @@ public struct LinkPolicy: Equatable, Sendable {
         guard port(of: url) == port(of: console) else { return false }
         if host == consoleHost { return true }
         return Self.isLoopback(host) && Self.isLoopback(consoleHost)
+    }
+
+    /// Whether a frame inside the console may load `url`. `asker` is the
+    /// origin of the frame that asked for it: the console's page for the
+    /// frame it draws, the framed page for a link, a script or a form inside
+    /// it, and nil for a frame without an origin (a sandboxed file).
+    ///
+    /// A frame holds the console's own files (the chat's artifact viewer:
+    /// sandboxed HTML, a PDF) or a page served on this machine - the dev
+    /// server a session's Browser tab shows - and never a site on the web.
+    /// The console's page may frame a local page, and that page may move on
+    /// to other local pages and frame them. A sandboxed file frames only the
+    /// console's files: what an agent wrote is not handed a server on this Mac.
+    public func allowsFrame(_ url: URL, askedBy asker: URL?) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || scheme == "blob" || scheme == "data" { return true }
+        if isConsole(url) { return true }
+        guard Self.isLocalPage(url), let asker else { return false }
+        return isConsole(asker) || Self.isLocalPage(asker)
+    }
+
+    /// A page served on this machine: http or https on a loopback host or a
+    /// `*.localhost` name, any port. The hub's own frame policy (`frame-src`
+    /// in crates/hive-hub/src/server.rs) names `localhost`, `127.0.0.1` and
+    /// `*.localhost`, and is what the console's page is held to first.
+    public static func isLocalPage(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        return isLoopback(host) || host.hasSuffix(".localhost")
     }
 
     /// The same page on the console's own host spelling.

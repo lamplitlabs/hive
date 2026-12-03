@@ -724,6 +724,24 @@ not framed - keep it out of production). Press Pick on a page without it and
 the tab shows the line with **Copy** and **Ask the agent to add it**, which
 puts the ask into the composer.
 
+A frame that stays empty says why. When nothing has answered at the address
+after five seconds - the agent's dev server stopped, or is still building -
+the tab says so over the frame (*Nothing has answered at localhost:3000
+yet.*), with what to do: ask the agent to start the server again and press
+Reload; a page that was only slow takes the words' place when it arrives.
+With the console open from another machine (the team's address, a phone),
+`localhost` is that device and not the machine Hive runs on, and the words
+say that instead of asking for a restart.
+This works where the browser tells the page nothing about such a frame:
+Hive.app's web view (WebKit, the engine Safari is built on) draws it empty
+and fires no load event. Chromium (Chrome's engine) reports the frame as
+loaded even when nothing answered, so there the tab cannot tell and stays
+silent. A Hive.app from before it
+showed local pages inside the console (see
+[the Mac app](mac-app.md)) blocks the frame outright: there the tab says
+*This Hive.app cannot show a page here* at once, and the arrow button beside
+the address still opens the page in the app's browser panel.
+
 Attach files with the paper clip, by dropping them on the composer or by
 pasting them: up to 8 MB each and twelve per message, kept outside the branch
 under the session's own folder, named in the message with their paths so

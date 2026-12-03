@@ -69,6 +69,17 @@ What the app does on its own:
   Browser** (anything else, in your default browser) with **Copy Link** - no
   Open Link, Download Linked File, Back, Forward or Reload, and nothing at all
   on a bare patch of page.
+- **Shows a session's dev server in its Browser tab.** A frame inside the
+  console holds the console's own files (an artifact in the chat's viewer) or
+  a page served on this Mac - `localhost`, `127.0.0.1` or a `*.localhost`
+  name, on any port, the hosts the hub's own frame policy names - which is
+  what a session's
+  [Browser tab](console.md) frames: the agent's dev server. That page may
+  move on to other local pages and frame them. A site on the web never loads
+  in a frame, and a sandboxed file an agent wrote frames only the console's
+  files, never a server on this Mac. An app from before this rule cancelled
+  every frame that was not the console's own, so the Browser tab stayed an
+  empty white box; the console now says so there, and a newer app is the fix.
 - **Handles files.** The chat's paperclip opens a file panel, files dropped on
   the composer attach as in Safari, and downloads (chat artifacts, run
   transcripts) land in `~/Downloads` under a name not yet taken, with a note
@@ -334,7 +345,10 @@ windows, a handover, a console that keeps stopping, quitting), a release
 build, and a run of the built app against the mock console that goes to Tasks,
 loses the console in the middle of a reload and has to come back on its own,
 then clicks a web link that must open in the browser panel beside the console
-(never the default browser) and puts the panel away. Then the app
+(never the default browser) and puts the panel away. On the way it puts two
+frames in the page, as a session's Browser tab does: a page on another local
+port must be fetched (that page's own request log is the evidence) and a
+site on the web must be refused. Then the app
 [updates itself](#keeping-the-app-current): a copy made 0.0.1 runs from an
 Applications folder of the check's own, as a user with an empty home, against
 the mock on its free port, with releases in a folder whose newest carries a

@@ -319,6 +319,38 @@ import Testing
         #expect(policy.target(for: URL(string: "about:blank")!, newWindow: true) == .refuse)
     }
 
+    @Test func aFrameHoldsTheConsolesFilesOrAPageServedOnThisMachine() {
+        let console = URL(string: "http://127.0.0.1:8765")!
+        // The console's own files: an artifact in the chat's viewer.
+        #expect(policy.allowsFrame(URL(string: "http://127.0.0.1:8765/api/v1/chat/c1/artifacts/report.html")!, askedBy: console))
+        #expect(policy.allowsFrame(URL(string: "about:blank")!, askedBy: nil))
+        #expect(policy.allowsFrame(URL(string: "blob:http://127.0.0.1:8765/1")!, askedBy: nil))
+        // A session's Browser tab: the console's page frames the agent's dev
+        // server, on any port and under each local spelling.
+        for page in ["http://localhost:3000/", "http://127.0.0.1:5173/signup", "https://localhost:3443/", "http://app.localhost:8080/", "http://[::1]:3000/"] {
+            #expect(policy.allowsFrame(URL(string: page)!, askedBy: console), "\(page)")
+        }
+        // The framed page moves on by a link, a form or a script, and frames
+        // pages of its own: it is the one asking then.
+        let dev = URL(string: "http://localhost:3000")!
+        #expect(policy.allowsFrame(URL(string: "http://localhost:3000/settings?tab=2")!, askedBy: dev))
+        #expect(policy.allowsFrame(URL(string: "http://127.0.0.1:4000/api-docs")!, askedBy: dev))
+        // Never a site on the web, whoever asks; a name that only starts like a local one is one.
+        for site in ["https://example.com/", "http://localhost.example.com/", "http://192.168.1.20:3000/", "https://github.com/login"] {
+            #expect(!policy.allowsFrame(URL(string: site)!, askedBy: console), "\(site)")
+            #expect(!policy.allowsFrame(URL(string: site)!, askedBy: dev), "\(site)")
+        }
+        // A sandboxed file (an artifact an agent wrote) has no origin: it
+        // frames the console's files and no server on this Mac.
+        #expect(!policy.allowsFrame(URL(string: "http://localhost:3000/")!, askedBy: nil))
+        #expect(policy.allowsFrame(URL(string: "http://127.0.0.1:8765/api/v1/chat/c1/artifacts/chart.png")!, askedBy: nil))
+        // Nor does a page on the web that got into a frame reach one.
+        #expect(!policy.allowsFrame(URL(string: "http://localhost:3000/")!, askedBy: URL(string: "https://example.com")!))
+        // Files and scripts stay out.
+        #expect(!policy.allowsFrame(URL(string: "file:///etc/hosts")!, askedBy: console))
+        #expect(!policy.allowsFrame(URL(string: "javascript:alert(1)")!, askedBy: console))
+    }
+
     @Test func pagesMoveToANewConsoleOrigin() {
         let moved = LinkPolicy(console: URL(string: "http://127.0.0.1:50123/")!)
         #expect(moved.rebase(URL(string: "http://127.0.0.1:8765/tasks/?project=a#top")!).absoluteString
