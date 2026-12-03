@@ -2,7 +2,8 @@
 # Tests how many chunks scripts/verify-check.sh runs at once, through its
 # `--pool` option, which crates the pre-commit gate checks, through its
 # `--scope` option, and whether it stops on a console placeholder, through
-# its `--console` option: all print and exit before anything is built, so the
+# its `--console` option, and which stale directories it sweeps, through
+# `--sweep`: all print and exit before anything is built, so the
 # test takes seconds (the scope cases need cargo and git on PATH).
 #
 #   sh scripts/tests/verify-check-test.sh
@@ -123,6 +124,49 @@ console_case() {
 console_case "console: placeholder (207 bytes)" 1 "the 207-byte placeholder fails loudly with the fix" placeholder
 console_case "console: missing" 1 "a missing export fails loudly with the fix" missing
 console_case "console: built" 0 "a built console passes" built
+
+# The sweep of checks killed outright (`--sweep DIR`, both scripts): a
+# directory of the script's pattern more than a day old goes, one an hour
+# old stays, and so does an old directory of another name. DIR is reached
+# through a symlink, as /tmp is on macOS (/tmp -> private/tmp), where a
+# `find /tmp` without the trailing slash never looked inside.
+# stamp WHEN: touch -t's [[CC]YY]MMDDhhmm for "2 days ago" or "1 hour ago",
+# from BSD date (macOS) or GNU date (Linux).
+stamp() {
+  case "$1" in
+    old) date -v-2d +%Y%m%d%H%M 2> /dev/null || date -d '2 days ago' +%Y%m%d%H%M ;;
+    new) date -v-1H +%Y%m%d%H%M 2> /dev/null || date -d '1 hour ago' +%Y%m%d%H%M ;;
+  esac
+}
+sweep_case() {
+  name=$1
+  sweeper=$2
+  prefix=$3
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/verify-check-sweep.XXXXXX")
+  mkdir -p "$dir/real/$prefix.old/log" "$dir/real/$prefix.new" "$dir/real/other.old"
+  ln -s real "$dir/tmp"
+  old=$(stamp old)
+  new=$(stamp new)
+  touch -t "$old" "$dir/real/$prefix.old" "$dir/real/other.old"
+  touch -t "$new" "$dir/real/$prefix.new"
+  said=$("$test_shell" "$sweeper" --sweep "$dir/tmp" 2>&1)
+  status=$?
+  left=$(cd "$dir/real" && ls -A | tr '\n' ' ')
+  rm -rf "$dir"
+  want="$prefix.new other.old "
+  if [ -n "$old" ] && [ -n "$new" ] && [ "$status" -eq 0 ] && [ "$left" = "$want" ]; then
+    passed=$((passed + 1))
+    printf 'ok    %s\n' "$name"
+  else
+    failed=$((failed + 1))
+    printf 'FAIL  %s\n        exit %s, left %s, want %s (stamps %s %s); said %s\n' \
+      "$name" "$status" "$left" "$want" "$old" "$new" "$said"
+  fi
+}
+sweep_case "a two-day-old hive-vc dir behind a symlinked temp dir is swept, an hour-old one stays" \
+  "$script" hive-vc
+sweep_case "check-not-unix sweeps a two-day-old hive-not-unix copy and keeps an hour-old one" \
+  "$here/../check-not-unix.sh" hive-not-unix
 
 # What the pre-commit gate checks (`--scope`): a scratch workspace of
 # path-only crates, so cargo tree resolves it offline. core is what every

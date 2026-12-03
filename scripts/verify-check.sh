@@ -127,6 +127,7 @@
 #        scripts/verify-check.sh --scope    (print the pre-commit scope and exit)
 #        scripts/verify-check.sh --not-unix (print check-not-unix.sh's arguments and exit)
 #        scripts/verify-check.sh --console  (print what web/hub/out holds and exit)
+#        scripts/verify-check.sh --sweep [DIR] (remove day-old hive-vc.* under DIR, default /tmp, and exit)
 #        scripts/verify-check.sh --chunk S C (internal: one chunk of the pool)
 set -e
 
@@ -322,6 +323,17 @@ site_scope() {
   } | grep . | head -n 1 || true)
 }
 
+# sweep_stale DIR: removes the hive-vc.* directories under DIR that are
+# more than a day old: checks killed outright (the daemon's timeout) that
+# could not run their trap. The search starts at DIR/, with the slash: on
+# macOS /tmp is a symlink to private/tmp, and `find /tmp` without it lists
+# the link alone and never looks inside, so nothing was ever swept there.
+# `--sweep [DIR]` runs it alone (DIR defaults to /tmp) and exits
+# (scripts/tests/verify-check-test.sh).
+sweep_stale() {
+  find "${1%/}/" -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+}
+
 # Sets not_unix_args to what scripts/check-not-unix.sh is given: every
 # crate, or the scoped crates by their directory under crates/. A scoped
 # package with no directory of its name checks every crate (see above).
@@ -342,6 +354,11 @@ not_unix_args() {
 
 if [ "${1:-}" = "--pool" ]; then
   pool_size
+  exit 0
+fi
+
+if [ "${1:-}" = "--sweep" ]; then
+  sweep_stale "${2:-/tmp}"
   exit 0
 fi
 
@@ -516,7 +533,7 @@ fi
 
 # A check killed outright (the daemon's timeout) cannot run its trap; its
 # directory is swept by a later run once it is a day old.
-find /tmp/ -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+sweep_stale /tmp
 work=$(mktemp -d /tmp/hive-vc.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
