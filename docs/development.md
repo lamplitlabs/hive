@@ -352,6 +352,14 @@ roster cases. `MOCK_AGENT_RETURN_MS=12000` exercises a returning worker twelve
 seconds after the first roster read; use a free loopback port via
 `HIVE_HUB_PORT`. `MOCK_ROSTER_ONLY=1 npm run mock:generate`
 refreshes only the roster fixture rather than unrelated console fixtures.
+The mock's background sessions (the Sessions page's **Background** section)
+are not files: `web/hub/mock/background-fixtures.mjs` makes them at start,
+dated back from the clock, so one agent is always six minutes into its work
+and the rows read *25m*, *3h*, *2d* whenever the mock runs. The running one
+takes a step every few seconds while its session is open, and **Stop** ends
+it there and then; `web/hub/mock/background.mjs` answers the two routes by
+the rules of `crates/hive-hub/src/chat_background.rs`, and
+`mock/background.test.mjs` holds both to the same cases.
 
 The hub builds a project's board snapshot (a slim row per post, the tally,
 the plan gates - a post's body and frontmatter stay in the store and the post

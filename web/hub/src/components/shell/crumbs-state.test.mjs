@@ -72,6 +72,14 @@ test("a filter or an open detail adds a crumb", () => {
   assert.deepEqual(defaultCrumbs("/records/", q("id=ADR-0042"), projects).map((c) => c.label), ["Records", "ADR-0042"]);
   assert.deepEqual(defaultCrumbs("/chat/", q("task=TASK-007")).map((c) => c.label), ["Sessions", "TASK-007"]);
   assert.deepEqual(defaultCrumbs("/chat/", q("id=conv-1")).map((c) => c.label), ["Sessions", "Session"]);
+  // A background session names what it is; the job's id stays in the address.
+  const bg = defaultCrumbs("/chat/", q("job=job-20261203T034503Z-21d763"));
+  assert.deepEqual(bg.map((c) => c.label), ["Sessions", "Background session"]);
+  assert.equal(backHref(bg), "/chat/", "the phone's back arrow returns to the list");
+  assert.equal(documentTitle(bg), "Background session · Hive");
+  // An open conversation or task wins over a stray job in the address.
+  assert.deepEqual(defaultCrumbs("/chat/", q("id=conv-1&job=job-1")).map((c) => c.label), ["Sessions", "Session"]);
+  assert.deepEqual(defaultCrumbs("/chat/", q("task=TASK-001&job=job-1")).map((c) => c.label), ["Sessions", "TASK-001"]);
   assert.deepEqual(defaultCrumbs("/code-deliveries/", q()).map((c) => c.label), ["Insights", "Merged work"]);
   assert.deepEqual(defaultCrumbs("/reports/", q("project=demo-app")).map((c) => c.label), ["Reports", "demo-app"]);
 });

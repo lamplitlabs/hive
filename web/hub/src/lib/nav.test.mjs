@@ -79,6 +79,8 @@ test("project tab links resolve old ids to human tabs", () => {
   // Opening a task is its conversation on the Chat page, the one feed of
   // everything that happened to it; nothing else opens a task.
   assert.equal(hrefs.task("TASK-001"), "/chat/?task=TASK-001");
+  // A background session opens on Sessions too, named by its job.
+  assert.equal(hrefs.backgroundSession("job-20261203T034503Z-21d763"), "/chat/?job=job-20261203T034503Z-21d763");
   assert.equal("taskActivity" in hrefs, false);
 });
 

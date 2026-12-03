@@ -51,9 +51,10 @@ export const TOUCHES: [RegExp, PathMatch][] = [
   [/^computer\.action$/, never],
   // The owner's Set up and Ask macOS (hive-hub computer.rs): the card's state changed.
   [/^computer\./, starts("computer")],
-  [/^harness\./, starts("harness/sessions", "roster", "kpis")],
+  // chat/background: the Sessions page's background sessions are jobs and their runs.
+  [/^harness\./, starts("harness/sessions", "roster", "kpis", "chat/background")],
   // messages: the task chat's "reads it next / reading / seen" line follows the lead's job.
-  [/^(job|run)\.|^decide\.job$/, any(starts("runner", "jobs/failed", "roster", "tasks", "messages", "code-deliveries", "reports", "org", "kpis"), registry, projectView("overview", "evolution"))],
+  [/^(job|run)\.|^decide\.job$/, any(starts("runner", "jobs/failed", "roster", "tasks", "messages", "code-deliveries", "reports", "org", "kpis", "chat/background"), registry, projectView("overview", "evolution"))],
   [/^task\./, starts("tasks", "messages", "code-deliveries", "reports", "roster", "kpis")],
   [/^(message|msg)\.|^mention$/, starts("messages", "tasks")],
   [/^post(\.|$)|^question\./, BOARD],

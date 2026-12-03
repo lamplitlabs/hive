@@ -2145,6 +2145,71 @@ export interface ChatTaskSession {
   steps: number;
 }
 
+// Background sessions (`GET /api/v1/chat/background`): the work the fleet
+// does on its own - self-improvement, pull request reviews, research, the
+// leads' sittings, votes, clean-up - listed on Sessions beside the owner's
+// own. A row is a fold: every job of one project, kind and title (505
+// reviews of one pull request are one row), described by the job of them
+// an agent works on now, else one that still waits, else the newest that
+// ended, and that job's latest harness session.
+export type BackgroundCategory =
+  | "improve"
+  | "review"
+  | "research"
+  | "lead"
+  | "vote"
+  | "other";
+
+export interface BackgroundSession {
+  job: string; // the job that stands for the fold
+  project: string;
+  kind: string; // jobs.kind: improve, experiment, review, reflect, lead, ballot, clean...
+  category: BackgroundCategory | string;
+  title: string;
+  source: string;
+  created_by: string;
+  created_at: string;
+  job_status: string; // queued, leased, blocked, done, failed, cancelled
+  agent: string;
+  session: string; // run-… or "" before an agent took it
+  status: string; // the session's status, "" without one
+  started_at: string;
+  updated_at: string;
+  ended_at: string;
+  steps: number; // the tool calls of that session, not the rows of its transcript
+  cost: number;
+  runs: number; // how many jobs the fold holds
+  result: string; // one line, clipped in the list; whole in the detail
+}
+
+export interface BackgroundListResponse {
+  sessions: BackgroundSession[];
+  // Folds of the last 24 hours or still going, per category; never
+  // narrowed by the category asked for.
+  counts: Record<"all" | BackgroundCategory, number>;
+  working: number;
+  has_more: boolean;
+  next_before: string | null;
+}
+
+// An earlier job of the same fold: what the same work came to last time.
+export interface BackgroundEarlier {
+  job: string;
+  job_status: string;
+  agent: string;
+  at: string;
+  result: string;
+}
+
+// GET /api/v1/chat/background/{job}: one background session with its
+// brief, every run of the job oldest first, and the fold's earlier jobs.
+export interface BackgroundDetail {
+  session: BackgroundSession & { brief: string; branch: string };
+  runs: HarnessSession[];
+  earlier: BackgroundEarlier[];
+  earlier_total: number;
+}
+
 export interface ChatShowResponse {
   conversation: Conversation;
   live: ConversationLive;

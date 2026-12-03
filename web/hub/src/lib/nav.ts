@@ -166,6 +166,9 @@ export const hrefs = {
   // Opening a task means its conversation on the Chat page: one feed of
   // everything that happened to it (task ids are unique across projects).
   task: (id: string) => "/chat/" + qs({ task: id }),
+  // A background session - a job the fleet runs on its own - open on the
+  // Sessions page the way a conversation is.
+  backgroundSession: (job: string) => "/chat/" + qs({ job }),
   records: (f: { kind?: string; status?: string; project?: string } = {}) =>
     "/records/" + qs(f),
   record: (id: string, project?: string) => "/records/" + qs({ id, project }),

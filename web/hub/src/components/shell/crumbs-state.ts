@@ -85,8 +85,11 @@ export function defaultCrumbs(pathname: string, search: URLSearchParams, project
 
   // One detail open on the page.
   const task = search.get("task");
-  const detail = search.get("id") || task || search.get("key") || search.get("open");
-  if (detail) crumbs.push({ label: path === "/chat/" && !task ? "Session" : detail });
+  // A background session (a job the fleet runs on its own) is open on
+  // Sessions under ?job=; its crumb names what it is, not the job's id.
+  const job = path === "/chat/" && !search.get("id") && !task ? search.get("job") : null;
+  const detail = search.get("id") || task || job || search.get("key") || search.get("open");
+  if (detail) crumbs.push({ label: job ? "Background session" : path === "/chat/" && !task ? "Session" : detail });
   return crumbs;
 }
 
