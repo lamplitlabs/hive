@@ -21,6 +21,7 @@ struct OwnerQuestion {
     date: String,
     extra: String,
     origin: String,
+    summary: String,
     normalized: Option<String>,
 }
 
@@ -77,9 +78,24 @@ pub(crate) fn owner_inbox_retire_preview(
             .or_insert_with(|| q.clone());
     }
     let cancelled = cancelled_jobs(s);
+    let settled = settled_pull_requests(s);
     let mut out = Vec::new();
     for q in questions {
-        if out.len() >= cap || q.date > cutoff {
+        if out.len() >= cap {
+            continue;
+        }
+        if let Some(number) = merge_question_number(&q.summary)
+            && let Some((outcome, at)) = settled.get(&(q.project.clone(), number))
+            && at.as_str() >= q.date.as_str()
+        {
+            out.push(RetirePreview {
+                id: q.id.clone(),
+                reason: format!("pull request #{number} was {outcome}"),
+                duplicate: false,
+            });
+            continue;
+        }
+        if q.date > cutoff {
             continue;
         }
         let key = q
@@ -134,6 +150,7 @@ fn open_owner_questions(s: &hive_store::Store) -> Vec<OwnerQuestion> {
         date: row.str("date"),
         extra: row.str("extra"),
         origin: row.str("origin"),
+        summary: row.str("summary"),
         normalized: hive_board::owner_question_dedupe_key(&row.str("summary")),
     })
     .collect()
@@ -147,6 +164,57 @@ fn cancelled_jobs(s: &hive_store::Store) -> BTreeMap<String, bool> {
         .into_iter()
         .map(|r| (r.str("id"), true))
         .collect()
+}
+
+/// The newest `land.merged` / `land.pr-closed` of each pull request, keyed
+/// by (project, number): its outcome ("merged" or "closed") and when.
+fn settled_pull_requests(s: &hive_store::Store) -> BTreeMap<(String, i64), (String, String)> {
+    let Ok(conn) = s.conn() else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for row in must_rows(
+        &conn,
+        "SELECT action, subject, at, detail FROM events
+         WHERE action IN ('land.merged', 'land.pr-closed')
+         ORDER BY seq",
+        &[],
+    ) {
+        let detail = crate::util::json_map(&row.str("detail"));
+        let Some(number) = detail
+            .get("number")
+            .and_then(|v| v.as_i64())
+            .filter(|n| *n > 0)
+        else {
+            continue;
+        };
+        let project = detail
+            .get("project")
+            .and_then(|v| v.as_str())
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| row.str("subject"));
+        let outcome = if row.str("action") == "land.merged" {
+            "merged"
+        } else {
+            "closed"
+        };
+        out.insert((project, number), (outcome.to_string(), row.str("at")));
+    }
+    out
+}
+
+/// The pull request number of an owner's merge question
+/// (`review::hand_to_owner`, `Merge pull request #N?` or
+/// `Merge pull request #N: title?...`).
+fn merge_question_number(summary: &str) -> Option<i64> {
+    let rest = summary.strip_prefix("Merge pull request #")?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let after = &rest[digits.len()..];
+    if digits.is_empty() || !(after.starts_with('?') || after.starts_with(": ")) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 fn question_job(q: &OwnerQuestion) -> Option<String> {
@@ -319,6 +387,82 @@ mod tests {
             !rows.iter().any(|r| r.id == stop_old.str("id")),
             "a stop question is never superseded by another thread's stop question"
         );
+    }
+
+    #[test]
+    fn retire_preview_retires_merge_questions_of_settled_pull_requests() {
+        let _serial = serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        let recent = crate::util::plus_hours(TEST_NOW, -24.0);
+        let earlier = crate::util::plus_hours(TEST_NOW, -48.0);
+        let merged = question(
+            &s,
+            "Merge pull request #7: Fix login?",
+            "pr-7",
+            &earlier,
+            json!({}),
+        );
+        let closed = question(&s, "Merge pull request #8?", "pr-8", &earlier, json!({}));
+        let open = question(
+            &s,
+            "Merge pull request #9: Open one?",
+            "pr-9",
+            &earlier,
+            json!({}),
+        );
+        let other_project = question(&s, "Merge pull request #10?", "pr-10", &earlier, json!({}));
+        let reopened = question(&s, "Merge pull request #11?", "pr-11", TEST_NOW, json!({}));
+        let lookalike = question(
+            &s,
+            "Merge pull request #712 later?",
+            "pr-712",
+            &earlier,
+            json!({}),
+        );
+        let conn = s.conn().unwrap();
+        let settle = |action: &str, project: &str, number: i64, at: &str| {
+            crate::util::event_at(
+                &conn,
+                at,
+                "daemon",
+                action,
+                project,
+                json!({"project": project, "number": number}),
+            );
+        };
+        settle("land.merged", "proj", 7, &recent);
+        settle("land.pr-closed", "proj", 8, &recent);
+        settle("land.merged", "elsewhere", 10, &recent);
+        settle("land.pr-closed", "proj", 11, &recent);
+        settle("land.merged", "proj", 712, &recent);
+        let rows = owner_inbox_retire_preview(&s, TEST_NOW, 7, 20);
+        assert_eq!(
+            rows,
+            vec![
+                RetirePreview {
+                    id: merged.str("id"),
+                    reason: "pull request #7 was merged".into(),
+                    duplicate: false,
+                },
+                RetirePreview {
+                    id: closed.str("id"),
+                    reason: "pull request #8 was closed".into(),
+                    duplicate: false,
+                },
+            ],
+            "recent questions of settled pull requests retire at once; open, \
+             other-project, re-asked and lookalike questions stay"
+        );
+        for kept in [&open, &other_project, &reopened, &lookalike] {
+            assert!(!rows.iter().any(|r| r.id == kept.str("id")));
+        }
+        drop(conn);
+        assert_eq!(
+            tend_owner_inbox_retire(&s, TEST_NOW, "daemon"),
+            vec!["retired 2 owner inbox question(s)"]
+        );
+        assert!(owner_inbox_retire_preview(&s, TEST_NOW, 7, 20).is_empty());
     }
 
     #[test]
