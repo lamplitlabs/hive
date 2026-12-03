@@ -516,7 +516,7 @@ fi
 
 # A check killed outright (the daemon's timeout) cannot run its trap; its
 # directory is swept by a later run once it is a day old.
-find /tmp -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+find /tmp/ -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
 work=$(mktemp -d /tmp/hive-vc.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
