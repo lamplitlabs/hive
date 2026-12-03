@@ -49,6 +49,10 @@ pub(crate) const FIX_SOURCE_PREFIX: &str = "pr-fix:";
 pub(crate) const MAX_ATTEMPTS: i64 = 2;
 /// The reason a pull request goes to the owner after two failed reviews.
 pub(crate) const FAILED_TWICE: &str = "the reviewer failed twice";
+/// Review jobs per pull request head that may fail to check the head out
+/// (`review.again` with `checkout`) before the owner is asked instead of
+/// queueing another: a checkout that fails this often fails every time.
+pub(crate) const MAX_CHECKOUT_FAILURES: i64 = 3;
 /// How many times the time (`minutes_per_job`) and the steps
 /// (`harness.max_steps`) of a first review a retry gets, after a review
 /// job ended without a verdict.
@@ -878,6 +882,75 @@ fn attempts_at(q: &(impl crate::util::Querier + ?Sized), slug: &str, pr: &OpenPr
         .filter(|r| pr.sha.is_empty() || r.str("sha").is_empty() || r.str("sha") == pr.sha)
         .filter(|r| !requeued.contains(&r.str("job")))
         .count() as i64
+}
+
+/// The errors of the review jobs that could not check the pull request's
+/// current head out (`review.again` with `checkout` at `pr.sha`), oldest
+/// first. A head that moves (a new `land.pr`, or a `review.again` at
+/// another sha) starts the count again.
+fn checkout_failures_at(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    pr: &OpenPr,
+) -> Vec<String> {
+    if pr.sha.is_empty() {
+        return Vec::new();
+    }
+    crate::util::query_rows(
+        q,
+        "SELECT COALESCE(json_extract(detail, '$.note'), '') AS note FROM events WHERE subject = ? AND action = 'review.again' AND json_valid(detail)
+         AND json_extract(detail, '$.number') = ? AND json_extract(detail, '$.checkout') = 1
+         AND json_extract(detail, '$.head_sha') = ? ORDER BY seq",
+        &[&slug, &pr.number, &pr.sha],
+    )
+    .unwrap_or_default()
+    .iter()
+    .map(|r| r.str("note"))
+    .collect()
+}
+
+/// Pull request `pr` after [`MAX_CHECKOUT_FAILURES`] review jobs at its
+/// head could not check it out: no further review is queued at that head
+/// (a review job is spent for nothing each time), and the owner gets it
+/// with the error in plain words. A new head is reviewed again.
+fn hand_over_checkout(
+    s: &hive_store::Store,
+    project: &Row,
+    pr: &OpenPr,
+    failures: &[String],
+    now: &str,
+) -> String {
+    let slug = project.str("slug");
+    let error = failures.last().cloned().unwrap_or_default();
+    let error = error
+        .strip_prefix("the review job could not check out the pull request's head: ")
+        .unwrap_or(&error)
+        .trim()
+        .to_string();
+    let reason = format!(
+        "{} review jobs could not check out its head {}: {error}",
+        failures.len(),
+        short(&pr.sha)
+    );
+    let note = format!(
+        "Hive stopped queueing reviews of pull request #{} at {}: each of the last {} review jobs failed to put the head in its clone ({error}). Review it yourself, or push a new head; a new head is reviewed again.",
+        pr.number,
+        short(&pr.sha),
+        failures.len()
+    );
+    hand_to_owner(
+        s,
+        project,
+        pr,
+        std::slice::from_ref(&reason),
+        &note,
+        ACTOR,
+        now,
+    );
+    format!(
+        "review {slug}: #{} handed to the owner: {reason}",
+        pr.number
+    )
 }
 
 /// The review job running this command (`HIVE_JOB`) when it is the one
@@ -2858,6 +2931,11 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
             ));
             continue;
         }
+        let failed_checkouts = checkout_failures_at(&conn, &slug, pr);
+        if failed_checkouts.len() as i64 >= MAX_CHECKOUT_FAILURES {
+            lines.push(hand_over_checkout(s, project, pr, &failed_checkouts, now));
+            continue;
+        }
         if attempts_at(&conn, &slug, pr) >= MAX_ATTEMPTS {
             if let Some(line) = merge_on_checks(s, project, pr, now) {
                 lines.push(line);
@@ -3422,11 +3500,14 @@ pub(crate) fn checkout_into(
         && !view.head.is_empty()
         && !view.head_sha.is_empty()
         && have != view.head_sha
-        && let Some(tracking) = tracking_at(&root, &view.head, &view.head_sha)
+        && let Some(source) = local_source_of(&root, &view.head, &view.head_sha)
     {
-        // The local branch is behind a push the daemon made by url (a
-        // refresh that merged the base in): the checkout's remote-tracking
-        // ref holds the head, and the job needs no upstream for it.
+        // The local branch is behind a push the daemon made by url: a
+        // refresh that merged the base in (the checkout's remote-tracking
+        // ref holds the head), or a fix job's branch pushed onto the pull
+        // request's head (that branch holds it). Either way the project's
+        // checkout has the commit, and the job needs no upstream for it -
+        // a run never resolves push credentials (ADR-041 D4).
         let fetched = crate::util::git_timeout(
             dir,
             Duration::from_secs(120),
@@ -3435,7 +3516,7 @@ pub(crate) fn checkout_into(
                 "--quiet",
                 "--no-tags",
                 &root,
-                &format!("+{tracking}:refs/heads/{branch}"),
+                &format!("+{source}:refs/heads/{branch}"),
             ],
         );
         if fetched.ok() {
@@ -3501,6 +3582,46 @@ pub(crate) fn checkout_into(
         ));
     }
     Ok(have)
+}
+
+/// Where the project's checkout holds commit `sha`, as a source a review
+/// clone fetches it from: the remote-tracking ref of `head` at `sha`
+/// ([`tracking_at`]), else any branch or remote-tracking ref at `sha` (a
+/// fix job's branch the delivery pushed onto the pull request's head),
+/// else the full sha itself when the checkout has that commit at all.
+fn local_source_of(root: &str, head: &str, sha: &str) -> Option<String> {
+    if let Some(tracking) = tracking_at(root, head, sha) {
+        return Some(tracking);
+    }
+    if sha.len() < 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let at = crate::util::git_timeout(
+        root,
+        Duration::from_secs(10),
+        &[
+            "for-each-ref",
+            &format!("--points-at={sha}"),
+            "--format=%(refname)",
+            "refs/heads/",
+            "refs/remotes/",
+        ],
+    );
+    if let Some(name) = at
+        .stdout
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.ends_with("/HEAD"))
+    {
+        return Some(name.to_string());
+    }
+    crate::util::git_timeout(
+        root,
+        Duration::from_secs(10),
+        &["cat-file", "-e", &format!("{sha}^{{commit}}")],
+    )
+    .ok()
+    .then(|| sha.to_string())
 }
 
 /// The checkout's remote-tracking ref of `head` (`refs/remotes/<remote>/
@@ -4583,28 +4704,31 @@ mod tests {
 
     /// TASK-147: a review job that cannot check the pull request out ends
     /// with its own verdict, `review.again` (`checkout`): the next pass
-    /// queues a fresh review of the same head, and however often that
-    /// happens the pull request is never handed to the owner for it.
+    /// queues a fresh review of the same head, and that attempt never counts
+    /// as a failed reading. But a checkout that failed
+    /// [`MAX_CHECKOUT_FAILURES`] times at one head fails every time (amistio
+    /// #199 and blog #96 got 500 review jobs each): no further review is
+    /// queued at that head, and the owner gets the pull request with the
+    /// checkout's error. A new head is reviewed again, its count from zero.
     #[test]
-    fn a_review_that_cannot_check_out_queues_the_review_again_never_the_owner() {
+    fn a_review_that_cannot_check_out_is_queued_again_then_handed_to_the_owner() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
-        let (_bin, _path, _log, _view) = fake_gh();
+        let (_bin, _path, _log, view_file) = fake_gh();
         let s = new_store();
         let (proj, _repo, _bare) = push_fixture(&s);
         land_pr(&s, 7, "job", "", "JOB-a");
         let tend = |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
-        let view = view_of(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)]);
-
-        // Outside the pull request's review job nothing is recorded.
-        assert!(!requeue_after_checkout(
-            &s, "proj", &view, "boom", "xenon", TEST_NOW
-        ));
-        for round in 1..=3 {
-            tend(&s);
-            let jobs = jobs_of(&s, "review");
-            assert_eq!(jobs.len(), round, "one fresh review per round");
-            let job = jobs
+        let mut view = view_of(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)]);
+        let queued_at = |s: &hive_store::Store, sha: &str| {
+            events(s, "review.queued")
+                .iter()
+                .filter(|e| e["sha"] == sha)
+                .count()
+        };
+        // Records the failed checkout of the queued review and ends its job.
+        let fail_checkout = |s: &hive_store::Store, view: &PrView| {
+            let job = jobs_of(s, "review")
                 .iter()
                 .find(|j| j.str("status") == "queued")
                 .expect("a queued review")
@@ -4612,10 +4736,10 @@ mod tests {
             {
                 let _job = hive_testutil::setenv("HIVE_JOB", &job);
                 assert!(requeue_after_checkout(
-                    &s,
+                    s,
                     "proj",
-                    &view,
-                    "fetch of pull/7/head failed: refused (ADR-041 D4)",
+                    view,
+                    "push credentials are never resolved inside a run (ADR-041 D4)",
                     "xenon",
                     TEST_NOW
                 ));
@@ -4623,18 +4747,40 @@ mod tests {
                 assert!(requeued_by(&conn, "proj", 7, &job));
             }
             exec1(
-                &s,
+                s,
                 "UPDATE jobs SET status = 'done', result = 'SUMMARY: could not check out' WHERE id = ?",
                 &[&job],
             );
-            let lines = tend(&s);
-            assert!(
-                lines.iter().any(|l| l.contains("#7 queued for review")),
-                "round {round}: {lines:?}"
+        };
+
+        // Outside the pull request's review job nothing is recorded.
+        assert!(!requeue_after_checkout(
+            &s, "proj", &view, "boom", "xenon", TEST_NOW
+        ));
+        tend(&s);
+        for round in 1..=MAX_CHECKOUT_FAILURES {
+            assert_eq!(
+                jobs_of(&s, "review").len() as i64,
+                round,
+                "one fresh review per round"
             );
+            fail_checkout(&s, &view);
+            let lines = tend(&s);
+            if round < MAX_CHECKOUT_FAILURES {
+                assert!(
+                    lines.iter().any(|l| l.contains("#7 queued for review")),
+                    "round {round}: {lines:?}"
+                );
+                assert!(events(&s, "review.owner").is_empty(), "round {round}");
+            } else {
+                assert!(
+                    lines.iter().any(|l| l.contains("#7 handed to the owner")),
+                    "round {round}: {lines:?}"
+                );
+            }
         }
         let again = events(&s, AGAIN_ACTION);
-        assert_eq!(again.len(), 3);
+        assert_eq!(again.len() as i64, MAX_CHECKOUT_FAILURES);
         assert_eq!(again[0]["checkout"], true);
         assert_eq!(again[0]["head_sha"], "abc123");
         assert!(
@@ -4645,8 +4791,54 @@ mod tests {
             "{again:?}"
         );
         assert!(events(&s, "review.failed").is_empty());
-        assert!(events(&s, "review.owner").is_empty());
-        assert_eq!(jobs_of(&s, "review").len(), 4, "a fourth review is queued");
+        let owner = events(&s, "review.owner");
+        assert_eq!(owner.len(), 1);
+        let reason = owner[0]["reasons"][0].as_str().unwrap();
+        assert!(
+            reason.contains("3 review jobs could not check out its head abc123")
+                && reason.contains("ADR-041 D4"),
+            "{owner:?}"
+        );
+        assert!(owner[0]["note"].as_str().unwrap().contains("ADR-041 D4"));
+
+        // Further passes queue nothing at that head and ask nobody twice.
+        for _ in 0..3 {
+            let lines = tend(&s);
+            assert!(lines.is_empty(), "{lines:?}");
+        }
+        assert_eq!(queued_at(&s, "abc123") as i64, MAX_CHECKOUT_FAILURES);
+        assert_eq!(events(&s, "review.owner").len(), 1);
+
+        // A new head (a fix pushed onto the pull request) is reviewed again,
+        // and its failed checkouts count from zero.
+        event(
+            &s,
+            TEST_NOW,
+            "daemon",
+            "land.pr",
+            "proj",
+            json!({
+                "project": "proj", "kind": "job", "number": 7, "url": "https://github.com/o/r/pull/7",
+                "head": "hive/worker/JOB-a", "base": "main", "remote": "origin", "from": "abc123", "to": "def456",
+                "jobs": ["JOB-a", "JOB-fix"], "fix": "JOB-fix", "commits": 1, "opened": false, "title": "PR 7 title",
+            }),
+        );
+        view_with(&view_file, |v| v["headRefOid"] = json!("def456"));
+        view.head_sha = "def456".into();
+        let lines = tend(&s);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 queued for review")),
+            "{lines:?}"
+        );
+        assert_eq!(queued_at(&s, "def456"), 1);
+        fail_checkout(&s, &view);
+        let lines = tend(&s);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 queued for review")),
+            "{lines:?}"
+        );
+        assert_eq!(queued_at(&s, "def456"), 2);
+        assert_eq!(events(&s, "review.owner").len(), 1);
     }
 
     /// TASK-189: a red check Hive is fixing (a `land.pr-checks` of the
@@ -6236,6 +6428,59 @@ mod tests {
         // The project's own checkout is refused.
         let err = checkout_into(&s, &proj, &view, &repo).unwrap_err();
         assert!(err.contains("project's own checkout"), "{err}");
+    }
+
+    /// amistio #199, blog #96: a fix job's branch the delivery pushed onto
+    /// the pull request's head (by url, so no tracking ref moved) holds the
+    /// head only under the fix job's own branch name. The review clone
+    /// fetches it from the project's checkout; the upstream, whose fetch a
+    /// run may lack credentials for (ADR-041 D4), is never asked.
+    #[test]
+    fn checkout_finds_a_head_pushed_from_a_fix_branch_in_the_local_checkout() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        push_branch(&s, &proj, &repo, "hive/worker/a");
+        // The fix job's branch: one more commit on the pull request's head,
+        // never pushed under its own name, the head branch left behind.
+        run(
+            &repo,
+            &[
+                "git",
+                "checkout",
+                "-q",
+                "-b",
+                "hive/fixer/b",
+                "hive/worker/a",
+            ],
+        );
+        std::fs::write(std::path::Path::new(&repo).join("fix.txt"), "fix\n").unwrap();
+        run(&repo, &["git", "add", "-A"]);
+        run(&repo, &["git", "commit", "-q", "-m", "fix"]);
+        let fixed = ref_of(&repo, "refs/heads/hive/fixer/b");
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        assert_ne!(ref_of(&repo, "refs/heads/hive/worker/a"), fixed);
+        let clone = std::path::Path::new(&s.home)
+            .join("tmp")
+            .join("clone-review-fix");
+        let clone = clone.display().to_string();
+        run(".", &["git", "clone", "-q", &repo, &clone]);
+        run(&clone, &["git", "remote", "remove", "origin"]);
+
+        let mut view = view_of(7, "hive/worker/a", &[("x", 1, 0)]);
+        view.head_sha = fixed.clone();
+        let got = checkout_into(&s, &proj, &view, &clone).unwrap();
+        assert_eq!(got, fixed);
+        assert_eq!(ref_of(&clone, "HEAD"), fixed);
+
+        // A head the checkout holds under no ref at all still comes from it.
+        run(&repo, &["git", "branch", "-q", "-D", "hive/fixer/b"]);
+        assert_eq!(
+            local_source_of(&repo, "hive/worker/a", &fixed),
+            Some(fixed.clone())
+        );
+        assert_eq!(local_source_of(&repo, "hive/worker/a", "0123abcd"), None);
     }
 
     /// A pull request stacked on another waits for it: no review while it

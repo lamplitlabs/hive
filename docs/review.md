@@ -164,7 +164,19 @@ or cannot be reached) is not the owner's problem. Run inside its own review
 job, the checkout records that review's verdict itself, `review.again` with
 `checkout: true` in its detail, and a fresh review is queued; it does not
 count as one of the reviewer's failed attempts, and the reviewer gives no
-other verdict for that run.
+other verdict for that run. A checkout that fails three times at one head
+fails every time (amistio #199 and blog #96 got about 500 review jobs each
+before this bound): the pass queues no fourth review at that head and hands
+the pull request to the owner (`review.owner`) with the checkout's error as
+its reason. A new head (a fix pushed onto it) is reviewed again, its count
+from zero.
+
+The checkout takes the head from the project's own checkout whenever that
+holds the commit: the head branch, its remote-tracking ref, or any other
+branch at that commit (a fix job's branch the delivery pushed onto the pull
+request's head by url, which moves no tracking ref). Only a head the
+checkout does not hold is fetched from the upstream, and a run never
+resolves push credentials for that (ADR-041 D4).
 
 ## The check
 
