@@ -555,6 +555,20 @@ fn improver_window_for(
             w.improver_landings += 1;
         }
     }
+    // Under pull-request delivery a branch that conflicts with its base is
+    // recorded as `land.pr-conflict`, again on every pass while it stands, so
+    // each pull request counts once as a failed attempt; without it first
+    // pass read 100% of the merges.
+    let pr_conflicts: i64 = conn.query_row(
+        r#"SELECT COUNT(DISTINCT json_extract(detail, '$.project') || '#' || json_extract(detail, '$.number'))
+		FROM events WHERE action = 'land.pr-conflict' AND json_valid(detail)
+		AND json_extract(detail, '$.number') IS NOT NULL
+		AND (?1 IS NULL OR json_extract(detail, '$.project') = ?1)
+		AND at >= ?2 AND at < ?3"#,
+        params![project, since, until],
+        |r| r.get(0),
+    )?;
+    w.attempts += pr_conflicts;
     leads.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     w.lead_minutes_median = median(&leads);
     let seconds: f64 = conn.query_row(
@@ -1409,5 +1423,72 @@ mod tests {
             text.contains("Jobs research | 1 done with commits"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_conflicting_pull_request_is_one_failed_attempt() {
+        // Under pull-request delivery the failed attempts are the pull
+        // requests that conflict with their base (`land.pr-conflict`), each
+        // recorded again on every pass while it stands: one per number.
+        let _serial = crate::test_helpers::serial();
+        let _guard = cycle_guard();
+        let s = cycle_ready();
+        join_test_agent(&s, "card-writer");
+        let now = DateTime::parse_from_rfc3339(&s.now())
+            .unwrap()
+            .with_timezone(&Utc);
+        let iso = |d: DateTime<Utc>| d.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let job = report_job(&s, "task", "Task: landed", "board", "done", 1);
+        let conn = s.conn().unwrap();
+        for (action, minutes, detail) in [
+            (
+                "land.landed",
+                50,
+                serde_json::json!({"project": "demo", "job": job.id}),
+            ),
+            (
+                "land.pr-conflict",
+                40,
+                serde_json::json!({"project": "demo", "kind": "job", "number": 7, "files": ["a.rs"]}),
+            ),
+            (
+                "land.pr-conflict",
+                30,
+                serde_json::json!({"project": "demo", "kind": "job", "number": 7, "files": ["a.rs"]}),
+            ),
+            (
+                "land.pr-conflict",
+                20,
+                serde_json::json!({"project": "demo", "kind": "task", "number": 9, "files": ["b.rs"]}),
+            ),
+            (
+                "land.pr-conflict",
+                20,
+                serde_json::json!({"project": "other", "kind": "job", "number": 7, "files": ["a.rs"]}),
+            ),
+            (
+                "land.pr-conflict",
+                60 * 24 * 8,
+                serde_json::json!({"project": "demo", "kind": "job", "number": 3, "files": ["c.rs"]}),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO events (at, actor, action, subject, detail) VALUES (?, 'daemon', ?, 'demo', ?)",
+                params![
+                    iso(now - Duration::minutes(minutes)),
+                    action,
+                    detail.to_string()
+                ],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let since = iso(now - Duration::days(7));
+        let w = improver_window_for(&s, Some("demo"), &since, None).unwrap();
+        assert_eq!((w.landed, w.attempts), (1, 3), "{w:?}");
+        assert!((w.first_pass_pct - 100.0 / 3.0).abs() < 1e-6, "{w:?}");
+        // Across projects the same number elsewhere is another pull request.
+        let all = improver_window_for(&s, None, &since, None).unwrap();
+        assert_eq!((all.landed, all.attempts), (1, 4), "{all:?}");
     }
 }
