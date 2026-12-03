@@ -485,9 +485,12 @@ impl Handler {
         } else {
             hive_tasks::ActivityWindow::Latest(limit)
         };
+        // The task screen polls this feed; an unchanged window answers 304
+        // to the tag the browser already holds (TASK-210), so a quiet task
+        // costs no download.
         match hive_tasks::activity_window(store, id, &window) {
             Ok(a) => match serde_json::to_value(a) {
-                Ok(v) => write_json(w, 200, v),
+                Ok(v) => crate::server::write_json_etag(w, r, v),
                 Err(e) => addition_failure(w, e.to_string()),
             },
             Err(e) => addition_failure(w, e.to_string()),
@@ -3007,6 +3010,51 @@ mod tests {
         assert_ne!(job_tag, rev_tag);
         assert!(body.contains("JOB-etag"));
         assert_eq!(get(&job_tag).0, 304);
+    }
+
+    #[test]
+    fn task_activity_answers_an_unchanged_poll_with_304() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        let task =
+            hive_tasks::new(&s.store, "one", "Impressum page", "add it", 0, "human").unwrap();
+        let id = task.id.clone();
+        let srv = http::server(http::handler(&s));
+        let client = crate::test_helpers::client();
+        let url = format!("{}/api/v1/tasks/{id}/activity", srv.url);
+        let get = |tag: &str| {
+            let mut req = client.get(&url);
+            if !tag.is_empty() {
+                req = req.header("If-None-Match", tag);
+            }
+            let resp = req.send().expect("send");
+            let status = resp.status().as_u16();
+            let etag = resp
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            (status, etag, resp.text().expect("body"))
+        };
+
+        let (status, tag, body) = get("");
+        assert_eq!(status, 200, "{body}");
+        assert!(tag.starts_with('"') && tag.len() > 10, "{tag:?}");
+        // Nothing happened to the task: the poll downloads nothing.
+        let (status, again, body) = get(&tag);
+        assert_eq!(status, 304);
+        assert_eq!(again, tag);
+        assert!(body.is_empty(), "{body:?}");
+
+        // A line on the task's thread is new activity and a new tag.
+        hive_tasks::reply(&s.store, &id, "human", "Use the footer link").unwrap();
+        let (status, next, body) = get(&tag);
+        assert_eq!(status, 200);
+        assert_ne!(next, tag);
+        assert!(body.contains("Use the footer link"), "{body}");
+        assert_eq!(get(&next).0, 304);
     }
 
     #[test]
