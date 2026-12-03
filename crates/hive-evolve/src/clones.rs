@@ -331,20 +331,23 @@ pub(crate) fn check_clone(
         }
         .into());
     }
-    for args in [
-        vec!["remote".to_string()],
-        vec!["tag".to_string(), "--list".to_string()],
+    // A remote or a tag the clone holds is a breach of its isolation. Git
+    // failing to list them is not: the measurement still stops, as a clone
+    // it could not inspect, but it is not reported as a constraint
+    // violation, which the runner treats as a hard stop for the owner
+    // (job-20261126T112820Z-880574: a baseline failed that way).
+    for (args, what) in [
+        (vec!["remote".to_string()], "list the clone's remotes"),
+        (
+            vec!["tag".to_string(), "--list".to_string()],
+            "list the clone's tags",
+        ),
     ] {
-        let out = crate::process::git_output(cancel, dest, &args);
-        if let Some(err) = cancel.err() {
-            return Err(err.into());
-        }
-        if match out.as_deref() {
-            Ok(o) => !o.is_empty(),
-            Err(_) => true,
-        } {
+        let out = crate::process::git_output(cancel, dest, &args)
+            .map_err(|_| clone_failure(cancel, what))?;
+        if !out.is_empty() {
             return Err(ViolationError {
-                reason: "clone has a remote or tag, or cannot be inspected".to_string(),
+                reason: "clone has a remote or tag".to_string(),
             }
             .into());
         }
@@ -563,6 +566,47 @@ mod tests {
     use crate::test_helpers::*;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn a_remote_listing_git_cannot_read_is_a_clone_failure_not_a_violation() {
+        let _serial = crate::test_helpers::serial();
+        let s = test_store();
+        let repo = test_project(&s, "demo");
+        let commit = test_git(&repo, &["rev-parse", "HEAD"]);
+        let keys = super::project_answer_keys(&s, "demo").unwrap();
+        let clone = crate::test_helpers::temp_path().join("clone");
+        let clone = clone.to_str().unwrap();
+        let cancel = hive_bus::CancellationToken::new();
+        super::stripped_clone(&cancel, &repo, &commit, clone, &keys).unwrap();
+        let config = Path::new(clone).join(".git").join("config");
+        let clean = fs::read_to_string(&config).unwrap();
+
+        // `git remote` exits 128 on a remote entry with no value, while
+        // HEAD still reads: the clone cannot be inspected, which is a
+        // failure to prepare it, not a breach of its isolation.
+        fs::write(&config, format!("{clean}[remote \"x\"]\n\turl\n")).unwrap();
+        let err = super::check_clone(&cancel, clone, &keys).unwrap_err();
+        assert!(
+            err.chain()
+                .all(|e| e.downcast_ref::<super::ViolationError>().is_none()),
+            "a git failure is not a constraint violation: {err}"
+        );
+        assert!(
+            format!("{err:#}").contains("git could not list the clone's remotes"),
+            "{err:#}"
+        );
+
+        // A remote the clone really has stays a violation.
+        fs::write(&config, &clean).unwrap();
+        test_git(clone, &["remote", "add", "origin", &repo]);
+        let err = super::check_clone(&cancel, clone, &keys).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<super::ViolationError>()
+                .map(|v| v.reason.as_str()),
+            Some("clone has a remote or tag"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn detach_head_puts_a_reattached_clone_back_on_its_commit() {
