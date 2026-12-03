@@ -19,6 +19,7 @@
 # Usage: sh scripts/check-not-unix.sh [--all-targets] CRATE...
 #        sh scripts/check-not-unix.sh --leaves [--all-targets]
 #        sh scripts/check-not-unix.sh --all [--all-targets]     every crate
+#        sh scripts/check-not-unix.sh --sweep [DIR]  remove day-old copies and exit
 # Exit status is cargo's; the scratch copy is removed afterwards. Any warning
 # fails the check (-D warnings), so off-unix noise cannot creep back in; only
 # unexpected_cfgs is allowed, for the hive_unix_off cfg this script invents.
@@ -31,6 +32,20 @@ hive-provider-fake hive-board hive-tasks hive-goals hive-goals-command
 hive-tally hive-records hive-codedelivery hive-mcp hive-voice hive-hooks
 hive-testutil"
 
+# sweep_stale DIR: removes the hive-not-unix.* directories under DIR that
+# are more than a day old: runs killed outright, before their trap could
+# remove the copy. A day keeps every run still going. The search starts at
+# DIR/ so a DIR that is a symlink (macOS /tmp) is followed. `--sweep [DIR]`
+# runs it alone (DIR defaults to TMPDIR, else /tmp) and exits
+# (scripts/tests/verify-check-test.sh).
+sweep_stale() {
+  find "${1%/}/" -maxdepth 1 -name 'hive-not-unix.*' -type d -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+}
+if [ "${1:-}" = "--sweep" ]; then
+  sweep_stale "${2:-${TMPDIR:-/tmp}}"
+  exit 0
+fi
+
 root=$(git rev-parse --show-toplevel)
 targets=""
 crates=""
@@ -42,11 +57,13 @@ for a in "$@"; do
   *) crates="$crates $a" ;;
   esac
 done
+
 if [ -z "$crates" ]; then
   echo "usage: $0 [--all-targets] (--leaves | --all | CRATE...)" >&2
   exit 2
 fi
 
+sweep_stale "${TMPDIR:-/tmp}"
 ws=$(mktemp -d "${TMPDIR:-/tmp}/hive-not-unix.XXXXXX")
 trap 'rm -rf "$ws"' EXIT
 (cd "$root" && git ls-files -z Cargo.toml Cargo.lock crates | xargs -0 tar -cf - | tar -xf - -C "$ws")
