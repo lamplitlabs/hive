@@ -183,6 +183,32 @@ export function browserAddress(url: string): string {
   return url.replace(/^(https?:\/\/)0\.0\.0\.0(?=[:/]|$)/i, "$1localhost");
 }
 
+// The console's own address: the same port as `consoleOrigin` (the page's
+// window.location.origin) on the same host, or on any loopback name for
+// it - localhost, 127.0.0.1, [::1] and a *.localhost name all reach the
+// hub, the way the Mac app's LinkPolicy.isConsole reads it. The hub
+// answers its pages with X-Frame-Options: DENY, so a Browser tab on it is
+// an empty white box: no rule here opens one.
+const LOOPBACK_HOST_RE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|::1|[\w-]+\.localhost)$/i;
+
+function portOf(u: URL): string {
+  return u.port || (u.protocol === "https:" ? "443" : "80");
+}
+
+export function isConsoleUrl(url: string, consoleOrigin: string): boolean {
+  if (!consoleOrigin) return false;
+  try {
+    const u = new URL(url);
+    const c = new URL(consoleOrigin);
+    if (!/^https?:$/.test(u.protocol) || portOf(u) !== portOf(c)) return false;
+    const host = u.hostname.toLowerCase();
+    const own = c.hostname.toLowerCase();
+    return host === own || (LOOPBACK_HOST_RE.test(host) && LOOPBACK_HOST_RE.test(own));
+  } catch {
+    return false;
+  }
+}
+
 const LOCAL_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|[\w-]+\.local(?:host)?)(?::\d+)?(?:\/[^\s"'<>)\]`]*)?/gi;
 // The words a server prints beside its address when it is up ("Local:",
 // "listening on", "ready", vite's arrow): a URL quoted in a test's output
@@ -190,21 +216,33 @@ const LOCAL_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|[\
 const SERVER_LINE_RE = /local:|listen|ready|running|serv|start|available|➜|→/i;
 
 // The address a dev server announced in a command's output, if one did.
-export function devServerUrl(text: string): string {
+// An address on the console's own origin (`consoleOrigin`) is not one: a
+// line such as Hive.app's "state: ready(http://127.0.0.1:8765/)" names the
+// console, which never shows in a frame.
+export function devServerUrl(text: string, consoleOrigin = ""): string {
   for (const line of text.split("\n")) {
     if (!SERVER_LINE_RE.test(line)) continue;
-    const m = line.match(LOCAL_URL_RE);
-    if (m && m[0]) return browserAddress(m[0].replace(/[.,;:!?]+$/, ""));
+    for (const m of line.match(LOCAL_URL_RE) ?? []) {
+      const url = browserAddress(m.replace(/[.,;:!?]+$/, ""));
+      if (url && !isConsoleUrl(url, consoleOrigin)) return url;
+    }
   }
   return "";
 }
 
 // The live page a step points at: a browser tool sent to a local page, or
-// a command whose output announced a server. `prev` is the step before.
-export function stepBrowser(s: HarnessStep, prev: HarnessStep | null): string {
+// a command whose output announced a server. `prev` is the step before;
+// `consoleOrigin` is the console's own origin, which is never a live page.
+export function stepBrowser(
+  s: HarnessStep,
+  prev: HarnessStep | null,
+  consoleOrigin = "",
+): string {
   if (s.kind === "mcp") {
     const p = browserPage(s);
-    return p && isLocalUrl(p) ? browserAddress(p) : "";
+    if (!p || !isLocalUrl(p)) return "";
+    const url = browserAddress(p);
+    return isConsoleUrl(url, consoleOrigin) ? "" : url;
   }
   if (
     s.kind === "observation" &&
@@ -212,16 +250,19 @@ export function stepBrowser(s: HarnessStep, prev: HarnessStep | null): string {
     (prev.kind === "command" || prev.kind === "process") &&
     (s.exit_code === null || s.exit_code === 0)
   )
-    return devServerUrl(s.content || "");
+    return devServerUrl(s.content || "", consoleOrigin);
   return "";
 }
 
 // Local pages the run opened or served, newest first.
-export function localPages(steps: HarnessStep[]): string[] {
+export function localPages(
+  steps: HarnessStep[],
+  consoleOrigin = "",
+): string[] {
   const out: string[] = [];
   for (let i = steps.length - 1; i >= 0; i--) {
     if (!ownStep(steps[i])) continue;
-    const p = stepBrowser(steps[i], i > 0 ? steps[i - 1] : null);
+    const p = stepBrowser(steps[i], i > 0 ? steps[i - 1] : null, consoleOrigin);
     if (p && !out.includes(p)) out.push(p);
   }
   return out;
@@ -363,8 +404,13 @@ const FIRST_PAGES = 1;
 // local page, or a dev server announcing itself in a command's output,
 // opens the live Browser; the newest such step is the one brought to the
 // front. On the first pass over a run (`after` 0) only the last few files
-// and pages open, so an old run does not greet you with twenty tabs.
-export function autoOpen(steps: HarnessStep[], after: number): AutoOpen {
+// and pages open, so an old run does not greet you with twenty tabs. An
+// address on `consoleOrigin`, the console's own, opens no Browser tab.
+export function autoOpen(
+  steps: HarnessStep[],
+  after: number,
+  consoleOrigin = "",
+): AutoOpen {
   const own = steps.filter(ownStep);
   const fresh = own.filter((s) => s.n > after);
   const first = after === 0;
@@ -378,7 +424,7 @@ export function autoOpen(steps: HarnessStep[], after: number): AutoOpen {
   for (let i = fresh.length - 1; i >= 0; i--) {
     const s = fresh[i];
     let tab: CanvasTab | null = null;
-    const live = stepBrowser(s, own[own.indexOf(s) - 1] ?? null);
+    const live = stepBrowser(s, own[own.indexOf(s) - 1] ?? null, consoleOrigin);
     if (live) {
       const isNew = !open.some((o) => o.id === tabId("browser", live));
       if (first && isNew && pages >= FIRST_PAGES) continue;
