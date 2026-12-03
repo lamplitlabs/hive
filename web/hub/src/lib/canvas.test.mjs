@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addTabs, afterClose, autoOpen, browserAddress, browserLabel, browserPage, changedNewLines, devServerUrl, editBlocks, extractLinks, fileName, isLocalUrl, latestPlanStep, linkLabel, localPages, makeTab, pageLabel, pageText, readPaths, stepBrowser, stepPage, stepPath, tabId, terminalEntries, touchedFiles, visitedPages } from "./canvas.ts";
+import { addTabs, afterClose, autoOpen, browserAddress, browserLabel, browserPage, changedNewLines, devServerUrl, editBlocks, extractLinks, fileName, isConsoleUrl, isLocalUrl, latestPlanStep, linkLabel, localPages, makeTab, pageLabel, pageText, readPaths, stepBrowser, stepPage, stepPath, tabId, terminalEntries, touchedFiles, visitedPages } from "./canvas.ts";
 
 let n = 0;
 const step = (kind, content, over = {}) => ({ n: ++n, at: "2026-10-27T10:0" + (n % 10) + ":00Z", kind, content, command: "", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "", ...over });
@@ -110,6 +110,34 @@ test("a dev server announcing itself in a command's output opens the Browser tab
   assert.equal(later.front, "browser:http://localhost:5173/");
   // A subagent's server is its own story.
   assert.deepEqual(localPages([step("command", "npm run dev", { command: "npm run dev", depth: 1 }), step("observation", "Local: http://localhost:5173/", { depth: 1 })]), []);
+});
+
+test("the console's own address never opens a Browser tab", () => {
+  const consoleAt = "http://127.0.0.1:8765";
+  // The same port on any loopback name is the console; another port, or another host, is not.
+  for (const u of ["http://127.0.0.1:8765/", "http://localhost:8765/chat/", "http://[::1]:8765/", "http://0.0.0.0:8765/", "http://hive.localhost:8765/"]) assert.equal(isConsoleUrl(u, consoleAt), true, u);
+  for (const u of ["http://127.0.0.1:8766/", "http://localhost:3000/", "http://mymac.local:8765/", "not a url"]) assert.equal(isConsoleUrl(u, consoleAt), false, u);
+  assert.equal(isConsoleUrl("http://127.0.0.1:8765/", ""), false);
+  assert.equal(isConsoleUrl("http://localhost/", "http://127.0.0.1"), true);
+
+  // Hive.app's own log line names the console: no tab, nothing under + -> Browser.
+  reset();
+  const appLog = [step("command", "tail -n 5 ~/Library/Logs/Hive.log", { command: "tail -n 5 ~/Library/Logs/Hive.log" }), step("observation", "state: ready(http://127.0.0.1:8765/)", { exit_code: 0 })];
+  assert.equal(devServerUrl("state: ready(http://127.0.0.1:8765/)", consoleAt), "");
+  assert.equal(stepBrowser(appLog[1], appLog[0], consoleAt), "");
+  assert.deepEqual(autoOpen(appLog, 0, consoleAt).open.map((t) => t.id), ["terminal"]);
+  assert.deepEqual(localPages(appLog, consoleAt), []);
+  // A browser tool sent to the console is no live page either.
+  assert.deepEqual(localPages([navigate("http://localhost:8765/chat/")], consoleAt), []);
+  // Seen from a console on another port, the same line is a server like any other.
+  assert.deepEqual(autoOpen(appLog, 0, "http://127.0.0.1:9000").open.map((t) => t.id), ["terminal", "browser:http://127.0.0.1:8765/"]);
+  assert.deepEqual(localPages(appLog, "http://127.0.0.1:9000"), ["http://127.0.0.1:8765/"]);
+  // A line naming the console and then a dev server gives the dev server.
+  assert.equal(devServerUrl("hub ready at http://localhost:8765/, app listening on http://localhost:3000/", consoleAt), "http://localhost:3000/");
+  // A dev server on another port opens as before.
+  const dev = [step("command", "npm run dev", { command: "npm run dev" }), step("observation", "Local: http://localhost:3000", { exit_code: null })];
+  assert.deepEqual(autoOpen(dev, 0, consoleAt).open.map((t) => t.id), ["terminal", "browser:http://localhost:3000"]);
+  assert.deepEqual(localPages(dev, consoleAt), ["http://localhost:3000"]);
 });
 
 test("labels: file names, page hosts, search queries", () => {
