@@ -888,7 +888,9 @@ window of the same length before it, with an `Improver trend` line that names
 the direction that counts as better. A window with fewer than five landings is
 marked a thin comparison. A landing in these rows is the local landing's
 `land.landed` event (with `land.pushed`, `land.held`, `land.conflict` and
-`land.failed-verify` for the attempts); a pull request merged on the forge
+`land.failed-verify` for the attempts, and under pull-request delivery
+`land.pr-conflict`, counted once per pull request however many passes record
+it, as a failed attempt); a pull request merged on the forge
 (`land.merged`, [Delivery](landing.md)) is not counted yet, so for a project
 with an upstream these rows go quiet under pull-request delivery until the
 report reads `land.merged`. A system that is getting better at improving
@@ -896,13 +898,16 @@ moves those numbers; one that is only busy does not.
 
 Landing outcomes close the self-change loop after each improver landing. For
 brain projects, the daemon waits `evolve.outcome_hours` (default `24`) after a
-`land.landed` event whose delivered paths touch the improver crates, compares
+landing whose delivered paths touch the improver crates (a `land.landed`, or a
+pull request merged on the forge, `land.merged`), compares
 the fleet-wide loop window before the landing with the same-length window after
 it, records a `land.measured` event, and posts a `result` on the landing's
 suggestion thread when the job came from one (otherwise under
-`evolution/landing-outcomes`). Like the revert scan, this reads `land.landed`
-and not `land.merged`, so a brain that delivers by pull request measures no
-outcomes until it does. The result names landings per worker-hour,
+`evolution/landing-outcomes`). A `land.merged` names no files: its changed
+paths and merge commit come from the `land.evidence` the runner writes for
+it (the same project and pull request number), and its job is the first of
+its `jobs`; a merge whose evidence is not written yet waits for a later pass
+and is never measured as touching nothing. The result names landings per worker-hour,
 first-pass share, median lead time, and owner asks per landing across all
 projects. If landings per worker-hour drops by more than 20% and both windows
 have at least 10 landing attempts, the daemon posts a revert `suggestion` with

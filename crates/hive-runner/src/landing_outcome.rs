@@ -1,5 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use crate::util::Row;
@@ -66,6 +66,14 @@ pub(crate) fn tend_landing_outcomes(
     lines
 }
 
+/// The improver landings at least `evolve.outcome_hours` old and not yet
+/// measured: a branch landed on this machine (`land.landed`, which names its
+/// `sha`, `job` and `code_delivery`) or a pull request merged on the forge
+/// (`land.merged`). The daemon has written only the second since delivery
+/// moved to pull requests (4 November); a merge names its jobs under `jobs`
+/// and carries no changed files, which the runner gathers afterwards into a
+/// `land.evidence` naming the merge. A merge whose evidence is not written
+/// yet is left for a later pass, never measured as touching nothing.
 fn due_landings(
     s: &hive_store::Store,
     project: &str,
@@ -74,9 +82,9 @@ fn due_landings(
 ) -> anyhow::Result<Vec<Landing>> {
     let conn = s.conn()?;
     let mut stmt = conn.prepare(
-        r#"SELECT e.seq, e.at, e.detail
+        r#"SELECT e.seq, e.at, e.action, e.detail
 		FROM events e
-		WHERE e.action = 'land.landed'
+		WHERE e.action IN ('land.landed', 'land.merged')
 		AND e.at >= ?1 AND e.at <= ?2
 		AND json_valid(e.detail) AND json_extract(e.detail, '$.project') = ?3
 		AND NOT EXISTS (
@@ -95,29 +103,80 @@ fn due_landings(
     while let Some(row) = rows.next()? {
         let seq: i64 = row.get(0)?;
         let at: String = row.get(1)?;
-        let detail_text: String = row.get(2)?;
-        let detail: Value = serde_json::from_str(&detail_text).unwrap_or_default();
+        let action: String = row.get(2)?;
+        let detail_text: String = row.get(3)?;
+        let mut detail: Value = serde_json::from_str(&detail_text).unwrap_or_default();
+        if action == "land.merged" && detail.get("code_delivery").is_none() {
+            let Some(evidence) = merge_evidence(&conn, project, seq, &detail)? else {
+                continue;
+            };
+            if let Some(obj) = detail.as_object_mut() {
+                for key in ["code_delivery", "sha"] {
+                    if let Some(v) = evidence.get(key).filter(|v| !v.is_null()) {
+                        obj.insert(key.to_string(), v.clone());
+                    }
+                }
+            }
+        }
         if !touches_improver(&detail) {
             continue;
+        }
+        let sha = str_field(&detail, "sha");
+        let mut job = str_field(&detail, "job");
+        if job.is_empty() {
+            job = detail
+                .pointer("/jobs/0")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
         }
         out.push(Landing {
             seq,
             at,
-            sha: detail
-                .get("sha")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            job: detail
-                .get("job")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+            sha,
+            job,
             project: project.to_string(),
             detail,
         });
     }
     Ok(out)
+}
+
+/// The newest `land.evidence` written for the `land.merged` at `merged_seq`
+/// - named by its `merged_seq`, or by the project and pull request number
+///   (`crates/hive-hub/src/reports.rs` reads it the same way) - or `None`
+///   while the runner has not gathered the merge's changed files yet.
+fn merge_evidence(
+    conn: &rusqlite::Connection,
+    project: &str,
+    merged_seq: i64,
+    merged: &Value,
+) -> anyhow::Result<Option<Value>> {
+    let number = merged.get("number").and_then(Value::as_i64).unwrap_or(0);
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT detail FROM events WHERE action = ?1 AND subject = ?2 AND json_valid(detail)
+             AND (json_extract(detail, '$.merged_seq') = ?3
+                  OR (?4 > 0 AND json_extract(detail, '$.number') = ?4 AND seq > ?3))
+             ORDER BY seq DESC LIMIT 1",
+            params![
+                hive_codedelivery::MERGE_EVIDENCE_ACTION,
+                project,
+                merged_seq,
+                number
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
+}
+
+fn str_field(detail: &Value, key: &str) -> String {
+    detail
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn measure_landing(
@@ -444,6 +503,137 @@ mod tests {
                 &[]
             ),
             1
+        );
+    }
+
+    /// A pull request merged on the forge: `land.merged` names its jobs
+    /// under `jobs` and no files; returns the event's seq.
+    fn merged(s: &hive_store::Store, at: &str, job: &str, number: i64) -> i64 {
+        let conn = s.conn().unwrap();
+        event_at(
+            &conn,
+            at,
+            "daemon",
+            "land.merged",
+            "proj",
+            serde_json::json!({
+                "project": "proj",
+                "kind": "job",
+                "number": number,
+                "jobs": [job],
+                "base": "main",
+            }),
+        );
+        conn.query_row(
+            "SELECT MAX(seq) FROM events WHERE action = 'land.merged'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// The changed files the runner gathers after a merge (`land.evidence`).
+    fn merge_evidence_event(
+        s: &hive_store::Store,
+        at: &str,
+        merged_seq: i64,
+        number: i64,
+        paths: Vec<&str>,
+    ) {
+        let conn = s.conn().unwrap();
+        event_at(
+            &conn,
+            at,
+            "daemon",
+            hive_codedelivery::MERGE_EVIDENCE_ACTION,
+            "proj",
+            serde_json::json!({
+                "project": "proj",
+                "number": number,
+                "merged_seq": merged_seq,
+                "sha": "abcdef1234567890abcdef1234567890abcdef12",
+                "code_delivery": {"evidence": "recorded", "code_paths": paths},
+            }),
+        );
+    }
+
+    #[test]
+    fn merged_pull_request_of_an_improver_path_is_due_once_its_evidence_is_written() {
+        let _serial = serial();
+        let (s, project) = brain_store();
+        let job = suggestion_job(&s);
+        let seq = merged(&s, LANDING_AT, &job, 42);
+
+        // The runner has not gathered the merge's changed files yet: the
+        // merge waits, it is not measured as touching nothing.
+        let due = due_landings(&s, "proj", "2026-08-01T00:00:00Z", NOW).unwrap();
+        assert!(due.is_empty(), "{due:?}");
+        let lines = tend_landing_outcomes(
+            &s,
+            std::slice::from_ref(&project),
+            NOW.into(),
+            "daemon".into(),
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+
+        merge_evidence_event(
+            &s,
+            "2026-09-04T10:05:00Z",
+            seq,
+            42,
+            vec!["crates/hive-runner/src/lib.rs"],
+        );
+        let due = due_landings(&s, "proj", "2026-08-01T00:00:00Z", NOW).unwrap();
+        assert_eq!(due.len(), 1, "{due:?}");
+        assert_eq!(due[0].seq, seq);
+        assert_eq!(due[0].job, job);
+        assert_eq!(due[0].sha, "abcdef1234567890abcdef1234567890abcdef12");
+
+        let lines = tend_landing_outcomes(
+            &s,
+            std::slice::from_ref(&project),
+            NOW.into(),
+            "daemon".into(),
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let measured = must_rows(
+            &s.conn().unwrap(),
+            "SELECT detail FROM events WHERE action = 'land.measured'",
+            &[],
+        );
+        assert_eq!(measured.len(), 1, "{measured:?}");
+        let detail: Value = serde_json::from_str(&measured[0].str("detail")).unwrap();
+        assert_eq!(detail["landing_event"], seq);
+        assert_eq!(detail["job"], job.as_str());
+        // The result goes on the suggestion thread of the job under `jobs`.
+        let posts = must_rows(
+            &s.conn().unwrap(),
+            "SELECT * FROM posts WHERE kind = 'result'",
+            &[],
+        );
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].str("thread"), "loop");
+
+        let again = tend_landing_outcomes(&s, &[project], NOW.into(), "daemon".into());
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn merged_pull_request_outside_the_improver_is_ignored() {
+        let _serial = serial();
+        let (s, project) = brain_store();
+        let job = suggestion_job(&s);
+        let seq = merged(&s, LANDING_AT, &job, 43);
+        merge_evidence_event(&s, "2026-09-04T10:05:00Z", seq, 43, vec!["web/app.tsx"]);
+        let lines = tend_landing_outcomes(&s, &[project], NOW.into(), "daemon".into());
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM events WHERE action = 'land.measured'",
+                &[]
+            ),
+            0
         );
     }
 
