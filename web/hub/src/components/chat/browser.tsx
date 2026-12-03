@@ -36,7 +36,7 @@ import {
   frameWords,
   type FrameHost,
 } from "@/components/chat/browser-state";
-import { browserAddress, isLocalUrl } from "@/lib/canvas";
+import { browserAddress, isConsoleUrl, isLocalUrl } from "@/lib/canvas";
 import {
   askForHelper,
   pickLabel,
@@ -196,6 +196,15 @@ export function BrowserTab({
     if (!isLocalUrl(next)) {
       toast.error(
         "The Browser tab shows pages served from this machine (localhost, 127.0.0.1). Open other sites in a new tab.",
+      );
+      return;
+    }
+    if (
+      typeof window !== "undefined" &&
+      isConsoleUrl(browserAddress(next), window.location.origin)
+    ) {
+      toast.error(
+        "That is the console itself, which can't show inside its own Browser tab. Give the address of your dev server.",
       );
       return;
     }

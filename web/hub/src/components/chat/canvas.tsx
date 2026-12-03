@@ -141,6 +141,12 @@ const PIN_MS = 30000;
 // agent's newest file or command comes forward again. Opening a finished
 // run adds its tabs without bringing one forward: you came to read, not
 // to watch.
+// The console's own origin: the Browser tab never frames it (the hub
+// refuses to be framed, so it would be an empty white box).
+function consoleOrigin(): string {
+  return typeof window !== "undefined" ? window.location.origin : "";
+}
+
 export function useCanvas({
   session,
   steps,
@@ -172,7 +178,7 @@ export function useCanvas({
   } else {
     const lastN = steps.reduce((m, s) => Math.max(m, s.n), 0);
     if (lastN > handled) {
-      const { open, front } = autoOpen(steps, handled);
+      const { open, front } = autoOpen(steps, handled, consoleOrigin());
       setHandled(lastN);
       if (open.length) setTabs((cur) => addTabs(cur, open));
       if (front && (live || handled > 0) && !pin.held) setActive(front);
@@ -311,7 +317,7 @@ export function Canvas({
     return out;
   }, [steps, diff]);
   const pages = useMemo(() => visitedPages(steps), [steps]);
-  const local = useMemo(() => localPages(steps), [steps]);
+  const local = useMemo(() => localPages(steps, consoleOrigin()), [steps]);
   const active = ctl.tabs.find((t) => t.id === ctl.active);
   const strip = useRef<HTMLDivElement | null>(null);
   const closeHint = useId();
