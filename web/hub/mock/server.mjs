@@ -25,6 +25,8 @@ import { chatList, pageMessages, pageThread, windowActivity } from "./feeds.mjs"
 import { cappedOverview, claimList, suggestionList, threadList } from "./board.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 import { skillsFor } from "./skills.mjs";
+import { advanceBackground, backgroundDetail, backgroundList, stopBackground } from "./background.mjs";
+import { backgroundFixtures } from "./background-fixtures.mjs";
 
 // MOCK_API names another folder of fixtures with the same layout: the console's
 // pictures are taken from a pinned copy of api/ (scripts/console-pictures.mjs).
@@ -86,6 +88,9 @@ const state = {
   harnessSessions: null,
   harnessDetails: {},
   harnessPolls: {},
+  // The sessions the fleet runs on its own (GET chat/background): jobs that
+  // are no task's, their runs and the runs' steps (mock/background-fixtures.mjs).
+  background: null,
   // Conversation switches flipped from the Chat page (POST chat/<id>/auto
   // and /lockdown), laid over the fixtures when they are served: the hub
   // keeps these on the row; here they live only until the mock restarts.
@@ -254,6 +259,14 @@ async function init() {
       state.harnessDetails[s.id] = { session: s, steps: [] };
     }
   }
+  // Background sessions are dated back from now, so they read "6m ago"
+  // whenever the mock runs; a hub nobody has set up yet has none. Their runs
+  // open by id like any run (GET harness/sessions/<id>) and stay out of the
+  // Runs page's list, whose fixtures are their own.
+  state.background = FRESH ? { jobs: [], sessions: [], steps: {}, pending: {} } : backgroundFixtures(now());
+  for (const s of state.background.sessions)
+    state.harnessDetails[s.id] = { session: s, steps: state.background.steps[s.id] };
+  backgroundMoved = Date.now();
   state.proposals = await loadJson("proposals.json");
   // Questions for the owner (for_owner posts and the evolution loop's stop questions): a decision removes them like the hub does.
   state.questions = await loadJson("questions.json");
@@ -416,6 +429,18 @@ async function init() {
     Object.fromEntries(state.tasks.map((t) => [t.id, t._detail])),
   ).tasks;
   heldoutGates();
+}
+
+// A background run that is still going takes its next step every few
+// seconds while someone reads it, so the open session has something to
+// follow. Under the pictures' pinned clock no time passes and nothing moves.
+const BACKGROUND_STEP_MS = 4000;
+let backgroundMoved = 0;
+function tickBackground() {
+  const t = Date.now();
+  if (t - backgroundMoved < BACKGROUND_STEP_MS) return;
+  backgroundMoved = t;
+  advanceBackground(state.background, now());
 }
 
 const streams = new Set();
@@ -1444,6 +1469,10 @@ async function handle(req, res) {
         );
       if (segs.length === 3) {
         const l = await jobArtifacts.list(segs[1]);
+        // A background job is in the store and left no files: an empty
+        // folder, as the hub answers, not "no such job".
+        if (!l && state.background.jobs.some((j) => j.id === segs[1]))
+          return send(res, 200, { job: segs[1], artifacts: [] });
         if (!l)
           return fail(
             res,
@@ -1537,6 +1566,18 @@ async function handle(req, res) {
   }
 
   if (segs[0] === "voice") return voiceRoute(req, res, segs, q);
+
+  // The fleet's own sessions (crates/hive-hub/src/chat_background.rs), read
+  // before anything of a conversation so `background` is never taken for a
+  // conversation's id.
+  if (segs[0] === "chat" && segs[1] === "background") {
+    if (segs.length > 3) return fail(res, 404, "Unknown API route", "That owner-console route does not exist.", "Use an /api/v1 route.");
+    if (req.method !== "GET") return fail(res, 405, "Method not allowed", "This route does not support " + req.method + ".", "Use GET.");
+    tickBackground();
+    const bg = state.background;
+    const r = segs.length === 2 ? backgroundList(bg.jobs, bg.sessions, q, now()) : backgroundDetail(bg.jobs, bg.sessions, segs[2]);
+    return send(res, r.status, r.body);
+  }
 
   if (
     (req.method === "POST" || req.method === "PATCH") &&
@@ -2137,6 +2178,13 @@ async function handle(req, res) {
     // The console's Stop (POST jobs/<id>/stop {requeue}): the hub writes
     // run.stop for the job's running run on whatever machine runs it.
     if (segs[0] === "jobs" && segs.length === 3 && segs[2] === "stop") {
+      // A background job stops at once here: its run ends cancelled and the
+      // job is cancelled, or queued again with `requeue`.
+      const stopped = stopBackground(state.background, segs[1], body.requeue === true, now());
+      if (stopped) {
+        if (stopped.status === 200) emit("human", "run.stop", stopped.run, stopped.body);
+        return send(res, stopped.status, stopped.body);
+      }
       const job = state.tasks
         .flatMap((t) => t._detail?.jobs || [])
         .find((j) => j.id === segs[1]);
@@ -4432,6 +4480,7 @@ async function handle(req, res) {
     });
   }
   if (segs[0] === "harness" && segs[1] === "sessions" && segs.length === 3) {
+    if (state.background.steps[segs[2]]) tickBackground();
     const d = state.harnessDetails[segs[2]];
     if (!d)
       return fail(

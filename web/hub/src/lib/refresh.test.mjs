@@ -41,6 +41,20 @@ test("harness.step is silent: it is neither queued nor does it touch any view", 
   assert.deepEqual(hit(touches("harness.finish")), ["roster", "kpis?days=14", "harness/sessions?limit=50", "harness/sessions/abc"]);
 });
 
+test("background sessions follow the jobs and runs they are made of", () => {
+  // The Sessions page lists the fleet's own jobs (chat/background) and opens one (chat/background/<job>).
+  const views = ["chat/background", "chat/background?category=review", "chat/background/job-1"];
+  for (const action of ["job.done", "job.leased", "run.stop", "harness.start", "harness.finish"])
+    for (const p of views) assert.equal(touches(action)(p), true, action + " -> " + p);
+  // One event a step would refetch the list once or twice a second: steps stay silent, the open view polls its run.
+  for (const p of views) assert.equal(touches("harness.step")(p), false, p);
+  // The owner's own conversations are not a job's: their list keeps its own poll.
+  for (const action of ["job.done", "harness.finish"]) {
+    assert.equal(touches(action)("chat"), false, action);
+    assert.equal(touches(action)("chat/chat-20261018T091500-a1b2c3"), false, action);
+  }
+});
+
 test("each action refreshes the views it can change and nothing else", () => {
   const job = hit(touches("job.done"));
   // messages too: the task chat's "reads it next / reading / seen" line follows the lead's job.

@@ -635,7 +635,16 @@ function latestRun(jobs: TaskJob[]): string {
 // The steps of the run the canvas follows, fetched once and then only past
 // the last one held while the step is being worked on. A new run starts
 // the list over.
-function useRunSteps(sid: string, live: boolean): HarnessStep[] {
+export function useRunSteps(sid: string, live: boolean): HarnessStep[] {
+  return useRunStepsState(sid, live).steps;
+}
+
+// The same, with whether the run's steps have been read at least once: a
+// view that says "no steps" must not say it while the first read is out.
+export function useRunStepsState(
+  sid: string,
+  live: boolean,
+): { steps: HarnessStep[]; loaded: boolean } {
   const [held, setHeld] = useState<{ sid: string; steps: HarnessStep[] }>({
     sid: "",
     steps: [],
@@ -677,7 +686,11 @@ function useRunSteps(sid: string, live: boolean): HarnessStep[] {
       clearInterval(timer);
     };
   }, [sid, live]);
-  return held.sid === sid ? held.steps : EMPTY_STEPS;
+  const loaded = !!sid && held.sid === sid;
+  return useMemo(
+    () => ({ steps: loaded ? held.steps : EMPTY_STEPS, loaded }),
+    [loaded, held.steps],
+  );
 }
 
 const EMPTY_STEPS: HarnessStep[] = [];

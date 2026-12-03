@@ -165,6 +165,12 @@ impl Handler {
     }
 
     pub(crate) fn addition_chat(&self, w: &mut ResponseWriter, r: &Request, parts: Vec<String>) {
+        // The fleet's own sessions are jobs, not conversations: they are
+        // read before the conversations table and the manager are asked for.
+        if parts.get(1).is_some_and(|p| p == "background") {
+            self.addition_chat_background(w, r, &parts);
+            return;
+        }
         if !self.addition_available(w, r, vec!["conversations".to_string()]) {
             return;
         }

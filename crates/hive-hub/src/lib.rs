@@ -48,6 +48,7 @@ pub mod board_list;
 #[path = "../build_stamp.rs"]
 pub(crate) mod build_stamp;
 pub mod chat;
+pub mod chat_background;
 pub mod chat_tasks;
 pub mod clouds;
 pub mod code_deliveries;

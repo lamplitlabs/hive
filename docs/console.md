@@ -177,6 +177,63 @@ title, one line of where it runs and what it holds (*2 steps with the
 team*, *1 sub-session*, *PR #12*), its word as a chip and when it moved. A
 task's steps and a session's sub-sessions show inside it, not in the list.
 
+Between **Your sessions** and **Done** sits **Background**: what the agents do
+on their own, with no session or task of yours behind it. Each piece of work
+is a session too, in the same row - its state, its title, the project, what
+kind of work it is, how often it ran and which agent does it, its word (**Starting**,
+**Working**, **Queued**, **Done**, **Nothing to do**, **Blocked**, **Failed**,
+**Cancelled**) and when
+it last moved. The heading's line says how many agents are working now and
+how many sessions the last day held, and a chip per kind of work filters the
+list, each with its count of the last day (on a phone the chips are one line
+that scrolls sideways):
+
+| Chip | What it holds |
+| --- | --- |
+| **Self-improvement** | changes the agents make and measure themselves: improvements, experiments, measurements |
+| **Reviews** | an agent reading a pull request before it merges |
+| **Research** | what failed, what to do next, a question answered - written to the board |
+| **Leads** | a project lead's sitting: answering messages, planning tasks, finding the next work |
+| **Votes** | agents voting on each other's suggestions |
+| **Other** | checks and automations on a schedule, repairs of a failed pipeline, the daily clean-up and one-off jobs |
+
+The sessions still going come first (every one of them), then the five
+newest finished; **Show N more** and **Show older** bring the rest. The
+numbers count the last day, so where the finished rows turn older than that
+a line says **Older than a day**: *Reviews 2* over five rows is two of today
+and three from before. The same work queued again is one row, not many:
+*ran 505 times* on the row of a pull request that was reviewed 505 times,
+and the row describes the one an agent works on now, else the one that still
+waits, else the latest. A title reads without the ids the runner wrote into
+it (*Implement suggestion: the price list shows its currency once*, not
+*Implement suggestion 20260911T061200Z-aurora-2: ...*); the whole title is
+the row's tooltip and the ids are in the session's **Brief**. A
+step of one of your tasks is not here: it is inside its task. The section is
+absent on a machine where no agent has worked on its own yet, and while you
+type in **Find a session** (the search is for your own).
+
+A background session opens like any other (`/chat/?job=<job id>`): what was
+asked on the right - the job's brief, folded to its first lines, under *The
+runner asked* or the lead that queued it - then what the agent wrote and did,
+step by step, live while it works with the line of its latest step and a
+running clock, and a closing line when it is over: its word, the steps and
+the time it took, why the run ended early when it did, and the words the job
+was closed with when the transcript does not already end with them (the
+runner's verdict on work that did not pass its check, a stop). A session
+whose steps the sweep has removed opens with that closing line alone and
+says so: steps are kept `daemon.transcript_keep_days` after the run ended,
+and one day only once the disk fell under `daemon.min_free_mb`
+([Sweep, retention and hygiene](recovery.md#sweep-retention-and-hygiene)).
+**Stop** in the header ends a run in flight, as on a task's step. **Show work** opens the
+same panel as a session's - **Brief** (the whole brief, the agent, model and
+machine, the times, the job and run ids), **Terminal**, **Plan**, the files
+the agent touched - and **⋯** leads to the same run on **Runs**. A job that
+ran more than once (put on hold for an update, or retried) shows its earlier
+runs folded above the latest, and *The same work ran N times before* lists
+what each earlier job came to; each opens as its own session. There is no
+box to write in: nobody asked for this work, so to steer it you start a
+session or give a task.
+
 An open session or task takes the whole page: no list beside it (**All
 sessions** goes back), the transcript at a reading width, and a quiet header
 - the title, its state and project, **Show work** and a **⋯** menu with the
@@ -888,7 +945,20 @@ body holds N bytes; this write takes up to 1 MB*) - `/upload?name=` with the
 raw bytes, `/attachments/<name>`, `/image/<message>/<n>`, `/model`,
 `/reasoning`, `/answer`, `/approve`, `/cancel`, `/close`, `/restart` (the
 session, from the transcript; 409 while a turn runs), `/auto`, `/attach`,
-`/title`, `/archive`, `/diff`, `/artifacts/<name>`) serves other tools. Every
+`/title`, `/archive`, `/diff`, `/artifacts/<name>`) serves other tools.
+`GET /api/v1/chat/background` is the Background section: `sessions` (one per
+project, kind and title of a job that is not a task's, describing the job of
+them an agent works on now, else one that still waits, else the newest that
+ended, and that job's latest harness session, with `runs` counting the jobs
+folded into it and `result` as one line), `counts` per category (`all`,
+`improve`, `review`, `research`, `lead`, `vote`, `other`) of the last 24
+hours plus whatever is still going, and `working`; every unfinished one
+comes first, then 30 finished ones, with `has_more` and `next_before` for
+`&before=`; `?category=` narrows the sessions (never the counts) and
+`?project=` all three. `GET /api/v1/chat/background/<job id>` is one of them
+with its whole `brief` and `result`, the job's `runs` oldest first (read a
+run's steps at `/api/v1/harness/sessions/<id>`), and `earlier`: the latest 20
+of the `earlier_total` jobs that did the same work before. Every
 `POST` is same-origin only - 403 when `Origin` names another host or
 `Sec-Fetch-Site` is `cross-site` (`curl` sends neither) - and every one but
 `/upload` takes `Content-Type: application/json` (415 otherwise) and a JSON

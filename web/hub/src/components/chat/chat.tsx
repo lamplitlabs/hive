@@ -7,9 +7,7 @@
 
 import Link from "next/link";
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -22,7 +20,6 @@ import {
   ArchiveIcon,
   ArrowLeftIcon,
   ArrowUpIcon,
-  BotIcon,
   BrainIcon,
   BugIcon,
   CheckIcon,
@@ -30,17 +27,14 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
-  CircleDashedIcon,
   CirclePauseIcon,
   CircleStopIcon,
   CornerDownRightIcon,
   CpuIcon,
-  FilePenIcon,
   FileTextIcon,
   FolderGitIcon,
   GitBranchIcon,
   GitPullRequestIcon,
-  GlobeIcon,
   InfoIcon,
   ListChecksIcon,
   ListEndIcon,
@@ -63,9 +57,7 @@ import {
   SparklesIcon,
   SquareDashedMousePointerIcon,
   StarIcon,
-  TerminalIcon,
   UsersIcon,
-  WrenchIcon,
   XIcon,
   ZapIcon,
   type LucideIcon,
@@ -92,7 +84,6 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Canvas,
-  PlanList,
   revealCanvas,
   useCanvas,
   type CanvasControl,
@@ -108,9 +99,6 @@ import {
   type ChatView,
 } from "@/components/chat/changes";
 import {
-  STEP_ICON,
-  STEP_LABEL,
-  exitWords,
   mergeSteps,
 } from "@/components/harness/harness";
 import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
@@ -140,6 +128,17 @@ import { holdTitle } from "@/components/shell/hold-title";
 import { MicButton, useDictation } from "@/components/chat/mic";
 import { TaskView } from "@/components/chat/task-view";
 import {
+  Activity,
+  SessionIdContext,
+  TypingDots,
+  lastStepWords,
+} from "@/components/chat/activity";
+import { CHIP, InboxHeading, InboxList } from "@/components/chat/inbox-list";
+import {
+  BackgroundSessions,
+  BackgroundView,
+} from "@/components/chat/background";
+import {
   LOCKDOWN_BADGE,
   LOCKDOWN_BAR,
   lockdownFlipMessage,
@@ -150,15 +149,10 @@ import {
   RESTART_NOTE,
   SESSION_STATE_WORD,
   dismissTip,
-  groupToolCalls,
   sessionState,
   tipDismissed,
-  toolDuration,
-  toolGroupLabel,
-  toolIcon,
   unfinished,
   type SessionState,
-  type ToolIconName,
 } from "@/components/chat/session-state";
 import {
   QUEUE_LABEL,
@@ -218,7 +212,6 @@ import {
   alwaysLabel,
   approvalHeading,
   canAnswerHere,
-  computerStep,
   imageCaption,
   isComputerApproval,
   LOCAL_ONLY,
@@ -232,7 +225,7 @@ import {
   REPORT_WORD,
   reportTip,
 } from "@/components/chat/job-evidence-state";
-import { num, plural, sentence, span } from "@/lib/format";
+import { num, plural, span } from "@/lib/format";
 import { messageStatus, type MessageStatus } from "@/lib/message-status";
 import {
   queuedBesides,
@@ -269,14 +262,8 @@ import {
   type ElementPick,
 } from "@/lib/pick";
 import {
-  ACTION_KINDS,
-  beatsOf,
-  brief,
-  countWords,
-  groupNotes,
   streamTail,
 } from "@/lib/transcript";
-import type { ActionItem } from "@/lib/transcript";
 import { invalidate, useApi, useNow } from "@/lib/use-api";
 import { addListPage, closedLeft, noPages, unionById } from "@/lib/feed";
 import { ReferencePicker } from "@/components/reference-picker";
@@ -448,492 +435,6 @@ function isQuestionStep(s: HarnessStep): boolean {
   return (
     s.kind === "note" &&
     (s.command === "question" || /^question:/i.test(s.content.trimStart()))
-  );
-}
-
-// The folds behind the transcript - ACTION_KINDS, beatsOf, groupNotes,
-// thoughtSeconds, streamTail, brief, ActionItem and Beat - live in
-// @/lib/transcript, plain TypeScript the node test suite imports directly.
-
-// The session whose transcript is drawn: a computer step's screenshot is a
-// file of that session's artifacts, and the rows sit too deep to be handed
-// the id one prop at a time.
-const SessionIdContext = createContext("");
-
-// A row's two parts: what the agent did in plain words (for a command, the
-// description it gave the bash tool) and the exact request, dimmed after.
-function actionWords(s: HarnessStep): { words: string; detail: string } {
-  switch (s.kind) {
-    case "computer": {
-      const c = computerStep(s);
-      return { words: c.label, detail: c.request };
-    }
-    case "command":
-      return {
-        words: (s.title ?? "").trim() || "Ran a command",
-        detail: s.command || firstLine(s.content),
-      };
-    case "subagent":
-      return {
-        words: STEP_LABEL.subagent,
-        detail: [s.command, firstLine(s.content)].filter(Boolean).join(": "),
-      };
-    case "exit":
-      return {
-        words:
-          s.content === "submitted"
-            ? "The helper reported back."
-            : "The helper stopped: " + (s.content || "unknown") + ".",
-        detail: "",
-      };
-    case "note":
-      return { words: firstLine(sentence(s.content)), detail: "" };
-    case "error":
-      return { words: "Something went wrong", detail: firstLine(s.content) };
-    default:
-      return {
-        words: STEP_LABEL[s.kind] ?? s.kind,
-        detail: firstLine(s.content) || s.command,
-      };
-  }
-}
-
-function firstLine(t: string): string {
-  return (t || "").split("\n").find((l) => l.trim()) ?? "";
-}
-
-function Activity({
-  steps,
-  live = false,
-}: {
-  steps: HarnessStep[];
-  live?: boolean;
-}) {
-  const beats = useMemo(() => beatsOf(steps), [steps]);
-  if (!beats.length) return null;
-  return (
-    <div className="grid min-w-0 gap-3">
-      {beats.map((b, i) => {
-        const last = i === beats.length - 1;
-        if (b.kind === "said") {
-          return (
-            <div
-              key={b.step.n}
-              className="min-w-0 max-w-[72ch] text-sm leading-relaxed text-foreground"
-            >
-              <Markdown
-                source={b.step.content}
-                className="[&_pre]:whitespace-pre-wrap"
-              />
-            </div>
-          );
-        }
-        if (b.kind === "plan") return <PlanList key={b.step.n} step={b.step} />;
-        return (
-          <ActionRun
-            key={"a" + b.items[0].step.n}
-            items={b.items}
-            running={live && last}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-const SHOW_LAST = 8;
-
-function NoteFold({ items }: { items: ActionItem[] }) {
-  const depth = Math.min(items[0].step.depth ?? 0, 3);
-  const first = actionWords(items[0].step).words;
-  return (
-    <li
-      className="min-w-0"
-      style={depth ? { marginLeft: depth * 20 } : undefined}
-    >
-      <details className="group/notes min-w-0">
-        <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2.5 rounded-md px-1.5 py-1 text-[13px] leading-snug text-muted-foreground select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-          <InfoIcon
-            className="size-3.5 shrink-0 text-muted-foreground/70"
-            aria-hidden
-          />
-          <span className="shrink-0">
-            {plural(items.length, "note")} from Hive
-          </span>
-          <span
-            className="min-w-0 flex-1 truncate text-muted-foreground/60 group-open/notes:hidden"
-            title={first}
-          >
-            {first}
-          </span>
-        </summary>
-        <ol className="grid min-w-0" role="list">
-          {items.map((it) => (
-            <ActionRow
-              key={it.step.n + ":" + (it.step.depth ?? 0)}
-              item={it}
-              running={false}
-            />
-          ))}
-        </ol>
-      </details>
-    </li>
-  );
-}
-
-// A run of tool calls. Once it is over it folds to one line - "Worked ·
-// 3 edits, 2 commands" - so a finished turn reads as what the agent said,
-// with its work one click away; while it runs it stays open, newest rows
-// in view.
-function ActionRun({
-  items,
-  running,
-}: {
-  items: ActionItem[];
-  running: boolean;
-}) {
-  if (running) return <ActionRunRows items={items} running />;
-  return (
-    <details className="group/work min-w-0">
-      <summary className="flex w-fit min-h-8 max-w-full cursor-pointer list-none items-center gap-2 rounded-full border border-border/70 bg-muted/40 px-3 text-[13px] leading-snug text-muted-foreground select-none hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <WrenchIcon className="size-3.5 shrink-0" aria-hidden />
-        <span className="min-w-0 truncate">Worked · {countWords(items)}</span>
-        <ChevronRightIcon
-          className="size-3.5 shrink-0 transition-transform duration-150 group-open/work:rotate-90 motion-reduce:transition-none"
-          aria-hidden
-        />
-      </summary>
-      <div className="mt-1.5 min-w-0 border-l border-border/70 pl-2">
-        <ActionRunRows items={items} running={false} />
-      </div>
-    </details>
-  );
-}
-
-// The rows of a run: a long run folds its earlier rows under one line
-// rather than filling the screen. Inside, two or more plain tool calls in
-// a row fold under one "N tool calls · Xs" row (groupToolCalls); the run's
-// tail stays open while it is running.
-function ActionRunRows({
-  items,
-  running,
-}: {
-  items: ActionItem[];
-  running: boolean;
-}) {
-  const rows = (list: ActionItem[], tailRunning: boolean) => {
-    const groups = groupNotes(list);
-    const row = (g: (typeof groups)[number], i: number) =>
-      Array.isArray(g) ? (
-        <NoteFold key={"notes" + g[0].step.n} items={g} />
-      ) : (
-        <ActionRow
-          key={g.step.n + ":" + (g.step.depth ?? 0)}
-          item={g}
-          running={
-            tailRunning &&
-            i === groups.length - 1 &&
-            ACTION_KINDS.has(g.step.kind) &&
-            // A computer step is written once the action is over and holds
-            // its own result: there is no observation to wait for.
-            g.step.kind !== "computer" &&
-            !g.result
-          }
-        />
-      );
-    // Each entry carries its group and index; a note fold is never a tool
-    // call (its first step is a note), so it always stands alone.
-    const folded = groupToolCalls(
-      groups.map((g, i) => {
-        const one = Array.isArray(g) ? g[0] : g;
-        return { g, i, step: one.step, result: one.result, thought: one.thought };
-      }),
-    );
-    return (
-      <ol className="grid min-w-0" role="list">
-        {folded.map((f) =>
-          f.kind === "one" ? (
-            row(f.item.g, f.item.i)
-          ) : (
-            <ToolCallGroup
-              key={"calls" + f.items[0].step.n}
-              n={f.items.length}
-              ms={f.ms}
-              open={tailRunning && f.items[f.items.length - 1].i === groups.length - 1}
-            >
-              {f.items.map((e) => row(e.g, e.i))}
-            </ToolCallGroup>
-          ),
-        )}
-      </ol>
-    );
-  };
-  if (items.length <= SHOW_LAST) return rows(items, running);
-  const earlier = items.slice(0, items.length - SHOW_LAST);
-  return (
-    <div className="grid min-w-0">
-      <details className="group/more min-w-0">
-        <summary className="flex w-fit min-h-8 cursor-pointer list-none items-center gap-2.5 rounded-md px-1.5 text-[13px] leading-snug text-muted-foreground select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-          <ChevronRightIcon
-            className="size-4 shrink-0 transition-transform duration-150 group-open/more:rotate-90 motion-reduce:transition-none"
-            aria-hidden
-          />
-          {plural(earlier.length, "earlier step")} - {countWords(earlier)}
-        </summary>
-        {rows(earlier, false)}
-      </details>
-      {rows(items.slice(-SHOW_LAST), running)}
-    </div>
-  );
-}
-
-// "3 tool calls · 4.2s": consecutive tool calls under one 32 px row that
-// unfolds to the list. Open while the run is live so the newest call shows.
-function ToolCallGroup({
-  n,
-  ms,
-  open: open0,
-  children,
-}: {
-  n: number;
-  ms: number;
-  open: boolean;
-  children: ReactNode;
-}) {
-  const [open] = useState(open0);
-  return (
-    <li className="min-w-0">
-      <details className="group/calls min-w-0" open={open || undefined}>
-        <summary className="flex min-h-8 min-w-0 cursor-pointer list-none items-center gap-2.5 rounded-md px-1.5 text-[13px] leading-snug text-muted-foreground select-none hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-          <WrenchIcon className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate tnum">{toolGroupLabel(n, ms)}</span>
-          <ChevronRightIcon
-            className="ml-auto size-4 shrink-0 transition-transform duration-150 group-open/calls:rotate-90 motion-reduce:transition-none"
-            aria-hidden
-          />
-        </summary>
-        <ol className="grid min-w-0 border-l border-border/70 pl-1.5" role="list">
-          {children}
-        </ol>
-      </details>
-    </li>
-  );
-}
-
-const OUTPUT_LINES = 60;
-
-// The lucide icon behind a tool call row's icon name (session-state.ts
-// decides the name; a step's kind maps straight onto a tool).
-const TOOL_ICON: Record<ToolIconName, LucideIcon> = {
-  Terminal: TerminalIcon,
-  FilePen: FilePenIcon,
-  FileText: FileTextIcon,
-  Globe: GlobeIcon,
-  Search: SearchIcon,
-  Bot: BotIcon,
-  MousePointerClick: MousePointerClickIcon,
-  Wrench: WrenchIcon,
-};
-
-// One line of the transcript, the way the Copilot app lists a tool call: a
-// 32 px row with the tool's icon, what the agent did in plain words, the
-// exact request in mono after it, how long it took at the right and a
-// chevron. A click (or Enter) folds the request and its output open.
-function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
-  const sessionId = useContext(SessionIdContext);
-  const { step: s, result } = item;
-  const depth = Math.min(s.depth ?? 0, 3);
-  const indent = depth ? { marginLeft: depth * 20 } : undefined;
-  if (item.thought) {
-    return (
-      <li
-        className="flex min-h-8 min-w-0 items-center gap-2.5 px-1.5 text-[13px] leading-snug text-muted-foreground"
-        style={indent}
-      >
-        <CircleDashedIcon
-          className="size-4 shrink-0 text-muted-foreground/70"
-          aria-hidden
-        />
-        <span>Thought for {brief(item.thought)}</span>
-      </li>
-    );
-  }
-  const quiet = !ACTION_KINDS.has(s.kind);
-  const Icon =
-    s.kind === "exit"
-      ? CircleCheckIcon
-      : quiet
-        ? (STEP_ICON[s.kind] ?? InfoIcon)
-        : TOOL_ICON[toolIcon(s.kind)];
-  const { words, detail } = actionWords(s);
-  const exit = result ? exitWords(result.exit_code) : null;
-  const outLines = result?.content ? result.content.split("\n") : [];
-  // A computer step (ADR-048) holds its request, its result and, for a
-  // screenshot, the picture's file name in the session's artifacts.
-  const computer = s.kind === "computer" ? computerStep(s) : null;
-  const shot =
-    computer?.image && sessionId
-      ? chatArtifactHref(sessionId, computer.image)
-      : "";
-  const bad = !!exit?.bad || s.kind === "error" || !!computer?.bad;
-  const took = quiet ? "" : toolDuration(result?.duration_ms || s.duration_ms);
-  const foldable = !quiet || (s.content || "").trim().length > words.length;
-  const head = (
-    <>
-      <Icon
-        className={cn(
-          "size-4 shrink-0",
-          bad
-            ? "text-status-failed"
-            : quiet
-              ? "text-muted-foreground/70"
-              : "text-muted-foreground",
-        )}
-        aria-hidden
-      />
-      <span
-        className={cn(
-          "min-w-0 truncate",
-          quiet ? "text-muted-foreground" : "text-foreground",
-        )}
-        title={words}
-      >
-        {words}
-      </span>
-      {detail ? (
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground/70"
-          title={detail}
-        >
-          {detail}
-        </span>
-      ) : null}
-      {running ? (
-        <StatusIcon status="running" className="ml-auto size-3.5" />
-      ) : bad ? (
-        <span
-          className="ml-auto flex shrink-0 items-center gap-1 text-xs text-status-failed"
-          title={
-            computer
-              ? computer.result
-              : result
-                ? exitWords(result.exit_code)?.text
-                : undefined
-          }
-        >
-          <CircleAlertIcon className="size-3.5" aria-hidden />{" "}
-          {computer ? "Not done" : "Failed"}
-        </span>
-      ) : took ? (
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground tnum">
-          {took}
-        </span>
-      ) : null}
-      {foldable ? (
-        <ChevronRightIcon
-          className={cn(
-            "size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open/row:rotate-90 motion-reduce:transition-none",
-            !running && !bad && !took && "ml-auto",
-          )}
-          aria-hidden
-        />
-      ) : null}
-    </>
-  );
-  if (!foldable) {
-    return (
-      <li
-        className="flex min-h-8 min-w-0 items-center gap-2.5 px-1.5 text-[13px] leading-snug"
-        style={indent}
-      >
-        {head}
-      </li>
-    );
-  }
-  return (
-    <li className="min-w-0" style={indent}>
-      <details className="group/row min-w-0">
-        <summary className="flex min-h-8 min-w-0 cursor-pointer list-none items-center gap-2.5 rounded-md px-1.5 text-[13px] leading-snug select-none hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-          {head}
-        </summary>
-        <div className="mt-1 mb-2 ml-6 grid min-w-0 gap-1.5">
-          {computer ? (
-            <>
-              <pre className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
-                {computer.request}
-              </pre>
-              {computer.result ? (
-                <pre
-                  className={cn(
-                    "max-h-72 min-w-0 overflow-auto rounded-lg border bg-background/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap anywhere",
-                    computer.bad ? "text-status-failed" : "text-foreground/80",
-                  )}
-                >
-                  {computer.result}
-                </pre>
-              ) : null}
-            </>
-          ) : s.kind === "command" ? (
-            <pre className="min-w-0 rounded-lg bg-zinc-950 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-zinc-100 anywhere dark:bg-black">
-              <span className="text-emerald-300 select-none">$ </span>
-              {s.command}
-            </pre>
-          ) : (s.content || s.command) && !quiet ? (
-            <pre className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
-              {s.content || s.command}
-            </pre>
-          ) : quiet ? (
-            <p className="min-w-0 text-[13px] leading-relaxed whitespace-pre-wrap text-muted-foreground anywhere">
-              {s.content}
-            </p>
-          ) : null}
-          {result ? (
-            <pre className="max-h-72 min-w-0 overflow-auto rounded-lg border bg-background/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground/80 anywhere">
-              {outLines.length
-                ? outLines.slice(0, OUTPUT_LINES).join("\n")
-                : "(no output)"}
-              {outLines.length > OUTPUT_LINES
-                ? "\n… " +
-                  num(outLines.length - OUTPUT_LINES) +
-                  " more lines (the Runs page has them all)"
-                : ""}
-            </pre>
-          ) : null}
-          {result && (exit || result.duration_ms >= 1000) ? (
-            <p className="text-xs text-muted-foreground tnum">
-              {[
-                exit?.text,
-                result.duration_ms >= 1000
-                  ? span(result.duration_ms / 1000)
-                  : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          ) : null}
-        </div>
-      </details>
-      {shot && computer ? (
-        // What the agent saw stays in view without unfolding the row; a
-        // click opens the full picture in a new tab, like an attachment.
-        <a
-          href={shot}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-1 mb-2 ml-6 block w-fit overflow-hidden rounded-lg border border-border transition-colors hover:border-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          title={"Open " + computer.image}
-        >
-          {/* plain img: the hub serves the file itself, no next/image loader involved */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={shot}
-            alt={"Screenshot " + computer.image}
-            loading="lazy"
-            className="h-28 w-auto max-w-56 object-cover"
-          />
-        </a>
-      ) : null}
-    </li>
   );
 }
 
@@ -1343,20 +844,6 @@ function AttachmentChips({
   );
 }
 
-// Three dots that breathe, for "the agent is thinking".
-function TypingDots({ className }: { className?: string }) {
-  return (
-    <span
-      className={cn("inline-flex items-center gap-0.5", className)}
-      aria-hidden
-    >
-      <span className="typing-dot size-1.5 rounded-full bg-current" />
-      <span className="typing-dot size-1.5 rounded-full bg-current" />
-      <span className="typing-dot size-1.5 rounded-full bg-current" />
-    </span>
-  );
-}
-
 // ----- page -----------------------------------------------------------------
 
 // The pages of closed or archived sessions the owner asked for on the
@@ -1393,6 +880,9 @@ export function ChatPageClient() {
   // link to it from a report or another window lands on the same view. One
   // thing is open at a time: opening either clears the other.
   const task = sp.get("task") || "";
+  // A background session - a job the fleet runs on its own - opens the same
+  // way, under ?job=.
+  const job = id || task ? "" : sp.get("job") || "";
   const [showArchived, setShowArchived] = useState(false);
   // TASK-206: the poll is the default list - every open session and the
   // ones closed in the last week. "Show older" and "Show archived" fetch
@@ -1417,6 +907,14 @@ export function ChatPageClient() {
   const openTask = useCallback(
     (next: string | null) => {
       router.replace(pathname + query({ task: next || undefined }), {
+        scroll: false,
+      });
+    },
+    [router, pathname],
+  );
+  const openJob = useCallback(
+    (next: string | null) => {
+      router.replace(pathname + query({ job: next || undefined }), {
         scroll: false,
       });
     },
@@ -1464,7 +962,7 @@ export function ChatPageClient() {
     !list.data &&
     /not available yet|not found|HTTP 404|HTTP 503/i.test(list.error);
 
-  const opened = !!(id || task);
+  const opened = !!(id || task || job);
   const notices = unavailable ? (
     <Notice tone="warn">
       Conversations need a hub built with this feature. Update Hive (
@@ -1490,6 +988,14 @@ export function ChatPageClient() {
               id={task}
               onBack={() => openTask(null)}
               onGone={() => openTask(null)}
+            />
+          ) : job ? (
+            <BackgroundView
+              key={job}
+              job={job}
+              onBack={() => openJob(null)}
+              onGone={() => openJob(null)}
+              onOpen={openJob}
             />
           ) : (
             <ConversationView
@@ -1537,6 +1043,7 @@ export function ChatPageClient() {
         archivedMore={showArchived && archived.pages.hasMore}
         onArchivedMore={() => void archived.more()}
         decisions={<HardStops />}
+        background={<BackgroundSessions onOpen={openJob} />}
       />
       {/* The explainer is for a new owner: it goes once there is a session. */}
       {list.data && !rows.length && !tasks.length ? <NewSessionTip /> : null}
@@ -1595,6 +1102,7 @@ function SessionInbox({
   archivedMore,
   onArchivedMore,
   decisions,
+  background,
 }: {
   rows: Conversation[];
   tasks: ChatTask[];
@@ -1612,6 +1120,8 @@ function SessionInbox({
   onArchivedMore: () => void;
   /** The hard-stop strip: it renders nothing when nothing waits. */
   decisions: ReactNode;
+  /** What the fleet does on its own, under the owner's sessions; nothing when it has done nothing. */
+  background: ReactNode;
 }) {
   const now = useNow(15000);
   const [showDone, setShowDone] = useState(false);
@@ -1707,6 +1217,10 @@ function SessionInbox({
           </p>
         )}
       </section>
+      {/* What the fleet does on its own sits under the owner's sessions and
+          over the done ones: it is work in progress too. A search is for the
+          owner's own sessions, so it steps aside while one is typed. */}
+      {q ? null : background}
       {!loading && (done.length || showArchived || olderLeft) ? (
         <section className="grid min-w-0 gap-2.5" aria-labelledby="inbox-done">
           <div className="flex min-w-0 items-center gap-3">
@@ -1774,49 +1288,6 @@ function SessionInbox({
     </div>
   );
 }
-
-function InboxHeading({
-  id,
-  count,
-  children,
-}: {
-  id: string;
-  count?: number;
-  children: ReactNode;
-}) {
-  return (
-    <h2
-      id={id}
-      className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-foreground"
-    >
-      {children}
-      {count ? (
-        <span className="tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-xs font-semibold text-muted-foreground">
-          {count}
-        </span>
-      ) : null}
-    </h2>
-  );
-}
-
-function InboxList({ children }: { children: ReactNode }) {
-  return (
-    <ul
-      className="grid min-w-0 divide-y divide-border overflow-hidden rounded-xl border bg-card shadow-card"
-      role="list"
-    >
-      {children}
-    </ul>
-  );
-}
-
-const CHIP: Record<Tone, string> = {
-  wait: "bg-you/20 text-you-ink",
-  run: "bg-primary/10 text-primary",
-  bad: "bg-bad/10 text-bad",
-  ok: "bg-muted text-muted-foreground",
-  neutral: "bg-muted text-muted-foreground",
-};
 
 // One session or task: its state icon, the title, one quiet line saying
 // where it runs and what it holds, its word as a chip, and when it moved.
@@ -3895,27 +3366,6 @@ function beforeQuestion(stream: string, question: string): string {
     if (j >= 0) return stream.slice(0, j).trimEnd();
   }
   return stream;
-}
-
-function lastStepWords(s: HarnessStep): string {
-  switch (s.kind) {
-    case "command":
-      return "Running: " + ((s.title ?? "").trim() || s.command || s.content);
-    case "observation":
-      return "Reading the result…";
-    case "plan":
-      return "Planning: " + ((s.content || "").split("\n")[0] || "");
-    case "subagent":
-      return "Asked a helper: " + (s.command || s.content);
-    case "computer":
-      return "Using the computer: " + (s.command || s.content);
-    case "assistant":
-      return "Thinking…";
-    case "note":
-      return s.content;
-    default:
-      return (s.kind + ": " + (s.command || s.content)).slice(0, 160);
-  }
 }
 
 // ----- the agent waits ------------------------------------------------------
