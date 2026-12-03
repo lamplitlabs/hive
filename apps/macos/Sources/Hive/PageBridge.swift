@@ -210,3 +210,9 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
         target?.userContentController(controller, didReceive: message)
     }
 }
+
+/// A handler that is there to be seen, not spoken to: its name tells the
+/// console's page what this app does (LinkPolicy.framesHandlerName).
+final class SilentHandler: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}
+}

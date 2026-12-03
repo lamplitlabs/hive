@@ -8,9 +8,11 @@
 // hub cannot see into it; a small helper the dev page includes
 // (public/pick.js, served at /pick.js) does the pointing and tells the hub
 // over postMessage (lib/pick.ts is the contract). Without the helper the
-// tab still shows the page and offers to have the agent add it.
+// tab still shows the page and offers to have the agent add it. A frame
+// that stays empty - nothing answers at the address, or a Hive.app from
+// before it framed local pages - gets words over it (browser-state.ts).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   CopyIcon,
   ExternalLinkIcon,
@@ -18,6 +20,7 @@ import {
   LoaderCircleIcon,
   RotateCwIcon,
   SquareDashedMousePointerIcon,
+  UnplugIcon,
   WandSparklesIcon,
   XIcon,
 } from "lucide-react";
@@ -25,6 +28,14 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/hive/panel";
+import {
+  SILENT_AFTER_MS,
+  elsewhere,
+  frameHost,
+  frameNotice,
+  frameWords,
+  type FrameHost,
+} from "@/components/chat/browser-state";
 import { browserAddress, isLocalUrl } from "@/lib/canvas";
 import {
   askForHelper,
@@ -35,7 +46,24 @@ import {
   readPickMessage,
   type ElementPick,
 } from "@/lib/pick";
+import { docUrl } from "@/lib/site";
 import { cn } from "@/lib/utils";
+
+// Where the console is shown. The static export renders "browser"; the
+// page says the rest after hydration (Hive.app's handlers never change
+// while a page is up, so there is nothing to subscribe to).
+const noChange = () => () => {};
+function useFrameHost(): FrameHost {
+  return useSyncExternalStore(
+    noChange,
+    () =>
+      frameHost(
+        (window as unknown as { webkit?: { messageHandlers?: unknown } }).webkit
+          ?.messageHandlers,
+      ),
+    () => "browser" as FrameHost,
+  );
+}
 
 /** What the composer offers the Browser tab: the picks it holds. */
 export interface PickSink {
@@ -70,6 +98,30 @@ export function BrowserTab({
   const [helper, setHelper] = useState<"unknown" | "yes">("unknown");
   const [pageUrl, setPageUrl] = useState("");
   const frame = useRef<HTMLIFrameElement | null>(null);
+  // The frame's load event is the only word a page gets about it: nothing
+  // comes for an address nobody answers at (WebKit), nor for a frame an old
+  // Hive.app cancelled. `silentFor` names the frame that has waited
+  // SILENT_AFTER_MS without one; a reload or a new address is a new frame.
+  const host = useFrameHost();
+  const frameKey = src + "#" + nonce;
+  const [silentFor, setSilentFor] = useState("");
+  useEffect(() => {
+    if (!src || !loading) return;
+    const t = setTimeout(() => setSilentFor(frameKey), SILENT_AFTER_MS);
+    return () => clearTimeout(t);
+  }, [src, loading, frameKey]);
+  const notice = frameNotice({
+    host,
+    src,
+    loaded: !loading,
+    silent: silentFor === frameKey,
+  });
+  // The console open on another machine: "localhost" there is that device.
+  const words = frameWords(
+    notice,
+    src,
+    typeof window !== "undefined" && elsewhere(window.location.href, src),
+  );
 
   // A new address from outside (the tab re-keyed) starts the frame over.
   // Derived during render, the way useCanvas tracks its session.
@@ -186,7 +238,7 @@ export function BrowserTab({
           title="Reload"
           className="shrink-0"
         >
-          {loading ? (
+          {loading && notice !== "old-app" ? (
             <LoaderCircleIcon className="animate-spin" />
           ) : (
             <RotateCwIcon />
@@ -343,7 +395,7 @@ export function BrowserTab({
           )}
         >
           <iframe
-            key={src + "#" + nonce}
+            key={frameKey}
             ref={frame}
             src={src}
             title={"Browser: " + address}
@@ -359,6 +411,35 @@ export function BrowserTab({
               picking && "ring-2 ring-primary ring-inset",
             )}
           />
+          {words ? (
+            // Over the empty frame, in the canvas's own colours; the page
+            // takes its place the moment it loads.
+            <div
+              role="status"
+              className="absolute inset-0 grid content-center justify-items-center gap-2 overflow-auto bg-card px-6 py-8 text-center"
+            >
+              <UnplugIcon
+                className="size-[18px] text-muted-foreground"
+                aria-hidden
+              />
+              <p className="max-w-sm text-sm font-medium text-foreground anywhere">
+                {words.title}
+              </p>
+              <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+                {words.body}
+              </p>
+              {notice === "old-app" ? (
+                <a
+                  href={docUrl("docs/mac-app.md")}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="text-sm font-medium text-link underline-offset-4 hover:underline"
+                >
+                  How to get the newest Hive.app
+                </a>
+              ) : null}
+            </div>
+          ) : null}
           {picking ? (
             <div
               className="pointer-events-none absolute inset-x-0 top-0 flex justify-center pt-2"

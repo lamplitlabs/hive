@@ -8,8 +8,11 @@
 # console while it reloads, has to come back by itself, and clicks a web
 # link (an https address: not the console's, and the mock cannot serve it)
 # that must open in the browser panel beside the console, not in the
-# default browser, before the panel is put away; the app's own log and two
-# snapshots are the evidence. The outage follows the app's own progress (the Tasks snapshot on
+# default browser, before the panel is put away. In between it puts two
+# frames in the page, the way a session's Browser tab frames the agent's dev
+# server: a page served on another local port must be fetched (the page's own
+# request log says so), and a site on the web must be refused. The app's own
+# log and two snapshots are the evidence. The outage follows the app's own progress (the Tasks snapshot on
 # disk, the failed reload in its log), not a clock, so a slow first launch
 # cannot shift it onto the wrong step. The click asks to bring the app's
 # window to the front for a moment, and lands whether or not macOS agrees.
@@ -32,6 +35,7 @@ app="$here/build/Hive.app"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/hive-mac-check.XXXXXX")
 mock=""
 pid=""
+frames=""
 
 say() { printf '%s\n' "$*" >&2; }
 note() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$scratch/check.log"; }
@@ -39,6 +43,7 @@ fail() { say "check.sh: $*"; note "FAIL: $*"; say "evidence: $scratch"; exit 1; 
 cleanup() {
   [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   [ -n "$mock" ] && kill "$mock" 2>/dev/null || true
+  [ -n "$frames" ] && kill "$frames" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -172,12 +177,36 @@ wait_logged() {
 # panel reports the page did not load - the route is what is checked.
 beside="https://127.0.0.1:$port/"
 
+# A page on another local port, for a frame: what a session's Browser tab
+# shows is the agent's dev server, which is never the console's own port.
+# Every request it gets is written down; a frame the app cancels asks for
+# nothing. The web address is a reserved name (.test never resolves): the
+# app must refuse it before anything is looked up.
+frame_port=$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+framed="http://127.0.0.1:$frame_port/"
+web_frame="https://example.test/"
+node -e '
+  const { createServer } = require("http");
+  const { appendFileSync } = require("fs");
+  const [port, log] = process.argv.slice(1);
+  createServer((req, res) => {
+    appendFileSync(log, req.method + " " + req.url + "\n");
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><title>framed</title><p>A page on another local port.</p>");
+  }).listen(Number(port), "127.0.0.1");
+' "$frame_port" "$scratch/frame-requests.log" >> "$scratch/frame-server.log" 2>&1 &
+frames=$!
+i=0
+until curl -fs -o /dev/null "${framed}up"; do
+  i=$((i + 1)); [ $i -lt 40 ] || fail "the page for the frame did not start (see frame-server.log)"; sleep 0.25
+done
+
 say "== run against the mock on $console"
 start_mock
 since=$(date '+%Y-%m-%d %H:%M:%S')
 # The commands' clock starts when the first page has loaded.
 "$app/Contents/MacOS/Hive" -EphemeralRun YES -HubURL "$console" -QuitAfter 60 \
-  -Commands "1:go /records/;2:clicklink /tasks/;3:snapshot $scratch/tasks.png;4:rightclicklink /tasks/;6:rightclick 700 500;8:reload;16:snapshot $scratch/back.png;17:addlink $beside blank;18:clicklink $beside;21:beside;23:quit" >/dev/null 2>&1 &
+  -Commands "1:go /records/;2:clicklink /tasks/;3:snapshot $scratch/tasks.png;4:rightclicklink /tasks/;6:rightclick 700 500;8:reload;16:snapshot $scratch/back.png;16.4:addframe $framed;16.7:addframe $web_frame;17:addlink $beside blank;18:clicklink $beside;21:beside;23:quit" >/dev/null 2>&1 &
 pid=$!
 note "app started (pid $pid)"
 i=0
@@ -244,6 +273,16 @@ for shot in tasks back; do
   size=$(wc -c < "$scratch/$shot.png" 2>/dev/null || echo 0)
   [ "$size" -gt 20000 ] || fail "$shot.png is missing or blank ($size bytes)"
 done
+
+# The frames, apart from the order above (a snapshot may be written a moment
+# after the frame that follows it): the local page was asked for by the app,
+# and the site on the web was refused.
+grep -qx 'GET /' "$scratch/frame-requests.log" 2>/dev/null ||
+  fail "a frame to a page on another local port ($framed) was never fetched: a session's Browser tab would stay empty (see frame-requests.log)"
+say "  ok: a frame fetched $framed"
+grep -qF "refused a frame's navigation to $web_frame" "$scratch/app.log" ||
+  fail "a frame to a site on the web ($web_frame) was not refused"
+say "  ok: refused a frame's navigation to $web_frame"
 
 # The app keeps itself current (docs/mac-app.md "Keeping the app current"):
 # a copy of the app, made 0.0.1, runs from an Applications folder of the

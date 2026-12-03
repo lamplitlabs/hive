@@ -654,6 +654,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case "beside":
             // A web page in the browser panel, or the panel away without one.
             if let target = URL(string: argument), target.host != nil { window.showBeside(target) } else { window.toggleBeside(nil) }
+        case "press":
+            // One of the page's own controls by CSS selector (`press <selector>`):
+            // the parts of the console no link reaches, such as a session's
+            // Show work button and the tabs of its canvas.
+            window.press(argument)
+        case "addframe":
+            // A frame in the page (`addframe <url>`), the way a session's
+            // Browser tab frames the agent's dev server: the mock console's
+            // sessions name no page that something is serving.
+            let add = "(() => { const f = document.createElement('iframe'); f.src = \(PageBridge.jsString(argument)); f.title = 'test frame'; f.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:99999;width:320px;height:200px;border:1px solid #00f;background:#fff'; document.body.appendChild(f); return true; })()"
+            window.webView.evaluateJavaScript(add, in: nil, in: PageBridge.world, completionHandler: nil)
+        case "resize":
+            // The window at this size in points (`resize 1440 900`), for a
+            // picture at the size the console's other pictures are taken.
+            let numbers = argument.split(separator: " ").compactMap { Double($0) }
+            if numbers.count == 2 { window.window?.setContentSize(NSSize(width: numbers[0], height: numbers[1])) }
         case "snapshot": writeSnapshot(of: window, to: argument, quitAfter: false)
         case "menusnapshot": snapshotAppMenu(to: argument, over: window)
         case "click", "rightclick":
