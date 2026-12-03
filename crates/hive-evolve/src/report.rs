@@ -401,8 +401,12 @@ pub(crate) fn landing_counts(
 ) -> Result<Landings> {
     let mut l = Landings::default();
     let conn = s.conn()?;
+    // A branch lands on this machine (`land.landed`) or as a pull request
+    // merged on the forge (`land.merged`); a branch takes one road or the
+    // other, never both. Since delivery moved to pull requests the daemon
+    // writes only the second, so counting the first alone read 0 landed.
     let mut stmt = conn.prepare(
-        r#"SELECT action, detail FROM events WHERE action IN ('land.landed', 'land.pushed', 'land.held', 'land.conflict', 'land.failed-verify')
+        r#"SELECT action, detail FROM events WHERE action IN ('land.landed', 'land.merged', 'land.pushed', 'land.held', 'land.conflict', 'land.failed-verify')
 		AND at >= ? AND detail LIKE '%"project"%'"#,
     )?;
     let mut rows = stmt.query([since])?;
@@ -416,7 +420,7 @@ pub(crate) fn landing_counts(
             continue;
         }
         match action.as_str() {
-            "land.landed" => {
+            "land.landed" | "land.merged" => {
                 l.landed += 1;
                 if let Some(cd) = d.get("code_delivery") {
                     let code = cd.get("code_files").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -510,8 +514,8 @@ fn improver_window_for(
     let conn = s.conn()?;
     let mut stmt = conn.prepare(
         r#"SELECT e.action, e.at, e.detail, j.created_at FROM events e
-		LEFT JOIN jobs j ON j.id = json_extract(e.detail, '$.job')
-		WHERE e.action IN ('land.landed', 'land.conflict', 'land.failed-verify')
+		LEFT JOIN jobs j ON j.id = COALESCE(json_extract(e.detail, '$.job'), json_extract(e.detail, '$.jobs[0]'))
+		WHERE e.action IN ('land.landed', 'land.merged', 'land.conflict', 'land.failed-verify')
 		AND (?1 IS NULL OR json_extract(e.detail, '$.project') = ?1)
 		AND e.at >= ?2 AND e.at < ?3"#,
     )?;
@@ -523,7 +527,7 @@ fn improver_window_for(
         let detail: String = row.get(2)?;
         let created: Option<String> = row.get(3)?;
         w.attempts += 1;
-        if action != "land.landed" {
+        if action != "land.landed" && action != "land.merged" {
             continue;
         }
         w.landed += 1;
@@ -1201,6 +1205,55 @@ mod tests {
         assert_eq!(old.improver, Improver::default());
         assert!(is_improver_path("crates/hive-provider-copilot/src/lib.rs"));
         assert!(!is_improver_path("crates/hive-hub/src/board.rs"));
+    }
+    #[test]
+    fn a_merged_pull_request_is_a_landing() {
+        // Work delivered as a pull request lands when the forge merges it
+        // (`land.merged`, its jobs listed under `jobs`); the daemon writes
+        // no `land.landed` for it. Both counters must see it, or the report
+        // reads "0 landed" over a week that merged dozens.
+        let _serial = crate::test_helpers::serial();
+        let _guard = cycle_guard();
+        let s = cycle_ready();
+        join_test_agent(&s, "card-writer");
+        let now = DateTime::parse_from_rfc3339(&s.now())
+            .unwrap()
+            .with_timezone(&Utc);
+        let iso = |d: DateTime<Utc>| d.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let job = report_job(&s, "task", "Task: merged", "board", "done", 1);
+        let conn = s.conn().unwrap();
+        conn.execute(
+            "UPDATE jobs SET created_at = ? WHERE id = ?",
+            params![iso(now - Duration::hours(2)), job.id],
+        )
+        .unwrap();
+        for (action, detail) in [
+            (
+                "land.merged",
+                serde_json::json!({"project": "demo", "jobs": [job.id], "kind": "task", "number": 7}),
+            ),
+            (
+                "land.merged",
+                serde_json::json!({"project": "other", "jobs": [job.id], "number": 8}),
+            ),
+            (
+                "land.pr",
+                serde_json::json!({"project": "demo", "jobs": [job.id], "number": 7}),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO events (at, actor, action, subject, detail) VALUES (?, 'daemon', ?, 'demo', ?)",
+                params![iso(now - Duration::hours(1)), action, detail.to_string()],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let r = build_report(&s, "demo", 7).unwrap();
+        assert_eq!(r.landings.landed, 1, "{:?}", r.landings);
+        let w = &r.improver.now;
+        assert_eq!((w.landed, w.attempts), (1, 1), "{w:?}");
+        // Lead time from the job's creation to the merge: 60 minutes.
+        assert!((w.lead_minutes_median - 60.0).abs() < 1e-6, "{w:?}");
     }
     #[test]
     fn build_report_window_excludes_older_work() {

@@ -628,9 +628,12 @@ project without an upstream writes `land.landed` now. The goal review counts
 code-delivery report (the hub's Merged work), which reads a pull
 request's changed files from its `land.evidence`; a merge whose
 `land.evidence` is not written yet shows as still being read, never as
-zero. The loop report's landing counts still read `land.landed` only, so for
-a project with an upstream they count nothing under this flow until they
-are taught `land.merged`.
+zero. The loop report (`hive evolve report`) counts `land.landed` and
+`land.merged` alike too: its Landings line and the improver's landings per
+worker-hour and lead time (from the job's creation to the merge, the job
+named by `job` or the first of `jobs`). Its first pass still counts only
+the local flow's `land.conflict` and `land.failed-verify` as failed
+attempts, so under the pull-request flow it reads 100% of the merges.
 
 ## When delivery fails
 
