@@ -184,7 +184,14 @@ export function ListRow({
           {head}
           {meta ? <span className="hidden min-w-0 shrink items-center gap-1.5 truncate text-xs text-muted-foreground sm:flex">{meta}</span> : null}
         </span>
-        {children ? <span className="min-w-0 truncate text-xs leading-4 text-muted-foreground">{children}</span> : null}
+        {children ? (
+          // The second line may take two lines before it ends in an ellipsis, so a
+          // sentence is not cut mid-thought; when it is plain text, the whole of it
+          // shows on hover.
+          <span className="line-clamp-2 min-w-0 text-xs anywhere leading-4 text-muted-foreground" title={typeof children === "string" ? children : undefined}>
+            {children}
+          </span>
+        ) : null}
         {meta ? <span className="flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground sm:hidden">{meta}</span> : null}
       </span>
       {status || time ? (
