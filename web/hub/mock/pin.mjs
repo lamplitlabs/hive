@@ -9,6 +9,10 @@
 // 2. The owner: a made-up name and a machine named after it.
 // 3. The runner is on: a fresh heartbeat, a loaded service, nothing held.
 // 4. A model provider is connected: the sign-in renews after the clock, not before.
+//
+// A picture of a machine Hive was just installed on (`fresh`) keeps 1 and 2 and
+// leaves 3 and 4 as the fixtures have them: no runner yet, no service, and the
+// mock's MOCK_FRESH signs the provider out.
 
 export const FIXTURE_NOW = "2026-09-11T09:00:00Z";
 export const OWNER = "Alex";
@@ -46,14 +50,15 @@ function walk(v, file, key = "") {
 
 /**
  * One fixture file, pinned. `file` is its path under api/ with forward slashes;
- * `data` its parsed JSON. Returns the JSON to write in its place.
+ * `data` its parsed JSON. Returns the JSON to write in its place. With `fresh`
+ * the runner, the service and the provider stay as the fixture has them.
  */
-export function pinFixture(file, data) {
+export function pinFixture(file, data, { fresh = false } = {}) {
   let d = walk(data, file);
   if (file === "org.json") d = { ...d, owner_name: OWNER, host: HOST };
   if (file === "settings.json" && Array.isArray(d.settings))
     d = { ...d, settings: d.settings.map((s) => (s.name === "owner.name" ? { ...s, value: OWNER } : s)) };
-  if (file === "runner.json") {
+  if (file === "runner.json" && !fresh) {
     d = {
       ...d,
       // A runner whose loop wrote its heartbeat a minute before the clock.
@@ -62,10 +67,10 @@ export function pinFixture(file, data) {
       capacity: "",
     };
   }
-  if (file === "service.json" && d.service) {
+  if (file === "service.json" && d.service && !fresh) {
     d = { ...d, service: { ...d.service, installed: true, units: d.service.units.map((u) => ({ ...u, present: true, loaded: true })) }, hub_is_service: true };
   }
-  if (file === "harness.json" && d.provider?.login) {
+  if (file === "harness.json" && d.provider?.login && !fresh) {
     // Connected, and renewing a day after the clock.
     d = { ...d, provider: { ...d.provider, login: { ...d.provider.login, logged_in: true, expires_at: at(Date.parse(FIXTURE_NOW) + 86_400_000), detail: "" } } };
   }

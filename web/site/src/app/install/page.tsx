@@ -6,27 +6,81 @@ import { CodeBlock, CopyLine } from "@/components/code";
 import { Article, H2, PageCrumbs, PageHero } from "@/components/page-hero";
 import { GUIDES_DIR, optionalDoc } from "@/lib/docs";
 import { pageMetadata } from "@/lib/seo";
-import { INSTALL, PAGES, repoFile } from "@/lib/site";
+import { INSTALL, PAGES, repoFile, SITE } from "@/lib/site";
 
 export const metadata: Metadata = pageMetadata(PAGES.install);
 
+/**
+ * The ways to get `hive`, in the order the page takes them. Each is a
+ * section of step 1 (its `id`), a card of the overview that opens the step,
+ * and a line under "1. Install hive" in the list down the side.
+ */
+const WAYS: readonly { id: string; name: string; when: string; later: string; laterIsCommand: boolean; most?: boolean }[] = [
+  {
+    id: "script",
+    name: "The install line",
+    when: "You are on macOS, Linux or WSL and have no reason to pick another.",
+    later: "hive update",
+    laterIsCommand: true,
+    most: true,
+  },
+  {
+    id: "homebrew",
+    name: "Homebrew",
+    when: "You keep your programs in Homebrew and want it to keep this one too.",
+    later: "brew upgrade hivefleet",
+    laterIsCommand: true,
+  },
+  {
+    id: "archive",
+    name: "A release archive, by hand",
+    when: "You want to download the file and check it yourself, or the machine may not run a script from the web.",
+    later: "hive update",
+    laterIsCommand: true,
+  },
+  {
+    id: "from-source",
+    name: "From source",
+    when: "No release runs on your machine, or you want to build what you can read.",
+    later: "the same line again",
+    laterIsCommand: false,
+  },
+];
+
 const SECTIONS = [
-  { id: "need", title: "What you need" },
-  { id: "install", title: "1. Install" },
-  { id: "console", title: "2. Open the console" },
-  { id: "model", title: "3. Connect a model" },
-  { id: "project", title: "4. Add a project" },
-  { id: "runner", title: "5. Keep Hive running" },
-  { id: "task", title: "6. Give the lead a task" },
-  { id: "decide", title: "7. Say yes or no" },
+  { id: "need", title: "Before you start" },
+  { id: "install", title: "1. Install hive" },
+  ...WAYS.map((w) => ({ id: w.id, title: w.name, sub: true })),
+  { id: "windows", title: "On Windows", sub: true },
+  { id: "server", title: "On a server", sub: true },
+  { id: "console", title: "2. Check it, open the console" },
+  { id: "mac-app", title: "3. Add the Mac app (optional)" },
+  { id: "update", title: "4. Keep it current" },
+  { id: "first-task", title: "Your first task" },
   { id: "next", title: "Where to go next" },
 ];
+
+/** The archive of a release, taken by hand: the lines of docs/how-to/install.md. */
+const ARCHIVE = [
+  "target=aarch64-apple-darwin      # yours, from the list above",
+  "latest=https://github.com/lamplitlabs/hive/releases/latest/download",
+  'curl -fsSLO "$latest/SHA256SUMS"',
+  'archive=$(grep -o "hive-v[^ ]*-$target\\.tar\\.gz" SHA256SUMS)',
+  'curl -fsSLO "$latest/$archive"',
+  "shasum -a 256 -c SHA256SUMS --ignore-missing    # on Linux: sha256sum -c SHA256SUMS --ignore-missing",
+  'tar -xzf "$archive"',
+  'mkdir -p ~/.hive/bin && install -m 755 "${archive%.tar.gz}/hive" ~/.hive/bin/hive',
+].join("\n");
+
+const CARD = "rounded-card border border-border bg-card p-5 shadow-card";
+const LABEL = "font-mono text-xs font-medium tracking-[0.14em] uppercase";
 
 export default function InstallPage() {
   const commands = optionalDoc("commands");
   const settings = optionalDoc("settings");
   const guide = (name: string) => optionalDoc(`${GUIDES_DIR}/${name}`);
   const guides = optionalDoc(GUIDES_DIR);
+  const installGuide = guide("install");
   const firstProject = guide("first-project");
   const daily = [guide("tasks"), guide("pull-requests"), guide("what-needs-you")].filter((d) => d !== undefined);
   const trouble = guide("troubleshooting");
@@ -35,55 +89,232 @@ export default function InstallPage() {
       <PageCrumbs page={PAGES.install} />
       <PageHero
         eyebrow="Install"
-        title="Install Hive and give it a first task."
-        lead="One command installs the binary. The console opens in your browser, on your own machine. Then you connect a model, add a project, start the runner and give the project's lead agent its first task."
+        title="Install Hive: the program first, the Mac app after."
+        lead="Hive is one program, hive. The runner, the console and the store are all inside it, so it is the one thing you must install. There are four ways to do that. On a Mac you can then add the app: the same console in a window of its own."
       >
         <div className="mt-8 max-w-xl">
           <CopyLine command={INSTALL.script} what="the install command" />
         </div>
-        <p className="mt-4 text-sm text-pretty text-muted-foreground">
-          On a Mac there is an app as well:{" "}
+        <p className="mt-4 max-w-xl text-sm text-pretty text-muted-foreground">
+          This line is the way most people want, on macOS, Linux and WSL. The others:{" "}
+          <a href="#homebrew" className="link whitespace-nowrap">
+            Homebrew
+          </a>
+          ,{" "}
+          <a href="#archive" className="link whitespace-nowrap">
+            a release archive
+          </a>
+          ,{" "}
+          <a href="#from-source" className="link whitespace-nowrap">
+            from source
+          </a>
+          . Then, on a Mac:{" "}
           <a href="#mac-app" className="link whitespace-nowrap">
-            Hive for Mac
+            add the app
           </a>
           .
         </p>
       </PageHero>
 
       <Article sections={SECTIONS}>
-        <H2 id="need">What you need</H2>
+        <H2 id="need">Before you start</H2>
+        <p>There are two things with the name Hive. Only the first is needed.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className={CARD}>
+            <p className={`${LABEL} text-teal`}>Needed</p>
+            <p className="mt-2 text-lg font-semibold tracking-tight">
+              <code>hive</code>, the program
+            </p>
+            <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+              The runner that starts agents, the console you open in your browser and the store that keeps everything, in one file. For macOS, Linux, and
+              Windows inside WSL.
+            </p>
+            <p className="mt-3 text-sm">
+              <a href="#install">Step 1: install it</a>
+            </p>
+          </div>
+          <div className={CARD}>
+            <p className={`${LABEL} text-muted-foreground`}>Optional · Mac only</p>
+            <p className="mt-2 text-lg font-semibold tracking-tight">Hive.app, the Mac app</p>
+            <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+              The same console in a window of its own, with a Dock icon and Mac notifications. Add it after <code>hive</code>, or let it install{" "}
+              <code>hive</code> for you.
+            </p>
+            <p className="mt-3 text-sm">
+              <a href="#mac-app">Step 3: add the app</a>
+            </p>
+          </div>
+        </div>
+        <p>The install itself needs a terminal and nothing else. To do work, Hive needs two more things, and both can wait until it is installed:</p>
         <ul>
-          <li>
-            macOS or Linux. On Windows, Hive runs inside WSL, the Linux that Windows runs:{" "}
-            <Link href="/docs/how-to/windows/">Run Hive on Windows</Link> has the steps. It does not run on Windows itself yet.
-          </li>
           <li>A model: a GitHub Copilot seat, an API key for another model provider, or a local model server.</li>
           <li>
             To deliver work as pull requests: <code>git</code>, and the GitHub CLI (<code>gh</code>) logged in as a GitHub user who can see the repository.
             Hive opens, reads and merges pull requests through <code>gh</code>.
           </li>
-          <li>There is no other agent tool to install or keep logged in.</li>
         </ul>
+        <p>There is no other agent tool to install or keep logged in.</p>
 
-        <H2 id="install">1. Install</H2>
+        <H2 id="install">1. Install hive</H2>
+        <p>Every way gives you the same program. Take one. You do not need two.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {WAYS.map((w) => (
+            <div key={w.id} className={CARD}>
+              <p className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 font-semibold tracking-tight">
+                <a href={`#${w.id}`}>{w.name}</a>
+                {w.most && <span className={`${LABEL} text-teal`}>Most people</span>}
+              </p>
+              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">{w.when}</p>
+              <p className="mt-3 text-sm text-muted-foreground">
+                A newer version later: {w.laterIsCommand ? <code className="whitespace-nowrap">{w.later}</code> : w.later}
+              </p>
+            </div>
+          ))}
+        </div>
+        <p>
+          Two cases are not a fifth way. <a href="#windows">On Windows</a> you first get WSL, then take any way above inside it. On a Mac, with no terminal
+          at all, <a href="#mac-app">the app</a> can install <code>hive</code> for you: go straight to step 3.
+        </p>
+
+        <h3 id="script">The install line</h3>
         <CodeBlock code={INSTALL.blocks.script} title="macOS, Linux and WSL" copy={INSTALL.script} copyWhat="the install command" />
+        <p>
+          It finds the release for your machine, checks the download against the release&apos;s checksums, runs the program once to see that it starts, and
+          puts it at <code>~/.hive/bin/hive</code>. It never asks for <code>sudo</code> and never edits your shell profile. It ends by saying where the
+          program is and which line puts it on your path; step 2 has that line.
+        </p>
         <p>
           The installer is one shell script. It is{" "}
           <a href={repoFile("scripts/install.sh")} rel="noopener noreferrer">
             <code>scripts/install.sh</code>
           </a>{" "}
-          in the repository, and this site serves the same file, so you can read it before you run it. Then put the binary on your path, check it and
-          start the console:
+          in the repository, and this site serves the same file, so you can read it before you run it. Three things you can change:
         </p>
+        <CodeBlock
+          code={[
+            `${INSTALL.script} -s -- --version v0.1.16   # that release, not the latest`,
+            `${INSTALL.script} -s -- --dir ~/bin         # another folder`,
+            "wget -qO- https://hivefleet.dev/install.sh | sh                            # a machine with wget and no curl",
+          ].join("\n")}
+        />
+
+        <h3 id="homebrew">Homebrew</h3>
+        <CodeBlock code={INSTALL.blocks.brew} title="With Homebrew" copy={INSTALL.brew} copyWhat="the Homebrew command" />
+        <p>
+          The formula is called <code>hivefleet</code> because Homebrew has another <code>hive</code>. The program it installs is still <code>hive</code>
+          , and Homebrew puts it on your path itself. It works on macOS, on Linux and inside WSL.
+        </p>
+        <p>
+          Homebrew owns the file it installed, so a newer release comes with <code>brew upgrade hivefleet</code>, and <code>hive update</code> says so
+          and installs nothing. <Link href="/docs/release/#homebrew">Homebrew</Link> has the rest.
+        </p>
+
+        <h3 id="archive">A release archive, by hand</h3>
+        <p>
+          Each release carries one archive for each kind of machine and one file of checksums, <code>SHA256SUMS</code>. <code>uname -sm</code> says which
+          machine you have:
+        </p>
+        <ul>
+          <li>
+            <code>Darwin arm64</code>: your target is <code>aarch64-apple-darwin</code>
+          </li>
+          <li>
+            <code>Darwin x86_64</code>: <code>x86_64-apple-darwin</code>
+          </li>
+          <li>
+            <code>Linux x86_64</code>: <code>x86_64-unknown-linux-gnu</code>
+          </li>
+          <li>
+            <code>Linux aarch64</code>: <code>aarch64-unknown-linux-gnu</code>
+          </li>
+        </ul>
+        <p>Then download, check, unpack and put the program in place:</p>
+        <CodeBlock code={ARCHIVE} title="Download, check, unpack, install" copy={ARCHIVE} copyWhat="the lines that install a release archive" />
+        <p>
+          The check must print the archive&apos;s name and <code>OK</code>. If it does not, stop and download again. The same files are on the{" "}
+          <a href={`${SITE.repo}/releases/latest`} rel="noopener noreferrer">
+            latest release
+          </a>{" "}
+          page, if you would rather click. On a Mac, first clear the mark macOS puts on what a browser downloads, or the program will not start. In the
+          folder you downloaded to: <code>xattr -dr com.apple.quarantine hive-v*</code>.
+        </p>
+
+        <h3 id="from-source">From source</h3>
+        <p>
+          For a machine no release runs on: a Linux with musl, such as Alpine, a Linux too old for the release, another processor. You need Rust 1.95 or
+          newer and Node.js 22 or newer. Node.js is there because the build makes the console and puts it inside the program.
+        </p>
+        <CodeBlock code={INSTALL.blocks.source} title="From source" copy={INSTALL.source} copyWhat="the command that builds from source" />
+        <p>
+          It builds the newest commit of the repository and puts the program at <code>~/.hive/bin/hive</code>, the place the install line uses. On a
+          12-core Mac the build took four minutes. A build from source names itself by its commit, so <code>hive version</code> prints more than a release
+          number. That is expected.
+        </p>
+
+        <h3 id="windows">On Windows</h3>
+        <p>
+          Hive does not run on Windows itself yet. It runs inside WSL, the Linux that Windows runs. Get WSL once, in PowerShell opened as administrator,
+          and restart when it asks:
+        </p>
+        <CodeBlock code="wsl --install" lang="powershell" title="In PowerShell" />
+        <p>
+          Then open the Linux it set up, and take any way above in it. The install line is the usual choice. The console opens in your Windows browser at
+          the same address. <Link href="/docs/how-to/windows/">Run Hive on Windows</Link> has every step, and how to keep Hive running once the window is
+          closed.
+        </p>
+
+        <h3 id="server">On a server</h3>
+        <p>
+          A Linux server is a Linux machine: the install line and the archive work there over SSH as they do on a laptop. Two things differ. The console
+          listens on the server&apos;s own <code>127.0.0.1</code> and on nothing else, so you reach it through an SSH tunnel from your own machine. And{" "}
+          <code>systemd</code> stops a user&apos;s services when that user logs out, unless lingering is on for the user:
+        </p>
+        <CodeBlock
+          code={[
+            "ssh -L 8765:127.0.0.1:8765 you@your-server    # on your own machine; then open http://127.0.0.1:8765 there",
+            "loginctl enable-linger                        # on the server: keep your services running after you log out",
+          ].join("\n")}
+        />
+        <p>
+          The repository also holds a Dockerfile and scripts for a brain in a container. You build that image yourself, it runs without your
+          projects&apos; code, and it is not finished: <Link href="/docs/security/#a-brain-on-a-server-of-your-own-deploy">A brain on a server of your own</Link>{" "}
+          says what it does and what it cannot do yet.
+        </p>
+
+        <H2 id="console">2. Check it and open the console</H2>
+        <p>Whichever way you took, put the program on your path, check it and start the console. With Homebrew, skip the first line: it is done.</p>
         <CodeBlock code={INSTALL.blocks.after} title="Then" />
         <p>
-          The first <code>hive hub</code> on a machine makes the store, <code>~/.hive/hive.sqlite</code>, and says so in one line.{" "}
-          <code>hive init --store-only</code> makes one without starting the console, for a service or a script.
+          The first line lasts until you close the terminal. To keep it, add it to your shell profile once, then open a new terminal.{" "}
+          <code>echo $SHELL</code> says which shell you have:
         </p>
-        <h3 id="mac-app">The Mac app</h3>
+        <CodeBlock
+          code={[
+            `echo 'export PATH="$HOME/.hive/bin:$PATH"' >> ~/.zshrc     # zsh, the shell of a Mac`,
+            `echo 'export PATH="$HOME/.hive/bin:$PATH"' >> ~/.bashrc    # bash, the shell of most Linux systems`,
+          ].join("\n")}
+        />
         <p>
-          On a Mac, Hive also comes as an app: the console in a window of its own, with a Dock icon and Mac notifications. Every release carries it as{" "}
-          <code>Hive.dmg</code>, for Apple silicon and Intel, with that release&apos;s <code>hive</code> inside. It needs macOS 13.3 or later.
+          <code>hive version</code> prints the version, such as <code>v0.1.17</code>. <code>hive hub</code> serves the console at{" "}
+          <code>http://127.0.0.1:8765</code> and opens it in your browser. Only this computer can reach it. The first <code>hive hub</code> on a machine
+          makes the store, <code>~/.hive/hive.sqlite</code>, and says so in one line. <code>hive init --store-only</code> makes one without starting the
+          console, for a service or a script.
+        </p>
+        <p>
+          On a new machine the page says <strong>Welcome to Hive</strong> and shows the card <strong>Set up Hive</strong> with three steps, in this
+          order: <strong>Connect a model provider</strong>, <strong>Add a project</strong> and <strong>Keep Hive running</strong>. Hive is installed.{" "}
+          <a href="#first-task">Your first task</a>, below, takes those three steps with you.
+        </p>
+        <p>
+          <code>hive hub</code> serves the console and nothing more: the runner, which plans jobs and starts agents, is started separately, by the third
+          step of the card. <Link href="/docs/console/">The console</Link> describes every page, and its page <strong>Get started</strong> keeps these
+          steps, with what is done and what comes next.
+        </p>
+
+        <H2 id="mac-app">3. Add the Mac app (optional)</H2>
+        <p>
+          You can stop after step 2: the app is extra. It shows the same console in a window of its own, with a Dock icon and Mac notifications. Every release carries it as{" "}
+          <code>Hive.dmg</code>, one file for Apple silicon and Intel, with that release&apos;s <code>hive</code> inside. It needs macOS 13.3 or later.
         </p>
         <p>
           <a href={INSTALL.app} className="btn btn-primary" rel="noopener noreferrer">
@@ -94,72 +325,67 @@ export default function InstallPage() {
           <li>
             Open <code>Hive.dmg</code> and drag <strong>Hive</strong> onto <strong>Applications</strong>.
           </li>
-          <li>
-            Open Hive from Applications. On a Mac that has no <code>hive</code> yet, the app offers to set it up: it copies its own <code>hive</code> to{" "}
-            <code>~/.hive/bin/hive</code>, starts the console and shows it. On a Mac that has <code>hive</code> already, it opens that one&apos;s console.
-          </li>
-          <li>
-            Carry on at step 3. The <code>hive</code> commands on this page work in a terminal once <code>~/.hive/bin</code> is on your path, the first line of
-            the block above.
-          </li>
+          <li>Open Hive from Applications.</li>
         </ol>
+        <p>What happens next depends on the Mac:</p>
+        <ul>
+          <li>
+            <strong>
+              <code>hive</code> is installed already
+            </strong>{" "}
+            (steps 1 and 2). The app finds it and opens its console. It never replaces a <code>hive</code> that is there.
+          </li>
+          <li>
+            <strong>
+              There is no <code>hive</code> on this Mac.
+            </strong>{" "}
+            The first screen is <strong>Welcome to Hive</strong>. Choose <strong>Set up Hive on this Mac</strong>: the app copies the <code>hive</code> it
+            carries to <code>~/.hive/bin/hive</code>, makes the store, starts the console and shows it. That is steps 1 and 2 done for you. To type{" "}
+            <code>hive</code> in a terminal afterwards, choose <strong>Hive</strong>, <strong>Add hive to the Terminal…</strong> in the menu bar.
+          </li>
+        </ul>
         <p>
           When macOS will not open the app because it cannot check it, Apple has not checked that release: its notes on GitHub say whether it has. Then open{" "}
           <strong>System Settings</strong>, <strong>Privacy &amp; Security</strong>, and choose <strong>Open Anyway</strong>.{" "}
           <Link href="/docs/mac-app/">The Mac app</Link> has the rest.
         </p>
-        <h3 id="windows">On Windows</h3>
+
+        <H2 id="update">4. Keep it current</H2>
+        <p>How you installed Hive decides how you update it:</p>
+        <ul>
+          <li>
+            <strong>The install line, or an archive:</strong> <code>hive update</code>. It checks the download against the release&apos;s checksums, tries
+            the new binary, and keeps the old one beside it as <code>hive.prev</code>.
+          </li>
+          <li>
+            <strong>Homebrew:</strong> <code>brew upgrade hivefleet</code>.
+          </li>
+          <li>
+            <strong>Source:</strong> the <code>cargo install</code> line again.
+          </li>
+          <li>
+            <strong>The Mac app itself:</strong> it looks for a newer app once a day and offers it under <strong>Hive</strong>,{" "}
+            <strong>Update Hive.app…</strong>.
+          </li>
+        </ul>
         <p>
-          Hive runs inside WSL, the Linux that Windows runs. Get WSL once, in PowerShell opened as administrator, and restart when it asks:
-        </p>
-        <CodeBlock code="wsl --install" lang="powershell" title="In PowerShell" />
-        <p>
-          Then open the Linux it set up, and run the install line above in it. The console opens in your Windows browser at the same address.{" "}
-          <Link href="/docs/how-to/windows/">Run Hive on Windows</Link> has every step, and how to keep Hive running once the window is closed.
-        </p>
-        <h3 id="homebrew">With Homebrew</h3>
-        <p>
-          On macOS and Linux, and inside WSL, Homebrew installs the same binary and puts it on your path itself, so only the last two lines above are
-          left to run.
-          The formula is called <code>hivefleet</code> because Homebrew has another <code>hive</code>.
-        </p>
-        <CodeBlock code={INSTALL.blocks.brew} title="With Homebrew" copy={INSTALL.brew} copyWhat="the Homebrew command" />
-        <p>
-          Homebrew owns the file it installed, so a newer release comes with <code>brew upgrade hivefleet</code>, and <code>hive update</code> says so
-          and installs nothing. <Link href="/docs/release/#homebrew">Homebrew</Link> has the rest.
-        </p>
-        <h3 id="from-source">From source</h3>
-        <p>
-          With Rust 1.95 or newer and Node.js 22 or newer, one command builds the same binary. Node.js is there because the build exports the console and
-          embeds it in the binary.
-        </p>
-        <CodeBlock code={INSTALL.blocks.source} title="From source" copy={INSTALL.source} copyWhat="the command that builds from source" />
-        <p>
-          Later, with the installer or a build from source, <code>hive update</code> installs a newer release: it checks the download against the release&apos;s checksums, tries the new binary, and
-          keeps the old one beside it as <code>hive.prev</code>. Run by hand on a fresh install, it looks at the project&apos;s own releases on GitHub for
-          that one run, and says so. To have Hive look once a day by itself, tell it where the releases are:
+          <code>hive update --check</code> says whether a newer release is out and installs nothing. Run by hand on a fresh install,{" "}
+          <code>hive update</code> looks at the project&apos;s own releases on GitHub for that one run, and says so. To have Hive look once a day by itself,
+          tell it where the releases are:
         </p>
         <CodeBlock code="hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest" />
         <p>
-          <Link href="/docs/release/">Releases and hive update</Link> has the details.
+          <Link href="/docs/release/">Releases and hive update</Link> has the details, and{" "}
+          <Link href="/docs/how-to/operations/">Keep Hive running, updated and backed up</Link> says how to remove Hive.
         </p>
 
-        <H2 id="console">2. Open the console</H2>
+        <H2 id="first-task">Your first task</H2>
         <p>
-          <code>hive hub</code> serves the console at <code>http://127.0.0.1:8765</code>. Open that address in your browser. Only this computer can reach
-          it. It serves the console and nothing more: the runner, which plans jobs and starts agents, is started separately (step 5).
-        </p>
-        <p>
-          On a new machine, Sessions, where the console opens, shows the card <strong>Set up Hive</strong> with three steps, in this order: <strong>Connect a model provider</strong>,{" "}
-          <strong>Add a project</strong> and <strong>Keep Hive running</strong>. Steps 3 to 5 below are those three; this page gives the command for a
-          terminal as well.
-        </p>
-        <p>
-          <Link href="/docs/console/">The console</Link> describes every page, and its page <strong>Get started</strong> keeps these steps, with what is done and
-          what comes next. On a Mac the same console also comes as an app of its own: <a href="#mac-app">the Mac app</a>, above.
+          Hive is installed and its console is open. Five steps take it from there to work delivered: the first three are the card <strong>Set up Hive</strong>,
+          in its order, and this page gives the command for a terminal as well.
         </p>
 
-        <H2 id="model">3. Connect a model</H2>
+        <h3 id="model">1. Connect a model</h3>
         <p>
           Agents need a model. GitHub Copilot is the default. In the console, <strong>Connect a model provider</strong> on the card opens the same dialog
           as <strong>Settings → Harness → Connect GitHub Copilot</strong>. For GitHub Copilot it starts GitHub&apos;s device login: it shows a code, you
@@ -183,7 +409,7 @@ export default function InstallPage() {
           <Link href={`${PAGES.harness.path}#providers`}>Every provider Hive knows</Link> is on the harness page.
         </p>
 
-        <H2 id="project">4. Add a project</H2>
+        <h3 id="project">2. Add a project</h3>
         <p>
           <strong>Add a project</strong> on the card takes the path of a checkout and a test command, such as <code>npm test</code> or{" "}
           <code>cargo test</code>. The test command is optional: when one is set, it must pass before anything is delivered. Left empty, the project
@@ -192,7 +418,7 @@ export default function InstallPage() {
         </p>
         <CodeBlock code="hive init --name my-app --verify 'npm test'" />
 
-        <H2 id="runner">5. Keep Hive running</H2>
+        <h3 id="runner">3. Keep Hive running</h3>
         <p>
           The runner is the part of Hive that plans jobs and starts agents. Until it runs, a task waits in the queue. <strong>Keep Hive running</strong>,
           the third step of the card, installs the runner and the console as user services (launchd on macOS, <code>systemd --user</code> on Linux), so
@@ -214,7 +440,7 @@ export default function InstallPage() {
           <Link href="/docs/runner/">The runner</Link> covers the services, self-update, backups and what happens when a run stalls.
         </p>
 
-        <H2 id="task">6. Give the lead a task</H2>
+        <h3 id="task">4. Give the lead a task</h3>
         <p>
           <strong>New task</strong> asks for a title, what you want, and a priority. With the runner running, the project&apos;s lead agent picks the task
           up: it cuts the steps and the agents begin. Open the task and watch every command, every file and every word as it happens, and type into the
@@ -226,7 +452,7 @@ export default function InstallPage() {
           )}
         />
 
-        <H2 id="decide">7. Say yes or no</H2>
+        <h3 id="decide">5. Say yes or no</h3>
         <p>
           What needs your yes or no waits on its project&apos;s <strong>For you</strong> tab: a question, a proposal, a request for more
           machines, a hard stop. The hard stops (money, what cannot be undone, credentials, publication) also wait on <strong>Sessions</strong>. Every question shows its answers as buttons, the recommended one first, with the agents&apos;
@@ -242,10 +468,16 @@ export default function InstallPage() {
 
         <H2 id="next">Where to go next</H2>
         <ul>
+          {installGuide && (
+            <li>
+              <Link href={installGuide.path}>{installGuide.title}</Link>: this page&apos;s four install steps again, slower, with what each way prints
+              and what to do when one fails.
+            </li>
+          )}
           {firstProject && (
             <li>
-              <Link href={firstProject.path}>{firstProject.title}</Link>: steps 2 to 5 of this page again, slower, with what you see at each step and what
-              to do when one does not work.
+              <Link href={firstProject.path}>{firstProject.title}</Link>: the first three steps of the first task again, slower, with what you see at
+              each step and what to do when one does not work.
             </li>
           )}
           {daily.length > 0 && (

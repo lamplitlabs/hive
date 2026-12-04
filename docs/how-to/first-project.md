@@ -5,7 +5,7 @@ repository registered as a project, the runner running and a goal set.
 
 **Before you start**
 
-- `hive version` prints a version ([Install](../../README.md#install)).
+- `hive version` prints a version ([Install Hive](install.md)).
 - A git checkout of your repository is on this machine. The examples use
   `~/code/my-app`, whose check is `npm test`.
 - You have a model to connect. This guide takes the default, a GitHub

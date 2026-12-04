@@ -11,7 +11,7 @@ cuts it into steps and other agents do them
 
 **Before you start**
 
-- Hive is installed and the console opens ([Install](../../README.md#install)).
+- Hive is installed and the console opens ([Install Hive](install.md)).
 - A model provider is connected and a project is registered
   ([Set up your first project](first-project.md)).
 

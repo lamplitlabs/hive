@@ -7,7 +7,7 @@ over to it.
 **Before you start**
 
 - Hive is installed and the console opens at `http://127.0.0.1:8765`
-  ([Install](../../README.md#install)).
+  ([Install Hive](install.md)).
 - The server is running and has a model:
   - Ollama: `ollama serve`, and a model pulled, for example
     `ollama pull qwen3-coder`.

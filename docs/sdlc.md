@@ -899,7 +899,7 @@ Read more: [Review and merge the work](how-to/pull-requests.md),
 
 ## Adopt it on a project
 
-1. **Install Hive and open the console.** [Install](../README.md#install).
+1. **Install Hive and open the console.** [Install Hive](how-to/install.md).
 2. **Connect a model provider, register the project with its check and
    keep the runner running.** The check is how Hive decides that a change
    is good, so give the command you would trust in a pipeline.

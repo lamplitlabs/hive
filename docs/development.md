@@ -108,7 +108,12 @@ clock, so "10 days ago" stays ten days. Each picture is cut to what its
 docs page talks about, in the dark theme, at twice the size of the
 screen, and saved as WebP. The list of pictures, the page each is taken
 of and how it is cut is `web/hub/scripts/console-shots.mjs`: a new picture
-goes there, not into a folder by hand. Run twice, the script writes the
+goes there, not into a folder by hand. A picture marked `fresh` there is
+taken from a second mock that answers as a machine Hive was just installed
+on (`MOCK_FRESH=1`: no projects, no sessions, no provider connected), with
+the runner and the services left off as the fixtures have them, so the
+card **Set up Hive** shows none of its steps done; `console-first-run.webp`,
+in the install guide, is the one so far. Run twice, the script writes the
 same bytes; to see it, take a second set elsewhere and compare
 (`node scripts/console-pictures.mjs --out /tmp/again && cmp` each file).
 `--only sessions,tasks` takes some of them. The browser is

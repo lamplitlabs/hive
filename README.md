@@ -147,89 +147,130 @@ list.
 
 ## Install
 
-You need macOS or Linux, and a model: a GitHub account with a Copilot seat,
-an API key for another provider, or a local model server. On Windows, Hive
+Hive is one program, `hive`. The runner that starts agents, the console
+you look at and the store that keeps everything are all inside it, so it
+is the one thing you must install. On a Mac there is also **Hive.app**,
+the same console in a window of its own: it is optional, and it comes
+after. [Install Hive](docs/how-to/install.md) is the full guide, with what
+each way prints and what to do when one fails.
+
+You need macOS or Linux, on an arm64 or x86_64 processor. On Windows, Hive
 runs inside WSL, the Linux that Windows runs
-([Run Hive on Windows](docs/how-to/windows.md)). To deliver work as
-pull requests Hive uses `git` and the GitHub CLI ([`gh`](https://cli.github.com)),
+([Run Hive on Windows](docs/how-to/windows.md)). To do work, Hive also
+needs a model: a GitHub account with a Copilot seat, an API key for
+another provider, or a local model server. To deliver work as pull
+requests it uses `git` and the GitHub CLI ([`gh`](https://cli.github.com)),
 signed in to an account that can see your repository: it opens, reads and
 merges pull requests through `gh`. Agents run on the harness built into
 `hive`, so there is no separate agent program to install.
 
-1. **Install.** The installer puts `hive` in `~/.hive/bin`. It is
-   [`scripts/install.sh`](scripts/install.sh) in this repository, if you
-   would rather read it first.
+### 1. Install `hive`
 
-   ```bash
-   curl -fsSL https://hivefleet.dev/install.sh | sh      # macOS, Linux and WSL; installs ~/.hive/bin/hive
-   ```
+Every way gives you the same program. Take one.
 
-   Or with Homebrew. The formula is called `hivefleet` because Homebrew
-   has another `hive`, and it puts `hive` on your PATH itself
-   ([Homebrew](docs/release.md#homebrew)).
+| Way | Use it when | A newer version later |
+| --- | --- | --- |
+| The install line | you are on macOS, Linux or WSL and have no reason to pick another | `hive update` |
+| Homebrew | you keep your programs in Homebrew | `brew upgrade hivefleet` |
+| A release archive, by hand | you want to download the file and check it yourself | `hive update` |
+| From source | no release runs on your machine, or you want to build what you can read | the same line again |
 
-   ```bash
-   brew install lamplitlabs/tap/hivefleet   # with Homebrew, on macOS, Linux and WSL; installs hive
-   ```
+**The install line.** It checks the download against the release's
+checksums and puts `hive` in `~/.hive/bin`. It never asks for `sudo` and
+never edits your shell profile. The script is
+[`scripts/install.sh`](scripts/install.sh) in this repository, if you
+would rather read it first.
 
-   Or build it from source. The build exports the console (`web/hub/`) and
-   embeds it in the binary, which is why it needs Node.
+```bash
+curl -fsSL https://hivefleet.dev/install.sh | sh      # macOS, Linux and WSL; installs ~/.hive/bin/hive
+```
 
-   ```bash
-   cargo install --git https://github.com/lamplitlabs/hive --locked --root ~/.hive hive   # from source: Rust 1.95+, Node.js 22+
-   ```
+**Homebrew.** The formula is called `hivefleet` because Homebrew has
+another `hive`. It puts `hive` on your `PATH` itself
+([Homebrew](docs/release.md#homebrew)).
 
-   Or download the archive for your machine from the
-   [latest release](https://github.com/lamplitlabs/hive/releases/latest),
-   unpack it and put `hive` on your PATH. Each release carries
-   `hive-<tag>-<target>.tar.gz`, and `hand-<tag>-<target>.tar.gz` with
-   `hive-hand`, for `aarch64-apple-darwin`, `x86_64-apple-darwin`,
-   `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, and a
-   checksums file ([Releases](docs/release.md)).
+```bash
+brew install lamplitlabs/tap/hivefleet   # with Homebrew, on macOS, Linux and WSL; installs hive
+```
 
-   On a Mac there is an app as well: the console in a window of its own.
-   Each release carries it as
-   [`Hive.dmg`](https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg),
-   for Apple silicon and Intel, with that release's `hive` inside. Open the
-   disk image, drag Hive onto Applications and open it. On a Mac that has
-   no `hive` the app offers to set it up: it copies its own to
-   `~/.hive/bin/hive`, starts the console and shows it
-   ([The Mac app](docs/mac-app.md)).
+**A release archive, by hand.** Each
+[release](https://github.com/lamplitlabs/hive/releases/latest) carries
+`hive-<tag>-<target>.tar.gz` for `aarch64-apple-darwin`,
+`x86_64-apple-darwin`, `x86_64-unknown-linux-gnu` and
+`aarch64-unknown-linux-gnu`, and a checksums file, `SHA256SUMS`. Download
+the one for your machine, check it, unpack it and put `hive` in
+`~/.hive/bin`: the guide has
+[the lines](docs/how-to/install.md#a-release-archive-by-hand).
 
-   Then, whichever way you took:
+**From source.** For a machine no release runs on: a Linux with musl, such
+as Alpine, a Linux too old for the release, another processor. The build
+makes the console (`web/hub/`) and puts it inside the program, which is why
+it needs Node.
 
-   ```bash
-   export PATH="$HOME/.hive/bin:$PATH"    # add to your shell profile
-   hive version
-   hive hub                               # the console, at http://127.0.0.1:8765
-   ```
+```bash
+cargo install --git https://github.com/lamplitlabs/hive --locked --root ~/.hive hive   # from source: Rust 1.95+, Node.js 22+
+```
 
-   The first `hive hub` on a machine makes the store,
-   `~/.hive/hive.sqlite`, and says so in one line.
-   `hive init --store-only` makes one without starting the console, for a
-   service or a script.
+### 2. Check it and open the console
 
-   Later, `hive update` installs the newest release. Run by hand, it looks
-   at the project's releases on GitHub without any setting. To hear of a
-   new release without asking, set `update.latest_url`
-   ([Releases and `hive update`](docs/release.md#hive-update)). A `hive`
-   from Homebrew is upgraded with `brew upgrade hivefleet`, and
-   `hive update` says so.
+Whichever way you took (with Homebrew, skip the first line):
 
-2. **Open the console.** `hive hub` serves it at `http://127.0.0.1:8765`;
+```bash
+export PATH="$HOME/.hive/bin:$PATH"    # add to your shell profile
+hive version
+hive hub                               # the console, at http://127.0.0.1:8765
+```
+
+The first `hive hub` on a machine makes the store, `~/.hive/hive.sqlite`,
+says so in one line, and opens the console in your browser. Hive is
+installed. `hive init --store-only` makes a store without starting the
+console, for a service or a script.
+
+### 3. Add the Mac app (optional)
+
+The app is the console in a window of its own, with a Dock icon and Mac
+notifications. Each release carries it as
+[`Hive.dmg`](https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg),
+one file for Apple silicon and Intel, for macOS 13.3 and later. Open the
+disk image, drag Hive onto Applications and open it.
+
+- On a Mac that has `hive` already, the app finds it and opens its
+  console. It never replaces a `hive` that is there.
+- On a Mac that has no `hive`, the app offers to set it up: it copies the
+  `hive` it carries to `~/.hive/bin/hive`, makes the store, starts the
+  console and shows it. That is steps 1 and 2 done for you, with no
+  terminal.
+
+[The Mac app](docs/mac-app.md) has the rest.
+
+### 4. Keep it current
+
+`hive update` installs the newest release over a `hive` from the install
+line or an archive. Run by hand, it looks at the project's releases on
+GitHub without any setting. To hear of a new release without asking, set
+`update.latest_url`
+([Releases and `hive update`](docs/release.md#hive-update)). A `hive` from
+Homebrew is upgraded with `brew upgrade hivefleet`, and `hive update` says
+so. A build from source is the `cargo install` line again. The app looks
+for a newer app by itself and offers it under **Hive**, **Update
+Hive.app…**.
+
+## Your first task
+
+1. **Open the console.** `hive hub` serves it at `http://127.0.0.1:8765`;
    open that address in your browser. Only this computer can reach it. On a
    new machine **Sessions**, where the console opens, shows the card **Set up Hive** with three steps. The next
    three steps here are those, in the card's order.
 
    <p align="center"><img src="docs/how-to/images/console-sessions.webp" alt="Sessions: the decisions only the owner can make, with their buttons, above the session list" width="900"></p>
 
-3. **Connect a model provider.** The card's first step opens the provider
+2. **Connect a model provider.** The card's first step opens the provider
    wizard; later the same wizard is under **Settings**, **Harness**,
    **Connect GitHub Copilot**. For GitHub Copilot, **Sign in with GitHub**
    shows a code; enter it on github.com and every agent on this machine runs
    with that login (`hive harness login` in a terminal does the same). Other
    providers take a key in the same wizard, and a local server needs none.
-4. **Add a project.** **Add project** takes the path of a checkout (or
+3. **Add a project.** **Add project** takes the path of a checkout (or
    browse to it) and the **Test command**, which is optional: when one is
    set, it must pass before anything is delivered (`npm test`, `cargo test`).
    Then it queues the project's onboarding: an agent reads the repository,
@@ -237,7 +278,7 @@ merges pull requests through `gh`. Agents run on the harness built into
    recipe a fresh machine needs
    (`hive init --name my-app --verify 'npm test'` in the checkout does the
    same).
-5. **Keep Hive running.** `hive hub` serves the console only. The runner
+4. **Keep Hive running.** `hive hub` serves the console only. The runner
    (`hive daemon`) plans jobs and starts agents; until it runs, the
    onboarding and every task wait in the queue. The card's third step,
    **Keep Hive running**, installs the runner and the console as user
@@ -253,12 +294,12 @@ merges pull requests through `gh`. Agents run on the harness built into
    without that hand-over: stop the `hive hub` you started yourself, so the
    service's console can take the address. `hive daemon` in a second
    terminal runs the runner without installing anything.
-6. **Give the lead a task.** **New task**: a title, what you want, a
+5. **Give the lead a task.** **New task**: a title, what you want, a
    priority. With the runner running, the project's lead agent picks the
    task up, cuts the steps and the agents start. Open the task and watch the
    commands, the files and the replies as they happen, and type into the box
    when you want to steer.
-7. **Say yes or no.** Anything that needs you (a question, a proposal, a
+6. **Say yes or no.** Anything that needs you (a question, a proposal, a
    compute request, a hard stop) waits on its project's **For you** tab with
    the agents' reasoning beside the buttons, and the hard stops (money, what
    cannot be undone, credentials, publication) also wait on **Sessions**,
@@ -338,7 +379,7 @@ console searches them and `hive ask` answers from them.
 
 | Read | For |
 | --- | --- |
-| [Guides](docs/how-to/README.md) | one job each, start to finish: set up a first project, a tour of the console, give a task, review and merge the work, answer what waits for you, schedules, role leads, skills and tools, sessions, the rules, the self-improvement loop, a second machine, models and budgets, keeping Hive running, Hive on Windows, troubleshooting |
+| [Guides](docs/how-to/README.md) | one job each, start to finish: install Hive, set up a first project, a tour of the console, give a task, review and merge the work, answer what waits for you, schedules, role leads, skills and tools, sessions, the rules, the self-improvement loop, a second machine, models and budgets, keeping Hive running, Hive on Windows, troubleshooting |
 | [Concepts](docs/concepts.md) | start here: the cast, the store, tasks and jobs, the board, the constitution and tiers, the loop step by step, machines, delivery by pull request |
 | [The AI-native SDLC](docs/sdlc.md) | how work moves through Hive, phase by phase: direction, intake, plan, build, verify, review, deliver, release, operate, learn; who acts, what each phase leaves behind, where you decide |
 | [Questions people ask](docs/faq.md) | short answers: what Hive needs, which models, what leaves your machine, what the loop does on its own, how to stop it, how to add a machine, how to update |

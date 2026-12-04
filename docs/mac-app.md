@@ -12,8 +12,10 @@ Each release carries the app as
 open the disk image, drag Hive onto Applications and open it
 ([the window it opens](#the-disk-images-window) shows the two with an arrow
 between them). A Mac that has
-never had Hive needs nothing else ([First launch](#first-launch)). From a
-checkout, build it yourself:
+never had Hive needs nothing else ([First launch](#first-launch)). The app is
+optional: `hive` is the program that does the work, and
+[Install Hive](how-to/install.md) installs that first and the app after it.
+From a checkout, build it yourself:
 
 ```bash
 apps/macos/scripts/build.sh --install   # builds Hive.app into /Applications (~/Applications when that is not writable)

@@ -4,7 +4,7 @@ The console is where you give work, answer questions and watch every agent. This
 
 **Before you start**
 
-- Hive is installed and `hive hub` is running ([Install](../../README.md#install)).
+- Hive is installed and `hive hub` is running ([Install Hive](install.md)).
 - Open `http://127.0.0.1:8765`. The console listens on this machine only.
 
 The pictures show a machine with three projects: `demo-app`, `demo-lib` and

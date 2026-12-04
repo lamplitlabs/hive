@@ -41,6 +41,19 @@ test("the owner, the runner and the provider are pinned", () => {
   });
 });
 
+test("a fresh machine keeps the clock and the owner, and its runner, service and provider as they are", () => {
+  const fresh = { fresh: true };
+  assert.deepEqual(pinFixture("org.json", { owner_name: "", host: "x" }, fresh), { owner_name: OWNER, host: HOST });
+  const runner = { daemon: { state: "never started", text: "never started" }, hold: "waits for a login", capacity: "0 slots" };
+  assert.deepEqual(pinFixture("runner.json", structuredClone(runner), fresh), runner);
+  const service = { service: { installed: false, units: [{ name: "daemon", present: false, loaded: false }] }, hub_is_service: false };
+  assert.deepEqual(pinFixture("service.json", structuredClone(service), fresh), service);
+  const harness = pinFixture("harness.json", { provider: { login: { logged_in: false, expires_at: null, detail: "expired" } } }, fresh);
+  assert.equal(harness.provider.login.logged_in, false);
+  // The release notice is no part of a first run either.
+  assert.equal(pinFixture("update.json", { running: "1.2.0", latest: "1.3.0", newer: true, notice: "x" }, fresh).newer, false);
+});
+
 test("pinning is the same every time", () => {
   const data = { at: "2026-11-01T00:00:00Z", list: [{ updated_at: "2026-10-18T10:00:00Z" }] };
   assert.deepEqual(pinFixture("chat.json", data), pinFixture("chat.json", structuredClone(data)));

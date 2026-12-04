@@ -6,7 +6,7 @@ much one run and one day may use.
 **Before you start**
 
 - Hive is installed and the console opens at `http://127.0.0.1:8765`
-  ([Install](../../README.md#install)).
+  ([Install Hive](install.md)).
 - You have one of these: a GitHub account with GitHub Copilot, an API key of
   another provider, or a model server such as Ollama on this machine.
 

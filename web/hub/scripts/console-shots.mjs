@@ -12,7 +12,8 @@
 // SCREENS, at the end, are the landing page's pictures instead (--screens).
 //
 // Fields: name; path (the console address); viewport (default 1024 by 900);
-// ready (a selector that is visible once the page has its data); act (clicks
+// ready (a selector that is visible once the page has its data); fresh (the
+// mock answers as a machine Hive was just installed on, MOCK_FRESH); act (clicks
 // that open what the picture shows); clip (the region: an element's box, or
 // the union of several, grown by `pad` and kept inside the window).
 
@@ -183,6 +184,8 @@ const reached = async (page) => {
 };
 
 export const SHOTS = [
+  // install.md: what the first `hive hub` shows on a machine Hive was just installed on.
+  { name: "first-run", path: "/chat/", fresh: true, ready: "#sessions-setup", clip: column('section[aria-labelledby="sessions-setup"]') },
   // console-tour.md, Sessions first; console.md
   { name: "sessions", path: "/chat/", ready: "#hard-stops", clip: column() },
   // console-tour.md, Tasks; console.md. At 1024 the board's four columns stand two by two.

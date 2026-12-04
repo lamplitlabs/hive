@@ -5,7 +5,7 @@ answer a proposal, change a rule and stop the runner.
 
 **Before you start**
 
-- Hive is installed and the console opens ([Install](../../README.md#install)).
+- Hive is installed and the console opens ([Install Hive](install.md)).
 - A project is registered ([Set up your first project](first-project.md)).
   The examples use `my-app`.
 

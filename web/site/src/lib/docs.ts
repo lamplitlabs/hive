@@ -431,6 +431,7 @@ export function optionalDoc(slug: string): Doc | undefined {
  */
 export const GUIDE_KEYWORDS: Readonly<Record<string, string>> = {
   [GUIDES_DIR]: "tutorial tutorials walkthrough howto",
+  [`${GUIDES_DIR}/install`]: "installer download setup curl wget brew tarball checksum musl alpine glibc quarantine server linger dmg desktop",
   [`${GUIDES_DIR}/first-project`]: "onboarding onboard register repository init verify goal",
   [`${GUIDES_DIR}/console-tour`]: "ui dashboard screenshots pictures sidebar shortcuts keyboard",
   [`${GUIDES_DIR}/tasks`]: "brief priority amend cancel reply suggested suggestion",

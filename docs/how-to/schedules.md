@@ -5,7 +5,7 @@ half hour. See both in one place, and pause or end them.
 
 **Before you start**
 
-- Hive is installed and the console opens ([Install](../../README.md#install)).
+- Hive is installed and the console opens ([Install Hive](install.md)).
 - The project `my-app` is registered and the runner is running
   ([Set up your first project](first-project.md)). The runner is the
   console's word for the daemon (`hive daemon`). It does the scheduling.

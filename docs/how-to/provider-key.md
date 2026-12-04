@@ -6,7 +6,7 @@ choose its models, and switch your agents over to it.
 **Before you start**
 
 - Hive is installed and the console opens at `http://127.0.0.1:8765`
-  ([Install](../../README.md#install)).
+  ([Install Hive](install.md)).
 - You have an account with the provider and can make an API key there. The
   provider bills that account for what your agents use.
 

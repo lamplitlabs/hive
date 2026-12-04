@@ -5,7 +5,7 @@ and kept, and turn it off again.
 
 **Before you start**
 
-- Hive is installed and the console opens ([Install](../../README.md#install)).
+- Hive is installed and the console opens ([Install Hive](install.md)).
 - A project (`my-app` here) is registered, a model provider is connected
   and the runner runs ([Set up your first project](first-project.md)).
 - You know the project's constitution and the kill switch
