@@ -150,7 +150,7 @@ pub fn empty_trash(home: &Path) -> TrashReport {
             continue;
         }
         report.entries += 1;
-        if let Err(err) = remove_at_low_priority(&path) {
+        if let Err(err) = remover_for(home)(&path) {
             report
                 .errors
                 .push(format!("cannot empty {}: {err}", path.display()));
@@ -158,6 +158,33 @@ pub fn empty_trash(home: &Path) -> TrashReport {
         std::thread::sleep(Duration::from_millis(20));
     }
     report
+}
+
+/// The remover `empty_trash` uses for `home`: always the low-priority one,
+/// except for the homes a test registered with `tests::remove_in_process_for`.
+fn remover_for(home: &Path) -> fn(&Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::removes_in_process(home) {
+        return remove_in_process;
+    }
+    let _ = home;
+    remove_at_low_priority
+}
+
+/// Removes in this process at normal priority: the seam a test uses when it
+/// proves the queue and the worker, not how fast a throttled `rm` runs.
+#[cfg(test)]
+fn remove_in_process(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    let removed = if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match removed {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
 }
 
 pub fn remove_at_low_priority(path: &Path) -> std::io::Result<()> {
@@ -210,6 +237,36 @@ fn path_is_under(path: &Path, base: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Homes whose trash `empty_trash` removes in-process instead of through
+    /// `taskpolicy -b nice -n 15 rm -rf`. Keyed by home, not a flag for the
+    /// process: the one remover thread is shared by every test, and the other
+    /// tests keep the low-priority path.
+    static IN_PROCESS_HOMES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn in_process_homes() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+        IN_PROCESS_HOMES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn removes_in_process(home: &Path) -> bool {
+        in_process_homes().iter().any(|h| h == home)
+    }
+
+    /// Registers `home` for in-process removal until the guard drops.
+    struct InProcess(PathBuf);
+
+    fn remove_in_process_for(home: &Path) -> InProcess {
+        in_process_homes().push(home.to_path_buf());
+        InProcess(home.to_path_buf())
+    }
+
+    impl Drop for InProcess {
+        fn drop(&mut self) {
+            in_process_homes().retain(|h| h != &self.0);
+        }
+    }
+
     fn mkfile(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -237,6 +294,14 @@ mod tests {
         // entries a home keep each pass at least 100 ms (a 20 ms pause after
         // each), far longer than queueing the other homes takes.
         let homes: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+        // What this test is for is the queue and the worker, not how fast a
+        // background-priority `rm` runs: under verify load a throttled `rm`
+        // made no progress for over a minute. Remove these homes in-process;
+        // `remove_at_low_priority_removes_a_tree` keeps the low-priority path.
+        let _in_process: Vec<_> = homes
+            .iter()
+            .map(|h| remove_in_process_for(h.path()))
+            .collect();
         for home in &homes {
             for n in 0..5 {
                 mkfile(&trash_dir(home.path()).join(format!("c{n}/deep/file")), "x");
@@ -245,12 +310,10 @@ mod tests {
         for home in &homes {
             empty_trash_later(home.path());
         }
-        // The remover runs at background priority (`taskpolicy -b`, `nice`),
-        // so under a loaded machine one home can take longer than any fixed
-        // budget; a clock per home failed the verify with a home still whole
-        // while the remover worked on the ones queued before it. Wait on
-        // progress instead: fail only when no entry of any home goes away for
-        // STALL, which is a remover that stopped, the defect this test is for.
+        // The one remover thread may still be busy with another test's homes
+        // at low priority, so a clock per home is wrong: wait on progress and
+        // fail only when no entry of any home goes away for STALL, which is a
+        // remover that stopped, the defect this test is for.
         const STALL: Duration = Duration::from_secs(60);
         let left = || -> usize { homes.iter().map(|h| trash_entries(h.path())).sum() };
         let mut last = left();
@@ -298,5 +361,36 @@ mod tests {
         mkfile(&key, "k");
         assert_eq!(discard_dir(home.path(), &key).unwrap(), Discarded::Removed);
         assert!(!key.exists());
+    }
+
+    #[test]
+    fn remove_at_low_priority_removes_a_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("clone");
+        mkfile(&tree.join("node_modules/a/index.js"), "x");
+        mkfile(&tree.join("src/main.rs"), "fn main() {}");
+        remove_at_low_priority(&tree).unwrap();
+        assert!(!tree.exists(), "tree still there");
+        let file = dir.path().join("job.key");
+        mkfile(&file, "k");
+        remove_at_low_priority(&file).unwrap();
+        assert!(!file.exists(), "file still there");
+        assert!(
+            remove_at_low_priority(&tree).is_err(),
+            "a missing path is an error"
+        );
+    }
+
+    #[test]
+    fn a_registered_home_is_removed_in_process_and_others_at_low_priority() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let guard = remove_in_process_for(a.path());
+        assert!(removes_in_process(a.path()));
+        assert!(!removes_in_process(b.path()));
+        let low: fn(&Path) -> std::io::Result<()> = remove_at_low_priority;
+        assert!(!std::ptr::fn_addr_eq(remover_for(a.path()), low));
+        assert!(std::ptr::fn_addr_eq(remover_for(b.path()), low));
+        drop(guard);
+        assert!(!removes_in_process(a.path()));
     }
 }
