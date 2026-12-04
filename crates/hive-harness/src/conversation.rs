@@ -228,6 +228,9 @@ const STOP_CHILD_WAIT: Duration = Duration::from_secs(15);
 const RECENT_STEPS: usize = 5;
 /// The row note of a conversation the owner finished.
 const CLOSED_BY_OWNER_NOTE: &str = "closed by you";
+/// What the status note says, once, when the store refused to save a row
+/// of the transcript; the agent's own steps stay in its session.
+const SAVE_FAILED_LINE: &str = "A message of this conversation could not be saved to its transcript; the agent's steps are still in its session. Later failed saves are not said again";
 /// What the transcript says where the owner finished the conversation.
 const CLOSED_BY_OWNER_LINE: &str = "You finished this conversation. Write again to reopen it.";
 /// What the transcript says where the agent finished the conversation;
@@ -1169,6 +1172,13 @@ pub struct Runtime {
     /// wakes the conversation with the exit and the last output of each
     /// when it ends ([`Runtime::keep`]).
     kept: Mutex<Kept>,
+    /// Whether a transcript row the store refused to save was said
+    /// already: the first failure is reported, later ones stay quiet so a
+    /// broken store does not flood the log or the status line.
+    save_failed: AtomicBool,
+    /// The failed save's line, until the end of the turn puts it in the
+    /// conversation's status note.
+    save_failure: Mutex<Option<String>>,
 }
 
 /// The kept background processes of a conversation and whether a watcher
@@ -1203,7 +1213,46 @@ impl Runtime {
             started: Mutex::new(None),
             manager,
             kept: Mutex::new(Kept::default()),
+            save_failed: AtomicBool::new(false),
+            save_failure: Mutex::new(None),
         })
+    }
+
+    /// Writes a row to this conversation's transcript. A row the store
+    /// refuses is not dropped without a word: the first failure is said
+    /// once, on the hub's log at once and in the status note at the end of
+    /// the turn ([`SAVE_FAILED_LINE`]); later failures stay quiet.
+    fn add_message(&self, role: &str, content: &str, extra: &Value) {
+        if let Err(e) = self.store.chat_add_message(&self.id, role, content, extra) {
+            self.save_failed(role, &e);
+        }
+    }
+
+    fn save_failed(&self, role: &str, e: &anyhow::Error) {
+        if self.save_failed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let line = format!(
+            "{SAVE_FAILED_LINE} (a {role} row: {})",
+            one_line(&format!("{e:#}"))
+        );
+        eprintln!("conversation {}: {line}", self.id);
+        *self.save_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+    }
+
+    /// `note` with the failed save not said yet, which it then takes: a
+    /// failure is said once.
+    fn noted_save_failure(&self, note: String) -> String {
+        let failure = self
+            .save_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match failure {
+            None => note,
+            Some(line) if note.is_empty() => line,
+            Some(line) => format!("{note}; {line}"),
+        }
     }
 
     /// The manager, while the hub holds it.
@@ -1235,8 +1284,7 @@ impl Runtime {
             proc.pid(),
             fmt_dur(proc.elapsed())
         );
-        let _ = self.store.chat_add_message(
-            &self.id,
+        self.add_message(
             "note",
             &format!(
                 "Background process {} keeps running past this turn: `{}` (pid {}).",
@@ -1315,9 +1363,7 @@ impl Runtime {
             "tail": tail,
         }});
         if self.shared.lock().closed {
-            let _ = self
-                .store
-                .chat_add_message(&self.id, "note", &shown, &extra);
+            self.add_message("note", &shown, &extra);
             return;
         }
         let mut text = format!(
@@ -1371,8 +1417,7 @@ impl Runtime {
                     fmt_dur(m.elapsed())
                 )
             };
-            let _ = self.store.chat_add_message(
-                &self.id,
+            self.add_message(
                 "note",
                 &line,
                 &json!({"process": {
@@ -1418,7 +1463,7 @@ impl Runtime {
             (spawn, row)
         };
         if let Some((shown, extra)) = row {
-            let _ = self.store.chat_add_message(&self.id, role, &shown, &extra);
+            self.add_message(role, &shown, &extra);
         }
         if spawn {
             let me = self.clone();
@@ -1476,11 +1521,9 @@ impl Runtime {
         };
         match written {
             Some((shown, extra)) => {
-                let _ = self.store.chat_add_message(&self.id, role, &shown, &extra);
+                self.add_message(role, &shown, &extra);
                 if let Some(note) = left_out {
-                    let _ = self
-                        .store
-                        .chat_add_message(&self.id, "note", &note, &Value::Null);
+                    self.add_message("note", &note, &Value::Null);
                 }
                 true
             }
@@ -1577,9 +1620,7 @@ impl Runtime {
         );
         for (i, q) in all.iter().enumerate() {
             if let Some((shown, extra)) = &q.row {
-                let _ = self
-                    .store
-                    .chat_add_message(&self.id, q.role(), shown, extra);
+                self.add_message(q.role(), shown, extra);
             }
             text.push_str(&format!("\n\n{}. {}", i + 1, q.text));
         }
@@ -1630,18 +1671,14 @@ impl Runtime {
         // The owner's message enters the transcript as the agent takes it
         // up: after the reply of the turn it waited behind.
         if let Some((shown, extra)) = &owner_row {
-            let _ = self
-                .store
-                .chat_add_message(&self.id, row_role, shown, extra);
+            self.add_message(row_role, shown, extra);
         }
         let row_note = row.note.clone();
         let (agent, session_id, ran_in, first) = match self.ensure_started(&row) {
             Ok(v) => v,
             Err(e) => {
                 let why = format!("could not start the agent: {e:#}");
-                let _ = self
-                    .store
-                    .chat_add_message(&self.id, "note", &why, &Value::Null);
+                self.add_message("note", &why, &Value::Null);
                 let _ = self
                     .store
                     .chat_set_status(&self.id, "ended", &one_line(&why));
@@ -1664,9 +1701,7 @@ impl Runtime {
         let (text, images) = match self.blind_model(&images) {
             Some(model) => {
                 let (text, note) = left_out_images(&text, images.len(), &model);
-                let _ = self
-                    .store
-                    .chat_add_message(&self.id, "note", &note, &Value::Null);
+                self.add_message("note", &note, &Value::Null);
                 (text, Vec::new())
             }
             None => (text, images),
@@ -1795,18 +1830,14 @@ impl Runtime {
         let mut report: Option<(&str, String)> = None;
         match outcome {
             Ok(Turn::Reply(reply)) => {
-                let _ = self
-                    .store
-                    .chat_add_message(&self.id, "assistant", &reply, &extra);
+                self.add_message("assistant", &reply, &extra);
                 if !cancel.is_cancelled() {
                     self.retitle(&text, &reply);
                 }
                 report = Some((REPORT_REPLIED, reply));
             }
             Ok(Turn::Blocked(reason)) => {
-                let _ = self
-                    .store
-                    .chat_add_message(&self.id, "note", &reason, &extra);
+                self.add_message("note", &reason, &extra);
                 report = Some((REPORT_BLOCKED, reason));
             }
             Ok(Turn::Stopped { status: why, error }) => {
@@ -1864,7 +1895,7 @@ impl Runtime {
                         .queued
                         .push_front(RESUME_AFTER_PROVIDER_ERROR.to_string().into());
                 }
-                let _ = self.store.chat_add_message(&self.id, "note", &line, &extra);
+                self.add_message("note", &line, &extra);
             }
             Ok(Turn::Ended(result)) => {
                 ended = true;
@@ -1881,12 +1912,12 @@ impl Runtime {
                         result.exit_status, result.error
                     )
                 };
-                let _ = self.store.chat_add_message(&self.id, "note", &line, &extra);
+                self.add_message("note", &line, &extra);
                 report = Some((REPORT_ENDED, line));
             }
             Err(e) => {
                 let line = format!("The turn failed: {e:#}");
-                let _ = self.store.chat_add_message(&self.id, "note", &line, &extra);
+                self.add_message("note", &line, &extra);
                 if agent.lock().unwrap_or_else(|e| e.into_inner()).is_ended() {
                     ended = true;
                     status = Status::Ended;
@@ -1956,8 +1987,7 @@ impl Runtime {
             finished
         };
         if let Some(f) = &finished {
-            let _ = self.store.chat_add_message(
-                &self.id,
+            self.add_message(
                 "note",
                 &f.line(),
                 &json!({"closed": f.by(), "session": session_id}),
@@ -1977,12 +2007,20 @@ impl Runtime {
             report = Some((REPORT_FINISHED, text));
         }
         if let Some(r) = &moved {
-            let _ = self.store.chat_add_message(
-                &self.id,
+            self.add_message(
                 "note",
                 &format!("Moved into project {} ({}).", r.project, r.cwd),
                 &json!({"project": r.project, "cwd": r.cwd, "branch": r.branch}),
             );
+        }
+        // A transcript row the store refused during the turn is said once,
+        // in the status note the turn ends with.
+        let said = self.noted_save_failure(note.clone());
+        if said != note {
+            note = said;
+            let mut st = self.shared.lock();
+            st.note = note.clone();
+            self.shared.bump(&mut st);
         }
         if !archived {
             let _ = self.store.chat_set_status(&self.id, status.word(), &note);
@@ -2457,9 +2495,7 @@ impl Runtime {
         let unsent = std::mem::take(&mut self.shared.lock().unsent);
         for (message, why) in unsent {
             if let Some((shown, extra)) = &message.row {
-                let _ = self
-                    .store
-                    .chat_add_message(&self.id, message.role(), shown, extra);
+                self.add_message(message.role(), shown, extra);
             }
             let line = match &message.steered {
                 Some(shown) => format!("\u{201c}{}\u{201d}: {}", one_line(shown), why.line()),
@@ -2478,7 +2514,7 @@ impl Runtime {
             } else {
                 json!({"unsent": true})
             };
-            let _ = self.store.chat_add_message(&self.id, "note", &line, &extra);
+            self.add_message("note", &line, &extra);
         }
     }
 
@@ -2552,10 +2588,9 @@ impl Runtime {
 
     /// Writes a finish to the store: its transcript line, then the row.
     fn record_finished(&self, f: &Finished) {
-        let _ =
-            self.store
-                .chat_add_message(&self.id, "note", &f.line(), &json!({"closed": f.by()}));
-        let _ = self.store.chat_set_status(&self.id, "closed", &f.note());
+        self.add_message("note", &f.line(), &json!({"closed": f.by()}));
+        let note = self.noted_save_failure(f.note());
+        let _ = self.store.chat_set_status(&self.id, "closed", &note);
         self.write_unsent();
         if *f != Finished::Parent {
             self.report_up(REPORT_FINISHED, &f.report());
@@ -5032,6 +5067,56 @@ mod tests {
         m.archive(&row.id).expect("archive");
         assert_eq!(m.row(&row.id).unwrap().status, "archived");
         assert!(m.send(&row.id, "more").is_err());
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    #[test]
+    fn note_save_failure_is_reported_once() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        // The store takes the owner's messages but refuses every other
+        // row of the transcript: the agent's replies and the notes.
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_transcript_rows BEFORE INSERT ON conversation_messages
+                WHEN NEW.role <> 'user' BEGIN SELECT RAISE(ABORT, 'disk refused the row'); END",
+            )
+            .unwrap();
+        let script = script(
+            home.path(),
+            json!([{"content": "First reply."}, {"content": "Second reply."}]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("", "", true, "say hello", "owner")
+            .expect("create");
+        let row = wait_idle(&m, &row.id);
+        let msgs = s.chat_messages(&row.id, 0).unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user"], "the reply was refused: {msgs:?}");
+        // The lost reply is said, in the status note the turn ended with,
+        // with the store's own words.
+        assert!(row.note.starts_with(SAVE_FAILED_LINE), "{:?}", row.note);
+        assert!(row.note.contains("disk refused the row"), "{:?}", row.note);
+        assert_eq!(m.live(&row).note, row.note);
+        // The next refused save is not said again.
+        m.send(&row.id, "and again").expect("send");
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(row.turns, 2);
+        let msgs = s.chat_messages(&row.id, 0).unwrap();
+        assert_eq!(msgs.len(), 2, "{msgs:?}");
+        assert!(
+            !row.note.contains(SAVE_FAILED_LINE),
+            "said once: {:?}",
+            row.note
+        );
+        m.archive(&row.id).expect("archive");
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
