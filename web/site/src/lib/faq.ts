@@ -1,6 +1,11 @@
 // The landing page's questions. The answers say only what the README and
 // docs/ say; the page shows them and the FAQPage JSON-LD carries the same
 // words. Backticks mark what the page sets as code; `plainAnswer` drops them.
+//
+// They are the questions a person has before installing that the page above
+// them does not answer already (what it costs, whether it is safe, what
+// leaves the machine), each in a few sentences: the long answer is one link
+// away, in docs/faq.md and the page `more` names.
 
 export type FaqEntry = {
   q: string;
@@ -12,12 +17,17 @@ export type FaqEntry = {
 export const FAQS: readonly FaqEntry[] = [
   {
     q: "What is Hive?",
-    a: "Hive is an open-source harness for coding agents. It is one binary (`hive`), one SQLite file (`~/.hive/hive.sqlite`) and one console at `http://127.0.0.1:8765`. You give a project's lead agent a task, the agents do the work in throwaway clones, and the result reaches you as pull requests.",
+    a: "An open-source program that runs a team of coding agents on your own machine. You give a project a task in the console, a page in your browser that only your computer can open. The agents do the work in throwaway copies of the repository, and the result reaches you as a pull request that a review agent has read.",
   },
   {
-    q: "What does Hive improve, and how?",
-    a: "Every project Hive works on, and Hive's own source, which is one such project. Agents post suggestions and vote on each other's. A suggestion must name a check that fails on the default branch today and passes with the change, and the runner builds a voted suggestion as an ordinary job that must turn that check from failing to passing. Measured experiments are off until you turn them on (`evolve.loop`). With the loop on, it builds the top voted suggestion on an experiment branch, measures it against the project's fixtures and against private tests kept outside every repository, archives the result and delivers what was kept as a pull request. All of it runs under a constitution that you own.",
-    more: { label: "How the loop works", href: "/rsi/" },
+    q: "How is it different from using one coding agent?",
+    a: "One coding agent is one conversation: you ask, it works, you read the diff. Hive works that way too: a session is a conversation with one agent. Around it Hive adds a lead agent that splits a task into steps for several agents, a rule that nothing is delivered until the project's test command passes, when one is set, a review agent that reads every pull request Hive opens, work that runs on a schedule, a self-improvement loop under rules you write, and more machines when one is not enough.",
+    more: { label: "Concepts", href: "/docs/concepts/" },
+  },
+  {
+    q: "What does it cost?",
+    a: "Hive itself costs nothing: it is open source under the MIT licence and there is nothing to subscribe to. What you pay for is what it uses in your name: the model calls, billed by your own provider, and a rented machine only if you set that up and approve the request. Settings bound the use: model calls per run, minutes per job, cost per run and jobs per day.",
+    more: { label: "Choose models and set budgets", href: "/docs/how-to/models/" },
   },
   {
     q: "Which models does Hive work with?",
@@ -25,28 +35,24 @@ export const FAQS: readonly FaqEntry[] = [
     more: { label: "Providers and the harness", href: "/harness/" },
   },
   {
-    q: "What leaves my machine?",
-    a: "Hive has no server of its own. In ordinary use the machine talks to the model provider you chose, to your git host for fetches, pushes and pull requests (through `gh`), and to package registries for the release dates of dependencies. A job's own commands reach whatever they reach: an agent's shell commands and the project's build and check run with the network open. A session with an agent is offered web search and sends the search words to DuckDuckGo; jobs do not search unless you set `harness.web_search` to `on`, and `off` turns it off everywhere. Backups, the daily check for new releases, fetching web pages, rented machines and store hooks with a URL stay off until you turn them on. The store is one SQLite file under `~/.hive`, and the console listens on `127.0.0.1` only.",
-    more: { label: "Security notes", href: "/docs/security/" },
+    q: "Does my code leave my machine?",
+    a: "Parts of it do, to the services you chose. Each model call carries what the agent read, so that goes to your model provider; with a local model server it stays on your machine or your network. Finished branches are pushed to your git host, and package registries are asked for the release dates of dependencies. A job's own commands run with the network open and reach whatever they reach, and a session with an agent may search the web, which sends the search words to DuckDuckGo. Hive has no server of its own in between.",
+    more: { label: "What leaves the machine", href: "/docs/security/#where-hive-runs-and-what-leaves-the-machine" },
+  },
+  {
+    q: "Is it safe to let agents run commands on my machine?",
+    a: "Treat a repository you point Hive at like code you would run yourself. An agent runs as your user in a throwaway copy of the repository, and no container or operating-system sandbox wraps a job. What holds an agent back is a set of rules: deny rules refuse some of a job's commands, such as one that starts with `git push` or names `~/.ssh/`, hard stops wait for your yes, and on GitHub the work is reviewed as a pull request before it merges. The rules catch a mistake; they are not a barrier.",
+    more: { label: "Security notes", href: "/docs/security/#agents" },
   },
   {
     q: "What do I need to run it?",
-    a: "macOS or Linux; on Windows, WSL. A model: a GitHub Copilot seat, an API key for another provider, or a local server. To deliver work as pull requests: `git`, and the GitHub CLI (`gh`) logged in as a GitHub user who can see the repository. Hive opens, reads and merges pull requests through `gh`. One command installs the binary; building from source needs Rust 1.95 or newer and Node.js 22 or newer.",
+    a: "macOS or Linux; on Windows, WSL. A model: a GitHub Copilot seat, an API key for another provider, or a local model server. To deliver work as pull requests: `git`, and the GitHub CLI (`gh`) logged in as a GitHub user who can see the repository.",
     more: { label: "Install Hive", href: "/install/" },
   },
   {
     q: "Does Hive run on Windows?",
-    a: "Yes, inside WSL, the Linux that Windows runs. The install line is the same there, the console opens in your Windows browser, and the services run under the Linux's systemd. Hive does not run on Windows itself yet: that port compiles, and the documentation tracks how far it is.",
+    a: "Yes, inside WSL, the Linux that Windows runs. The install line is the same there, and the console opens in your Windows browser. Hive does not run work on Windows itself yet.",
     more: { label: "Run Hive on Windows", href: "/docs/how-to/windows/" },
-  },
-  {
-    q: "How do I add another machine?",
-    a: "`hive pair ADMIN@HOST --name NAME` sets up a Linux machine over the SSH login of an admin there. It copies a Linux `hive` to the machine, and the machine takes work once it has a model login of its own. Any machine with the small `hive-hand` program can instead enrol itself with a six-word join code and dial out; it reaches your console through an SSH tunnel or a proxy that you set up. A project says what its jobs need, such as `macos`, `xcode`, `gpu` or `docker`, and the queue sends each job to a machine that offers it.",
-    more: { label: "Pairing machines", href: "/machines/" },
-  },
-  {
-    q: "How do I stay in charge of what the agents do?",
-    a: "Hard stops - money, what cannot be undone, credentials, publication - wait for your answer on Sessions, where the console opens, and every question marked for you waits on its project's For you tab. One question does not wait for ever: when the loop pauses because its fixtures tell nothing apart and a day passes with no answer, it answers that question itself. Each step must pass the project's own check, and code reaches you as pull requests that a review agent merges or hands to you. The constitution is yours: it holds the hard stops and the paths the loop may never touch, and `hive stop` halts the runner. These are rules the agents are held to, not a sandbox: a job runs as your user, and the event log records who changed what.",
   },
 ];
 

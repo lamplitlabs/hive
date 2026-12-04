@@ -34,13 +34,18 @@ export const metadata: Metadata = pageMetadata(PAGES.home);
 // how one task goes (with the console's own pictures), what keeps going between
 // tasks, how it improves a project and who stays in charge, how more machines
 // join, the questions people ask, and the way in again. Each fact is said once.
+//
+// The words are for someone who has never heard of Hive. A word of Hive's own
+// (lead, role lead, automation, check, constitution, hard stop, kill switch)
+// is said in plain words in the section that first uses it, the console is
+// shown before it is named, and nothing is claimed that the docs do not say.
 
 /** Four facts a newcomer wants before reading on, one line each. */
 const FACTS = [
-  { icon: PackageIcon, title: "One binary", text: "One command installs it. The runner and the console stay up as user services." },
-  { icon: LaptopIcon, title: "On your machine", text: "Hive has no server of its own. The console listens on 127.0.0.1 only." },
+  { icon: PackageIcon, title: "One program", text: "One line installs it. Everything it knows is in one SQLite file on your disk." },
+  { icon: LaptopIcon, title: "On your machine", text: "Hive has no server of its own. Only this computer can open its console." },
   { icon: BrainCircuitIcon, title: "Your model", text: "GitHub Copilot by default, or OpenAI, Anthropic, Gemini, others, or a local server." },
-  { icon: ScaleIcon, title: "MIT licensed", text: "The binary, the console, this site and the docs are one repository." },
+  { icon: ScaleIcon, title: "Free and open source", text: "MIT licence, no subscription. Your own model provider bills the model calls." },
 ];
 
 /**
@@ -61,7 +66,7 @@ const Y = (points: number) => points / 900;
  */
 const HERO: { shot: string; alt: string; crop: Crop; cropSmall: Crop } = {
   shot: "console-sessions.webp",
-  alt: "Sessions, where the console opens: a box to tell an agent what you need, and under it Needs you: the decisions only you can make, and the work that waits for you",
+  alt: "Sessions, the first page of the console: a box to tell an agent what you need, and under it Needs you: the decisions only you can make, and the work that waits for you",
   crop: { x: 0, y: 0, w: 1, ratio: 1440 / 850 },
   // On a phone: "Needs you" alone, from the gap left of it and above its heading (456, 396) to the gap under its
   // list (737), so no row is cut across. It is wider than a phone can show at a size to read, so the right side fades.
@@ -83,8 +88,8 @@ type Step = {
 /** One task from the sentence to the merge. Each step shows the page of the console where it happens. */
 const STORY: readonly Step[] = [
   {
-    title: "You write what you want.",
-    text: "A task is a title and a few words in the console. From there it is one conversation: you can type into it at any time to steer.",
+    title: "You say what you want.",
+    text: "A task is a title and a few lines in the console. From then on it is one conversation, and you can type into it at any time to steer the work.",
     shot: "console-new-task.webp",
     alt: "The New task dialog in the console: a line for what the agents should do, and a box for the details",
     // The dialog, edge to edge, from its top.
@@ -93,8 +98,8 @@ const STORY: readonly Step[] = [
     more: { to: `${GUIDES_DIR}/tasks`, label: "Give a task and steer it" },
   },
   {
-    title: "The lead cuts it into steps.",
-    text: "The project's lead hands each step to an agent in a throwaway clone. Every command it runs shows as it happens.",
+    title: "A lead agent splits it into steps.",
+    text: "Each step goes to an agent that works in its own throwaway copy of your repository. You see every command it runs, as it runs.",
     shot: "console-task.webp",
     alt: "A task open in the console while an agent works on it: the agent's own words, a command it ran, and a push that policy refused",
     // The conversation's box edge to edge, cut in the gaps round it: 280 and 790 stand 8 points outside its sides (the
@@ -105,8 +110,8 @@ const STORY: readonly Step[] = [
     more: { to: PAGES.harness.path, label: "How an agent runs" },
   },
   {
-    title: "Each step has to pass.",
-    text: "A step counts when the project's own check passes. When every step is done, their branches become one pull request.",
+    title: "Your tests have to pass.",
+    text: "Set a test command for the project, such as npm test. A step that fails it delivers nothing. When every step is done, the work becomes one pull request.",
     shot: "console-runs.webp",
     alt: "The Runs page of the console: each agent's run, with the project it worked in and the agent that made it",
     // The table of runs, from the gap above its head and the gap right of the sidebar to the gap after the Agent
@@ -117,8 +122,8 @@ const STORY: readonly Step[] = [
     more: { to: "landing", label: "How work is delivered" },
   },
   {
-    title: "A review agent reads it.",
-    text: "It merges the pull request when the change is one the agents may decide on, and hands it to you when a person should look.",
+    title: "A review agent checks it.",
+    text: "It runs your tests and reads the diff. Then it merges the pull request, asks for changes, or hands it to you when a person should decide.",
     shot: "console-tasks.webp",
     alt: "The Tasks page of the console as a board: a task in progress, and one in the column Asked you",
     // Two columns of the board, In progress and Asked you, cut in the gaps beside them (573 and 1131) and above
@@ -152,18 +157,18 @@ const ROLES = [
 const YOURS = [
   {
     icon: InboxIcon,
-    title: "Decisions wait for you",
-    text: "Hard stops wait for your answer on Sessions, where the console opens: money, what cannot be undone, credentials and publication. Everything else carries on.",
+    title: "The big decisions wait for you",
+    text: "Spending money, anything that cannot be undone, credentials and publishing are hard stops. No agent may cross one without your yes, and the question waits for you on the console's first page.",
   },
   {
     icon: ScrollTextIcon,
-    title: "The rules are yours",
-    text: "You write the constitution. Agents may amend parts of it by an informed vote, but never the hard stops or the kill switch. These are rules the agents are held to, not a sandbox: a job runs as your user.",
+    title: "You write the rules",
+    text: "Each project has a constitution: a document of yours that says what the self-improvement loop may and may not do. Agents can amend parts of it by vote, but never the hard stops or the kill switch. These are rules, not a sandbox: an agent runs as your user.",
   },
   {
     icon: PowerIcon,
-    title: "One command stops it",
-    text: "`hive stop` is the kill switch. The runner starts nothing more until you run `hive start`.",
+    title: "You set the limits",
+    text: "Settings let you cap how much work Hive starts on its own in a day, how long a job may run and what it may spend. `hive stop` is the kill switch: Hive starts nothing new until `hive start`, which by rule only you run.",
   },
 ];
 
@@ -238,11 +243,11 @@ export default function Home() {
           <div className="mx-auto max-w-4xl text-center">
             <Eyebrow>Open source · MIT · macOS, Linux, WSL</Eyebrow>
             <h1 id="hero-title" className="mt-5 text-[2.5rem] leading-[1.06] font-semibold tracking-tight text-balance sm:text-6xl lg:text-[4.25rem]">
-              The agent harness that <span className="text-brand">improves your projects</span>, and itself.
+              A team of <span className="text-brand">coding agents</span> on your own machine.
             </h1>
             <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-pretty text-muted-foreground">
-              Hive is an open-source harness for coding agents. It runs on your own machine as one binary: it does the tasks you give it, keeps a
-              project&apos;s standing work going, and improves every project it works on, under rules you write.
+              Give Hive a task in plain words. Its agents split it into steps, write the code and run your tests. You get back a pull request that a review
+              agent has checked. Between tasks they keep the project&apos;s routine work going and suggest improvements, all under rules you write.
             </p>
             <CopyLine command={INSTALL.script} what="the install command" primary className="mx-auto mt-9 max-w-xl text-left" />
             <div className="mt-5 flex flex-wrap justify-center gap-3">
@@ -287,8 +292,8 @@ export default function Home() {
             />
             <figcaption className="mt-3 text-center text-sm text-muted-foreground">
               {/* A phone shows "Needs you" alone, so the caption there says no more than that. */}
-              Sessions, where the console opens: <span className="max-sm:hidden">a box to tell an agent what you need, and </span>what waits for your
-              answer. The pictures show the console&apos;s own example data.
+              Sessions, the first page of the console: <span className="max-sm:hidden">a box to tell an agent what you need, and </span>what waits for
+              your answer. The pictures show the console&apos;s own example data.
             </figcaption>
           </figure>
         </div>
@@ -319,7 +324,7 @@ export default function Home() {
           <div className="max-w-2xl">
             <Eyebrow>How a task goes</Eyebrow>
             <Heading id="story-title">From a sentence to a{"\u00a0"}merged pull request.</Heading>
-            <Lead>You say what you want. Agents do the work where you can watch it, and it comes back as one pull request with a reviewer.</Lead>
+            <Lead>You watch the agents work and can step in at any time. What comes back is one pull request that a review agent has already read.</Lead>
           </div>
           {/* Two by two on a wide screen, one under the other on a narrow one. The pictures of a row stand at one height whatever the length of the words above them. */}
           <ol className="mx-auto mt-12 grid max-w-xl grid-cols-1 gap-x-12 gap-y-14 lg:mt-14 lg:max-w-none lg:grid-cols-2 lg:gap-y-16">
@@ -356,9 +361,12 @@ export default function Home() {
       <section aria-labelledby="standing-title" className="border-y border-border bg-muted/40">
         <div className="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
           <div className="max-w-2xl">
-            <Eyebrow>Between tasks</Eyebrow>
-            <Heading id="standing-title">A project&apos;s standing work keeps going.</Heading>
-            <Lead>Some work is never a task: the weekly review, the check that the site is up, the docs that drift. Hive keeps it going without being asked.</Lead>
+            <Eyebrow>On a schedule</Eyebrow>
+            <Heading id="standing-title">The routine work gets done too.</Heading>
+            <Lead>
+              Some work nobody asks for: the weekly dependency review, the check that the site still answers, the docs that fall behind the code. Write it
+              down once and Hive does it on schedule.
+            </Lead>
           </div>
           <ul className="mt-12 grid grid-cols-1 gap-6 lg:grid-cols-2 lg:gap-12">
             <li className="flex min-w-0 flex-col rounded-card border border-border bg-card p-6 shadow-card">
@@ -366,13 +374,14 @@ export default function Home() {
                 <CalendarClockIcon className="size-5 text-teal" aria-hidden="true" /> Automations
               </h3>
               <p className="mt-3 leading-relaxed text-pretty text-muted-foreground">
-                Files under <Words text="`.hive/automations`" /> hold a project&apos;s standing work: schedules, checks, watches and skill runs. Every
-                machine that tends the project applies them.
+                An automation is a small file in your repository, under <Words text="`.hive/automations`" />. It runs an agent on a schedule, or runs a
+                script of yours and calls in an agent only when the script fails or finds something new.
               </p>
               {/* The sample's box grows to the height of the card beside this one, so the two commands stand level. */}
               <div className="mt-5 flex flex-1 flex-col [&_pre]:flex-1 [&>figure]:flex [&>figure]:flex-1 [&>figure]:flex-col">
                 <CodeBlock code={AUTOMATION_FILE} lang="yaml" title=".hive/automations/weekly-review.yaml" />
-                <CopyLine command="hive manifest check --project my-app" what="the command that checks the file before you commit it" className="mt-4" />
+                <p className="mt-4 text-sm text-muted-foreground">Check the file before you commit it:</p>
+                <CopyLine command="hive manifest check --project my-app" what="the command that checks the file before you commit it" className="mt-2" />
               </div>
               {schedules && (
                 <p className="mt-5">
@@ -385,8 +394,8 @@ export default function Home() {
                 <UserCogIcon className="size-5 text-teal" aria-hidden="true" /> Role leads
               </h3>
               <p className="mt-3 leading-relaxed text-pretty text-muted-foreground">
-                Give one concern of a project an agent of its own that looks after it on a cadence. Thirteen roles are built in, and a word of your own makes
-                a new one.
+                A role lead is an agent that looks after one part of a project, such as its docs or its tests, and comes back to it on a schedule. Thirteen
+                roles are built in, and you can write your own.
               </p>
               <div className="mt-5 flex flex-1 flex-col">
                 {/* The table takes what height the sample beside it has, its rows sharing it. */}
@@ -401,11 +410,12 @@ export default function Home() {
                     </div>
                   ))}
                 </dl>
-                <CopyLine command="hive lead add --project my-app --role docs" what="the command that seats a lead for the docs" className="mt-4" />
+                <p className="mt-4 text-sm text-muted-foreground">Give the docs a lead:</p>
+                <CopyLine command="hive lead add --project my-app --role docs" what="the command that gives the docs a lead" className="mt-2" />
               </div>
               {leads && (
                 <p className="mt-5">
-                  <More href={leads.path}>Seat role leads</More>
+                  <More href={leads.path}>Add role leads to a project</More>
                 </p>
               )}
             </li>
@@ -418,16 +428,16 @@ export default function Home() {
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:items-center">
             <div>
               <Eyebrow>Self-improvement</Eyebrow>
-              <Heading id="loop-title">It gets better at its work, inside rules you write.</Heading>
+              <Heading id="loop-title">It improves your project between tasks.</Heading>
               <Lead>
-                Agents post suggestions and vote on each other&apos;s. When you turn the loop on, it builds the top voted one on an experiment branch, measures it
-                and delivers what was kept as a pull request. Hive runs the same loop on its own source.
+                Agents suggest changes and vote on each other&apos;s suggestions. What passes is built and tested like any other work, and reaches you as a pull
+                request. Hive improves its own source the same way.
               </Lead>
               <ul className="mt-7 space-y-4 leading-relaxed">
                 {[
-                  "A suggestion must name a check that fails on the default branch today and passes with the change.",
-                  "Other agents vote. The quorum is two, and an agent's own vote does not count.",
-                  "A build is measured against the project's fixtures and against private tests kept outside every repository. Every result is archived, kept or not.",
+                  "A suggestion must name a check: a command that fails today and passes once the change is in.",
+                  "Other agents vote on it. The author's own vote does not count.",
+                  "Hive can also measure a change before delivering it, against your default branch and partly on private tests kept outside every repository. That is off until you turn it on. Every result is recorded, whether the change was kept or not.",
                 ].map((line) => (
                   <li key={line} className="flex gap-3.5">
                     <span className="hex mt-[0.5em] h-2.5 w-[0.55rem] shrink-0 bg-teal" aria-hidden="true" />
@@ -469,8 +479,8 @@ export default function Home() {
               One machine to start. <span className="sm:block">More when the work needs them.</span>
             </Heading>
             <Lead>
-              A project says what its jobs need. A machine says what it offers. Each job goes to a machine that offers everything it needs, and the scarce
-              machines are kept for the work only they can do.
+              A project says what its jobs need, such as <Words text="`macos`, `gpu` or `docker`" />. A machine says what it offers. Each job goes to a machine
+              that offers everything it needs, and a machine with something rare, such as a GPU, is kept for the jobs that need it.
             </Lead>
           </div>
           <div className="mt-12 grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-12">
@@ -478,16 +488,16 @@ export default function Home() {
               <div>
                 <h3 className="text-lg font-semibold tracking-tight">Pair a Linux machine over SSH</h3>
                 <p className="mt-2 leading-relaxed text-pretty text-muted-foreground">
-                  One command, over the SSH login of an admin there. It copies a Linux <Words text="`hive`" /> to the machine, and the machine takes work once it
-                  has a model login.
+                  <Words text="`hive pair`" /> sets up a Linux machine over an admin&apos;s SSH login on it. It copies <Words text="`hive`" /> there, and the
+                  machine takes work once it has its own login for a model provider.
                 </p>
                 <CopyLine command="hive pair ADMIN@HOST --name NAME" what="the pairing command" className="mt-4" />
               </div>
               <div>
-                <h3 className="text-lg font-semibold tracking-tight">Or let a machine dial out</h3>
+                <h3 className="text-lg font-semibold tracking-tight">Or let a machine join by itself</h3>
                 <p className="mt-2 leading-relaxed text-pretty text-muted-foreground">
-                  A machine with the small <Words text="`hive-hand`" /> program joins with a six-word code and calls out for work. It opens no port of its own. It
-                  reaches your console through an SSH tunnel or a proxy that you set up.
+                  Any other machine, a Mac included, joins with the small <Words text="`hive-hand`" /> program and a six-word code. It asks your Hive for work
+                  and opens no port. It reaches your console through an SSH tunnel or a proxy that you set up.
                 </p>
                 <CopyLine command="hive-hand join --brain URL CODE" what="the command a machine joins with" className="mt-4" />
               </div>
@@ -529,7 +539,7 @@ export default function Home() {
         <div className="mx-auto grid max-w-6xl grid-cols-1 gap-x-12 gap-y-10 px-5 py-20 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:py-24">
           <div className="lg:sticky lg:top-24 lg:self-start">
             <Eyebrow>Questions</Eyebrow>
-            <Heading id="faq-title">Frequently asked questions</Heading>
+            <Heading id="faq-title">Before you install</Heading>
             <p className="mt-4 text-pretty text-muted-foreground">Short answers. The long ones are in the docs:</p>
             <ul className="mt-4 divide-y divide-border border-y border-border">
               {[concepts, faqDoc, troubleshooting]
@@ -575,7 +585,11 @@ export default function Home() {
             <Eyebrow>Start</Eyebrow>
             <Heading id="start-title">Install it, then give it a first task.</Heading>
             <CopyLine command={INSTALL.script} what="the install command" className="mx-auto mt-8 max-w-xl text-left" />
-            <div className="mt-5 flex flex-wrap justify-center gap-3">
+            <p className="mx-auto mt-5 max-w-xl leading-relaxed text-pretty text-muted-foreground">
+              The installer says what comes next: start the console with <Words text="`hive hub`" /> and open it in your browser. A card there takes you
+              through the set-up in three steps: connect a model, add a project, and set Hive to keep running in the background.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
               <Link href={PAGES.install.path} className="btn btn-primary">
                 The first run, step by step <ArrowRightIcon className="size-4" aria-hidden="true" />
               </Link>
@@ -592,7 +606,7 @@ export default function Home() {
             {guideLinks.length > 0 && (
               <nav aria-labelledby="guides-title">
                 <h3 id="guides-title" className="text-xl font-semibold tracking-tight text-balance">
-                  Guides: one job each, from start to finish
+                  Step-by-step guides
                 </h3>
                 <ul className="mt-5 grid gap-x-8 sm:grid-cols-2">
                   {guideLinks.map((d) => (
