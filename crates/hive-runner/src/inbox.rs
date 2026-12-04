@@ -84,7 +84,7 @@ pub(crate) fn owner_inbox_retire_preview(
         if out.len() >= cap {
             continue;
         }
-        if let Some(number) = merge_question_number(&q.summary)
+        if let Some(number) = hive_board::merge_question_number(&q.summary)
             && let Some((outcome, at)) = settled.get(&(q.project.clone(), number))
             && at.as_str() >= q.date.as_str()
         {
@@ -202,19 +202,6 @@ fn settled_pull_requests(s: &hive_store::Store) -> BTreeMap<(String, i64), (Stri
         out.insert((project, number), (outcome.to_string(), row.str("at")));
     }
     out
-}
-
-/// The pull request number of an owner's merge question
-/// (`review::hand_to_owner`, `Merge pull request #N?` or
-/// `Merge pull request #N: title?...`).
-fn merge_question_number(summary: &str) -> Option<i64> {
-    let rest = summary.strip_prefix("Merge pull request #")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let after = &rest[digits.len()..];
-    if digits.is_empty() || !(after.starts_with('?') || after.starts_with(": ")) {
-        return None;
-    }
-    digits.parse().ok()
 }
 
 fn question_job(q: &OwnerQuestion) -> Option<String> {

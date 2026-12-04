@@ -1659,7 +1659,11 @@ fn decision_job_conn(
             |r| r.get(0),
         )
         .optional()?;
-    if project_exists.is_none() || authorizes_command(&target.body) || is_stop_question(target) {
+    if project_exists.is_none()
+        || authorizes_command(&target.body)
+        || is_stop_question(target)
+        || crate::owner_asks::is_settled_merge_question(conn, target)
+    {
         return Ok(None);
     }
     let with_words = if words.is_empty() {
@@ -1744,6 +1748,7 @@ fn pick_job_conn(
         || authorizes_command(&target.body)
         || is_stop_question(target)
         || crate::owner_asks::is_lapsed_merge_question(conn, &target.id)
+        || crate::owner_asks::is_settled_merge_question(conn, target)
     {
         return Ok(None);
     }

@@ -8017,6 +8017,40 @@ mod tests {
     }
 
     #[test]
+    fn stale_yes_on_settled_pr_queues_no_job() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        task_with_two_branches(&s, &proj, &repo);
+        tend_proj(&s, &proj, TEST_NOW);
+        let asked = merge_question(&s, 7, "Add the thing");
+        let still_open = merge_question(&s, 8, "Something else");
+        merge_on_forge(&gh, &bare, 7);
+        tend_proj(&s, &proj, TEST_NOW);
+
+        // The owner's yes arrives after #7 merged (a stale inbox, the hub
+        // open in another tab): it is recorded, and nothing is queued for a
+        // pull request that has nothing left to merge.
+        let stale = hive_board::decide(&s, &asked, "yes", "", hive_store::HUMAN_AGENT)
+            .expect("decide the settled question");
+        assert!(stale.job.is_none(), "{:?}", stale.job);
+        assert!(
+            must_rows(
+                &s,
+                "SELECT id FROM jobs WHERE source = ?",
+                &[&format!("decide:{asked}")]
+            )
+            .is_empty()
+        );
+        // A yes on a pull request still open queues its job as before.
+        let open = hive_board::decide(&s, &still_open, "yes", "", hive_store::HUMAN_AGENT)
+            .expect("decide the open question");
+        assert!(open.job.is_some());
+    }
+
+    #[test]
     fn a_pull_request_closed_unmerged_answers_its_owner_question() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();

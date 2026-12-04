@@ -272,6 +272,45 @@ pub fn is_lapsed_merge_question(conn: &rusqlite::Connection, post_id: &str) -> b
     .is_some()
 }
 
+/// The pull request number of the owner's merge question
+/// (`review::hand_to_owner` in the runner asks `Merge pull request #N?` or
+/// `Merge pull request #N: title?...`); None for any other summary.
+pub fn merge_question_number(summary: &str) -> Option<i64> {
+    let rest = summary.strip_prefix("Merge pull request #")?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let after = &rest[digits.len()..];
+    if digits.is_empty() || !(after.starts_with('?') || after.starts_with(": ")) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Whether `p` is the owner's merge question of a pull request that was
+/// merged or closed since it was asked (a `land.merged` or `land.pr-closed`
+/// event of that project's pull request as new as the question). A yes on
+/// it is stale: nothing is left to merge, so it queues no job.
+pub fn is_settled_merge_question(conn: &rusqlite::Connection, p: &crate::posts::Post) -> bool {
+    use rusqlite::OptionalExtension;
+    if p.kind != "question" {
+        return false;
+    }
+    let Some(number) = merge_question_number(&p.summary) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT 1 FROM events WHERE action IN ('land.merged', 'land.pr-closed')
+         AND json_valid(detail) AND json_extract(detail, '$.number') = ?
+         AND COALESCE(NULLIF(json_extract(detail, '$.project'), ''), subject) = ?
+         AND at >= ? LIMIT 1",
+        rusqlite::params![number, p.project, p.date],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some()
+}
+
 /// Whether `post_id` is the security watcher's finding about a major
 /// dependency upgrade: the one test the hub and the runner share, read from
 /// the `security.major` event the watcher writes with the post it told,
