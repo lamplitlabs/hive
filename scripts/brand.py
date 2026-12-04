@@ -9,7 +9,8 @@
 The mark is a hexagon cut into three brackets around a hexagonal core, with a
 node in each gap: the brain, and the machines paired with it. It is drawn on
 a 256 box. Everything else here - the favicon, the app icon, the README
-banner, the social cards - is that mark placed on a field.
+banner, the social cards - is that mark placed on a field. The picture behind
+the icons of Hive.dmg is the one asset on paper, not on the night field.
 
 SVG files are written with the standard library alone. The PNG files (social
 cards, touch icons) need `rsvg-convert` (librsvg) on the PATH; without it
@@ -19,6 +20,10 @@ Where the same shape is held as constants, change both:
     web/hub/src/components/shell/hive-mark.tsx
     web/site/src/components/hive-mark.tsx
     apps/macos/Sources/Hive/StatusView.swift   (HiveMarkView)
+
+The places of the two icons in Hive.dmg's window are held twice as well (DMG_*
+here, and what Finder is told):
+    apps/macos/Sources/DiskImageLayout/DiskImageLayout.swift
 """
 import math
 import os
@@ -30,6 +35,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MINT, SKY, VIOLET = "#50f4c5", "#11bff0", "#877af7"  # the console's brand stops
 NIGHT, NIGHT_2 = "#060a14", "#0c1530"                # the field the mark glows on
+
+# Hive.dmg's window. Over a picture Finder writes the names under the icons
+# in dark ink, also on a Mac in the dark appearance (on a navy as dark as the
+# night field they measured 1.1 to 1), so this field is light: the console's
+# light canvas (--paper) with a breath of mint and of violet at its two ends,
+# and the brand stops darkened until a line of them reads on it (4:1 and more).
+PAPER, PAPER_MINT, PAPER_VIOLET = "#f5fbfd", "#f3fdf9", "#f6f5ff"
+MINT_INK, SKY_INK, VIOLET_INK = "#038c70", "#007ea8", "#6851c3"
+DMG_W, DMG_H = 660, 400                              # the picture, in points
+DMG_APP, DMG_APPLICATIONS = (180, 168), (480, 168)   # the two icons' centres
 
 
 def hexpts(cx, cy, r, rot=-90):
@@ -167,17 +182,77 @@ def lockup():
     return f'<g transform="scale({f(ms)})" filter="url(#glow)">{mark("url(#gm)")}</g>{word}{text}', wx, width
 
 
-def honeycomb(w, h, r=34):
+def cells(w, h, r):
+    """The centres of a honeycomb of radius r that covers w by h."""
     dx, dy = r * math.sqrt(3), r * 1.5
-    cells, row, y = [], 0, -r
+    out, row, y = [], 0, -r
     while y < h + r:
         x = (dx / 2 if row % 2 else 0) - dx
         while x < w + dx:
-            cells.append(poly(hexpts(x, y, r)))
+            out.append((x, y))
             x += dx
         y += dy
         row += 1
-    return f'<path d="{"".join(cells)}" fill="none" stroke="#9fd8ff" stroke-opacity="0.07" stroke-width="1"/>'
+    return out
+
+
+def honeycomb(w, h, r=34):
+    drawn = "".join(poly(hexpts(x, y, r)) for x, y in cells(w, h, r))
+    return f'<path d="{drawn}" fill="none" stroke="#9fd8ff" stroke-opacity="0.07" stroke-width="1"/>'
+
+
+def blend(ink, paper, share):
+    """`share` of ink laid on paper, as one opaque colour."""
+    return "#" + "".join(f"{round(int(paper[i:i + 2], 16) * (1 - share) + int(ink[i:i + 2], 16) * share):02x}" for i in (1, 3, 5))
+
+
+def disk_image():
+    """The picture behind the two icons of Hive.dmg: paper, an arrow from the
+    app to Applications, and the honeycomb coming in from two corners.
+
+    apps/macos/scripts/build.sh draws it with sips, as it draws the app icon,
+    so it keeps to what sips draws as other renderers do: paths, linear
+    gradients and opaque colours. No mask, no filter, no text, and no
+    opacity: where a line took its colour from its group and named a
+    stroke-opacity of its own, sips drew it at full strength. The honeycomb
+    fades by drawing each cell in its own mix of ink and paper. A point of
+    the picture is a point of the window's content, and the window cuts the
+    picture's last rows off (the title bar's height).
+    """
+    w, h = DMG_W, DMG_H
+    (ax, ay), (bx, _) = DMG_APP, DMG_APPLICATIONS
+    # The arrow: on the line through the two icons' centres, in the middle
+    # of the room between what the icons show. Finder draws both in a square
+    # of 128: the app's tile reaches 54 from its centre and the Applications
+    # folder, which is wider, 61, so the middle of the room is a little left
+    # of the middle between the centres.
+    mid, half, head = ((ax + 54) + (bx - 61)) / 2, 44, 17
+    tail, tip = mid - half, mid + half
+    arrow = (f'<g fill="none" stroke="url(#arrow)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">'
+             f'<path d="M{f(tail)} {f(ay)}L{f(tip)} {f(ay)}"/>'
+             f'<path d="M{f(tip - head)} {f(ay - head)}L{f(tip)} {f(ay)}L{f(tip - head)} {f(ay + head)}"/></g>')
+    # The honeycomb: strongest in the top right and the bottom left corner,
+    # gone before it reaches an icon or the name under it. The lower corner
+    # is the window's, a title bar above the picture's own.
+    corners = (((w, 0), 170), ((0, h - 32), 200))
+    levels = {}
+    for x, y in cells(w, h, 22):
+        strength = max(max(0.0, 1 - math.dist((x, y), corner) / reach) ** 1.5 for corner, reach in corners)
+        level = round(strength * 6)
+        if level:
+            levels.setdefault(level, []).append(poly(hexpts(x, y, 22)))
+    # The faintest cells first: where two cells share a side, the stronger one's line stays.
+    comb = "".join(f'<path d="{"".join(drawn)}" fill="none" stroke="{blend(SKY_INK, PAPER, 0.05 * level)}" stroke-width="1"/>' for level, drawn in sorted(levels.items()))
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">\n'
+            f'  <!-- The window of Hive.dmg (scripts/brand.py). apps/macos/scripts/build.sh renders it into\n'
+            f'       .background.tiff, and Finder puts the two icons on it where DiskImageLayout.swift says:\n'
+            f'       places: Hive.app {ax} {ay}, Applications {bx} {ay} -->\n'
+            f'  <defs><linearGradient id="paper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{PAPER_MINT}"/><stop offset="0.5" stop-color="{PAPER}"/><stop offset="1" stop-color="{PAPER_VIOLET}"/></linearGradient>'
+            f'<linearGradient id="arrow" gradientUnits="userSpaceOnUse" x1="{f(tail)}" y1="{f(ay)}" x2="{f(tip)}" y2="{f(ay)}"><stop offset="0" stop-color="{MINT_INK}"/><stop offset="0.52" stop-color="{SKY_INK}"/><stop offset="1" stop-color="{VIOLET_INK}"/></linearGradient></defs>\n'
+            f'  <rect width="{w}" height="{h}" fill="url(#paper)"/>\n'
+            f'  <g>{comb}</g>\n'
+            f'  {arrow}\n'
+            f'</svg>')
 
 
 def machines(points):
@@ -221,6 +296,7 @@ SVG = {
     "web/site/src/app/icon.svg": favicon,
     "web/hub/src/app/icon.svg": favicon,
     "apps/macos/Resources/AppIcon.svg": app_icon,
+    "apps/macos/Resources/DiskImage.svg": disk_image,
 }
 
 # (path, source, width, height)

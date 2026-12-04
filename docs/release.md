@@ -492,7 +492,7 @@ https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg
 The app of one release is at
 `https://github.com/lamplitlabs/hive/releases/download/vX.Y.Z/Hive.dmg`.
 `SHA256SUMS` lists `Hive.dmg` beside the archives. The image is about
-46 MB.
+49 MB.
 
 The app carries the `hive` and the `hive-hand` of its own release, under
 `Contents/Helpers`. A Mac that has no Hive gets that `hive` from the app
@@ -519,12 +519,16 @@ The script:
    two `hive-hand` programs likewise (`lipo -create`);
 4. builds the app with `apps/macos/scripts/build.sh --universal --dmg`.
    The app's version is the tag's (`APP_VERSION`), not the one in
-   `Cargo.toml`, so the two cannot disagree;
-5. opens the disk image it made and checks the app inside, which is what
-   a person gets: `hive` and `hive-hand` are there, they and the app each
-   hold `arm64` and `x86_64`, the icon and the console's fonts are there,
-   the signature is whole (`codesign --verify --deep --strict`), the app
-   says the tag's version, and its `hive` still prints the tag;
+   `Cargo.toml`, so the two cannot disagree. The same step lays out the
+   window the image opens: the app, an arrow and Applications
+   ([The disk image's window](mac-app.md#the-disk-images-window));
+5. opens the disk image it made and checks what a person gets. The window
+   is laid out, picture included (`dmglayout --check --need-picture`: the
+   image's `.DS_Store` is byte for byte the layout, and `.background.tiff`
+   is there). The app inside: `hive` and `hive-hand` are there, they and
+   the app each hold `arm64` and `x86_64`, the icon and the console's fonts
+   are there, the signature is whole (`codesign --verify --deep --strict`),
+   the app says the tag's version, and its `hive` still prints the tag;
 6. leaves `Hive.dmg` in the `--out` folder.
 
 A release without its app is not published. When the job fails for a

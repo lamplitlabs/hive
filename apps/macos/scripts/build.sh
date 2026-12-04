@@ -10,7 +10,8 @@
 #   apps/macos/scripts/build.sh              build apps/macos/build/Hive.app (release)
 #   apps/macos/scripts/build.sh --install    and copy it to /Applications (~/Applications when not writable)
 #   apps/macos/scripts/build.sh --open       and open it
-#   apps/macos/scripts/build.sh --dmg        and make apps/macos/build/Hive.dmg
+#   apps/macos/scripts/build.sh --dmg        and make apps/macos/build/Hive.dmg, whose window shows the app,
+#                                            an arrow and Applications (docs/mac-app.md "The disk image's window")
 #   apps/macos/scripts/build.sh --universal  one binary for Apple silicon and Intel
 #   apps/macos/scripts/build.sh --debug      a debug build (faster, with assertions)
 #
@@ -287,11 +288,54 @@ fi
 
 if [ "$dmg" = 1 ]; then
   stage="$out/dmg"
+  volume=Hive
   rm -rf "$stage" "$out/Hive.dmg"
   mkdir -p "$stage"
   ditto "$app" "$stage/Hive.app"
   ln -s /Applications "$stage/Applications"
-  hdiutil create -volname Hive -srcfolder "$stage" -ov -format UDZO "$out/Hive.dmg" >/dev/null
+
+  # The window Finder opens for the image (docs/mac-app.md "The disk image's
+  # window"): the app on the left, Applications on the right, and behind
+  # them a picture with an arrow from the one to the other. Finder keeps a
+  # window in the folder's .DS_Store, and dmglayout writes that file into
+  # the folder the image is made from, so this needs no Finder, no screen
+  # and no mounted volume. dmglayout is built for this Mac alone: it runs
+  # here and is no part of the app. release.sh checks the image with the
+  # copy left in build/.
+  say "Laying out the disk image's window"
+  # shellcheck disable=SC2086
+  swift build --package-path "$here" -c "$configuration" --product dmglayout $sdk_flags >&2
+  # shellcheck disable=SC2086
+  layout_dir=$(swift build --package-path "$here" -c "$configuration" --product dmglayout $sdk_flags --show-bin-path)
+  [ -x "$layout_dir/dmglayout" ] || { say "build.sh: no dmglayout in $layout_dir"; exit 1; }
+  cp "$layout_dir/dmglayout" "$out/dmglayout"
+  # The picture from DiskImage.svg, drawn again only when the SVG changed:
+  # once at the window's size and once at twice that, for a Retina screen,
+  # the two in one TIFF. tiffutil refuses a pair that is not one picture at
+  # the two sizes.
+  picture_svg="$here/Resources/DiskImage.svg"
+  picture="$out/DiskImage.tiff"
+  if [ ! -f "$picture" ] || [ "$picture_svg" -nt "$picture" ]; then
+    say "Rendering the disk image's picture"
+    picture_size=$("$out/dmglayout" --picture-size)
+    picture_w=${picture_size% *}
+    picture_h=${picture_size#* }
+    rm -f "$picture"
+    if sips -s format png --resampleHeightWidth "$picture_h" "$picture_w" "$picture_svg" --out "$out/DiskImage.png" >/dev/null 2>&1 \
+      && sips -s format png --resampleHeightWidth "$((picture_h * 2))" "$((picture_w * 2))" "$picture_svg" --out "$out/DiskImage@2x.png" >/dev/null 2>&1 \
+      && tiffutil -cathidpicheck "$out/DiskImage.png" "$out/DiskImage@2x.png" -out "$picture" >/dev/null 2>&1; then
+      :
+    else
+      say "build.sh: $picture_svg could not be drawn on this macOS (sips, then tiffutil); the disk image's window keeps its two icons in place and gets no picture"
+      rm -f "$picture"
+    fi
+    rm -f "$out/DiskImage.png" "$out/DiskImage@2x.png"
+  fi
+  if [ -f "$picture" ]; then cp "$picture" "$stage/$("$out/dmglayout" --picture-name)"; fi
+  # The volume's name goes into the layout: Finder finds the picture by it.
+  "$out/dmglayout" --volume "$volume" "$stage" >&2
+
+  hdiutil create -volname "$volume" -srcfolder "$stage" -ov -format UDZO "$out/Hive.dmg" >/dev/null
   rm -rf "$stage"
   if [ -n "${SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$out/Hive.dmg"

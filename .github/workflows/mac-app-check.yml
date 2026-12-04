@@ -6,14 +6,16 @@ name: Mac app check
 # A release without its app is not published (release.yml, job `app`), so
 # a break found there costs a whole release.
 #
-#   tests     swift test, the HiveKit tests
+#   tests     swift test, the package's tests: HiveKit, and the window
+#             Hive.dmg opens (DiskImageLayout)
 #   build     apps/macos/scripts/build.sh --universal --dmg: Hive.app for
 #             Apple silicon and Intel and its disk image, with no hive and
 #             no hive-hand inside, signed ad hoc
 #   release   apps/macos/scripts/release.sh, the script a release runs,
 #             with the macOS archives of the newest published release: it
 #             joins the two hive and the two hive-hand programs, builds
-#             the app around them and checks the app inside the disk image
+#             the app around them and checks the disk image: its window
+#             is laid out, picture included, and the app inside is whole
 #   notary    scripts/tests/mac-notarize-test.sh --release: the same script
 #             again with a stand-in for Apple's notary service, once for an
 #             image Apple has not answered for and once for one it turns
