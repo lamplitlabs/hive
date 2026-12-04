@@ -887,13 +887,15 @@ brain, how often the daemon rebuilt itself - for the window and for the
 window of the same length before it, with an `Improver trend` line that names
 the direction that counts as better. A window with fewer than five landings is
 marked a thin comparison. A landing in these rows is the local landing's
-`land.landed` event (with `land.pushed`, `land.held`, `land.conflict` and
+`land.landed` event or a pull request merged on the forge (`land.merged`,
+[Delivery](landing.md)), with `land.pushed`, `land.held`, `land.conflict` and
 `land.failed-verify` for the attempts, and under pull-request delivery
 `land.pr-conflict`, counted once per pull request however many passes record
-it, as a failed attempt); a pull request merged on the forge
-(`land.merged`, [Delivery](landing.md)) is not counted yet, so for a project
-with an upstream these rows go quiet under pull-request delivery until the
-report reads `land.merged`. A system that is getting better at improving
+it, as a failed attempt. What a landing changed (code files, docs only, the
+improver's crates) is read from the `land.landed` itself, and for a merged pull
+request from the `land.evidence` the runner writes once it has read the pull
+request's changed files; a merge whose evidence is not written yet counts as
+landed but as neither code nor docs. A system that is getting better at improving
 moves those numbers; one that is only busy does not.
 
 Landing outcomes close the self-change loop after each improver landing. For

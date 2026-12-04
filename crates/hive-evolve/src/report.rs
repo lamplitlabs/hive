@@ -1,6 +1,6 @@
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -394,6 +394,43 @@ pub(crate) fn research_counts(
     Ok(out)
 }
 
+/// The action the runner writes once it has read the changed files of a
+/// pull request merged on the forge (`hive_codedelivery::MERGE_EVIDENCE_ACTION`;
+/// this crate does not depend on that one). Its `merged_seq` names the
+/// `land.merged` it completes.
+const MERGE_EVIDENCE_ACTION: &str = "land.evidence";
+
+/// What a landing changed (`code_files`, `docs_files`, `files_changed`,
+/// `code_paths`): carried on a `land.landed`, and for a pull request merged
+/// on the forge written later as the `land.evidence` that names its
+/// `land.merged` by `merged_seq`. Without the second, every merged pull
+/// request read as neither code nor docs and as not touching the improver.
+fn code_delivery(
+    conn: &rusqlite::Connection,
+    seq: i64,
+    detail: &serde_json::Value,
+) -> Result<Option<serde_json::Value>> {
+    if let Some(cd) = detail.get("code_delivery") {
+        return Ok(Some(cd.clone()));
+    }
+    // The runner files the evidence under the project's slug, which keeps
+    // this lookup on the (action, subject) index.
+    let Some(project) = detail.get("project").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT detail FROM events WHERE action = ?1 AND subject = ?2 AND json_valid(detail)
+             AND json_extract(detail, '$.merged_seq') = ?3 ORDER BY seq DESC LIMIT 1",
+            params![MERGE_EVIDENCE_ACTION, project, seq],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|d| d.get("code_delivery").cloned()))
+}
+
 pub(crate) fn landing_counts(
     s: &hive_store::Store,
     project: &str,
@@ -406,13 +443,14 @@ pub(crate) fn landing_counts(
     // other, never both. Since delivery moved to pull requests the daemon
     // writes only the second, so counting the first alone read 0 landed.
     let mut stmt = conn.prepare(
-        r#"SELECT action, detail FROM events WHERE action IN ('land.landed', 'land.merged', 'land.pushed', 'land.held', 'land.conflict', 'land.failed-verify')
+        r#"SELECT seq, action, detail FROM events WHERE action IN ('land.landed', 'land.merged', 'land.pushed', 'land.held', 'land.conflict', 'land.failed-verify')
 		AND at >= ? AND detail LIKE '%"project"%'"#,
     )?;
     let mut rows = stmt.query([since])?;
     while let Some(row) = rows.next()? {
-        let action: String = row.get(0)?;
-        let detail: String = row.get(1)?;
+        let seq: i64 = row.get(0)?;
+        let action: String = row.get(1)?;
+        let detail: String = row.get(2)?;
         let Ok(d) = serde_json::from_str::<serde_json::Value>(&detail) else {
             continue;
         };
@@ -422,7 +460,8 @@ pub(crate) fn landing_counts(
         match action.as_str() {
             "land.landed" | "land.merged" => {
                 l.landed += 1;
-                if let Some(cd) = d.get("code_delivery") {
+                if let Some(cd) = code_delivery(&conn, seq, &d)? {
+                    let cd = &cd;
                     let code = cd.get("code_files").and_then(|v| v.as_i64()).unwrap_or(0);
                     let docs = cd.get("docs_files").and_then(|v| v.as_i64()).unwrap_or(0);
                     let changed = cd
@@ -513,7 +552,7 @@ fn improver_window_for(
     let until = until.unwrap_or("9999");
     let conn = s.conn()?;
     let mut stmt = conn.prepare(
-        r#"SELECT e.action, e.at, e.detail, j.created_at FROM events e
+        r#"SELECT e.action, e.at, e.detail, j.created_at, e.seq FROM events e
 		LEFT JOIN jobs j ON j.id = COALESCE(json_extract(e.detail, '$.job'), json_extract(e.detail, '$.jobs[0]'))
 		WHERE e.action IN ('land.landed', 'land.merged', 'land.conflict', 'land.failed-verify')
 		AND (?1 IS NULL OR json_extract(e.detail, '$.project') = ?1)
@@ -526,6 +565,7 @@ fn improver_window_for(
         let at: String = row.get(1)?;
         let detail: String = row.get(2)?;
         let created: Option<String> = row.get(3)?;
+        let seq: i64 = row.get(4)?;
         w.attempts += 1;
         if action != "land.landed" && action != "land.merged" {
             continue;
@@ -541,8 +581,9 @@ fn improver_window_for(
             }
         }
         let d: serde_json::Value = serde_json::from_str(&detail).unwrap_or_default();
-        let touches_improver = d
-            .pointer("/code_delivery/code_paths")
+        let touches_improver = code_delivery(&conn, seq, &d)?
+            .as_ref()
+            .and_then(|cd| cd.get("code_paths"))
             .and_then(|v| v.as_array())
             .map(|paths| {
                 paths
@@ -1268,6 +1309,74 @@ mod tests {
         assert_eq!((w.landed, w.attempts), (1, 1), "{w:?}");
         // Lead time from the job's creation to the merge: 60 minutes.
         assert!((w.lead_minutes_median - 60.0).abs() < 1e-6, "{w:?}");
+    }
+    #[test]
+    fn a_merged_pull_request_reads_its_changed_files_from_the_evidence() {
+        // A `land.merged` carries no `code_delivery`; the runner writes it
+        // later as `land.evidence` naming the merge by `merged_seq`. The
+        // report must read it there, or every merged pull request counts as
+        // neither code nor docs and never as a change to the improver.
+        let _serial = crate::test_helpers::serial();
+        let _guard = cycle_guard();
+        let s = cycle_ready();
+        join_test_agent(&s, "card-writer");
+        let now = DateTime::parse_from_rfc3339(&s.now())
+            .unwrap()
+            .with_timezone(&Utc);
+        let at = (now - Duration::hours(1))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let conn = s.conn().unwrap();
+        let mut merged = Vec::new();
+        for number in [7, 8, 9] {
+            conn.execute(
+                "INSERT INTO events (at, actor, action, subject, detail) VALUES (?, 'daemon', 'land.merged', 'demo', ?)",
+                params![
+                    at,
+                    serde_json::json!({"project": "demo", "number": number}).to_string()
+                ],
+            )
+            .unwrap();
+            merged.push(conn.last_insert_rowid());
+        }
+        for (seq, subject, cd) in [
+            (
+                merged[0],
+                "demo",
+                serde_json::json!({"code_files": 1, "docs_files": 0, "files_changed": 1,
+                    "code_paths": ["crates/hive-runner/src/daemon.rs"]}),
+            ),
+            (
+                merged[1],
+                "demo",
+                serde_json::json!({"code_files": 0, "docs_files": 1, "files_changed": 1,
+                    "code_paths": []}),
+            ),
+            // Evidence filed under another project never counts for this one.
+            (
+                merged[2],
+                "other",
+                serde_json::json!({"code_files": 3, "docs_files": 0, "files_changed": 3,
+                    "code_paths": ["crates/hive-evolve/src/report.rs"]}),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO events (at, actor, action, subject, detail) VALUES (?, 'daemon', ?, ?, ?)",
+                params![
+                    at,
+                    MERGE_EVIDENCE_ACTION,
+                    subject,
+                    serde_json::json!({"project": subject, "merged_seq": seq, "code_delivery": cd})
+                        .to_string()
+                ],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let r = build_report(&s, "demo", 7).unwrap();
+        let l = &r.landings;
+        assert_eq!((l.landed, l.code_files, l.docs_only), (3, 1, 1), "{l:?}");
+        assert_eq!(r.improver.now.improver_landings, 1, "{:?}", r.improver.now);
     }
     #[test]
     fn build_report_window_excludes_older_work() {
