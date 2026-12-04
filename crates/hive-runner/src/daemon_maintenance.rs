@@ -78,6 +78,9 @@ pub(crate) struct DaemonMaintenance {
     pub(crate) lane_job: String,
     /// When each experiment's last lane attempt ended, for the retry waits.
     pub(crate) lane_tried: BTreeMap<String, (Instant, Duration)>,
+    /// The project the lane last started an experiment for; the next pick
+    /// starts from the project after it, so no slug starves the others.
+    pub(crate) lane_served: String,
     /// When the running pass started, its own token (a child of the daemon's
     /// with `PASS_DEADLINE`), its stage, and whether the deadline was noted.
     pub(crate) pass_started: Option<Instant>,
@@ -503,9 +506,12 @@ impl DaemonMaintenance {
             .expect("spawn landing maintenance thread");
         self.pass_thread = Some(handle.thread().clone());
     }
-    /// The next experiment the lane may measure: the first pending one over
-    /// the projects, skipping projects under a landing retry hold and
-    /// experiments whose last attempt ended less than their retry wait ago.
+    /// The next experiment the lane may measure, skipping projects under a
+    /// landing retry hold and experiments whose last attempt ended less than
+    /// their retry wait ago. Projects take turns: the walk starts at the
+    /// project after the one last served (`lane_served`) and wraps, so a
+    /// project that always has a fresh experiment cannot starve the rest;
+    /// within a project the oldest pending experiment goes first.
     pub(crate) fn next_experiment(
         &self,
         s: &hive_store::Store,
@@ -513,7 +519,11 @@ impl DaemonMaintenance {
         now: &str,
     ) -> Option<(Row, Row)> {
         let conn = s.conn().ok()?;
-        for project in projects {
+        let start = projects
+            .iter()
+            .position(|p| p.str("slug") == self.lane_served)
+            .map_or(0, |i| i + 1);
+        for project in projects[start..].iter().chain(&projects[..start]) {
             let slug = project.str("slug");
             if crate::land::landing_retry_hold(s, &slug, now).is_some() {
                 continue;
@@ -594,6 +604,7 @@ impl DaemonMaintenance {
         self.lane = Some(rx);
         self.lane_ctx = Some(ctx.clone());
         self.lane_job = job.str("id");
+        self.lane_served = project.str("slug");
         let line = format!(
             "landing experiment {} ({}): measuring on the experiment lane",
             job.str("branch"),
@@ -1631,12 +1642,16 @@ mod tests {
     }
 
     fn pending_experiment(s: &hive_store::Store, dir: &str, id: &str, at: &str) {
+        pending_experiment_in(s, "proj", dir, id, at);
+    }
+
+    fn pending_experiment_in(s: &hive_store::Store, slug: &str, dir: &str, id: &str, at: &str) {
         run(dir, &["git", "branch", &format!("evolve/{id}"), "main"]);
         exec1(
             s,
             "INSERT INTO jobs (id, project, kind, title, status, branch, created_at, finished_at)
-             VALUES (?, 'proj', 'experiment', 'Experiment', 'done', ?, ?, ?)",
-            &[&id, &format!("evolve/{id}"), &at, &at],
+             VALUES (?, ?, 'experiment', 'Experiment', 'done', ?, ?, ?)",
+            &[&id, &slug, &format!("evolve/{id}"), &at, &at],
         );
     }
 
@@ -1706,6 +1721,36 @@ mod tests {
         assert!(
             m.next_experiment(&s, &projects, TEST_NOW).is_none(),
             "project under a landing retry hold was offered"
+        );
+    }
+
+    #[test]
+    fn next_experiment_takes_turns_across_projects() {
+        let _serial = crate::test_helpers::serial();
+        hive_bus::reset_default();
+        let s = new_store();
+        let (a, a_dir) = new_bare_repo_named(&s, "a");
+        let (z, z_dir) = new_bare_repo_named(&s, "z");
+        set_setting(&s, "landing", "agents");
+        // z's one experiment waits longer than any of a's.
+        pending_experiment_in(&s, "z", &z_dir, "z-only", TEST_NOW);
+        let mut m = DaemonMaintenance::default();
+        let projects = vec![a, z];
+        let mut served = Vec::new();
+        for pick in 0..2 {
+            // Slug a has a fresh pending experiment before every pick.
+            let at = crate::util::plus_minutes(TEST_NOW, f64::from(pick + 1));
+            pending_experiment_in(&s, "a", &a_dir, &format!("a-{pick}"), &at);
+            let (project, job) = m
+                .next_experiment(&s, &projects, TEST_NOW)
+                .expect("no experiment offered");
+            // What start_lane records when it starts the measurement.
+            m.lane_served = project.str("slug");
+            served.push(job.str("id"));
+        }
+        assert!(
+            served.iter().any(|id| id == "z-only"),
+            "slug z was starved by slug a: {served:?}"
         );
     }
 
