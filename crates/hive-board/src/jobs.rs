@@ -1336,6 +1336,25 @@ pub fn decide_option(
     note: &str,
     decided_by: &str,
 ) -> Result<Decision> {
+    let by = if decided_by.is_empty() || decided_by == hive_store::HUMAN_AGENT {
+        DecidedBy::default()
+    } else {
+        DecidedBy::lead_run(s)
+    };
+    decide_option_with(s, post_id, option, note, decided_by, by)
+}
+
+/// [`decide_option`] with the model and provider that picked (`by`), as
+/// [`decide_with`] takes them for a yes or a no: the decide role (ADR-072)
+/// records its own model on a pick, not the lead's run model.
+pub fn decide_option_with(
+    s: &hive_store::Store,
+    post_id: &str,
+    option: &str,
+    note: &str,
+    decided_by: &str,
+    by: DecidedBy,
+) -> Result<Decision> {
     let target = crate::posts::post_by_id(s, post_id)?
         .ok_or_else(|| refuse(2, format!("No post {}", py_repr(post_id))))?;
     // An older major-upgrade finding names no answers; the hub shows it
@@ -1369,7 +1388,7 @@ pub fn decide_option(
     };
     let words = option_words(&picked, note);
     if !picked.answer.is_empty() {
-        return decide(s, post_id, &picked.answer, &words, decided_by);
+        return decide_with(s, post_id, &picked.answer, &words, decided_by, by);
     }
     if authorizes_command(&target.body) {
         return Err(refuse(
@@ -1379,11 +1398,6 @@ pub fn decide_option(
             ),
         ));
     }
-    let by = if decided_by.is_empty() || decided_by == hive_store::HUMAN_AGENT {
-        DecidedBy::default()
-    } else {
-        DecidedBy::lead_run(s)
-    };
     // The label is the recorded answer; one that reads `yes` or `no` is
     // marked as a pick so no reader of `decisions.answer` takes it for a yes.
     let answer = if ["yes", "no"].contains(&picked.label.to_ascii_lowercase().as_str()) {

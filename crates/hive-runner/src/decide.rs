@@ -500,6 +500,7 @@ fn decide_pass_over(
             lines.push(format!("decide {slug}: stopped: decide.mode is off"));
             break;
         }
+        let picks = listed_answers(&ask.body);
         let prompt = decide_prompt(s, &ask);
         let called = call_role(&provider, &by, prompt, timeout);
         let out = called.is_err();
@@ -512,8 +513,11 @@ fn decide_pass_over(
             .err()
             .is_some_and(|e| hive_provider::provider_error(e).is_some_and(|p| !p.retryable));
         let answer = called.and_then(|text| {
-            read_answer(&text)
-                .ok_or_else(|| anyhow::anyhow!("unreadable answer: {}", clip(text.trim(), 200)))
+            match &picks {
+                Some(options) => read_pick(&text, options),
+                None => read_answer(&text),
+            }
+            .ok_or_else(|| anyhow::anyhow!("unreadable answer: {}", clip(text.trim(), 200)))
         });
         let answer = match answer {
             Ok(a) => a,
@@ -579,14 +583,29 @@ fn decide_pass_over(
             ));
             continue;
         }
-        match hive_board::decide_with(
-            s,
-            &ask.id,
-            &answer.answer,
-            &answer.reason,
-            &lead,
-            by.clone(),
-        ) {
+        // An ask that lists its answers is decided with the one the model
+        // picked, recorded as that pick (`decide_option`), never as a bare
+        // yes or no.
+        let decided = if picks.is_some() {
+            hive_board::decide_option_with(
+                s,
+                &ask.id,
+                &answer.answer,
+                &answer.reason,
+                &lead,
+                by.clone(),
+            )
+        } else {
+            hive_board::decide_with(
+                s,
+                &ask.id,
+                &answer.answer,
+                &answer.reason,
+                &lead,
+                by.clone(),
+            )
+        };
+        match decided {
             Ok(d) => lines.push(format!(
                 "decide {slug}: {} {} by {lead} with {} on {}: {}",
                 d.post_id,
@@ -783,22 +802,50 @@ fn call_role(
 /// The prompt of one ask: what to answer and how, the rubric of the lead's
 /// brief, the post and its thread so far.
 pub(crate) fn decide_prompt(s: &hive_store::Store, ask: &DecideAsk) -> String {
-    let (yes, no) = crate::lead::ask_meanings(&ask.body);
+    let picks = listed_answers(&ask.body);
     let mut b = String::new();
-    b.push_str("You decide a routine ask addressed to the owner of a software project, as the project's lead would: nothing waits on the owner but a hard stop. Answer yes, no or pass.\n\n");
+    if picks.is_some() {
+        b.push_str("You decide a routine ask addressed to the owner of a software project, as the project's lead would: nothing waits on the owner but a hard stop. Pick one of the answers the ask lists, or pass.\n\n");
+    } else {
+        b.push_str("You decide a routine ask addressed to the owner of a software project, as the project's lead would: nothing waits on the owner but a hard stop. Answer yes, no or pass.\n\n");
+    }
     b.push_str("Rubric: ");
     b.push_str(crate::lead::ROUTINE_ASK_RUBRIC);
     b.push_str("\nAnswer pass when the post does not give you enough to decide; the lead then reads it in full.\n\n");
-    b.push_str("Reply with one JSON object and nothing else: {\"answer\":\"yes\"|\"no\"|\"pass\",\"reason\":\"one sentence\"}\n\n");
+    if picks.is_some() {
+        b.push_str("Reply with one JSON object and nothing else: {\"answer\":\"<the label of one listed answer>\"|\"pass\",\"reason\":\"one sentence\"}\n\n");
+    } else {
+        b.push_str("Reply with one JSON object and nothing else: {\"answer\":\"yes\"|\"no\"|\"pass\",\"reason\":\"one sentence\"}\n\n");
+    }
     b.push_str(&format!(
         "## The ask\n\n{} {} on {}/{} by {}\nSummary: {}\n",
         ask.kind, ask.id, ask.area, ask.thread, ask.agent, ask.summary
     ));
-    b.push_str(&format!(
-        "Yes means: {}\nNo means: {}\n\n",
-        if yes.is_empty() { "act on it" } else { &yes },
-        if no.is_empty() { "close it" } else { &no }
-    ));
+    if let Some(options) = &picks {
+        b.push_str("The answers it lists (label - what picking it does):\n");
+        for o in &options.options {
+            b.push_str(&format!("- {}", o.label));
+            if !o.effect.is_empty() {
+                b.push_str(&format!(" - {}", o.effect));
+            }
+            if o.recommended {
+                b.push_str(" (recommended by the asker");
+                if !options.why.is_empty() {
+                    b.push_str(&format!(": {}", options.why));
+                }
+                b.push(')');
+            }
+            b.push('\n');
+        }
+        b.push('\n');
+    } else {
+        let (yes, no) = crate::lead::ask_meanings(&ask.body);
+        b.push_str(&format!(
+            "Yes means: {}\nNo means: {}\n\n",
+            if yes.is_empty() { "act on it" } else { &yes },
+            if no.is_empty() { "close it" } else { &no }
+        ));
+    }
     b.push_str(&clip(&ask.body, BODY_CHARS));
     b.push_str("\n\n## The thread so far\n\n");
     let thread = s
@@ -876,6 +923,59 @@ pub(crate) fn read_answer(text: &str) -> Option<DecideAnswer> {
         "pass" => Some(DecideAnswer { answer, reason }),
         _ => None,
     }
+}
+
+/// The answers an ask lists to pick from (`Option:` lines, TASK-129), when
+/// it lists two or more and at least one is not a plain yes or no; `None`
+/// for a yes-or-no ask, which the role answers yes, no or pass. An ask
+/// that authorizes a command is answered yes or no only, so it lists none.
+pub(crate) fn listed_answers(body: &str) -> Option<hive_board::AskOptions> {
+    if hive_board::authorizes_command(body) {
+        return None;
+    }
+    let options = hive_board::ask_options(body);
+    (options.options.len() >= 2 && options.options.iter().any(|o| o.answer.is_empty()))
+        .then_some(options)
+}
+
+/// Reads `{"answer":"<label>"|"pass","reason":"..."}` out of the reply to
+/// an ask that lists its answers: the answer is the label of one of
+/// `options` (case and surrounding space aside), recorded as the ask
+/// writes it, and a pick needs a reason as a yes or a no does. A label the
+/// ask does not list cannot be read.
+pub(crate) fn read_pick(text: &str, options: &hive_board::AskOptions) -> Option<DecideAnswer> {
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&text[start..=end]).ok()?;
+    let said = v.get("answer")?.as_str()?.trim().to_string();
+    let reason = v
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let reason = clip(&reason, REASON_CHARS);
+    if said.eq_ignore_ascii_case("pass") {
+        return Some(DecideAnswer {
+            answer: "pass".into(),
+            reason,
+        });
+    }
+    let picked = options
+        .options
+        .iter()
+        .find(|o| o.label.eq_ignore_ascii_case(&said))?;
+    if reason.is_empty() {
+        return None;
+    }
+    Some(DecideAnswer {
+        answer: picked.label.clone(),
+        reason,
+    })
 }
 
 /// A fallback: the first of an outage writes one `decide.fallback` event
@@ -1304,6 +1404,63 @@ mod tests {
         decide_pass(&s, "proj", TEST_NOW);
         assert_decided(&s, &post, "no");
         assert_eq!(decision(&s, &post).str("words"), "already done");
+    }
+
+    /// An ask that lists its answers (`Option:` lines) is put to the model
+    /// with those answers, and the one it picks is recorded as that pick
+    /// through `decide_option`: answered, never a bare yes, with the role's
+    /// model and provider. A label the ask does not list is not decided.
+    #[test]
+    fn a_listed_answer_is_decided_with_decide_option() {
+        let _serial = serial();
+        let s = decide_store(r#"{"answer":"a local fake","reason":"the checks stay offline"}"#);
+        let listed = |thread: &str| {
+            crate::board::create_post(
+                &s,
+                TEST_NOW.into(),
+                crate::board::PostOpts {
+                    kind: "suggestion".into(),
+                    project: "proj".into(),
+                    area: "build".into(),
+                    thread: thread.into(),
+                    summary: format!("Which fixtures for {thread}?"),
+                    body: "The fixtures call the network.\n\nOption: Stripe test mode - the fixtures call Stripe's sandbox\nOption: A local fake - no network; the fixtures replay recorded answers\nRecommended: A local fake - the checks stay offline and deterministic\n".into(),
+                    agent: crate::board::actor_agent(&s, "daemon".into()),
+                    for_owner: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .str("id")
+        };
+        let post = listed("pick-ask");
+        let lines = decide_pass(&s, "proj", TEST_NOW);
+        let d = decision(&s, &post);
+        assert_eq!(d.str("answer"), "A local fake", "{d:?} {lines:?}");
+        assert_eq!(d.str("decided_by"), "proj-lead");
+        assert_eq!(d.str("decided_model"), "decide-small");
+        assert_eq!(d.str("decided_provider"), "decidefake");
+        assert!(
+            d.str("words").starts_with("Picked: A local fake")
+                && d.str("words").contains("the checks stay offline"),
+            "{d:?}"
+        );
+        let ev = events(&s, "decide");
+        let v = detail(ev.iter().find(|e| e.str("subject") == post).unwrap());
+        assert_eq!(v["pick"], true);
+        assert_eq!(v["via"], "decide-role");
+        let f = calls(&s);
+        assert!(f.prompts[0].contains("- Stripe test mode - the fixtures call Stripe's sandbox"));
+        assert!(f.prompts[0].contains("- A local fake - no network"));
+        assert!(f.prompts[0].contains("<the label of one listed answer>"));
+        assert!(!f.prompts[0].contains("Yes means:"), "{}", f.prompts[0]);
+        // A yes is no listed answer: the ask stays with the lead.
+        fake(&s, |f| {
+            f.reply = r#"{"answer":"yes","reason":"looks fine"}"#.into()
+        });
+        let other = listed("yes-on-pick");
+        decide_pass(&s, "proj", TEST_NOW);
+        assert_left_to_lead(&s, &other);
     }
 
     #[test]
