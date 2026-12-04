@@ -102,7 +102,6 @@ function seed() {
     // Settings -> Computer use (mock/computer.mjs reads both): Ask, with apps for two projects; the last one is not installed on the mock's Mac.
     ["owner.computer_use", "ask"],
     ["owner.computer_use.allow", "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages|com.bohemiancoding.sketch3"],
-    ["workers", "4"],
   ])
     hive(["settings", "set", k, v]);
 
