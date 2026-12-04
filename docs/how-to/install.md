@@ -71,6 +71,7 @@ Things you can change:
 ```bash
 curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --version v0.1.16   # that release, not the latest
 curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --dir ~/bin         # another folder
+curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --service         # also start the console for good
 wget -qO- https://hivefleet.dev/install.sh | sh                            # a machine with wget and no curl
 ```
 
@@ -215,7 +216,9 @@ terminal and check:
 hive version     # prints the version, such as v0.1.17
 ```
 
-Now open the console:
+Now open the console. If you installed with `--service`, it is already
+running as a service of your user: open `http://127.0.0.1:8765` and skip
+`hive hub`.
 
 ```bash
 hive hub

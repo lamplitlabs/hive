@@ -84,6 +84,18 @@ What it does, in order:
 6. **Says what is next.** Where the program is, whether that directory is
    on your `PATH` (with the line to add when it is not), and the command
    to run: `hive hub`.
+7. **With `--service`, starts the console for good.** Only when you give
+   the option; a script piped from the web starts nothing unasked. It runs
+   the program it just installed by its full path: `hive init --store-only`
+   when the hive home (`HIVE_HOME`, else `~/.hive`) holds no store yet, then
+   `hive service install`, and prints what each said. In place of `hive hub`
+   the one thing left is to open `http://127.0.0.1:8765`. The `PATH` line is
+   still printed, for typing `hive` later. When a console answered at that
+   address before (a `hive hub` in a terminal, or the services of an
+   earlier install) it says so and goes on. When either command fails
+   (no `systemd` user session, `launchctl` refuses), `hive` stays
+   installed, the script prints what the command said and the line to run
+   by hand, and it ends with status 0.
 
 Options go after `sh -s --` when the script is piped, or after the file
 name (`sh install.sh --hand`):
@@ -93,18 +105,21 @@ name (`sh install.sh --hand`):
 | `--hand` | | installs `hive-hand` in `~/.hive-hand/bin`, and not `hive` |
 | `--version TAG` | `HIVE_VERSION` | installs the release `TAG` (`v0.2.0`), and not the latest one |
 | `--dir DIR` | `HIVE_INSTALL_DIR` for `hive`, `HIVE_HAND_INSTALL_DIR` for `hive-hand` | installs into `DIR` |
+| `--service` | | after installing `hive`, makes the store when there is none and runs `hive service install`, so the console runs at `http://127.0.0.1:8765` ([step 7](#installing)); refused with `--hand` |
 | `--help` | | prints the options |
 | | `HIVE_RELEASE_BASE` | reads releases from another address than `https://github.com/lamplitlabs/hive/releases`: a mirror, or with `curl` a folder (`file:///...`), laid out as below |
 
 ```sh
 curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --version v0.2.0
 curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --hand
+curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --service
 ```
 
 Give `HIVE_VERSION` to that one command (`... | HIVE_VERSION=v0.2.0 sh`)
 and do not export it: a build from source reads the same variable to stamp
 the binary. `HIVE_INSTALL_OS` and `HIVE_INSTALL_ARCH` stand in for what
-`uname` says; the installer's own test uses them.
+`uname` says, and `HIVE_INSTALL_CONSOLE` for the address `--service` looks
+at and prints; the installer's own test uses them.
 
 Under `HIVE_RELEASE_BASE` the script reads three addresses:
 `latest/download/SHA256SUMS` for the latest release, and for a release
