@@ -188,7 +188,9 @@ the user
 loginctl enable-linger    # keep your services running after you log out, and start them at boot
 ```
 
-Some systems ask for `sudo loginctl enable-linger "$USER"` instead.
+Some systems ask for `sudo loginctl enable-linger "$USER"` instead. While
+lingering is off, `hive service install` and `hive service status` end with a
+line that says so and names both commands; Hive never runs them itself.
 
 The repository also holds a Dockerfile and scripts for a brain in a
 container (`deploy/`). You build that image yourself, it runs without your
