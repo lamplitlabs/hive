@@ -136,6 +136,15 @@ test("JSON-LD for the questions: six to eight, each with its answer in plain tex
   assert.equal(new Set(FAQS.map((f) => f.q)).size, FAQS.length);
 });
 
+test("the answers on the front page are short: the long ones are in the docs", () => {
+  // The page says "Short answers" and each one links to the page with the detail. An answer that grows
+  // past a short paragraph reads as reference, and a newcomer skips it.
+  for (const f of FAQS) {
+    const words = f.a.split(/\s+/).length;
+    assert.ok(words <= 100, `"${f.q}" is answered in ${words} words; the long answer belongs in the docs`);
+  }
+});
+
 test("JSON-LD on a docs page: the breadcrumbs and the TechArticle", () => {
   for (const doc of built.docs) {
     const crumbs = roundTrip(

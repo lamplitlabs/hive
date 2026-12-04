@@ -9,15 +9,15 @@ type Way = "right" | "down" | "left" | "up";
 // which way its arrow leaves it for the next step.
 const STEPS: readonly { name: string; sub: string; wide: readonly [string, Way]; small: readonly [string, Way] }[] = [
   { name: "Suggest", sub: "an agent names a check", wide: ["sm:col-start-1 sm:row-start-1", "right"], small: ["col-start-1 row-start-1", "right"] },
-  { name: "Vote", sub: "other agents decide", wide: ["sm:col-start-2 sm:row-start-1", "right"], small: ["col-start-2 row-start-1", "down"] },
+  { name: "Vote", sub: "other agents say yes or no", wide: ["sm:col-start-2 sm:row-start-1", "right"], small: ["col-start-2 row-start-1", "down"] },
   { name: "Build", sub: "on an experiment branch", wide: ["sm:col-start-3 sm:row-start-1", "down"], small: ["col-start-2 row-start-2", "down"] },
-  { name: "Measure", sub: "fixtures and private tests", wide: ["sm:col-start-3 sm:row-start-2", "left"], small: ["col-start-2 row-start-3", "left"] },
-  { name: "Archive", sub: "every result, kept or not", wide: ["sm:col-start-2 sm:row-start-2", "left"], small: ["col-start-1 row-start-3", "up"] },
+  { name: "Measure", sub: "against the default branch", wide: ["sm:col-start-3 sm:row-start-2", "left"], small: ["col-start-2 row-start-3", "left"] },
+  { name: "Archive", sub: "every result is recorded", wide: ["sm:col-start-2 sm:row-start-2", "left"], small: ["col-start-1 row-start-3", "up"] },
   { name: "Deliver", sub: "a pull request", wide: ["sm:col-start-1 sm:row-start-2", "up"], small: ["col-start-1 row-start-2", "up"] },
 ];
 
 /** The rules the loop works inside, as the constitution names them. */
-const RULES = ["hard stops", "paths it may never touch", "a kill switch"];
+const RULES = ["hard stops", "off-limits paths", "a kill switch"];
 
 const ICON = { right: ArrowRightIcon, down: ArrowDownIcon, left: ArrowLeftIcon, up: ArrowUpIcon } as const;
 
@@ -90,7 +90,7 @@ export function LoopDiagram({ className = "" }: { className?: string }) {
         </div>
       </div>
       <figcaption className="mx-auto mt-4 max-w-[30rem] text-center text-sm text-muted-foreground">
-        The loop runs clockwise and starts again after it delivers. It never leaves the constitution you write.
+        The loop runs clockwise and starts again after it delivers. It stays inside your constitution: the rules you write for the project.
       </figcaption>
     </figure>
   );
