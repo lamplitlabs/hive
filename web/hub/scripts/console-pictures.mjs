@@ -88,8 +88,8 @@ function browserPath() {
   return undefined; // Playwright's own choice
 }
 
-/** A copy of mock/api with every JSON file pinned (mock/pin.mjs). */
-function pinnedFixtures() {
+/** A copy of mock/api with every JSON file pinned (mock/pin.mjs); `fresh` for a machine Hive was just installed on. */
+function pinnedFixtures(fresh = false) {
   const src = join(hub, "mock", "api");
   const dir = mkdtempSync(join(tmpdir(), "hive-console-pictures-"));
   const api = join(dir, "api");
@@ -100,7 +100,7 @@ function pinnedFixtures() {
       if (e.isDirectory()) walk(p);
       else if (e.name.endsWith(".json")) {
         const rel = relative(api, p).split(sep).join("/");
-        writeFileSync(p, JSON.stringify(pinFixture(rel, JSON.parse(readFileSync(p, "utf8"))), null, 2) + "\n");
+        writeFileSync(p, JSON.stringify(pinFixture(rel, JSON.parse(readFileSync(p, "utf8")), { fresh }), null, 2) + "\n");
       }
     }
   };
@@ -120,13 +120,13 @@ function freePort() {
   });
 }
 
-/** The mock serving out/ and the pinned fixtures, with its clock at FIXTURE_NOW. */
-async function serve(api) {
+/** The mock serving out/ and the pinned fixtures, with its clock at FIXTURE_NOW; `more` adds to its environment. */
+async function serve(api, more = {}) {
   if (!existsSync(join(hub, "out", "index.html"))) throw new Error("no console export: run `npm run build` in web/hub first");
   const port = await freePort();
   const child = spawn(process.execPath, ["--import", pathToFileURL(join(here, "fixed-clock.mjs")).href, join(hub, "mock", "server.mjs")], {
     cwd: hub,
-    env: { ...process.env, MOCK_STATIC: "out", MOCK_API: api, MOCK_NOW: FIXTURE_NOW, MOCK_DELAY_MS: "0", HIVE_HUB_PORT: String(port) },
+    env: { ...process.env, MOCK_STATIC: "out", MOCK_API: api, MOCK_NOW: FIXTURE_NOW, MOCK_DELAY_MS: "0", HIVE_HUB_PORT: String(port), ...more },
     stdio: ["ignore", "pipe", "inherit"],
   });
   await new Promise((resolve, reject) => {
@@ -145,8 +145,17 @@ async function main() {
   const list = o.screens ? SCREENS : SHOTS;
   const shots = list.filter((s) => !o.only || o.only.has(s.name));
   if (o.only && shots.length !== o.only.size) throw new Error(`no such picture: ${[...o.only].filter((n) => !list.some((s) => s.name === n)).join(", ")}`);
-  const { dir, api } = pinnedFixtures();
-  const server = await serve(api);
+  // One mock for the made-up projects, and a second, started when a picture asks for it, that answers
+  // as a machine Hive was just installed on (MOCK_FRESH: no projects, no sessions, no provider, no runner).
+  const servers = new Map();
+  const serverFor = async (shot) => {
+    const fresh = !!shot.fresh;
+    if (!servers.has(fresh)) {
+      const fixtures = pinnedFixtures(fresh);
+      servers.set(fresh, { ...(await serve(fixtures.api, fresh ? { MOCK_FRESH: "1" } : {})), dir: fixtures.dir });
+    }
+    return servers.get(fresh);
+  };
   const browser = await chromium.launch({ executablePath: browserPath() });
   mkdirSync(o.out, { recursive: true });
   try {
@@ -170,7 +179,7 @@ async function main() {
       await context.clock.setFixedTime(new Date(FIXTURE_NOW));
       const page = await context.newPage();
       // "load", never "networkidle": the console keeps an event stream open.
-      await page.goto(server.base + shot.path, { waitUntil: "load" });
+      await page.goto((await serverFor(shot)).base + shot.path, { waitUntil: "load" });
       await page.evaluate(() => document.fonts.ready);
       if (shot.ready) await page.locator(shot.ready).first().waitFor({ state: "visible" });
       if (shot.act) await shot.act(page);
@@ -194,8 +203,10 @@ async function main() {
     }
   } finally {
     await browser.close();
-    server.child.kill();
-    rmSync(dir, { recursive: true, force: true });
+    for (const server of servers.values()) {
+      server.child.kill();
+      rmSync(server.dir, { recursive: true, force: true });
+    }
   }
 }
 

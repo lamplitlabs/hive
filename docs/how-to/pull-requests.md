@@ -5,7 +5,7 @@ find it, read the verdict, then merge it or send it back.
 
 **Before you start**
 
-- Hive is installed and the console opens ([Install](../../README.md#install)).
+- Hive is installed and the console opens ([Install Hive](install.md)).
 - A project is registered and the runner (the console's word for
   `hive daemon`) is on ([Set up your first project](first-project.md)).
 - You gave a task ([Give a task and steer it](tasks.md)).

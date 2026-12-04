@@ -79,10 +79,10 @@ export const PAGES = {
     path: "/install/",
     title: "Install Hive and run your first task",
     description:
-      "Install Hive on macOS, Linux or Windows with WSL, open the console on 127.0.0.1:8765, connect a model, add a project and give its lead agent a first task.",
+      "Install hive with one line, Homebrew, a release archive or from source, on macOS, Linux or Windows with WSL. Then add the Mac app and run a first task.",
     nav: "Install",
-    summary: "The install line, the Mac app, building from source, and the first task step by step.",
-    keywords: "quickstart quick start getting started download setup set up homebrew brew curl cargo tutorial windows wsl mac app desktop dmg",
+    summary: "The four ways to install hive (the install line, Homebrew, a release archive, from source), the Mac app after it, and the first task step by step.",
+    keywords: "quickstart quick start getting started download setup set up homebrew brew curl wget cargo tarball archive checksum server tutorial windows wsl mac app desktop dmg",
   },
   harness: {
     path: "/harness/",

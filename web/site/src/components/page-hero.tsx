@@ -29,7 +29,8 @@ export function PageCrumbs({ page }: { page: SitePage }) {
   );
 }
 
-export type Section = { id: string; title: string };
+/** A section of a page for its list down the side; `sub` is a part of the section above it, set in from it. */
+export type Section = { id: string; title: string; sub?: boolean };
 
 /**
  * A page that explains: its sections listed down the side on a wide screen,
@@ -44,7 +45,10 @@ export function Article({ sections, children }: { sections: readonly Section[]; 
           <ul className="mt-3 space-y-1 border-l border-border text-sm">
             {sections.map((s) => (
               <li key={s.id}>
-                <a href={`#${s.id}`} className="-ml-px block border-l border-transparent py-1 pl-4 text-muted-foreground hover:border-teal hover:text-foreground">
+                <a
+                  href={`#${s.id}`}
+                  className={`-ml-px block border-l border-transparent py-1 text-muted-foreground hover:border-teal hover:text-foreground ${s.sub ? "pl-7 text-[13px]" : "pl-4"}`}
+                >
                   {s.title}
                 </a>
               </li>

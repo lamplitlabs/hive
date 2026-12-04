@@ -75,7 +75,8 @@ PowerShell, and open the Linux again.
 ## 3. Install Hive in the Linux
 
 Open the Linux: **Ubuntu** in the Start menu, or `wsl` in PowerShell. Then
-install Hive as on any Linux:
+install Hive as on any Linux. This is the install line;
+[Install Hive](install.md) has the other ways:
 
 ```bash
 curl -fsSL https://hivefleet.dev/install.sh | sh

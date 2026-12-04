@@ -263,10 +263,10 @@ export default function Home() {
             </div>
             <p className="mt-5 text-sm text-pretty text-muted-foreground">
               It installs <code className="font-mono text-[0.92em] text-foreground">~/.hive/bin/hive</code> on macOS, Linux and Windows inside WSL.{" "}
-              <Link href={`${PAGES.install.path}#from-source`} className="link whitespace-nowrap">
-                Or build from source
+              <Link href={`${PAGES.install.path}#install`} className="link whitespace-nowrap">
+                Every way to install
               </Link>
-              .
+              : Homebrew, a release archive, from source.
             </p>
           </div>
         </div>

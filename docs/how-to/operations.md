@@ -5,7 +5,7 @@ its store, and move or remove what you no longer need.
 
 **Before you start**
 
-- Hive is installed and the console opens ([Install](../../README.md#install)).
+- Hive is installed and the console opens ([Install Hive](install.md)).
 - A project is registered ([Set up your first project](first-project.md)).
 
 ## 1. Run Hive as two services

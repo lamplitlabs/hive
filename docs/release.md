@@ -14,6 +14,10 @@ another machine runs to take work from your Hive
 
 ## Installing
 
+To install Hive, follow [Install Hive](how-to/install.md): it has every
+way to get `hive`, what each prints, and the Mac app after that. This
+section is the reference for the installer behind the first of those ways.
+
 ```bash
 curl -fsSL https://hivefleet.dev/install.sh | sh      # macOS, Linux and WSL; installs ~/.hive/bin/hive
 ```

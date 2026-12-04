@@ -25,7 +25,8 @@ and deliver it as pull requests.
   merges pull requests through `gh`.
 
 Building from source also needs Rust 1.95 or later and Node.js 22 or later.
-The [README](../README.md#install) has the install lines.
+[Install Hive](how-to/install.md) has every way to install it, and the Mac
+app after that.
 
 ## Do I need an account? Is there a hosted version?
 

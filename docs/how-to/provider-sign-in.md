@@ -7,7 +7,7 @@ token as well.
 **Before you start**
 
 - Hive is installed and the console opens at `http://127.0.0.1:8765`
-  ([Install](../../README.md#install)).
+  ([Install Hive](install.md)).
 - You have what the provider signs in with:
   - Anthropic Claude: an Anthropic Console account, and Anthropic's
     command-line tool `ant` on the machine Hive runs on (step 2 installs

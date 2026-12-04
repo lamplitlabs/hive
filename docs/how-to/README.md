@@ -2,18 +2,20 @@
 
 Each guide takes one job from start to finish: what to click in the console, what to type in a terminal, and how to tell that it worked.
 
-New to Hive? [Install it](../../README.md#install), then follow the first
-three guides in order. After that, pick the one you need. If a word is
-new, [Concepts](../concepts.md) explains how the parts fit. On Windows,
-Hive runs inside WSL: the guide for that is under "Keep it running".
+New to Hive? Follow the first four guides in order: the first installs
+it. After that, pick the one you need. If a word is new,
+[Concepts](../concepts.md) explains how the parts fit. On Windows, Hive
+runs inside WSL: the guide for that is under "Keep it running".
 
 ## Start here
 
-1. [Set up your first project](first-project.md): connect a model
+1. [Install Hive](install.md): every way to get `hive` onto your machine,
+   how to check it and open the console, and the Mac app after that.
+2. [Set up your first project](first-project.md): connect a model
    provider, register your repository and start the runner.
-2. [A tour of the console](console-tour.md): each page of the console and
+3. [A tour of the console](console-tour.md): each page of the console and
    what you do there, with pictures.
-3. [Give a task and steer it](tasks.md): write a task an agent can act
+4. [Give a task and steer it](tasks.md): write a task an agent can act
    on, follow it, answer the lead, change it or cancel it.
 
 ## Every day
