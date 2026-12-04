@@ -35,6 +35,24 @@ pub(crate) fn set_run_service(f: Box<RunServiceFn>) -> Box<RunServiceFn> {
     std::mem::replace(&mut *RUN_SERVICE.write().expect("run service lock"), f)
 }
 pub(crate) static PROTECTED_FOLDERS: &[&str] = &["Desktop", "Documents", "Downloads"];
+/// The system the service commands write units for when a caller names none: empty means this
+/// build's own (`hive_gitenv::GOOS`). Tests set it to drive the Linux install from a Mac.
+pub(crate) static SERVICE_SYSTEM: LazyLock<RwLock<String>> =
+    LazyLock::new(|| RwLock::new(String::new()));
+pub(crate) fn set_service_system(system: &str) -> String {
+    std::mem::replace(
+        &mut *SERVICE_SYSTEM.write().expect("service system lock"),
+        system.to_string(),
+    )
+}
+fn service_system() -> String {
+    let system = SERVICE_SYSTEM.read().expect("service system lock").clone();
+    if system.is_empty() {
+        hive_gitenv::GOOS.to_string()
+    } else {
+        system
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ServiceUnit {
@@ -174,7 +192,7 @@ pub(crate) fn service_paths(system: String, home: String) -> (String, String) {
 
 pub(crate) fn unit_paths(u: ServiceUnit, system: String, home: String) -> (String, String) {
     let system = if system.is_empty() {
-        hive_gitenv::GOOS.to_string()
+        service_system()
     } else {
         system
     };
@@ -818,6 +836,13 @@ pub fn install_service(
         }
         load(&mut w)?;
     }
+    if !o.dry_run {
+        let note = linger_note(&service_system());
+        if !note.is_empty() {
+            use std::io::Write as _;
+            writeln!(w, "{note}")?;
+        }
+    }
     result.output = String::from_utf8_lossy(&buf).to_string();
     Ok(result)
 }
@@ -957,12 +982,69 @@ pub(crate) fn uninstall_service_inner(
     daemon_path
 }
 
+/// The user whose lingering `loginctl` is asked about: `$USER`, or the numeric uid
+/// (which loginctl takes as well) when a script left `USER` unset.
+fn linger_user() -> String {
+    let user = std::env::var("USER").unwrap_or_default();
+    if !user.trim().is_empty() {
+        return user;
+    }
+    #[cfg(unix)]
+    {
+        unsafe { libc::getuid() }.to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        String::new()
+    }
+}
+
+/// On Linux the units are `systemd --user` units, and systemd stops a user's manager, these
+/// services with it, when the user's last session ends, and starts it at the next login, unless
+/// lingering is on for the user (loginctl(1), enable-linger). This asks
+/// `loginctl show-user USER -p Linger` and, when it answers `Linger=no`, returns one plain line
+/// that says so and names the command to run. It never runs that command: turning lingering on
+/// may need sudo, and that is the owner's to type. Any other answer - lingering on, no loginctl
+/// (no systemd), an error - returns nothing. Off Linux it asks nothing.
+pub(crate) fn linger_note(system: &str) -> String {
+    if system != "linux" {
+        return String::new();
+    }
+    let user = linger_user();
+    if user.is_empty() {
+        return String::new();
+    }
+    let argv: Vec<String> = vec![
+        "loginctl".into(),
+        "show-user".into(),
+        user.clone(),
+        "-p".into(),
+        "Linger".into(),
+    ];
+    let (rc, text) = (RUN_SERVICE.read().expect("run service lock"))(argv);
+    if rc != 0 || !text.lines().any(|l| l.trim() == "Linger=no") {
+        return String::new();
+    }
+    let quoted = if user
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        user.clone()
+    } else {
+        format!("'{}'", user.replace('\'', "'\\''"))
+    };
+    format!(
+        "lingering is off for {user}: systemd stops these services when you log out and starts them again only when you log in; to keep them running and start them at boot, run `loginctl enable-linger` (or `sudo loginctl enable-linger {quoted}` where the system asks for it)"
+    )
+}
+
 pub(crate) fn service_status_inner(
     out: &mut dyn std::io::Write,
     s: Option<&hive_store::Store>,
     system: &str,
     user_home: &str,
 ) {
+    let mut any_present = false;
     for u in service_units(0, 0, false) {
         let (kind, path) = unit_paths(u.clone(), system.to_string(), user_home.to_string());
         let state = if crate::util::file_exists(&path) {
@@ -974,6 +1056,7 @@ pub(crate) fn service_status_inner(
         if state == "absent" {
             continue;
         }
+        any_present = true;
         for cmd in unit_commands(u, kind, path, "status".into()) {
             let (_, text) = (RUN_SERVICE.read().expect("run service lock"))(cmd);
             let mut lines = Vec::new();
@@ -1000,6 +1083,17 @@ pub(crate) fn service_status_inner(
             } else {
                 let _ = writeln!(out, "{}", lines.join("\n"));
             }
+        }
+    }
+    if any_present {
+        let system = if system.is_empty() {
+            service_system()
+        } else {
+            system.to_string()
+        };
+        let note = linger_note(&system);
+        if !note.is_empty() {
+            let _ = writeln!(out, "{note}");
         }
     }
     if let Some(s) = s {
@@ -1325,6 +1419,130 @@ mod tests {
             panic!("hub unit: {data:?}");
         }
         let _ = set_run_service(old);
+    }
+
+    /// On Linux the units are `systemd --user` units, which stop when the user logs out unless
+    /// lingering is on. `hive service install` and `hive service status` ask loginctl and, only
+    /// when it answers `Linger=no`, say so in one line with the command to run. They never run
+    /// it: no `enable-linger`, no sudo. With lingering on, or with no loginctl at all (no
+    /// systemd), they say nothing about it and the install succeeds.
+    #[test]
+    fn a_linux_install_says_once_when_lingering_is_off_and_never_runs_sudo() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = SERVICE_TEST_LOCK.lock().unwrap();
+        let _env = hive_testutil::env_lock();
+        let user_home = tempfile::tempdir().unwrap();
+        let _home = hive_testutil::setenv("HOME", user_home.path());
+        let _user = hive_testutil::setenv("USER", "ada");
+        *crate::sign::SIGNING_SYSTEM.write().unwrap() = "linux".into();
+        let _signing = SigningSystemGuard;
+        struct SystemGuard(String);
+        impl Drop for SystemGuard {
+            fn drop(&mut self) {
+                set_service_system(&self.0);
+            }
+        }
+        let _system = SystemGuard(set_service_system("linux"));
+
+        // What the fake loginctl answers: Some(text) with exit 0, or None for "not installed".
+        let linger = std::sync::Arc::new(Mutex::new(None::<String>));
+        let calls = std::sync::Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let old = set_run_service(Box::new({
+            let linger = linger.clone();
+            let calls = calls.clone();
+            move |argv| {
+                calls.lock().unwrap().push(argv.clone());
+                if argv.first().map(String::as_str) == Some("loginctl") {
+                    return match linger.lock().unwrap().clone() {
+                        Some(text) => (0, text),
+                        None => (127, "No such file or directory (os error 2)".into()),
+                    };
+                }
+                (0, String::new())
+            }
+        }));
+        struct RunGuard(Option<Box<RunServiceFn>>);
+        impl Drop for RunGuard {
+            fn drop(&mut self) {
+                if let Some(f) = self.0.take() {
+                    let _ = set_run_service(f);
+                }
+            }
+        }
+        let _run = RunGuard(Some(old));
+
+        let install = |answer: Option<&str>| -> String {
+            *linger.lock().unwrap() = answer.map(str::to_string);
+            calls.lock().unwrap().clear();
+            let hive_home = tempfile::tempdir().unwrap();
+            let mut out = Vec::new();
+            let got = install_service(
+                &mut out,
+                &hive_home.path().display().to_string(),
+                ServiceInstallOptions::default(),
+            );
+            let got = match got {
+                Ok(got) => got,
+                Err(err) => panic!("install with loginctl {answer:?}: {err}"),
+            };
+            assert_eq!(got.kind, "systemd", "{}", got.output);
+            assert_eq!(got.output, String::from_utf8_lossy(&out));
+            for argv in calls.lock().unwrap().iter() {
+                let line = argv.join(" ");
+                assert!(
+                    argv[0] != "sudo" && !line.contains("enable-linger"),
+                    "the install ran {line:?}"
+                );
+            }
+            got.output
+        };
+
+        let off = install(Some("Linger=no\n"));
+        let said: Vec<&str> = off.lines().filter(|l| l.contains("lingering")).collect();
+        assert_eq!(said.len(), 1, "one line about lingering:\n{off}");
+        assert!(
+            said[0].contains("lingering is off for ada")
+                && said[0].contains("`loginctl enable-linger`")
+                && said[0].contains("`sudo loginctl enable-linger ada`")
+                && said[0].contains("log out"),
+            "{}",
+            said[0]
+        );
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|argv| argv.join(" ") == "loginctl show-user ada -p Linger"),
+            "asked loginctl: {:?}",
+            calls.lock().unwrap()
+        );
+
+        let on = install(Some("Linger=yes\n"));
+        assert!(!on.contains("linger"), "lingering on, yet:\n{on}");
+
+        let absent = install(None);
+        assert!(!absent.contains("linger"), "no loginctl, yet:\n{absent}");
+
+        // `hive service status` says the same while lingering is off, and nothing when it is on.
+        let status = |answer: &str| -> String {
+            *linger.lock().unwrap() = Some(answer.to_string());
+            let mut out = Vec::new();
+            service_status_inner(&mut out, None, "", "");
+            String::from_utf8_lossy(&out).to_string()
+        };
+        let off = status("Linger=no\n");
+        assert!(
+            off.contains("lingering is off for ada") && off.contains("loginctl enable-linger"),
+            "status with lingering off:\n{off}"
+        );
+        let on = status("Linger=yes\n");
+        assert!(!on.contains("linger"), "status with lingering on:\n{on}");
+
+        // Off Linux nothing is asked.
+        calls.lock().unwrap().clear();
+        assert_eq!(linger_note("darwin"), "");
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     /// A service keeps the PATH it was installed with. The caller's PATH

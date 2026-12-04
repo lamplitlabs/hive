@@ -43,6 +43,19 @@ port, `--no-hub` installs the runner alone, and `--dry-run` prints the files
 and writes nothing. Running the command again is safe: a service that did not
 change and is loaded is left running.
 
+On Linux, `systemd` stops your user's services when you log out (on a server,
+when your last SSH session ends) and starts them again only when you log in,
+unless lingering is on for your user. When it is off, `hive service install`
+and `hive service status` end with a line that says so. Turn it on yourself;
+Hive never runs it for you:
+
+```bash
+loginctl enable-linger                     # keep your services running after you log out, and start them at boot
+sudo loginctl enable-linger "$USER"        # where the system asks for sudo
+```
+
+On a Mac, or on a Linux machine without `loginctl`, there is nothing to do.
+
 ## 2. Update Hive
 
 ```bash
