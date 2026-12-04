@@ -188,12 +188,13 @@ export default function InstallPage() {
           <a href={repoFile("scripts/install.sh")} rel="noopener noreferrer">
             <code>scripts/install.sh</code>
           </a>{" "}
-          in the repository, and this site serves the same file, so you can read it before you run it. Three things you can change:
+          in the repository, and this site serves the same file, so you can read it before you run it. Four things you can change:
         </p>
         <CodeBlock
           code={[
             `${INSTALL.script} -s -- --version v0.1.16   # that release, not the latest`,
             `${INSTALL.script} -s -- --dir ~/bin         # another folder`,
+            `${INSTALL.script} -s -- --service         # also start the console for good`,
             "wget -qO- https://hivefleet.dev/install.sh | sh                            # a machine with wget and no curl",
           ].join("\n")}
         />

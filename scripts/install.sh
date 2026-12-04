@@ -4,6 +4,7 @@
 #
 #   curl -fsSL https://hivefleet.dev/install.sh | sh
 #   curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --hand
+#   curl -fsSL https://hivefleet.dev/install.sh | sh -s -- --service
 #
 # It takes one archive and the checksums file of a release from GitHub,
 # checks the archive's SHA-256 against that file, runs the program once to
@@ -11,6 +12,12 @@
 # hive in ~/.hive/bin, or with --hand hive-hand in ~/.hive-hand/bin. It
 # never asks for sudo and never edits a shell profile. Run it again to
 # upgrade. `sh install.sh --help` lists the options.
+#
+# With --service, and only then, it goes on once hive is in place: it makes
+# the store when there is none (`hive init --store-only`) and installs the
+# services that keep the daemon and the console running (`hive service
+# install`), each by the program's full path, and ends with the console's
+# address. A failure there leaves hive installed and names the line to run.
 #
 # docs/release.md says what a release carries. The names used here (the
 # archives, SHA256SUMS, the four targets, the glibc the Linux programs are
@@ -55,6 +62,10 @@ usage() {
   info "                  take work from your Hive, and not hive"
   info "  --version TAG   install the release TAG (v0.2.0) and not the latest one"
   info "  --dir DIR       install into DIR"
+  info "  --service       then make the store and install the services that keep"
+  info "                  the daemon and the console running (hive service"
+  info "                  install), so the console is ready at"
+  info "                  http://127.0.0.1:8765; not with --hand"
   info "  --help          print this"
   info ""
   info "Where the program goes when you give no --dir:"
@@ -68,6 +79,9 @@ usage() {
   info "  HIVE_INSTALL_OS, HIVE_INSTALL_ARCH"
   info "                      the system and the processor to install for, in place"
   info "                      of what uname says (the tests use them)"
+  info "  HIVE_INSTALL_CONSOLE"
+  info "                      the console address --service looks at and prints, in"
+  info "                      place of http://127.0.0.1:8765 (the tests use it)"
   info ""
   info "The download is checked against the release's SHA256SUMS before anything is"
   info "installed. Nothing runs with sudo and no shell profile is changed."
@@ -98,6 +112,9 @@ parse_args() {
     case "$1" in
       --hand)
         program=hive-hand
+        ;;
+      --service)
+        service=yes
         ;;
       --version)
         if [ $# -lt 2 ] || [ -z "$2" ]; then
@@ -587,7 +604,9 @@ report() {
   esac
   info ""
 
-  if [ "$program" = hive ]; then
+  if [ "$service" = yes ]; then
+    start_services
+  elif [ "$program" = hive ]; then
     info "$next start the console:"
     info ""
     info "  hive hub"
@@ -603,6 +622,125 @@ report() {
     info "To run agents this machine also needs hive itself and a model login:"
     info "run this installer once more without --hand, then hive harness login."
   fi
+}
+
+# The hive home the program will use: HIVE_HOME, else PULSE_HOME, else
+# ~/.hive, or ~/.pulse while an install from before the rename still lives
+# there. crates/hive-hand-core/src/transport.rs (hive_home and
+# default_home_in) decides it the same way.
+hive_home_dir() {
+  home_dir=${HIVE_HOME:-}
+  if [ -z "$home_dir" ]; then
+    home_dir=${PULSE_HOME:-}
+  fi
+  if [ -z "$home_dir" ]; then
+    current="${HOME:-}/.hive"
+    legacy="${HOME:-}/.pulse"
+    home_dir=$current
+    if [ -d "$legacy" ]; then
+      if [ ! -e "$current" ]; then
+        home_dir=$legacy
+      elif ! holds_store "$current" && holds_store "$legacy"; then
+        home_dir=$legacy
+      fi
+    fi
+  fi
+  case "$home_dir" in
+    "~" | "~/"*)
+      home_dir="${HOME:-}${home_dir#\~}"
+      ;;
+  esac
+  info "$home_dir"
+}
+
+holds_store() {
+  [ -e "$1/hive.sqlite" ] || [ -e "$1/pulse.sqlite" ]
+}
+
+# Whether anything answers HTTP at the console's address. Only asked, never
+# relied on: it decides one sentence.
+console_answers() {
+  case "$fetcher" in
+    curl)
+      code=$(curl -s -o /dev/null --max-time 3 -w '%{http_code}' "$console" 2> /dev/null) || true
+      [ -n "$code" ] && [ "$code" != 000 ]
+      ;;
+    wget)
+      # 8 is wget's "the server answered with an error": it answered.
+      wget -q -O /dev/null -T 3 "$console" > /dev/null 2>&1 && return 0
+      said=$?
+      [ "$said" -eq 8 ]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# say_output FILE: what a command printed, indented under the line that ran it.
+say_output() {
+  while IFS= read -r line || [ -n "$line" ]; do
+    info "  $line"
+  done < "$1"
+}
+
+warn_output() {
+  while IFS= read -r line || [ -n "$line" ]; do
+    warn "  $line"
+  done < "$1"
+}
+
+# --service: the store when there is none, then the services, each run by
+# the full path of the program just installed. Neither failing undoes the
+# install, which has happened: the run says what the command said and the
+# line to run by hand, and ends with status 0.
+start_services() {
+  store_home=$(hive_home_dir)
+  if [ -n "$store_home" ] && holds_store "$store_home"; then
+    info "There is a store already, in $store_home."
+  else
+    info "Making the store: $dest init --store-only"
+    if "$dest" init --store-only < /dev/null > "$tmp/init.out" 2>&1; then
+      say_output "$tmp/init.out"
+    else
+      warn "install.sh: hive is installed, but making its store failed. It said:"
+      warn_output "$tmp/init.out"
+      warn "Once that is fixed, run these two lines by hand:"
+      warn ""
+      warn "  $dest init --store-only"
+      warn "  $dest service install"
+      return 0
+    fi
+  fi
+
+  answered=no
+  if console_answers; then
+    answered=yes
+  fi
+
+  info "Installing the services: $dest service install"
+  if "$dest" service install < /dev/null > "$tmp/service.out" 2>&1; then
+    say_output "$tmp/service.out"
+  else
+    warn "install.sh: hive is installed, but installing its services failed. It said:"
+    warn_output "$tmp/service.out"
+    warn "Once that is fixed, run this line by hand:"
+    warn ""
+    warn "  $dest service install"
+    warn ""
+    warn "Until then, \`hive hub\` in a terminal starts the console at $console."
+    return 0
+  fi
+  info ""
+  if [ "$answered" = yes ]; then
+    info "A console already answered at $console before the services were installed:"
+    info "the services of an earlier install, which now run this hive, or a hive hub"
+    info "in a terminal. If it is a hive hub in a terminal, stop it there (Ctrl-C);"
+    info "the service's console takes the address once it is free."
+    info ""
+  fi
+  info "Hive's daemon and console run as services of your user now."
+  info "Open $console in your browser."
 }
 
 main() {
@@ -631,7 +769,14 @@ main() {
   program=hive
   version=${HIVE_VERSION:-}
   dir=""
+  service=no
+  fetcher=""
+  console=${HIVE_INSTALL_CONSOLE:-http://127.0.0.1:8765}
   parse_args "$@"
+
+  if [ "$service" = yes ] && [ "$program" = hive-hand ]; then
+    fail "--service cannot go with --hand: hive-hand runs no services. Nothing was installed."
+  fi
 
   if [ "$program" = hive ]; then
     kind=hive
