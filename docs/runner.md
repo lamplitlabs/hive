@@ -301,6 +301,17 @@ on disk, so the console you keep open is always the build the daemon runs, and
 neither dies with a terminal. Running `hive service install` again is safe: a
 unit whose file did not change and is loaded is left running.
 
+On Linux the units are `systemd --user` units, and systemd stops a user's
+services when that user's last session ends - an SSH logout on a server - and
+starts them again only at the next login, unless lingering is on for the user
+([loginctl](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)).
+So `hive service install` asks `loginctl show-user "$USER" -p Linger`, and
+when the answer is `Linger=no` it ends with one line that says so and names
+the command: `loginctl enable-linger`, or `sudo loginctl enable-linger USER`
+on systems that ask for it. Hive never runs either itself. `hive service
+status` repeats the line while lingering stays off. With lingering on, or on a
+machine without `loginctl` (no systemd), neither command says anything about it.
+
 A service keeps the `PATH` it was installed with, and every program the
 daemon and its runs start is found on it or not at all: `gh` for pull
 requests, the helper that reads a push key, the tools a project's recipe
