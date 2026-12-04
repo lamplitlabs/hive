@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks the Mac app end to end: the HiveKit tests, a release build, and a run
+# Checks the Mac app end to end: the package's tests (HiveKit, and the
+# window of Hive.dmg), a release build, and a run
 # of the built app against the console's mock (web/hub/mock/server.mjs) on a
 # free port. The run goes to Records through the Go menu and to Tasks with a
 # real mouse click on the sidebar (through AppKit's hit testing, so nothing

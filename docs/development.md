@@ -419,7 +419,7 @@ crates/hive-hub               the HTTP API and SSE the console uses; its build.r
 crates/hive-testutil          shared test helpers
 web/hub/                       the console (source, mock API; the static export out/ is built by cargo, not committed)
 web/site/                      hivefleet.dev: the landing page and the docs (Next.js static export, deployed to Vercel by .github/workflows/deploy-site.yml; not part of the binary)
-apps/macos/                    the Mac app: a Swift package (HiveKit decides, the AppKit shell shows), build.sh, check.sh
+apps/macos/                    the Mac app: a Swift package (HiveKit decides, the AppKit shell shows, DiskImageLayout lays out Hive.dmg's window), build.sh, check.sh
 docs/                          the reference, one file per part (the README's Documentation table lists them)
 docs/design/                   design notes for work an ADR still gates (computer-use.md: the desktop-control tool ADR-048 decides, not built; decision-model.md: the decide role ADR-072 decides, its first slice built)
 ```

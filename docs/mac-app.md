@@ -9,7 +9,9 @@ console with traffic lights rather than a browser around it.
 
 Each release carries the app as
 [`Hive.dmg`](https://github.com/lamplitlabs/hive/releases/latest/download/Hive.dmg):
-open the disk image, drag Hive onto Applications and open it. A Mac that has
+open the disk image, drag Hive onto Applications and open it
+([the window it opens](#the-disk-images-window) shows the two with an arrow
+between them). A Mac that has
 never had Hive needs nothing else ([First launch](#first-launch)). From a
 checkout, build it yourself:
 
@@ -338,10 +340,71 @@ another Mac needs a Developer ID Application certificate and notarization:
 profile> apps/macos/scripts/build.sh --dmg` signs with the hardened runtime,
 makes `Hive.dmg`, notarizes and staples it.
 
+### The disk image's window
+
+Opening `Hive.dmg` shows one small window: Hive on the left, the
+Applications folder on the right, and an arrow from the one to the other.
+Drag Hive along the arrow. The window is 660 by 400 points, in icon view,
+with no sidebar and no toolbar; the icons are 128 points and stay where they
+are put.
+
+`build.sh --dmg` makes it, on any Mac and on a runner with no screen:
+
+- **The layout.** Finder keeps a folder's window in the folder's `.DS_Store`:
+  the window's frame, the view, each icon's place and the picture behind
+  them. `dmglayout`, a small program of the same Swift package
+  (`Sources/DiskImageLayout`), writes that file into the folder the image is
+  made from, before `hdiutil` makes the image. Nothing is mounted and Finder
+  is not asked, so no window opens on the Mac that builds, and the same
+  layout always gives the same file. Finder finds the picture by the
+  volume's name and the picture's name at the volume's root, which is why
+  the file can be written before the image exists: the record that points
+  at the picture carries no file number and no date. Some tools write a
+  bookmark beside that record. This one writes none: images that carried
+  one opened without their picture on macOS 26.2 (dmgbuild's issue 273),
+  and Finder follows the record without it.
+- **The picture.** `Resources/DiskImage.svg`, drawn by `scripts/brand.py`
+  as the icon is: the console's light paper, the honeycomb in two corners,
+  and the arrow in the brand's three colours. `build.sh` renders it with
+  `sips` at the window's size and at twice that for a Retina screen, and
+  `tiffutil` puts the two into `.background.tiff` at the volume's root. It
+  is light on purpose: over a picture Finder writes the names under the
+  icons in dark ink, also on a Mac in the dark appearance (measured on
+  macOS 27.0: 1.1 to 1 on a navy as dark as the icon's field, 14 to 1 on
+  this paper).
+- **Where the icons sit.** `DiskImageLayout.hiveApp` and `hiveApplications`
+  (180 and 480 points across, 168 down), and `DMG_APP` and
+  `DMG_APPLICATIONS` in `scripts/brand.py`, which places the arrow between
+  them. Change both, run `python3 scripts/brand.py`, and the test
+  `thePictureIsDrawnForThePlacesFinderIsGiven` says whether they agree.
+
+Two hidden files make the window, `.DS_Store` and `.background.tiff`. A
+Finder set to show hidden files shows them too, so they are given places
+below the window's lower edge. When `sips`
+cannot draw the picture, `build.sh` says so and the image keeps its two
+icons in place on Finder's own background; a release refuses such an image
+(below).
+
+`DiskImageLayoutTests` read the file back with a reader of their own and with
+Foundation's: the blocks do not overlap, the records come in the order
+Finder looks them up in, the record that points at the picture is byte for
+byte one Finder followed, and the layout comes out of `hdiutil create` as it
+went in. `dmglayout --check FOLDER` says whether a folder, or a mounted
+image, carries exactly this layout; `release.sh` runs it on the image it
+hands over with `--need-picture`. What no test here does is look at the
+window: after a change to the picture or the places, open the built
+`apps/macos/build/Hive.dmg` and look. Screen captures of the window on
+macOS 27.0, in the dark appearance, show the picture with the names in dark
+ink; no other macOS has been tried. A Finder that does not find the picture
+still puts the two icons in their places, on its own background. Finder
+goes by the volume's name alone: while another volume named Hive is open
+and holds a `.background.tiff`, the window shows that volume's picture.
+
 `apps/macos/scripts/check.sh` is the app's check: the HiveKit tests (reading
 the setup, the hub's output and exits, the link policy, launchd's answers,
 and the connection itself against a fake launchd, port and clock - restart
-windows, a handover, a console that keeps stopping, quitting), a release
+windows, a handover, a console that keeps stopping, quitting) and those of
+[the disk image's window](#the-disk-images-window), a release
 build, and a run of the built app against the mock console that goes to Tasks,
 loses the console in the middle of a reload and has to come back on its own,
 then clicks a web link that must open in the browser panel beside the console

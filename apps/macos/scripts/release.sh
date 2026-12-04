@@ -18,7 +18,9 @@
 # (lipo), and stops unless hive prints exactly the tag from `hive version`:
 # an app must not carry the hive of another release. Then it runs
 # build.sh --universal --dmg with the tag's version, opens the disk image it
-# made and checks the app inside, which is what a person gets: hive and
+# made and checks what a person gets. The window the image opens is laid
+# out, picture included (dmglayout --check --need-picture; docs/mac-app.md
+# "The disk image's window"). The app inside: hive and
 # hive-hand are in Contents/Helpers, they and the app each hold arm64 and
 # x86_64, the icon and the console's fonts are there, the signature is
 # whole, the app says the tag's version and its hive still says the tag.
@@ -253,6 +255,14 @@ mount="$work/image"
 app="$mount/Hive.app"
 [ -d "$app" ] || fail "Hive.dmg holds no Hive.app"
 [ -L "$mount/Applications" ] || fail "Hive.dmg holds no link to Applications to drag the app onto"
+# The window a person sees first: the app, an arrow, Applications
+# (docs/mac-app.md "The disk image's window"). build.sh carries on without
+# the picture when sips cannot draw it; a release has it, and the layout
+# Finder reads is byte for byte the one dmglayout writes.
+[ -x "$here/build/dmglayout" ] || fail "build.sh left no dmglayout in $here/build to check the image's window with"
+laid=$("$here/build/dmglayout" --check --need-picture "$mount") \
+  || fail "the window of Hive.dmg is not laid out (dmglayout said why, above), so Finder would show the app and Applications wherever it puts them. When the picture is what is missing, Resources/DiskImage.svg could not be drawn on this macOS, as build.sh said above: build it on a newer macOS."
+say "the window is $laid"
 for inside in Contents/MacOS/Hive Contents/Helpers/hive Contents/Helpers/hive-hand; do
   [ -f "$app/$inside" ] && [ -x "$app/$inside" ] || fail "the app in Hive.dmg has no $inside"
   holds_both "$app/$inside" || fail "$inside in the app holds '$(lipo -archs "$app/$inside" 2> /dev/null || true)', not arm64 and x86_64"
