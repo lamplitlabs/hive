@@ -167,6 +167,34 @@ rel_app="$work/www/app-releases"
   cp SHA256SUMS "$rel/latest/download/SHA256SUMS"
 )
 
+# v9.0.0: a hive that also knows the two commands --service runs. It notes
+# each of them in $HOME/calls, as "PATH-IT-RAN-AS ARGS", and `init` makes the
+# store where hive would (HIVE_HOME, else ~/.hive). `service install` fails
+# when $HOME/service-fails exists, saying what launchd says then.
+service_stub='case "$1" in
+  init)
+    echo "$0 $*" >> "$HOME/calls"
+    home=${HIVE_HOME:-$HOME/.hive}
+    mkdir -p "$home" && : > "$home/hive.sqlite" && echo "store: $home/hive.sqlite"
+    ;;
+  service)
+    echo "$0 $*" >> "$HOME/calls"
+    if [ -e "$HOME/service-fails" ]; then
+      echo "Bootstrap failed: 5: Input/output error" >&2
+      exit 1
+    fi
+    echo "hub launchd service file: $HOME/Library/LaunchAgents/hive.hub.plist"
+    ;;
+  *)
+    echo "hive v9.0.0"
+    ;;
+esac'
+for each in "$mac" "$linux"; do
+  make_archive v9.0.0 hive hive "$each" "$service_stub"
+  make_archive v9.0.0 hand hive-hand "$each" "echo \"hive-hand v9.0.0 $each\""
+done
+write_sums v9.0.0
+
 # ---- stand-ins for what a Linux says about its C library -------------------
 
 # fake_libc DIR GLIBC_VERSION LONG_BIT LDD_BODY: a getconf and an ldd in DIR.
@@ -230,6 +258,10 @@ begin() {
   t_version=""
   t_dir=""
   t_hand_dir=""
+  t_hive_home=""
+  # Port 1: nothing answers there, so no console is running unless a case
+  # says one is.
+  t_console="http://127.0.0.1:1/"
   t_umask=022
 }
 
@@ -284,6 +316,8 @@ clean_env() {
     ${t_version:+"HIVE_VERSION=$t_version"} \
     ${t_dir:+"HIVE_INSTALL_DIR=$t_dir"} \
     ${t_hand_dir:+"HIVE_HAND_INSTALL_DIR=$t_hand_dir"} \
+    ${t_hive_home:+"HIVE_HOME=$t_hive_home"} \
+    ${t_console:+"HIVE_INSTALL_CONSOLE=$t_console"} \
     "$@"
 }
 
@@ -883,10 +917,125 @@ want_status 0
 want_out "--hand"
 want_out "--version TAG"
 want_out "--dir DIR"
+want_out "--service"
 want_out "HIVE_RELEASE_BASE"
 want_quiet_err
 want_empty "$t_home"
 finish
+
+# want_calls TEXT: the stub hive was asked for exactly these commands, one a
+# line, in this order.
+want_calls() {
+  said=""
+  if [ -f "$t_home/calls" ]; then
+    said=$(cat "$t_home/calls")
+  fi
+  if [ "$said" != "$1" ]; then
+    wrong "hive was asked for [$said], not [$1]"
+  fi
+}
+
+begin "--service makes the store, then installs the services, by full path, and gives the address"
+t_version=v9.0.0
+run_installer --service
+want_status 0
+want_runs "$t_home/.hive/bin/hive" "hive v9.0.0"
+want_calls "$t_home/.hive/bin/hive init --store-only
+$t_home/.hive/bin/hive service install"
+if [ ! -f "$t_home/.hive/hive.sqlite" ]; then
+  wrong "there is no store at $t_home/.hive/hive.sqlite"
+fi
+want_out "store: $t_home/.hive/hive.sqlite"
+want_out "hub launchd service file:"
+want_out "Open $t_console in your browser."
+want_out "export PATH=\"\$HOME/.hive/bin:\$PATH\""
+want_no_out "hive hub"
+want_no_out "already answered"
+want_quiet_err
+finish
+
+begin "without --service it neither makes a store nor installs services"
+t_version=v9.0.0
+run_installer
+want_status 0
+want_calls ""
+want_only "$t_home" .hive/bin/hive
+want_out "hive hub"
+want_no_out "service install"
+finish
+
+begin "--service with --hand is refused and installs nothing"
+t_version=v9.0.0
+run_installer --hand --service
+want_status 1
+want_err "--service cannot go with --hand"
+want_no_out "Installed"
+want_empty "$t_home"
+run_installer --service --hand
+want_status 1
+want_err "--service cannot go with --hand"
+want_empty "$t_home"
+finish
+
+begin "a store that is there already is not made again"
+t_version=v9.0.0
+mkdir -p "$t_home/.hive"
+echo "the owner's store" > "$t_home/.hive/hive.sqlite"
+run_installer --service
+want_status 0
+want_calls "$t_home/.hive/bin/hive service install"
+want_out "There is a store already, in $t_home/.hive."
+if [ "$(cat "$t_home/.hive/hive.sqlite")" != "the owner's store" ]; then
+  wrong "the store that was there was changed"
+fi
+want_quiet_err
+finish
+
+begin "--service makes the store in HIVE_HOME when that is set"
+t_version=v9.0.0
+t_hive_home="$t_home/elsewhere"
+run_installer --service
+want_status 0
+want_calls "$t_home/.hive/bin/hive init --store-only
+$t_home/.hive/bin/hive service install"
+if [ ! -f "$t_home/elsewhere/hive.sqlite" ]; then
+  wrong "there is no store at $t_home/elsewhere/hive.sqlite"
+fi
+run_installer --service
+want_status 0
+want_calls "$t_home/.hive/bin/hive init --store-only
+$t_home/.hive/bin/hive service install
+$t_home/.hive/bin/hive service install"
+finish
+
+begin "a failing hive service install leaves hive installed, says why and the line to run"
+t_version=v9.0.0
+: > "$t_home/service-fails"
+run_installer --service
+want_status 0
+want_runs "$t_home/.hive/bin/hive" "hive v9.0.0"
+want_out "Installed hive v9.0.0 at $t_home/.hive/bin/hive"
+want_err "installing its services failed"
+want_err "Bootstrap failed: 5: Input/output error"
+want_err "  $t_home/.hive/bin/hive service install"
+want_no_out "Open $t_console"
+finish
+
+begin "a console that answers already does not fail --service; it is named"
+if ! start_server; then
+  skip "no python3 to answer as a console"
+else
+  t_version=v9.0.0
+  t_console="$http_base/"
+  run_installer --service
+  want_status 0
+  want_calls "$t_home/.hive/bin/hive init --store-only
+$t_home/.hive/bin/hive service install"
+  want_out "A console already answered at $t_console"
+  want_out "Open $t_console in your browser."
+  want_quiet_err
+  finish
+fi
 
 begin "a directory where the program should go is refused and left alone"
 mkdir -p "$t_home/.hive/bin/hive"
