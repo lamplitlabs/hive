@@ -42,7 +42,7 @@ the list of keyboard shortcuts (press `?`).
 
 ## Sessions first
 
-![Sessions: Welcome back, a box to tell an agent what you need with Start and Options, then Needs you: the seven decisions only you can make, folded behind Review, and the tasks waiting on you](images/console-sessions.webp)
+![Sessions: Welcome back, a box to tell an agent what you need with Start and Options, then Needs you: the seven decisions only you can make, folded behind Review, and the sessions waiting on you: two that asked you, one that needs a yes and one with a merge conflict](images/console-sessions.webp)
 
 The console opens on **Sessions**, with a greeting and one box: what
 should your agents work on? Type it, pick the project and press **Start**;
@@ -184,11 +184,11 @@ over 7, 30 or 90 days.
 
 ## Settings
 
-![The Settings page: General, Appearance, Harness and Secrets on the left with Advanced folded under them, and your name and whether you are here or away](images/console-settings.webp)
+![The Settings page: General, Appearance, Harness, Secrets and Computer use on the left with Advanced folded under them, and your name and whether you are here or away](images/console-settings.webp)
 
 **Settings** is in your row at the foot of the sidebar. It shows one
-section at a time: **General**, **Appearance**, **Harness** and
-**Secrets**, then, folded under **Advanced**, **Limits**, **Machines**,
+section at a time: **General**, **Appearance**, **Harness**,
+**Secrets** and **Computer use**, then, folded under **Advanced**, **Limits**, **Machines**,
 **Git**, **Self-improvement**, **This machine**, **Provider addresses** and
 **Other**. The search box finds a setting by its name, by what it does or
 by its key, in every section.
