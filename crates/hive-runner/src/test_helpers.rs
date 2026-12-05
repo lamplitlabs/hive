@@ -161,6 +161,13 @@ pub(crate) fn new_store() -> TestStore {
     });
     let _ = s.set_setting(util::HUMAN_AGENT, "evolve.heldout", "owner");
     let _ = s.set_setting(util::HUMAN_AGENT, "daemon.self_update", "off");
+    // No test looks for a Hive release by itself: the setting names Hive's
+    // own releases by default, and the tests of the look set it themselves.
+    let _ = s.set_setting(
+        util::HUMAN_AGENT,
+        hive_cli::update::LATEST_URL_SETTING,
+        "off",
+    );
     let _ = s.set_setting(util::HUMAN_AGENT, "lead.idle_hours", "0");
     let _ = s.set_setting(util::HUMAN_AGENT, "lead.research_minutes", "0");
     let _ = s.set_setting(util::HUMAN_AGENT, "lead.idle_factor", "1");

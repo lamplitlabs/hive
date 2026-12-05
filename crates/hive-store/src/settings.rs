@@ -259,7 +259,7 @@ pub static EVOLVE_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new
     }
 });
 pub static DAEMON_SETTINGS: LazyLock<BTreeMap<String, String>> = LazyLock::new(
-    || map! {"verify.lock"=>"off","daemon.self_update"=>"on","brain.code"=>"clone","executor.transport"=>"local","daemon.self_update_retry_minutes"=>"60","daemon.self_update_settle_minutes"=>"60","daemon.self_update_lane_minutes"=>"30","daemon.recover"=>"on","daemon.recover_limit"=>"3","daemon.recover_days"=>"7","daemon.min_free_mb"=>"10240","daemon.setup_mb"=>"1024","daemon.unfit_reprobe_minutes"=>"60","daemon.sweep"=>"on","daemon.sweep_grace_minutes"=>"30","daemon.sweep_branch_days"=>"7","daemon.chat_worktree_keep_days"=>"3","daemon.sweep_keep_days"=>"30","daemon.transcript_keep_days"=>"14","daemon.artifact_keep_days"=>"30","daemon.sweep_runners"=>"","daemon.runner_keep_days"=>"30","daemon.log_keep_days"=>"14","daemon.log_max_mb"=>"32","daemon.vacuum_free_mb"=>"256","daemon.archive_days"=>"90","daemon.build_cache"=>"on","daemon.build_cache_keep_days"=>"7","landing.push"=>"off","landing.auto_stash"=>"on","landing.ui_report"=>"require","landing.base_red_retry_minutes"=>"10","landing.setup_repair"=>"on","landing.merge_check"=>"on","hygiene.cargo_target"=>"on","hygiene.cargo_target_hours"=>"24","landing.verify_memo"=>"on","landing.verify_memo_hours"=>"24","push.credential"=>"","git.github_app.app_id"=>"","git.github_app.installation_id"=>"","git.github_app.private_key_ref"=>"","heartbeat.dead_after"=>"300","board.stale_days"=>"7","daemon.planner_cache_ttl_seconds"=>"600","daemon.restart_drain_minutes"=>"30","daemon.restart_max_minutes"=>"90","daemon.restart_remote_minutes"=>"10","daemon.restart_hold"=>"on","daemon.hold_seconds"=>"120","daemon.pass_seconds"=>"60","daemon.stage_budget_seconds"=>"60","daemon.nice"=>"5","daemon.build_jobs"=>"0","daemon.keep_awake"=>"off","dependencies.security_updates"=>"on","dependencies.min_release_age_days"=>"3","dependencies.alert_check_minutes"=>"60","dependencies.major_updates"=>"ask","pipeline.watch"=>"fix","pipeline.wait_hours"=>"3","review.merge"=>"auto","review.max_files"=>"20","review.max_lines"=>"600","review.merge_wait_tries"=>"5","review.merge_wait_hours"=>"6","review.rerun_cmd"=>"cargo test --workspace -- --exact {test}","machine.labels"=>"","machine.reserve"=>"off","backup.to"=>"","update.latest_url"=>"","hub.allow_remote"=>"","hub.hosts"=>"","update.channel"=>"auto","backup.every_hours"=>"24","backup.keep"=>"14","backup.subscription"=>"",},
+    || map! {"verify.lock"=>"off","daemon.self_update"=>"on","brain.code"=>"clone","executor.transport"=>"local","daemon.self_update_retry_minutes"=>"60","daemon.self_update_settle_minutes"=>"60","daemon.self_update_lane_minutes"=>"30","daemon.recover"=>"on","daemon.recover_limit"=>"3","daemon.recover_days"=>"7","daemon.min_free_mb"=>"10240","daemon.setup_mb"=>"1024","daemon.unfit_reprobe_minutes"=>"60","daemon.sweep"=>"on","daemon.sweep_grace_minutes"=>"30","daemon.sweep_branch_days"=>"7","daemon.chat_worktree_keep_days"=>"3","daemon.sweep_keep_days"=>"30","daemon.transcript_keep_days"=>"14","daemon.artifact_keep_days"=>"30","daemon.sweep_runners"=>"","daemon.runner_keep_days"=>"30","daemon.log_keep_days"=>"14","daemon.log_max_mb"=>"32","daemon.vacuum_free_mb"=>"256","daemon.archive_days"=>"90","daemon.build_cache"=>"on","daemon.build_cache_keep_days"=>"7","landing.push"=>"off","landing.auto_stash"=>"on","landing.ui_report"=>"require","landing.base_red_retry_minutes"=>"10","landing.setup_repair"=>"on","landing.merge_check"=>"on","hygiene.cargo_target"=>"on","hygiene.cargo_target_hours"=>"24","landing.verify_memo"=>"on","landing.verify_memo_hours"=>"24","push.credential"=>"","git.github_app.app_id"=>"","git.github_app.installation_id"=>"","git.github_app.private_key_ref"=>"","heartbeat.dead_after"=>"300","board.stale_days"=>"7","daemon.planner_cache_ttl_seconds"=>"600","daemon.restart_drain_minutes"=>"30","daemon.restart_max_minutes"=>"90","daemon.restart_remote_minutes"=>"10","daemon.restart_hold"=>"on","daemon.hold_seconds"=>"120","daemon.pass_seconds"=>"60","daemon.stage_budget_seconds"=>"60","daemon.nice"=>"5","daemon.build_jobs"=>"0","daemon.keep_awake"=>"off","dependencies.security_updates"=>"on","dependencies.min_release_age_days"=>"3","dependencies.alert_check_minutes"=>"60","dependencies.major_updates"=>"ask","pipeline.watch"=>"fix","pipeline.wait_hours"=>"3","review.merge"=>"auto","review.max_files"=>"20","review.max_lines"=>"600","review.merge_wait_tries"=>"5","review.merge_wait_hours"=>"6","review.rerun_cmd"=>"cargo test --workspace -- --exact {test}","machine.labels"=>"","machine.reserve"=>"off","backup.to"=>"","update.latest_url"=>"https://api.github.com/repos/lamplitlabs/hive/releases/latest","hub.allow_remote"=>"","hub.hosts"=>"","update.channel"=>"auto","backup.every_hours"=>"24","backup.keep"=>"14","backup.subscription"=>"",},
 );
 pub static DAEMON_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|| {
     rules! {
@@ -332,7 +332,7 @@ pub static DAEMON_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new
         "update.channel"=>("choice",None,["auto","source","release"],None,"how this machine gets a newer Hive. source: the daemon rebuilds hive from the brain project's checkout after a landing (daemon.self_update); release: hive update downloads the published release named by update.latest_url, checks it against the release's SHA256SUMS and installs it, every command says once per release that one is out, and the daemon never rebuilds from source. auto (the default): source when a brain project is registered and cargo is on PATH, release otherwise"),
         "hub.allow_remote"=>("text",None,[],None,"the origin of a front you run yourself (https://team.example.com) the console may be reached through from anywhere; Hive ships no front (ADR-071): hive hub --front-port N then opens a second 127.0.0.1 listener for the front's relay, every read through it needs this setting and every write through it is refused unless it carries a passkey signature of a registered member (/api/v1/members, GET /api/v1/nonce) that the brain verifies itself, so the front cannot forge one. It counts only when the owner set it, never an agent. Empty (the default): nothing is served to the front and the console stays 127.0.0.1-only"),
         "hub.hosts"=>("text",None,[],None,"extra host names the console answers to, comma-separated (for example hive.example.com, when a proxy of yours forwards that name to 127.0.0.1); empty: localhost and IP addresses only. The console refuses every other Host header, so a web page that points a name of its own at 127.0.0.1 (DNS rebinding) cannot reach it; the routes a hand calls are exempt. Counts only when the owner set it"),
-        "update.latest_url"=>("text",None,[],None,"where the daemon looks, at most once a day, for the latest Hive release: an http(s) URL answering JSON - a GitHub releases/latest URL (https://api.github.com/repos/OWNER/REPO/releases/latest), a GitHub releases list, or {\"version\": \"v1.2.3\", \"url\": \"https://...\"}. When it names a version newer than the running one, hive version and the console say so with the release link. The check downloads and installs nothing; hive update installs the release (update.channel, docs/release.md). Empty (the default): no check and no network by itself; only hive update, when you run it yourself, then looks at Hive's own releases (https://api.github.com/repos/lamplitlabs/hive/releases/latest) for that one run, and says so first"),
+        "update.latest_url"=>("text",None,[],None,"where Hive looks for its latest release, when it starts and once an hour after that: an http(s) URL answering JSON - a GitHub releases/latest URL (https://api.github.com/repos/OWNER/REPO/releases/latest), a GitHub releases list, or {\"version\": \"v1.2.3\", \"url\": \"https://...\"}. The default is Hive's own releases on GitHub. When it names a version newer than the running one, hive version and the console say so with the release link, and the console offers to install it and restart (update.channel, docs/release.md). The look downloads and installs nothing and sends nothing about you. off (or empty): Hive never looks by itself; only hive update, when you run it yourself, then looks at Hive's own releases (https://api.github.com/repos/lamplitlabs/hive/releases/latest) for that one run, and says so first"),
         "daemon.nice"=>("count",Some(0),[],None,"nice level the daemon's own process runs at from startup (setpriority), under the owner's foreground work at 0 and over its job children at 10, so planning, sweeps and landing passes yield to what the owner is doing while the loop still comes before the fleet's builds; 0 leaves the level the service started it at"),
         "daemon.build_jobs"=>("count",Some(0),[],None,"parallel compile jobs a build the daemon causes may use: exported as CARGO_BUILD_JOBS to its job children, their pre-commit verification and the landing verification when the environment does not set it, and passed as -j to the self-update build; 0 is half the physical cores, so no single build takes the whole machine"),
         "daemon.keep_awake"=>("choice",None,["off","on","always"],None,"on: while the daemon runs and the machine is plugged in it holds this machine awake the way Copilot CLI's keep-alive does (macOS: caffeinate -d -i -s, so the display stays on and the screen saver stays off too; Linux: systemd-inhibit), so overnight runs are not lost to sleep, and the console shifts to its awake theme; on battery a Mac holds nothing until the charger is back. always: holds on battery too, display included. off: the machine sleeps as its power settings say. A paused or stopped daemon holds nothing, and closing a laptop's lid still sleeps a Mac without an external display. Each tick the daemon also notices when the machine slept anyway (the wall clock jumped while the loop waited) and says for how long"),
@@ -862,15 +862,17 @@ pub fn validate_setting(name: &str, value: &str) -> Result<String> {
     }
     if name == "update.latest_url" {
         let url = text.to_string();
-        if url.is_empty() {
-            return Ok(url);
+        // Off is a value of its own: an empty row would read as "not set",
+        // and not set now means Hive's own releases.
+        if url.is_empty() || url.eq_ignore_ascii_case("off") {
+            return Ok("off".into());
         }
         if !(url.starts_with("https://") || url.starts_with("http://"))
             || url.len() <= "https://".len()
             || url.chars().any(|c| c.is_whitespace() || c.is_control())
         {
             return Err(input_err(format!(
-                "update.latest_url takes an http(s) URL that answers JSON, such as https://api.github.com/repos/OWNER/REPO/releases/latest, or empty for no check; not {}",
+                "update.latest_url takes an http(s) URL that answers JSON, such as https://api.github.com/repos/OWNER/REPO/releases/latest, or off for no look; not {}",
                 py_repr(text)
             )));
         }
@@ -2581,11 +2583,36 @@ mod go_settings_tests {
     }
 
     #[test]
-    fn update_latest_url_is_off_by_default_and_takes_a_web_url() {
+    fn update_latest_url_names_hives_releases_by_default_and_takes_off_or_a_web_url() {
         let _serial = crate::test_helpers::serial();
-        assert_eq!(DAEMON_SETTINGS["update.latest_url"], "");
+        assert_eq!(
+            DAEMON_SETTINGS["update.latest_url"],
+            "https://api.github.com/repos/lamplitlabs/hive/releases/latest"
+        );
         assert!(daemon_setting_names().contains(&"update.latest_url".to_string()));
-        assert_eq!(validate_setting("update.latest_url", "  ").unwrap(), "");
+        // The default passes its own rule, and a store nobody set reads it.
+        assert_eq!(
+            validate_setting("update.latest_url", &DAEMON_SETTINGS["update.latest_url"]).unwrap(),
+            DAEMON_SETTINGS["update.latest_url"]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(Options {
+            home: dir.path().display().to_string(),
+            create: true,
+            now: "2026-09-06T10:00:00Z".into(),
+            ..Options::default()
+        })
+        .unwrap();
+        assert_eq!(
+            s.setting("update.latest_url", ""),
+            DAEMON_SETTINGS["update.latest_url"]
+        );
+        // Off is said in one word; an emptied field means the same.
+        for off in ["off", " OFF ", "  ", ""] {
+            assert_eq!(validate_setting("update.latest_url", off).unwrap(), "off");
+        }
+        s.set_setting("human", "update.latest_url", "").unwrap();
+        assert_eq!(s.setting("update.latest_url", ""), "off");
         let gh = "https://api.github.com/repos/lamplitlabs/hive/releases/latest";
         assert_eq!(
             validate_setting("update.latest_url", &format!(" {gh} ")).unwrap(),

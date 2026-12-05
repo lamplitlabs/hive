@@ -466,14 +466,16 @@ impl DaemonMaintenance {
                             }));
                         }
                         if !cancel.is_cancelled() && crate::run::runner_stopped(&s).is_empty() {
-                            // At most once a day, whether a newer Hive
-                            // release exists (update.latest_url, off when
-                            // empty; update_check.rs).
+                            // Whether a newer Hive release exists: at
+                            // this daemon's first pass and once an hour
+                            // after it (update.latest_url, Hive's own
+                            // releases unless off; update_check.rs).
                             lines.extend(b.once("update check", || {
                                 crate::update_check::tend_update_check(
                                     &s,
                                     &s.now(),
                                     &hive_cli::version(),
+                                    &crate::daemon::started_at(),
                                 )
                             }));
                         }

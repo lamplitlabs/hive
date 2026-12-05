@@ -1391,10 +1391,10 @@ Flags:
 
 ### update
 
-Install the newer Hive release update.latest_url names, or Hive's own latest release while that setting is empty (checksum-verified); --check only says whether one exists. A hive that a package manager such as Homebrew installed is left to it: the command names that manager's upgrade command.
+Install the newer Hive release update.latest_url names - Hive's own releases unless you changed it, and also while it is off (checksum-verified); --check only says whether one exists. A hive that a package manager such as Homebrew installed is left to it: the command names that manager's upgrade command.
 
 ```text
-hive update  install the newer Hive release update.latest_url names, or Hive's own latest release while that setting is empty (checksum-verified); --check only says whether one exists. A hive that a package manager such as Homebrew installed is left to it: the command names that manager's upgrade command
+hive update  install the newer Hive release update.latest_url names - Hive's own releases unless you changed it, and also while it is off (checksum-verified); --check only says whether one exists. A hive that a package manager such as Homebrew installed is left to it: the command names that manager's upgrade command
 
 Usage: hive update [--check] [--json]
 

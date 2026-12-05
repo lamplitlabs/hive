@@ -252,9 +252,10 @@ impl Handler {
         );
     }
 
-    /// `GET /api/v1/update`: what the daemon's daily update check last
-    /// found (TASK-087), compared with this console's own build. `enabled`
-    /// is false while `update.latest_url` is empty; `newer` is true only
+    /// `GET /api/v1/update`: what the last look for a release found
+    /// (TASK-087; the runner and this console each look when they start and
+    /// once an hour), compared with this console's own build. `enabled` is
+    /// false while `update.latest_url` is off; `newer` is true only
     /// when the release it named outranks the running version, and `notice`
     /// is then the line `hive version` prints. `channel` is where a newer
     /// Hive comes from here (`update.channel`, `auto` resolved);
@@ -265,13 +266,14 @@ impl Handler {
     /// package manager installed this program (`hive_cli::managed`),
     /// `managed_by` names it, `can_install` is false and `install_command`
     /// is that manager's upgrade command; both are empty everywhere else.
+    /// `service` says whether this console is the service's own, which
+    /// restarts itself on a new program; one started by hand does not.
     pub(crate) fn update_status(&self) -> JsonMap {
         let running = hive_cli::version();
-        let enabled = self.store.as_ref().is_some_and(|s| {
-            !s.setting(hive_cli::update::LATEST_URL_SETTING, "")
-                .trim()
-                .is_empty()
-        });
+        let enabled = self
+            .store
+            .as_ref()
+            .is_some_and(|s| !hive_cli::update::release_source(s).is_empty());
         let st = self
             .store
             .as_deref()
@@ -313,6 +315,7 @@ impl Handler {
                 json!(managed.as_ref().map(|m| m.owner()).unwrap_or_default()),
             ),
             ("enabled", json!(enabled)),
+            ("service", json!(self.service)),
             ("running", json!(running)),
             ("latest", json!(st.latest)),
             ("url", json!(st.url)),
@@ -334,13 +337,15 @@ impl Handler {
         self.respond(w, json!(self.update_status()), String::new());
     }
 
-    /// `POST /api/v1/update/apply` (TASK-093): the banner's "Update now".
-    /// Installs the release `update.latest_url` names the way `hive update`
-    /// does (checksum-verified, signed, smoke-tested), on a thread of its
-    /// own; answers 202 with the update status, whose `apply` says
-    /// `installing` and later how it ended. 409 while `update.channel`
-    /// resolves to source (the daemon builds from the brain's checkout),
-    /// while no release source is set, or while an install already runs.
+    /// `POST /api/v1/update/apply` (TASK-093): the banner's "Update and
+    /// restart". Installs the release `update.latest_url` names the way
+    /// `hive update` does (checksum-verified, signed, smoke-tested), on a
+    /// thread of its own; answers 202 with the update status, whose `apply`
+    /// says `installing` and later how it ended. Once the release is in
+    /// place Hive restarts on it at once ([`Handler::restart_after_install`]).
+    /// 409 while `update.channel` resolves to source (the daemon builds from
+    /// the brain's checkout), while the look is off, or while an install
+    /// already runs.
     pub(crate) fn addition_update_apply(
         &self,
         w: &mut crate::httpx::ResponseWriter,
@@ -371,7 +376,10 @@ impl Handler {
             return;
         };
         match start_apply(store, hive_store::HUMAN_AGENT, apply_target()) {
-            Ok(_running) => crate::server::write_json(w, 202, json!(self.update_status())),
+            Ok(running) => {
+                self.restart_after_install(running);
+                crate::server::write_json(w, 202, json!(self.update_status()))
+            }
             Err(refusal) => {
                 let (status, hint) = match refusal {
                     ApplyRefusal::SourceChannel => (
@@ -380,7 +388,7 @@ impl Handler {
                     ),
                     ApplyRefusal::NoSource => (
                         409,
-                        "Set update.latest_url to the release document, e.g. https://api.github.com/repos/OWNER/REPO/releases/latest",
+                        "Turn the look on again: hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest",
                     ),
                     ApplyRefusal::Busy => (409, "Wait for the install running to end."),
                     ApplyRefusal::NoTarget => (409, "Build hive from source on this machine."),
@@ -398,6 +406,60 @@ impl Handler {
         }
     }
 
+    /// The owner pressed Update: once the release is in place, Hive goes
+    /// onto it at once instead of waiting for the work to end. The runner
+    /// is asked to restart now, as the console's Restart with "hold them
+    /// now" asks it: each run in flight saves where it is and carries on
+    /// under the new runner, and what cannot hold in `daemon.hold_seconds`
+    /// is stopped and returns to the queue. The service's own console then
+    /// goes too, a moment later so the page still reads that the release is
+    /// in; the sessions it stops carry on under the next console. An
+    /// install that failed, or found nothing newer, restarts nothing.
+    fn restart_after_install(
+        &self,
+        running: std::thread::JoinHandle<hive_runner::release_update::ApplyState>,
+    ) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let changed = self.binary_changed.clone();
+        let go = self.restart_now.clone().filter(|_| self.service);
+        let spawned = std::thread::Builder::new()
+            .name("hub-update-restart".into())
+            .spawn(move || {
+                let Ok(st) = running.join() else {
+                    return;
+                };
+                if st.state != "installed" {
+                    return;
+                }
+                let detail = json!({
+                    "from": "update",
+                    "release": st.latest,
+                    "hub_pid": std::process::id(),
+                    "now": true,
+                });
+                let asked =
+                    hive_runner::daemon::ask_restart(&store, hive_store::HUMAN_AGENT, detail)
+                        .is_ok();
+                hive_runner::release_update::note_restart(
+                    &store,
+                    if asked { "asked" } else { "failed" },
+                );
+                let Some(go) = go else {
+                    return;
+                };
+                std::thread::sleep(*UPDATE_HANDOVER.lock().unwrap_or_else(|e| e.into_inner()));
+                // The program on disk is the new one: the console need not
+                // wait for its watcher's next look to know.
+                changed.store(true, std::sync::atomic::Ordering::SeqCst);
+                go();
+            });
+        if let Err(err) = spawned {
+            eprintln!("update: the restart could not be asked for after the install: {err}");
+        }
+    }
+
     pub(crate) fn addition_running(
         &self,
         w: &mut crate::httpx::ResponseWriter,
@@ -409,6 +471,35 @@ impl Handler {
         match self.running(r) {
             Ok(data) => self.respond(w, json!(data), String::new()),
             Err(err) => self.respond(w, Value::Null, err.to_string()),
+        }
+    }
+}
+
+/// How long the service's console keeps serving after the release is in
+/// place, so the page that asked - it reads the install every two seconds -
+/// still learns that it went in before the console restarts.
+pub(crate) static UPDATE_HANDOVER: Mutex<Duration> = Mutex::new(Duration::from_secs(3));
+
+/// How often the console asks whether a look for a release is due. The look
+/// itself reads at the console's start and once an hour after that
+/// (hive-runner update_check.rs); this is only how soon it notices.
+const UPDATE_LOOK_TICK: Duration = Duration::from_secs(5 * 60);
+
+/// The console's own look for a newer Hive, when it starts and once an
+/// hour after that, until `ctx` is cancelled. The runner looks too; a
+/// console with no runner beside it (Hive.app's own, or one started by
+/// hand) is why the console does as well. One row in the store serves
+/// both, so two that start together read once.
+pub(crate) fn update_look_loop(ctx: &hive_bus::CancellationToken, store: &hive_store::Store) {
+    let started = store.now();
+    let done = ctx.done();
+    loop {
+        for line in hive_runner::release_update::look(store, &started) {
+            eprintln!("{line}");
+        }
+        let _ = done.recv_timeout(UPDATE_LOOK_TICK);
+        if ctx.is_cancelled() {
+            return;
         }
     }
 }
@@ -440,10 +531,7 @@ fn install_blocked(s: &hive_store::Store) -> Option<String> {
     if let Some(why) = managed_refusal(&apply_target().binary) {
         return Some(why);
     }
-    if s.setting(hive_cli::update::LATEST_URL_SETTING, "")
-        .trim()
-        .is_empty()
-    {
+    if hive_cli::update::release_source(s).is_empty() {
         return Some(ApplyRefusal::NoSource.to_string());
     }
     if update_channel(s).as_str() == "source" {
@@ -656,13 +744,15 @@ mod tests {
     }
 
     #[test]
-    fn update_says_what_the_daily_check_found() {
+    fn update_says_what_the_last_look_found() {
         let _serial = crate::test_helpers::serial();
         let s = http::additions_store(true);
         let h = http::handler(&s);
+        // The look is off in a test store (test_helpers_http.rs).
         let (status, result) = http::additions_request(h.clone(), "GET", "/api/v1/update", "");
         assert_eq!(status, 200, "{result:?}");
         assert_eq!(result["enabled"], false);
+        assert_eq!(result["service"], false);
         assert_eq!(result["newer"], false);
         assert_eq!(result["notice"], Value::Null);
         assert_eq!(result["running"], json!(hive_cli::version()));
@@ -690,10 +780,31 @@ mod tests {
         assert_eq!(result["checked_at"], "2026-11-09T02:00:00Z");
         let semver = hive_cli::update::parse_semver(&hive_cli::version()).is_some();
         assert_eq!(result["newer"], semver);
-        let (status, _) = http::additions_request(h, "POST", "/api/v1/update", "{}");
+        let (status, _) = http::additions_request(h.clone(), "POST", "/api/v1/update", "{}");
         assert_ne!(status, 200);
         assert_eq!(result["channel"], "release");
         assert_eq!(result["apply"]["state"], "idle");
+
+        // A store nobody set anything in looks at Hive's own releases: the
+        // look is on, and the console can install what it finds.
+        s.conn()
+            .unwrap()
+            .execute(
+                "DELETE FROM settings WHERE name = ?",
+                [hive_cli::update::LATEST_URL_SETTING],
+            )
+            .unwrap();
+        let (_, result) = http::additions_request(h.clone(), "GET", "/api/v1/update", "");
+        assert_eq!(result["enabled"], true, "{result:?}");
+        assert_eq!(
+            hive_cli::update::release_source(&s),
+            hive_cli::update::PROJECT_RELEASES_URL
+        );
+        // The service's own console says so; it restarts itself on an update.
+        let mut service = h.clone_for_test();
+        service.service = true;
+        let (_, result) = http::additions_request(service, "GET", "/api/v1/update", "");
+        assert_eq!(result["service"], true);
     }
 
     #[test]
@@ -701,7 +812,7 @@ mod tests {
         let _serial = crate::test_helpers::serial();
         let s = http::additions_store(true);
         let h = http::handler(&s);
-        // No release source: nothing to install from, and the payload says so.
+        // The look is off: nothing to install from, and the payload says so.
         let (status, result) = http::additions_request(h.clone(), "GET", "/api/v1/update", "");
         assert_eq!(status, 200, "{result:?}");
         assert_eq!(result["can_install"], false, "{result:?}");
@@ -815,10 +926,17 @@ mod tests {
         let _serial = crate::test_helpers::serial();
         let s = http::additions_store(true);
         let h = http::handler(&s);
-        // No release source yet.
+        // The look is off: nothing to install from.
         let (status, result) =
             http::additions_request(h.clone_for_test(), "POST", "/api/v1/update/apply", "{}");
         assert_eq!(status, 409, "{result:?}");
+        assert!(
+            result["why"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("update.latest_url is off"),
+            "{result:?}"
+        );
         s.set_setting(
             "human",
             hive_cli::update::LATEST_URL_SETTING,
@@ -862,12 +980,56 @@ mod tests {
         ));
     }
 
+    /// The handover delay of a test, put back when dropped.
+    struct QuickHandover(Duration);
+    impl QuickHandover {
+        fn set() -> Self {
+            let mut delay = UPDATE_HANDOVER.lock().unwrap_or_else(|e| e.into_inner());
+            Self(std::mem::replace(&mut *delay, Duration::from_millis(20)))
+        }
+    }
+    impl Drop for QuickHandover {
+        fn drop(&mut self) {
+            *UPDATE_HANDOVER.lock().unwrap_or_else(|e| e.into_inner()) = self.0;
+        }
+    }
+
+    /// The restart asks in the store, newest first: `(actor, detail)`.
+    fn restart_asks(s: &hive_store::Store) -> Vec<(String, Value)> {
+        let conn = s.conn().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT actor, detail FROM events WHERE action = ? ORDER BY seq DESC")
+            .unwrap();
+        stmt.query_map([hive_runner::daemon::RESTART_ACTION], |r| {
+            let detail: String = r.get(1)?;
+            Ok((
+                r.get::<_, String>(0)?,
+                serde_json::from_str(&detail).unwrap_or(Value::Null),
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
     #[test]
     fn update_apply_installs_the_release_in_the_background_and_reports_it() {
         let _serial = crate::test_helpers::serial();
         let _restore = ScratchTarget;
+        let _quick = QuickHandover::set();
         let s = http::additions_store(true);
-        let h = http::handler(&s);
+        let mut h = http::handler(&s);
+        // The service's own console: it restarts itself once the release is in.
+        h.service = true;
+        let gone = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let went = gone.clone();
+        let changed = h.binary_changed.clone();
+        h.restart_now = Some(Arc::new(move || {
+            // The console goes only once it knows its program changed.
+            assert!(changed.load(std::sync::atomic::Ordering::SeqCst));
+            went.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }));
         let dir = tempfile::tempdir().unwrap();
         let (url, _server) = served_release(dir.path());
         let bin = dir.path().join("bin");
@@ -916,12 +1078,112 @@ mod tests {
             std::fs::read_to_string(format!("{binary}.prev")).unwrap(),
             "old binary"
         );
-        // The daily check's state now names the release it installed.
+        // The last look's state now names the release it installed.
         assert_eq!(result["latest"], "v0.2.0");
+
+        // Pressing Update is the owner's yes to the restart: the runner is
+        // asked to hold its runs and go now, under the owner's name, and
+        // the service's console goes after it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while gone.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the console was not told to restart"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(gone.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let asks = restart_asks(&s);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0].0, hive_store::HUMAN_AGENT);
+        assert_eq!(asks[0].1["now"], true, "{asks:?}");
+        assert_eq!(asks[0].1["from"], "update");
+        assert_eq!(asks[0].1["release"], "v0.2.0");
+        let (_, result) = http::additions_request(h.clone_for_test(), "GET", "/api/v1/update", "");
+        assert_eq!(result["apply"]["restart"], "asked", "{result:?}");
+        assert_eq!(result["service"], true);
+    }
+
+    /// An install that fails, or finds nothing newer, restarts nothing; and
+    /// a console started by hand asks the runner but stays up itself.
+    #[test]
+    fn update_apply_restarts_nothing_unless_a_release_went_in() {
+        let _serial = crate::test_helpers::serial();
+        let _restore = ScratchTarget;
+        let _quick = QuickHandover::set();
+        let s = http::additions_store(true);
+        let mut h = http::handler(&s);
+        let gone = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let went = gone.clone();
+        h.restart_now = Some(Arc::new(move || {
+            went.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let (url, _server) = served_release(dir.path());
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let binary = bin.join("hive").display().to_string();
+        std::fs::write(&binary, "old binary").unwrap();
+        s.set_setting("human", hive_cli::update::LATEST_URL_SETTING, &url)
+            .unwrap();
+        s.set_setting("human", hive_cli::update::CHANNEL_SETTING, "release")
+            .unwrap();
+        let settled = |h: &Handler| loop {
+            let (_, result) =
+                http::additions_request(h.clone_for_test(), "GET", "/api/v1/update", "");
+            if result["apply"]["state"] != "installing" {
+                break result;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        // This build already runs the release: nothing to install.
+        *APPLY_TARGET.lock().unwrap() = Some(hive_runner::release_update::ApplyTarget {
+            binary: binary.clone(),
+            running: "v0.2.0".into(),
+        });
+        let (status, _) =
+            http::additions_request(h.clone_for_test(), "POST", "/api/v1/update/apply", "{}");
+        assert_eq!(status, 202);
+        let result = settled(&h);
+        assert_eq!(result["apply"]["state"], "current", "{result:?}");
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(restart_asks(&s).is_empty());
+        assert_eq!(result["apply"]["restart"], "");
+        assert_eq!(std::fs::read_to_string(&binary).unwrap(), "old binary");
+
+        // An older build, on a console started by hand: the release goes
+        // in and the runner is asked, but this console is not the
+        // service's and does not go by itself.
+        *APPLY_TARGET.lock().unwrap() = Some(hive_runner::release_update::ApplyTarget {
+            binary: binary.clone(),
+            running: "v0.1.0".into(),
+        });
+        let (status, _) =
+            http::additions_request(h.clone_for_test(), "POST", "/api/v1/update/apply", "{}");
+        assert_eq!(status, 202);
+        let result = settled(&h);
+        assert_eq!(result["apply"]["state"], "installed", "{result:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while restart_asks(&s).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the runner was not asked"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(restart_asks(&s).len(), 1);
+        assert_eq!(gone.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!h.binary_changed.load(std::sync::atomic::Ordering::SeqCst));
+        let (_, result) = http::additions_request(h.clone_for_test(), "GET", "/api/v1/update", "");
+        assert_eq!(result["apply"]["restart"], "asked", "{result:?}");
+        assert_eq!(result["service"], false);
     }
 
     /// A package manager's program (`hive_cli::managed`) is that manager's
-    /// to replace: the status names it and its command, Update now is
+    /// to replace: the status names it and its command, Update and restart is
     /// refused in the same words, and the file is as it was.
     #[test]
     fn update_leaves_a_program_a_package_manager_installed_to_that_manager() {

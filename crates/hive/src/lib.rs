@@ -1315,10 +1315,12 @@ mod tests {
     }
 
     /// `hive update` looks at Hive's own releases only for the owner. Under
-    /// an agent's name (`--agent` or HIVE_AGENT) or inside a job, an empty
-    /// `update.latest_url` is refused first. The store follows the source
-    /// channel here, so no run of this test can reach the network: the owner
-    /// is refused too, by the channel.
+    /// an agent's name (`--agent` or HIVE_AGENT) or inside a job, a setting
+    /// that holds no address the owner stored is refused first: nobody set
+    /// it here, so it names Hive's own releases, and those are not an
+    /// agent's to read. The store follows the source channel here, so no
+    /// run of this test can reach the network: the owner is refused too, by
+    /// the channel.
     #[test]
     fn update_with_no_latest_url_is_refused_for_an_agent_and_inside_a_job() {
         let _serial = crate::test_helpers::serial();
@@ -1342,7 +1344,7 @@ mod tests {
             let code = run(args, &mut out, &mut errb);
             (code, s(&out), s(&errb))
         };
-        let empty = "hive update: update.latest_url is empty, so Hive does not know where its releases are; set it first: hive settings set update.latest_url https://api.github.com/repos/OWNER/REPO/releases/latest\n";
+        let empty = "hive update: update.latest_url holds no address the owner set, and Hive's own releases are read only when the owner asks; the owner sets it first: hive settings set update.latest_url https://api.github.com/repos/OWNER/REPO/releases/latest\n";
         let refused = (1, String::new(), empty.to_string());
 
         assert_eq!(update(&["--agent", "aurora", "update"]), refused);
@@ -1547,7 +1549,10 @@ mod tests {
                 &serde_json::to_string(&state).unwrap(),
             )
             .unwrap();
-        // The check is off (no URL): an old result says nothing.
+        // The look is turned off: an old result says nothing.
+        store
+            .set_setting("human", hive_cli::update::LATEST_URL_SETTING, "off")
+            .unwrap();
         out.clear();
         assert_eq!(run(&["version"], &mut out, &mut errb), 0);
         assert_eq!(s(&out).lines().count(), 1, "{:?}", s(&out));

@@ -279,13 +279,14 @@ away:
 
 | Installed with | A newer version | Remove the program |
 | --- | --- | --- |
-| The install line, or an archive | `hive update` | `rm ~/.hive/bin/hive` |
+| The install line, or an archive | **Update and restart** in the console, or `hive update` | `rm ~/.hive/bin/hive` |
 | Homebrew | `brew upgrade hivefleet` | `brew uninstall hivefleet` |
 | Source | the `cargo install` line again | `cargo uninstall --root ~/.hive hive` |
 | The Mac app (the app itself) | **Hive**, **Update Hive.app…** | quit it and move it to the Trash |
 
-`hive update --check` says whether a newer release is out and installs
-nothing. Before you remove the program, run `hive service uninstall`, so
+Hive looks for a newer release when it starts and once an hour, and the
+console says when one is out. `hive update --check` says the same in a
+terminal and installs nothing. Before you remove the program, run `hive service uninstall`, so
 that nothing tries to start it again. Removing the program, or the app,
 leaves your data where it is, under `~/.hive`.
 [Keep Hive running, updated and backed up](operations.md) covers updates in

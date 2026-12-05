@@ -1,24 +1,67 @@
-//! "A newer Hive is available" (TASK-087). The owner points the setting
-//! `update.latest_url` at a JSON document that names the latest release - a
-//! GitHub `releases/latest` answer, a GitHub releases list, or a plain
-//! `{"version": "v1.2.3", "url": "https://..."}` - and the daemon reads it at
-//! most once a day (hive-runner `update_check.rs`). What it read is kept in
-//! the store's `meta` row [`META_KEY`] as an [`UpdateState`]; `hive version`
+//! "A newer Hive is available" (TASK-087). The setting `update.latest_url`
+//! names a JSON document that says what the latest release is - a GitHub
+//! `releases/latest` answer, a GitHub releases list, or a plain
+//! `{"version": "v1.2.3", "url": "https://..."}`. It names Hive's own
+//! releases unless the owner points it elsewhere or turns it `off`. The
+//! runner and the console each read it when they start and once an hour
+//! after that (hive-runner `update_check.rs`). What was read is kept in the
+//! store's `meta` row [`META_KEY`] as an [`UpdateState`]; `hive version`
 //! and the hub's `/api/v1/update` compare it with the running build here.
 //!
-//! Everything in this file is pure: no network and no clock. An empty
-//! setting (the default) means no check and no network at all.
+//! Everything in this file is pure: no network and no clock. With the
+//! setting `off` nothing looks and nothing is said.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cmp::Ordering;
 
-/// The setting that turns the check on: the URL of the release document.
+/// The setting that names the release document; `off` (or empty) stops
+/// the look.
 pub const LATEST_URL_SETTING: &str = "update.latest_url";
-/// The `meta` row the daemon keeps the last check in.
+/// Where Hive's own releases are listed: the setting's default, and what
+/// `hive update` reads for one run when the owner turned the look off.
+pub const PROJECT_RELEASES_URL: &str =
+    "https://api.github.com/repos/lamplitlabs/hive/releases/latest";
+/// The `meta` row the last look is kept in.
 pub const META_KEY: &str = "update";
 /// Hours between two reads of the release document.
-pub const CHECK_HOURS: f64 = 24.0;
+pub const CHECK_HOURS: f64 = 1.0;
+/// A program that starts looks at once, unless one looked this many minutes
+/// ago at most: the runner and the console start together, and one read
+/// serves both.
+pub const START_GAP_MINUTES: f64 = 5.0;
+/// A read that failed is tried again after this many minutes, not an hour:
+/// a machine that starts before its network is up hears of a release soon.
+pub const RETRY_MINUTES: f64 = 10.0;
+
+/// The release document's address as `setting` gives it, or empty when the
+/// look is off (`off`, or a row an earlier Hive stored empty).
+pub fn source_of(setting: &str) -> String {
+    let url = setting.trim();
+    if url.is_empty() || url.eq_ignore_ascii_case("off") {
+        String::new()
+    } else {
+        url.to_string()
+    }
+}
+
+/// Where `store` looks for releases; empty when the owner turned it off.
+pub fn release_source(store: &hive_store::Store) -> String {
+    source_of(&store.setting(LATEST_URL_SETTING, ""))
+}
+
+/// The address the owner stored in `update.latest_url`, or empty: nobody
+/// set it (it then reads as Hive's own releases) or it is off. Looking is
+/// what the default allows. What installs with nobody asking - an agent's
+/// or a job's `hive update`, `daemon.self_update release` - wants the
+/// owner's own word for where releases come from.
+pub fn chosen_source(store: &hive_store::Store) -> String {
+    store
+        .settings()
+        .ok()
+        .and_then(|all| all.get(LATEST_URL_SETTING).map(|v| source_of(v)))
+        .unwrap_or_default()
+}
 
 /// One semantic version: `MAJOR.MINOR.PATCH[-PRE][+BUILD]`, a leading `v`
 /// allowed. Build metadata (`+dirty`) never changes the order.
@@ -486,10 +529,10 @@ pub fn notice(running: &str, state: &UpdateState) -> Option<String> {
     Some(line)
 }
 
-/// The state kept in `store`'s meta row, when the check has ever run and
-/// `update.latest_url` is still set (turning it off hides an old notice).
+/// The state kept in `store`'s meta row, when a look has ever run and
+/// `update.latest_url` is not off (turning it off hides an old notice).
 pub fn stored_state(store: &hive_store::Store) -> Option<UpdateState> {
-    if store.setting(LATEST_URL_SETTING, "").trim().is_empty() {
+    if release_source(store).is_empty() {
         return None;
     }
     match store.meta(META_KEY) {
@@ -556,6 +599,25 @@ mod tests {
         let a = parse_semver("v1.2.3+dirty").unwrap();
         let b = parse_semver("1.2.3").unwrap();
         assert_eq!(compare_semver(&a, &b), Ordering::Equal);
+    }
+
+    #[test]
+    fn the_release_source_is_a_url_unless_it_is_off_or_empty() {
+        assert_eq!(
+            source_of(&format!(" {PROJECT_RELEASES_URL} ")),
+            PROJECT_RELEASES_URL
+        );
+        assert_eq!(
+            source_of("http://127.0.0.1:1/latest.json"),
+            "http://127.0.0.1:1/latest.json"
+        );
+        for off in ["", "  ", "off", " OFF "] {
+            assert_eq!(source_of(off), "", "{off:?}");
+        }
+        // An hour between looks, and a start looks at once: the gap that
+        // keeps two starts in a row from asking twice is far under the hour.
+        assert_eq!(CHECK_HOURS, 1.0);
+        assert_eq!(START_GAP_MINUTES, 5.0);
     }
 
     #[test]

@@ -984,7 +984,7 @@ async function readBody(req) {
 }
 
 // What the mock's "Update now" is doing; reset when the mock restarts.
-const updateApply = { state: "idle", at: "", actor: "", from: "", latest: "", error: "", endsAt: 0 };
+const updateApply = { state: "idle", at: "", actor: "", from: "", latest: "", error: "", restart: "", endsAt: 0, restartsAt: 0 };
 
 async function fixture(rel) {
   const file = normalize(join(root, rel + ".json"));
@@ -1600,9 +1600,13 @@ async function handle(req, res) {
       : skillWrite(req, res, segs, q, body);
   }
 
-  // The update banner's "Update now" (TASK-093): POST update/apply starts an
-  // install that ends a few seconds later; GET update follows it. MOCK_UPDATE_CHANNEL=source
-  // shows the refusal; MOCK_UPDATE_FAIL=1 a failed install.
+  // The update banner's "Update and restart" (TASK-093): POST update/apply
+  // starts an install that ends a few seconds later (MOCK_UPDATE_MS); GET
+  // update follows it. Once it is in, Hive "restarts" on the release
+  // MOCK_UPDATE_RESTART_MS later: from then on this mock says it runs that
+  // release, as the new console would. MOCK_UPDATE_CHANNEL=source shows the
+  // refusal; MOCK_UPDATE_FAIL=1 a failed install; MOCK_UPDATE_SERVICE=0 a
+  // console started by hand, which does not restart itself.
   // The front's passkey pages (ADR-070 step 5): GET nonce hands out a
   // one-use nonce, GET members lists the registered passkeys (one row each,
   // as hive_store::Member). The mock checks no signature;
@@ -1628,17 +1632,28 @@ async function handle(req, res) {
     const managedBy = process.env.MOCK_UPDATE_MANAGED || "";
     const base = managedBy ? { ...fixed, managed_by: managedBy, install_command: "brew upgrade hivefleet" } : fixed;
     const channel = process.env.MOCK_UPDATE_CHANNEL || base.channel || "release";
+    const service = process.env.MOCK_UPDATE_SERVICE !== "0" && base.service !== false;
     const apply = () => {
       if (updateApply.state === "installing" && Date.now() >= updateApply.endsAt) {
         updateApply.state = process.env.MOCK_UPDATE_FAIL ? "failed" : "installed";
         updateApply.error = process.env.MOCK_UPDATE_FAIL ? "download SHA256SUMS: HTTP 404" : "";
+        updateApply.restart = process.env.MOCK_UPDATE_FAIL ? "" : "asked";
+        updateApply.restartsAt = Date.now() + Number(process.env.MOCK_UPDATE_RESTART_MS || 3000);
         updateApply.at = now();
       }
       const rest = { ...updateApply };
       delete rest.endsAt;
+      delete rest.restartsAt;
       return rest;
     };
-    if (segs.length === 1) return send(res, 200, { ...base, channel, apply: apply() });
+    // What the console says of itself: after the restart it runs the release.
+    const status = () => {
+      const applied = apply();
+      const restarted = service && applied.state === "installed" && applied.restart === "asked" && Date.now() >= updateApply.restartsAt;
+      const shown = restarted ? { ...base, running: applied.latest, newer: false, notice: null } : base;
+      return { ...shown, channel, service, apply: applied };
+    };
+    if (segs.length === 1) return send(res, 200, status());
     if (segs[1] !== "apply") return fail(res, 404, "not found", "no route " + url.pathname, "use update or update/apply");
     if (req.method !== "POST") return fail(res, 405, "method not allowed", "Only POST installs an update.", "Send POST /api/v1/update/apply.");
     if (managedBy)
@@ -1646,8 +1661,8 @@ async function handle(req, res) {
     if (channel === "source")
       return fail(res, 409, "update not started", "update.channel resolves to source here: the daemon rebuilds hive from the brain project's checkout after each landing", "To install published releases instead: hive settings set update.channel release");
     if (apply().state === "installing") return fail(res, 409, "update not started", "an update is already being installed", "Wait for the install running to end.");
-    Object.assign(updateApply, { state: "installing", at: now(), actor: "human", from: base.running, latest: base.latest, error: "", endsAt: Date.now() + Number(process.env.MOCK_UPDATE_MS || 4000) });
-    return send(res, 202, { ...base, channel, apply: apply() });
+    Object.assign(updateApply, { state: "installing", at: now(), actor: "human", from: base.running, latest: base.latest, error: "", restart: "", restartsAt: 0, endsAt: Date.now() + Number(process.env.MOCK_UPDATE_MS || 4000) });
+    return send(res, 202, status());
   }
   if (req.method === "POST") {
     let body;
