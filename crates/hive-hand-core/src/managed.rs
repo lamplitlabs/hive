@@ -1,7 +1,7 @@
 //! A program a package manager installed (docs/release.md, "Homebrew").
 //!
 //! Hive replaces its own program file when it updates itself: `hive update`,
-//! the console's Update now and the daemon's self-update all write a new file
+//! the console's Update and restart and the daemon's self-update all write a new file
 //! over the running one. A package manager that installed the file owns it
 //! and must be the one that replaces it. It says so with a file beside the
 //! program, `<program>.managed`:

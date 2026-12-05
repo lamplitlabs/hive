@@ -124,8 +124,9 @@ where it is done. A row outside the first three also links to its guide.
 - **Every day**: **Answer what waits for you** (Sessions) and **Review and
   merge the work** (**Reports**). These are places, so they have no tick.
 - The foot links to the guide, and says how Hive is kept current: the
-  banner above the page, or `hive update` in a terminal
-  ([`hive update`](release.md#hive-update)).
+  banner above the page with **Update and restart**, or `hive update` in a
+  terminal ([The console](release.md#the-console),
+  [`hive update`](release.md#hive-update)).
 
 Where to find it: **See every step** on the setup card, the sidebar (under
 **Tasks** while a provider, a project or the background service is

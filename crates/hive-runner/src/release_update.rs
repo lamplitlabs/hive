@@ -9,24 +9,27 @@
 //! `help`, the running binary copied aside as `<binary>.prev`, and the new
 //! file renamed into place. The daemon sees its binary change on disk and
 //! restarts on it after its runs in flight (restart.rs); nothing here stops
-//! a run.
+//! a run. The console's Update does the same install and then asks for the
+//! restart at once, the runs in flight put on hold (hive-hub running.rs).
 //!
-//! While `update.latest_url` is empty, the command the owner runs reads the
-//! project's own releases for that one run and says so first. The setting
-//! stays empty, so the daily check, the daemon's self-update and the
-//! console still do not look anywhere. Under an agent's name or inside a
-//! job the command refuses, as it always did, and reads nothing.
+//! `update.latest_url` names Hive's own releases unless the owner pointed
+//! it elsewhere. While it is `off`, the command the owner runs reads the
+//! project's own releases for that one run and says so first; the setting
+//! stays off, so nothing looks by itself. What installs with nobody asking
+//! (`hive update` under an agent's name or inside a job, and the daemon's
+//! `daemon.self_update release`) reads only an address the owner stored
+//! (`hive_cli::update::chosen_source`), never the default.
 //!
 //! A program a package manager installed (Homebrew, for one) is that
 //! manager's to replace: it leaves a marker beside the program
 //! (`hive_cli::managed`), and with one there nothing here writes the file.
-//! `hive update` and the console's Update now refuse and name the manager's
+//! `hive update` and the console's Update and restart refuse and name the manager's
 //! command, [`install`] itself refuses whoever calls it, and `hive update
 //! --check` still says whether a release is out.
 //!
 //! A private repository answers 404 to an anonymous request, so a GitHub
 //! address that fails over HTTP is read again through `gh api` when gh is
-//! on PATH (the account the owner is signed in with); the daily check
+//! on PATH (the account the owner is signed in with); the hourly look
 //! (update_check.rs) reads the document the same way.
 //!
 //! What is pure - asset choice, checksums, the channel and the
@@ -34,8 +37,9 @@
 
 use anyhow::{Result, anyhow, bail};
 use hive_cli::update::{
-    Asset, CHECK_HOURS, CHECKSUMS_ASSET, Channel, LATEST_URL_SETTING, META_KEY, Release,
-    UpdateState, check_digest, parse_checksums, parse_release, pick_asset, resolve_channel,
+    Asset, CHECK_HOURS, CHECKSUMS_ASSET, Channel, LATEST_URL_SETTING, META_KEY,
+    PROJECT_RELEASES_URL, Release, UpdateState, check_digest, parse_checksums, parse_release,
+    pick_asset, resolve_channel,
 };
 use serde_json::Value;
 use sha2::Digest;
@@ -50,6 +54,17 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 const USER_AGENT: &str = "hive-update";
 const GH_API: &str = "https://api.github.com/";
+
+/// Reads the JSON document at `url` over HTTP(S) and nothing else: no
+/// account is ever used. The look Hive makes by itself at the address
+/// nobody chose - Hive's own releases, the setting's default - reads this
+/// way, so that request names no one (update_check.rs).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn fetch_json_anonymous(url: &str) -> Result<Value, String> {
+    http_get(url, "application/json", DOC_TIMEOUT).and_then(|bytes| {
+        serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("{url}: {e}"))
+    })
+}
 
 /// Reads the JSON document at `url`: over HTTP(S), and for an
 /// api.github.com address that answers an error, through `gh api` when gh
@@ -245,8 +260,8 @@ pub(crate) fn read_release(s: &hive_store::Store, env: &UpdateEnv) -> Result<Rel
     release.map_err(|e| anyhow!("could not read {LATEST_URL_SETTING} ({}): {e}", env.url))
 }
 
-/// `hive update --check` reads the stored state when the daily check is
-/// fresh and the document otherwise; `hive update` always reads it (the
+/// `hive update --check` reads the stored state when the last look is
+/// under an hour old and the document otherwise; `hive update` always reads it (the
 /// stored state keeps no assets).
 pub(crate) fn check(s: &hive_store::Store, env: &UpdateEnv) -> Result<Outcome> {
     let stored = match s.meta(META_KEY) {
@@ -463,7 +478,7 @@ pub(crate) fn channel(s: &hive_store::Store) -> Channel {
     )
 }
 
-/// The `meta` row that holds what the console's "Update now" (TASK-093,
+/// The `meta` row that holds what the console's "Update and restart" (TASK-093,
 /// POST /api/v1/update/apply) is doing or last did.
 pub const APPLY_KEY: &str = "update.apply";
 
@@ -472,9 +487,8 @@ pub const APPLY_KEY: &str = "update.apply";
 /// mid-install reads as failed.
 static APPLYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// What the console's "Update now" is doing or last did: `state` is `idle`
-/// (never asked), `installing`, `installed` (the release is in place; the
-/// daemon and the hub restart on it once their runs in flight end),
+/// What the console's "Update and restart" is doing or last did: `state` is `idle`
+/// (never asked), `installing`, `installed` (the release is in place),
 /// `current` (the release document named nothing newer) or `failed`
 /// (`error` says why; nothing was swapped in).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -489,6 +503,11 @@ pub struct ApplyState {
     /// The release being installed, or the one the document named.
     pub latest: String,
     pub error: String,
+    /// What the console did about the restart once the release was in
+    /// place: `asked` (the runner was asked to hold its runs and restart
+    /// now), `failed` (the ask could not be written; the runner restarts
+    /// once its runs finish, as after `hive update`), or empty.
+    pub restart: String,
 }
 
 /// The console's apply state from the meta row; `idle` when there is none.
@@ -518,15 +537,39 @@ pub fn apply_state(s: &hive_store::Store) -> ApplyState {
     st
 }
 
+/// Records what the console did about the restart after an install
+/// (`ApplyState::restart`). Only an `installed` row takes it.
+pub fn note_restart(s: &hive_store::Store, restart: &str) {
+    let Ok((raw, true)) = s.meta(APPLY_KEY) else {
+        return;
+    };
+    let Ok(mut st) = serde_json::from_str::<ApplyState>(&raw) else {
+        return;
+    };
+    if st.state != "installed" {
+        return;
+    }
+    st.restart = restart.to_string();
+    let _ = s.set_meta(APPLY_KEY, &serde_json::to_string(&st).unwrap_or_default());
+}
+
+/// One look for a newer release on behalf of a program that started at
+/// `started` (the console; the daemon's pass calls update_check.rs
+/// itself): at its start and once an hour after that, off when
+/// `update.latest_url` is. Returns the lines for that program's log.
+pub fn look(s: &hive_store::Store, started: &str) -> Vec<String> {
+    crate::update_check::tend_update_check(s, &s.now(), &hive_cli::version(), started)
+}
+
 /// Where `update.channel` points on this machine (`auto` resolved).
 pub fn update_channel(s: &hive_store::Store) -> Channel {
     channel(s)
 }
 
-/// Why the console's "Update now" did not start.
+/// Why the console's "Update and restart" did not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyRefusal {
-    /// `update.latest_url` is empty: Hive does not know where releases are.
+    /// `update.latest_url` is off: Hive does not look for releases.
     NoSource,
     /// `update.channel` resolves to source: the daemon rebuilds from the
     /// brain's checkout instead.
@@ -547,7 +590,7 @@ impl std::fmt::Display for ApplyRefusal {
         match self {
             ApplyRefusal::NoSource => write!(
                 f,
-                "{LATEST_URL_SETTING} is empty, so Hive does not know where its releases are"
+                "{LATEST_URL_SETTING} is off, so Hive does not look for its releases"
             ),
             ApplyRefusal::SourceChannel => write!(
                 f,
@@ -590,7 +633,7 @@ pub fn managed_refusal(binary: &str) -> Option<String> {
     hive_cli::managed::of(Path::new(binary)).map(|m| m.refusal(binary))
 }
 
-/// The console's "Update now" (TASK-093): checks what `hive update` checks
+/// The console's "Update and restart" (TASK-093): checks what `hive update` checks
 /// (a release source, the release channel, a target), records `installing`
 /// in the `update.apply` meta row and runs [`install`] on a thread of its
 /// own - downloads take minutes - which records how it ended. The handle
@@ -604,7 +647,7 @@ pub fn start_apply(
     if let Some(why) = managed_refusal(&target.binary) {
         return Err(ApplyRefusal::Managed(why));
     }
-    let url = s.setting(LATEST_URL_SETTING, "").trim().to_string();
+    let url = hive_cli::update::release_source(s);
     if url.is_empty() {
         return Err(ApplyRefusal::NoSource);
     }
@@ -624,6 +667,7 @@ pub fn start_apply(
             .map(|st| st.latest)
             .unwrap_or_default(),
         error: String::new(),
+        restart: String::new(),
     };
     let _ = s.set_meta(
         APPLY_KEY,
@@ -737,17 +781,21 @@ pub(crate) fn update_flags(fs: &mut hive_cli::FlagSet) {
     );
 }
 
-/// Where Hive's own releases are listed. `hive update`, run by the owner
-/// while `update.latest_url` is empty, reads it for that one run. Nothing
-/// else reads it: to the daily check, the daemon's self-update, the console,
-/// an agent and a job an empty setting still means "do not look".
-const PROJECT_RELEASES_URL: &str = "https://api.github.com/repos/lamplitlabs/hive/releases/latest";
-
-/// What `hive update` says before it reads [`PROJECT_RELEASES_URL`] in place
-/// of an empty `update.latest_url`.
+/// What `hive update` says before it reads [`PROJECT_RELEASES_URL`] while
+/// `update.latest_url` is off. Only the owner's own run does: to the hourly
+/// look, the daemon's self-update, the console, an agent and a job, off
+/// still means "do not look".
 fn one_run_notice() -> String {
     format!(
-        "{LATEST_URL_SETTING} is empty: looking at {PROJECT_RELEASES_URL} for this run. To hear of new releases without asking, set it: hive settings set {LATEST_URL_SETTING} {PROJECT_RELEASES_URL}"
+        "{LATEST_URL_SETTING} is off: looking at {PROJECT_RELEASES_URL} for this run. To hear of new releases without asking, turn the look on again: hive settings set {LATEST_URL_SETTING} {PROJECT_RELEASES_URL}"
+    )
+}
+
+/// What an agent's or a job's `hive update` is told while the owner has
+/// stored no address: Hive's own releases are read for the owner alone.
+fn not_the_owners_notice() -> String {
+    format!(
+        "{LATEST_URL_SETTING} holds no address the owner set, and Hive's own releases are read only when the owner asks; the owner sets it first: hive settings set {LATEST_URL_SETTING} https://api.github.com/repos/OWNER/REPO/releases/latest"
     )
 }
 
@@ -811,15 +859,19 @@ pub(crate) fn update_on(
     if let Some(m) = managed.as_ref().filter(|_| !only_check) {
         bail!("{}", m.refusal(&host.binary));
     }
-    let mut url = s.setting(LATEST_URL_SETTING, "").trim().to_string();
     // Looking at the project's own releases is for the owner who runs the
-    // command. An agent and a job get the refusal an empty setting always
-    // gave, before anything else, and nothing is read.
-    if url.is_empty() && agent_or_job(c) {
-        bail!(
-            "{LATEST_URL_SETTING} is empty, so Hive does not know where its releases are; set it first: hive settings set {LATEST_URL_SETTING} https://api.github.com/repos/OWNER/REPO/releases/latest"
-        );
-    }
+    // command: the setting's default, or the one-run look while it is off.
+    // An agent and a job read only an address the owner stored; without
+    // one they are refused before anything else, and nothing is read.
+    let mut url = if agent_or_job(c) {
+        let chosen = hive_cli::update::chosen_source(&s);
+        if chosen.is_empty() {
+            bail!("{}", not_the_owners_notice());
+        }
+        chosen
+    } else {
+        hive_cli::update::release_source(&s)
+    };
     let channel = channel(&s);
     if channel == Channel::Source && !only_check {
         bail!(
@@ -835,7 +887,7 @@ pub(crate) fn update_on(
     })?;
     if url.is_empty() {
         // Asked by the owner, the command looks at the project's own
-        // releases for this run and says so first; the setting stays empty.
+        // releases for this run and says so first; the setting stays off.
         writeln!(c.err, "{}", one_run_notice())?;
         url = PROJECT_RELEASES_URL.to_string();
     }
@@ -1197,7 +1249,7 @@ mod tests {
         set("daemon.self_update", "release");
         let lines = crate::selfupdate::tend_binary(&s, s.now(), env.clone());
         assert!(
-            lines.len() == 1 && lines[0].contains("update.latest_url is empty"),
+            lines.len() == 1 && lines[0].contains("update.latest_url is not set"),
             "{lines:?}"
         );
         assert!(
@@ -1422,7 +1474,7 @@ mod tests {
         (out.string(), err.string(), code)
     }
 
-    const ONE_RUN_NOTICE: &str = "update.latest_url is empty: looking at https://api.github.com/repos/lamplitlabs/hive/releases/latest for this run. To hear of new releases without asking, set it: hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest\n";
+    const ONE_RUN_NOTICE: &str = "update.latest_url is off: looking at https://api.github.com/repos/lamplitlabs/hive/releases/latest for this run. To hear of new releases without asking, turn the look on again: hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest\n";
 
     fn project_release() -> Value {
         serde_json::json!({
@@ -1431,8 +1483,81 @@ mod tests {
         })
     }
 
+    /// A store as a fresh install has it: `new_store` turns the look off,
+    /// and this takes that row out again.
+    fn nobody_set_the_source(s: &hive_store::Store) {
+        s.conn()
+            .unwrap()
+            .execute("DELETE FROM settings WHERE name = ?", [LATEST_URL_SETTING])
+            .unwrap();
+    }
+
+    /// Nobody set `update.latest_url`: it names Hive's own releases. The
+    /// owner's `hive update --check` and the console's install read them
+    /// with no word about a setting; an agent and a job are refused, and
+    /// the daemon's `daemon.self_update release` installs nothing, because
+    /// what installs with nobody asking wants an address the owner stored.
     #[test]
-    fn update_by_hand_with_no_latest_url_looks_at_the_projects_releases_for_that_run() {
+    fn a_fresh_install_reads_hives_own_releases_for_the_owner_alone() {
+        let _serial = serial();
+        let s = new_store();
+        nobody_set_the_source(&s);
+        s.set_setting("human", hive_cli::update::CHANNEL_SETTING, "release")
+            .unwrap();
+        assert_eq!(s.setting(LATEST_URL_SETTING, ""), PROJECT_RELEASES_URL);
+        assert_eq!(hive_cli::update::release_source(&s), PROJECT_RELEASES_URL);
+        assert_eq!(hive_cli::update::chosen_source(&s), "");
+        hand_answers(project_release());
+
+        let (out, err, code) = update(&s, &["--check"], false, hand_host(""));
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        assert_eq!(
+            out,
+            "A newer Hive is available: v0.3.0 (running v0.1.0) - https://github.com/lamplitlabs/hive/releases/tag/v0.3.0\nInstall it with: hive update\n"
+        );
+        assert_eq!(hand_asked(), vec![PROJECT_RELEASES_URL.to_string()]);
+        // What it read is what the banner and `hive version` now say.
+        assert_eq!(
+            hive_cli::update::stored_state(&s).map(|st| st.latest),
+            Some("v0.3.0".to_string())
+        );
+
+        // An agent, and a job, read nothing and are told why.
+        let refusal = "hive update: update.latest_url holds no address the owner set, and Hive's own releases are read only when the owner asks; the owner sets it first: hive settings set update.latest_url https://api.github.com/repos/OWNER/REPO/releases/latest\n";
+        for args in [&["--check"][..], &[][..]] {
+            let (out, err, code) = update_as(&s, "aurora", args, false, hand_host(""));
+            assert_eq!((code, out.as_str(), err.as_str()), (1, "", refusal));
+        }
+        {
+            let _job = hive_testutil::setenv("HIVE_JOB", "job-20260906T100000Z-abc123");
+            let (out, err, code) = update(&s, &[], false, hand_host(""));
+            assert_eq!((code, out.as_str(), err.as_str()), (1, "", refusal));
+        }
+        assert_eq!(hand_asked().len(), 1, "{:?}", hand_asked());
+
+        // The daemon's release self-update wants the owner's own address too.
+        s.set_setting("human", "daemon.self_update", "release")
+            .unwrap();
+        let env = crate::selfupdate::SelfUpdateEnv {
+            binary: "/nonexistent/hive".into(),
+            version: "v0.1.0".into(),
+            target: TARGET.into(),
+            actor: "daemon".into(),
+            ..Default::default()
+        };
+        let lines = crate::selfupdate::tend_binary(&s, s.now(), env);
+        assert!(
+            lines.len() == 1 && lines[0].contains("update.latest_url is not set"),
+            "{lines:?}"
+        );
+
+        // The console's Update is the owner's own and reads the default
+        // (start_apply takes `release_source`, asserted above; it is not
+        // started here, because its download is the real one).
+    }
+
+    #[test]
+    fn update_by_hand_with_the_look_off_looks_at_the_projects_releases_for_that_run() {
         let _serial = serial();
         let s = new_store();
         s.set_setting("human", hive_cli::update::CHANNEL_SETTING, "release")
@@ -1448,14 +1573,15 @@ mod tests {
         );
         assert_eq!(hand_asked(), vec![PROJECT_RELEASES_URL.to_string()]);
 
-        // For that run only: the setting is as empty as it was, and what
+        // For that run only: the setting is as off as it was, and what
         // reads it still does not look anywhere.
-        assert_eq!(s.setting(LATEST_URL_SETTING, ""), "");
+        assert_eq!(s.setting(LATEST_URL_SETTING, ""), "off");
         assert!(hive_cli::update::stored_state(&s).is_none());
         assert_eq!(release_prompt(&s), None);
-        let daily = crate::update_check::set_fetch(canned);
-        let lines = crate::update_check::tend_update_check(&s, &s.now(), "v0.1.0");
-        crate::update_check::set_fetch(daily);
+        let lines = {
+            let _hourly = crate::update_check::set_fetch(&s, canned);
+            crate::update_check::tend_update_check(&s, &s.now(), "v0.1.0", &s.now())
+        };
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(
             start_apply(
@@ -1471,7 +1597,7 @@ mod tests {
         );
         assert_eq!(hand_asked().len(), 1, "{:?}", hand_asked());
 
-        // Asked again the same day it answers from what the first run kept,
+        // Asked again the same hour it answers from what the first run kept,
         // as it does with the setting set, and --json keeps stdout for the
         // document.
         let (out, err, code) = update(&s, &["--check"], true, hand_host(""));
@@ -1500,7 +1626,7 @@ mod tests {
     /// A package manager's file is that manager's to replace
     /// (hive_cli::managed): `hive update` refuses before it reads anything
     /// and names the manager's command, `--check` still reports, the
-    /// console's Update now refuses, and `install` refuses whoever calls it.
+    /// console's Update and restart refuses, and `install` refuses whoever calls it.
     #[test]
     fn a_program_a_package_manager_installed_is_never_replaced() {
         let _serial = serial();
@@ -1609,7 +1735,7 @@ mod tests {
     }
 
     #[test]
-    fn update_by_hand_with_no_latest_url_installs_the_projects_release() {
+    fn update_by_hand_with_the_look_off_installs_the_projects_release() {
         let _serial = serial();
         let _signing = signing_linux();
         let s = new_store();
@@ -1645,19 +1771,20 @@ mod tests {
             std::fs::read_to_string(format!("{binary}.prev")).unwrap(),
             "old binary"
         );
-        assert_eq!(s.setting(LATEST_URL_SETTING, ""), "");
+        assert_eq!(s.setting(LATEST_URL_SETTING, ""), "off");
     }
 
     /// The fallback is for the owner. Under an agent's name or inside a job
-    /// an empty setting is the refusal it always was, and nothing is read.
+    /// a setting with no address of the owner's is refused, and nothing is
+    /// read.
     #[test]
-    fn update_under_an_agents_name_or_inside_a_job_keeps_the_old_refusal() {
+    fn update_under_an_agents_name_or_inside_a_job_is_refused_without_the_owners_address() {
         let _serial = serial();
         let s = new_store();
         s.set_setting("human", hive_cli::update::CHANNEL_SETTING, "release")
             .unwrap();
         hand_answers(project_release());
-        let refusal = "hive update: update.latest_url is empty, so Hive does not know where its releases are; set it first: hive settings set update.latest_url https://api.github.com/repos/OWNER/REPO/releases/latest\n";
+        let refusal = "hive update: update.latest_url holds no address the owner set, and Hive's own releases are read only when the owner asks; the owner sets it first: hive settings set update.latest_url https://api.github.com/repos/OWNER/REPO/releases/latest\n";
         let refused = |agent: &str, args: &[&str], what: &str| {
             let (out, err, code) = update_as(&s, agent, args, false, hand_host(""));
             assert_eq!(

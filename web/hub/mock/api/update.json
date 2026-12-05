@@ -5,6 +5,7 @@
     "error": "",
     "from": "",
     "latest": "",
+    "restart": "",
     "state": "idle"
   },
   "channel": "release",
@@ -15,5 +16,6 @@
   "newer": true,
   "notice": "A newer Hive is available: v0.2.0 (running v0.0.0-20260909100531-6a5be5c7240c+dirty) - https://github.com/lamplitlabs/hive/releases/tag/v0.2.0",
   "running": "v0.0.0-20260909100531-6a5be5c7240c+dirty",
+  "service": true,
   "url": "https://github.com/lamplitlabs/hive/releases/tag/v0.2.0"
 }

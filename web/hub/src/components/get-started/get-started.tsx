@@ -206,8 +206,9 @@ export function GetStartedPageClient() {
           ))}
         </p>
         <p>
-          <span className="font-medium text-foreground">Keeping Hive current.</span> When a newer Hive is out, a banner at the top of the page says so. From a terminal, <Mono>hive update --check</Mono> says whether one is out and{" "}
-          <Mono>hive update</Mono> installs it on a machine that follows releases. <GuideAnchor link={g.updates} className="align-baseline" />
+          <span className="font-medium text-foreground">Keeping Hive current.</span> Hive looks for a newer release when it starts and once an hour. When one is out, a banner at the top of the page says so, and its{" "}
+          <span className="font-medium text-foreground">Update and restart</span> installs it and restarts Hive on it at once; work in progress is put on hold and carries on afterwards.
+          From a terminal, <Mono>hive update --check</Mono> says whether one is out and <Mono>hive update</Mono> installs it on a machine that follows releases. <GuideAnchor link={g.updates} className="align-baseline" />
         </p>
       </footer>
     </div>

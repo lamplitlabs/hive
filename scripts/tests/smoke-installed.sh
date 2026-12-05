@@ -78,6 +78,14 @@ if ! "$hive" status > "$work/status.out" 2>&1; then
 fi
 printf 'ok    it makes a store and reads it\n'
 
+# A console looks for a newer release when it starts. This check asks
+# nothing of the network, so the look is turned off first. An empty value
+# is what every release takes for "do not look"; newer ones store it as off.
+if ! "$hive" settings set update.latest_url "" > "$work/setting.out" 2>&1; then
+  cat "$work/setting.out" >&2
+  fail "\`hive settings set update.latest_url ""\` failed"
+fi
+
 "$hive" hub --no-browser --port "$port" > "$work/hub.out" 2>&1 &
 hub=$!
 answered=0

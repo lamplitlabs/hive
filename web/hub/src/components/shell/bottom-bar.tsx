@@ -16,6 +16,7 @@ import { NAV_ICON } from "./nav-icons";
 import { activeItem, GET_STARTED_ITEM, MORE_GROUPS, PRIMARY_ITEMS, SETTINGS_ITEM, type NavItem } from "./nav-items";
 import { PresenceSwitch } from "./owner-row";
 import { SystemStatus } from "./system-status";
+import { UpdateNotice, useUpdateWaiting } from "./update-banner";
 import { LiveStatus } from "./top-bar";
 
 const cell = "relative flex min-w-0 flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-xs font-medium leading-none text-muted-foreground transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -104,6 +105,8 @@ export function BottomBar() {
   const [adding, setAdding] = useState(false);
   const active = activeItem(pathname);
   const underMore = !!active && !PRIMARY_ITEMS.includes(active);
+  // A release waits inside the sheet: a dot says so on the tab that opens it.
+  const update = useUpdateWaiting();
   return (
     <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 backdrop-blur pb-[env(safe-area-inset-bottom)] lg:hidden">
       <div className="grid h-16 grid-cols-3 items-stretch px-1 pt-0.5">
@@ -111,8 +114,13 @@ export function BottomBar() {
           <Cell key={item.href} item={item} active={active === item} count={item.icon === "sessions" ? total : undefined} />
         ))}
         <button type="button" className={cn(cell, underMore && "text-link")} aria-haspopup="dialog" aria-expanded={more} onClick={() => setMore(true)}>
-          <MenuIcon aria-hidden className="size-[22px]" strokeWidth={underMore ? 2 : 1.75} />
-          <span>More</span>
+          <span className="relative">
+            <MenuIcon aria-hidden className="size-[22px]" strokeWidth={underMore ? 2 : 1.75} />
+            {update ? <span data-testid="update-dot" aria-hidden className="absolute -top-0.5 -right-1.5 size-2 rounded-full bg-ok ring-2 ring-background" /> : null}
+          </span>
+          <span>
+            More{update ? <span className="sr-only">, a Hive update is available</span> : null}
+          </span>
         </button>
       </div>
       <Sheet modal open={more} onOpenChange={setMore}>
@@ -174,6 +182,7 @@ export function BottomBar() {
               </div>
             </section>
             <section aria-label="Status" className="grid gap-2">
+              <UpdateNotice />
               <SystemStatus />
               <LiveStatus className="justify-center" />
             </section>

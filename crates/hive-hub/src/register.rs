@@ -514,6 +514,15 @@ fn run_command(name: &str, c: &mut hive_cli::Context, fs: &FlagSet, args: &[Stri
             .name("hub-chat-wake".into())
             .spawn(move || crate::chat::wake_loop(&wake_ctx, &store, &chats))?;
     }
+    // Whether a newer Hive is out: asked when the console starts and once
+    // an hour after that (update.latest_url, Hive's own releases unless
+    // off). Nothing is downloaded; the banner says what was found.
+    if let Some(store) = h.store.clone() {
+        let look_ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("hub-update-check".into())
+            .spawn(move || crate::running::update_look_loop(&look_ctx, &store))?;
+    }
     // The watcher and handover threads only flag what happened; their report
     // lines are written once `serve` returns, the first point at which
     // `c.out`/`c.err` are used again.

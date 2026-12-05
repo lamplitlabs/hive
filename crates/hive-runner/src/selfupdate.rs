@@ -334,16 +334,18 @@ fn tend_release(
         );
         return;
     }
-    let url = s
-        .setting(hive_cli::update::LATEST_URL_SETTING, "")
-        .trim()
-        .to_string();
+    // Installing with nobody asking wants the owner's own word for where
+    // releases come from: the default address is for looking, and for the
+    // owner's own Update (hive_cli::update::chosen_source).
+    let url = hive_cli::update::chosen_source(s);
     if url.is_empty() {
         say(
             st,
             format!(
-                "daemon.self_update is release but {} is empty; nothing to install from",
-                hive_cli::update::LATEST_URL_SETTING
+                "daemon.self_update is release but {} is not set; nothing to install from (hive settings set {} {})",
+                hive_cli::update::LATEST_URL_SETTING,
+                hive_cli::update::LATEST_URL_SETTING,
+                hive_cli::update::PROJECT_RELEASES_URL
             ),
         );
         return;

@@ -83,18 +83,33 @@ included, until the new runner is up; `hive status` and **Settings → This
 machine** say since when the restart has waited and for what. The
 console restarts once no session is at work, or after 30 minutes.
 
-Run by hand, both commands look at Hive's own releases on GitHub. To hear of a
-release without asking, say where releases are:
+You need not ask. Hive looks at its own releases on GitHub when it starts
+and once an hour after that. When a release is out, `hive version` prints a
+second line, and the console shows a banner above every page, for example
+**Hive v0.1.7 is available**, with **Update and restart** and **Release
+notes**. On **Sessions** the same news is one line at the foot of the
+sidebar; on a phone it is in the **More** sheet, with a green dot on the
+**More** tab.
+
+**Update and restart** does both steps for you. It first says what it will
+do and how many runs and sessions are in progress. On your yes it installs
+the release as `hive update` does, then restarts Hive on it at once: the
+work in progress is put on hold, saves where it is and carries on by itself
+after the restart. A run that cannot hold within two minutes is stopped and
+its job goes back to the queue. The page reloads when the console is back
+and says **Hive is now on v0.1.7**.
+
+All of that happens by itself when Hive runs as the two services of step 1
+(or in Hive.app, or on a hosted brain). A runner or a console you started
+in a terminal stops for the restart and waits for you: the dialog says so
+before you confirm, and the work on hold carries on once you start them
+again.
+
+To stop the hourly look:
 
 ```bash
-hive settings set update.latest_url \
-  https://api.github.com/repos/lamplitlabs/hive/releases/latest
+hive settings set update.latest_url off
 ```
-
-The runner then looks once a day. When a release is out, `hive version` prints
-a second line, and the console shows a banner above every page except
-**Sessions**, for example **Hive v0.1.7 is available**, with **Update now**
-and **Release notes**.
 
 `update.channel` says whether this machine takes published releases or
 rebuilds Hive from its own source
