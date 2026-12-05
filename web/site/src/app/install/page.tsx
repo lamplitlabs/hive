@@ -368,8 +368,11 @@ export default function InstallPage() {
             <strong>Source:</strong> the <code>cargo install</code> line again.
           </li>
           <li>
-            <strong>The Mac app itself:</strong> it looks for a newer app once a day and offers it under <strong>Hive</strong>,{" "}
-            <strong>Update Hive.app…</strong>.
+            <strong>The Mac app itself:</strong> it looks for a newer app when it starts and once an hour after that, says{" "}
+            <em>Hive.app … is available</em> and offers <strong>Update and restart</strong> (also under <strong>Hive</strong>,{" "}
+            <strong>Update and Restart Hive.app…</strong>). Before it restarts it says what happens to the work in progress:
+            sessions of the console it started are put on hold and carry on by themselves; runs are the runner&apos;s and
+            are not touched.
           </li>
         </ul>
         <p>

@@ -359,21 +359,47 @@ hand bundled in the app when that hand knows `join`.
 hive keeps itself current ([`hive update`](release.md#hive-update), or the
 runner); the app keeps itself current on its own, from the same releases.
 
-- **It looks once a day.** At launch, when a day has passed since it last
-  looked, the app reads the newest release's `SHA256SUMS` - the file
-  `scripts/install.sh` reads, at
+- **It looks at launch and once an hour.** When the app starts, and once an
+  hour after that while it runs (as hive does: [Where releases are
+  found](release.md#where-releases-are-found-updatelatest_url)), the app reads the newest release's
+  `SHA256SUMS` - the file `scripts/install.sh` reads, at
   `https://github.com/lamplitlabs/hive/releases/latest/download/SHA256SUMS`.
   The release names itself in its hive archives, and the file lists
   `Hive.dmg`. The look downloads nothing else and sends nothing about you.
-- **It says so once per release.** When that release is newer than the app
-  (its `CFBundleShortVersionString`, compared as hive compares versions), one
-  quiet line shows at the bottom of the window - *Hive.app 0.2.0 is out (this
-  one is 0.1.15). Hive > Update Hive.app… installs it.* - with an **Update…**
-  button, and goes away by itself. It is not said again for that release; the
-  Hive menu's **Update Hive.app…** stays until the app is current. With no
-  newer app known, the same item reads **Check for Hive.app Update…** and
-  looks at once.
-- **It installs only on your yes.** **Update and Relaunch** downloads
+  A Mac that slept through the hour looks within ten minutes of waking.
+  **Hive > Check for App Updates Automatically** (the setting
+  `AppUpdateCheck`) turns the look off, at launch and while it runs; the
+  menu item below still looks when you choose it.
+- **It says so once per release, in the console's words.** When that release
+  is newer than the app (its `CFBundleShortVersionString`, compared as hive
+  compares versions), one quiet line shows at the bottom of the window -
+  *Hive.app 0.2.0 is available; this one is 0.1.15.* - with an **Update and
+  restart** button, and goes away by itself. It is not said again for that
+  release; the Hive menu's **Update and Restart Hive.app…** stays until the
+  app is current. With no newer app known, the same item reads **Check for
+  Hive.app Update…** and looks at once.
+- **It says what happens to the work in progress first.** The button and the
+  menu item open a dialog, *Update Hive.app to 0.2.0 and restart?*, that
+  asks the console what is at work (as the console's own **Update and
+  restart** does) and says what becomes of it:
+  - **A console the app started** (no `hive.hub` service) stops when the app
+    quits and starts again with the new app. A session whose agent is at
+    work is put on hold - its turn stops with *Hive stopped this turn to
+    restart.* - and the next console carries it on by itself with *Hive is
+    back after the update and carries this turn on by itself.*; the agent
+    picks up from the steps above without redoing them, and messages that
+    waited are passed on after it. The dialog names how many sessions are
+    in progress.
+  - **The `hive.hub` service's console**, or one started in a terminal,
+    keeps running: the app only reconnects to it, and sessions go on without
+    a pause.
+  - **Runs** belong to the runner, which the app neither starts nor stops:
+    an app update does not touch them, and the dialog says so with their
+    number. A runner started in a terminal is not kept by anything the app
+    does; it simply keeps running.
+
+  The dialog's buttons are **Update and restart** and **Not now**.
+- **It installs only on your yes.** **Update and restart** downloads
   `Hive.dmg` of that release and refuses it unless:
   - its SHA-256 matches the release's line for `Hive.dmg` in `SHA256SUMS`;
   - the app inside is newer than the running one (an older or equal app is
@@ -386,17 +412,21 @@ runner); the app keeps itself current on its own, from the same releases.
   The new app is copied out of the disk image into a hidden folder beside the
   running one (`.Hive.app.update-…`, on the same disk), and only then are the
   two swapped in one atomic rename. The app quits and the new one opens; its
-  launch removes the old app from the hidden folder. A download, a check or a
-  copy that is interrupted leaves the old app as it was (the next launch
-  removes a half-made copy); once the swap is done the new app is whole. The
-  console keeps running through it when it is a service.
+  launch removes the old app from the hidden folder and says once *Hive.app
+  is now on 0.2.0.* A download, a check or a copy that is interrupted leaves
+  the old app as it was (the next launch removes a half-made copy); once the
+  swap is done the new app is whole.
+- **Two updates, two buttons.** The app's update replaces Hive.app; hive's
+  (the console's **Update and restart**, `hive update`) replaces `hive`.
+  Each looks for itself and each has its own button: one press does not
+  update both.
 - **Where it cannot.** An app opened straight from the disk image, or from a
   folder you cannot write, says to drag Hive onto Applications first. A
   build run with `swift run` has no app to replace.
 - **Turning it off.** **Hive > Check for App Updates Automatically** turns the
-  daily look off (the setting `AppUpdateCheck`; `defaults write
-  dev.hivefleet.hive AppUpdateCheck -bool NO` does the same). **Update
-  Hive.app…** still looks when you choose it. Downloading `Hive.dmg` from the
+  hourly look off (the setting `AppUpdateCheck`; `defaults write
+  dev.hivefleet.hive AppUpdateCheck -bool NO` does the same). **Check
+  for Hive.app Update…** still looks when you choose it. Downloading `Hive.dmg` from the
   release page and dragging it onto Applications always works too.
 
 The app uses no updater framework: the check, the swap and the signature test
