@@ -24,7 +24,7 @@ const MESSAGE_CHARS: usize = 600;
 /// How many of the most recent messages the request shows.
 const RECENT_MESSAGES: usize = 12;
 
-const TITLE_SYSTEM: &str = "You name conversations between a person and a coding agent. Read the recent exchange and answer with one short title, 3 to 8 words, that says what the conversation is about now, in the words the person used. Plain text: no quotes, no trailing period, no markdown, no preamble, nothing but the title.";
+const TITLE_SYSTEM: &str = "You name conversations between a person and a coding agent. Read the recent exchange and answer with one short title, 3 to 8 words, that says what the conversation is about now. Write it as a clear, well-formed headline in the person's language: the subject and the outcome they want (\"Show available updates in the hub\", not \"if a new update is available will hive show it\"); fix their typos and casual phrasing, keep their names for things, never copy a question or a fragment of their sentence word for word. If the agent has not replied yet, name the request. Plain text: no quotes, no trailing period, no markdown, no preamble, nothing but the title.";
 
 /// One message of the exchange as the request shows it.
 pub struct Line<'a> {

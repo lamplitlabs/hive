@@ -1739,6 +1739,16 @@ impl Runtime {
             self.shared.bump(&mut st);
         }
         let _ = self.store.chat_set_status(&self.id, "running", "");
+        // A first turn can run for an hour; the raw first line of the
+        // owner's message should not stand as the title all that while.
+        // Name the conversation from the request now, beside the turn.
+        if first {
+            let me = Arc::clone(self);
+            let asked = text.clone();
+            let _ = std::thread::Builder::new()
+                .name("hive-chat-title".into())
+                .spawn(move || me.retitle(&asked, ""));
+        }
         // `hive harness cancel` on this session stops this turn and no
         // later one. A request left from before the turn (asked while the
         // conversation sat idle, or as the last turn ended) had no turn to
