@@ -370,11 +370,12 @@ export default function InstallPage() {
           </li>
         </ul>
         <p>
-          <code>hive update --check</code> says whether a newer release is out and installs nothing. Run by hand on a fresh install,{" "}
-          <code>hive update</code> looks at the project&apos;s own releases on GitHub for that one run, and says so. To have Hive look once a day by itself,
-          tell it where the releases are:
+          You need not ask. Hive looks at its releases on GitHub when it starts and once an hour after that, and the console then says a newer
+          version is out, with <strong>Update and restart</strong>: it installs the release and restarts Hive on it at once. Work in progress is put
+          on hold and carries on after the restart. <code>hive update --check</code> says the same in a terminal and installs nothing.
+          The look sends nothing about you; this turns it off:
         </p>
-        <CodeBlock code="hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest" />
+        <CodeBlock code="hive settings set update.latest_url off" />
         <p>
           <Link href="/docs/release/">Releases and hive update</Link> has the details, and{" "}
           <Link href="/docs/how-to/operations/">Keep Hive running, updated and backed up</Link> says how to remove Hive.

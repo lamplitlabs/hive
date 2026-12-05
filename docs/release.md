@@ -141,24 +141,24 @@ you started by hand keeps running the old program until you start it
 again. To go back to an older release, run the line with `--version` and
 its tag.
 
-**Hearing about new releases.** A fresh install does not look for
-releases by itself: `update.latest_url` is empty until you set it
-([below](#where-releases-are-found-updatelatest_url)). `hive update` and
-`hive update --check` do not wait for the setting when you run them by
-hand: while it is empty they look at the project's own releases,
-`https://api.github.com/repos/lamplitlabs/hive/releases/latest`, for that
-one run, and say so. To hear of a release without asking, set it once:
+**Hearing about new releases.** Hive looks for a newer release by
+itself: when it starts, and once an hour after that. It reads the
+project's own releases,
+`https://api.github.com/repos/lamplitlabs/hive/releases/latest`
+([below](#where-releases-are-found-updatelatest_url)), downloads nothing
+else and sends nothing about you. When a release is out, `hive version`
+says so and the console shows it above every page, with **Update and
+restart** ([The console](#the-console)). To stop the look:
 
 ```sh
-hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest
+hive settings set update.latest_url off
 ```
 
-From then on Hive looks once a day and says when a release is out. The
-console's **Update now** button needs the setting too, and so does
-[`daemon.self_update release`](#daemonself_update-release-a-machine-without-source),
-which has the runner install each release by itself. `hive update`
-installs a release on a machine that follows the release channel
-([the two channels](#the-two-channels-updatechannel)).
+`hive update` installs a release on a machine that follows the release
+channel ([the two channels](#the-two-channels-updatechannel)).
+[`daemon.self_update release`](#daemonself_update-release-a-machine-without-source)
+has the runner install each release with nobody asking; that one waits
+until you have set `update.latest_url` yourself.
 
 The test of the installer is `scripts/tests/install-test.sh`. It makes up
 a release of stub programs in a temporary directory, runs the installer
@@ -283,8 +283,8 @@ hive hub                               # the console, at http://127.0.0.1:8765
 
 **Upgrading** is `brew upgrade hivefleet`. Homebrew owns the file, so Hive
 never writes over it: `hive update` names that command and installs
-nothing, the console's banner shows the command and no **Update now**
-button, and `daemon.self_update` installs nothing
+nothing, the console's banner shows the command and no **Update and
+restart** button, and `daemon.self_update` installs nothing
 ([A hive a package manager installed](#a-hive-a-package-manager-installed)).
 `hive update --check` still says whether a release is out. Hive's services
 pick an upgrade up by themselves, as they do after `hive update`:
@@ -1018,7 +1018,7 @@ under **Settings → Other**.
 
 ## Where releases are found: `update.latest_url`
 
-Both the daily check and `hive update` read the JSON document
+Both the look and `hive update` read the JSON document
 `update.latest_url` names: a GitHub `releases/latest` answer
 (`https://api.github.com/repos/OWNER/REPO/releases/latest`; for Hive's own
 releases, `https://api.github.com/repos/lamplitlabs/hive/releases/latest`),
@@ -1037,13 +1037,36 @@ document:
 ```
 
 GitHub's answer lists the same `assets` (`name`, `browser_download_url`,
-and the API `url`). The setting is empty by default: Hive then makes no
-check of its own and no network request for one. `hive update` and
-`hive update --check`, run by hand while it is empty, read Hive's own
-releases (`https://api.github.com/repos/lamplitlabs/hive/releases/latest`)
-for that one run and say so. The setting stays empty, so the daily check,
-`daemon.self_update release` and the console's **Update now** button
-still wait for you to set it.
+and the API `url`).
+
+**The default is Hive's own releases**
+(`https://api.github.com/repos/lamplitlabs/hive/releases/latest`), so a
+fresh install hears of a release with nothing set. Point the setting at
+another document to follow a fork or a mirror.
+
+**When Hive looks.** The runner and the console each look when they start,
+and once an hour after that while they run. What was read is kept in the
+store, and one row serves both: two that start together read once, and a
+program that starts within five minutes of the last look does not read
+again. A read that fails is tried again ten minutes later. The look is one
+GET of that document with no account: it carries the user agent
+`hive-update` and nothing of you, the machine or your projects, downloads
+no archive and installs nothing. A console with no runner beside it -
+Hive.app's own, or a `hive hub` in a terminal - looks all the same.
+
+**Turning it off.** `hive settings set update.latest_url off` (or an
+emptied field in **Settings → This machine → Updates**) stops the look:
+Hive then makes no request for a release by itself, the banner goes, and
+the console's **Update and restart** has nothing to install from. `hive
+update` and `hive update --check`, run by hand while it is off, read
+Hive's own releases for that one run and say so; the setting stays off.
+
+**What installs with nobody asking wants your own word.** The default
+address is for looking, and for an update you ask for yourself: `hive
+update` at your terminal and the console's button. `hive update` under an
+agent's name or inside a job, and `daemon.self_update release`, read only
+an address you stored in the setting, never the default, and say so when
+there is none.
 
 **When GitHub turns the request away.** GitHub limits how many API calls
 one address may make in an hour without an account, and it answers 404
@@ -1051,8 +1074,11 @@ for the releases of a repository that is not public, such as a fork you
 keep to yourself. When an `api.github.com` address fails over HTTP and
 `gh` is on PATH, Hive reads it again with `gh api` as the account gh is
 signed in with, and downloads the assets through their API addresses the
-same way. Without `gh` the read fails: `hive update` says why, and the
-daily check tries again a day later. Hive never stores a token: the
+same way. That holds for `hive update`, for the console's **Update and
+restart**, and for the hourly look at an address you stored yourself. The
+look at the default address uses no account: turned away, it waits and
+tries again. Without `gh` the read fails: `hive update` says why, and the
+look tries again ten minutes later. Hive never stores a token: the
 setting refuses a URL that carries a credential, and gh keeps its own
 login.
 
@@ -1097,8 +1123,8 @@ with a notice in it.
 hive update [--check] [--json]
 ```
 
-- `--check` says whether a newer release exists. It uses what the daily
-  check stored when that is under a day old and reads the document
+- `--check` says whether a newer release exists. It uses what the last
+  look stored when that is under an hour old and reads the document
   otherwise; it downloads nothing.
 - Without `--check` (channel `release` only) it reads the document, picks
   the archive for the running target (the exact name first, else the one
@@ -1111,9 +1137,11 @@ hive update [--check] [--json]
   `hive.new help` must exit 0. Then it copies the running binary to
   `hive.prev` and renames `hive.new` into its place. Any failure before
   the rename leaves the running binary as it was and removes `hive.new`.
-- While `update.latest_url` is empty, both forms look at Hive's own
+- While `update.latest_url` is `off`, both forms look at Hive's own
   releases, `https://api.github.com/repos/lamplitlabs/hive/releases/latest`,
   for that one run, and say so. Nothing is written to the setting.
+- Under an agent's name or inside a job it reads only an address you
+  stored in `update.latest_url`, and refuses when there is none.
 - The daemon sees its binary change on disk and restarts on it: as soon as
   nothing is in flight, and otherwise when the restart drain ends
   (`daemon.restart_drain_minutes`, 30 by default). A run whose harness is
@@ -1124,6 +1152,9 @@ hive update [--check] [--json]
 - The hub looks at its binary every 30 seconds and restarts when no
   conversation is at work. Otherwise it waits for the turns in flight, for
   up to 30 minutes, and then stops them and restarts.
+- That wait is what `hive update` in a terminal leaves you with. The
+  console's **Update and restart** does not wait: it holds the work and
+  restarts at once ([The console](#the-console)).
 - The two services (`hive service install`) do this by themselves. A
   daemon you started by hand exits with code 3 and is yours to start
   again. A `hive hub` you started by hand keeps running the old program
@@ -1140,7 +1171,7 @@ section).
 ## A hive a package manager installed
 
 Hive replaces its own program file when it updates: `hive update`, the
-console's **Update now** and both modes of `daemon.self_update` write a new
+console's **Update and restart** and both modes of `daemon.self_update` write a new
 file over the one that runs. A file that a package manager installed is
 that manager's to replace. It says so with a marker beside the program,
 named after it: `hive.managed` beside `hive`, `hive-hand.managed` beside
@@ -1168,8 +1199,8 @@ knowing whose file it is. With a marker:
   command. `hive update --check` reports as always, and its second line is
   that command. With `--json` both carry `managed_by` and
   `upgrade_command`, and so does `hive version --json`.
-- The console's banner shows the command and no **Update now** button, and
-  `POST /api/v1/update/apply` answers 409 in the same words.
+- The console's banner shows the command and no **Update and restart**
+  button, and `POST /api/v1/update/apply` answers 409 in the same words.
 - `daemon.self_update` installs nothing in either mode and reads no
   release document. It says why once, in the daemon's log.
 - The once-per-release line ends with the `upgrade` command, whatever
@@ -1195,8 +1226,11 @@ self-update has nothing to build there. `hive settings set
 daemon.self_update release` makes the daemon do what `hive update` does,
 on its own:
 
-- once an hour it reads the document `update.latest_url` names (an empty
-  setting says so once and does nothing);
+- once an hour it reads the document you named in `update.latest_url`.
+  It installs with nobody asking, so it wants your own word for where
+  releases come from: with the setting left at its default, or off, it
+  says so once and installs nothing. For Hive's own releases:
+  `hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest`;
 - when a newer release exists, it installs it exactly as above: the archive
   for the running target, its `SHA256SUMS` line, signed, smoke-tested,
   swapped in with the old binary kept as `hive.prev`;
@@ -1223,7 +1257,7 @@ image (`deploy/brain.sh build vX.Y.Z`) to update it then.
 
 ## The once-per-release line
 
-On the `release` channel, when the stored check knows a newer release, the
+On the `release` channel, when the last look knows a newer release, the
 owner's next command prints one line on stderr and then stays quiet until
 the next release:
 
@@ -1241,14 +1275,61 @@ printed on the `source` channel too, since nothing is built over that file.
 
 ## The console
 
-The banner above every page (except chat) shows the stored notice with the
-release link. On the `release` channel it also has an **Update now**
-button, which asks the hub to install the release the way `hive update`
-does (`POST /api/v1/update/apply`) and then shows how the install went.
+When the last look found a newer release, the console says so on every
+page: a banner above the page, **Hive v1.2.3 is available**, with the
+release link and a button that hides it until the next release. Sessions
+fills its window and has no banner, so there the same news is one line at
+the foot of the sidebar, with the same words; on a phone it is in the
+**More** sheet, and a green dot on the **More** tab says there is
+something in it.
+
+On the `release` channel both offer **Update and restart**. It first shows
+what it will do and how many runs and sessions are in progress, and does
+nothing until you confirm. Then:
+
+1. The hub installs the release the way `hive update` does
+   (`POST /api/v1/update/apply`): the archive for this machine, checked
+   against the release's `SHA256SUMS`, signed, tried once, the old program
+   kept as `hive.prev`. Everything keeps running while it does, and the
+   banner shows **Downloading and checking…** beside a turning mark; it
+   cannot be hidden until the update is over. An install that fails says
+   why, leaves the running program alone and restarts nothing.
+2. Once the release is in place, Hive goes onto it at once instead of
+   waiting for the work to end. The hub asks the runner to restart now, as
+   **Restart now** with **Hold the runs and restart now instead** does
+   ([runner.md](runner.md#services-and-self-update)): each run in flight
+   saves where it is and is put on hold, and the new runner carries it on
+   in the same clone, with the same agent. A run that cannot hold within
+   `daemon.hold_seconds` (120) is stopped and its job goes back to the
+   queue.
+3. The service's console restarts a moment later. The sessions it stops
+   carry on by themselves under the new console. The page reloads when the
+   console is back and says **Hive is now on v1.2.3**.
+
+A `hive hub` you started by hand in a terminal is not the service's: the
+release goes in and the runner restarts, but that console keeps the old
+program until you start it again, and the dialog and the banner say so.
+Hive.app starts its own console again on the new program by itself.
+
+The same holds for the runner. One that a service keeps (`hive service
+install`, or the hosted brain's entrypoint) is started again at once. One
+you started in a terminal with `hive daemon` exits with code 3 for the
+restart and nothing starts it again: its runs stay on hold until you run
+`hive daemon` once more, and then they carry on. The console knows which
+of the two it is (`GET /api/v1/service`), and where no service keeps the
+runner the dialog, the banner and the line after the restart say so
+instead of promising that the work carries on by itself.
+
 The hub refuses, and says why, on the `source` channel, while
-`update.latest_url` is empty and while an install is already running.
-Where a package manager installed Hive the banner has no button on any
-channel: it names that manager and shows its command.
+`update.latest_url` is off and while an install is already running. Where
+a package manager installed Hive there is no button on any channel: the
+banner names that manager and shows its command.
+
+The tests: `update_apply_installs_the_release_in_the_background_and_reports_it`
+and `update_apply_restarts_nothing_unless_a_release_went_in` in
+`crates/hive-hub/src/running.rs`, the look in
+`crates/hive-runner/src/update_check.rs`, and the words of the banner and
+the dialog in `web/hub/src/lib/update-state.test.mjs`.
 
 Code: scripts/install.sh (the installer), scripts/tests/install-test.sh
 (its test), scripts/brew-formula.sh (the Homebrew formulae),
@@ -1265,6 +1346,7 @@ scripts/tests/release-check-test.sh (its test),
 crates/hive/tests/release_check.rs (that test, with the workspace's),
 crates/hive-cli/src/update.rs (the pure parts: assets, checksums, channel,
 the prompt), crates/hive-runner/src/release_update.rs (download, verify,
-install, `hive update`), crates/hive-runner/src/update_check.rs (the daily
-check), crates/hive-hand-core/src/managed.rs (the marker of a program a
+install, `hive update`), crates/hive-runner/src/update_check.rs (the look,
+at a start and hourly), crates/hive-hub/src/running.rs (the console's
+look, Update and restart), crates/hive-hand-core/src/managed.rs (the marker of a program a
 package manager installed).

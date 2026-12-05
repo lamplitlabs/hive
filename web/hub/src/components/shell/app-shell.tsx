@@ -65,7 +65,7 @@ import { RailTip } from "./rail-tip";
 import { sidebarToggleLabel } from "./sidebar-state";
 import { SystemStatus } from "./system-status";
 import { PhoneBar, TopBar, TOPBAR_H } from "./top-bar";
-import { UpdateBanner } from "./update-banner";
+import { UpdateBanner, UpdateNotice } from "./update-banner";
 import { useMoreOpen } from "./use-more";
 import { useSidebarCollapsed } from "./use-sidebar";
 
@@ -668,6 +668,8 @@ function DocumentTitle() {
 function Sidebar({ pathname }: { pathname: string }) {
   const [adding, setAdding] = useState(false);
   const settingsActive = pathname.startsWith("/settings");
+  // The pages that fill the window and so have no banner above them.
+  const chat = pathname === "/chat" || pathname === "/" || pathname.startsWith("/chat/");
   const onAdd = useCallback(() => setAdding(true), []);
   const sp = useSearchParams();
   const slug = sp.get("slug") || "";
@@ -740,6 +742,8 @@ function Sidebar({ pathname }: { pathname: string }) {
       </div>
       <div className="grid shrink-0 gap-2 border-t border-sidebar-border px-3 pt-3 pb-2.5 collapsed:justify-items-center collapsed:px-2">
         {landing ? null : <SystemStatus problemsOnly />}
+        {/* Sessions carries no banner over its page: the release is said here. */}
+        {chat ? <UpdateNotice /> : null}
         <OwnerRow active={settingsActive} />
       </div>
       <AddProjectDialog open={adding} onOpenChange={setAdding} />

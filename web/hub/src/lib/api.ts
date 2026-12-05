@@ -2590,6 +2590,10 @@ export interface UpdatePayload {
   // The command that brings a newer Hive, to run in a terminal: `hive
   // update`, a package manager's upgrade command, or "" for none.
   install_command?: string;
+  // Whether this console is the service's own, which restarts itself on a
+  // new program; one started by hand (or by Hive.app) does not. Absent
+  // from a hub older than "Update and restart".
+  service?: boolean;
 }
 
 export interface UpdateApply {
@@ -2600,6 +2604,10 @@ export interface UpdateApply {
   from: string;
   latest: string;
   error: string;
+  // What the hub did about the restart once the release was in place:
+  // "asked" (the runner holds its runs and restarts now), "failed" (the
+  // ask was not written; the runner restarts when its runs finish), or "".
+  restart?: string;
 }
 
 export interface RunningPayload {
@@ -4565,10 +4573,12 @@ export const writes = {
   // carry on under the new console either way.
   restartNow: (now?: boolean) =>
     post<RestartNowResult>("running/restart", now ? { now: true } : {}),
-  // The update banner's "Update now" (TASK-093): the hub installs the
-  // release update.latest_url names (checksum-verified, signed,
-  // smoke-tested) in the background; GET update's `apply` follows it. 409
-  // while update.channel resolves to source.
+  // The update banner's "Update and restart" (TASK-093): the hub installs
+  // the release update.latest_url names (checksum-verified, signed,
+  // smoke-tested) in the background; GET update's `apply` follows it. Once
+  // it is in place the hub asks the runner to hold its runs and restart
+  // now, and the service's console goes with it. 409 while update.channel
+  // resolves to source.
   applyUpdate: () => post<UpdatePayload>("update/apply", {}),
   // Sign-in for a provider: the one in use unless `provider` names another,
   // so the Connect a provider wizard can sign in before it switches. A

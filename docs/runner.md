@@ -538,29 +538,40 @@ restarts onto it after the runs in flight. Set `daemon.self_update` to `off` to 
 have and `cargo install --path crates/hive --root ~/.hive --locked` by hand.
 
 Self-update follows the brain's checkout; it does not say when a newer
-published release exists. For that, point `update.latest_url` at a JSON
-document naming the latest release - a GitHub `releases/latest` URL
+published release exists. That is the look for a release: `update.latest_url`
+names a JSON document that says what the latest release is - a GitHub
+`releases/latest` URL
 (`https://api.github.com/repos/OWNER/REPO/releases/latest`), a GitHub
 releases list (drafts and pre-releases are skipped), or
-`{"version": "v1.2.3", "url": "https://..."}`. The maintenance pass then
-reads it at most once a day (at once after the setting changes), keeps what
-it found in the store's `meta` row `update`, and logs one line when a newer
-release first shows up. `hive version` prints a second line,
+`{"version": "v1.2.3", "url": "https://..."}` - and by default it names
+Hive's own releases. The maintenance pass reads it at the daemon's first
+pass and once an hour after that (at once after the setting changes, ten
+minutes after a read that failed), keeps what it found in the store's
+`meta` row `update`, and logs one line when a newer release first shows
+up. The console looks the same way when it starts and hourly, so a console
+with no runner beside it hears of a release too; one row serves both. `hive version` prints a second line,
 `A newer Hive is available: v1.2.3 (running v1.2.2) - <release link>`
 (`--json` adds an `update` object), and the console shows a banner above
-every page except chat, with the release link and a button that hides it
-until the next release (`GET /api/v1/update`). Versions compare by semver
+every page (on Sessions, a line at the foot of the sidebar), with the
+release link, **Update and restart** and a button that hides it until the
+next release (`GET /api/v1/update`). Versions compare by semver
 precedence, so a pseudo-version build after `v1.2.2` (`v1.2.3-0.<stamp>`)
 is behind `v1.2.3`, and a `dev` build is never told it is behind. A failed
-read keeps the release it last knew and logs the reason once. The check
+read keeps the release it last knew and logs the reason once. The look
 itself downloads and installs nothing; `hive update` installs the release,
 checksum-verified, on a machine whose `update.channel` is `release`, and
 `update.channel release` also stops the source builds above
-([Releases and `hive update`](release.md)). The setting is empty by
-default: no check and no network request by the daemon. `hive update` and
-`hive update --check`, run by hand, then look at Hive's own releases for
-that one run (crates/hive-cli/src/update.rs,
+([Releases and `hive update`](release.md)). `hive settings set
+update.latest_url off` stops the look: no request by the daemon or the
+console. `hive update` and `hive update --check`, run by hand, then look
+at Hive's own releases for that one run (crates/hive-cli/src/update.rs,
 crates/hive-runner/src/update_check.rs).
+
+The console's **Update and restart** does not leave the restart to the
+drain: once the release it installed is in place, the hub writes the same
+ask as **Restart now** with **Hold the runs and restart now instead**
+below (`{"now": true}`, under the owner's name), and the service's console
+goes with it ([release.md](release.md#the-console)).
 
 The owner need not wait for the drain. **Restart now** (in the **Update
 waiting** row under **Settings → This machine**;

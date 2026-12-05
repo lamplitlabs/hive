@@ -63,6 +63,21 @@ What leaves the machine in ordinary use:
   key for it. Jobs do not search unless the setting is `on`, and `off`
   turns it off everywhere.
 
+- **The look for a newer Hive.** When the runner or the console starts,
+  and once an hour while they run, Hive reads the document
+  `update.latest_url` names: by default its own releases,
+  `https://api.github.com/repos/lamplitlabs/hive/releases/latest`. It is
+  one GET with no account and no cookie. It carries the fixed user agent
+  `hive-update` and nothing of you, the machine or your projects; GitHub
+  sees the address the request comes from, as any website does. It
+  downloads and installs nothing. At the default address Hive never
+  falls back to your `gh` login; only an address you stored yourself may
+  be read through gh, which a private fork needs. `hive settings set
+  update.latest_url off` stops it. A release is installed only when you
+  ask - `hive update`, or **Update and restart** in the console - or when
+  you set `daemon.self_update release` and stored the address yourself
+  ([release.md](release.md#where-releases-are-found-updatelatest_url)).
+
 Off until it is turned on or used:
 
 - web pages from the hosts in `harness.fetch_allow` (empty by default, so
@@ -73,10 +88,6 @@ Off until it is turned on or used:
   matching event of the store is posted there as JSON. None exists until
   one is added;
 - backups, to the place `backup.to` names (empty by default);
-- the release check, at the address `update.latest_url` names (empty by
-  default: no check and no network by itself). `hive update`, when you run
-  it yourself, then looks at Hive's own releases on GitHub for that one run
-  and says so first; under an agent's name or inside a job it does not;
 - machines rented through the cloud CLI you are logged in to
   (`compute.max_vms` is `0` by default, which means agents cannot get
   compute; Hive stores no cloud credential);
@@ -561,7 +572,8 @@ server's certificate, so a checksum fetched over it would prove nothing.
 
 A brain that holds no Hive source cannot rebuild itself the way a
 development machine does. `daemon.self_update release` makes the daemon
-read the release document `update.latest_url` names once an hour. When a
+read the release document you named in `update.latest_url` once an hour
+(the address you stored yourself, never the default). When a
 newer release exists, it installs that release's binary in place of the
 running one, the way `hive update` does. The daemon and the hub then exit
 with code 3, and the service, or `deploy/entrypoint.sh` in a container,

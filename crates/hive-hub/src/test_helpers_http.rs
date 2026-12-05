@@ -32,6 +32,18 @@ pub(crate) fn additions_store(skip_records: bool) -> TestStore {
         ..hive_store::Options::default()
     })
     .expect("open test store");
+    // No test looks for a Hive release or installs one by itself: the
+    // setting names Hive's own releases by default, and the update tests
+    // set it themselves. Seeded without a `setting` event, so tests that
+    // count events see only their own.
+    store
+        .conn()
+        .expect("conn")
+        .execute(
+            "INSERT OR IGNORE INTO settings (name, value, updated_at, updated_by) VALUES (?, 'off', ?, 'test')",
+            rusqlite::params![hive_cli::update::LATEST_URL_SETTING, store.now()],
+        )
+        .expect("seed update.latest_url");
     TestStore {
         store,
         _guards: guards,

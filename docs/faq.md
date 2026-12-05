@@ -64,9 +64,13 @@ one agent) is offered web search and sends the search words to DuckDuckGo.
 Jobs do not search unless you set `harness.web_search` to `on`, and `off`
 turns it off everywhere.
 
-Off until you turn them on: backups (`backup.to`), the daily check for new
-releases (`update.latest_url`), fetching web pages (`harness.fetch_allow`),
-rented machines, and store hooks with a URL
+Hive looks for a newer release of itself when it starts and once an hour:
+one request to its releases on GitHub, with no account, that carries
+nothing of you or your projects. `hive settings set update.latest_url off`
+stops it.
+
+Off until you turn them on: backups (`backup.to`), fetching web pages
+(`harness.fetch_allow`), rented machines, and store hooks with a URL
 (`hive hook add EVENT --url URL`).
 
 Hive has no server of its own in between, and the console answers on this
@@ -248,21 +252,21 @@ hive update --check     # is there a newer release?
 hive update             # install it
 ```
 
-Run by hand, both work on a fresh install: while the setting
-`update.latest_url` is empty they look at the project's own releases on
-GitHub for that one run, and say so. Hive hears of a new release without
-being asked only once that setting names where releases are. The daily
-check, the console's **Update now** button and `daemon.self_update release`
-all wait for it. Set it once:
+You need not ask: Hive looks for a newer release when it starts and once
+an hour after that, and the console then says **Hive v1.2.3 is available**
+above every page (on Sessions, at the foot of the sidebar). **Update and
+restart** installs it and restarts Hive on it at once: the work in
+progress is put on hold, saves where it is and carries on by itself after
+the restart, which takes under a minute. To stop the look:
 
 ```bash
-hive settings set update.latest_url https://api.github.com/repos/lamplitlabs/hive/releases/latest
+hive settings set update.latest_url off
 ```
 
-The services notice the new binary and restart on it by themselves: the
-runner once its runs in flight have ended or been put on hold
-(`daemon.restart_drain_minutes`, 30), the console once no conversation is at
-work. A `hive hub` you started by hand keeps running the old program until
+After `hive update` in a terminal the services notice the new binary and
+restart on it by themselves: the runner once its runs in flight have ended
+or been put on hold (`daemon.restart_drain_minutes`, 30), the console once
+no conversation is at work. A `hive hub` you started by hand keeps running the old program until
 you start it again. If you build Hive from a checkout you registered as the
 brain project, the runner rebuilds itself from that checkout instead. See
 [Releases and `hive update`](release.md). Step by step:
@@ -271,7 +275,7 @@ brain project, the runner rebuilds itself from that checkout instead. See
 If Homebrew installed your `hive`, upgrade it with
 `brew upgrade hivefleet`. Homebrew owns that file, so `hive update` names
 the command and installs nothing, and the console shows the command where
-the **Update now** button would be. The services restart on the new
+the **Update and restart** button would be. The services restart on the new
 version by themselves all the same
 ([Homebrew](release.md#homebrew)).
 

@@ -29,6 +29,13 @@ pub(crate) static BINARY_STAMP: LazyLock<RwLock<fn() -> String>> =
 /// console can tell an ask for a restart this daemon has yet to act on from
 /// the one that restarted the daemon before it.
 static DAEMON_STARTED_AT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new(String::new()));
+
+/// When this process's daemon loop began (empty before it has): the look
+/// for a newer release reads at once in a daemon that started after the
+/// last one (update_check.rs).
+pub(crate) fn started_at() -> String {
+    DAEMON_STARTED_AT.read().expect("daemon start").clone()
+}
 #[cfg(test)]
 pub(crate) fn set_binary_stamp(f: fn() -> String) {
     *BINARY_STAMP.write().expect("binary stamp lock") = f;

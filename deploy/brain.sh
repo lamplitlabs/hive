@@ -21,7 +21,10 @@
 # az:// backup runs the Azure CLI, which the image does not hold: add it and
 # a login to the image first),
 # HIVE_UPDATE_LATEST_URL (the release document daemon.self_update release
-# reads). DOCKER overrides the docker command (podman works).
+# reads; without it the brain only says when a release is out and installs
+# none - for Hive's own releases give
+# https://api.github.com/repos/lamplitlabs/hive/releases/latest). DOCKER
+# overrides the docker command (podman works).
 set -eu
 
 DOCKER="${DOCKER:-docker}"
