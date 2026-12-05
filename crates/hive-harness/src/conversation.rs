@@ -3008,12 +3008,23 @@ impl Manager {
             parent: p.id.clone(),
             ..Row::default()
         })?;
-        let _ = self.store.chat_add_message(
+        // The parent's note of the new sub-session is not dropped without a
+        // word: a refused save is said once, like any other row of the
+        // parent's transcript ([`Runtime::save_failed`]).
+        if let Err(e) = self.store.chat_add_message(
             parent,
             "note",
             &format!("Started sub-session: {}", row.title),
             &json!({"child": row.id, "title": row.title}),
-        );
+        ) {
+            match self.running(parent) {
+                Some(rt) => rt.save_failed("note", &e),
+                None => eprintln!(
+                    "conversation {parent}: {SAVE_FAILED_LINE} (a note row: {})",
+                    one_line(&format!("{e:#}"))
+                ),
+            }
+        }
         self.send(&row.id, text)?;
         self.row(&row.id)
     }
@@ -8663,6 +8674,59 @@ mod tests {
             3,
             "each with its time: {prompt}"
         );
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The parent's "Started sub-session" note the store refuses is not
+    /// dropped without a word: the child still starts and reports, and the
+    /// parent's next turn ends with the failed save in its status note.
+    #[test]
+    fn sub_session_note_save_failure_is_reported_once() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = depth_script(
+            home.path(),
+            json!([
+                [{"content": "Planned."}, {"content": "Read the report."}],
+                [{"content": "Reviewed."}]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let pid = m.create("", "", true, "plan", "owner").expect("create").id;
+        let parent = wait_idle(&m, &pid);
+        assert!(!parent.note.contains(SAVE_FAILED_LINE), "{:?}", parent.note);
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_child_note BEFORE INSERT ON conversation_messages
+                WHEN NEW.content LIKE 'Started sub-session%'
+                BEGIN SELECT RAISE(ABORT, 'disk refused the row'); END",
+            )
+            .unwrap();
+        let child = m
+            .create_child(&pid, "Review", "Review the plan.")
+            .expect("the child starts although its note was refused");
+        wait_note(&s, &pid, |x| {
+            x["report"]["child"] == child.id.as_str() && x["report"]["kind"] == REPORT_REPLIED
+        });
+        wait_settled(&m, &pid);
+        let msgs = s.chat_messages(&pid, 0).unwrap();
+        assert!(
+            !msgs
+                .iter()
+                .any(|x| x.content.starts_with("Started sub-session")),
+            "the note was refused: {msgs:?}"
+        );
+        let row = m.row(&pid).unwrap();
+        assert!(row.note.contains(SAVE_FAILED_LINE), "{:?}", row.note);
+        assert!(row.note.contains("disk refused the row"), "{:?}", row.note);
+        m.archive(&child.id).expect("archive child");
+        m.archive(&pid).expect("archive");
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
