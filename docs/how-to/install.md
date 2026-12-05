@@ -286,9 +286,13 @@ What happens next depends on the Mac:
   `# Added by Hive.app`.
 
 Each release's app carries that release's `hive`. After the first launch
-the two keep current separately: the app looks for a newer app once a day
-and offers it under **Hive**, **Update Hive.app…**, and `hive` updates as
-step 4 says.
+the two keep current separately: the app looks for a newer app when it
+starts and once an hour after that, says *Hive.app … is available* and
+offers **Update and restart** (also under **Hive**, **Update and Restart
+Hive.app…**), and `hive` updates as step 4 says. Before the app restarts
+it says what happens to the work in progress: sessions of the console it
+started are put on hold and carry on by themselves, and runs are the
+runner's and are not touched.
 
 [The Mac app](../mac-app.md) has the rest: its menus, its settings and
 joining a Hive that runs on another machine.
@@ -303,7 +307,7 @@ away:
 | The install line, or an archive | **Update and restart** in the console, or `hive update` | `rm ~/.hive/bin/hive` |
 | Homebrew | `brew upgrade hivefleet` | `brew uninstall hivefleet` |
 | Source | the `cargo install` line again | `cargo uninstall --root ~/.hive hive` |
-| The Mac app (the app itself) | **Hive**, **Update Hive.app…** | quit it and move it to the Trash |
+| The Mac app (the app itself) | **Hive**, **Update and Restart Hive.app…** | quit it and move it to the Trash |
 
 Hive looks for a newer release when it starts and once an hour, and the
 console says when one is out. `hive update --check` says the same in a

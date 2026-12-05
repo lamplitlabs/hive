@@ -70,14 +70,14 @@ import Testing
     @Test func aSecondLineWaitsUntilTheFirstHasHadItsTime() {
         var lines = NoticeQueue<String>()
         lines.add(BackgroundServices.takenLine)
-        lines.add("Hive.app 0.1.18 is out (this is 0.1.17).")
+        lines.add("Hive.app 0.1.18 is available; this one is 0.1.17.")
         // No page yet: nothing is put up, and nothing is lost.
         #expect(lines.next(canShow: false) == nil)
         #expect(lines.next(canShow: true) == BackgroundServices.takenLine)
         // The first is still up.
         #expect(lines.next(canShow: true) == nil)
         lines.shownLongEnough()
-        #expect(lines.next(canShow: true) == "Hive.app 0.1.18 is out (this is 0.1.17).")
+        #expect(lines.next(canShow: true) == "Hive.app 0.1.18 is available; this one is 0.1.17.")
         lines.shownLongEnough()
         #expect(lines.next(canShow: true) == nil)
         #expect(lines.isEmpty)

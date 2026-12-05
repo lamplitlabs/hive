@@ -417,12 +417,18 @@ public enum AppUpdate {
     }
 }
 
-/// When the app looks for a newer Hive.app and what it says about one: at
-/// most once a day, never while the setting is off, and the quiet line once
-/// per release (the menu item stays while the release is newer).
+/// When the app looks for a newer Hive.app and what it says about one, in
+/// the console's words (web/hub/src/lib/update-state.ts): it looks at launch
+/// and once an hour while it runs, as hive does (crates/hive-cli/src/update.rs,
+/// CHECK_HOURS), never while the setting is off, and says the line once per
+/// release (the menu item stays while the release is newer).
 public struct AppUpdatePolicy: Equatable, Sendable {
-    /// How long a look stays good.
-    public static let interval: TimeInterval = 24 * 60 * 60
+    /// How long a look stays good: an hour, as hive's own.
+    public static let interval: TimeInterval = 60 * 60
+    /// The longest the app sleeps before it asks again whether a look is
+    /// due: a Mac that slept through the hour, or the setting turned on
+    /// again, is heard within this.
+    public static let recheck: TimeInterval = 10 * 60
 
     /// The setting `AppUpdateCheck` (default on).
     public var enabled: Bool
@@ -430,33 +436,173 @@ public struct AppUpdatePolicy: Equatable, Sendable {
     public var lastCheck: Date?
     /// The tag the quiet line last named.
     public var announced: String?
+    /// How long a look stays good here: `interval`, shorter only for a
+    /// test run (`-AppUpdateEvery`).
+    public var every: TimeInterval
 
-    public init(enabled: Bool, lastCheck: Date?, announced: String?) {
+    public init(enabled: Bool, lastCheck: Date?, announced: String?, every: TimeInterval = AppUpdatePolicy.interval) {
         self.enabled = enabled
         self.lastCheck = lastCheck
         self.announced = announced
+        self.every = every > 0 ? every : Self.interval
     }
 
-    /// Whether to look now. A clock set back counts as due.
+    /// Whether to look now: at launch (never looked), and once `every` has
+    /// passed since the last look. A clock set back counts as due.
     public func due(now: Date) -> Bool {
         guard enabled else { return false }
         guard let lastCheck else { return true }
         let since = now.timeIntervalSince(lastCheck)
-        return since < 0 || since >= Self.interval
+        return since < 0 || since >= every
     }
 
-    /// The Hive menu's item: "Update Hive.app…" while a newer app is
-    /// known, else the item that looks for one.
+    /// How long to sleep before asking `due` again: until the next look,
+    /// at most `recheck` (and never more than `every`).
+    public func wait(now: Date) -> TimeInterval {
+        let most = min(every, Self.recheck)
+        guard enabled, let lastCheck else { return enabled ? 0 : most }
+        let since = now.timeIntervalSince(lastCheck)
+        if since < 0 { return 0 }
+        return max(0, min(every - since, most))
+    }
+
+    /// The Hive menu's item: "Update and Restart Hive.app…" while a newer
+    /// app is known (the console's "Update and restart"), else the item
+    /// that looks for one.
     public static func menuTitle(_ release: AppUpdate.Release?, running: String) -> String {
         guard let release, AppUpdate.isNewer(release.version, than: running) else { return "Check for Hive.app Update…" }
-        return "Update Hive.app…"
+        return "Update and Restart Hive.app…"
     }
 
+    /// The button beside the line, the console's own.
+    public static let button = "Update and restart"
+
     /// The quiet line for `release`, unless it was said already for that
-    /// release or the release is not newer.
+    /// release or the release is not newer. The console says "Hive 0.3.0 is
+    /// available"; the app names itself.
     public func line(_ release: AppUpdate.Release?, running: String) -> String? {
         guard enabled, let release, AppUpdate.isNewer(release.version, than: running), announced != release.tag else { return nil }
-        return "Hive.app \(release.version) is out (this is \(running))."
+        return "Hive.app \(release.version) is available; this one is \(running)."
+    }
+
+    /// The line the new app says once after an update put it in place
+    /// (the console's "Hive is now on vX"), or nil when `from` is not older.
+    public static func updatedLine(from: String?, running: String) -> String? {
+        guard let from, !from.isEmpty, AppUpdate.isNewer(running, than: from) else { return nil }
+        return "Hive.app is now on \(running)."
+    }
+
+    /// What the dialog before an update says (the console's updateConfirm,
+    /// web/hub/src/lib/update-state.ts): what happens first, what becomes
+    /// of the work in progress when the app restarts, and the buttons.
+    public static func confirm(_ release: AppUpdate.Release, running: String, work: AppUpdateWork) -> AppUpdateConfirm {
+        let n = { (count: Int, one: String) in "\(count) \(one)\(count == 1 ? "" : "s")" }
+        let first = "First Hive downloads Hive.dmg of \(release.tag), checks it against the release's SHA256SUMS and checks that the app inside is signed as this one is (\(running)). Everything keeps running meanwhile."
+        let then: String
+        switch work.console {
+        case .app:
+            // The app stops the console it started as it quits, and the new
+            // app starts it again: the console's sessions are put on hold
+            // (Manager::shutdown) and carried on (carry_on_restarted).
+            let restart = "Then Hive.app restarts on it, and the console it started restarts with it."
+            if let sessions = work.sessions, sessions > 0 {
+                then = "\(restart) \(n(sessions, "session")) \(sessions == 1 ? "is" : "are") in progress: each is put on hold and carries on by itself afterwards."
+            } else if work.sessions == 0 {
+                then = "\(restart) No session is in progress right now; one that starts meanwhile is put on hold and carries on by itself afterwards."
+            } else {
+                then = "\(restart) A session in progress is put on hold and carries on by itself afterwards."
+            }
+        case .service:
+            then = "Then Hive.app restarts on it. The console is the hive.hub service's and keeps running, so sessions in progress go on without a pause."
+        case .elsewhere:
+            then = "Then Hive.app restarts on it. The console was not started by the app (a hive hub in a terminal, for one) and keeps running, so sessions in progress go on without a pause."
+        }
+        let runs: String
+        if let count = work.runs, count > 0 {
+            runs = "\(n(count, "run")) in progress \(count == 1 ? "is" : "are") not touched: runs belong to the runner, which Hive.app neither starts nor stops."
+        } else {
+            runs = "Runs are not touched: they belong to the runner, which Hive.app neither starts nor stops."
+        }
+        return AppUpdateConfirm(
+            title: "Update Hive.app to \(release.version) and restart?",
+            lines: [first, then, runs, "The window comes back where it was."],
+            action: "Update and restart",
+            dismiss: "Not now"
+        )
+    }
+}
+
+/// What is at work when the app updates itself, as the dialog tells it.
+public struct AppUpdateWork: Equatable, Sendable {
+    /// Whose the console in the window is.
+    public enum Console: Equatable, Sendable {
+        /// The app started it (no service): it stops and starts with the app.
+        case app
+        /// The hive.hub service's: launchd keeps it, the app leaves it be.
+        case service
+        /// Started otherwise (a terminal, `-HubURL`): the app leaves it be.
+        case elsewhere
+    }
+
+    public var console: Console
+    /// Conversations with a turn in flight; nil when the console did not say.
+    public var sessions: Int?
+    /// The runner's runs in progress; nil when the console did not say.
+    public var runs: Int?
+
+    public init(console: Console, sessions: Int? = nil, runs: Int? = nil) {
+        self.console = console
+        self.sessions = sessions
+        self.runs = runs
+    }
+
+    /// The sessions at work in GET /api/v1/chat: conversations whose
+    /// status is `running`, as the console's dialog counts them.
+    public static func sessions(chat body: Data) -> Int? {
+        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let list = object["conversations"] as? [[String: Any]] else { return nil }
+        return list.filter { ($0["status"] as? String) == "running" }.count
+    }
+
+    /// The runs in progress in GET /api/v1/runner (`jobs.running`).
+    public static func runs(runner body: Data) -> Int? {
+        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let jobs = object["jobs"] as? [String: Any],
+              let running = jobs["running"] as? NSNumber else { return nil }
+        return running.intValue
+    }
+
+    /// Asks the console at `console` what is in progress, each answer within
+    /// `timeout`; what it does not answer stays nil.
+    public static func read(console: URL, timeout: TimeInterval = 2) async -> (sessions: Int?, runs: Int?) {
+        func get(_ path: String) async -> Data? {
+            var request = URLRequest(url: console.appendingPathComponent(path))
+            request.timeoutInterval = timeout
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            guard let (data, response) = try? await HubProbe.session.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return data
+        }
+        async let chat = get("api/v1/chat")
+        async let runner = get("api/v1/runner")
+        let (c, r) = await (chat, runner)
+        return (c.flatMap(sessions(chat:)), r.flatMap(runs(runner:)))
+    }
+}
+
+/// The dialog before the app updates itself.
+public struct AppUpdateConfirm: Equatable, Sendable {
+    public var title: String
+    public var lines: [String]
+    public var action: String
+    public var dismiss: String
+
+    public init(title: String, lines: [String], action: String, dismiss: String) {
+        self.title = title
+        self.lines = lines
+        self.action = action
+        self.dismiss = dismiss
     }
 }
 

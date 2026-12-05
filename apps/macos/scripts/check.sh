@@ -243,7 +243,7 @@ start_mock
 since=$(date '+%Y-%m-%d %H:%M:%S')
 # The commands' clock starts when the first page has loaded.
 "$app/Contents/MacOS/Hive" -EphemeralRun YES -HubURL "$console" -QuitAfter 60 \
-  -Commands "1:go /records/;2:clicklink /tasks/;3:snapshot $scratch/tasks.png;4:rightclicklink /tasks/;6:rightclick 700 500;8:reload;16:snapshot $scratch/back.png;16.4:addframe $framed;16.7:addframe $web_frame;17:addlink $beside blank;18:clicklink $beside;21:beside;23:quit" >/dev/null 2>&1 &
+  -Commands "1:go /records/;2:clicklink /tasks/;3:snapshot $scratch/tasks.png;4:rightclicklink /tasks/;6:rightclick 1100 700;8:reload;16:snapshot $scratch/back.png;16.4:addframe $framed;16.7:addframe $web_frame;17:addlink $beside blank;18:clicklink $beside;21:beside;23:quit" >/dev/null 2>&1 &
 pid=$!
 note "app started (pid $pid)"
 i=0
@@ -372,8 +372,10 @@ update_app() {
   }
 
   since=$(date '+%Y-%m-%d %H:%M:%S')
-  run_copy "the look" -QuitAfter 30 \
-    -Commands "1:snapshot $scratch/update-line.png;3:menusnapshot $scratch/update-menu.png;5:quit"
+  # -AppUpdateEvery 4 stands in for the hour, so the look while the app
+  # runs comes round inside the run.
+  run_copy "the look" -QuitAfter 30 -AppUpdateEvery 4 \
+    -Commands "1:snapshot $scratch/update-line.png;3:menusnapshot $scratch/update-menu.png;5:updatedialog $scratch/update-dialog.png;9:quit"
   wait_gone "$pid" "the app that looked"
   wait "$pid" 2>/dev/null || true
   pid=""
@@ -382,13 +384,21 @@ update_app() {
   cp "$scratch/update-look.log" "$scratch/remaining.log"
   expect_prefix "launched: Hive.app 0.0.1 (pid "
   expect "app update: found v0.0.2 (running 0.0.1)"
-  expect "app update: said Hive.app 0.0.2 is out (this is 0.0.1)."
+  expect "app update: said Hive.app 0.0.2 is available; this one is 0.0.1."
   expect "menu snapshot written to $scratch/update-menu.png"
+  expect_prefix "app update: asked Update Hive.app to 0.0.2 and restart? First Hive downloads Hive.dmg of v0.0.2"
+  expect "dialog snapshot written to $scratch/update-dialog.png"
+  grep -qF "app update: the hourly look" "$scratch/update-look.log" ||
+    fail "update: the app did not look again while it ran"
+  say "  ok: app update: the hourly look"
+  [ "$(grep -c 'app update: said Hive.app 0.0.2 is available' "$scratch/update-look.log")" = 1 ] ||
+    fail "update: the line was said more than once for one release"
+  say "  ok: the line was said once"
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$upd/Applications/Hive.app/Contents/Info.plist")" = 0.0.1 ] ||
     fail "update: the app changed without being asked"
 
   since=$(date '+%Y-%m-%d %H:%M:%S')
-  run_copy "the update" -QuitAfter 40 -AppUpdateInstall YES
+  run_copy "the update" -QuitAfter 40 -AppUpdateInstall YES -Commands "2:snapshot $scratch/update-done.png"
   wait_gone "$pid" "the app that updated"
   wait "$pid" 2>/dev/null || true
   pid=""
@@ -410,6 +420,7 @@ update_app() {
   expect "app update: relaunching"
   expect "launched: Hive.app 0.0.2 (pid $newpid)"
   expect_prefix "app update: removed .Hive.app.update-"
+  expect "app update: updated from 0.0.1"
   expect "app update: up to date (v0.0.2, running 0.0.2)"
   placed="$upd/Applications/Hive.app"
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$placed/Contents/Info.plist")" = 0.0.2 ] ||
@@ -424,7 +435,10 @@ update_app() {
 }
 say "== the app updates itself from a release in a folder"
 update_app
-for shot in update-line update-menu; do
+grep -qF "app update: said Hive.app is now on 0.0.2." "$scratch/update-install.log" ||
+  fail "update: the new app did not say it is now on 0.0.2"
+say "  ok: app update: said Hive.app is now on 0.0.2."
+for shot in update-line update-menu update-dialog update-done; do
   size=$(wc -c < "$scratch/$shot.png" 2>/dev/null || echo 0)
   [ "$size" -gt 5000 ] || fail "$shot.png is missing or blank ($size bytes)"
 done

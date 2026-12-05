@@ -52,7 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         },
         tell: { [unowned self] title, detail in self.tell(title, detail, window: NSApp.keyWindow) },
         argument: { UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[$0] as? String },
-        ephemeral: ephemeral
+        ephemeral: ephemeral,
+        console: { [unowned self] in
+            let kind: AppUpdateWork.Console = self.supervisor.ownsRunningHub
+                ? .app
+                : (self.supervisor.setup.hubOverride == nil && self.supervisor.setup.hubService != nil ? .service : .elsewhere)
+            return (kind, self.supervisor.state.consoleURL)
+        }
     ))
 
     // MARK: - Lifecycle
@@ -520,12 +526,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Hive > Update Hive.app… (Check for Hive.app Update… until a newer one is known).
+    /// Hive > Update and Restart Hive.app… (Check for Hive.app Update… until a newer one is known).
     @objc func updateApp(_ sender: Any?) {
         updater.menuChosen()
     }
 
-    /// Hive > Check for App Updates Automatically: the daily look, on or off.
+    /// Hive > Check for App Updates Automatically: the hourly look, on or off.
     @objc func toggleAppUpdateCheck(_ sender: Any?) {
         updater.automatic.toggle()
     }
@@ -735,6 +741,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if numbers.count == 2 { window.window?.setContentSize(NSSize(width: numbers[0], height: numbers[1])) }
         case "snapshot": writeSnapshot(of: window, to: argument, quitAfter: false)
         case "menusnapshot": snapshotAppMenu(to: argument, over: window)
+        case "updatenow": updater.installForTest()
+        case "updatedialog":
+            // The dialog before an update, drawn into a PNG and closed
+            // again without an answer (a test hook, for its pictures).
+            updater.shown = { [weak self] alert, sheetOwner in
+                self?.updater.shown = nil
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    guard let sheet = alert.window.contentView else { return }
+                    if let rep = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) {
+                        sheet.cacheDisplay(in: sheet.bounds, to: rep)
+                        if let png = rep.representation(using: .png, properties: [:]), (try? png.write(to: URL(fileURLWithPath: argument))) != nil {
+                            self?.log.notice("dialog snapshot written to \(argument, privacy: .public)")
+                        }
+                    }
+                    sheetOwner.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
+                }
+            }
+            updater.menuChosen()
         case "click", "rightclick":
             // A real mouse click through AppKit's hit testing, at points from
             // the top left of the window's content; a right-click opens the
