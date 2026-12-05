@@ -513,6 +513,141 @@ export interface KpisPayload {
   priced: boolean;
 }
 
+// GET /measures?days=N[&project=SLUG] (crates/hive-tasks/src/measures.rs):
+// five measures of how work moved through its lifecycle in the N days
+// ending now, each beside the same measure over the N days before
+// (`before`) and the rows it was counted from (`items`, at most the first
+// 100; `items_more` says how many were left out). Minutes are whole.
+export type MeasurePhase = "plan" | "queue" | "work" | "deliver" | "review";
+
+// A task whose pull request merged in the window, slowest first.
+export interface MeasureLeadTimeItem {
+  task: string;
+  project: string;
+  title: string;
+  number: number;
+  url: string;
+  created_at: string;
+  merged_at: string;
+  minutes: number;
+}
+
+// From a task's creation to its merge. `phases` cuts the summed time of the
+// tasks into five parts that add up to the whole.
+export interface MeasureLeadTime {
+  tasks: number;
+  median_minutes: number;
+  p90_minutes: number;
+  before: { tasks: number; median_minutes: number; p90_minutes: number };
+  phases: { phase: MeasurePhase; minutes: number }[];
+  items: MeasureLeadTimeItem[];
+  items_more: number;
+}
+
+// One time work waited on the owner: a pull request the reviewer handed
+// over, or a task the lead asked about. `to` is "" while it still waits.
+export interface MeasureOwnerWaitItem {
+  kind: "pull_request" | "task";
+  project: string;
+  number: number;
+  url: string;
+  task: string;
+  from: string;
+  to: string;
+  minutes: number;
+}
+
+export interface MeasureOwnerWait {
+  waits: number;
+  open: number;
+  median_minutes: number;
+  minutes: number;
+  before: { waits: number; open: number; median_minutes: number; minutes: number };
+  items: MeasureOwnerWaitItem[];
+  items_more: number;
+}
+
+// A pull request with a change request or a hand-over, most first.
+export interface MeasureReviewItem {
+  project: string;
+  number: number;
+  url: string;
+  changes: number;
+  handed_over: number;
+  merged: boolean;
+}
+
+// Pull requests that got a reviewer's verdict. `changes` counts requests:
+// one pull request may get several.
+export interface MeasureReview {
+  pull_requests: number;
+  merged: number;
+  changes: number;
+  handed_over: number;
+  changes_per_pr: number;
+  before: { pull_requests: number; merged: number; changes: number; handed_over: number; changes_per_pr: number };
+  items: MeasureReviewItem[];
+  items_more: number;
+}
+
+// A stretch in which the default branch's pipeline was red. `to`,
+// `green_sha` and `green_by` are "" while it is still red; `fix_job` is ""
+// when no fix job was planned.
+export interface MeasureRedItem {
+  project: string;
+  branch: string;
+  from: string;
+  to: string;
+  minutes: number;
+  sha: string;
+  failed: string[];
+  green_sha: string;
+  green_by: string;
+  fix_job: string;
+}
+
+export interface MeasureRed {
+  windows: number;
+  open: number;
+  minutes: number;
+  before: { windows: number; open: number; minutes: number };
+  items: MeasureRedItem[];
+  items_more: number;
+}
+
+export type MeasureReworkWhy = "after_pull_request" | "review_changes" | "after_failed_step";
+
+// A step of a merged task that was done again.
+export interface MeasureReworkItem {
+  task: string;
+  project: string;
+  job: string;
+  why: MeasureReworkWhy;
+}
+
+// Of the steps of the tasks merged in the window, those done again;
+// `share` is a whole percent.
+export interface MeasureRework {
+  steps: number;
+  again: number;
+  share: number;
+  before: { steps: number; again: number; share: number };
+  items: MeasureReworkItem[];
+  items_more: number;
+}
+
+export interface MeasuresPayload {
+  project: string;
+  days: number;
+  since: string;
+  until: string;
+  lead_time: MeasureLeadTime;
+  owner_wait: MeasureOwnerWait;
+  review: MeasureReview;
+  red: MeasureRed;
+  rework: MeasureRework;
+}
+
 // The self-improvement gates on a project row (ADR-029). The loop for a
 // project opens only with enabled public fixtures and a recorded baseline;
 // the console shows both and names the next human step, never starting a
@@ -3290,6 +3425,27 @@ export interface LifecyclePhaseInfo {
   gate: string;
 }
 
+// A task's proof: the checks its brief ends with ("Proof:" and a list), as
+// the reviewer's verdict named them. `open` is a check no verdict named
+// yet, `later` one that can only be seen after the merge. While no verdict
+// named any, `number` is 0 and `verdict`, `by` and `at` are "".
+export type ProofState = "open" | "met" | "not_met" | "later";
+export type ProofVerdict = "" | "merged" | "approved" | "changes" | "owner";
+
+export interface ProofItem {
+  n: number;
+  text: string;
+  state: ProofState;
+}
+
+export interface TaskProof {
+  items: ProofItem[];
+  number: number; // the pull request the verdict was on
+  verdict: ProofVerdict;
+  by: string; // the reviewer
+  at: string;
+}
+
 // GET /tasks/{id}/lifecycle
 export interface TaskLifecycle {
   task: string;
@@ -3299,6 +3455,8 @@ export interface TaskLifecycle {
   rework: boolean;
   steps: LifecycleStep[];
   phases?: LifecyclePhaseInfo[];
+  // Left out when the task's brief names no proof.
+  proof?: TaskProof;
 }
 
 // GET /tasks/lifecycle?project=P

@@ -471,6 +471,99 @@ mod tests {
         assert_eq!(status, 405);
     }
 
+    /// The proof a brief asks for travels with the task's lifecycle: every
+    /// item open until a review names it, then as the review left it.
+    #[test]
+    fn task_lifecycle_route_carries_the_proof_of_the_brief() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "proj");
+        let call =
+            |method: &str, path: &str| http::additions_request(http::handler(&s), method, path, "");
+
+        // A brief that names no proof: the answer has no `proof` at all.
+        let plain = hive_tasks::new(&s, "proj", "Plain", "the brief", 0, "human").unwrap();
+        let (status, v) = call("GET", &format!("/api/v1/tasks/{}/lifecycle", plain.id));
+        assert_eq!(status, 200, "{v:?}");
+        assert!(v.get("proof").is_none(), "{v:?}");
+
+        let brief = "Make it fair.\n\nProof:\n- a unit test\n- the daemon log after the merge\n";
+        let task = hive_tasks::new(&s, "proj", "Fair lane", brief, 0, "human").unwrap();
+        let path = format!("/api/v1/tasks/{}/lifecycle", task.id);
+        let (status, v) = call("GET", &path);
+        assert_eq!(status, 200, "{v:?}");
+        assert_eq!(
+            v["proof"],
+            serde_json::json!({
+                "items": [
+                    {"n": 1, "text": "a unit test", "state": "open"},
+                    {"n": 2, "text": "the daemon log after the merge", "state": "open"},
+                ],
+                "number": 0, "verdict": "", "by": "", "at": "",
+            })
+        );
+
+        // Its pull request opens and a review checks the proof off.
+        let event = |actor: &str, action: &str, detail: serde_json::Value| {
+            s.conn()
+                .unwrap()
+                .execute(
+                    "INSERT INTO events (at, actor, action, subject, detail) \
+                     VALUES ('2026-11-26T11:00:00Z', ?1, ?2, 'proj', ?3)",
+                    rusqlite::params![actor, action, detail.to_string()],
+                )
+                .unwrap();
+        };
+        event(
+            "daemon",
+            "land.pr",
+            serde_json::json!({"project": "proj", "kind": "task", "task": task.id, "number": 12,
+                "url": "https://github.com/o/r/pull/12", "opened": true, "jobs": []}),
+        );
+        let items = hive_tasks::proof::proof_items(brief);
+        let checked = hive_tasks::proof::check_off(&items, &[1], &[], &[2]).unwrap();
+        event(
+            "reviewer-1",
+            hive_tasks::proof::PROOF_EVENT,
+            serde_json::json!({"project": "proj", "number": 12, "task": task.id,
+                "verdict": hive_tasks::proof::VERDICT_MERGE,
+                hive_tasks::proof::PROOF_FIELD: checked}),
+        );
+        let (status, v) = call("GET", &path);
+        assert_eq!(status, 200, "{v:?}");
+        assert_eq!(
+            v["proof"],
+            serde_json::json!({
+                "items": [
+                    {"n": 1, "text": "a unit test", "state": "met"},
+                    {"n": 2, "text": "the daemon log after the merge", "state": "later"},
+                ],
+                "number": 12, "verdict": "approved", "by": "reviewer-1",
+                "at": "2026-11-26T11:00:00Z",
+            })
+        );
+        // Merged: the same items, and the verdict says so.
+        event(
+            "daemon",
+            "land.merged",
+            serde_json::json!({"project": "proj", "kind": "task", "task": task.id, "number": 12,
+                "url": "https://github.com/o/r/pull/12"}),
+        );
+        let (_, v) = call("GET", &path);
+        assert_eq!(v["proof"]["verdict"], "merged");
+        assert_eq!(v["proof"]["items"][1]["state"], "later");
+        // The project's view shows no proof.
+        let (status, v) = call("GET", "/api/v1/tasks/lifecycle?project=proj");
+        assert_eq!(status, 200, "{v:?}");
+        assert!(
+            v["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t.get("proof").is_none())
+        );
+    }
+
     #[test]
     fn project_lifecycle_route() {
         let _serial = crate::test_helpers::serial();

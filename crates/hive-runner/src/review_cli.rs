@@ -12,6 +12,7 @@ use std::io::Write;
 
 use crate::review::{self, OpenPr, PrView};
 use crate::review_check;
+use crate::review_proof;
 use crate::util::Row;
 
 pub(crate) fn review_flags(fs: &mut FlagSet) {
@@ -24,6 +25,21 @@ pub(crate) fn review_flags(fs: &mut FlagSet) {
         "by",
         "",
         "merge|changes: `owner` gives the owner's verdict (a merge past the complexity rule; changes after a hand-over); a command run outside a job is the owner's",
+    );
+    fs.string_var(
+        "met",
+        "",
+        "merge|changes|owner: a `LIST` of the checks of the brief's proof you saw hold, by the numbers show prints (1,2 or all)",
+    );
+    fs.string_var(
+        "unmet",
+        "",
+        "changes|owner: a `LIST` of the checks of the proof that do not hold (3); they go under the note",
+    );
+    fs.string_var(
+        "later",
+        "",
+        "merge|changes|owner: a `LIST` of the checks of the proof that can only be seen after the merge (4)",
     );
 }
 
@@ -57,6 +73,12 @@ struct ShowOut<'a> {
     /// The forge's files the merge leaves as the base has them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     already_on_base: Vec<String>,
+    /// What was asked: the brief of the pull request's task or job.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    brief: &'a str,
+    /// The checks of the brief's proof, numbered as a verdict names them.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    proof: &'a [hive_tasks::proof::ProofItem],
 }
 
 #[derive(Serialize)]
@@ -411,6 +433,7 @@ fn show(c: &mut Context, number: i64) -> Result<()> {
         Some(mr) => review::care_for(s, &mr.applied_to(&view)),
         None => review::care_for(s, &view),
     };
+    let asked = review_proof::asked_of(s, &slug, number)?;
     if c.json {
         let merge_files = merged.as_ref().map(|mr| {
             mr.files
@@ -436,6 +459,8 @@ fn show(c: &mut Context, number: i64) -> Result<()> {
                     .as_ref()
                     .map(|mr| mr.already_on_base(&view))
                     .unwrap_or_default(),
+                brief: &asked.brief,
+                proof: &asked.items,
             },
         );
     }
@@ -498,6 +523,45 @@ fn show(c: &mut Context, number: i64) -> Result<()> {
     if !view.body.trim().is_empty() {
         writeln!(c.out)?;
         writeln!(c.out, "{}", view.body.trim())?;
+    }
+    // What was asked comes last, so the proof is the last thing read
+    // before the diff and survives an output cut in the middle.
+    let asked_lines = review_proof::show_lines(&asked);
+    if !asked_lines.is_empty() {
+        writeln!(c.out)?;
+        for line in asked_lines {
+            writeln!(c.out, "{line}")?;
+        }
+    }
+    Ok(())
+}
+
+/// What a verdict's `--met`, `--unmet` and `--later` say of the proof of
+/// pull request `number`: what was asked, and its checks as named.
+fn proof_named(
+    s: &hive_store::Store,
+    slug: &str,
+    number: i64,
+    fs: &FlagSet,
+) -> Result<(review_proof::Asked, Vec<hive_tasks::proof::CheckedItem>)> {
+    let asked = review_proof::asked_of(s, slug, number)?;
+    let checked = review_proof::named(fs, &asked.items).map_err(|why| {
+        hive_cli::errorf(
+            2,
+            &format!("The proof of pull request #{number} cannot be checked off that way"),
+            &why,
+            &format!("hive review show {number} lists the checks by number"),
+        )
+    })?;
+    Ok((asked, checked))
+}
+
+/// The line a verdict prints on what it said of the proof; nothing when
+/// the brief names none.
+fn proof_said(c: &mut Context, checked: &[hive_tasks::proof::CheckedItem]) -> Result<()> {
+    let said = review_proof::said(checked);
+    if !said.is_empty() {
+        writeln!(c.out, "Proof: {said}")?;
     }
     Ok(())
 }
@@ -642,15 +706,40 @@ fn merge(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
     // request again - the owner's rule and the forge's gate included -
     // before it merges. A failure that does not pass (401, 403, 404) is
     // an error as before.
+    // The proof the brief asks for: the reviewer's merge says of every
+    // check that it is met or can only be seen after the merge
+    // (`review.proof`); the owner's merge is the owner's call. Read from
+    // the store alone, so a verdict that waits on an unread pull request
+    // is held to it as well.
+    let (asked, checked) = proof_named(s, &slug, number, fs)?;
+    let proof_refusal = || -> Option<anyhow::Error> {
+        if by == "owner" {
+            return None;
+        }
+        review_proof::merge_refusal(s, number, &checked)
+            .map(|(what, why, fix)| hive_cli::errorf(2, &what, &why, &fix).into())
+    };
     let view = match read_view(s, &project, number) {
         Ok(v) => v,
         Err(e) if by != "owner" && review::passing_forge_error(&e) => {
+            if let Some(refused) = proof_refusal() {
+                return Err(refused);
+            }
             let words = review::wait_unread(s, &project, number, &e, &actor, &actor, &now);
+            review_proof::record(
+                s,
+                &now,
+                &actor,
+                &slug,
+                &asked,
+                hive_tasks::proof::VERDICT_MERGE,
+                &checked,
+            );
             writeln!(
                 c.out,
                 "Merge of #{number} waits: {words}. The verdict stands; the daemon reads the pull request again and merges it without another review - finish the job."
             )?;
-            return Ok(());
+            return proof_said(c, &checked);
         }
         Err(e) => return Err(view_error(number, &e)),
     };
@@ -669,15 +758,43 @@ fn merge(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
             .into());
         }
     }
+    if let Some(refused) = proof_refusal() {
+        return Err(refused);
+    }
     // The reviewer's merge needs a green check of the head the forge would
     // merge, run through the runner (`hive review check N`) for this
     // review; the owner's `--by owner` is the owner's call and skips it.
     if by != "owner"
         && let Some(said) = refuse_without_green(s, &project, &view, &actor, &now)?
     {
+        // The flaky check handed it to the owner: that is the verdict.
+        review_proof::record(
+            s,
+            &now,
+            &actor,
+            &slug,
+            &asked,
+            hive_tasks::proof::VERDICT_OWNER,
+            &checked,
+        );
         writeln!(c.out, "{said}")?;
         return Ok(());
     }
+    // What the owner's merge says of the proof is recorded only when the
+    // owner named a check; a reviewer's is always.
+    let record_proof = |s: &hive_store::Store, who: &str| {
+        if by != "owner" || review_proof::any_named(&checked) {
+            review_proof::record(
+                s,
+                &now,
+                who,
+                &slug,
+                &asked,
+                hive_tasks::proof::VERDICT_MERGE,
+                &checked,
+            );
+        }
+    };
     let by = if by == "owner" {
         "owner".to_string()
     } else {
@@ -713,14 +830,16 @@ fn merge(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
         {
             review::Verdict::Merged(url) => url,
             review::Verdict::Waits(words) => {
+                record_proof(s, &actor);
                 writeln!(
                     c.out,
                     "Merge of #{number} waits: {words}. The verdict stands; the daemon merges it without another review - finish the job."
                 )?;
-                return Ok(());
+                return proof_said(c, &checked);
             }
         }
     };
+    record_proof(s, &actor);
     writeln!(
         c.out,
         "Merged #{number}{} as {by}",
@@ -730,7 +849,7 @@ fn merge(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
             format!(" ({url})")
         }
     )?;
-    Ok(())
+    proof_said(c, &checked)
 }
 
 /// Refuses a reviewer's merge without a green check of `view`'s head
@@ -900,6 +1019,10 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
     let pr = known_pr(s, &slug, number, &view);
     let actor = crate::commands::actor_of(c);
     let now = crate::commands::now_of(c);
+    // The checks that are not met go into the note: it is the follow-up
+    // job's brief.
+    let (asked, checked) = proof_named(s, &slug, number, fs)?;
+    let note = review_proof::note_with_unmet(&note, &checked);
     let job =
         review::request_changes(s, &project, &pr, &view, &note, &actor, &now).map_err(|e| {
             hive_cli::errorf(
@@ -909,6 +1032,17 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
                 "the failure is recorded (review.failed)",
             )
         })?;
+    if !owner || review_proof::any_named(&checked) {
+        review_proof::record(
+            s,
+            &now,
+            &actor,
+            &slug,
+            &asked,
+            hive_tasks::proof::VERDICT_CHANGES,
+            &checked,
+        );
+    }
     writeln!(
         c.out,
         "Changes requested on #{number}; {} ({}, {}) makes them",
@@ -916,7 +1050,7 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
         job.str("kind"),
         job.str("source")
     )?;
-    Ok(())
+    proof_said(c, &checked)
 }
 
 fn owner(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
@@ -931,6 +1065,9 @@ fn owner(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
     let reasons = review::reasons_for(s, &view);
     let actor = crate::commands::actor_of(c);
     let now = crate::commands::now_of(c);
+    // The owner reads which checks of the proof the reviewer found not met.
+    let (asked, checked) = proof_named(s, &slug, number, fs)?;
+    let note = review_proof::note_with_unmet(&note, &checked);
     let post = review::escalate(s, &project, &pr, &reasons, &note, &actor, &now).map_err(|e| {
         hive_cli::errorf(
             1,
@@ -939,6 +1076,15 @@ fn owner(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
             "the failure is recorded (review.failed)",
         )
     })?;
+    review_proof::record(
+        s,
+        &now,
+        &actor,
+        &slug,
+        &asked,
+        hive_tasks::proof::VERDICT_OWNER,
+        &checked,
+    );
     writeln!(
         c.out,
         "#{number} handed to the owner{}",
@@ -948,7 +1094,7 @@ fn owner(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
             format!(" (question {post})")
         }
     )?;
-    Ok(())
+    proof_said(c, &checked)
 }
 
 #[cfg(test)]
@@ -1849,6 +1995,279 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    /// A task whose brief ends in a proof of three checks, its pull request
+    /// #7 open and a green check of its head recorded.
+    fn task_with_proof(s: &hive_store::Store) -> hive_tasks::Task {
+        let brief = "Make the lane fair.\n\nProof:\n- a unit test for two projects\n- the project's check\n- the daemon log names both projects after the merge\n";
+        let task =
+            hive_tasks::new(s, "proj", "Fair lane", brief, 0, hive_store::HUMAN_AGENT).unwrap();
+        land_pr(s, 7, "task", &task.id, "JOB-a");
+        record_check(s, 7, "abc123", true, &[]);
+        task
+    }
+
+    fn proof_states(detail: &Value) -> Vec<String> {
+        detail["proof"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["state"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn show_prints_what_was_asked_and_the_proof_by_number() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        let task = task_with_proof(&s);
+        let (out, err, code) = invoke(&s, "review", "proj", &["show", "7"]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(
+            out.contains(&format!("Asked (task {}: Fair lane):", task.id)),
+            "{out}"
+        );
+        assert!(out.contains("  Make the lane fair."), "{out}");
+        assert!(
+            out.contains("Proof - 3 checks; say of each in your verdict what you found:"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  1. a unit test for two projects\n  2. the project's check\n  3. the daemon log names both projects after the merge"),
+            "{out}"
+        );
+        // What was asked stands after the pull request's own body.
+        assert!(
+            out.find("what it does").unwrap() < out.find("Asked (task").unwrap(),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_reviewers_merge_names_every_check_of_the_proof() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, _view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        let task = task_with_proof(&s);
+
+        // No check named: refused, with the checks and the way to name them.
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "7"]);
+        assert_eq!(code, 2, "{out} {err}");
+        assert!(
+            err.contains("Pull request #7's proof has 3 checks this verdict does not name"),
+            "{err}"
+        );
+        assert!(err.contains("1. a unit test for two projects"), "{err}");
+        assert!(
+            err.contains("hive review merge 7 --met 1,2 [--later 3]"),
+            "{err}"
+        );
+        // Some named: the rest are still asked for.
+        let (_, err, code) = invoke(&s, "review", "proj", &["merge", "7", "--met", "1,2"]);
+        assert_eq!(code, 2, "{err}");
+        assert!(
+            err.contains("proof has 1 check this verdict does not name"),
+            "{err}"
+        );
+        assert!(
+            err.contains("3. the daemon log names both projects"),
+            "{err}"
+        );
+        // A number that names no check, and a check named two ways.
+        let (_, err, code) = invoke(&s, "review", "proj", &["merge", "7", "--met", "1,2,4"]);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("the proof has 3 items; 4 names none"), "{err}");
+        assert!(
+            err.contains("hive review show 7 lists the checks by number"),
+            "{err}"
+        );
+        let (_, err, code) = invoke(
+            &s,
+            "review",
+            "proj",
+            &["merge", "7", "--met", "all", "--later", "3"],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("item 3 is named in two ways"), "{err}");
+        // Nothing reached the forge's merge, and no verdict or proof stands.
+        assert!(
+            !calls(&log).iter().any(|c| c.starts_with("pr merge")),
+            "{:?}",
+            calls(&log)
+        );
+        assert!(events(&s, "review.merged").is_empty());
+        assert!(events(&s, "review.proof").is_empty());
+
+        // Every check named: merged, and the proof recorded as checked.
+        let (out, err, code) = invoke(
+            &s,
+            "review",
+            "proj",
+            &["merge", "7", "--met", "1,2", "--later", "3"],
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(out.contains("Merged #7"), "{out}");
+        assert!(
+            out.contains("Proof: 2 of 3 checks met, 1 to see after the merge"),
+            "{out}"
+        );
+        assert_eq!(events(&s, "review.merged").len(), 1);
+        let proof = events(&s, "review.proof");
+        assert_eq!(proof.len(), 1, "{proof:?}");
+        assert_eq!(proof[0]["verdict"], "merge");
+        assert_eq!(proof[0]["number"], 7);
+        assert_eq!(proof[0]["task"], task.id);
+        assert_eq!(proof_states(&proof[0]), ["met", "met", "later"]);
+        // The task's lifecycle shows it.
+        let l = hive_tasks::lifecycle_for(&s, &task.id).unwrap();
+        let shown = l.proof.expect("the lifecycle carries the proof");
+        assert_eq!(shown.number, 7);
+        assert_eq!(shown.items.len(), 3);
+        assert_eq!(shown.items[2].state, hive_tasks::proof::ProofState::Later);
+    }
+
+    #[test]
+    fn a_check_that_is_not_met_is_a_changes_verdict_not_a_merge() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, _view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        let task = task_with_proof(&s);
+        let (_, err, code) = invoke(
+            &s,
+            "review",
+            "proj",
+            &["merge", "7", "--met", "1", "--unmet", "2", "--later", "3"],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(
+            err.contains("Pull request #7 has a check of its proof that is not met"),
+            "{err}"
+        );
+        assert!(err.contains("2. the project's check"), "{err}");
+        assert!(
+            err.contains("hive review changes 7 --unmet 2 --note"),
+            "{err}"
+        );
+        assert!(!calls(&log).iter().any(|c| c.starts_with("pr merge")));
+
+        let (out, err, code) = invoke(
+            &s,
+            "review",
+            "proj",
+            &[
+                "changes",
+                "7",
+                "--met",
+                "1",
+                "--unmet",
+                "2",
+                "--note",
+                "the check is red on Linux",
+            ],
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(
+            out.contains("Proof: 1 of 3 checks met, 1 not met, 1 not named"),
+            "{out}"
+        );
+        // The follow-up job's brief names the check that failed.
+        let jobs = job_by_source(&s, &format!("task:{}", task.id));
+        assert_eq!(jobs.len(), 1);
+        let brief = jobs[0].str("brief");
+        assert!(brief.contains("the check is red on Linux"), "{brief}");
+        assert!(
+            brief.contains("Not met, of the proof the brief asks for:\n- 2. the project's check"),
+            "{brief}"
+        );
+        let proof = events(&s, "review.proof");
+        assert_eq!(proof.len(), 1);
+        assert_eq!(proof[0]["verdict"], "changes");
+        assert_eq!(proof_states(&proof[0]), ["met", "not_met", "open"]);
+        let shown = hive_tasks::lifecycle_for(&s, &task.id)
+            .unwrap()
+            .proof
+            .unwrap();
+        assert_eq!(shown.verdict, "changes");
+    }
+
+    #[test]
+    fn the_owner_and_a_shown_proof_are_never_refused() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        task_with_proof(&s);
+        // review.proof = show: the reviewer's merge goes through with
+        // nothing named, and what it did not name is recorded as open.
+        set_setting(&s, "review.proof", "show");
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "7"]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(
+            out.contains("Proof: 0 of 3 checks met, 3 not named"),
+            "{out}"
+        );
+        let proof = events(&s, "review.proof");
+        assert_eq!(proof.len(), 1);
+        assert_eq!(proof_states(&proof[0]), ["open", "open", "open"]);
+    }
+
+    #[test]
+    fn the_owners_merge_is_not_held_by_the_proof() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        task_with_proof(&s);
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "7", "--by", "owner"]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(out.contains("Merged #7"), "{out}");
+        // The owner named no check: nothing is recorded in their name.
+        assert!(events(&s, "review.proof").is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_without_a_proof_merges_as_before() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        let task = hive_tasks::new(
+            &s,
+            "proj",
+            "Plain",
+            "Just do it.",
+            0,
+            hive_store::HUMAN_AGENT,
+        )
+        .unwrap();
+        land_pr(&s, 7, "task", &task.id, "JOB-a");
+        record_check(&s, 7, "abc123", true, &[]);
+        let (out, err, code) = invoke(&s, "review", "proj", &["merge", "7"]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(!out.contains("Proof:"), "{out}");
+        assert!(events(&s, "review.proof").is_empty());
+        // A check named where the brief names none is said plainly.
+        land_pr(&s, 8, "task", &task.id, "JOB-b");
+        record_check(&s, 8, "abc123", true, &[]);
+        let (_, err, code) = invoke(&s, "review", "proj", &["merge", "8", "--met", "1"]);
+        assert_eq!(code, 2, "{err}");
+        assert!(
+            err.contains("the brief names no proof, so there is no item 1 to check off"),
+            "{err}"
+        );
+        let l = hive_tasks::lifecycle_for(&s, &task.id).unwrap();
+        assert!(l.proof.is_none());
     }
 
     #[test]

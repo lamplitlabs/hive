@@ -59,7 +59,7 @@ function taskPr(d) {
   };
 }
 
-// Where one task stands: { task, phase, waits_on, note, rework, steps, phases },
+// Where one task stands: { task, phase, waits_on, note, rework, steps, phases[, proof] },
 // the hub's derive_lifecycle (crates/hive-tasks/src/lifecycle.rs) read from a
 // task detail instead of the store.
 export function taskLifecycle(detail) {
@@ -169,7 +169,11 @@ export function taskLifecycle(detail) {
             : "ahead";
     return { phase: p, state, ...(at ? { at } : {}), left: marks, gate };
   });
-  return { task: t.id, phase, waits_on: waits, note, rework, steps, phases: PHASES.map(info) };
+  // The proof: the checks the task's brief ends with, as the reviewer's
+  // verdict named them. The hub reads them from the brief and the review
+  // events; the mock keeps the answer beside the task (`proof` in its
+  // fixture) and leaves the field out for a task that has none.
+  return { task: t.id, phase, waits_on: waits, note, rework, steps, phases: PHASES.map(info), ...(detail.proof ? { proof: detail.proof } : {}) };
 }
 
 // A project's tasks by phase: { project, phases: [{phase,label,gate,tasks}], tasks: [...] }.

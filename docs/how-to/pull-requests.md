@@ -88,12 +88,16 @@ my-app #7  TASK-001: Rate-limit the public API  [task TASK-001]  waiting
 
 A second agent, the reviewer, reads every pull request Hive opens, one at
 a time per project. Its brief has it check the branch out in a clone of
-its own, run the project's check, read the whole diff and end with one
-verdict. **Runs** lists its run under the job title *Review PR #7: ...*.
+its own, run the project's check, read the whole diff against the brief
+of the task and end with one verdict. When the brief names its proof (a
+`Done when:` or `Proof:` list), the reviewer says of each line whether it
+is met, and its merge is refused until every line is met or can only be
+seen after the merge ([The proof of a
+brief](../review.md#the-proof-of-a-brief)). **Runs** lists its run under the job title *Review PR #7: ...*.
 
 | Verdict | What it means | What happens next |
 | --- | --- | --- |
-| merge | The diff does what the title says, the check passes, and the change is safe and in scope. | The reviewer merges it on GitHub with a merge commit. The task's line reads *Merged: PR #7.* and the task is done. |
+| merge | The diff does what you asked and what the title says, the check passes, the brief's proof is met, and the change is safe and in scope. | The reviewer merges it on GitHub with a merge commit. The task's line reads *Merged: PR #7.* and the task is done. |
 | changes | The change is right but not ready: a failing test, a missing case. | The note goes on the pull request, one follow-up job is queued, its commits go onto the same pull request, and the reviewer reads the new head. |
 | owner | A person should decide. | The findings go on the pull request as a comment, and it waits for you. |
 

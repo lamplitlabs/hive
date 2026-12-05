@@ -2961,7 +2961,18 @@ fn deliver_task(
         ids: vec![("task", task.to_string())],
         jobs: branches.iter().map(|(j, _)| j.clone()).collect(),
         title: format!("{task}: {}", rt.title),
-        body: task_body(task, &rt.title, branches, &rt.superseded),
+        body: task_body(
+            task,
+            &rt.title,
+            branches,
+            &rt.superseded,
+            &crate::review_proof::task_items_for(
+                s,
+                &project.str("slug"),
+                task,
+                &branches.iter().map(|(j, _)| j.clone()).collect::<Vec<_>>(),
+            ),
+        ),
         local: head.clone(),
         head: head.clone(),
         sha,
@@ -3913,11 +3924,15 @@ fn fetch_head(
     Ok(rev(root, &tracking))
 }
 
+/// The description of a task's pull request: whose work it is, the jobs it
+/// carries, and the proof the brief asks for as a list the reviewer checks
+/// off (`proof`, empty when no brief names one).
 fn task_body(
     task: &str,
     title: &str,
     branches: &[(String, String)],
     superseded: &[(String, String, String)],
+    proof: &[hive_tasks::proof::ProofItem],
 ) -> String {
     let mut b = format!("The work of Hive task {task}: {title}.\n\nJobs:\n");
     for (j, br) in branches {
@@ -3927,6 +3942,12 @@ fn task_body(
         b.push_str("\nLeft out, superseded by a later job of the task:\n");
         for (j, br, by) in superseded {
             b.push_str(&format!("- {j} (`{br}`), superseded by {by}\n"));
+        }
+    }
+    if !proof.is_empty() {
+        b.push_str("\nProof the brief asks for; the review says of each whether it is met:\n");
+        for item in proof {
+            b.push_str(&format!("{}. {}\n", item.n, item.text));
         }
     }
     b.push_str("\nThe Hive reviewer reviews this pull request. Merging it closes the task; closing it unmerged sends the task back to its lead.\n");
@@ -14732,5 +14753,31 @@ exit 0
         assert_eq!(events(&s, "land.pr-held"), 0);
         assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
         assert_eq!(events(&s, "land.pr-kept-stacked"), 1);
+    }
+
+    /// A task's pull request says what it carries and, when a brief names
+    /// one, the proof the review checks off, numbered as `hive review show`
+    /// numbers it.
+    #[test]
+    fn a_task_pull_request_lists_the_proof_its_brief_asks_for() {
+        let branches = vec![("job-a".to_string(), "hive/x/job-a".to_string())];
+        let plain = task_body("TASK-001", "Fair lane", &branches, &[], &[]);
+        assert!(plain.contains("- job-a (`hive/x/job-a`)"), "{plain}");
+        assert!(!plain.contains("Proof"), "{plain}");
+        let proof = hive_tasks::proof::proof_items("Proof:\n- a unit test\n- the check\n");
+        let body = task_body("TASK-001", "Fair lane", &branches, &[], &proof);
+        assert!(
+            body.contains(
+                "\nProof the brief asks for; the review says of each whether it is met:\n1. a unit test\n2. the check\n"
+            ),
+            "{body}"
+        );
+        // The list stands between the jobs and the closing line.
+        assert!(
+            body.find("Jobs:").unwrap() < body.find("Proof the brief").unwrap()
+                && body.find("Proof the brief").unwrap()
+                    < body.find("The Hive reviewer reviews").unwrap(),
+            "{body}"
+        );
     }
 }

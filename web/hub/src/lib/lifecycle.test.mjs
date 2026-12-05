@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { markView, phaseColumns, phaseLabel, phaseLine, phasesSummary, progressLine, shortJob, stepViews, waitsOnWord } from "./lifecycle.ts";
+import { PROOF_STATE_WORD, markView, phaseColumns, phaseLabel, phaseLine, phasesSummary, progressLine, proofView, shortJob, stepViews, waitsOnWord } from "./lifecycle.ts";
 
 // A task in Build, as GET tasks/{id}/lifecycle returns it.
 const building = {
@@ -160,4 +160,59 @@ test("Done and Cancelled read in the page's order, so an older page adds below",
   // The next page of finished tasks goes under the ones already there.
   const more = phaseColumns(p, [...page, ...["T5", "T4"].map(t)]);
   assert.deepEqual(ids(more, "done"), ["T2", "T7", "T5", "T4"]);
+});
+
+// The contract's example: GET tasks/{id}/lifecycle of a task whose brief ends with its proof.
+const proof = {
+  items: [
+    { n: 1, text: "a unit test beside next_experiment_skips_recent_attempts", state: "met" },
+    { n: 2, text: "the project's check passes", state: "met" },
+    { n: 3, text: "after landing, the daemon log shows a lamplitlabs experiment", state: "later" },
+  ],
+  number: 426,
+  verdict: "merged",
+  by: "yarrow-175",
+  at: "2026-12-04T11:59:40Z",
+};
+const unchecked = { items: proof.items.map((i) => ({ ...i, state: "open" })), number: 0, verdict: "", by: "", at: "" };
+
+test("the proof says who checked it and where, and each check's state in a word", () => {
+  const v = proofView({ phase: "done", proof });
+  assert.equal(v.line, "Checked by yarrow-175 on pull request #426");
+  assert.equal(v.at, "2026-12-04T11:59:40Z");
+  assert.deepEqual(v.rows.map((r) => [r.n, r.state, r.word]), [[1, "met", "Met"], [2, "met", "Met"], [3, "later", "After the merge"]]);
+  assert.equal(v.rows[0].text, "a unit test beside next_experiment_skips_recent_attempts");
+  assert.deepEqual(PROOF_STATE_WORD, { met: "Met", not_met: "Not met", later: "After the merge", open: "Not checked yet" });
+});
+
+test("the proof's line follows the verdict", () => {
+  const line = (over, phase = "review") => proofView({ phase, proof: { ...proof, ...over } }).line;
+  assert.equal(line({ verdict: "approved" }, "deliver"), "Approved by yarrow-175 on pull request #426; not merged yet");
+  assert.equal(line({ verdict: "changes" }), "The reviewer asked for changes");
+  assert.equal(line({ verdict: "owner" }), "Handed to you");
+  // A verdict without a name or a number says what it knows.
+  assert.equal(line({ verdict: "merged", by: "" }, "done"), "Checked on pull request #426");
+  assert.equal(line({ verdict: "merged", number: 0 }, "done"), "Checked by yarrow-175");
+  // No verdict named the checks: before a review, and on a task that ended without one.
+  assert.equal(proofView({ phase: "build", proof: unchecked }).line, "The reviewer checks these off");
+  assert.equal(proofView({ phase: "review", proof: unchecked }).line, "The reviewer checks these off");
+  assert.equal(proofView({ phase: "done", proof: unchecked }).line, "No review checked these off");
+  assert.equal(proofView({ phase: "cancelled", proof: unchecked }).line, "No review checked these off");
+  assert.equal(proofView({ phase: "done", proof: unchecked }).at, "");
+});
+
+test("a check the reviewer did not name stays not checked yet, also under a verdict", () => {
+  const some = { ...proof, verdict: "changes", items: [{ n: 1, text: "a", state: "met" }, { n: 2, text: "b", state: "not_met" }, { n: 3, text: "c", state: "open" }, { n: 4, text: "d", state: "skipped_by_a_newer_hub" }] };
+  const v = proofView({ phase: "review", proof: some });
+  assert.deepEqual(v.rows.map((r) => r.word), ["Met", "Not met", "Not checked yet", "Not checked yet"]);
+  assert.deepEqual(v.rows.map((r) => r.state), ["met", "not_met", "open", "open"]);
+});
+
+test("no proof in the answer draws nothing, and the proof rides on the Review phase only", () => {
+  assert.equal(proofView(building), null);
+  assert.equal(proofView({ phase: "review", proof: { ...proof, items: [] } }), null);
+  assert.ok(stepViews(building).every((s) => s.proof === null));
+  const v = stepViews({ ...building, proof });
+  assert.deepEqual(v.map((s) => (s.proof ? s.phase : "")).filter(Boolean), ["review"]);
+  assert.equal(v[4].proof.rows.length, 3);
 });

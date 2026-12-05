@@ -59,6 +59,16 @@ Leave alone:
 - the format of every existing response.
 ```
 
+The list under `Done when:` is the task's **proof**. The reviewer of the
+task's pull request is shown your brief and that list, and says of each
+line whether it is met before it may merge; the task's **Lifecycle** tab
+shows the list with what the reviewer found. `Proof:`, `Proved by:`,
+`How it is proved:` and `Acceptance:` open the same kind of list. Write
+one check per line, each something a reviewer can see hold in the change
+or in the output of the project's check. When your brief has no such
+list, the reviewer checks off the ones the lead wrote into its steps
+([The proof of a brief](../review.md#the-proof-of-a-brief)).
+
 ## 2. Know what happens next
 
 Your write wakes the runner: it does not wait for its next planning pass.

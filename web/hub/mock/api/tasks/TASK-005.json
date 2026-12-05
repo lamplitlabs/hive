@@ -1,0 +1,112 @@
+{
+  "delivery": {
+    "at": "2026-09-02T09:32:00Z",
+    "can_ask": false,
+    "landed": 1,
+    "note": "",
+    "number": 228,
+    "remote": "origin/main",
+    "sha": "7d1f0a3c5b29e84f6a1c0d9e8b7a6f5e4d3c2b1a",
+    "state": "merged",
+    "url": "https://github.com/example/demo-app/pull/228",
+    "waiting": 0
+  },
+  "jobs": [
+    {
+      "agent": "demo-app-lead",
+      "attempts": 1,
+      "branch": "",
+      "brief": "Plan the owner's task TASK-005 into steps.",
+      "created_at": "2026-09-02T08:13:00Z",
+      "created_by": "daemon",
+      "finished_at": "2026-09-02T08:19:00Z",
+      "generation": 0,
+      "id": "job-20260902T081300Z-5c1e0a",
+      "kind": "lead",
+      "lease_until": "",
+      "priority": 10,
+      "project": "demo-app",
+      "result": "Planned as one step.",
+      "source": "task:TASK-005",
+      "status": "done",
+      "tier": 0,
+      "title": "Plan TASK-005"
+    },
+    {
+      "agent": "ember",
+      "attempts": 1,
+      "branch": "hive/ember/job-20260902T082000Z-9a41d7",
+      "brief": "Add the estimate line and its cutoff rule, with a unit test for an order placed after 14:00.",
+      "commits": 2,
+      "created_at": "2026-09-02T08:20:00Z",
+      "created_by": "demo-app-lead",
+      "finished_at": "2026-09-02T08:58:00Z",
+      "generation": 0,
+      "id": "job-20260902T082000Z-9a41d7",
+      "kind": "task",
+      "lease_until": "",
+      "priority": 12,
+      "project": "demo-app",
+      "result": "Estimate line added under the total; the cutoff rule has a unit test.",
+      "source": "task:TASK-005",
+      "status": "done",
+      "tier": 0,
+      "title": "Show the delivery estimate under the checkout total"
+    }
+  ],
+  "messages": [],
+  "proof": {
+    "at": "2026-09-02T09:31:20Z",
+    "by": "granite",
+    "items": [
+      {
+        "n": 1,
+        "state": "met",
+        "text": "a unit test covers an order placed after the 14:00 cutoff"
+      },
+      {
+        "n": 2,
+        "state": "met",
+        "text": "the project's check passes"
+      },
+      {
+        "n": 3,
+        "state": "later",
+        "text": "after the merge, the staging shop's checkout shows the estimate under the total"
+      }
+    ],
+    "number": 228,
+    "verdict": "merged"
+  },
+  "revisions": [
+    {
+      "at": "2026-09-02T08:12:00Z",
+      "author": "human",
+      "brief": "Show the estimated delivery day under the order total on the checkout page. An order placed after 14:00 ships the next working day.\n\nProof:\n- a unit test covers an order placed after the 14:00 cutoff\n- the project's check passes\n- after the merge, the staging shop's checkout shows the estimate under the total",
+      "note": "",
+      "rev": 1,
+      "title": "Show the delivery estimate at checkout"
+    }
+  ],
+  "task": {
+    "brief": "Show the estimated delivery day under the order total on the checkout page. An order placed after 14:00 ships the next working day.\n\nProof:\n- a unit test covers an order placed after the 14:00 cutoff\n- the project's check passes\n- after the merge, the staging shop's checkout shows the estimate under the total",
+    "created_at": "2026-09-02T08:12:00Z",
+    "created_by": "human",
+    "current_rev": 1,
+    "id": "TASK-005",
+    "job_id": "",
+    "jobs_blocked": 0,
+    "jobs_done": 1,
+    "jobs_failed": 0,
+    "jobs_queued": 0,
+    "jobs_running": 0,
+    "jobs_total": 1,
+    "lead": "demo-app-lead",
+    "priority": 12,
+    "project": "demo-app",
+    "status": "done",
+    "title": "Show the delivery estimate at checkout",
+    "updated_at": "2026-09-02T09:32:00Z",
+    "working": []
+  }
+}

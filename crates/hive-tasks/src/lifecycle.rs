@@ -237,6 +237,14 @@ pub struct TaskLifecycle {
     pub rework: bool,
     /// The phases of the task's path in order.
     pub steps: Vec<PhaseStep>,
+    /// The proof the task's brief asks for (or its steps' briefs, when its
+    /// own names none: [`crate::proof::task_items`]), each item as the last
+    /// review of the task's pull request left it
+    /// ([`crate::proof::task_proof`]). Read for one task
+    /// ([`lifecycle_for`]); `None` when no brief names a proof, and in a
+    /// project's view, which shows no proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::proof::TaskProof>,
 }
 
 /// One job whose source names the task, as the derivation reads it.
@@ -774,6 +782,7 @@ pub fn derive_lifecycle(
         note,
         rework,
         steps,
+        proof: None,
     }
 }
 
@@ -1024,7 +1033,18 @@ pub fn lifecycle_for(s: &hive_store::Store, task_id: &str) -> Result<TaskLifecyc
     let conn = s.conn()?;
     let rows = ProjectRows::read(&conn, &task.project, std::slice::from_ref(&task))?;
     let (jobs, events) = rows.of(&task.id);
-    Ok(derive_lifecycle(&task, &jobs, &events))
+    let mut lifecycle = derive_lifecycle(&task, &jobs, &events);
+    // The proof: the brief's own items, or its steps' when it names none,
+    // each as the last review of the task's pull request left it.
+    let pr = task_pr(&task.id, &events);
+    let number = pr.as_ref().map_or(0, |p| p.number);
+    let asked = crate::proof::task_items(&conn, &task.project, &task.id, &task.brief, number)?;
+    if !asked.items.is_empty() {
+        let checked = crate::proof::proof_event(&conn, &task.project, number)?;
+        let merged = pr.is_some_and(|p| !p.merged_at.is_empty());
+        lifecycle.proof = crate::proof::task_proof(&asked.items, checked.as_ref(), merged);
+    }
+    Ok(lifecycle)
 }
 
 /// Where every task of a project stands, newest task first; group them
