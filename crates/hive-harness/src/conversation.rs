@@ -730,6 +730,25 @@ impl WebUi {
         self.manager.upgrade().map(Manager::from_inner)
     }
 
+    /// Writes a row of the transcript through the runtime, so a row the
+    /// store refuses is said once in the status note like the turn's other
+    /// rows ([`Runtime::add_message`]). Without the runtime (the session is
+    /// closing) the failure still reaches the hub's log.
+    fn add_message(&self, role: &str, content: &str, extra: &Value) {
+        match self.runtime.upgrade() {
+            Some(rt) => rt.add_message(role, content, extra),
+            None => {
+                if let Err(e) = self.store.chat_add_message(&self.id, role, content, extra) {
+                    eprintln!(
+                        "conversation {}: {SAVE_FAILED_LINE} (a {role} row: {})",
+                        self.id,
+                        one_line(&format!("{e:#}"))
+                    );
+                }
+            }
+        }
+    }
+
     /// Tells the conversation that started this one (if any) that its
     /// agent asks a question, so it can answer or leave it to the owner.
     fn report_question(&self, question: &str, choices: &[String]) {
@@ -858,8 +877,7 @@ impl Ui for WebUi {
             Approval::Always => ("always", req.always.clone()),
             Approval::Deny(why) => ("deny", why.clone()),
         };
-        let _ = self.store.chat_add_message(
-            &self.id,
+        self.add_message(
             "approval",
             &format!("{}: {}", req.tool, one_line(&req.summary)),
             &json!({"tool": req.tool, "decision": word, "reason": reason, "always": req.always}),
@@ -870,8 +888,7 @@ impl Ui for WebUi {
     fn ask(&mut self, question: &str, choices: &[String]) -> Option<String> {
         let id = self.next_id();
         let recommended = choices.first().cloned().unwrap_or_default();
-        let _ = self.store.chat_add_message(
-            &self.id,
+        self.add_message(
             "question",
             question,
             &json!({"choices": choices, "recommended": recommended, "pending": id}),
@@ -5138,6 +5155,84 @@ mod tests {
             row.note
         );
         m.archive(&row.id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The approval and question rows are written by the agent's UI, not
+    /// the session: a card the store refuses there is said once in the
+    /// status note too, instead of being lost without a word.
+    #[test]
+    fn approval_save_failure_is_reported_once() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_cards BEFORE INSERT ON conversation_messages
+                WHEN NEW.role IN ('approval', 'question') BEGIN SELECT RAISE(ABORT, 'disk refused the card'); END",
+            )
+            .unwrap();
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "write", "args": {"path": "note.txt", "content": "hi\n"}},
+                {"tool": "question", "args": {"question": "Red or blue?", "choices": ["red", "blue"], "recommended": "red"}},
+                {"content": "Done."},
+                {"tool": "write", "args": {"path": "two.txt", "content": "hi\n"}},
+                {"content": "Done again."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let id = m
+            .create("", "", false, "write a note", "owner")
+            .expect("create")
+            .id;
+        match wait_pending(&m, &id) {
+            Pending::Approval { tool, .. } => assert_eq!(tool, "write"),
+            other => panic!("{other:?}"),
+        }
+        m.approve(&id, "deny", "not that file").expect("deny");
+        while !matches!(wait_pending(&m, &id), Pending::Question { .. }) {
+            thread::sleep(Duration::from_millis(25));
+        }
+        m.answer(&id, "blue").expect("answer");
+        let row = wait_idle(&m, &id);
+        let msgs = s.chat_messages(&id, 0).unwrap();
+        assert!(
+            msgs.iter()
+                .all(|m| m.role != "approval" && m.role != "question"),
+            "the cards were refused: {msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.role == "assistant" && m.content == "Done."),
+            "{msgs:?}"
+        );
+        // The first refused card is said, with the store's words, once.
+        assert!(row.note.starts_with(SAVE_FAILED_LINE), "{:?}", row.note);
+        assert!(row.note.contains("approval row"), "{:?}", row.note);
+        assert!(row.note.contains("disk refused the card"), "{:?}", row.note);
+        assert_eq!(row.note.matches(SAVE_FAILED_LINE).count(), 1);
+        assert_eq!(m.live(&row).note, row.note);
+        // The next refused card is not said again.
+        m.send(&id, "write another").expect("send");
+        while !matches!(wait_pending(&m, &id), Pending::Approval { .. }) {
+            thread::sleep(Duration::from_millis(25));
+        }
+        m.approve(&id, "deny", "").expect("deny");
+        let row = wait_idle(&m, &id);
+        assert_eq!(row.turns, 2);
+        assert!(
+            !row.note.contains(SAVE_FAILED_LINE),
+            "said once: {:?}",
+            row.note
+        );
+        m.archive(&id).expect("archive");
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
