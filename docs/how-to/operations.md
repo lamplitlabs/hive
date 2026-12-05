@@ -21,7 +21,9 @@ In the console, open **Settings**, **This machine**. The section opens with
 writes** if you want to read them first, then press **Install the services**.
 If you started the console with `hive hub` in a terminal, the service's console
 takes over at the same address and the page reconnects. When the section says
-"Nothing to do here", Hive already runs as services.
+"Nothing to do here", Hive already runs as services. That is so from the
+start on a Mac where Hive.app set Hive up: its first launch installs both
+([Install Hive](install.md#3-add-the-mac-app-optional)).
 
 From a terminal, stop a `hive hub` or `hive daemon` you started by hand
 (Ctrl-C), then:
@@ -249,8 +251,9 @@ project's posts, jobs, runs, records and events.
    installer put in `~/.hive/bin`. A `hive` from Homebrew is not in that
    folder: remove it with Homebrew, which knows it as the formula `hivefleet`.
 5. Remove what is left elsewhere, such as the backups at the place `backup.to`
-   named, the folder `hive` on a disk you attached, and the `PATH` line you
-   added to your shell profile.
+   named, the folder `hive` on a disk you attached, and the `PATH` line in
+   your shell profile: the one you added, or the one Hive.app added under
+   the comment `# Added by Hive.app`.
 
 Your checkouts are not touched: branches named `hive/...` and `evolve/...`
 stay in them until you delete them.

@@ -56,6 +56,19 @@ public enum HubState: Equatable, Sendable {
         case .connecting, .problem: return nil
         }
     }
+
+    /// Whether a line for the owner (`HubSupervisor.onNotice`) can be shown
+    /// now and be read where it belongs: over the console once a page of it
+    /// has loaded in a window, or over the screen that says why there is no
+    /// console. While Hive is being found or started the window says so,
+    /// and a line shown then is gone before the console is there.
+    public func showsNotices(pageLoaded: Bool) -> Bool {
+        switch self {
+        case .ready: return pageLoaded
+        case .problem: return true
+        case .connecting, .reconnecting: return false
+        }
+    }
 }
 
 /// Everything the supervisor does to the outside world, so its decisions can
@@ -77,6 +90,19 @@ public protocol HubWorld: AnyObject {
     func installHive(to destination: URL) async -> Result<HiveInstall.Done, HiveInstall.Failure>
     /// `hive init --store-only`: the store a first `hive hub` in a terminal makes.
     func makeStore(_ setup: HiveSetup, environment: [String: String]) async -> CommandResult
+    /// The login profile a first set-up would add its one line to
+    /// (ShellPath), named on the screen before the press; nil when that
+    /// profile names `bin` already.
+    func profileToChange(bin: URL) -> URL?
+    /// Puts `bin` on the PATH of the owner's terminal unless it is there.
+    func addToTerminalPath(bin: URL) async -> ShellPath.Outcome
+    /// What already holds one of Hive's launchd labels on this Mac
+    /// (BackgroundServices.inTheWay); nil when nothing does.
+    func servicesInTheWay() async -> BackgroundServices.Obstacle?
+    /// `hive service install`: the runner and the console as launchd services.
+    func installServices(_ setup: HiveSetup, environment: [String: String]) async -> BackgroundServices.Outcome
+    /// One line of what a set-up did, kept in the set-up's log (`HiveSetup.setUpLog`).
+    func recordSetUp(_ line: String, setup: HiveSetup)
     /// Changes when the binary is replaced (mtime and size).
     func binaryStamp(_ url: URL) -> String?
     func logTail(_ url: URL) -> String?
@@ -121,7 +147,8 @@ public final class HubSupervisor {
     public var watchInterval: TimeInterval = 15
 
     /// One plain line for the owner that stops nothing (the copy of hive
-    /// could not be signed); the app shows it in its windows.
+    /// could not be signed, a first set-up left a step undone); the app
+    /// shows it in its windows.
     public var onNotice: ((String) -> Void)?
 
     private let world: any HubWorld
@@ -173,10 +200,46 @@ public final class HubSupervisor {
     /// "Set up Hive on this Mac", on a Mac with no hive where the app looks:
     /// the app's own copy goes there (never over one that is there), the
     /// store is made, and the console starts as it does on any other launch.
-    public func setUpHive() {
+    ///
+    /// A first set-up (the home held no store) does the rest of an install
+    /// too, as its screen said before the press (`setUpSummary`): hive goes
+    /// on the PATH of the owner's terminal and, with `keepRunning`, the
+    /// services that keep Hive running are installed, each only where it is
+    /// missing. Putting the program back into a home that was set up before
+    /// changes nothing else. `keepRunning` is false on a Mac that works for
+    /// a brain: its jobs come through hive-hand, and a runner of its own is
+    /// the owner's to ask for (Hive > Keep Hive Running…).
+    public func setUpHive(keepRunning: Bool = true) {
         unexpectedExits.removeAll()
-        begin(settingUp: true) { await $0.installThenConnect() }
+        begin(settingUp: true) { await $0.installThenConnect(keepRunning: keepRunning) }
         say("Setting up Hive…")
+    }
+
+    /// What "Set up Hive on this Mac" puts on this Mac, for the screen that
+    /// offers it: the program, the line in the shell's profile and, with
+    /// `keepRunning`, the services. Each is named only when the press would
+    /// add it: a home that was set up before gets its program back and
+    /// nothing else, a profile that names the folder gets no second line,
+    /// and services that are there stay as they are.
+    public func setUpSummary(keepRunning: Bool = true) -> String {
+        let bin = setup.installedBinary.deletingLastPathComponent()
+        let folder = Self.tilde(bin.path)
+        guard !world.fileExists(setup.store), !world.fileExists(setup.legacyStore) else {
+            return "Setting it up puts the hive program back in `\(folder)`."
+        }
+        var steps = ["puts the hive program in `\(folder)`"]
+        if let profile = world.profileToChange(bin: bin) {
+            steps.append("adds one line to `\(Self.tilde(profile.path))` so Terminal finds it")
+        }
+        if keepRunning, setup.hubOverride == nil, setup.hubService == nil, setup.daemonService == nil {
+            steps.append("installs the two services that keep Hive running in the background from login on")
+        }
+        let last = steps.removeLast()
+        switch steps.count {
+        case 0: return "Setting it up \(last)."
+        case 1: return "Setting it up \(steps[0]) and \(last)."
+        default: return "Setting it up \(steps.joined(separator: ", ")), and \(last)."
+        }
     }
 
     /// A window could not reach the console (a navigation failed to connect).
@@ -286,8 +349,10 @@ public final class HubSupervisor {
         }
     }
 
-    private func installThenConnect() async {
+    private func installThenConnect(keepRunning: Bool) async {
         setup = world.readSetup()
+        // A home that holds a store had a Hive before: only its program is put back.
+        let first = !world.fileExists(setup.store) && !world.fileExists(setup.legacyStore)
         if !world.fileExists(setup.binary) {
             guard offersSetUp(setup.binary) else {
                 become(.problem(missingProblem(setup.binary)))
@@ -298,9 +363,9 @@ public final class HubSupervisor {
             setup = world.readSetup()
             switch outcome {
             case .success(let done):
-                log.notice("put the app's hive at \(done.binary.path, privacy: .public)")
+                record("put the app's hive at \(done.binary.path)")
                 if let line = done.signingProblem {
-                    log.error("\(line, privacy: .public)")
+                    record(line)
                     onNotice?(line)
                 }
             case .failure(let failure):
@@ -328,8 +393,94 @@ public final class HubSupervisor {
                 )))
                 return
             }
+            record("made the store in \(setup.home.path)")
+        }
+        if first {
+            // A console the owner pointed the app at is theirs to keep running.
+            await finishFirstSetUp(keepRunning: keepRunning && setup.hubOverride == nil)
+            guard !Task.isCancelled else { return }
         }
         await connect()
+    }
+
+    /// The rest of a first set-up, after the program and the store: hive on
+    /// the terminal's PATH, then the services. Neither stops the set-up. A
+    /// step that could not be done is said in one line (`onNotice`) and
+    /// written to the set-up's log, and Hive starts as it did before the app
+    /// took these two steps: a console of the app's own, in this window.
+    private func finishFirstSetUp(keepRunning: Bool) async {
+        let bin = setup.binary.deletingLastPathComponent()
+        if setup.binary.standardizedFileURL.path != setup.installedBinary.standardizedFileURL.path {
+            // A hive that came another way while the welcome was shown
+            // (Homebrew, cargo): whoever put it there keeps its folder on
+            // the PATH, and the app adds no folder of theirs to a profile.
+            record("hive is at \(setup.binary.path), which the app did not put there; the terminal's PATH was left as it is")
+        } else {
+            switch await world.addToTerminalPath(bin: bin) {
+            case .added(let profile):
+                record("added \(bin.path) to the terminal's PATH: one line at the end of \(profile.path)")
+            case .present:
+                record("a terminal finds hive already; no profile was changed")
+            case .failed(let why):
+                record("hive is not on the terminal's PATH: \(why)")
+                onNotice?(ShellPath.notAddedLine)
+            }
+        }
+        guard !Task.isCancelled, keepRunning else { return }
+
+        // launchd knows a job by its label, for the whole user: units that
+        // are there, whatever home they serve, are the owner's and stay.
+        if setup.hubService != nil || setup.daemonService != nil {
+            record("Hive's services are there already; left as they are")
+            return
+        }
+        if let obstacle = await world.servicesInTheWay() {
+            if obstacle.taken {
+                record("the services were not installed: \(obstacle.words); it was left as it is")
+                onNotice?(BackgroundServices.takenLine)
+            } else {
+                notKeptRunning(obstacle.words)
+            }
+            return
+        }
+        // The service's console needs its port. With something on it the
+        // app's own console finds its way as before (a Hive there is used, a
+        // free port is taken beside another program), which a service cannot.
+        guard !Task.isCancelled else { return }
+        switch await world.probe(setup.consoleURL) {
+        case .unreachable:
+            break
+        case .hive:
+            notKeptRunning("a Hive console answers on port \(setup.port) already")
+            return
+        case .notHive(let what):
+            notKeptRunning("another program answers on port \(setup.port) (\(what))")
+            return
+        }
+        guard !Task.isCancelled else { return }
+        let environment = await world.childEnvironment(for: setup)
+        guard !Task.isCancelled else { return }
+        switch await world.installServices(setup, environment: environment) {
+        case .installed:
+            record("installed the services that keep Hive running (hive service install)")
+        case .previewed:
+            record("a test run: the services were shown and not installed")
+        case .failed(let why):
+            notKeptRunning(why)
+        }
+        setup = world.readSetup()
+    }
+
+    /// A first set-up that ends without the services: why, in the log, and
+    /// where to do it, in one line for the owner.
+    private func notKeptRunning(_ why: String) {
+        record("the services were not installed: \(why)")
+        onNotice?(BackgroundServices.notKeptLine)
+    }
+
+    private func record(_ line: String) {
+        log.notice("set-up: \(line, privacy: .public)")
+        world.recordSetUp(line, setup: setup)
     }
 
     /// The owner pointed the app at a console: wait for it, never start one.
@@ -382,7 +533,7 @@ public final class HubSupervisor {
                 await world.kickstart(label, restart: false)
                 nudged = true
             } else {
-                say("Hive is restarting…")
+                say(settingUp ? "Starting Hive…" : "Hive is restarting…")
             }
             let answer = await waitForAnswer(url, upTo: 8)
             if answer == .hive {
@@ -668,7 +819,7 @@ public final class HubSupervisor {
             return HubProblem(
                 kind: .hiveMissing(binary),
                 title: "Welcome to Hive",
-                detail: "Hive runs coding agents on your own Mac, on the projects you choose. Setting it up puts the hive program in `\(folder)` and opens your first steps in this window.",
+                detail: "Hive runs coding agents on your own Mac, on the projects you choose. \(setUpSummary()) Your first steps open here.",
                 canSetUp: true
             )
         }

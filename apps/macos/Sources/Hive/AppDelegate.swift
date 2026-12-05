@@ -10,7 +10,9 @@ import os
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     static let zoomSteps: [CGFloat] = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
 
-    let supervisor = HubSupervisor(world: LiveWorld())
+    /// A test run (`-EphemeralRun YES`) never asks launchd for anything or
+    /// changes it: a first set-up there shows the services and installs none.
+    let supervisor = HubSupervisor(world: LiveWorld(testRun: UserDefaults.standard.bool(forKey: "EphemeralRun")))
     let downloads = Downloads()
     /// The console's notifications, shown as Mac notifications.
     let notifications = Notifications()
@@ -20,6 +22,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// console's storage in memory, so a test run leaves the owner's app as it was.
     let ephemeral = UserDefaults.standard.bool(forKey: "EphemeralRun")
     private var volatile: [String: Any] = [:]
+    /// A line for the owner at the foot of every window, with the button
+    /// that does what it names.
+    private struct Notice {
+        let line: String
+        let button: String?
+        let action: (() -> Void)?
+    }
+    private var notices = NoticeQueue<Notice>()
+    /// A page of the console has loaded in a window (`pageFinished`).
+    private var pageLoaded = false
     private let log = Logger(subsystem: AppIdentity.bundleID, category: "app")
     private var snapshotTaken = false
     /// `-Commands` not yet started: their clock starts with the first page.
@@ -28,7 +40,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private(set) lazy var updater = AppUpdater(hooks: .init(
         stored: { [unowned self] in self.stored($0) },
         store: { [unowned self] value, key in self.store(value, forKey: key) },
-        say: { [unowned self] line, button, action in self.windows.forEach { $0.showToast(line, button: button, action: action) } },
+        // News with a button (a newer app is out) takes its turn among the
+        // lines for the owner. An update's progress has none and replaces
+        // the line before it.
+        say: { [unowned self] line, button, action in
+            if button == nil {
+                self.windows.forEach { $0.showToast(line, button: nil, action: nil) }
+            } else {
+                self.notice(line, button: button, action: action)
+            }
+        },
         tell: { [unowned self] title, detail in self.tell(title, detail, window: NSApp.keyWindow) },
         argument: { UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[$0] as? String },
         ephemeral: ephemeral
@@ -65,9 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
-        supervisor.onNotice = { [weak self] line in
-            self?.windows.forEach { $0.showToast(line, button: nil, action: nil) }
-        }
+        supervisor.onNotice = { [weak self] line in self?.setUpSaid(line) }
+        supervisor.observe { [weak self] _ in self?.showNextNotice() }
         scheduleTestQuit()
         showJoinIfAsked()
         setUpHiveIfAsked()
@@ -368,6 +388,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// A line of the supervisor's for the owner (the copy of hive could not
+    /// be signed, a first set-up left a step undone), with the menu command
+    /// that does the step.
+    private func setUpSaid(_ line: String) {
+        var button: String?
+        var action: (() -> Void)?
+        switch line {
+        case BackgroundServices.notKeptLine:
+            button = BackgroundServices.keepButton
+            action = { [weak self] in self?.keepHiveRunning(nil) }
+        case ShellPath.notAddedLine:
+            button = ShellPath.addButton
+            action = { [weak self] in self?.addHiveToPath(nil) }
+        default:
+            break
+        }
+        notice(line, button: button, action: action)
+    }
+
+    private func notice(_ line: String, button: String?, action: (() -> Void)?) {
+        notices.add(Notice(line: line, button: button, action: action))
+        showNextNotice()
+    }
+
+    /// The lines for the owner, one after another (`NoticeQueue`): a step
+    /// the set-up left and the news of a newer app can come in the same
+    /// moment, and each is to be read. They wait for a page of the console
+    /// to have loaded, or for the screen that says why there is none
+    /// (`HubState.showsNotices`): a line over "Starting Hive…" would be gone
+    /// before the page it belongs to is there.
+    private func showNextNotice() {
+        guard let notice = notices.next(canShow: supervisor.state.showsNotices(pageLoaded: pageLoaded)) else { return }
+        log.notice("said: \(notice.line, privacy: .public)")
+        windows.forEach { $0.showToast(notice.line, button: notice.button, action: notice.action) }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 6_500_000_000)
+            self?.notices.shownLongEnough()
+            self?.showNextNotice()
+        }
+    }
+
     /// `-SetUpHive YES` presses "Set up Hive on this Mac" as soon as the
     /// first screen offers it, for a picture of what follows and for checks
     /// (docs/mac-app.md "First launch").
@@ -486,7 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// "First launch"). Says so when the terminal finds hive already.
     @objc func addHiveToPath(_ sender: Any?) {
         let window = NSApp.keyWindow
-        let shell = ProcessInfo.processInfo.environment["SHELL"]
+        let shell = ShellPath.userShell(environment: ProcessInfo.processInfo.environment)
         let home = FileManager.default.homeDirectoryForCurrentUser
         let bin = supervisor.setup.binary.deletingLastPathComponent()
         let profile = ShellPath.profile(shell: shell, home: home)
@@ -576,6 +637,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// `-QuitAfterSnapshot YES`, quit. scripts/check.sh uses these to look at
     /// the app without a screen recording permission.
     func pageFinished(in window: ConsoleWindowController) {
+        pageLoaded = true
+        showNextNotice()
         startTestCommands()
         updater.pageFinished()
         guard !snapshotTaken, let path = defaults.string(forKey: "SnapshotPath"), window === windows.first else { return }

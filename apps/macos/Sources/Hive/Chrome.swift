@@ -69,7 +69,12 @@ final class Toast: NSView {
         label.font = Fonts.text(13)
         label.textColor = Palette.ink
         label.lineBreakMode = .byTruncatingMiddle
-        button.bezelStyle = .inline
+        // The button is the one thing to press in the line ("Keep Hive
+        // Running…", "Update…"), so it is a word in the accent colour. An
+        // inline bezel drew it grey on the card: about 2:1 against it in
+        // pictures of the window, dark and light.
+        button.isBordered = false
+        button.contentTintColor = Palette.primary
         button.font = Fonts.text(12, weight: .semibold)
         button.target = self
         button.action = #selector(pressed)

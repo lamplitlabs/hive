@@ -158,14 +158,34 @@ On a Mac where the app finds no `hive`, the first screen of a release's app
 is **Welcome to Hive** with two choices: **Set up Hive on this Mac**, and
 under it **Or join a Hive on another machine**
 ([Joining a brain](#joining-a-brain)). Nothing is put on the Mac before you
-choose.
+choose, and the screen names what the first choice puts there.
 
-**Set up Hive on this Mac** copies the `hive` inside the app to
-`~/.hive/bin/hive` (`<HiveHome>/bin/hive` when a home is set), the place the
-app looks first and the place the installer uses. Then it makes Hive's store
-(`hive init --store-only`) and starts the console, which opens on its own
-first steps: connect a model provider, add a project, keep Hive running. The
-screen says **Setting up Hive…** while it works.
+**Set up Hive on this Mac** is the whole install in one press. It does four
+things, in this order, and the screen says **Setting up Hive…** while it
+works:
+
+1. It copies the `hive` inside the app to `~/.hive/bin/hive`
+   (`<HiveHome>/bin/hive` when a home is set), the place the app looks first
+   and the place the installer uses.
+2. It makes Hive's store (`hive init --store-only`).
+3. It adds one line to the login profile of your shell, so a new terminal
+   window finds `hive` when you type it.
+4. It installs the two services that keep Hive running in the background
+   (`hive service install`): the runner, which starts the agents, and the
+   console. They start at login and go on when you quit the app.
+
+Then the window shows the console, which opens on its first steps: connect a
+model provider and add a project. The third, **Keep Hive running**, is done.
+
+Steps 3 and 4 belong to a first set-up only, on a Mac whose Hive home holds
+no store. Each is done only where it is missing, and neither stops the
+set-up. When step 4 is left, Hive starts all the same, as a console the app
+runs itself, and the console's card still shows **Keep Hive running** as a
+step to take. A step that was left is said in one line at the foot of the
+window for a few seconds, once the console is on screen, with a button for
+the menu command that does it where there is one. When the app has a second
+line to say in the same moment (a newer Hive.app is out), the two are shown
+one after the other.
 
 - **The copy is a plain file of its own.** The app writes the program's bytes
   to a new file, so the copy does not carry the mark macOS puts on a download
@@ -181,30 +201,79 @@ screen says **Setting up Hive…** while it works.
 - **It never replaces a hive.** The app installs only when nothing is at the
   destination. A hive that is there is run as it is, whatever its version;
   updating it is [`hive update`](release.md#hive-update)'s work.
-- **It changes your shell only when you ask.** `~/.hive/bin` is not put on
-  the PATH of your terminal by itself. The app runs hive by its full path, so
-  this only matters for typing `hive` yourself. **Hive > Add hive to the
-  Terminal…** shows the line and, on **Add the Line**, appends it to the login
-  profile of your shell (`~/.zprofile` for zsh, `~/.bash_profile` for bash,
-  `config.fish` for fish); it says so instead when a terminal finds hive
-  already. By hand it is this line, then a new terminal:
+- **It adds one line to your shell's profile, and only one.** The line goes
+  at the end of the login profile of the shell you use, under a comment
+  that says Hive.app added it: `~/.zprofile` for zsh, `config.fish` for
+  fish, and for bash the one file a login bash reads, which is the first of
+  `~/.bash_profile`, `~/.bash_login` and `~/.profile` that is there
+  (`~/.bash_profile` when none is), so that a `~/.profile` you keep is
+  still read afterwards.
 
   ```bash
   export PATH="$HOME/.hive/bin:$PATH"
   ```
 
-  The console's third first step, **Keep Hive running** (the launchd service
-  that starts Hive at login), is also in the Hive menu: **Keep Hive
-  Running…** opens it in the window.
+  The welcome names the file before you press. Nothing is added when a
+  terminal finds `hive` already (the folder is on its PATH, or the profile
+  names it). The line is appended to the file as it is: what the profile
+  holds is not read and written again, so a profile that is a link into a
+  folder of dotfiles stays that link, and its mode stays. The app itself
+  runs hive by its full path and does not need the line. To take it back,
+  delete the comment and the line. **Hive > Add hive to the Terminal…** adds
+  the same line later, on **Add the Line**, and says so instead when a
+  terminal finds hive already.
+- **It installs the services with hive's own command.** The app writes no
+  service file itself. It runs `hive service install`, the command a
+  terminal runs and the console's **Keep Hive running** runs, so all three
+  leave the same two files, `hive.daemon.plist` and `hive.hub.plist` in
+  `~/Library/LaunchAgents`, and the same two launchers beside hive
+  ([Services and self-update](runner.md#services-and-self-update)). The
+  window then shows the service's console:
+  the app starts none of its own, and quitting the app leaves Hive running.
+  `hive service uninstall` removes both.
+- **macOS may say so too.** When a program adds a background service, macOS
+  may show a note of its own that a background item was added, and it lists
+  such items under **System Settings**, **General**, **Login Items** (named
+  **Login Items & Extensions** on newer versions), where each can be
+  switched off.
+- **It never installs over a service that is there.** macOS knows a
+  background service by its name alone, for your whole account, whatever
+  home its file names. So the app installs only when no file and no job
+  holds one of Hive's names (`hive.daemon`, `hive.hub`, and `pulse.daemon`
+  and `pulse.hub` from before the rename). One that is there is left as it
+  is, and the line says **This Mac already had Hive services; they were
+  left.** When macOS gives no answer about a name, the app takes the name
+  as held. It also installs none while another program answers on the
+  console's port (a service's console could not start there) or while a
+  Hive console answers on it already (one you started in a terminal, which
+  the app then shows). In those cases the line is **Hive is not kept running
+  in the background yet.** with the button **Keep Hive Running…**, which
+  opens the console's own step; the same command is in the Hive menu.
+- **A failed install of the services is taken back.** When hive cannot load
+  them, the app runs `hive service uninstall`, so that no half-installed
+  service is waited for at the next launch.
+- **A home that was set up before gets its program back and nothing else.**
+  When the home already holds a store, the screen says **The hive program
+  is missing**, and the press copies hive and changes neither your shell's
+  profile nor the services.
+- **A Mac that works for another Hive gets no runner of its own.** On a Mac
+  that joined a brain, the press puts hive there and on the terminal's
+  PATH, and installs no services: that Mac's jobs come through `hive-hand`.
+  **Hive > Keep Hive Running…** is there when you want a Hive of its own
+  kept running as well.
+- **It writes down what it did.** `~/.hive/logs/setup.log` has one line per
+  step with its time, what `hive service install` printed, and the reason
+  for a step that was left.
 
 The app can be opened straight from the disk image: it finds its copy of hive
 from wherever it is running and writes nothing inside itself.
 
-When a set-up fails, the screen is **Hive could not be set up** with the
-reason (the folder cannot be written, the disk is full) and **Try Again**.
-When the home already holds a store and only the program is gone, the screen
-says **The hive program is missing** and the same button puts it back; the
-store is left as it is.
+When the program cannot be put in place, the screen is **Hive could not be
+set up** with the reason (the folder cannot be written, the disk is full)
+and **Try Again**; nothing else of the install is done around a program that
+is not there. When the home already holds a store and only the program is
+gone, the screen says **The hive program is missing** and the same button
+puts it back; the store is left as it is.
 
 An app built from a checkout without `HIVE_BIN` carries no hive. Its first
 screen is **Hive is not on this Mac**: it names where the app looked and the
@@ -217,9 +286,19 @@ The copy is `HiveKit/HiveInstall.swift`, tested in `HiveInstallTests` in
 temporary folders (a missing hive is installed and runs, one that is there is
 kept, the download mark does not come along, the signature reads back as
 `designated => identifier hive`). What the app offers and does is
-`HubSupervisor.setUpHive`, tested in `FirstLaunchTests`; the PATH line is
-`HiveKit/ShellPath.swift`, tested in `ShellPathTests` in a temporary home. `-SetUpHive YES` on
-the app's command line presses the button, for a picture or a check.
+`HubSupervisor.setUpHive`, tested in `FirstLaunchTests` (each step, each
+reason a step is left, and what the screen promises before the press). The
+PATH line is `HiveKit/ShellPath.swift`, tested in `ShellPathTests` in a
+temporary home (a linked profile, bytes that are not UTF-8, a profile that
+cannot be written). What may hold a service's name, and the command, are
+`HiveKit/BackgroundServices.swift`, tested in `BackgroundServicesTests`;
+`LiveWorldSetUpTests` runs the install step against a stand-in hive.
+`-SetUpHive YES` on the app's command line presses the button, for a picture
+or a check. A test run (`-EphemeralRun YES`) asks hive for the two service
+files with `--dry-run` and installs none, and it never asks macOS about its
+services: those belong to the person at the Mac, whatever home the run
+pretends to have. The install itself is checked on a Mac that has no Hive
+([Building and checking](#building-and-checking)).
 
 ## Joining a brain
 
@@ -255,7 +334,9 @@ alive unless the brain released the machine - `dial`'s exit 3 - and its log
 in `<hand home>/dial.log`), loaded with `launchctl bootout` + `bootstrap`. A
 relaunch of a joined Mac shows **This Mac works for <brain>** with **Open the
 Brain**, **Join Another Brain…** and **Set up Hive on this Mac** (**Try
-Again** when the app carries no hive). To leave a brain, remove
+Again** when the app carries no hive). The screen says what that button
+puts on the Mac: hive and the line in your shell's profile, and no services
+([First launch](#first-launch)). To leave a brain, remove
 the machine on its Machines page; `launchctl bootout gui/$(id -u)/hive.hand`
 and deleting the plist stop the agent here.
 
@@ -426,7 +507,29 @@ apps/macos/scripts/check.sh`) the [first launch](#first-launch) runs for
 real: a copy of the app whose hive carries the download mark, a user with an
 empty home and a free port. Hive must end up at that home's
 `~/.hive/bin/hive`, signed as hive and without the mark, and the window must
-show its console. The mock serves the console's static export, so on a
+show its console. That home's `~/.zprofile` must hold the PATH line once.
+The services stop short of macOS there: the set-up's log must name both
+service files for the new home, neither may be written, and the Hive
+services of the Mac the check runs on must be as they were before.
+
+`apps/macos/scripts/first-launch-check.sh --on-this-mac --dmg <Hive.dmg>` is
+the other half: the same press as the person at the Mac, in their own home.
+It installs Hive on the Mac it runs on and removes it again when it ends, so
+it is for a Mac nobody uses Hive on, and it refuses, having changed nothing,
+on one that has a Hive home, a hive, a service of Hive's, something on port
+8765 or settings of the app. After the press, hive must be in place and
+signed, the profile must hold the line once with what it held before still
+there, a new login shell must find hive, macOS must run both services, and
+the window must load the service's console. Then the app quits, and the
+console must still answer, the runner must be alive, and the console must
+say that both services are present and loaded, which is what ticks **Keep
+Hive running** on its card. Last, the app is opened a second time: it must
+show that console again, set nothing up and start no console of its own.
+The check **Mac app check** on GitHub runs it on a new runner for every
+pull request that touches the app, with the app the release's script built
+(this pull request's app around the last release's `hive`).
+
+The mock serves the console's static export, so on a
 fresh clone without `web/hub/out` the check runs `npm run build` in `web/hub`
 first (or, without `node_modules`, stops and says to run it) instead of timing
 out on the way to Tasks.

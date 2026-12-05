@@ -43,9 +43,10 @@ public struct LaunchdJob: Equatable, Sendable {
     }
 }
 
-/// The few launchd calls the app makes about the console's service. It never
-/// installs or removes units: that is `hive service install` (or the
-/// console's "Keep Hive running"), which also signs hive for macOS.
+/// The few launchd calls the app makes about Hive's services. It never
+/// writes or removes units itself: that is `hive service install`, which
+/// also signs hive for macOS. The console's "Keep Hive running" runs it,
+/// and so does the app's first set-up (BackgroundServices).
 public enum Launchd {
     static let launchctl = "/bin/launchctl"
 
@@ -54,6 +55,13 @@ public enum Launchd {
     public static func job(_ label: String) async -> LaunchdJob {
         let result = await Command.run(launchctl, ["print", "\(domain)/\(label)"], timeout: 10)
         return LaunchdJob.parse(printOutput: result.stdout, status: result.status)
+    }
+
+    /// Whether launchd has a job of that name, for a set-up that must not
+    /// install over one: no answer is its own case (BackgroundServices.Job).
+    public static func ask(_ label: String) async -> BackgroundServices.Job {
+        let result = await Command.run(launchctl, ["print", "\(domain)/\(label)"], timeout: 10)
+        return BackgroundServices.job(status: result.status, timedOut: result.timedOut)
     }
 
     /// Starts a loaded job that is not running; with `restart`, stops it first.

@@ -340,9 +340,12 @@ export default function InstallPage() {
             <strong>
               There is no <code>hive</code> on this Mac.
             </strong>{" "}
-            The first screen is <strong>Welcome to Hive</strong>. Choose <strong>Set up Hive on this Mac</strong>: the app copies the <code>hive</code> it
-            carries to <code>~/.hive/bin/hive</code>, makes the store, starts the console and shows it. That is steps 1 and 2 done for you. To type{" "}
-            <code>hive</code> in a terminal afterwards, choose <strong>Hive</strong>, <strong>Add hive to the Terminal…</strong> in the menu bar.
+            The first screen is <strong>Welcome to Hive</strong>, and it names what its one button puts on the Mac. Choose{" "}
+            <strong>Set up Hive on this Mac</strong>: the app copies the <code>hive</code> it carries to <code>~/.hive/bin/hive</code>, makes the store, adds
+            one line to your shell&apos;s profile so a new terminal finds <code>hive</code>, installs the two services that keep Hive running in the
+            background, and shows the console. That is steps 1 and 2 done for you, and <strong>Keep Hive running</strong>, the third step of the
+            console&apos;s card, with them. From then on Hive starts when you log in and goes on when you quit the app.{" "}
+            <code>hive service uninstall</code> removes the two services.
           </li>
         </ul>
         <p>

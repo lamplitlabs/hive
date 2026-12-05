@@ -236,10 +236,13 @@ disk image, drag Hive onto Applications and open it.
 
 - On a Mac that has `hive` already, the app finds it and opens its
   console. It never replaces a `hive` that is there.
-- On a Mac that has no `hive`, the app offers to set it up: it copies the
-  `hive` it carries to `~/.hive/bin/hive`, makes the store, starts the
-  console and shows it. That is steps 1 and 2 done for you, with no
-  terminal.
+- On a Mac that has no `hive`, the app offers to set it up, and one press
+  is the whole install: it copies the `hive` it carries to
+  `~/.hive/bin/hive`, makes the store, adds one line to your shell's
+  profile so a terminal finds `hive`, installs the two services that keep
+  Hive running in the background, and shows the console. That is steps 1
+  and 2 done for you, with no terminal, and **Keep Hive running** of
+  [your first task](#your-first-task) with them.
 
 [The Mac app](docs/mac-app.md) has the rest.
 

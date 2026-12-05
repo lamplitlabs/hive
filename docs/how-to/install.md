@@ -35,7 +35,8 @@ Two cases that are not a fifth way:
 - **On Windows** you first get WSL, then take any way above inside it
   ([On Windows](#on-windows)).
 - **On a Mac, with no terminal at all**, the app can install `hive` for
-  you. Go straight to [step 3](#3-add-the-mac-app-optional).
+  you and keep it running. Go straight to
+  [step 3](#3-add-the-mac-app-optional).
 
 A second machine that only takes work from your Hive runs another, smaller
 program, `hive-hand`. That is a different job with its own guide:
@@ -258,11 +259,31 @@ What happens next depends on the Mac:
 - **`hive` is installed already** (steps 1 and 2). The app finds it and
   opens its console. It never replaces a `hive` that is there.
 - **There is no `hive` on this Mac.** The first screen is **Welcome to
-  Hive**. Choose **Set up Hive on this Mac**: the app copies the `hive` it
-  carries to `~/.hive/bin/hive`, makes the store, starts the console and
-  shows it. That is steps 1 and 2 done for you. To type `hive` in a
-  terminal afterwards, choose **Hive**, **Add hive to the Terminal…** in
-  the menu bar.
+  Hive**, and it names what its one button puts on the Mac. Choose **Set up
+  Hive on this Mac**. The app then:
+
+  1. copies the `hive` it carries to `~/.hive/bin/hive`;
+  2. makes the store;
+  3. adds one line to your shell's profile (`~/.zprofile` for zsh), so a
+     new terminal window finds `hive` when you type it;
+  4. installs the two background services, the runner and the console, as
+     `hive service install` does;
+  5. shows the console.
+
+  That is steps 1 and 2 done for you, and **Keep Hive running**, the third
+  step of the console's card, with them: the card shows it ticked. From
+  then on Hive starts when you log in and goes on when you quit the app.
+  Two steps are left on the card, **Connect a model provider** and **Add a
+  project**.
+
+  The app leaves alone what is there already. It adds no line when a
+  terminal finds `hive`, and it installs no service over one of Hive's
+  that this Mac has. When it leaves a step, one line at the foot of the
+  window says so for a few seconds, and the step is in the menu bar for
+  later: **Hive**, **Keep Hive Running…** or **Hive**, **Add hive to the
+  Terminal…**. To undo the two, run `hive service uninstall` and delete
+  the line the app added to the profile, under the comment
+  `# Added by Hive.app`.
 
 Each release's app carries that release's `hive`. After the first launch
 the two keep current separately: the app looks for a newer app once a day

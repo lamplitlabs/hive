@@ -340,7 +340,13 @@ answers `text/html`. The second prints `#!/bin/sh` and
 
 The Mac app has its own check, `apps/macos/scripts/check.sh` (see
 [The Mac app](mac-app.md#the-mac-app)); it is outside the Cargo workspace and the verify
-command.
+command. Its first launch is also run for real, services included, by
+`apps/macos/scripts/first-launch-check.sh`, on a Mac that has no Hive: the
+check **Mac app check** on GitHub runs it on a new runner
+([Building and checking](mac-app.md#building-and-checking)). That script
+installs Hive on the Mac it runs on, so it does nothing without
+`--on-this-mac`, and `cargo test` pins that refusal
+(`crates/hive/tests/mac_first_launch.rs`).
 Popups are panels, not modals (`src/components/ui/panel.tsx`): every dialog
 and sheet docks at the right edge under the header without dimming or
 locking the page, so you can keep reading, scrolling and clicking while you
