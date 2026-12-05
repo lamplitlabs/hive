@@ -251,7 +251,7 @@ under **Asked you**, and a pull request handed to you on **Sessions** under
 **Needs you**. [Notifications](#notifications) can tell you, with a
 sound, the moment a new ask arrives.
 
-![Sessions: Welcome back, a box to tell an agent what you need, then Needs you with the seven hard-stop decisions folded behind Review and the tasks waiting on you](how-to/images/console-sessions.webp)
+![Sessions: Welcome back, a box to tell an agent what you need, then Needs you with the seven hard-stop decisions folded behind Review and the sessions waiting on you: two that asked you, one that needs a yes and one with a merge conflict](how-to/images/console-sessions.webp)
 
 ## Insights
 
@@ -1133,7 +1133,7 @@ in every agent-facing view and event.
 
 The page shows one section at a time. The section list starts with the
 four a new owner needs - **General**, **Appearance**, **Harness** and
-**Secrets** - and folds the rest (**Limits**, **Machines**, **Git**,
+**Secrets** - then **Computer use**, which is yours to turn on, and folds the rest (**Limits**, **Machines**, **Git**,
 **Self-improvement**, **This machine**, **Provider addresses**, **Other**)
 under **Advanced** until you open it, search, or follow a link to one of
 them (`/settings/#daemon`). **Show setting keys**, which prints each
