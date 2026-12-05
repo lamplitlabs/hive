@@ -71,6 +71,18 @@ final class FakeWorld: HubWorld {
     var onInstall: () -> Void = {}
     var storeResult = CommandResult(status: 0)
     var storesMade = 0
+    /// The profile a first set-up would add its line to; nil when it names hive already.
+    var profile: URL? = URL(fileURLWithPath: "/fake/.zprofile")
+    /// How adding the line ends; nil adds it (or finds it there, without a profile to change).
+    var pathFailure: String?
+    var pathAdds: [URL] = []
+    /// What holds Hive's launchd labels already.
+    var inTheWay: BackgroundServices.Obstacle?
+    /// How `hive service install` ends. Installed, the units are there and
+    /// launchd serves the console, as after the real command.
+    var servicesOutcome = BackgroundServices.Outcome.installed
+    var serviceInstalls = 0
+    var setUpLines: [String] = []
 
     init(service: Bool) {
         let home = URL(fileURLWithPath: "/fake/.hive", isDirectory: true)
@@ -127,6 +139,37 @@ final class FakeWorld: HubWorld {
         if storeResult.succeeded { files.insert(setup.store.path) }
         return storeResult
     }
+
+    func profileToChange(bin: URL) -> URL? { profile }
+
+    func addToTerminalPath(bin: URL) async -> ShellPath.Outcome {
+        pathAdds.append(bin)
+        await Task.yield()
+        if let pathFailure { return .failed(pathFailure) }
+        guard let profile else { return .present }
+        return .added(profile)
+    }
+
+    func servicesInTheWay() async -> BackgroundServices.Obstacle? { inTheWay }
+
+    func installServices(_ setup: HiveSetup, environment: [String: String]) async -> BackgroundServices.Outcome {
+        serviceInstalls += 1
+        await Task.yield()
+        if servicesOutcome == .installed {
+            let agents = URL(fileURLWithPath: "/fake/Library/LaunchAgents", isDirectory: true)
+            self.setup.hubService = ServiceUnit(
+                label: HiveSetup.hubLabel, plist: BackgroundServices.unitFile(HiveSetup.hubLabel, agents: agents),
+                launcher: nil, environment: [:]
+            )
+            self.setup.daemonService = ServiceUnit(
+                label: HiveSetup.daemonLabel, plist: BackgroundServices.unitFile(HiveSetup.daemonLabel, agents: agents),
+                launcher: nil, environment: [:]
+            )
+        }
+        return servicesOutcome
+    }
+
+    func recordSetUp(_ line: String, setup: HiveSetup) { setUpLines.append(line) }
 
     func binaryStamp(_ url: URL) -> String? { stamp }
     func logTail(_ url: URL) -> String? { nil }

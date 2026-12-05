@@ -107,6 +107,10 @@ console's word for the daemon, `hive daemon`) plans jobs and starts their
 agents. Until it runs, the onboarding job and every task wait in the
 queue.
 
+If Hive.app set Hive up on this Mac, this step is done: its first launch
+installed both services, and the card shows **Keep Hive running** ticked
+([Install Hive](install.md#3-add-the-mac-app-optional)). Go to step 5.
+
 1. Go back to **Sessions**. With a provider connected and a project added,
    the card is gone and Sessions shows the notice **Runner is off**. Press
    **Start runner**. (While the card is still there, its third step,

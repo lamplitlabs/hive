@@ -300,7 +300,10 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
             let hand = Self.noHive(state) ? app.handSetup : nil
             if let hand, let device = hand.device() {
                 // A Mac that only works for a brain has no Hive of its own to start.
-                showStatus(.handOnly(device, agentLog: hand.dialLog.path, missing: problem))
+                showStatus(.handOnly(
+                    device, agentLog: hand.dialLog.path, missing: problem,
+                    setUp: app.supervisor.setUpSummary(keepRunning: false)
+                ))
             } else if hand?.binary != nil {
                 // First launch with no Hive here: set it up, or join a brain
                 // (ADR-070 step 2).
@@ -412,8 +415,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     /// "Set up Hive on this Mac": the app's own hive goes where the app looks
     /// (HiveKit/HiveInstall.swift) and starts; the screen says so meanwhile.
+    /// A first set-up also puts hive on the terminal's PATH and keeps Hive
+    /// running, as the screen said. A Mac that works for a brain gets no
+    /// runner of its own that way: its jobs come through hive-hand.
     func setUpHive() {
-        app.supervisor.setUpHive()
+        app.supervisor.setUpHive(keepRunning: app.handSetup.device() == nil)
     }
 
     /// Join: read the fields, run `hive-hand join`, then keep `hive-hand
@@ -1158,10 +1164,13 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
     }
 
+    /// Drawn over what is there: where a view is see-through (the rounded
+    /// corners of the line at the foot), the page under it stays, as on
+    /// screen. A plain `draw(in:)` copies, and left holes in the picture.
     private static func draw(_ view: NSView, in rect: NSRect) {
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
-        rep.draw(in: rect)
+        rep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     // MARK: - Window
@@ -1262,7 +1271,7 @@ extension StatusContent {
     /// No Hive of its own, but a hand of a brain: say that, not "not installed".
     /// An app that carries hive offers it here too: a joined Mac needs hive
     /// before the brain gives it a job (docs/machines.md "Enrolling a hand").
-    static func handOnly(_ device: HandDevice, agentLog: String, missing: HubProblem) -> StatusContent {
+    static func handOnly(_ device: HandDevice, agentLog: String, missing: HubProblem, setUp: String) -> StatusContent {
         let host = URL(string: device.brain)?.host ?? device.brain
         var content = StatusContent(
             title: "This Mac works for \(host)",
@@ -1271,6 +1280,9 @@ extension StatusContent {
         if missing.setUpFailed {
             content.title = missing.title
             content.detail = missing.detail
+        } else if missing.canSetUp {
+            // What the third button puts on this Mac, said before the press.
+            content.detail += " \(setUp)"
         }
         content.actions = [
             Action(title: "Open the Brain", id: "open-brain", primary: true),

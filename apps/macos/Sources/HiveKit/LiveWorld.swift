@@ -5,9 +5,25 @@ import Foundation
 public final class LiveWorld: HubWorld {
     private let defaults: UserDefaults
     private var loginPath: String??
+    /// A test run (`-EphemeralRun YES`, scripts/check.sh): launchd is neither
+    /// asked about nor changed. Its jobs belong to the person at the Mac,
+    /// whatever home the run pretends to have.
+    private let testRun: Bool
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, testRun: Bool = false) {
         self.defaults = defaults
+        self.testRun = testRun
+    }
+
+    private var userHome: URL { FileManager.default.homeDirectoryForCurrentUser }
+    private var userShell: String? { ShellPath.userShell(environment: ProcessInfo.processInfo.environment) }
+
+    /// What a new terminal has on its PATH, asked of a login shell once.
+    private func loginShellPath() async -> String? {
+        if loginPath == nil {
+            loginPath = .some(await LoginShell.path(shell: userShell))
+        }
+        return loginPath ?? nil
     }
 
     public func readSetup() -> HiveSetup {
@@ -43,10 +59,7 @@ public final class LiveWorld: HubWorld {
         var path: String?
         if setup.hubService == nil, setup.daemonService == nil {
             // No unit recorded a PATH: ask a login shell once, like a new terminal.
-            if loginPath == nil {
-                loginPath = .some(await LoginShell.path(shell: base["SHELL"]))
-            }
-            path = loginPath ?? nil
+            path = await loginShellPath()
         }
         return setup.childEnvironment(base: base, loginPath: path)
     }
@@ -87,6 +100,55 @@ public final class LiveWorld: HubWorld {
             setup.binary.path, ["init", "--store-only"], environment: environment,
             currentDirectory: setup.binary.deletingLastPathComponent(), timeout: 120
         )
+    }
+
+    public func profileToChange(bin: URL) -> URL? {
+        let profile = ShellPath.profile(shell: userShell, home: userHome)
+        // The login PATH takes a shell to ask; the screen reads the file alone.
+        return ShellPath.present(bin: bin, loginPath: nil, profile: profile, home: userHome) ? nil : profile
+    }
+
+    public func addToTerminalPath(bin: URL) async -> ShellPath.Outcome {
+        let loginPath = await loginShellPath()
+        return ShellPath.ensure(shell: userShell, bin: bin, home: userHome, loginPath: loginPath)
+    }
+
+    public func servicesInTheWay() async -> BackgroundServices.Obstacle? {
+        let agents = userHome.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        var jobs: [String: BackgroundServices.Job] = [:]
+        if !testRun {
+            for label in BackgroundServices.labels {
+                jobs[label] = await Launchd.ask(label)
+            }
+        }
+        return BackgroundServices.inTheWay(agents: agents, jobs: jobs) {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
+    }
+
+    /// hive writes the units and loads them, as from a terminal. A test run
+    /// asks hive for the preview only, so nothing reaches launchd.
+    public func installServices(_ setup: HiveSetup, environment: [String: String]) async -> BackgroundServices.Outcome {
+        let folder = setup.binary.deletingLastPathComponent()
+        func hive(_ arguments: [String]) async -> CommandResult {
+            let result = await Command.run(
+                setup.binary.path, arguments, environment: environment, currentDirectory: folder, timeout: 120
+            )
+            let said = [result.stdout, result.stderr]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            recordSetUp("$ hive \(arguments.joined(separator: " ")) -> \(result.timedOut ? "timed out" : "exit \(result.status)")\n\(said)", setup: setup)
+            return result
+        }
+        let result = await hive(BackgroundServices.arguments(port: setup.port, preview: testRun))
+        if result.succeeded { return testRun ? .previewed : .installed }
+        // Nothing held Hive's labels before this install, so all it wrote is its own.
+        if !testRun { _ = await hive(BackgroundServices.undoArguments) }
+        return .failed(BackgroundServices.reason(result))
+    }
+
+    public func recordSetUp(_ line: String, setup: HiveSetup) {
+        HubProcess.appendLog(setup.setUpLog, "\(HubProcess.timestamp()) \(line)\n")
     }
 
     public func binaryStamp(_ url: URL) -> String? {

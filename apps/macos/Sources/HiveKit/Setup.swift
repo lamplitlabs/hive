@@ -71,6 +71,8 @@ public struct HiveSetup: Equatable, Sendable {
     public var logs: URL { home.appendingPathComponent("logs", isDirectory: true) }
     /// The service writes the console's output here (launchd StandardOutPath).
     public var serviceLog: URL { logs.appendingPathComponent("hub.log") }
+    /// What a first set-up did, line by line (docs/mac-app.md "First launch").
+    public var setUpLog: URL { logs.appendingPathComponent("setup.log") }
     /// A console the app started itself writes here.
     public var appHubLog: URL { logs.appendingPathComponent("hub-app.log") }
     public var consoleURL: URL { hubOverride ?? Self.consoleURL(port: port) }

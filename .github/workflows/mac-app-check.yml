@@ -16,6 +16,12 @@ name: Mac app check
 #             joins the two hive and the two hive-hand programs, builds
 #             the app around them and checks the disk image: its window
 #             is laid out, picture included, and the app inside is whole
+#   launch    apps/macos/scripts/first-launch-check.sh: the app from that
+#             image is opened on this runner, a Mac that has never had Hive,
+#             as the runner's own user, and its one button is pressed. Hive
+#             must end up installed and kept running by launchd, and still
+#             answer when the app has quit. The script refuses on a Mac that
+#             has Hive and removes what it installed
 #   notary    scripts/tests/mac-notarize-test.sh --release: the same script
 #             again with a stand-in for Apple's notary service, once for an
 #             image Apple has not answered for and once for one it turns
@@ -24,8 +30,11 @@ name: Mac app check
 #             release asks the real service.
 #
 # The release step proves the script and this runner, not the hive of this
-# pull request: the programs inside are the last release's. A repository
-# that has no release yet says so and leaves that step out.
+# pull request: the programs inside are the last release's. So the launch
+# step proves the app's side of a first launch (the press, the line in the
+# shell's profile, the command it hands to hive, the console it then shows)
+# with the hive people have today. A repository that has no release yet
+# says so and leaves those steps out.
 #
 # The runner is the one the job `app` of release.yml names, so the Xcode
 # and the macOS are the release's. Change the two together. It is macos-26
@@ -114,6 +123,7 @@ jobs:
       # The tag reaches the script through `env`: it is text read from the
       # release, and is never pasted into a command.
       - name: Build the release's Hive.dmg
+        id: dmg
         if: steps.release.outputs.tag != ''
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
@@ -130,12 +140,33 @@ jobs:
           path: ${{ runner.temp }}/out/Hive.dmg
           if-no-files-found: error
           retention-days: 7
+      # The one place the whole first launch runs for real: launchd's jobs
+      # belong to the person at a Mac, so on a Mac somebody uses the app's
+      # own check (check.sh) stops short of them. This runner is nobody's.
+      - name: The first launch, on a Mac that has no Hive
+        if: steps.release.outputs.tag != ''
+        run: |
+          set -euo pipefail
+          apps/macos/scripts/first-launch-check.sh --on-this-mac \
+            --dmg "$RUNNER_TEMP/out/Hive.dmg" --evidence "$RUNNER_TEMP/first-launch"
+      # What the launch left: Hive's logs, the app's own log, what launchd
+      # says of the two services and, when the runner drew one, a picture of
+      # the window. Kept when the step fails too, which is when it is read.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.release.outputs.tag != '' }}
+        with:
+          name: first-launch
+          path: ${{ runner.temp }}/first-launch
+          if-no-files-found: warn
+          retention-days: 7
       # The notary step with a stand-in for Apple: no secret is read and
       # nothing is sent. It builds the app twice more, signed ad hoc, and
       # writes apps/macos/build again. It is the last step, so the app of
-      # this pull request is already uploaded when it fails.
+      # this pull request is already uploaded when it fails. It runs when
+      # the first launch failed too: the two say different things, and one
+      # must not hide the other.
       - name: The release's script when Apple is slow, and when Apple says no
-        if: steps.release.outputs.tag != ''
+        if: ${{ !cancelled() && steps.release.outputs.tag != '' && steps.dmg.outcome == 'success' }}
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |

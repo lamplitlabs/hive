@@ -26,6 +26,13 @@
 # app whose hive carries the download mark runs as a user with an empty home,
 # the button is pressed, and hive must be at that home's ~/.hive/bin/hive,
 # signed as hive, without the mark, serving the console the window shows.
+# The press also puts hive on the terminal's PATH, which must be one line in
+# that home's ~/.zprofile, and installs the services that keep Hive running.
+# launchd's jobs belong to the person at this Mac and not to a pretend home,
+# so a test run asks hive for the units and installs none: the run must have
+# named both units, written neither, and left launchd's own Hive jobs as
+# they were. The install itself is first-launch-check.sh's, on a Mac that
+# has no Hive (the Mac app check on GitHub runs it).
 #
 #   apps/macos/scripts/check.sh            the evidence lands in a temporary folder it names
 set -eu
@@ -72,11 +79,19 @@ fi
 # caller's is seen; the port is one where nothing listens. Only the copy's
 # bundled hive is marked as downloaded: the app copies that file and never
 # runs it, so macOS has nothing to ask about.
+# launchd's Hive jobs and the unit file each was loaded from; a label
+# launchd does not know has no file.
+hive_jobs() {
+  for label in hive.daemon hive.hub pulse.daemon pulse.hub; do
+    printf '%s: %s\n' "$label" "$(launchctl print "gui/$(id -u)/$label" 2>/dev/null | sed -n 's/^	path = //p' | head -n 1)"
+  done
+}
 first_launch() {
   fhome="$scratch/first-home"
   fport=18931
   while nc -z 127.0.0.1 "$fport" >/dev/null 2>&1; do fport=$((fport + 1)); done
   mkdir -p "$fhome"
+  jobs_before=$(hive_jobs)
   cp -R "$app" "$scratch/Hive.app"
   xattr -w com.apple.quarantine "0081;00000000;Safari;" "$scratch/Hive.app/Contents/Helpers/hive"
   env -i HOME="$fhome" CFFIXED_USER_HOME="$fhome" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/zsh \
@@ -107,6 +122,27 @@ first_launch() {
   size=$(wc -c < "$scratch/first-launch.png" 2>/dev/null || echo 0)
   [ "$size" -gt 20000 ] || fail "first launch: the console's first page was never shown (first-launch.png: $size bytes)"
   say "  ok: the console opened on port $fport"
+  setup_log="$fhome/.hive/logs/setup.log"
+  # Single quotes on purpose: the profile holds the words $HOME and $PATH.
+  # shellcheck disable=SC2016
+  grep -qxF 'export PATH="$HOME/.hive/bin:$PATH"' "$fhome/.zprofile" 2>/dev/null ||
+    fail "first launch: the new home's ~/.zprofile does not put ~/.hive/bin on the PATH (see first-home/.hive/logs/setup.log)"
+  [ "$(grep -c 'hive/bin' "$fhome/.zprofile")" = 1 ] ||
+    fail "first launch: the new home's ~/.zprofile names ~/.hive/bin more than once"
+  say "  ok: one line in ~/.zprofile puts hive on the terminal's PATH"
+  grep -qF "a test run: the services were shown and not installed" "$setup_log" 2>/dev/null ||
+    fail "first launch: the set-up did not get as far as the services (see first-home/.hive/logs/setup.log)"
+  for unit in hive.daemon hive.hub; do
+    grep -qF "launchd service file: $fhome/Library/LaunchAgents/$unit.plist" "$setup_log" ||
+      fail "first launch: hive did not name the unit $unit for the new home (see first-home/.hive/logs/setup.log)"
+    [ ! -e "$fhome/Library/LaunchAgents/$unit.plist" ] ||
+      fail "first launch: a test run wrote the launchd unit $fhome/Library/LaunchAgents/$unit.plist"
+  done
+  grep -qF -- "--port $fport " "$setup_log" ||
+    fail "first launch: the console's service was not asked for on port $fport (see first-home/.hive/logs/setup.log)"
+  [ "$(hive_jobs)" = "$jobs_before" ] ||
+    fail "first launch: launchd's Hive jobs changed during a test run. Before: $jobs_before. Now: $(hive_jobs)"
+  say "  ok: the services were shown for the new home and none was installed; launchd's Hive jobs are as they were"
   # Tens of megabytes each: the evidence is the log and the snapshot.
   rm -rf "$scratch/Hive.app"
   rm -f "$installed"
