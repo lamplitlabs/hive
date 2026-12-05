@@ -791,7 +791,7 @@ function Terminal({ entries }: { entries: TerminalEntry[] }) {
             ) : null}
             <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-zinc-400">
               {e.running ? (
-                <span className="inline-flex items-center gap-1 text-primary">
+                <span className="inline-flex items-center gap-1 text-sky-300">
                   <LoaderCircleIcon className="size-3 animate-spin" /> running
                 </span>
               ) : exit ? (
@@ -1004,7 +1004,7 @@ function FileTab({
                       <td
                         className={cn(
                           "w-[1%] px-1 text-center align-top select-none",
-                          hit ? "text-ok" : "text-transparent",
+                          hit && "text-ok",
                         )}
                       >
                         {hit ? "+" : " "}
