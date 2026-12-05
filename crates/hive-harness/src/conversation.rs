@@ -191,6 +191,12 @@ const CARRY_ON_PROMPT: &str = "Hive is back after its update. Carry on with the 
 /// "continue" would not do.
 const UNSENT_LINE: &str =
     "Hive stopped to restart before this message reached the agent. Send it again.";
+/// What the transcript says, once, when the store refused to record the
+/// session's state (working, waiting on the owner, or done): the console
+/// reads the stored status, so without this line the owner would see a
+/// stale state with no word why.
+const STATUS_WRITE_FAILED_LINE: &str =
+    "Hive could not record this session's state, so the console may show an old one";
 /// The same where the owner stopped the turn the message waited behind.
 const UNSENT_STOPPED_LINE: &str = "You stopped the turn before this message reached the agent. Send it again if you still want it.";
 /// The same where `hive harness cancel` stopped it (a parent's agent, a
@@ -772,7 +778,7 @@ impl WebUi {
         // live state: whoever sees the question (the console, a test that
         // waits for it) then reads the same status from the store, however
         // slowly this thread gets back from the lock on a loaded machine.
-        let _ = self.store.chat_set_status(&self.id, "waiting", &note);
+        self.set_status("waiting", &note);
         {
             let mut st = self.shared.lock();
             st.pending = Some(pending);
@@ -792,8 +798,26 @@ impl WebUi {
             }
             self.shared.bump(&mut st);
         }
-        let _ = self.store.chat_set_status(&self.id, "running", "");
+        self.set_status("running", "");
         answer
+    }
+
+    /// Records the conversation's status through the runtime, so a write
+    /// the store refuses is said once in the transcript; without a runtime
+    /// (the conversation closing) the failure still reaches the hub's log.
+    fn set_status(&self, status: &str, note: &str) {
+        match self.runtime.upgrade() {
+            Some(rt) => rt.set_status_or_warn(status, note),
+            None => {
+                if let Err(e) = self.store.chat_set_status(&self.id, status, note) {
+                    eprintln!(
+                        "conversation {}: {STATUS_WRITE_FAILED_LINE} (it is {status}): {}",
+                        self.id,
+                        one_line(&format!("{e:#}"))
+                    );
+                }
+            }
+        }
     }
 
     fn next_id(&self) -> u64 {
@@ -1196,6 +1220,11 @@ pub struct Runtime {
     /// The failed save's line, until the end of the turn puts it in the
     /// conversation's status note.
     save_failure: Mutex<Option<String>>,
+    /// The states the transcript already says the store refused to record
+    /// ([`Runtime::set_status_or_warn`]); a state leaves the set when a
+    /// write of it succeeds, so a store that keeps refusing one state gives
+    /// one note, not one per turn.
+    status_warned: Mutex<BTreeSet<String>>,
 }
 
 /// The kept background processes of a conversation and whether a watcher
@@ -1232,6 +1261,7 @@ impl Runtime {
             kept: Mutex::new(Kept::default()),
             save_failed: AtomicBool::new(false),
             save_failure: Mutex::new(None),
+            status_warned: Mutex::new(BTreeSet::new()),
         })
     }
 
@@ -1269,6 +1299,33 @@ impl Runtime {
             None => note,
             Some(line) if note.is_empty() => line,
             Some(line) => format!("{note}; {line}"),
+        }
+    }
+
+    /// Records the conversation's status; when the store refuses, the
+    /// transcript says so once per refused state (until a write of that
+    /// state succeeds) instead of the console silently showing the old one.
+    fn set_status_or_warn(&self, status: &str, note: &str) {
+        let result = self.store.chat_set_status(&self.id, status, note);
+        let mut warned = self.status_warned.lock().unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(()) => {
+                warned.remove(status);
+            }
+            Err(e) => {
+                if warned.insert(status.to_string()) {
+                    let line = format!(
+                        "{STATUS_WRITE_FAILED_LINE} (it is {status}): {}",
+                        one_line(&format!("{e:#}"))
+                    );
+                    let _ = self.store.chat_add_message(
+                        &self.id,
+                        "note",
+                        &line,
+                        &json!({"status_write_failed": status}),
+                    );
+                }
+            }
         }
     }
 
@@ -1755,7 +1812,7 @@ impl Runtime {
             }
             self.shared.bump(&mut st);
         }
-        let _ = self.store.chat_set_status(&self.id, "running", "");
+        self.set_status_or_warn("running", "");
         // A first turn can run for an hour; the raw first line of the
         // owner's message should not stand as the title all that while.
         // Name the conversation from the request now, beside the turn.
@@ -2050,7 +2107,7 @@ impl Runtime {
             self.shared.bump(&mut st);
         }
         if !archived {
-            let _ = self.store.chat_set_status(&self.id, status.word(), &note);
+            self.set_status_or_warn(status.word(), &note);
         }
         // What was dropped behind this turn (a stop, a close) follows its
         // note, so the transcript reads in the order things happened.
@@ -7434,6 +7491,145 @@ mod tests {
             .into_iter()
             .map(|m| (m.role, m.content))
             .collect()
+    }
+
+    /// A store that refuses to record a turn's start leaves one note in
+    /// the transcript, not none (a silent stale state) and not one per turn.
+    #[test]
+    fn status_write_failure_warns_once() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([{"content": "First."}, {"content": "Second."}]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        s.conn()
+            .unwrap()
+            .execute(
+                "CREATE TRIGGER fail_running BEFORE UPDATE OF status ON conversations WHEN NEW.status = 'running' BEGIN SELECT RAISE(ABORT, 'status disk full'); END",
+                [],
+            )
+            .unwrap();
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m.create("", "", true, "one", "owner").expect("create");
+        let id = row.id.clone();
+        wait_idle(&m, &id);
+        m.send(&id, "two").expect("send");
+        wait_idle(&m, &id);
+        let warnings: Vec<String> = s
+            .chat_messages(&id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == "note" && m.content.starts_with(STATUS_WRITE_FAILED_LINE))
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(
+            warnings.len(),
+            1,
+            "one warning for two failed writes: {warnings:?}"
+        );
+        assert!(warnings[0].contains("status disk full"), "{}", warnings[0]);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The notes a store's refused status writes left in a transcript.
+    fn status_warnings(s: &Store, id: &str) -> Vec<String> {
+        s.chat_messages(id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == "note" && m.content.starts_with(STATUS_WRITE_FAILED_LINE))
+            .map(|m| m.content)
+            .collect()
+    }
+
+    fn refuse_status(s: &Store, status: &str) {
+        s.conn()
+            .unwrap()
+            .execute(
+                &format!(
+                    "CREATE TRIGGER fail_{status} BEFORE UPDATE OF status ON conversations WHEN NEW.status = '{status}' BEGIN SELECT RAISE(ABORT, 'status disk full'); END"
+                ),
+                [],
+            )
+            .unwrap();
+    }
+
+    /// A store that refuses to record a turn's end (the session going
+    /// idle) leaves one note naming that state, not a silent stale
+    /// "running" in the console.
+    #[test]
+    fn status_write_failure_warns_once_when_idle() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(home.path(), json!([{"content": "Done."}]));
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        refuse_status(&s, "idle");
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m.create("", "", true, "one", "owner").expect("create");
+        let id = row.id.clone();
+        let mut warnings = Vec::new();
+        for _ in 0..400 {
+            warnings = status_warnings(&s, &id);
+            if !warnings.is_empty() && m.live(&m.row(&id).unwrap()).status == "idle" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            warnings.len(),
+            1,
+            "one warning for the idle write: {warnings:?}"
+        );
+        assert!(warnings[0].contains("it is idle"), "{}", warnings[0]);
+        assert!(warnings[0].contains("status disk full"), "{}", warnings[0]);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A store that refuses to record that the agent waits on the owner
+    /// leaves one note naming that state while the question stands.
+    #[test]
+    fn status_write_failure_warns_once_when_waiting() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "question", "args": {"question": "Red or blue?", "choices": ["red", "blue"], "recommended": "red"}},
+                {"content": "Blue it is."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        refuse_status(&s, "waiting");
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("", "", true, "pick a colour", "owner")
+            .expect("create");
+        let id = row.id.clone();
+        wait_pending(&m, &id);
+        let warnings = status_warnings(&s, &id);
+        assert_eq!(
+            warnings.len(),
+            1,
+            "one warning for the waiting write: {warnings:?}"
+        );
+        assert!(warnings[0].contains("it is waiting"), "{}", warnings[0]);
+        m.answer(&id, "blue").expect("answer");
+        wait_idle(&m, &id);
+        assert_eq!(status_warnings(&s, &id).len(), 1);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
     /// A message typed while a turn runs waits behind it, shown as queued,
