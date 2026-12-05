@@ -216,6 +216,66 @@ fn an_agent_files_with_an_origin_and_inside_the_guard_rails() {
 }
 
 #[test]
+fn an_issue_trackers_task_names_its_issue_and_skips_the_agent_rails() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    let from = |key: &str| Origin::Tracker {
+        tracker: "TRK-001".into(),
+        key: key.into(),
+    };
+    // The tracker's own limit of open tasks bounds it, so more than an
+    // agent's cap may be open, and two issues may carry the same title.
+    for i in 0..AGENT_OPEN_CAP + 2 {
+        let t = file(
+            &s,
+            "demo",
+            "SHOP: Checkout fails",
+            "the issue's text",
+            10,
+            "tracker-shop-jira",
+            &from(&format!("SHOP-{i}")),
+        )
+        .unwrap();
+        assert_eq!(t.origin, format!("tracker:TRK-001:SHOP-{i}"));
+        assert_eq!(t.created_by, "tracker-shop-jira");
+        assert_eq!(t.priority, 10);
+    }
+    // It still needs a brief: the lead plans from the issue's text.
+    let err = file(
+        &s,
+        "demo",
+        "SHOP-99: Empty",
+        " ",
+        0,
+        "tracker-shop-jira",
+        &from("SHOP-99"),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("needs a brief"), "{err}");
+    // The stored form gives the tracker and the key back, colons in a key included.
+    assert_eq!(
+        tracker_origin("tracker:TRK-001:SHOP-42"),
+        Some(("TRK-001", "SHOP-42"))
+    );
+    assert_eq!(
+        tracker_origin("tracker:TRK-002:group:sub#7"),
+        Some(("TRK-002", "group:sub#7"))
+    );
+    for other in [
+        "",
+        "chat:chat-1",
+        "job:job-9",
+        "tracker:",
+        "tracker:TRK-001",
+        "tracker:TRK-001:",
+        "tracker::K",
+    ] {
+        assert_eq!(tracker_origin(other), None, "{other:?}");
+    }
+    assert!(agent_origin("tracker:TRK-001:SHOP-42"));
+}
+
+#[test]
 fn origin_reads_the_run_environment() {
     let _serial = crate::test_helpers::serial();
     let _chat = hive_testutil::unsetenv("HIVE_CONVERSATION");

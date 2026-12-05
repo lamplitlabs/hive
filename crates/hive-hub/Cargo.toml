@@ -24,6 +24,7 @@ hive-goals.workspace = true
 hive-harness.workspace = true
 hive-inspect.workspace = true
 hive-mcp.workspace = true
+hive-trackers.workspace = true
 hive-provider.workspace = true
 hive-provider-openai.workspace = true
 hive-provider-anthropic.workspace = true

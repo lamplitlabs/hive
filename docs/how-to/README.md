@@ -37,6 +37,9 @@ runs inside WSL: the guide for that is under "Keep it running".
   such as docs or security, beside the project's own lead.
 - [Give agents skills and tools](skills-and-tools.md): written
   instructions your agents load, and MCP servers they can call.
+- [Turn issues into tasks](issue-trackers.md): read the open issues of
+  Jira (Cloud or Data Center), GitHub, GitLab or Azure DevOps that carry
+  your label, and file each one as a task.
 - [Choose models and set budgets](models.md): a provider, a key or a
   local server, a model for each kind of run, and the limits of a job.
 - [Connect a provider with an API key](provider-key.md): OpenAI, Google

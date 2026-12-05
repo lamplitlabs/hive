@@ -67,6 +67,7 @@ import {
 } from "@/components/hive/panel";
 import { JobStopButton } from "@/components/hive/job-stop";
 import { Avatar, Mono, ProjectLink, When } from "@/components/hive/who";
+import { ExternalChip } from "@/components/tasks/external-chip";
 import { LifecyclePanel } from "@/components/tasks/lifecycle";
 import { TaskActivityPane } from "@/components/tasks/task-activity";
 import {
@@ -346,7 +347,8 @@ function TaskBody({
           className={cn("shrink-0 max-sm:hidden", working && "float")}
           title={mood.word}
         />
-        <div className="grid min-w-0 flex-1 gap-0.5">
+        {/* A named container: the issue chip below leaves its place out when this column is narrow (external-chip.tsx). */}
+        <div className="@container/task-head grid min-w-0 flex-1 gap-0.5">
           <h1
             className="line-clamp-2 text-base font-semibold leading-6 tracking-tight text-foreground anywhere sm:line-clamp-1 sm:text-lg"
             title={t.title}
@@ -388,6 +390,8 @@ function TaskBody({
               </>
             ) : null}
           </p>
+          {/* A task an issue tracker filed: its issue, linking out, and what became of it there. */}
+          {t.external ? <ExternalChip external={t.external} className="mt-0.5" /> : null}
         </div>
         <Button
           type="button"
@@ -877,6 +881,9 @@ function BriefPanel({
           className="px-1 text-[13px]"
           rows={[
             ["Task", <Mono key="id">{t.id}</Mono>],
+            ...(t.external
+              ? ([["Issue", <ExternalChip key="issue" external={t.external} />]] as [React.ReactNode, React.ReactNode][])
+              : []),
             ["Priority", priorityWord(t.priority)],
             [
               "Lead agent",

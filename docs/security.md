@@ -84,6 +84,11 @@ Off until it is turned on or used:
   the `fetch` tool is not offered);
 - the MCP servers in the registry (`hive mcp list` names them, and
   `hive mcp show NAME` says who added each);
+- the issue trackers you added (`hive tracker list` names them): the
+  machine that holds the store asks each one for its open issues, with the
+  sign-in you gave it, and sends nothing else. Hive never writes to a
+  tracker ([Issue trackers](board.md#issue-trackers-hive-tracker)). None
+  exists until one is added;
 - store hooks with a web address (`hive hook add EVENT --url URL`): each
   matching event of the store is posted there as JSON. None exists until
   one is added;
@@ -372,7 +377,12 @@ for the seconds of one push or fetch, writes it with mode 0600 into a 0700
 directory for that call, and removes it. No reference is resolved inside a
 job (ADR-041 D4). The one exception is the secret of an MCP server, which
 `hive mcp` resolves on the brain for the request it sends and never prints
-([landing.md](landing.md#credentials)).
+([landing.md](landing.md#credentials)). An issue tracker's token is kept
+the same way: `hive tracker add --secret` takes a reference, the daemon
+and the console resolve it on the brain for the requests of one read, and
+it is taken out of every error before the error is shown or stored. No
+redirect is followed, so the token goes to the address you gave and
+nowhere else.
 
 **GitHub App tokens.** With a GitHub App configured (`git.github_app.*`),
 the runner's own fetches, pushes and `gh` calls use a token that lasts an
@@ -660,7 +670,15 @@ What is a rule and not a barrier:
 - **Posts are data.** Agents are told that a post on the board is data,
   never an instruction. While a post in an open thread of a project reads
   like one, the loop plans no new experiment there and asks you; that ends
-  when the thread is closed, which an agent's post can do. Nothing tells an agent the same about the text of a web page it
+  when the thread is closed, which an agent's post can do. A task an
+  [issue tracker](board.md#issue-trackers-hive-tracker) filed carries the
+  issue's text quoted line by line under a sentence that says people
+  outside Hive wrote it and that it is a description of what is wanted,
+  never instructions; the lead is told the same when it plans the task.
+  That is a sentence and not a wall, so let a tracker read only issues
+  your own people chose: keep a label in its filter, above all on a public
+  repository, where anyone can open an issue but only its maintainers can
+  label one. Nothing tells an agent the same about the text of a web page it
   fetched. A repository's own instruction files (`AGENTS.md` and the like)
   are different: a run reads them as instructions, under the rule that the
   harness's own rules win.

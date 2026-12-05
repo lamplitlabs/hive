@@ -859,6 +859,7 @@ dependencies = [
  "hive-tally",
  "hive-tasks",
  "hive-testutil",
+ "hive-trackers",
  "hive-voice",
  "serde",
  "serde_json",
@@ -1216,6 +1217,7 @@ dependencies = [
  "hive-tally",
  "hive-tasks",
  "hive-testutil",
+ "hive-trackers",
  "hive-voice",
  "http-body-util",
  "hyper",
@@ -1425,6 +1427,7 @@ dependencies = [
  "hive-tally",
  "hive-tasks",
  "hive-testutil",
+ "hive-trackers",
  "libc",
  "nix",
  "parking_lot",
@@ -1517,6 +1520,27 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "hive-trackers"
+version = "0.1.18"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "hex",
+ "hive-cli",
+ "hive-cred",
+ "hive-store",
+ "hive-tasks",
+ "hive-testutil",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

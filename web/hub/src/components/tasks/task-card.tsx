@@ -17,6 +17,7 @@ import { agentName, priorityWord } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import { taskProgress, writes, type Task } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { ExternalChip } from "./external-chip";
 import { AmendTaskDialog } from "./task-dialogs";
 import { Ago, idleLine, TaskWorkingLine } from "./task-work";
 import { priorityIcon, ringDash, stepsLine } from "./tasks-state";
@@ -249,6 +250,8 @@ export function TaskCard({ t, showProject, onOpen, active, compact }: { t: Task;
           {t.title}
         </span>
       </ItemCardTitle>
+      {/* A task an issue tracker filed names its issue and links to it. */}
+      {t.external ? <ExternalChip external={t.external} /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
         <StatusBadge status={t.status} size="sm" />
         {p.total ? <TaskProgressBar t={t} /> : null}

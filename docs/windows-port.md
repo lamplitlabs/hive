@@ -75,7 +75,7 @@ in it, so a crate may keep it as a dependency and must gate every use.
 
 | Layer | Crates | State |
 | --- | --- | --- |
-| Leaves | hive-gitenv, hive-hand-core, hive-hand, hive-cred, hive-store, hive-bus, hive-cli, hive-cred-setup, hive-cred-command, hive-provider, hive-provider-{anthropic,copilot,gemini,openai,fake}, hive-board, hive-tasks, hive-goals, hive-goals-command, hive-tally, hive-records, hive-codedelivery, hive-mcp, hive-voice, hive-hooks, hive-testutil | **Compile off unix**, libs and tests (`check-not-unix.sh --leaves --all-targets`, no warnings). Several only *compile*: behaviour still to port is listed below. |
+| Leaves | hive-gitenv, hive-hand-core, hive-hand, hive-cred, hive-store, hive-bus, hive-cli, hive-cred-setup, hive-cred-command, hive-provider, hive-provider-{anthropic,copilot,gemini,openai,fake}, hive-board, hive-tasks, hive-goals, hive-goals-command, hive-tally, hive-records, hive-codedelivery, hive-mcp, hive-trackers, hive-voice, hive-hooks, hive-testutil | **Compile off unix**, libs and tests (`check-not-unix.sh --leaves --all-targets`, no warnings). Several only *compile*: behaviour still to port is listed below. |
 | Middle | hive-evolve, hive-harness | **Compile off unix**, libs and tests (`check-not-unix.sh --all-targets hive-evolve hive-harness`), no warnings. |
 | Top | hive-hub, hive-runner, hive-inspect, hive-ask, hive (the binary) | **Compile off unix** since the third step, libs and tests, no warnings. hive-runner holds most of the behaviour still to port. |
 

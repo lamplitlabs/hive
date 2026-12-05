@@ -29,8 +29,8 @@ LEAVES="hive-gitenv hive-hand-core hive-hand hive-cred hive-store hive-bus hive-
 hive-cred-setup hive-cred-command hive-provider hive-provider-anthropic
 hive-provider-copilot hive-provider-gemini hive-provider-openai
 hive-provider-fake hive-board hive-tasks hive-goals hive-goals-command
-hive-tally hive-records hive-codedelivery hive-mcp hive-voice hive-hooks
-hive-testutil"
+hive-tally hive-records hive-codedelivery hive-mcp hive-trackers hive-voice
+hive-hooks hive-testutil"
 
 # sweep_stale DIR: removes the hive-not-unix.* directories under DIR that
 # are more than a day old: runs killed outright, before their trap could

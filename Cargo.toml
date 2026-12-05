@@ -40,6 +40,7 @@ hive-codedelivery = { path = "crates/hive-codedelivery" }
 hive-evolve = { path = "crates/hive-evolve" }
 hive-hooks = { path = "crates/hive-hooks" }
 hive-mcp = { path = "crates/hive-mcp" }
+hive-trackers = { path = "crates/hive-trackers" }
 hive-runner = { path = "crates/hive-runner" }
 hive-inspect = { path = "crates/hive-inspect" }
 hive-hub = { path = "crates/hive-hub" }

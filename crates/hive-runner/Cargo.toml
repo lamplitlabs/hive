@@ -29,6 +29,7 @@ hive-records.workspace = true
 hive-store.workspace = true
 hive-tally.workspace = true
 hive-tasks.workspace = true
+hive-trackers.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

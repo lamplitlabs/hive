@@ -195,6 +195,16 @@ export const VERB: Record<string, string> = {
   "skill.updated": "changed a skill",
   "skill.enabled": "switched on a skill",
   "skill.disabled": "switched off a skill",
+  // Issue trackers (hive tracker): the open issues of a Jira, GitHub, GitLab
+  // or Azure DevOps filter, filed as tasks. The event's `name` replaces "an
+  // issue tracker" (TRACKER). "Paused" is the console's word for disabled.
+  "tracker.added": "added an issue tracker",
+  "tracker.updated": "changed an issue tracker",
+  "tracker.enabled": "resumed an issue tracker",
+  "tracker.disabled": "paused an issue tracker",
+  "tracker.removed": "removed an issue tracker",
+  "tracker.synced": "read an issue tracker",
+  "tracker.checked": "tested an issue tracker",
   // Records (hive-store records.rs, hive-records drafts, the runner's
   // auto_adopt.rs, hive-board projects.rs).
   "record.status": "changed a record\u2019s status",
@@ -263,6 +273,32 @@ export const VERB: Record<string, string> = {
 // The tool connections and skills an event names: "added the skill
 // pnpm-v11-overrides" rather than "added a skill".
 const TOOL_OR_SKILL = /\ba (tool connection|skill)$/;
+// The issue tracker an event names: "paused the issue tracker shop-jira".
+const TRACKER = /\ban issue tracker$/;
+
+// A count an event carries as a number or as the list it counted.
+const count = (v: unknown): number => (typeof v === "number" && v > 0 ? Math.floor(v) : Array.isArray(v) ? v.length : 0);
+
+// What one read of an issue tracker did (tracker.synced): "3 open issues
+// match; 1 filed, 1 updated, 4 wait for room", or "" when the event carries
+// no counts.
+function trackerSyncDetail(o: Record<string, unknown>): string {
+  if (o.ok === false) return str(o.note);
+  const did: string[] = [];
+  const say = (n: number, words: string) => {
+    if (n) did.push(n + " " + words);
+  };
+  say(count(o.filed), "filed");
+  say(count(o.updated), "updated");
+  say(count(o.cancelled), "cancelled");
+  say(count(o.noted), "noted on the task");
+  const waiting = count(o.waiting);
+  if (waiting) did.push(waiting + (waiting === 1 ? " waits for room" : " wait for room"));
+  const hasMatches = typeof o.matches === "number";
+  if (!hasMatches && !did.length) return "";
+  const matches = hasMatches ? (o.matches as number) + (o.matches === 1 ? " open issue matches" : " open issues match") : "";
+  return [matches, did.length ? did.join(", ") : matches ? "nothing new" : ""].filter(Boolean).join("; ");
+}
 
 // suggestion.review's statuses (suggestions.rs).
 const REVIEWED: Record<string, string> = {
@@ -477,6 +513,13 @@ export function eventVerb(e: Pick<StoreEvent, "action" | "subject" | "detail">):
     if (a === "mcp.checked" && typeof d?.ok === "boolean") said += d.ok ? ", which answered" : ", which did not answer";
     return said;
   }
+  if (a.startsWith("tracker.") && VERB[a]) {
+    const name = str(d?.name).trim();
+    let said = name ? VERB[a].replace(TRACKER, "the issue tracker " + name) : VERB[a];
+    if ((a === "tracker.checked" || a === "tracker.synced") && d?.ok === false) said += ", which did not answer";
+    else if (a === "tracker.checked" && d?.ok === true) said += ", which answered";
+    return said;
+  }
   if (a === "job.recover") return RECOVERED[str(d?.outcome)] ?? VERB[a];
   if (a === "daemon.slept" && typeof d?.seconds === "number" && d.seconds > 0) return "noticed the computer was asleep for about " + durationWords(d.seconds * 1000);
   if (a === "land.pr") return namePr(d ? landPr(d) : VERB[a], d);
@@ -574,6 +617,8 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
   if (a === "review.check" && str(o.note)) return str(o.note);
   if (a === "project.hook_failed" && str(o.error)) return str(o.error);
   if (a === "project.moved" && str(o.to)) return "Now in " + str(o.to);
+  // One read of an issue tracker says what it found and what it did.
+  if (a === "tracker.synced") return trackerSyncDetail(o);
   // A changed tool connection or skill names what changed.
   if ((a === "mcp.updated" || a === "skill.updated") && names(o.changed).length) return "Changed: " + firstFive(names(o.changed));
   if (a === "project.forgotten" && typeof o.total === "number") return o.total + " stored row" + (o.total === 1 ? "" : "s") + " removed";
