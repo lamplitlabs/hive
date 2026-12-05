@@ -1317,13 +1317,19 @@ Review the pull requests Hive opened: list and read them, check one out in the j
 ```text
 hive review  review the pull requests Hive opened: list and read them, check one out in the job's clone and run its check there, then merge it, ask for changes, or hand it to the owner
 
-Usage: hive review list [--project SLUG] | show N | diff N | checkout N | check N | merge N [--by owner] | changes N --note TEXT | owner N --note TEXT
+Usage: hive review list [--project SLUG] | show N | diff N | checkout N | check N | merge N [--by owner] [--met LIST] [--later LIST] | changes N --note TEXT [--unmet LIST] | owner N --note TEXT [--unmet LIST]
 
 Flags:
   -by owner
         merge|changes: owner gives the owner's verdict (a merge past the complexity rule; changes after a hand-over); a command run outside a job is the owner's
+  -later LIST
+        merge|changes|owner: a LIST of the checks of the proof that can only be seen after the merge (4)
+  -met LIST
+        merge|changes|owner: a LIST of the checks of the brief's proof you saw hold, by the numbers show prints (1,2 or all)
   -note string
         changes|owner: the review's findings (the follow-up job's brief, or what the owner reads)
+  -unmet LIST
+        changes|owner: a LIST of the checks of the proof that do not hold (3); they go under the note
 ```
 
 ### secret

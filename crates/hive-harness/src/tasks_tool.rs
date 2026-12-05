@@ -284,13 +284,13 @@ pub fn task_tool(project: &str) -> Tool {
     Tool {
         name: TASK_TOOL.to_string(),
         description: format!(
-            "File work for the fleet on Hive's board, the way the owner does: a task the project's lead plans into jobs on its next pass. Use it for work bigger than this turn or belonging to another project - a feature to build, a module to fix, a follow-up the owner should not have to type - not for what you can do here now (the subagent and chat tools are for that). Give a title that names the outcome and a brief that says what to do, why (the failing check, the hand step, the promise the README makes), and how the work is proved; the lead reads nothing else. An open task with the same title is refused and named - add to it instead; you may have {} open per project. The task records you as its author and this run as its origin, and the owner sees it on the board. list shows a project's tasks (status: open, planned, in_progress, review, done, cancelled); show follows one. {default_project}",
+            "File work for the fleet on Hive's board, the way the owner does: a task the project's lead plans into jobs on its next pass. Use it for work bigger than this turn or belonging to another project - a feature to build, a module to fix, a follow-up the owner should not have to type - not for what you can do here now (the subagent and chat tools are for that). Give a title that names the outcome and a brief that says what to do, why (the failing check, the hand step, the promise the README makes), and how the work is proved, as a last part `Proof:` with one check per line (`- ` each) that a reviewer can see hold: the pull request's reviewer checks each one off before it merges; the lead reads nothing else. An open task with the same title is refused and named - add to it instead; you may have {} open per project. The task records you as its author and this run as its origin, and the owner sees it on the board. list shows a project's tasks (status: open, planned, in_progress, review, done, cancelled); show follows one. {default_project}",
             tasks::AGENT_OPEN_CAP
         ),
         parameters: json!({"type":"object","properties":{
             "action":{"type":"string","enum":["create","list","show"],"description":"create files a task; list shows tasks; show reads one with its revisions, jobs and thread."},
             "title":{"type":"string","description":"create: the outcome, in one line (under 200 characters)."},
-            "brief":{"type":"string","description":"create: what to do, why, and how it is proved - the lead plans from this alone."},
+            "brief":{"type":"string","description":"create: what to do, why, and how it is proved (end with `Proof:` and one check per line) - the lead plans from this alone."},
             "project":{"type":"string","description":"create, list: the project slug (default: this run's project)."},
             "priority":{"type":"integer","description":"create: higher is sooner; 0 is the default."},
             "status":{"type":"string","description":"list: only tasks in this status."},

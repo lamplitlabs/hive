@@ -743,7 +743,7 @@ pub(crate) fn review_brief(
     b.push(String::new());
     b.push("Procedure, in this order, in this clone:".into());
     b.push(format!(
-        "1. `hive review show {n}` - the title, body, changed files and the reasons above."
+        "1. `hive review show {n}` - the title, body, changed files and the reasons above, then what was asked: the brief of the pull request's task or job, and the checks of its proof by number when it names one. The brief is the measure: a pull request's own body can say less than was asked."
     ));
     b.push(format!(
         "2. `hive review checkout {n}` - puts this clone on `{}`, the pull request's head. When it cannot, it records this review's verdict itself (`review.again`: a fresh review is queued, the owner is not asked); finish the job with what it said and give no other verdict.",
@@ -753,7 +753,7 @@ pub(crate) fn review_brief(
         "3. `hive review check {n}` - runs the project's check here, on the pull request's head, and records the head, the exit and the log. Do not run the check by hand instead: `hive review merge {n}` refuses without a green check of this head recorded for this review. A check that fails in one or two tests re-runs them alone once and is red only when one fails again; a red check is never merged."
     ));
     b.push(format!(
-        "4. `hive review diff {n}` and read the whole diff as a reviewer: does it do what the title and body say, is it correct, is it tested, does it touch anything the body does not explain (secrets, deletions, paths outside its scope), does it break a convention the README or an ADR states."
+        "4. `hive review diff {n}` and read the whole diff as a reviewer: does it do what was asked (the brief `show` printed) and what the title and body say, is it correct, is it tested, does it touch anything the body does not explain (secrets, deletions, paths outside its scope), does it break a convention the README or an ADR states."
     ));
     b.push(format!(
         "   After the checkout, `hive review show {n}` and `hive review diff {n}` read the merge result (`git merge-tree --write-tree` of the base and the head): when the merge changes fewer of the files the forge lists, they say so and name the files already on the base. Those are not this pull request's change - a stacked or refreshed head with two merge bases makes the forge list them - so judge the merge result alone, and never hand it to the owner as larger than its title for files the base already holds."
@@ -1074,6 +1074,15 @@ pub(crate) fn queue_review(
     if let Some(mr) = &merged {
         brief.push_str("\n\n");
         brief.push_str(&merge_result_note(view, mr).join("\n"));
+    }
+    // The proof the brief of the task or job asks for, and how a verdict
+    // answers it.
+    if let Some(note) = crate::review_proof::asked_of(s, &slug, pr.number)
+        .ok()
+        .and_then(|asked| crate::review_proof::brief_note(s, &asked))
+    {
+        brief.push_str("\n\n");
+        brief.push_str(&note);
     }
     // A retry after a review that ended without a verdict reads why the
     // first one failed, and gets a bigger budget to finish (TASK-212).
@@ -3001,7 +3010,9 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
 /// and `review.max_lines`, not mostly deletions ([`care_for`]) - whose
 /// checks are green and that has no reason of the owner's ([`reasons_for`]:
 /// a guarded path, a Tier 2 record, `review.merge = ask`, a head not
-/// Hive's, a missing report) merges on its checks, through the forge's gate
+/// Hive's, a missing report), and whose brief names no proof for a review
+/// to check off (`review_proof::unchecked_on_checks`), merges on its
+/// checks, through the forge's gate
 /// as a reviewer's merge does ([`merge_or_wait`]: checks still running
 /// wait, a conflict or a red check is refused). Any other goes to the
 /// owner with [`FAILED_TWICE`] and why it could not merge on its checks.
@@ -3046,6 +3057,15 @@ fn merge_on_checks(s: &hive_store::Store, project: &Row, pr: &OpenPr, now: &str)
         } else if view.checks == 0 && !recorded_green {
             why_not.push("no check reported on its head, so it cannot merge on its checks".into());
         }
+    }
+    // Green checks say nothing of the proof a brief asks for: with
+    // `review.proof = require`, a pull request whose brief names one is
+    // merged only by a verdict that checked it off, a reviewer's or the
+    // owner's.
+    if why_not.is_empty()
+        && let Some(why) = crate::review_proof::unchecked_on_checks(s, &slug, n)
+    {
+        why_not.push(why);
     }
     if why_not.is_empty() {
         match merge_or_wait(s, project, n, Some(&view), ACTOR, ACTOR, now) {
@@ -4164,6 +4184,49 @@ mod tests {
         assert!(!brief.contains("You may NOT merge"), "{brief}");
     }
 
+    /// The review job of a task whose brief names its proof is told to
+    /// check it off, and that its merge needs every check named; a brief
+    /// without a proof adds nothing.
+    #[test]
+    fn a_review_job_is_told_of_the_proof_its_brief_asks_for() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        let task = hive_tasks::new(
+            &s,
+            "proj",
+            "Fair lane",
+            "Make it fair.\n\nProof:\n- a unit test\n- the check\n",
+            0,
+            hive_store::HUMAN_AGENT,
+        )
+        .unwrap();
+        land_pr(&s, 7, "task", &task.id, "JOB-a");
+        tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+        let jobs = jobs_of(&s, "review");
+        assert_eq!(jobs.len(), 1);
+        let brief = jobs[0].str("brief");
+        assert!(
+            brief.contains(&format!(
+                "The brief of task {} names its proof: 2 checks, which `hive review show 7` lists by number.",
+                task.id
+            )),
+            "{brief}"
+        );
+        assert!(brief.contains("`--met 1,2`"), "{brief}");
+        assert!(
+            brief.contains("`hive review merge 7` is refused while a check is unnamed or not met (review.proof)"),
+            "{brief}"
+        );
+        // The procedure says where what was asked is printed.
+        assert!(
+            brief.contains("then what was asked: the brief of the pull request's task or job"),
+            "{brief}"
+        );
+    }
+
     #[test]
     fn one_review_job_per_project_and_none_while_one_runs() {
         let _serial = crate::test_helpers::serial();
@@ -4199,6 +4262,7 @@ mod tests {
         );
         assert!(brief.contains("the work of task TASK-001"), "{brief}");
         assert!(!brief.contains("You may NOT merge"), "{brief}");
+        assert!(!brief.contains("names its proof"), "{brief}");
         let queued = events(&s, "review.queued");
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0]["number"], 7);
@@ -5099,6 +5163,53 @@ mod tests {
         // Settled: nothing more.
         assert!(tend(&s).is_empty());
         assert_eq!(events(&s, "review.merged").len(), 1);
+    }
+
+    /// Two reviews without a verdict of a small green pull request whose
+    /// brief names a proof: green checks do not check a proof off, so it
+    /// goes to the owner, unless `review.proof` is `show`.
+    #[test]
+    fn a_pull_request_with_a_proof_does_not_merge_on_its_checks_alone() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, _view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        let task = hive_tasks::new(
+            &s,
+            "proj",
+            "Fair lane",
+            "Make it fair.\n\nProof:\n- a unit test\n- the check\n",
+            0,
+            hive_store::HUMAN_AGENT,
+        )
+        .unwrap();
+        land_pr(&s, 7, "task", &task.id, "JOB-a");
+        let pr = pr_state(&*s.conn().unwrap(), "proj", 7).unwrap().0;
+
+        let line = merge_on_checks(&s, &proj, &pr, TEST_NOW).unwrap();
+        assert!(line.contains("#7 handed to the owner"), "{line}");
+        assert!(
+            line.contains("the brief of task")
+                && line.contains("names a proof of 2 checks that no review checked off"),
+            "{line}"
+        );
+        assert!(
+            !calls(&log).iter().any(|c| c.starts_with("pr merge")),
+            "{:?}",
+            calls(&log)
+        );
+        assert!(events(&s, "review.merged").is_empty());
+        let owner = events(&s, "review.owner");
+        assert_eq!(owner.len(), 1, "{owner:?}");
+        assert_eq!(owner[0]["reasons"][0], FAILED_TWICE);
+
+        // `show`: the proof holds no merge, so the green checks merge it.
+        set_setting(&s, "review.proof", "show");
+        land_pr(&s, 8, "task", &task.id, "JOB-b");
+        let pr = pr_state(&*s.conn().unwrap(), "proj", 8).unwrap().0;
+        let line = merge_on_checks(&s, &proj, &pr, TEST_NOW).unwrap();
+        assert!(line.contains("#8 merged on its green checks"), "{line}");
     }
 
     /// Two reviews of the same head without a verdict, and the pull request

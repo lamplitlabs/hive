@@ -54,8 +54,8 @@ export const TOUCHES: [RegExp, PathMatch][] = [
   // chat/background: the Sessions page's background sessions are jobs and their runs.
   [/^harness\./, starts("harness/sessions", "roster", "kpis", "chat/background")],
   // messages: the task chat's "reads it next / reading / seen" line follows the lead's job.
-  [/^(job|run)\.|^decide\.job$/, any(starts("runner", "jobs/failed", "roster", "tasks", "messages", "code-deliveries", "reports", "org", "kpis", "chat/background"), registry, projectView("overview", "evolution"))],
-  [/^task\./, starts("tasks", "messages", "code-deliveries", "reports", "roster", "kpis")],
+  [/^(job|run)\.|^decide\.job$/, any(starts("runner", "jobs/failed", "roster", "tasks", "messages", "code-deliveries", "reports", "org", "kpis", "measures", "chat/background"), registry, projectView("overview", "evolution"))],
+  [/^task\./, starts("tasks", "messages", "code-deliveries", "reports", "roster", "kpis", "measures")],
   [/^(message|msg)\.|^mention$/, starts("messages", "tasks")],
   [/^post(\.|$)|^question\./, BOARD],
   [/^decide(\.|$)/, any(BOARD, starts("compute", "records", "constitution", "tasks", "heldout"))],
@@ -65,7 +65,7 @@ export const TOUCHES: [RegExp, PathMatch][] = [
   [/^executor\./, starts("compute", "executors", "runner", "roster")],
   [/^setting(s\.|$)/, starts("settings", "org", "runner", "running", "service", "harness", "heldout", "compute", "computer")],
   [/^cred\./, starts("cred", "settings", "runner", "harness")],
-  [/^land(ing)?\./, any(starts("org", "code-deliveries", "reports", "runner", "tasks", "kpis"), registry, projectView("overview", "project", "timeline", "evolution"))],
+  [/^land(ing)?\./, any(starts("org", "code-deliveries", "reports", "runner", "tasks", "kpis", "measures"), registry, projectView("overview", "project", "timeline", "evolution"))],
   [/^project\./, any(SUMMARY, registry, projectView(), starts("tasks", "timeline"))],
   [/^hook\./, any(starts("org", "settings"), registry, projectView("project", "overview"))],
   [/^schedule\./, any(starts("runner", "tasks", "org"), projectView("overview"))],

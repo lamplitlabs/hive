@@ -1,0 +1,1786 @@
+{
+  "project": "",
+  "days": 90,
+  "since": "2026-06-09T09:00:00Z",
+  "until": "2026-09-07T09:00:00Z",
+  "lead_time": {
+    "tasks": 96,
+    "median_minutes": 735,
+    "p90_minutes": 2077,
+    "before": {
+      "tasks": 71,
+      "median_minutes": 1015,
+      "p90_minutes": 3340
+    },
+    "phases": [
+      {
+        "phase": "plan",
+        "minutes": 5005
+      },
+      {
+        "phase": "queue",
+        "minutes": 34343
+      },
+      {
+        "phase": "work",
+        "minutes": 20769
+      },
+      {
+        "phase": "deliver",
+        "minutes": 12285
+      },
+      {
+        "phase": "review",
+        "minutes": 30456
+      }
+    ],
+    "items": [
+      {
+        "task": "TASK-123",
+        "project": "demo-app",
+        "title": "Add a loading state to the order history",
+        "number": 157,
+        "url": "https://github.com/example/demo-app/pull/157",
+        "created_at": "2026-07-06T11:03:00Z",
+        "merged_at": "2026-07-11T07:09:00Z",
+        "minutes": 6966
+      },
+      {
+        "task": "TASK-134",
+        "project": "demo-app",
+        "title": "Speed up the receipt email",
+        "number": 165,
+        "url": "https://github.com/example/demo-app/pull/165",
+        "created_at": "2026-07-16T03:31:00Z",
+        "merged_at": "2026-07-19T16:48:00Z",
+        "minutes": 5117
+      },
+      {
+        "task": "TASK-187",
+        "project": "demo-app",
+        "title": "Fix the flaky test for the order history",
+        "number": 246,
+        "url": "https://github.com/example/demo-app/pull/246",
+        "created_at": "2026-09-03T08:02:00Z",
+        "merged_at": "2026-09-06T18:08:00Z",
+        "minutes": 4926
+      },
+      {
+        "task": "TASK-143",
+        "project": "demo-lib",
+        "title": "Fix the error message of the webhook verifier",
+        "number": 64,
+        "url": "https://github.com/example/demo-lib/pull/64",
+        "created_at": "2026-07-25T23:05:00Z",
+        "merged_at": "2026-07-28T16:31:00Z",
+        "minutes": 3926
+      },
+      {
+        "task": "TASK-113",
+        "project": "hive",
+        "title": "Simplify the settings page",
+        "number": 303,
+        "url": "https://github.com/example/hive/pull/303",
+        "created_at": "2026-06-29T20:32:00Z",
+        "merged_at": "2026-07-02T12:19:00Z",
+        "minutes": 3827
+      },
+      {
+        "task": "TASK-107",
+        "project": "demo-app",
+        "title": "Tidy the styles of the price lookup",
+        "number": 140,
+        "url": "https://github.com/example/demo-app/pull/140",
+        "created_at": "2026-06-17T17:12:00Z",
+        "merged_at": "2026-06-19T18:36:00Z",
+        "minutes": 2964
+      },
+      {
+        "task": "TASK-152",
+        "project": "demo-app",
+        "title": "Speed up the search results",
+        "number": 185,
+        "url": "https://github.com/example/demo-app/pull/185",
+        "created_at": "2026-08-03T18:58:00Z",
+        "merged_at": "2026-08-05T15:24:00Z",
+        "minutes": 2666
+      },
+      {
+        "task": "TASK-131",
+        "project": "demo-lib",
+        "title": "Document the upload call",
+        "number": 59,
+        "url": "https://github.com/example/demo-lib/pull/59",
+        "created_at": "2026-07-15T18:18:00Z",
+        "merged_at": "2026-07-17T09:22:00Z",
+        "minutes": 2344
+      },
+      {
+        "task": "TASK-136",
+        "project": "demo-app",
+        "title": "Fix the flaky test for the receipt email",
+        "number": 164,
+        "url": "https://github.com/example/demo-app/pull/164",
+        "created_at": "2026-07-17T03:55:00Z",
+        "merged_at": "2026-07-18T15:17:00Z",
+        "minutes": 2122
+      },
+      {
+        "task": "TASK-102",
+        "project": "demo-app",
+        "title": "Handle a timeout in the cart drawer",
+        "number": 136,
+        "url": "https://github.com/example/demo-app/pull/136",
+        "created_at": "2026-06-10T13:41:00Z",
+        "merged_at": "2026-06-12T00:18:00Z",
+        "minutes": 2077
+      },
+      {
+        "task": "TASK-106",
+        "project": "demo-app",
+        "title": "Handle a timeout in the checkout page",
+        "number": 138,
+        "url": "https://github.com/example/demo-app/pull/138",
+        "created_at": "2026-06-16T22:06:00Z",
+        "merged_at": "2026-06-18T08:43:00Z",
+        "minutes": 2077
+      },
+      {
+        "task": "TASK-108",
+        "project": "demo-lib",
+        "title": "Document the rate-limit handler",
+        "number": 42,
+        "url": "https://github.com/example/demo-lib/pull/42",
+        "created_at": "2026-06-19T04:46:00Z",
+        "merged_at": "2026-06-20T11:48:00Z",
+        "minutes": 1862
+      },
+      {
+        "task": "TASK-137",
+        "project": "demo-app",
+        "title": "Add keyboard support to the price lookup",
+        "number": 168,
+        "url": "https://github.com/example/demo-app/pull/168",
+        "created_at": "2026-07-19T07:13:00Z",
+        "merged_at": "2026-07-20T13:39:00Z",
+        "minutes": 1826
+      },
+      {
+        "task": "TASK-121",
+        "project": "demo-lib",
+        "title": "Add retries to the upload call",
+        "number": 50,
+        "url": "https://github.com/example/demo-lib/pull/50",
+        "created_at": "2026-07-05T04:56:00Z",
+        "merged_at": "2026-07-06T10:40:00Z",
+        "minutes": 1784
+      },
+      {
+        "task": "TASK-141",
+        "project": "demo-app",
+        "title": "Tidy the styles of the receipt email",
+        "number": 174,
+        "url": "https://github.com/example/demo-app/pull/174",
+        "created_at": "2026-07-22T08:24:00Z",
+        "merged_at": "2026-07-23T13:30:00Z",
+        "minutes": 1746
+      },
+      {
+        "task": "TASK-146",
+        "project": "demo-lib",
+        "title": "Add tests for the pagination helper",
+        "number": 65,
+        "url": "https://github.com/example/demo-lib/pull/65",
+        "created_at": "2026-07-27T14:19:00Z",
+        "merged_at": "2026-07-28T18:36:00Z",
+        "minutes": 1697
+      },
+      {
+        "task": "TASK-112",
+        "project": "demo-app",
+        "title": "Add keyboard support to the receipt email",
+        "number": 145,
+        "url": "https://github.com/example/demo-app/pull/145",
+        "created_at": "2026-06-28T06:46:00Z",
+        "merged_at": "2026-06-29T10:34:00Z",
+        "minutes": 1668
+      },
+      {
+        "task": "TASK-147",
+        "project": "demo-lib",
+        "title": "Add an example for the orders call",
+        "number": 66,
+        "url": "https://github.com/example/demo-lib/pull/66",
+        "created_at": "2026-07-28T11:08:00Z",
+        "merged_at": "2026-07-29T12:33:00Z",
+        "minutes": 1525
+      },
+      {
+        "task": "TASK-145",
+        "project": "demo-app",
+        "title": "Add a loading state to the receipt email",
+        "number": 176,
+        "url": "https://github.com/example/demo-app/pull/176",
+        "created_at": "2026-07-27T09:28:00Z",
+        "merged_at": "2026-07-28T09:58:00Z",
+        "minutes": 1470
+      },
+      {
+        "task": "TASK-122",
+        "project": "demo-lib",
+        "title": "Fix the error message of the orders call",
+        "number": 47,
+        "url": "https://github.com/example/demo-lib/pull/47",
+        "created_at": "2026-07-05T08:07:00Z",
+        "merged_at": "2026-07-06T08:27:00Z",
+        "minutes": 1460
+      },
+      {
+        "task": "TASK-163",
+        "project": "demo-lib",
+        "title": "Add retries to the pagination helper",
+        "number": 72,
+        "url": "https://github.com/example/demo-lib/pull/72",
+        "created_at": "2026-08-16T10:12:00Z",
+        "merged_at": "2026-08-17T10:05:00Z",
+        "minutes": 1433
+      },
+      {
+        "task": "TASK-171",
+        "project": "demo-app",
+        "title": "Add keyboard support to the sign-in form",
+        "number": 215,
+        "url": "https://github.com/example/demo-app/pull/215",
+        "created_at": "2026-08-22T18:47:00Z",
+        "merged_at": "2026-08-23T18:09:00Z",
+        "minutes": 1402
+      },
+      {
+        "task": "TASK-118",
+        "project": "hive",
+        "title": "Fix a crash in the runner's status line",
+        "number": 307,
+        "url": "https://github.com/example/hive/pull/307",
+        "created_at": "2026-07-03T22:26:00Z",
+        "merged_at": "2026-07-04T21:36:00Z",
+        "minutes": 1390
+      },
+      {
+        "task": "TASK-109",
+        "project": "demo-lib",
+        "title": "Add an example for the upload call",
+        "number": 40,
+        "url": "https://github.com/example/demo-lib/pull/40",
+        "created_at": "2026-06-19T05:14:00Z",
+        "merged_at": "2026-06-20T04:21:00Z",
+        "minutes": 1387
+      },
+      {
+        "task": "TASK-170",
+        "project": "demo-app",
+        "title": "Speed up the price lookup",
+        "number": 213,
+        "url": "https://github.com/example/demo-app/pull/213",
+        "created_at": "2026-08-21T12:46:00Z",
+        "merged_at": "2026-08-22T11:32:00Z",
+        "minutes": 1366
+      },
+      {
+        "task": "TASK-126",
+        "project": "hive",
+        "title": "Simplify the lead's planning pass",
+        "number": 310,
+        "url": "https://github.com/example/hive/pull/310",
+        "created_at": "2026-07-12T18:06:00Z",
+        "merged_at": "2026-07-13T15:42:00Z",
+        "minutes": 1296
+      },
+      {
+        "task": "TASK-120",
+        "project": "demo-app",
+        "title": "Fix the flaky test for the address form",
+        "number": 156,
+        "url": "https://github.com/example/demo-app/pull/156",
+        "created_at": "2026-07-04T10:53:00Z",
+        "merged_at": "2026-07-05T08:10:00Z",
+        "minutes": 1277
+      },
+      {
+        "task": "TASK-148",
+        "project": "demo-app",
+        "title": "Show an empty state on the receipt email",
+        "number": 179,
+        "url": "https://github.com/example/demo-app/pull/179",
+        "created_at": "2026-07-28T15:13:00Z",
+        "merged_at": "2026-07-29T12:09:00Z",
+        "minutes": 1256
+      },
+      {
+        "task": "TASK-124",
+        "project": "hive",
+        "title": "Speed up the board search",
+        "number": 309,
+        "url": "https://github.com/example/hive/pull/309",
+        "created_at": "2026-07-07T21:19:00Z",
+        "merged_at": "2026-07-08T17:57:00Z",
+        "minutes": 1238
+      },
+      {
+        "task": "TASK-185",
+        "project": "demo-app",
+        "title": "Handle a timeout in the sign-in form",
+        "number": 230,
+        "url": "https://github.com/example/demo-app/pull/230",
+        "created_at": "2026-09-02T18:04:00Z",
+        "merged_at": "2026-09-03T14:08:00Z",
+        "minutes": 1204
+      },
+      {
+        "task": "TASK-153",
+        "project": "demo-app",
+        "title": "Add a loading state to the checkout page",
+        "number": 188,
+        "url": "https://github.com/example/demo-app/pull/188",
+        "created_at": "2026-08-05T19:10:00Z",
+        "merged_at": "2026-08-06T13:33:00Z",
+        "minutes": 1103
+      },
+      {
+        "task": "TASK-186",
+        "project": "demo-lib",
+        "title": "Add retries to the auth helper",
+        "number": 86,
+        "url": "https://github.com/example/demo-lib/pull/86",
+        "created_at": "2026-09-02T20:54:00Z",
+        "merged_at": "2026-09-03T15:16:00Z",
+        "minutes": 1102
+      },
+      {
+        "task": "TASK-127",
+        "project": "demo-app",
+        "title": "Add keyboard support to the order history",
+        "number": 161,
+        "url": "https://github.com/example/demo-app/pull/161",
+        "created_at": "2026-07-15T01:34:00Z",
+        "merged_at": "2026-07-15T19:24:00Z",
+        "minutes": 1070
+      },
+      {
+        "task": "TASK-138",
+        "project": "demo-app",
+        "title": "Add tests for the checkout page",
+        "number": 170,
+        "url": "https://github.com/example/demo-app/pull/170",
+        "created_at": "2026-07-20T00:24:00Z",
+        "merged_at": "2026-07-20T17:47:00Z",
+        "minutes": 1043
+      },
+      {
+        "task": "TASK-103",
+        "project": "demo-app",
+        "title": "Handle a timeout in the address form",
+        "number": 134,
+        "url": "https://github.com/example/demo-app/pull/134",
+        "created_at": "2026-06-10T17:44:00Z",
+        "merged_at": "2026-06-11T10:28:00Z",
+        "minutes": 1004
+      },
+      {
+        "task": "TASK-150",
+        "project": "demo-app",
+        "title": "Show an empty state on the sign-in form",
+        "number": 181,
+        "url": "https://github.com/example/demo-app/pull/181",
+        "created_at": "2026-07-30T23:25:00Z",
+        "merged_at": "2026-07-31T15:50:00Z",
+        "minutes": 985
+      },
+      {
+        "task": "TASK-180",
+        "project": "demo-app",
+        "title": "Speed up the order history",
+        "number": 224,
+        "url": "https://github.com/example/demo-app/pull/224",
+        "created_at": "2026-08-28T20:35:00Z",
+        "merged_at": "2026-08-29T12:20:00Z",
+        "minutes": 945
+      },
+      {
+        "task": "TASK-191",
+        "project": "demo-app",
+        "title": "Add keyboard support to the search results",
+        "number": 243,
+        "url": "https://github.com/example/demo-app/pull/243",
+        "created_at": "2026-09-06T02:25:00Z",
+        "merged_at": "2026-09-06T18:06:00Z",
+        "minutes": 941
+      },
+      {
+        "task": "TASK-157",
+        "project": "demo-app",
+        "title": "Add a loading state to the price lookup",
+        "number": 202,
+        "url": "https://github.com/example/demo-app/pull/202",
+        "created_at": "2026-08-13T00:09:00Z",
+        "merged_at": "2026-08-13T15:00:00Z",
+        "minutes": 891
+      },
+      {
+        "task": "TASK-125",
+        "project": "demo-lib",
+        "title": "Add a timeout option to the pagination helper",
+        "number": 53,
+        "url": "https://github.com/example/demo-lib/pull/53",
+        "created_at": "2026-07-08T18:14:00Z",
+        "merged_at": "2026-07-09T08:53:00Z",
+        "minutes": 879
+      },
+      {
+        "task": "TASK-104",
+        "project": "demo-lib",
+        "title": "Add a timeout option to the rate-limit handler",
+        "number": 38,
+        "url": "https://github.com/example/demo-lib/pull/38",
+        "created_at": "2026-06-11T04:27:00Z",
+        "merged_at": "2026-06-11T18:47:00Z",
+        "minutes": 860
+      },
+      {
+        "task": "TASK-110",
+        "project": "hive",
+        "title": "Fix a crash in the landing queue",
+        "number": 301,
+        "url": "https://github.com/example/hive/pull/301",
+        "created_at": "2026-06-27T22:01:00Z",
+        "merged_at": "2026-06-28T12:18:00Z",
+        "minutes": 857
+      },
+      {
+        "task": "TASK-154",
+        "project": "demo-app",
+        "title": "Show an empty state on the search results",
+        "number": 191,
+        "url": "https://github.com/example/demo-app/pull/191",
+        "created_at": "2026-08-06T03:03:00Z",
+        "merged_at": "2026-08-06T17:07:00Z",
+        "minutes": 844
+      },
+      {
+        "task": "TASK-193",
+        "project": "hive",
+        "title": "Speed up the lead's planning pass",
+        "number": 324,
+        "url": "https://github.com/example/hive/pull/324",
+        "created_at": "2026-09-06T03:30:00Z",
+        "merged_at": "2026-09-06T17:22:00Z",
+        "minutes": 832
+      },
+      {
+        "task": "TASK-151",
+        "project": "demo-app",
+        "title": "Add keyboard support to the cart drawer",
+        "number": 183,
+        "url": "https://github.com/example/demo-app/pull/183",
+        "created_at": "2026-08-01T00:26:00Z",
+        "merged_at": "2026-08-01T13:18:00Z",
+        "minutes": 772
+      },
+      {
+        "task": "TASK-173",
+        "project": "hive",
+        "title": "Document the runner's status line",
+        "number": 321,
+        "url": "https://github.com/example/hive/pull/321",
+        "created_at": "2026-08-23T19:34:00Z",
+        "merged_at": "2026-08-24T08:26:00Z",
+        "minutes": 772
+      },
+      {
+        "task": "TASK-149",
+        "project": "hive",
+        "title": "Fix a crash in the review brief",
+        "number": 315,
+        "url": "https://github.com/example/hive/pull/315",
+        "created_at": "2026-07-30T07:16:00Z",
+        "merged_at": "2026-07-30T19:47:00Z",
+        "minutes": 751
+      },
+      {
+        "task": "TASK-168",
+        "project": "hive",
+        "title": "Add tests for the runner's status line",
+        "number": 317,
+        "url": "https://github.com/example/hive/pull/317",
+        "created_at": "2026-08-18T23:30:00Z",
+        "merged_at": "2026-08-19T11:46:00Z",
+        "minutes": 736
+      },
+      {
+        "task": "TASK-114",
+        "project": "demo-app",
+        "title": "Tidy the styles of the checkout page",
+        "number": 147,
+        "url": "https://github.com/example/demo-app/pull/147",
+        "created_at": "2026-06-29T23:37:00Z",
+        "merged_at": "2026-06-30T11:50:00Z",
+        "minutes": 733
+      },
+      {
+        "task": "TASK-105",
+        "project": "demo-app",
+        "title": "Add tests for the sign-in form",
+        "number": 137,
+        "url": "https://github.com/example/demo-app/pull/137",
+        "created_at": "2026-06-15T14:36:00Z",
+        "merged_at": "2026-06-16T02:23:00Z",
+        "minutes": 707
+      },
+      {
+        "task": "TASK-189",
+        "project": "demo-app",
+        "title": "Show an empty state on the cart drawer",
+        "number": 233,
+        "url": "https://github.com/example/demo-app/pull/233",
+        "created_at": "2026-09-04T05:57:00Z",
+        "merged_at": "2026-09-04T17:35:00Z",
+        "minutes": 698
+      },
+      {
+        "task": "TASK-188",
+        "project": "demo-app",
+        "title": "Fix the flaky test for the search results",
+        "number": 232,
+        "url": "https://github.com/example/demo-app/pull/232",
+        "created_at": "2026-09-03T19:36:00Z",
+        "merged_at": "2026-09-04T07:13:00Z",
+        "minutes": 697
+      },
+      {
+        "task": "TASK-119",
+        "project": "hive",
+        "title": "Show errors from the lead's planning pass",
+        "number": 304,
+        "url": "https://github.com/example/hive/pull/304",
+        "created_at": "2026-07-03T22:35:00Z",
+        "merged_at": "2026-07-04T09:54:00Z",
+        "minutes": 679
+      },
+      {
+        "task": "TASK-160",
+        "project": "demo-lib",
+        "title": "Add tests for the orders call",
+        "number": 71,
+        "url": "https://github.com/example/demo-lib/pull/71",
+        "created_at": "2026-08-14T03:42:00Z",
+        "merged_at": "2026-08-14T14:59:00Z",
+        "minutes": 677
+      },
+      {
+        "task": "TASK-101",
+        "project": "demo-app",
+        "title": "Speed up the address form",
+        "number": 131,
+        "url": "https://github.com/example/demo-app/pull/131",
+        "created_at": "2026-06-09T23:42:00Z",
+        "merged_at": "2026-06-10T10:26:00Z",
+        "minutes": 644
+      },
+      {
+        "task": "TASK-179",
+        "project": "demo-lib",
+        "title": "Add an example for the rate-limit handler",
+        "number": 81,
+        "url": "https://github.com/example/demo-lib/pull/81",
+        "created_at": "2026-08-25T23:45:00Z",
+        "merged_at": "2026-08-26T10:05:00Z",
+        "minutes": 620
+      },
+      {
+        "task": "TASK-184",
+        "project": "demo-lib",
+        "title": "Add an example for the pagination helper",
+        "number": 84,
+        "url": "https://github.com/example/demo-lib/pull/84",
+        "created_at": "2026-09-02T07:30:00Z",
+        "merged_at": "2026-09-02T17:43:00Z",
+        "minutes": 613
+      },
+      {
+        "task": "TASK-176",
+        "project": "demo-lib",
+        "title": "Fix the error message of the rate-limit handler",
+        "number": 79,
+        "url": "https://github.com/example/demo-lib/pull/79",
+        "created_at": "2026-08-25T08:55:00Z",
+        "merged_at": "2026-08-25T18:59:00Z",
+        "minutes": 604
+      },
+      {
+        "task": "TASK-183",
+        "project": "demo-lib",
+        "title": "Add retries to the webhook verifier",
+        "number": 83,
+        "url": "https://github.com/example/demo-lib/pull/83",
+        "created_at": "2026-08-31T03:30:00Z",
+        "merged_at": "2026-08-31T13:34:00Z",
+        "minutes": 604
+      },
+      {
+        "task": "TASK-182",
+        "project": "demo-lib",
+        "title": "Add a timeout option to the orders call",
+        "number": 82,
+        "url": "https://github.com/example/demo-lib/pull/82",
+        "created_at": "2026-08-29T23:18:00Z",
+        "merged_at": "2026-08-30T09:09:00Z",
+        "minutes": 591
+      },
+      {
+        "task": "TASK-144",
+        "project": "hive",
+        "title": "Document the settings page",
+        "number": 313,
+        "url": "https://github.com/example/hive/pull/313",
+        "created_at": "2026-07-26T23:16:00Z",
+        "merged_at": "2026-07-27T08:34:00Z",
+        "minutes": 558
+      },
+      {
+        "task": "TASK-159",
+        "project": "demo-lib",
+        "title": "Add tests for the webhook verifier",
+        "number": 67,
+        "url": "https://github.com/example/demo-lib/pull/67",
+        "created_at": "2026-08-13T10:02:00Z",
+        "merged_at": "2026-08-13T18:57:00Z",
+        "minutes": 535
+      },
+      {
+        "task": "TASK-133",
+        "project": "demo-lib",
+        "title": "Type the answers of the auth helper",
+        "number": 56,
+        "url": "https://github.com/example/demo-lib/pull/56",
+        "created_at": "2026-07-15T18:41:00Z",
+        "merged_at": "2026-07-16T03:15:00Z",
+        "minutes": 514
+      },
+      {
+        "task": "TASK-128",
+        "project": "demo-app",
+        "title": "Add tests for the price lookup",
+        "number": 158,
+        "url": "https://github.com/example/demo-app/pull/158",
+        "created_at": "2026-07-15T03:45:00Z",
+        "merged_at": "2026-07-15T11:48:00Z",
+        "minutes": 483
+      },
+      {
+        "task": "TASK-156",
+        "project": "demo-app",
+        "title": "Fix the flaky test for the checkout page",
+        "number": 196,
+        "url": "https://github.com/example/demo-app/pull/196",
+        "created_at": "2026-08-12T09:22:00Z",
+        "merged_at": "2026-08-12T17:02:00Z",
+        "minutes": 460
+      },
+      {
+        "task": "TASK-135",
+        "project": "demo-lib",
+        "title": "Type the answers of the pagination helper",
+        "number": 58,
+        "url": "https://github.com/example/demo-lib/pull/58",
+        "created_at": "2026-07-17T01:52:00Z",
+        "merged_at": "2026-07-17T09:16:00Z",
+        "minutes": 444
+      },
+      {
+        "task": "TASK-164",
+        "project": "demo-app",
+        "title": "Add a loading state to the sign-in form",
+        "number": 206,
+        "url": "https://github.com/example/demo-app/pull/206",
+        "created_at": "2026-08-17T03:17:00Z",
+        "merged_at": "2026-08-17T10:40:00Z",
+        "minutes": 443
+      },
+      {
+        "task": "TASK-155",
+        "project": "demo-app",
+        "title": "Fix the flaky test for the price lookup",
+        "number": 194,
+        "url": "https://github.com/example/demo-app/pull/194",
+        "created_at": "2026-08-07T05:47:00Z",
+        "merged_at": "2026-08-07T13:01:00Z",
+        "minutes": 434
+      },
+      {
+        "task": "TASK-139",
+        "project": "demo-lib",
+        "title": "Add retries to the rate-limit handler",
+        "number": 61,
+        "url": "https://github.com/example/demo-lib/pull/61",
+        "created_at": "2026-07-20T08:36:00Z",
+        "merged_at": "2026-07-20T15:19:00Z",
+        "minutes": 403
+      },
+      {
+        "task": "TASK-132",
+        "project": "demo-app",
+        "title": "Show an empty state on the price lookup",
+        "number": 162,
+        "url": "https://github.com/example/demo-app/pull/162",
+        "created_at": "2026-07-15T18:25:00Z",
+        "merged_at": "2026-07-16T01:06:00Z",
+        "minutes": 401
+      },
+      {
+        "task": "TASK-174",
+        "project": "demo-app",
+        "title": "Handle a timeout in the receipt email",
+        "number": 221,
+        "url": "https://github.com/example/demo-app/pull/221",
+        "created_at": "2026-08-24T08:44:00Z",
+        "merged_at": "2026-08-24T15:20:00Z",
+        "minutes": 396
+      },
+      {
+        "task": "TASK-117",
+        "project": "demo-lib",
+        "title": "Document the orders call",
+        "number": 45,
+        "url": "https://github.com/example/demo-lib/pull/45",
+        "created_at": "2026-07-03T06:43:00Z",
+        "merged_at": "2026-07-03T13:02:00Z",
+        "minutes": 379
+      },
+      {
+        "task": "TASK-195",
+        "project": "demo-app",
+        "title": "Add tests for the address form",
+        "number": 248,
+        "url": "https://github.com/example/demo-app/pull/248",
+        "created_at": "2026-09-06T17:10:00Z",
+        "merged_at": "2026-09-06T23:19:00Z",
+        "minutes": 369
+      },
+      {
+        "task": "TASK-192",
+        "project": "demo-app",
+        "title": "Add tests for the search results",
+        "number": 239,
+        "url": "https://github.com/example/demo-app/pull/239",
+        "created_at": "2026-09-06T02:35:00Z",
+        "merged_at": "2026-09-06T08:43:00Z",
+        "minutes": 368
+      },
+      {
+        "task": "TASK-167",
+        "project": "demo-app",
+        "title": "Handle a timeout in the search results",
+        "number": 212,
+        "url": "https://github.com/example/demo-app/pull/212",
+        "created_at": "2026-08-17T17:48:00Z",
+        "merged_at": "2026-08-17T23:40:00Z",
+        "minutes": 352
+      },
+      {
+        "task": "TASK-111",
+        "project": "demo-app",
+        "title": "Speed up the checkout page",
+        "number": 143,
+        "url": "https://github.com/example/demo-app/pull/143",
+        "created_at": "2026-06-28T02:46:00Z",
+        "merged_at": "2026-06-28T08:20:00Z",
+        "minutes": 334
+      },
+      {
+        "task": "TASK-158",
+        "project": "demo-app",
+        "title": "Add keyboard support to the checkout page",
+        "number": 199,
+        "url": "https://github.com/example/demo-app/pull/199",
+        "created_at": "2026-08-13T08:21:00Z",
+        "merged_at": "2026-08-13T13:42:00Z",
+        "minutes": 321
+      },
+      {
+        "task": "TASK-130",
+        "project": "demo-app",
+        "title": "Speed up the cart drawer",
+        "number": 160,
+        "url": "https://github.com/example/demo-app/pull/160",
+        "created_at": "2026-07-15T13:46:00Z",
+        "merged_at": "2026-07-15T19:03:00Z",
+        "minutes": 317
+      },
+      {
+        "task": "TASK-169",
+        "project": "hive",
+        "title": "Log the reason in the landing queue",
+        "number": 319,
+        "url": "https://github.com/example/hive/pull/319",
+        "created_at": "2026-08-20T03:26:00Z",
+        "merged_at": "2026-08-20T08:42:00Z",
+        "minutes": 316
+      },
+      {
+        "task": "TASK-115",
+        "project": "demo-app",
+        "title": "Tidy the styles of the search results",
+        "number": 150,
+        "url": "https://github.com/example/demo-app/pull/150",
+        "created_at": "2026-06-30T11:25:00Z",
+        "merged_at": "2026-06-30T16:40:00Z",
+        "minutes": 315
+      },
+      {
+        "task": "TASK-129",
+        "project": "demo-app",
+        "title": "Show an empty state on the checkout page",
+        "number": 159,
+        "url": "https://github.com/example/demo-app/pull/159",
+        "created_at": "2026-07-15T07:57:00Z",
+        "merged_at": "2026-07-15T13:11:00Z",
+        "minutes": 314
+      },
+      {
+        "task": "TASK-116",
+        "project": "demo-app",
+        "title": "Add tests for the cart drawer",
+        "number": 153,
+        "url": "https://github.com/example/demo-app/pull/153",
+        "created_at": "2026-07-03T04:29:00Z",
+        "merged_at": "2026-07-03T09:20:00Z",
+        "minutes": 291
+      },
+      {
+        "task": "TASK-190",
+        "project": "demo-app",
+        "title": "Handle a timeout in the order history",
+        "number": 236,
+        "url": "https://github.com/example/demo-app/pull/236",
+        "created_at": "2026-09-04T13:06:00Z",
+        "merged_at": "2026-09-04T17:56:00Z",
+        "minutes": 290
+      },
+      {
+        "task": "TASK-165",
+        "project": "demo-app",
+        "title": "Tidy the styles of the address form",
+        "number": 208,
+        "url": "https://github.com/example/demo-app/pull/208",
+        "created_at": "2026-08-17T06:39:00Z",
+        "merged_at": "2026-08-17T11:03:00Z",
+        "minutes": 264
+      },
+      {
+        "task": "TASK-142",
+        "project": "hive",
+        "title": "Document the lead's planning pass",
+        "number": 311,
+        "url": "https://github.com/example/hive/pull/311",
+        "created_at": "2026-07-25T01:20:00Z",
+        "merged_at": "2026-07-25T05:31:00Z",
+        "minutes": 251
+      },
+      {
+        "task": "TASK-140",
+        "project": "demo-app",
+        "title": "Speed up the sign-in form",
+        "number": 171,
+        "url": "https://github.com/example/demo-app/pull/171",
+        "created_at": "2026-07-22T08:03:00Z",
+        "merged_at": "2026-07-22T12:05:00Z",
+        "minutes": 242
+      },
+      {
+        "task": "TASK-175",
+        "project": "demo-app",
+        "title": "Add a loading state to the cart drawer",
+        "number": 218,
+        "url": "https://github.com/example/demo-app/pull/218",
+        "created_at": "2026-08-24T09:23:00Z",
+        "merged_at": "2026-08-24T13:16:00Z",
+        "minutes": 233
+      },
+      {
+        "task": "TASK-181",
+        "project": "demo-app",
+        "title": "Add keyboard support to the address form",
+        "number": 226,
+        "url": "https://github.com/example/demo-app/pull/226",
+        "created_at": "2026-08-29T13:06:00Z",
+        "merged_at": "2026-08-29T16:44:00Z",
+        "minutes": 218
+      },
+      {
+        "task": "TASK-177",
+        "project": "demo-lib",
+        "title": "Document the pagination helper",
+        "number": 76,
+        "url": "https://github.com/example/demo-lib/pull/76",
+        "created_at": "2026-08-25T10:45:00Z",
+        "merged_at": "2026-08-25T14:08:00Z",
+        "minutes": 203
+      },
+      {
+        "task": "TASK-178",
+        "project": "demo-app",
+        "title": "Tidy the styles of the sign-in form",
+        "number": 222,
+        "url": "https://github.com/example/demo-app/pull/222",
+        "created_at": "2026-08-25T15:25:00Z",
+        "merged_at": "2026-08-25T18:44:00Z",
+        "minutes": 199
+      },
+      {
+        "task": "TASK-172",
+        "project": "demo-lib",
+        "title": "Fix the error message of the upload call",
+        "number": 74,
+        "url": "https://github.com/example/demo-lib/pull/74",
+        "created_at": "2026-08-23T05:17:00Z",
+        "merged_at": "2026-08-23T07:47:00Z",
+        "minutes": 150
+      },
+      {
+        "task": "TASK-162",
+        "project": "demo-app",
+        "title": "Show an empty state on the address form",
+        "number": 204,
+        "url": "https://github.com/example/demo-app/pull/204",
+        "created_at": "2026-08-15T06:16:00Z",
+        "merged_at": "2026-08-15T08:19:00Z",
+        "minutes": 123
+      },
+      {
+        "task": "TASK-166",
+        "project": "demo-app",
+        "title": "Add a loading state to the search results",
+        "number": 210,
+        "url": "https://github.com/example/demo-app/pull/210",
+        "created_at": "2026-08-17T16:50:00Z",
+        "merged_at": "2026-08-17T18:47:00Z",
+        "minutes": 117
+      },
+      {
+        "task": "TASK-161",
+        "project": "demo-lib",
+        "title": "Add tests for the rate-limit handler",
+        "number": 68,
+        "url": "https://github.com/example/demo-lib/pull/68",
+        "created_at": "2026-08-14T12:06:00Z",
+        "merged_at": "2026-08-14T14:00:00Z",
+        "minutes": 114
+      },
+      {
+        "task": "TASK-005",
+        "project": "demo-app",
+        "title": "Show the delivery estimate at checkout",
+        "number": 228,
+        "url": "https://github.com/example/demo-app/pull/228",
+        "created_at": "2026-09-02T08:12:00Z",
+        "merged_at": "2026-09-02T09:32:00Z",
+        "minutes": 80
+      },
+      {
+        "task": "TASK-194",
+        "project": "demo-app",
+        "title": "Show an empty state on the order history",
+        "number": 240,
+        "url": "https://github.com/example/demo-app/pull/240",
+        "created_at": "2026-09-06T09:23:00Z",
+        "merged_at": "2026-09-06T10:37:00Z",
+        "minutes": 74
+      }
+    ],
+    "items_more": 0
+  },
+  "owner_wait": {
+    "waits": 29,
+    "open": 2,
+    "median_minutes": 212,
+    "minutes": 18693,
+    "before": {
+      "waits": 27,
+      "open": 0,
+      "median_minutes": 410,
+      "minutes": 16870
+    },
+    "items": [
+      {
+        "kind": "task",
+        "project": "demo-lib",
+        "number": 0,
+        "url": "",
+        "task": "TASK-003",
+        "from": "2026-09-01T19:30:00Z",
+        "to": "",
+        "minutes": 8010
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-app",
+        "number": 250,
+        "url": "https://github.com/example/demo-app/pull/250",
+        "task": "",
+        "from": "2026-09-06T16:20:00Z",
+        "to": "",
+        "minutes": 1000
+      },
+      {
+        "kind": "task",
+        "project": "demo-lib",
+        "number": 0,
+        "url": "",
+        "task": "TASK-131",
+        "from": "2026-07-15T18:38:00Z",
+        "to": "2026-07-16T10:21:00Z",
+        "minutes": 943
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-141",
+        "from": "2026-07-22T08:53:00Z",
+        "to": "2026-07-22T23:15:00Z",
+        "minutes": 862
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-app",
+        "number": 168,
+        "url": "https://github.com/example/demo-app/pull/168",
+        "task": "",
+        "from": "2026-07-19T23:13:00Z",
+        "to": "2026-07-20T13:29:00Z",
+        "minutes": 856
+      },
+      {
+        "kind": "task",
+        "project": "demo-lib",
+        "number": 0,
+        "url": "",
+        "task": "TASK-146",
+        "from": "2026-07-27T14:38:00Z",
+        "to": "2026-07-28T03:28:00Z",
+        "minutes": 770
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-app",
+        "number": 138,
+        "url": "https://github.com/example/demo-app/pull/138",
+        "task": "",
+        "from": "2026-06-17T20:49:00Z",
+        "to": "2026-06-18T08:35:00Z",
+        "minutes": 706
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-lib",
+        "number": 50,
+        "url": "https://github.com/example/demo-lib/pull/50",
+        "task": "",
+        "from": "2026-07-05T23:16:00Z",
+        "to": "2026-07-06T10:35:00Z",
+        "minutes": 679
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-app",
+        "number": 156,
+        "url": "https://github.com/example/demo-app/pull/156",
+        "task": "",
+        "from": "2026-07-04T21:15:00Z",
+        "to": "2026-07-05T08:04:00Z",
+        "minutes": 649
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-106",
+        "from": "2026-06-16T22:25:00Z",
+        "to": "2026-06-17T09:10:00Z",
+        "minutes": 645
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-app",
+        "number": 145,
+        "url": "https://github.com/example/demo-app/pull/145",
+        "task": "",
+        "from": "2026-06-29T00:55:00Z",
+        "to": "2026-06-29T10:26:00Z",
+        "minutes": 571
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-145",
+        "from": "2026-07-27T09:40:00Z",
+        "to": "2026-07-27T18:50:00Z",
+        "minutes": 550
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-120",
+        "from": "2026-07-04T11:00:00Z",
+        "to": "2026-07-04T16:37:00Z",
+        "minutes": 337
+      },
+      {
+        "kind": "task",
+        "project": "demo-lib",
+        "number": 0,
+        "url": "",
+        "task": "TASK-176",
+        "from": "2026-08-25T09:20:00Z",
+        "to": "2026-08-25T13:30:00Z",
+        "minutes": 250
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-101",
+        "from": "2026-06-10T00:13:00Z",
+        "to": "2026-06-10T03:45:00Z",
+        "minutes": 212
+      },
+      {
+        "kind": "task",
+        "project": "demo-lib",
+        "number": 0,
+        "url": "",
+        "task": "TASK-179",
+        "from": "2026-08-26T00:17:00Z",
+        "to": "2026-08-26T03:45:00Z",
+        "minutes": 208
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-app",
+        "number": 134,
+        "url": "https://github.com/example/demo-app/pull/134",
+        "task": "",
+        "from": "2026-06-11T07:32:00Z",
+        "to": "2026-06-11T10:17:00Z",
+        "minutes": 165
+      },
+      {
+        "kind": "pull_request",
+        "project": "hive",
+        "number": 317,
+        "url": "https://github.com/example/hive/pull/317",
+        "task": "",
+        "from": "2026-08-19T09:03:00Z",
+        "to": "2026-08-19T11:35:00Z",
+        "minutes": 152
+      },
+      {
+        "kind": "task",
+        "project": "demo-lib",
+        "number": 0,
+        "url": "",
+        "task": "TASK-135",
+        "from": "2026-07-17T02:16:00Z",
+        "to": "2026-07-17T04:48:00Z",
+        "minutes": 152
+      },
+      {
+        "kind": "task",
+        "project": "hive",
+        "number": 0,
+        "url": "",
+        "task": "TASK-169",
+        "from": "2026-08-20T03:37:00Z",
+        "to": "2026-08-20T06:05:00Z",
+        "minutes": 148
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-lib",
+        "number": 84,
+        "url": "https://github.com/example/demo-lib/pull/84",
+        "task": "",
+        "from": "2026-09-02T15:06:00Z",
+        "to": "2026-09-02T17:33:00Z",
+        "minutes": 147
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-167",
+        "from": "2026-08-17T18:05:00Z",
+        "to": "2026-08-17T19:58:00Z",
+        "minutes": 113
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-105",
+        "from": "2026-06-15T14:53:00Z",
+        "to": "2026-06-15T16:40:00Z",
+        "minutes": 107
+      },
+      {
+        "kind": "task",
+        "project": "hive",
+        "number": 0,
+        "url": "",
+        "task": "TASK-144",
+        "from": "2026-07-26T23:51:00Z",
+        "to": "2026-07-27T01:37:00Z",
+        "minutes": 106
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-lib",
+        "number": 56,
+        "url": "https://github.com/example/demo-lib/pull/56",
+        "task": "",
+        "from": "2026-07-16T01:30:00Z",
+        "to": "2026-07-16T03:12:00Z",
+        "minutes": 102
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-132",
+        "from": "2026-07-15T18:35:00Z",
+        "to": "2026-07-15T20:00:00Z",
+        "minutes": 85
+      },
+      {
+        "kind": "pull_request",
+        "project": "demo-app",
+        "number": 171,
+        "url": "https://github.com/example/demo-app/pull/171",
+        "task": "",
+        "from": "2026-07-22T10:44:00Z",
+        "to": "2026-07-22T11:59:00Z",
+        "minutes": 75
+      },
+      {
+        "kind": "task",
+        "project": "demo-app",
+        "number": 0,
+        "url": "",
+        "task": "TASK-155",
+        "from": "2026-08-07T06:10:00Z",
+        "to": "2026-08-07T06:59:00Z",
+        "minutes": 49
+      },
+      {
+        "kind": "pull_request",
+        "project": "hive",
+        "number": 311,
+        "url": "https://github.com/example/hive/pull/311",
+        "task": "",
+        "from": "2026-07-25T04:42:00Z",
+        "to": "2026-07-25T05:26:00Z",
+        "minutes": 44
+      }
+    ],
+    "items_more": 0
+  },
+  "review": {
+    "pull_requests": 99,
+    "merged": 85,
+    "changes": 24,
+    "handed_over": 12,
+    "changes_per_pr": 0.24,
+    "before": {
+      "pull_requests": 74,
+      "merged": 58,
+      "changes": 21,
+      "handed_over": 13,
+      "changes_per_pr": 0.28
+    },
+    "items": [
+      {
+        "project": "hive",
+        "number": 328,
+        "url": "https://github.com/example/hive/pull/328",
+        "changes": 2,
+        "handed_over": 0,
+        "merged": false
+      },
+      {
+        "project": "demo-app",
+        "number": 236,
+        "url": "https://github.com/example/demo-app/pull/236",
+        "changes": 2,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 179,
+        "url": "https://github.com/example/demo-app/pull/179",
+        "changes": 2,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 171,
+        "url": "https://github.com/example/demo-app/pull/171",
+        "changes": 1,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 168,
+        "url": "https://github.com/example/demo-app/pull/168",
+        "changes": 1,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 134,
+        "url": "https://github.com/example/demo-app/pull/134",
+        "changes": 1,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 67,
+        "url": "https://github.com/example/demo-lib/pull/67",
+        "changes": 2,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "hive",
+        "number": 321,
+        "url": "https://github.com/example/hive/pull/321",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "hive",
+        "number": 317,
+        "url": "https://github.com/example/hive/pull/317",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "hive",
+        "number": 311,
+        "url": "https://github.com/example/hive/pull/311",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "hive",
+        "number": 307,
+        "url": "https://github.com/example/hive/pull/307",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "hive",
+        "number": 303,
+        "url": "https://github.com/example/hive/pull/303",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 250,
+        "url": "https://github.com/example/demo-app/pull/250",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": false
+      },
+      {
+        "project": "demo-app",
+        "number": 243,
+        "url": "https://github.com/example/demo-app/pull/243",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 212,
+        "url": "https://github.com/example/demo-app/pull/212",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 157,
+        "url": "https://github.com/example/demo-app/pull/157",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 156,
+        "url": "https://github.com/example/demo-app/pull/156",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 145,
+        "url": "https://github.com/example/demo-app/pull/145",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 138,
+        "url": "https://github.com/example/demo-app/pull/138",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 137,
+        "url": "https://github.com/example/demo-app/pull/137",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-app",
+        "number": 131,
+        "url": "https://github.com/example/demo-app/pull/131",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 88,
+        "url": "https://github.com/example/demo-lib/pull/88",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": false
+      },
+      {
+        "project": "demo-lib",
+        "number": 84,
+        "url": "https://github.com/example/demo-lib/pull/84",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 83,
+        "url": "https://github.com/example/demo-lib/pull/83",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 74,
+        "url": "https://github.com/example/demo-lib/pull/74",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 66,
+        "url": "https://github.com/example/demo-lib/pull/66",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 56,
+        "url": "https://github.com/example/demo-lib/pull/56",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 53,
+        "url": "https://github.com/example/demo-lib/pull/53",
+        "changes": 1,
+        "handed_over": 0,
+        "merged": true
+      },
+      {
+        "project": "demo-lib",
+        "number": 50,
+        "url": "https://github.com/example/demo-lib/pull/50",
+        "changes": 0,
+        "handed_over": 1,
+        "merged": true
+      }
+    ],
+    "items_more": 0
+  },
+  "red": {
+    "windows": 3,
+    "open": 0,
+    "minutes": 305,
+    "before": {
+      "windows": 4,
+      "open": 0,
+      "minutes": 612
+    },
+    "items": [
+      {
+        "project": "demo-app",
+        "branch": "main",
+        "from": "2026-08-27T13:24:00Z",
+        "to": "2026-08-27T14:55:00Z",
+        "minutes": 91,
+        "sha": "1b70ec38264a5d0c9e7f41b2a6c3d8e9f0a1b2c3",
+        "failed": [
+          "Tests (node 22)"
+        ],
+        "green_sha": "311108c2350d7e6f5a4b3c2d1e0f9a8b7c6d5e4f",
+        "green_by": "ember",
+        "fix_job": "job-20260827T132653Z-ddd5a4"
+      },
+      {
+        "project": "demo-lib",
+        "branch": "main",
+        "from": "2026-07-30T07:02:00Z",
+        "to": "2026-07-30T07:26:00Z",
+        "minutes": 24,
+        "sha": "9c4e21aa07b35d8f6e1c2b3a4d5e6f708192a3b4",
+        "failed": [
+          "Lint"
+        ],
+        "green_sha": "5ab3f09d2c1e4f6a7b8c9d0e1f2a3b4c5d6e7f80",
+        "green_by": "alex-owner",
+        "fix_job": ""
+      },
+      {
+        "project": "hive",
+        "branch": "main",
+        "from": "2026-06-24T16:10:00Z",
+        "to": "2026-06-24T19:20:00Z",
+        "minutes": 190,
+        "sha": "e07d5c1b9a8f4e3d2c1b0a9f8e7d6c5b4a392817",
+        "failed": [
+          "Build (macOS)",
+          "Tests"
+        ],
+        "green_sha": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+        "green_by": "basalt",
+        "fix_job": "job-20260624T161412Z-4be19c"
+      }
+    ],
+    "items_more": 0
+  },
+  "rework": {
+    "steps": 217,
+    "again": 27,
+    "share": 12,
+    "before": {
+      "steps": 163,
+      "again": 26,
+      "share": 16
+    },
+    "items": [
+      {
+        "task": "TASK-172",
+        "project": "demo-lib",
+        "job": "job-20260823T071900Z-05f106",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-183",
+        "project": "demo-lib",
+        "job": "job-20260831T110900Z-8b5415",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-167",
+        "project": "demo-app",
+        "job": "job-20260817T224000Z-b54536",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-190",
+        "project": "demo-app",
+        "job": "job-20260904T165800Z-426c2e",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-190",
+        "project": "demo-app",
+        "job": "job-20260904T155600Z-fb6297",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-191",
+        "project": "demo-app",
+        "job": "job-20260906T154100Z-5bf8b0",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-173",
+        "project": "hive",
+        "job": "job-20260824T062000Z-c1b1e7",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-159",
+        "project": "demo-lib",
+        "job": "job-20260813T170500Z-79063c",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-159",
+        "project": "demo-lib",
+        "job": "job-20260813T150500Z-9f8cb5",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-170",
+        "project": "demo-app",
+        "job": "job-20260822T065900Z-d51674",
+        "why": "after_pull_request"
+      },
+      {
+        "task": "TASK-148",
+        "project": "demo-app",
+        "job": "job-20260729T073100Z-55ecbc",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-148",
+        "project": "demo-app",
+        "job": "job-20260729T034500Z-4b3f3d",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-131",
+        "project": "demo-lib",
+        "job": "job-20260716T135000Z-b4fc99",
+        "why": "after_failed_step"
+      },
+      {
+        "task": "TASK-151",
+        "project": "demo-app",
+        "job": "job-20260801T065200Z-3e2af6",
+        "why": "after_failed_step"
+      },
+      {
+        "task": "TASK-147",
+        "project": "demo-lib",
+        "job": "job-20260729T063600Z-29a07e",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-139",
+        "project": "demo-lib",
+        "job": "job-20260720T135800Z-04b8cd",
+        "why": "after_pull_request"
+      },
+      {
+        "task": "TASK-137",
+        "project": "demo-app",
+        "job": "job-20260720T072900Z-0270a2",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-123",
+        "project": "demo-app",
+        "job": "job-20260710T022500Z-c597c3",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-154",
+        "project": "demo-app",
+        "job": "job-20260806T100500Z-9a4456",
+        "why": "after_failed_step"
+      },
+      {
+        "task": "TASK-140",
+        "project": "demo-app",
+        "job": "job-20260722T110700Z-2b7788",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-101",
+        "project": "demo-app",
+        "job": "job-20260610T084700Z-d4a1a7",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-118",
+        "project": "hive",
+        "job": "job-20260704T172400Z-30b68a",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-121",
+        "project": "demo-lib",
+        "job": "job-20260705T194800Z-1791f0",
+        "why": "after_failed_step"
+      },
+      {
+        "task": "TASK-125",
+        "project": "demo-lib",
+        "job": "job-20260709T054800Z-59a111",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-113",
+        "project": "hive",
+        "job": "job-20260702T023400Z-5201fd",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-105",
+        "project": "demo-app",
+        "job": "job-20260615T235800Z-dde539",
+        "why": "review_changes"
+      },
+      {
+        "task": "TASK-103",
+        "project": "demo-app",
+        "job": "job-20260611T062200Z-26ae96",
+        "why": "review_changes"
+      }
+    ],
+    "items_more": 0
+  }
+}

@@ -78,7 +78,8 @@ job that ends without a verdict counts as a failed review). Its
 brief names the pull request, what it carries (the work of a task, the
 branch of a job, an experiment's branch, a proposed branch), the project's
 check command, and the procedure in order: `hive review show <n>`
-for the title, body, files and reasons; `hive review checkout <n>`, which
+for the title, body, files and reasons, then what was asked ([The proof
+of a brief](#the-proof-of-a-brief)); `hive review checkout <n>`, which
 puts the clone on `review/pr-<n>` at the pull request's head - fetched from
 the project's local repository, which holds every branch Hive pushed, or
 from the upstream's `refs/pull/<n>/head` when the local branch is not at the
@@ -177,6 +178,73 @@ branch at that commit (a fix job's branch the delivery pushed onto the pull
 request's head by url, which moves no tracking ref). Only a head the
 checkout does not hold is fetched from the upstream, and a run never
 resolves push credentials for that (ADR-041 D4).
+
+## The proof of a brief
+
+A pull request's own description says little: for a task it is the task's
+title and a list of jobs. What the owner asked, and how the brief said the
+work would be proved, is in the brief. So a review reads the brief, and
+the brief's proof is a list the reviewer checks off.
+
+A brief names its proof in a part of its own at its end: a line that
+starts with `Proof:`, `Proved by:`, `How it is proved:`, `Done when:` or
+`Acceptance:` (in any case, as a heading or in bold, with a period for the
+colon), and one check per line under it:
+
+```text
+Proof:
+- a unit test beside next_experiment_skips_recent_attempts: two projects,
+  and within two picks "z" is served
+- the project's check
+- after the merge, the daemon log names a lamplitlabs experiment
+```
+
+Each list line is one check, numbered from 1. A proof written as one
+paragraph is one check. The lead is told to end every job's brief this
+way, and the task tool asks an agent that files a task for the same. When
+a task's own brief names no proof (you typed a sentence), its checks are
+those of the briefs of the jobs its pull request delivers, numbered across
+them.
+
+`hive review show <n>` prints, after the pull request's body, the brief
+under `Asked (task T: <title>):` and the checks under `Proof - 3 checks;
+say of each in your verdict what you found:`. A task's pull request
+carries the same list in its description. The reviewer finds each check
+for itself, in the diff or in the output of `hive review check <n>`, and
+names each one in its verdict:
+
+| Flag | On | Says |
+| --- | --- | --- |
+| `--met 1,2` | `merge`, `changes`, `owner` | the reviewer saw these checks hold; `all` names every one |
+| `--later 3` | `merge`, `changes`, `owner` | this check can only be seen after the merge: a line in the daemon's log, a page on the live site |
+| `--unmet 2` | `changes`, `owner` | this check does not hold; it is added to the note, which is the follow-up job's brief |
+
+With `review.proof` set to `require` (the default), `hive review merge
+<n>` refuses the reviewer while a check is unnamed (*Pull request #7's
+proof has 2 checks this verdict does not name*) or named not met (*has a
+check of its proof that is not met*), before anything reaches the forge.
+A refusal is not a verdict: the reviewer names the checks and runs the
+command again, or sends the work back. With `show`, the checks are shown
+and what the review says is recorded, and no merge is refused for them.
+Your own merge (`--by owner`, the hub's button) is never held by the
+proof.
+
+Once the verdict stands, the checks as named are recorded as one
+`review.proof` event, and the verdict prints one line: `Proof: 2 of 3
+checks met, 1 to see after the merge`. The task's **Lifecycle** tab shows
+the list in its Review phase, each check met, not met, to see after the
+merge, or not checked yet ([Tasks](console.md#tasks)).
+
+Green checks do not check a proof off. A small pull request that would
+merge on its checks after two reviews ended without a verdict ([When the
+review fails](#when-the-review-fails)) goes to you instead when its brief
+names a proof and `review.proof` is `require`, with the reason *the brief
+of task T names a proof of 2 checks that no review checked off*.
+
+Two limits. A check is what the brief's author wrote, so a vague brief
+has a vague proof. And *met* is the reviewer's word, and the reviewer is
+an agent: the list makes it answer for each check by number, and it does
+not run the checks for it.
 
 ## The check
 
@@ -284,7 +352,7 @@ attempts, not from the pull request):
 | `touches <path>` | a guarded path: the files the landing refused to agents (`docs/evolution/constitution.md`, `docs/evolution/evaluators.md`, `docs/evolution/STOP`, `.github/workflows/`) and, for a branch under `hive/` (or `pulse/`, the prefix from before the rename), the owner's paths too (`docs/decisions/`, `.github/`, `.hive/agents/`, `.hive/roles/`, `.hive/kinds/`, and the same three folders under `.pulse/`); `.env*` files other than `.example` and `.sample`; anything whose name contains `secret`, `credential`, `password`, `.pem`, `id_rsa` or `id_ed25519`; the other forges' CI files (`.gitlab-ci.yml`, `.travis.yml`, `azure-pipelines.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `.circleci/`). An agent's merge must never move these on its own |
 | `opened by a human/other tool (branch <head>)` | the head branch is neither under `hive/` nor an experiment's `evolve/<id>`: a branch you proposed with `hive land --branch`, or one a person or another tool pushed. The reviewer reviews it - findings, a drafted review - and never merges it. An experiment's branch keeps its `evolve/<id>` name on the forge and counts as Hive's own. So does a head under `pulse/`: a pull request Hive opened before the rename is still Hive's |
 | `changes N UI files with no before/after report (...; landing.ui_report)` | the change touches a screen (a page, a view, a stylesheet) and the folder of the job, the task's jobs or the session that made it holds no `report.html` showing a change before and after, while `landing.ui_report` is `require` for the project ([Before/after reports](reports.md)). It names work the agent left undone rather than the shape of the change: a review queued once the report shows the change (a later commit on the pull request) no longer has it |
-| `the reviewer failed twice` | two review jobs of the same head ended without a verdict and the pull request could not merge on its checks: it is not small, a check is red, or another reason in this table stands ([When the review fails](#when-the-review-fails)); this one is not read from the diff but from the attempts |
+| `the reviewer failed twice` | two review jobs of the same head ended without a verdict and the pull request could not merge on its checks: it is not small, a check is red, its brief names a proof no review checked off, or another reason in this table stands ([When the review fails](#when-the-review-fails)); this one is not read from the diff but from the attempts |
 
 A pull request whose only reason is `review.merge=ask` is the common case
 when you want to approve everything yourself; the others are the shape of a
@@ -336,13 +404,13 @@ number (`7` or `#7`); `--json` gives the same as data.
 | Command | What it does |
 | --- | --- |
 | `hive review list [--project S]` | the pull requests Hive opened that wait for a verdict, every project's when no project is given: `<project> #<n>  <title>  [task T\|job J\|experiment\|proposed]  waiting\|queued\|running\|failed (<job>)  for the owner: <reasons>` and the url on the next line; `No open Hive pull requests.` when there are none |
-| `hive review show <n>` | one pull request from the forge: title and url, `<head> -> <base>  by <author>  <state>  +<added> -<deleted>`, `Kind: Hive task T` (or job, experiment, proposed; `not a Hive pull request` for one Hive did not open), either `May be merged by the reviewer when correct, safe, in scope and green.` (followed by `Read with extra care: …` for a large or mostly-deleting change) or `For the owner (do not merge):` with the reasons, the files with their counts (after the checkout, those of the merge result when it narrows the forge's list, with the files already on the base), and the body |
+| `hive review show <n>` | one pull request from the forge: title and url, `<head> -> <base>  by <author>  <state>  +<added> -<deleted>`, `Kind: Hive task T` (or job, experiment, proposed; `not a Hive pull request` for one Hive did not open), either `May be merged by the reviewer when correct, safe, in scope and green.` (followed by `Read with extra care: …` for a large or mostly-deleting change) or `For the owner (do not merge):` with the reasons, the files with their counts (after the checkout, those of the merge result when it narrows the forge's list, with the files already on the base), and the body; then, for a task's or a job's pull request, what was asked: the brief under `Asked (task T: <title>):` and the checks of its proof by number ([The proof of a brief](#the-proof-of-a-brief)) |
 | `hive review diff <n>` | the diff against the base, from the forge; after `hive review checkout <n>` in a clone whose head has two merge bases, the merge result's diff instead, with the files already on the base named on stderr |
 | `hive review check <n>` | inside a job clone, on the pull request's head: runs the project's check, keeps its log and records `review.check` (head, exit, log, failing tests); when it failed in one or two tests, re-runs them alone once and is red only when one fails again ([The check](#the-check)) |
 | `hive review checkout <n>` | inside a job clone: fetches the pull request's head onto `review/pr-<n>` from the project's local repository (its branch, or its remote-tracking ref `refs/remotes/<remote>/<head>` when that holds the head GitHub has, as after a refresh), or from the upstream's `refs/pull/<n>/head` when neither is at the head GitHub has, checks it out and prints `review/pr-<n> at <sha> (<head>)`; refused in the project's own checkout |
-| `hive review merge <n> [--by owner]` | merges on the forge (`gh pr merge --merge --delete-branch --match-head-commit <sha>`, pinned to the head it read - for `--by owner` after a press, the commit the press was for; the branch is kept while another open pull request is based on it) as the account that works for the repository and prints `Merged #<n> (<url>) as <by>`; refuses the reviewer (not `--by owner`) unless the newest `review.check` of this review is green and of the head GitHub would merge, naming that check and its log, and hands a pull request whose check was red and then green on one head to you instead ([The check](#the-check)); refuses, whoever asks, a head that moved since the review was queued, a draft, a failing or pending check and a merge GitHub blocks (`mergeStateStatus` `DIRTY`, `BLOCKED`, `BEHIND`), with the reason and no `review.failed`; refuses when reasons exist unless `--by owner` (`--by` takes no other value), which is what the hub's **Merge** button comes to. `--by owner` is the answer to a hand-off, so it is accepted after `review.owner` and after `review.changes` as well as before any verdict; a merged pull request takes no second one. Records `review.merged`, or `review.failed` when `gh` could not merge; the reviewer's merge (not `--by owner`) that meets only running checks, or a 5xx, internal error, rate limit or dropped connection from GitHub (on the merge or on the read before it), keeps the verdict as `review.merge-wait` and the daemon merges it later ([When an approved merge waits](#when-an-approved-merge-waits)) |
-| `hive review changes <n> --note "…" [--by owner]` | asks for the changes on GitHub, queues the follow-up job and records `review.changes`; `--note` is required, since it becomes the follow-up's brief; `--by owner` (`--by` takes no other value) is your answer to a hand-over, accepted after `review.owner` and `review.failed` as well as before any verdict; run from a terminal outside any job (no `HIVE_JOB`) it is yours without the flag |
-| `hive review owner <n> --note "…"` | comments the findings on the pull request and hands it to you: `review.owner`, a question on the project's board, a message on the task; `--note` is required |
+| `hive review merge <n> [--by owner] [--met LIST] [--later LIST]` | merges on the forge (`gh pr merge --merge --delete-branch --match-head-commit <sha>`, pinned to the head it read - for `--by owner` after a press, the commit the press was for; the branch is kept while another open pull request is based on it) as the account that works for the repository and prints `Merged #<n> (<url>) as <by>`; refuses the reviewer (not `--by owner`) unless the newest `review.check` of this review is green and of the head GitHub would merge, naming that check and its log, and hands a pull request whose check was red and then green on one head to you instead ([The check](#the-check)); refuses, whoever asks, a head that moved since the review was queued, a draft, a failing or pending check and a merge GitHub blocks (`mergeStateStatus` `DIRTY`, `BLOCKED`, `BEHIND`), with the reason and no `review.failed`; refuses when reasons exist unless `--by owner` (`--by` takes no other value), which is what the hub's **Merge** button comes to. `--by owner` is the answer to a hand-off, so it is accepted after `review.owner` and after `review.changes` as well as before any verdict; a merged pull request takes no second one. Records `review.merged`, or `review.failed` when `gh` could not merge; the reviewer's merge (not `--by owner`) that meets only running checks, or a 5xx, internal error, rate limit or dropped connection from GitHub (on the merge or on the read before it), keeps the verdict as `review.merge-wait` and the daemon merges it later ([When an approved merge waits](#when-an-approved-merge-waits)); with `review.proof = require` it refuses the reviewer while a check of the brief's proof is unnamed or not met, and it records what it said of them as `review.proof` |
+| `hive review changes <n> --note "…" [--unmet LIST] [--met LIST] [--by owner]` | asks for the changes on GitHub, queues the follow-up job and records `review.changes`; `--note` is required, since it becomes the follow-up's brief; `--by owner` (`--by` takes no other value) is your answer to a hand-over, accepted after `review.owner` and `review.failed` as well as before any verdict; run from a terminal outside any job (no `HIVE_JOB`) it is yours without the flag; the checks named `--unmet` are listed under the note, so the follow-up job reads which part of the proof failed |
+| `hive review owner <n> --note "…" [--unmet LIST] [--met LIST]` | comments the findings on the pull request and hands it to you: `review.owner`, a question on the project's board, a message on the task; `--note` is required |
 
 The forge calls go through `gh` with the account that works for the
 repository ([Polling and bookkeeping](landing.md#polling-and-bookkeeping)),
@@ -515,7 +583,9 @@ review after one without a verdict*).
 When two review jobs at the same head have ended without a verdict, the next
 pass reads the pull request once more. A small one - within
 `review.max_files` and `review.max_lines`, not mostly deletions - with green
-checks and none of the reasons above merges on its checks, through the same
+checks, none of the reasons above and no proof in its brief that a review
+would have to check off ([The proof of a brief](#the-proof-of-a-brief))
+merges on its checks, through the same
 gate as a reviewer's merge: checks still running wait
 (`review.merge-wait`), and a conflict, a red check or a rule of the
 repository stops it (`review.merged` with `by: daemon`; the daemon log says
@@ -619,6 +689,7 @@ lists them at `GET /api/v1/events?project=X&action=review.*`.
 | `review.check` | `hive review check` ran the project's check on the pull request's head | `project`, `number`, `url`, `head_sha` (the head checked), `exit` (null when stopped at its time bound), `green`, `cmd`, `log` (the whole output), `failures` (the failing tests), `flaky` (the failing tests that all passed re-run alone; the check is then green), `again` (the failing tests that failed again re-run alone), `no_rerun` (why a red check's failures were not re-run), `did_not_run` when the check said nothing about the tree, `note` (the one line shown), `job` when a job ran it |
 | `review.changes` | the reviewer asked for changes | `project`, `number`, `url`, `note`, `follow_up` (the job queued) |
 | `review.owner` | the pull request was handed to you | `project`, `number`, `url`, `reasons`, `note` |
+| `review.proof` | a verdict that stands said what it found of the brief's proof ([The proof of a brief](#the-proof-of-a-brief)); written beside the verdict's own event, and only when a brief names a proof | `project`, `number`, `url`, `verdict` (`merge`, `changes` or `owner`), `proof` (each check: `n`, `text`, `state` of `met`, `not_met`, `later` or `open`), `task` for a task's, `job` when a job ran the command |
 | `review.failed` | a review job ended without a verdict, or a `gh` call of a verdict failed for a reason that does not pass | `project`, `number`, `url`, `error`, `job` when it was the job's ending |
 | `review.ask` | you pressed **Merge** in the hub, or picked *Merge this commit* | `project`, `number`, `action: merge`, `task` when pressed on a task, `sha` (the commit the press was for) |
 | `review.ask-lapsed` | your Merge lapsed because Hive holds another head; recorded once per ask, and the ask stays lapsed | `project`, `number`, `ask` (the `review.ask` it ends), `was` (the commit pressed for), `head` (the commit now), `why`, `refresh` (the new commit is Hive's base refresh), `post` (the question with the two answers) |
@@ -642,6 +713,7 @@ reasons), `review.owner` at *needs your review*, `review.ask` at *merging*,
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `review.merge` | `auto` | `auto`: the reviewer merges a pull request no reason holds back; `ask`: every pull request is handed to you with the reviewer's findings, and the reviewer merges nothing (the hub's label: *Who merges a reviewed pull request*) |
+| `review.proof` | `require` | `require`: the reviewer's merge names every check of the brief's proof met or to be seen after the merge, and is refused until it does; `show`: the checks are shown and what the review says is recorded, nothing is refused ([The proof of a brief](#the-proof-of-a-brief)); your own merge is never held (the hub's label: *Whether a reviewer must check off the brief's proof before it merges*) |
 | `review.max_files` | `20` | a pull request changing more files than this is read file by file; the reviewer still merges one whose every file the title and body explain (size alone hands nothing to you); generated paths are not counted |
 | `review.max_lines` | `600` | the same for a pull request adding and deleting more lines than this together; generated paths are not counted |
 | `review.merge_wait_tries` | `5` | how many times the forge may fail a reviewer's approved merge (refuse it, or not be read, for a passing reason) before the wait ends and the pull request goes to you ([When an approved merge waits](#when-an-approved-merge-waits)) |

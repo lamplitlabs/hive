@@ -78,7 +78,7 @@ function initialChart(): boolean {
 const TREND_ICON = { up: ArrowUpRightIcon, down: ArrowDownRightIcon, flat: MinusIcon } as const;
 const TREND_TONE: Record<KpiTrend["tone"], string> = { ok: "text-ok", bad: "text-bad", neutral: "text-muted-foreground" };
 
-function Trend({ t }: { t: KpiTrend }) {
+export function Trend({ t }: { t: KpiTrend }) {
   if (t.arrow === "none") return null;
   const Icon = t.arrow === "new" ? null : TREND_ICON[t.arrow];
   return (
