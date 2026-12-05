@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { VERB, computerStopped, durationWords, eventDetailText, eventVerb, refusalWords } from "./event-words.ts";
+import { VERB, computerStopped, durationWords, eventDetailText, eventVerb, proofSaid, refusalWords } from "./event-words.ts";
 
 // The landing, review and runner events the Rust crates write (delivery.rs,
 // land.rs, landing_outcome.rs, review.rs, stage_budget.rs, awake.rs,
@@ -45,6 +45,7 @@ const ADDED = [
   "review.failed",
   "review.owner",
   "review.check",
+  "review.proof",
   "daemon.slow-stage",
   "daemon.slept",
   "job.recover",
@@ -459,4 +460,17 @@ test("a computer action's second line says how it was allowed", () => {
   assert.equal(detail({ action: "click", app_name: "Safari", outcome: "ok" }), "");
   assert.equal(detail({ action: "click", app_name: "Safari", outcome: "refused", code: "outside" }), "It tried to click in Safari");
   assert.equal(detail({ action: "click", app_name: "Safari", outcome: "denied" }), "You said no");
+});
+
+test("a review's proof reads as one line, as the verdict command prints it", () => {
+  const item = (n, state) => ({ n, text: "check " + n, state });
+  assert.equal(eventVerb({ action: "review.proof", subject: "proj", detail: {} }), "checked a pull request's proof off");
+  assert.equal(proofSaid([item(1, "met"), item(2, "met"), item(3, "later")]), "2 of 3 checks met, 1 to see after the merge");
+  assert.equal(proofSaid([item(1, "met"), item(2, "not_met"), item(3, "open")]), "1 of 3 checks met, 1 not met, 1 not named");
+  assert.equal(proofSaid([item(1, "met")]), "1 of 1 check met");
+  // An item without a state is one the verdict did not name.
+  assert.equal(proofSaid([{ n: 1, text: "a test" }]), "0 of 1 check met, 1 not named");
+  assert.equal(proofSaid([]), "");
+  assert.equal(proofSaid(undefined), "");
+  assert.equal(eventDetailText({ action: "review.proof", detail: { number: 7, verdict: "merge", proof: [item(1, "met"), item(2, "later")] } }), "1 of 2 checks met, 1 to see after the merge");
 });

@@ -17,6 +17,7 @@ import { createCodeDeliveryMock } from "./code-deliveries.mjs";
 import { computeList } from "./compute.mjs";
 import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
+import { createMeasuresMock, emptyMeasures } from "./measures.mjs";
 import { createAutomationsMock } from "./automations.mjs";
 import { REMOTE_REFUSAL, checkAllow, createComputerMock, remotePending } from "./computer.mjs";
 import { funnelOf } from "./funnel.mjs";
@@ -79,6 +80,7 @@ const state = {
   codeDeliveries: null,
   reports: null,
   kpis: null,
+  measures: null,
   records: {},
   seq: 5000,
   heldout: null,
@@ -360,6 +362,13 @@ async function init() {
   );
   state.kpis = createKpisMock(
     await loadJson("kpis.json"),
+    state.projects.map((p) => p.slug),
+  );
+  // The lifecycle measures (GET measures). A brand-new machine has merged
+  // nothing: the same shape with zeros, so Insights shows its calm line.
+  const measures = await loadJson("measures.json");
+  state.measures = createMeasuresMock(
+    FRESH ? emptyMeasures(measures) : measures,
     state.projects.map((p) => p.slug),
   );
   state.leads = await loadJson("leads.json");
@@ -1469,9 +1478,9 @@ async function handle(req, res) {
         );
       if (segs.length === 3) {
         const l = await jobArtifacts.list(segs[1]);
-        // A background job is in the store and left no files: an empty
-        // folder, as the hub answers, not "no such job".
-        if (!l && state.background.jobs.some((j) => j.id === segs[1]))
+        // A background job, or a step of a task, is in the store and left
+        // no files: an empty folder, as the hub answers, not "no such job".
+        if (!l && (state.background.jobs.some((j) => j.id === segs[1]) || state.tasks.some((t) => (t._detail?.jobs || []).some((j) => j.id === segs[1]))))
           return send(res, 200, { job: segs[1], artifacts: [] });
         if (!l)
           return fail(
@@ -4255,6 +4264,10 @@ async function handle(req, res) {
     const result = state.kpis.read(q);
     return send(res, result.status, result.body);
   }
+  if (segs[0] === "measures" && segs.length === 1) {
+    const result = state.measures.read(q);
+    return send(res, result.status, result.body);
+  }
   if (segs[0] === "projects" && segs.length === 3 && segs[2] === "goal") {
     const p = state.projects.find((x) => x.slug === segs[1]);
     if (!p)
@@ -4698,7 +4711,9 @@ async function handle(req, res) {
         segs[1] + " is not in the store",
         "open it from the Tasks page",
       );
-    const detail = taskDetailScenario(t._detail, now());
+    const detail = { ...taskDetailScenario(t._detail, now()) };
+    // The proof kept beside a fixture task is the lifecycle route's, not this one's.
+    delete detail.proof;
     return send(res, 200, {
       ...detail,
       // Each job says how many files its artifacts folder holds, so the

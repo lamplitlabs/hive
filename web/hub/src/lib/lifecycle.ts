@@ -13,6 +13,7 @@ import type {
   LifecycleStepState,
   LifecycleWaitsOn,
   ProjectLifecycle,
+  ProofState,
   TaskLifecycle,
 } from "./api";
 
@@ -156,6 +157,69 @@ export function markView(m: LifecycleMark, i = 0): MarkView {
   }
 }
 
+// ----- the proof: the checks a task's brief ends with ------------------------
+
+export const PROOF_STATE_WORD: Record<ProofState, string> = {
+  met: "Met",
+  not_met: "Not met",
+  later: "After the merge",
+  open: "Not checked yet",
+};
+
+export interface ProofRow {
+  n: number;
+  text: string;
+  state: ProofState;
+  word: string;
+}
+
+export interface ProofView {
+  line: string; // who checked it and where, or why nobody did
+  at: string; // when the verdict named the checks; "" before one
+  rows: ProofRow[];
+}
+
+const PROOF_STATES: string[] = ["open", "met", "not_met", "later"];
+
+// The proof list as the Review phase shows it; null when the task's brief
+// names no proof (the hub leaves the field out), so nothing is drawn.
+export function proofView(l: Pick<TaskLifecycle, "proof" | "phase">): ProofView | null {
+  const p = l.proof;
+  if (!p || !Array.isArray(p.items) || !p.items.length) return null;
+  const by = (p.by || "").trim();
+  const where = (by ? " by " + by : "") + (p.number > 0 ? " on pull request #" + p.number : "");
+  let line: string;
+  switch (p.verdict) {
+    case "merged":
+      line = "Checked" + where;
+      break;
+    case "approved":
+      // The merge may wait for its checks, for GitHub or for the owner: no reason is named.
+      line = "Approved" + where + "; not merged yet";
+      break;
+    case "changes":
+      line = "The reviewer asked for changes";
+      break;
+    case "owner":
+      line = "Handed to you";
+      break;
+    default:
+      // No verdict named the checks. A finished task stays that way: its
+      // pull request merged before reviews checked proofs off, or on its
+      // green checks after reviews that ended without a verdict.
+      line = l.phase === "done" || l.phase === "cancelled" ? "No review checked these off" : "The reviewer checks these off";
+  }
+  return {
+    line,
+    at: p.at || "",
+    rows: p.items.map((i) => {
+      // A state this console does not know reads as not checked yet.
+      const state = (PROOF_STATES.includes(i.state) ? i.state : "open") as ProofState;
+      return { n: i.n, text: i.text, state, word: PROOF_STATE_WORD[state] };
+    }),
+  };
+}
+
 export interface StepView {
   phase: LifecyclePhase;
   label: string;
@@ -167,6 +231,8 @@ export interface StepView {
   // What the phase says when it left nothing: "Nothing yet." ahead of the
   // task, "Passed over." when skipped, "" otherwise.
   empty: string;
+  // The task's proof, on the Review phase: that is where it is checked off.
+  proof: ProofView | null;
 }
 
 export function stepViews(l: TaskLifecycle): StepView[] {
@@ -179,6 +245,7 @@ export function stepViews(l: TaskLifecycle): StepView[] {
     gate: s.gate,
     marks: s.left.map(markView),
     empty: s.left.length ? "" : s.state === "skipped" ? "Passed over." : s.state === "ahead" ? "Nothing yet." : "Nothing recorded.",
+    proof: s.phase === "review" ? proofView(l) : null,
   }));
 }
 

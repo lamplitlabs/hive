@@ -122,6 +122,7 @@ export const VERB: Record<string, string> = {
   "review.failed": "could not finish a pull request's review",
   "review.owner": "asked you to decide on a pull request",
   "review.merge-wait": "kept an approved pull request's merge waiting",
+  "review.proof": "checked a pull request's proof off",
   "review.check": "ran the check of a pull request's head",
   "hook.failed": "had a check fail",
   "project.add": "added the project",
@@ -505,6 +506,24 @@ export function eventVerb(e: Pick<StoreEvent, "action" | "subject" | "detail">):
     .trim();
 }
 
+// What a review said of the checks of a brief's proof, as the verdict
+// command prints it (hive-runner review_proof.rs `said`): "2 of 3 checks
+// met, 1 to see after the merge". "" when the event carries no checks.
+export function proofSaid(v: unknown): string {
+  const states = (Array.isArray(v) ? v : []).map((i) => (i && typeof i === "object" ? String((i as { state?: unknown }).state ?? "open") : "open"));
+  if (!states.length) return "";
+  const count = (s: string) => states.filter((x) => x === s).length;
+  const parts = [count("met") + " of " + states.length + (states.length === 1 ? " check" : " checks") + " met"];
+  for (const [state, words] of [
+    ["not_met", "not met"],
+    ["later", "to see after the merge"],
+    ["open", "not named"],
+  ] as const) {
+    if (count(state)) parts.push(count(state) + " " + words);
+  }
+  return parts.join(", ");
+}
+
 const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((f): f is string => typeof f === "string" && f.trim() !== "") : []);
 const firstFive = (items: string[]) => items.slice(0, 5).join(", ") + (items.length > 5 ? " +" + (items.length - 5) + " more" : "");
 
@@ -551,6 +570,7 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
   if ((a === "land.refused" || a === "land.swept" || a === "land.fast-forward" || a === "land.sync-skipped") && str(o.why)) return str(o.why);
   if (a === "review.failed" && str(o.error)) return str(o.error);
   if (a === "review.merge-wait" && str(o.note)) return str(o.note);
+  if (a === "review.proof") return proofSaid(o.proof);
   if (a === "review.check" && str(o.note)) return str(o.note);
   if (a === "project.hook_failed" && str(o.error)) return str(o.error);
   if (a === "project.moved" && str(o.to)) return "Now in " + str(o.to);

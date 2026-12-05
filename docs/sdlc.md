@@ -227,8 +227,10 @@ Read more: [Give a task and steer it](how-to/tasks.md),
 - **What it leaves behind.** The lead's reply in the task's conversation:
   what it understood and what it will do. Its questions, each with two to
   four answers to tap. The jobs, each with a brief that says what to
-  change, where, and how the worker proves it. The lead is told to cut
-  few, whole jobs, each a slice with its tests, at the task's priority.
+  change, where, and how the worker proves it. The brief ends with its
+  proof as a list, one check per line under `Proof:`, which the reviewer
+  of the pull request checks off. The lead is told to cut few, whole
+  jobs, each a slice with its tests, at the task's priority.
 - **The gate to the next phase.** A job exists and is Tier 0 or Tier 1; a
   job marked Tier 2 is refused. The rest is what the lead is told, not a
   check: to queue no job for a task whose open question the owner has
@@ -376,12 +378,16 @@ Read more: [The verify command](landing.md#the-verify-command),
 - **Who acts.** A `review` job, one at a time per project, the oldest
   pull request first. The owner acts on what is handed over.
 - **What it leaves behind.** One verdict and its event: `review.merged`,
-  `review.changes` or `review.owner`. For a *changes* or an *owner*
+  `review.changes` or `review.owner`. When the brief names its proof,
+  what the reviewer found of each check (`review.proof`): met, not met,
+  or to be seen only after the merge. For a *changes* or an *owner*
   verdict, the review itself on the pull request; a merge writes nothing
   there. For a hand-over, a question on the project's board and a
   message on the task.
 - **The gate to the next phase.** A verdict of *merge*, with GitHub's own
-  gate passed. Nothing is merged, whoever asks, on a head that moved
+  gate passed. The reviewer is shown the brief of the task and the checks
+  of its proof, and its merge is refused until it has said of every check
+  that it is met or can only be seen after the merge (`review.proof`). Nothing is merged, whoever asks, on a head that moved
   since the review, on a draft, while a check fails or still runs, or
   while GitHub would block the merge.
 - **When it goes wrong.** A review job that ends without a verdict is
@@ -397,13 +403,15 @@ Read more: [The verify command](landing.md#the-verify-command),
 - **Where you see it.** The task's delivery line in the console says
   where its pull request stands. One handed to the owner shows the
   reviewer's reasons and a **Merge** button ([Tasks](console.md#tasks)).
+  The task's **Lifecycle** tab lists the proof in its Review phase, each
+  check as the reviewer left it.
   In a terminal: `hive review list`, `hive review show 7`,
   `hive review merge 7 --by owner`. Settings: `review.merge`,
-  `review.max_files`, `review.max_lines`.
+  `review.proof`, `review.max_files`, `review.max_lines`.
 
 | Verdict | What it means | What happens next |
 | --- | --- | --- |
-| merge | the diff does what the title says, the check passes, and the change is safe and in scope | the reviewer merges it on GitHub with a merge commit |
+| merge | the diff does what was asked and what the title says, the check passes, every check of the brief's proof is met or can only be seen after the merge, and the change is safe and in scope | the reviewer merges it on GitHub with a merge commit |
 | changes | the change is right but not ready: a failing test, a missing case | the note goes on the pull request, one follow-up job is queued, and the reviewer reads the new head |
 | owner | a person should decide | the findings go on the pull request, and it waits for the owner |
 
@@ -436,6 +444,7 @@ the stack from the bottom, so a pull request left waiting holds the ones
 above it.
 
 Read more: [The reviewer](review.md),
+[The proof of a brief](review.md#the-proof-of-a-brief),
 [The complexity rule](review.md#the-complexity-rule),
 [When an approved merge waits](review.md#when-an-approved-merge-waits),
 [Stacked pull requests](landing.md#stacked-pull-requests),
@@ -712,6 +721,7 @@ Hive reports these today:
 | `hive status` | the jobs failed and queued; `runs today 0 of 2 (jobs_per_day)`; `cost today`, one line per kind of job with its runs, its tokens and the cost where one was recorded; `outcomes`, a count of how the day's runs were classified; what holds each project's work |
 | The runs in the console | each run's duration, tokens and recorded cost, and how it ended |
 | Insights in the console | per day: landings, jobs done, tasks done and agent runs; tokens in and out; the reviews agents finished and how many they merged without the owner; how often the agents asked the owner |
+| Insights in the console, the lifecycle's measures | for the page's range and project, each with the rows it was counted from: the time from a task to its merge (the median, and the time nine in ten stayed under) and where that time went - planning, waiting for a free agent, an agent working, waiting for its pull request, in review; how often and how long work waited on the owner; the pull requests reviewed, sent back for changes and handed over; how long the default branch's pipeline was red and what made it green; the share of steps done again |
 | `hive agents` | one scorecard per agent: its presence, what it does now, its posts, findings, suggestions and votes, its jobs done out of the jobs it finished, its last heartbeat and its last useful output |
 | Reports in the console | every done task as a work report: what each job landed and where, the first release tag that contains it, whether the check passed, the evidence |
 | `hive goal review` | a score out of 100 and a verdict: on track, slipping, stalled or too quiet to score |
@@ -721,13 +731,16 @@ Hive reports these today:
 
 What Hive does not compute as such today:
 
-- **Lead time for changes.** No command reports the time from a task to
-  its merge. The loop's report has a row for the lead time from a job to
-  its landing, but it counts local landings only, so for a project with
-  an upstream it is empty.
-- **Change failure rate and time to restore.** Neither is computed. The
-  nearest figures are the goal review's reliability signal and the
-  verdicts of `hive pipeline`.
+- **Lead time for changes, outside a task.** Insights measures the time
+  from a task to the merge of its pull request. Work that belongs to no
+  task (a job of its own, an experiment, a session's branch) is not in
+  that figure, and neither is a project without an upstream, whose work
+  lands with no pull request. No command prints the figure; it is read in
+  the console, or from `GET /api/v1/measures`.
+- **Change failure rate and time to restore.** Neither is computed as
+  such. Insights says how long the default branch's pipeline was red and
+  what made it green, which is the nearest figure to a time to restore;
+  nothing says which merge turned it red, or what share of merges did.
 - **Deployment frequency.** Hive does not deploy your project, so it
   counts merges, not deployments.
 - **Money.** Hive records a cost only when the provider reports one, and
@@ -942,9 +955,11 @@ not do today:
   ([The site, hivefleet.dev](development.md#the-site-hivefleetdev),
   [Run work on a schedule](how-to/schedules.md)). That is the project's
   own script, not a step of Hive's.
-- **The classic delivery measures.** Lead time for changes, change
+- **Three of the four classic delivery measures.** The time from a task
+  to its merge is measured ([What to measure](#what-to-measure)). Change
   failure rate, time to restore and deployment frequency are not
-  computed.
+  computed: Hive does not deploy a project, and nothing links a red
+  pipeline back to the merge that caused it.
 - **A sandbox for jobs.** A job runs as your user inside its clone, with
   the network open.
 - **Hard stops checked by the program.** Apart from the rule on commands,

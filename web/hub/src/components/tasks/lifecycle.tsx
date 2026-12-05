@@ -7,14 +7,15 @@
 // words them.
 
 import Link from "next/link";
-import { CircleCheckIcon, CircleDashedIcon, CircleDotIcon, CircleSlashIcon, ExternalLinkIcon, RotateCcwIcon, RouteIcon } from "lucide-react";
+import { CircleCheckIcon, CircleDashedIcon, CircleDotIcon, CircleSlashIcon, CircleXIcon, ClockIcon, ExternalLinkIcon, RotateCcwIcon, RouteIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNotice, SkeletonRows } from "@/components/hive/panel";
 import { When } from "@/components/hive/who";
-import type { ProjectLifecycle, TaskLifecycle } from "@/lib/api";
+import type { ProjectLifecycle, ProofState, TaskLifecycle } from "@/lib/api";
 import {
   type MarkView,
   type PhaseColumn,
+  type ProofView,
   type StepView,
   phaseColumns,
   phaseLine,
@@ -113,6 +114,59 @@ const STATE_ICON = {
   skipped: CircleSlashIcon,
 } as const;
 
+// A check's state as an icon and a word: the word carries the meaning, the
+// colour only repeats it ("Not met" reads without it).
+const PROOF_ICON: Record<ProofState, typeof CircleCheckIcon> = {
+  met: CircleCheckIcon,
+  not_met: CircleXIcon,
+  later: ClockIcon,
+  open: CircleDashedIcon,
+};
+const PROOF_TONE: Record<ProofState, string> = {
+  met: "text-ok",
+  not_met: "text-bad",
+  later: "text-info",
+  open: "text-muted-foreground",
+};
+
+// The task's proof inside the Review phase: the checks its brief ends
+// with, who checked them off and where, and what the reviewer said of each.
+function Proof({ p }: { p: ProofView }) {
+  return (
+    <div className="mt-1 grid min-w-0 gap-1.5 rounded-md border bg-background/60 px-2.5 py-2" role="group" aria-label="Proof">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Proof</h4>
+        <p className="min-w-0 text-xs leading-relaxed text-muted-foreground anywhere">
+          {p.line}
+          {p.at ? (
+            <>
+              {" · "}
+              <When d={p.at} className="text-xs text-muted-foreground" />
+            </>
+          ) : null}
+        </p>
+      </div>
+      <ol className="grid min-w-0 gap-1.5">
+        {p.rows.map((r) => {
+          const Icon = PROOF_ICON[r.state];
+          return (
+            <li key={r.n} className="grid min-w-0 grid-cols-[1.25rem_1fr] gap-x-1.5 text-[13px] leading-snug">
+              <span className="text-right text-xs leading-[1.45] text-muted-foreground tnum">{r.n}.</span>
+              <span className="grid min-w-0 gap-0.5">
+                <span className="min-w-0 text-pretty text-foreground anywhere">{r.text}</span>
+                <span className={cn("inline-flex w-fit items-center gap-1 text-xs font-medium", PROOF_TONE[r.state])}>
+                  <Icon className="size-3.5 shrink-0" aria-hidden />
+                  {r.word}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
 function Step({ s, last }: { s: StepView; last: boolean }) {
   const Icon = STATE_ICON[s.state] ?? CircleDashedIcon;
   const current = s.state === "current";
@@ -148,6 +202,7 @@ function Step({ s, last }: { s: StepView; last: boolean }) {
         ) : (
           <p className="text-xs text-muted-foreground">{s.empty}</p>
         )}
+        {s.proof ? <Proof p={s.proof} /> : null}
         {s.gate && s.state !== "skipped" ? (
           <p className="text-xs leading-relaxed text-muted-foreground">
             <span className="font-medium text-foreground/80">{s.state === "passed" ? "Passed when " : "Passes when "}</span>

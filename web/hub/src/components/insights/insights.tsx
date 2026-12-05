@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CodeDeliveredKpi } from "@/components/code-delivery/report";
 import { KpisPanel } from "@/components/insights/kpis-panel";
+import { MeasuresPanel } from "@/components/insights/measures-panel";
 import { ActivityChart } from "@/components/hive/charts";
 import { ErrorNotice, Kpi, KpiGrid, SkeletonRows } from "@/components/hive/panel";
 import { PageHeader } from "@/components/hive/page-header";
@@ -14,6 +15,7 @@ import { useCrumbs } from "@/components/shell/crumbs";
 import { allProjects, projectLabel, projectPath, type Org, type Timeline } from "@/lib/api";
 import { num, plural } from "@/lib/format";
 import { KPI_RANGE_LABEL, type KpiRange } from "@/lib/kpis";
+import { MEASURE_RANGE_DAYS } from "@/lib/measures";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 
@@ -21,7 +23,9 @@ import { useApi } from "@/lib/use-api";
 // page - the KPIs with their sparklines and chart, the at-a-glance counts
 // and the posts-per-day activity - behind one range and one project filter
 // kept in the address bar (hrefs.insights). The KPI panel reads the page's
-// range; the activity chart has its own day/week/month switch because the
+// range; the lifecycle measures (task to merge and what held work up,
+// GET measures) follow the range and the project too; the activity chart
+// has its own day/week/month switch because the
 // timeline only carries 30 days and 24 hours.
 
 // The spec's 7 / 30 / 90 days; lib/kpis.ts labels the first two already and
@@ -128,6 +132,10 @@ export function Insights() {
 
         <section aria-label={"Over time, last " + KPI_RANGE_LABEL[kpiRange]}>
           <KpisPanel project={project || undefined} range={kpiRange} height={220} />
+        </section>
+
+        <section aria-label={"Lifecycle measures, last " + RANGE_LABEL[range]}>
+          <MeasuresPanel project={project || undefined} projectName={project ? name : undefined} days={MEASURE_RANGE_DAYS[range]} />
         </section>
 
         <section aria-label="Activity">

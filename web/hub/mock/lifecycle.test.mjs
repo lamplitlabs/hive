@@ -92,3 +92,32 @@ test("the Sessions list waits on the owner exactly where the hub does", () => {
     assert.equal(turn && open, c.waits_on === "owner", c.name);
   }
 });
+
+test("a fixture task's proof rides on its lifecycle, and a task without one leaves the field out", () => {
+  // The shared cases name no proof: the answers the Rust test writes stay as they are.
+  for (const c of cases) assert.ok(!("proof" in taskLifecycle(detailOf(c))), c.name);
+  const fixture = (id) => read("api/tasks/" + id + ".json");
+  for (const id of ["TASK-001", "TASK-002", "TASK-003", "TASK-004"]) assert.ok(!("proof" in taskLifecycle(fixture(id))), id);
+
+  // TASK-005: its pull request merged and the reviewer checked the proof off.
+  const merged = taskLifecycle(fixture("TASK-005"));
+  assert.equal(merged.phase, "done");
+  assert.deepEqual(Object.keys(merged.proof), ["at", "by", "items", "number", "verdict"]);
+  assert.deepEqual([merged.proof.verdict, merged.proof.by, merged.proof.number], ["merged", "granite", 228]);
+  assert.deepEqual(merged.proof.items.map((i) => [i.n, i.state]), [[1, "met"], [2, "met"], [3, "later"]]);
+  assert.equal(merged.steps.find((s) => s.phase === "review").left.find((m) => m.kind === "pr").id, String(merged.proof.number));
+
+  // TASK-006: in review, sent back with one check not met and one the reviewer did not name.
+  const back = taskLifecycle(fixture("TASK-006"));
+  assert.deepEqual([back.phase, back.waits_on, back.rework], ["review", "lead", true]);
+  assert.equal(back.proof.verdict, "changes");
+  assert.deepEqual(back.proof.items.map((i) => i.state), ["met", "not_met", "open"]);
+
+  // The brief ends with the same checks, one per list line under "Proof:".
+  for (const id of ["TASK-005", "TASK-006"]) {
+    const d = fixture(id);
+    const lines = d.task.brief.split("\nProof:\n")[1].split("\n").map((l) => l.replace(/^- /, ""));
+    assert.deepEqual(lines, d.proof.items.map((i) => i.text), id);
+    assert.equal(d.revisions[0].brief, d.task.brief, id);
+  }
+});

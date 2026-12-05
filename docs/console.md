@@ -273,6 +273,32 @@ day from the harness sessions (the **Runs** page), the jobs table, the
 `security.alerts` events and the board's `finding` and `for_owner` posts;
 `days` is 1..90 (default 30).
 
+Under it, **Lifecycle measures** says how the work moved, for the page's
+range and project. Each number is set against the period before (an
+arrow and a percent, or that period's own figure in words) and has a
+**Counted from** fold that lists the rows it was counted
+from, so you can check a figure by hand: a task opens its page and a
+pull request opens on its host, while a job is named by the end of its
+id (the whole id is its tooltip):
+
+| Measure | What it says |
+| --- | --- |
+| **Task to merge** | the time from a task's creation to the merge of its pull request, for the tasks merged in the period: the middle one (half took less), and the time nine in ten stayed under. One bar, **Where the time went**, cuts the time of all those tasks together into five parts, each with its share and its average per task (the averages add up to the average task, which is longer than the middle one when a few tasks took very long): **Planning** (before the lead queued a step), **Waiting for a free agent** (a step was queued and no agent ran it), **An agent working** (also on a fix while the pull request is open), **Waiting for its pull request** (every step finished and no pull request was open yet) and **In review** (the pull request was open and no agent was working on the task) |
+| **Waited on you** | how often work waited on you - a pull request handed over, or a task whose lead asked you something - the middle wait, and how many still wait now |
+| **Review** | the pull requests that got a reviewer's verdict: merged by the reviewer, sent back for changes (also as a number for every 100 pull requests), handed to you. Its fold lists the ones that were sent back or handed over, not the ones that merged at the first review |
+| **Main branch pipeline red** | how often and for how long the pipeline on a project's default branch was red. A stretch runs from a failed run to the next run that passed, and a commit on which no workflow ran neither ends one nor starts one, so a stretch can be long; its row names the workflow that failed first, then the project, the branch, the day it began, who made it green again and the fix job |
+| **Done again** | the share of the steps of those tasks that were done a second time: the fix job of a reviewer's change request, a step queued after the pull request was open, or one queued after another step had failed |
+
+A period in which nothing merged says so in one line. The panel reads
+`GET /api/v1/measures?days=N[&project=SLUG]` (`days` 1..90, default 14),
+which reads the `land.*`, `review.*`, `task.status` and `pipeline.*`
+events, the jobs and their runs, and stores nothing: each block carries
+its number, the same number for the period before (`before`), and up to
+100 of the rows it was counted from (`items`, with `items_more` for the
+rest). Only tasks are measured: work that belongs to no task, and a
+project without an upstream, are not in these figures
+([What to measure](sdlc.md#what-to-measure)).
+
 The **Merges** tile opens **Merged work** (`/code-deliveries/`, under
 Insights in the sidebar and the top bar): every merge of finished work that
 changed your source code, with four tiles - merges with code, source files,
@@ -508,7 +534,14 @@ you were reading. The lead chat (`GET /api/v1/messages`: the latest 100,
 50 posts, *Show earlier posts*) load the same way.
 
 Beside the conversation sit the steps, the brief, a **History** of its versions
-once you changed it, and the facts. Under the title a delivery line says where
+once you changed it, and the facts. The **Lifecycle** tab lists the task's
+phases in order, and in its Review phase the **Proof**: the checks the
+brief ends with (or, when your brief names none, the ones the lead wrote
+into its steps), each *Met*, *Not met*, *After the merge* or *Not checked
+yet*, under one line that says who checked them - *Checked by yarrow-175
+on pull request #426*, *Approved by ... ; not merged yet*, *The reviewer
+asked for changes*, *Handed to you*, or *The reviewer checks these off*
+before any review ([The proof of a brief](review.md#the-proof-of-a-brief)). Under the title a delivery line says where
 the task's code is once its jobs are done: *PR #n open, waiting for review*
 once the daemon opened the pull request, *PR #n is being reviewed* while the
 review job runs, then *Needs your review: PR #n — <reasons>. <the review>*

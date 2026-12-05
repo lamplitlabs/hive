@@ -98,6 +98,7 @@ pub(crate) mod revert_scan;
 pub(crate) mod review;
 pub(crate) mod review_check;
 pub(crate) mod review_cli;
+pub(crate) mod review_proof;
 pub mod run;
 pub mod runners;
 pub mod schedule;
