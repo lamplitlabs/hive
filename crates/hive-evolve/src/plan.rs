@@ -819,7 +819,8 @@ fn card_check_green_within(
         crate::clones::stripped_clone(&cancel, repo, commit, &clone, &keys)?;
         let cancel = hive_bus::CancellationToken::new().with_timeout(timeout);
         std::fs::create_dir_all(&home)?;
-        crate::process::prepare_measurement_caches(&home)?;
+        let shared = crate::process::measurement_cargo_target(&s.home, project);
+        crate::process::prepare_measurement_caches(&home, Some(&shared))?;
         let mut stdout = crate::process::BoundedOutput {
             limit: 64 << 10,
             ..Default::default()

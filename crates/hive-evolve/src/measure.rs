@@ -470,6 +470,7 @@ pub(crate) fn measure(
     )
     .unwrap_or_else(|_| commit.clone());
     let checkpoint = Checkpoint::new(s, project, &tree, scope, opts.look.trim());
+    let shared_target = crate::process::measurement_cargo_target(&s.home, project);
     let mut scores = crate::api::Scores {
         project: project.to_string(),
         repo: repo.clone(),
@@ -536,6 +537,7 @@ pub(crate) fn measure(
                 let units = &units;
                 let scope_env = scope_env.as_ref();
                 let checkpoint = &checkpoint;
+                let shared_target = shared_target.as_path();
                 handles.push(scope.spawn(move || {
                     let mut worker_results = Vec::new();
                     loop {
@@ -560,6 +562,7 @@ pub(crate) fn measure(
                             unit,
                             scope_env,
                             checkpoint,
+                            shared_target,
                         );
                         if result.error.is_some() {
                             failed.store(true, Ordering::SeqCst);
@@ -756,6 +759,7 @@ fn measure_unit(
     unit: MeasureUnit,
     scope: Option<&ScopeEnv>,
     checkpoint: &Checkpoint,
+    shared_target: &Path,
 ) -> UnitResult {
     let i = unit.fixture;
     let f = &matrix[i];
@@ -805,7 +809,7 @@ fn measure_unit(
         let run_result = (|| -> Result<(f64, String, bool)> {
             crate::clones::stripped_clone(cancel, repo, commit, &clone, keys)?;
             fs::create_dir_all(&home)?;
-            crate::process::prepare_measurement_caches(&home)?;
+            crate::process::prepare_measurement_caches(&home, Some(shared_target))?;
             fs::create_dir_all(Path::new(&home).join("scratch"))?;
             if !f.metric {
                 crate::process::seed_provider_logins(&s.home, &home)?;
