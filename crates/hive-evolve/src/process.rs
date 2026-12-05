@@ -303,7 +303,44 @@ const MEASUREMENT_CACHE_KEYS: &[&str] = &[
     "YARN_CACHE_FOLDER",
 ];
 
-pub(crate) fn prepare_measurement_caches(home: &str) -> std::io::Result<()> {
+/// `<hive_home>/cache/cargo-target-measure/<project>`: the Cargo target the
+/// measurements of one project share when the daemon has no
+/// `CARGO_TARGET_DIR` of its own. A daemon started by launchd or systemd
+/// carries no recipe variables, and a cold per-home target rebuilt every
+/// dependency for each fixture run until the measurement passed its budget
+/// ("context deadline exceeded"). The `cargo-target` prefix puts it among the
+/// caches reclaim frees under the disk floor.
+pub(crate) fn measurement_cargo_target(hive_home: &str, project: &str) -> std::path::PathBuf {
+    let mut slug: String = project
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while slug.starts_with('.') {
+        slug.remove(0);
+    }
+    if slug.is_empty() {
+        slug.push_str("project");
+    }
+    Path::new(hive_home)
+        .join("cache")
+        .join("cargo-target-measure")
+        .join(slug)
+}
+
+/// Makes the measurement home's build caches. Its `build/cargo-target` links
+/// to the daemon's own `CARGO_TARGET_DIR` when it has one, else to
+/// `shared_target` (see [`measurement_cargo_target`]) when given; without
+/// either it is a directory of its own.
+pub(crate) fn prepare_measurement_caches(
+    home: &str,
+    shared_target: Option<&Path>,
+) -> std::io::Result<()> {
     for (key, dir) in measurement_cache_dirs(home) {
         // Reuse the recipe's already-built dependencies: an empty per-home
         // cargo target rebuilt the whole workspace for every fixture clone,
@@ -312,7 +349,11 @@ pub(crate) fn prepare_measurement_caches(home: &str) -> std::io::Result<()> {
         // it just points at the shared target so only the clone's own
         // crates (whose source paths differ) recompile.
         if key == "CARGO_TARGET_DIR"
-            && let Some(shared) = inherited_cargo_target_dir()
+            && let Some(shared) = inherited_cargo_target_dir().or_else(|| {
+                let shared = shared_target?;
+                std::fs::create_dir_all(shared).ok()?;
+                Some(shared.display().to_string())
+            })
             && std::fs::symlink_metadata(&dir).is_err()
         {
             if let Some(parent) = dir.parent() {
@@ -663,7 +704,7 @@ mod tests {
     fn isolated_env_points_build_caches_under_home() {
         let _serial = crate::test_helpers::serial();
         let home = crate::test_helpers::temp_path();
-        prepare_measurement_caches(&home.display().to_string()).unwrap();
+        prepare_measurement_caches(&home.display().to_string(), None).unwrap();
         let env = isolated_env(&home.display().to_string());
         for (key, suffix) in [
             ("CARGO_TARGET_DIR", "build/cargo-target"),
@@ -692,7 +733,7 @@ mod tests {
         std::fs::create_dir_all(&shared).unwrap();
         let home = dir.path().join("home");
         crate::test_helpers_e2::set_env("CARGO_TARGET_DIR", &shared.display().to_string());
-        let result = prepare_measurement_caches(&home.display().to_string());
+        let result = prepare_measurement_caches(&home.display().to_string(), None);
         crate::test_helpers_e2::unset_env("CARGO_TARGET_DIR");
         result.unwrap();
         let link = home.join("build").join("cargo-target");
@@ -703,6 +744,48 @@ mod tests {
         );
         assert_eq!(std::fs::read_link(&link).unwrap(), shared);
         assert!(home.join("build").join("npm-cache").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn measurement_cargo_target_falls_back_to_the_shared_project_target() {
+        // A daemon started by launchd has no CARGO_TARGET_DIR: the home
+        // links to the project's shared measurement target instead of
+        // building every dependency cold in an empty directory of its own.
+        let _guard = crate::test_helpers_e2::e2_guard();
+        let saved = std::env::var("CARGO_TARGET_DIR").ok();
+        crate::test_helpers_e2::unset_env("CARGO_TARGET_DIR");
+        let dir = tempfile::tempdir().unwrap();
+        let shared = measurement_cargo_target(&dir.path().display().to_string(), "my app");
+        assert!(
+            shared.ends_with("cache/cargo-target-measure/my-app"),
+            "{}",
+            shared.display()
+        );
+        let first = dir.path().join("homes").join("1");
+        let second = dir.path().join("homes").join("2");
+        let a = prepare_measurement_caches(&first.display().to_string(), Some(&shared));
+        let b = prepare_measurement_caches(&second.display().to_string(), Some(&shared));
+        let bare = dir.path().join("bare");
+        let c = prepare_measurement_caches(&bare.display().to_string(), None);
+        if let Some(saved) = saved {
+            crate::test_helpers_e2::set_env("CARGO_TARGET_DIR", &saved);
+        }
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+        assert!(shared.is_dir(), "the shared target is made on first use");
+        for home in [&first, &second] {
+            let link = home.join("build").join("cargo-target");
+            assert_eq!(std::fs::read_link(&link).unwrap(), shared);
+        }
+        let own = bare.join("build").join("cargo-target");
+        let meta = std::fs::symlink_metadata(&own).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(
+            measurement_cargo_target("/h", "..").file_name().unwrap(),
+            "project"
+        );
     }
 
     #[test]
@@ -729,7 +812,7 @@ mod tests {
         set_build_jobs(0);
         set_measure_parallel(1);
         let home = crate::test_helpers::temp_path();
-        prepare_measurement_caches(&home.display().to_string()).unwrap();
+        prepare_measurement_caches(&home.display().to_string(), None).unwrap();
         let env = isolated_env(&home.display().to_string());
         // An owner's export or the daemon's cap (daemon.build_jobs) wins over
         // the fixture split; only without one does the split apply.
