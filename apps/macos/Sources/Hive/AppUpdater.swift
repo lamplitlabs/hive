@@ -2,14 +2,18 @@ import AppKit
 import HiveKit
 import os
 
-/// Keeps Hive.app current (docs/mac-app.md, "Keeping the app current"):
-/// once a day it reads the newest release's SHA256SUMS (where
-/// scripts/install.sh and `hive update` look); when that release carries a
-/// newer Hive.dmg it says so once, in a quiet line over the console, and the
-/// Hive menu's "Update Hive.app…" installs it on the owner's yes
-/// (`AppUpdate.install`), then opens the new app. The setting `AppUpdateCheck`
-/// (Hive > Check for App Updates Automatically) turns the daily look off;
-/// the menu item still looks when chosen.
+/// Keeps Hive.app current (docs/mac-app.md, "Keeping the app current"): at
+/// launch and once an hour while it runs (as hive does) it reads the newest
+/// release's SHA256SUMS (where scripts/install.sh and `hive update` look);
+/// when that release carries a newer Hive.dmg it says so once, in the
+/// console's words, in a quiet line over the console ("… is available",
+/// "Update and restart"). The line's button and the Hive menu's "Update and
+/// Restart Hive.app…" first say what happens to the work in progress
+/// (`AppUpdatePolicy.confirm`, the console's updateConfirm), then install
+/// it on the owner's yes (`AppUpdate.install`) and open the new app, which
+/// says "Hive.app is now on X" once. The setting `AppUpdateCheck` (Hive >
+/// Check for App Updates Automatically) turns the hourly look off; the menu
+/// item still looks when chosen.
 @MainActor
 final class AppUpdater {
     /// Where the line goes and what remembers: the AppDelegate's own.
@@ -20,6 +24,9 @@ final class AppUpdater {
         var tell: (String, String) -> Void
         var argument: (String) -> String?
         var ephemeral: Bool
+        /// Whose the console is, and where: what the dialog says about
+        /// the work in progress.
+        var console: () -> (kind: AppUpdateWork.Console, url: URL?)
     }
 
     private let hooks: Hooks
@@ -29,6 +36,8 @@ final class AppUpdater {
     private(set) var busy = false
     private var lineWaiting: String?
     private var pageShown = false
+    /// The hourly look while the app runs (`start`).
+    private var ticking: Task<Void, Never>?
 
     init(hooks: Hooks) {
         self.hooks = hooks
@@ -69,8 +78,18 @@ final class AppUpdater {
         AppUpdatePolicy(
             enabled: automatic,
             lastCheck: hooks.stored("AppUpdateLastCheck") as? Date,
-            announced: hooks.stored("AppUpdateAnnounced") as? String
+            announced: hooks.stored("AppUpdateAnnounced") as? String,
+            every: every
         )
+    }
+
+    /// An hour; a test run may ask for less (`-AppUpdateEvery <seconds>`,
+    /// scripts/check.sh) to see the look come round while the app runs.
+    private var every: TimeInterval {
+        guard hooks.ephemeral, let text = hooks.argument("AppUpdateEvery"), let seconds = TimeInterval(text), seconds > 0 else {
+            return AppUpdatePolicy.interval
+        }
+        return seconds
     }
 
     /// The menu item's title: names the release once one is known.
@@ -80,7 +99,8 @@ final class AppUpdater {
 
     // MARK: - Launch
 
-    /// At launch: tidy what an earlier update left, then look when it is time.
+    /// At launch: tidy what an earlier update left, say once that one
+    /// worked, look when it is time, and from then on once an hour.
     func start() {
         log.notice("launched: Hive.app \(self.running, privacy: .public) (pid \(ProcessInfo.processInfo.processIdentifier, privacy: .public))")
         if let app {
@@ -88,11 +108,38 @@ final class AppUpdater {
                 log.notice("app update: removed \(removed.lastPathComponent, privacy: .public)")
             }
         }
-        guard policy.due(now: Date()) else {
-            log.notice("app update: no look now (\(self.automatic ? "looked in the last day" : "turned off", privacy: .public))")
-            return
+        if let from = hooks.stored("AppUpdatedFrom") as? String, !from.isEmpty {
+            hooks.store("", "AppUpdatedFrom")
+            if let line = AppUpdatePolicy.updatedLine(from: from, running: running) {
+                log.notice("app update: updated from \(from, privacy: .public)")
+                lineWaiting = line
+            }
         }
-        Task { await look(asked: false) }
+        if policy.due(now: Date()) {
+            Task { await look(asked: false) }
+        } else {
+            log.notice("app update: no look now (\(self.automatic ? "looked in the last hour" : "turned off", privacy: .public))")
+        }
+        tick()
+    }
+
+    /// The look while the app runs: it wakes when the next one is due (at
+    /// most every ten minutes, so a Mac that slept or a setting turned back
+    /// on is heard soon) and looks when `AppUpdatePolicy.due` says so.
+    private func tick() {
+        ticking?.cancel()
+        ticking = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let wait = max(self.policy.wait(now: Date()), 1)
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                if Task.isCancelled { return }
+                if !self.busy, self.policy.due(now: Date()) {
+                    self.log.notice("app update: the hourly look")
+                    await self.look(asked: false)
+                }
+            }
+        }
     }
 
     /// The first console page is up: a line found before it is shown now.
@@ -139,38 +186,79 @@ final class AppUpdater {
 
     private func say(_ line: String) {
         log.notice("app update: said \(line, privacy: .public)")
-        hooks.say(line, "Update…") { [weak self] in self?.confirm() }
+        if newerKnown {
+            hooks.say(line, AppUpdatePolicy.button) { [weak self] in self?.confirm() }
+        } else {
+            // "Hive.app is now on X": news without a button.
+            hooks.say(line, nil, nil)
+        }
     }
 
     // MARK: - Menu
 
-    /// Hive > Update Hive.app…: the owner's yes for a known release, or a
-    /// look first.
+    /// Hive > Update and Restart Hive.app…: the owner's yes for a known
+    /// release, or a look first.
     func menuChosen() {
         guard !busy else { return }
         if newerKnown { confirm() } else { Task { await look(asked: true) } }
     }
 
     private func confirm() {
-        guard let release, !busy else { return }
-        guard let app else {
+        guard let release, !busy, !confirming else { return }
+        guard app != nil else {
             hooks.tell("Hive.app cannot update itself here", AppUpdate.Failure.notABundle.words)
             return
         }
+        confirming = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let alert = await self.confirmAlert(release)
+            self.confirming = false
+            self.log.notice("app update: asked \(alert.messageText, privacy: .public) \(alert.informativeText, privacy: .public)")
+            let go: @MainActor (NSApplication.ModalResponse) -> Void = { [weak self] response in
+                guard response == .alertFirstButtonReturn, let self else { return }
+                Task { await self.install(release) }
+            }
+            if let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+                alert.beginSheetModal(for: window) { go($0) }
+                self.shown?(alert, window)
+            } else {
+                go(alert.runModal())
+            }
+        }
+    }
+
+    /// A test run's stand-in for the owner's yes at a chosen moment
+    /// (`-Commands "N:updatenow"`): installs the release the last look found.
+    func installForTest() {
+        guard hooks.ephemeral, let release, newerKnown else {
+            log.error("test hook: no newer app to install")
+            return
+        }
+        log.notice("test hook: Update Hive.app")
+        Task { await install(release) }
+    }
+
+    private var confirming = false
+    /// The dialog is up (a test run's snapshot of it, AppDelegate).
+    var shown: ((NSAlert, NSWindow) -> Void)?
+
+    /// The dialog for `release`, with what the console says is in progress.
+    func confirmAlert(_ release: AppUpdate.Release) async -> NSAlert {
+        let console = hooks.console()
+        var work = AppUpdateWork(console: console.kind)
+        if let url = console.url {
+            let read = await AppUpdateWork.read(console: url)
+            work.sessions = read.sessions
+            work.runs = read.runs
+        }
+        let words = AppUpdatePolicy.confirm(release, running: running, work: work)
         let alert = NSAlert()
-        alert.messageText = "Update Hive.app to \(release.version)?"
-        alert.informativeText = "This is \(running). Hive downloads Hive.dmg of \(release.tag), checks it against that release's SHA256SUMS and checks that the app inside is signed as this one is, puts it in place of \(app.path) and opens it again. The console keeps its work; the window comes back where it was."
-        alert.addButton(withTitle: "Update and Relaunch")
-        alert.addButton(withTitle: "Not Now")
-        let go: @MainActor (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            Task { await self.install(release) }
-        }
-        if let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
-            alert.beginSheetModal(for: window) { go($0) }
-        } else {
-            go(alert.runModal())
-        }
+        alert.messageText = words.title
+        alert.informativeText = words.lines.joined(separator: "\n\n")
+        alert.addButton(withTitle: words.action)
+        alert.addButton(withTitle: words.dismiss)
+        return alert
     }
 
     // MARK: - Installing
@@ -200,9 +288,11 @@ final class AppUpdater {
     private func relaunch(_ app: URL) {
         let pid = ProcessInfo.processInfo.processIdentifier
         let command: [String]
+        // The new app says once that it is now on its version.
+        hooks.store(running, "AppUpdatedFrom")
         if hooks.ephemeral {
             command = [app.appendingPathComponent("Contents/MacOS/\(Bundle.main.executableURL?.lastPathComponent ?? "Hive")").path]
-                + CommandLine.arguments.dropFirst()
+                + CommandLine.arguments.dropFirst() + ["-AppUpdatedFrom", running]
         } else {
             command = ["/usr/bin/open", app.path]
         }

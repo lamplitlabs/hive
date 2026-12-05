@@ -131,7 +131,7 @@ import Testing
         #expect(found.tag == "v0.3.0")
         #expect(found.version == "0.3.0")
         #expect(found.image.path.hasSuffix("download/v0.3.0/Hive.dmg"))
-        #expect(AppUpdatePolicy.menuTitle(found, running: "0.2.0") == "Update Hive.app…")
+        #expect(AppUpdatePolicy.menuTitle(found, running: "0.2.0") == "Update and Restart Hive.app…")
         #expect(AppUpdatePolicy.menuTitle(found, running: "0.3.0") == "Check for Hive.app Update…", "equal: nothing to offer")
         #expect(AppUpdatePolicy.menuTitle(found, running: "0.4.0") == "Check for Hive.app Update…", "older: nothing to offer")
         #expect(AppUpdatePolicy.menuTitle(nil, running: "0.2.0") == "Check for Hive.app Update…")
@@ -169,18 +169,110 @@ import Testing
     @Test func theLineIsSaidOncePerReleaseAndNotWhenOff() {
         let release = AppUpdate.Release(tag: "v0.3.0", image: URL(fileURLWithPath: "/x"), digest: "")
         let fresh = AppUpdatePolicy(enabled: true, lastCheck: nil, announced: nil)
-        #expect(fresh.line(release, running: "0.2.0") == "Hive.app 0.3.0 is out (this is 0.2.0).")
+        #expect(fresh.line(release, running: "0.2.0") == "Hive.app 0.3.0 is available; this one is 0.2.0.")
         #expect(AppUpdatePolicy(enabled: true, lastCheck: nil, announced: "v0.3.0").line(release, running: "0.2.0") == nil, "said already")
         #expect(AppUpdatePolicy(enabled: true, lastCheck: nil, announced: "v0.2.5").line(release, running: "0.2.0") != nil, "a newer release is said again")
         #expect(AppUpdatePolicy(enabled: false, lastCheck: nil, announced: nil).line(release, running: "0.2.0") == nil)
         #expect(fresh.line(release, running: "0.3.0") == nil)
+    }
 
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        #expect(fresh.due(now: now))
-        #expect(!AppUpdatePolicy(enabled: false, lastCheck: nil, announced: nil).due(now: now), "the setting turns the check off")
-        #expect(!AppUpdatePolicy(enabled: true, lastCheck: now.addingTimeInterval(-3600), announced: nil).due(now: now))
-        #expect(AppUpdatePolicy(enabled: true, lastCheck: now.addingTimeInterval(-25 * 3600), announced: nil).due(now: now))
-        #expect(AppUpdatePolicy(enabled: true, lastCheck: now.addingTimeInterval(3600), announced: nil).due(now: now), "a clock set back is due")
+    // MARK: - When it looks: at launch and once an hour, as hive does
+
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    func policy(lastCheck: Date?, enabled: Bool = true) -> AppUpdatePolicy {
+        AppUpdatePolicy(enabled: enabled, lastCheck: lastCheck, announced: nil)
+    }
+
+    @Test func theLookIsHourly() {
+        #expect(AppUpdatePolicy.interval == 3600, "hive's own CHECK_HOURS is 1")
+    }
+
+    @Test func aLookIsDueAtLaunch() {
+        #expect(policy(lastCheck: nil).due(now: now), "never looked: look at launch")
+        #expect(policy(lastCheck: nil).wait(now: now) == 0)
+    }
+
+    @Test func aLookIsDueAfterAnHour() {
+        #expect(policy(lastCheck: now.addingTimeInterval(-3600)).due(now: now))
+        #expect(policy(lastCheck: now.addingTimeInterval(-3601)).due(now: now))
+        #expect(policy(lastCheck: now.addingTimeInterval(-25 * 3600)).due(now: now))
+        #expect(policy(lastCheck: now.addingTimeInterval(3600)).due(now: now), "a clock set back is due")
+        #expect(policy(lastCheck: now.addingTimeInterval(-3600)).wait(now: now) == 0)
+    }
+
+    @Test func aLookIsNotDueInsideTheHour() {
+        #expect(!policy(lastCheck: now).due(now: now))
+        #expect(!policy(lastCheck: now.addingTimeInterval(-60)).due(now: now))
+        #expect(!policy(lastCheck: now.addingTimeInterval(-3599)).due(now: now))
+        // The app wakes when the next look is due, at most ten minutes on.
+        #expect(policy(lastCheck: now.addingTimeInterval(-3300)).wait(now: now) == 300)
+        #expect(policy(lastCheck: now.addingTimeInterval(-60)).wait(now: now) == AppUpdatePolicy.recheck)
+    }
+
+    @Test func theLookIsOffWhenAppUpdateCheckIsOff() {
+        #expect(!policy(lastCheck: nil, enabled: false).due(now: now), "not even at launch")
+        #expect(!policy(lastCheck: now.addingTimeInterval(-3600), enabled: false).due(now: now))
+        #expect(!policy(lastCheck: now.addingTimeInterval(-25 * 3600), enabled: false).due(now: now))
+        // It still wakes now and then, so turning the setting on is heard.
+        #expect(policy(lastCheck: nil, enabled: false).wait(now: now) == AppUpdatePolicy.recheck)
+    }
+
+    @Test func aTestRunMayLookMoreOften() {
+        let quick = AppUpdatePolicy(enabled: true, lastCheck: now.addingTimeInterval(-5), announced: nil, every: 5)
+        #expect(quick.due(now: now))
+        #expect(!AppUpdatePolicy(enabled: true, lastCheck: now.addingTimeInterval(-4), announced: nil, every: 5).due(now: now))
+        #expect(AppUpdatePolicy(enabled: true, lastCheck: nil, announced: nil, every: 0).every == AppUpdatePolicy.interval)
+    }
+
+    // MARK: - The console's words
+
+    let release = AppUpdate.Release(tag: "v0.3.0", image: URL(fileURLWithPath: "/x"), digest: "")
+
+    @Test func theMenuAndTheButtonUseTheConsolesWords() {
+        #expect(AppUpdatePolicy.menuTitle(release, running: "0.2.0") == "Update and Restart Hive.app…")
+        #expect(AppUpdatePolicy.menuTitle(release, running: "0.3.0") == "Check for Hive.app Update…")
+        #expect(AppUpdatePolicy.button == "Update and restart")
+        let words = AppUpdatePolicy.confirm(release, running: "0.2.0", work: AppUpdateWork(console: .app, sessions: 0, runs: 0))
+        #expect(words.title == "Update Hive.app to 0.3.0 and restart?")
+        #expect(words.action == "Update and restart")
+        #expect(words.dismiss == "Not now")
+    }
+
+    @Test func theNewAppSaysOnceThatItIsNowOnItsVersion() {
+        #expect(AppUpdatePolicy.updatedLine(from: "0.2.0", running: "0.3.0") == "Hive.app is now on 0.3.0.")
+        #expect(AppUpdatePolicy.updatedLine(from: "0.3.0", running: "0.3.0") == nil, "not updated")
+        #expect(AppUpdatePolicy.updatedLine(from: nil, running: "0.3.0") == nil)
+        #expect(AppUpdatePolicy.updatedLine(from: "", running: "0.3.0") == nil)
+    }
+
+    @Test func theDialogSaysWhatHappensToSessionsInProgress() {
+        let two = AppUpdatePolicy.confirm(release, running: "0.2.0", work: AppUpdateWork(console: .app, sessions: 2, runs: 1))
+        #expect(two.lines.first == "First Hive downloads Hive.dmg of v0.3.0, checks it against the release's SHA256SUMS and checks that the app inside is signed as this one is (0.2.0). Everything keeps running meanwhile.")
+        #expect(two.lines[1] == "Then Hive.app restarts on it, and the console it started restarts with it. 2 sessions are in progress: each is put on hold and carries on by itself afterwards.")
+        #expect(two.lines[2] == "1 run in progress is not touched: runs belong to the runner, which Hive.app neither starts nor stops.")
+        let one = AppUpdatePolicy.confirm(release, running: "0.2.0", work: AppUpdateWork(console: .app, sessions: 1))
+        #expect(one.lines[1].hasSuffix("1 session is in progress: each is put on hold and carries on by itself afterwards."))
+        #expect(one.lines[2] == "Runs are not touched: they belong to the runner, which Hive.app neither starts nor stops.")
+        let none = AppUpdatePolicy.confirm(release, running: "0.2.0", work: AppUpdateWork(console: .app, sessions: 0))
+        #expect(none.lines[1].hasSuffix("No session is in progress right now; one that starts meanwhile is put on hold and carries on by itself afterwards."))
+        let unknown = AppUpdatePolicy.confirm(release, running: "0.2.0", work: AppUpdateWork(console: .app))
+        #expect(unknown.lines[1].hasSuffix("A session in progress is put on hold and carries on by itself afterwards."))
+    }
+
+    @Test func aConsoleTheAppDidNotStartKeepsRunning() {
+        let service = AppUpdatePolicy.confirm(release, running: "0.2.0", work: AppUpdateWork(console: .service, sessions: 3))
+        #expect(service.lines[1] == "Then Hive.app restarts on it. The console is the hive.hub service's and keeps running, so sessions in progress go on without a pause.")
+        let terminal = AppUpdatePolicy.confirm(release, running: "0.2.0", work: AppUpdateWork(console: .elsewhere))
+        #expect(terminal.lines[1].contains("was not started by the app"))
+        #expect(!terminal.lines.joined().contains("put on hold"), "nothing is put on hold that keeps running")
+    }
+
+    @Test func workInProgressIsReadAsTheConsoleCountsIt() {
+        let chat = Data(#"{"conversations":[{"status":"running"},{"status":"idle"},{"status":"running"},{"status":"waiting"}],"tasks":[]}"#.utf8)
+        #expect(AppUpdateWork.sessions(chat: chat) == 2)
+        #expect(AppUpdateWork.sessions(chat: Data("{}".utf8)) == nil)
+        #expect(AppUpdateWork.runs(runner: Data(#"{"jobs":{"running":3,"queued":1}}"#.utf8)) == 3)
+        #expect(AppUpdateWork.runs(runner: Data("not json".utf8)) == nil)
     }
 
     // MARK: - Installing

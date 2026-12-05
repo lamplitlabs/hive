@@ -518,6 +518,19 @@ The app carries the `hive` and the `hive-hand` of its own release, under
 ([First launch](mac-app.md#first-launch)), the same program the installer
 would bring, and `hive update` keeps it current from then on.
 
+**How the app keeps itself current.** Hive.app looks for a newer app on its
+own, apart from hive: at launch and once an hour while it runs, the same
+timing as hive's look, it reads the latest release's `SHA256SUMS` and
+compares the `Hive.dmg` release with its own version. A newer one is said
+once, in the console's words (*Hive.app 0.2.0 is available*, **Update and
+restart**), and installs only on the owner's yes, after a dialog that says
+what happens to the work in progress: sessions of a console the app started
+are put on hold and carried on by themselves under the new app's console; a
+service's console and the runner's runs are not touched.
+**Hive > Check for App Updates Automatically** turns the look off. The
+details, and what the install checks, are in [Keeping the app
+current](mac-app.md#keeping-the-app-current).
+
 **What the job does.** The job `app` of `release.yml` runs on GitHub's
 `macos-26` runner, after the four `build` jobs. It takes the four macOS
 archives that run just made and calls one script:
@@ -1052,7 +1065,9 @@ again. A read that fails is tried again ten minutes later. The look is one
 GET of that document with no account: it carries the user agent
 `hive-update` and nothing of you, the machine or your projects, downloads
 no archive and installs nothing. A console with no runner beside it -
-Hive.app's own, or a `hive hub` in a terminal - looks all the same.
+Hive.app's own, or a `hive hub` in a terminal - looks all the same. Hive.app
+looks for a newer app of its own on the same timing, at launch and once an
+hour ([The Mac app](#the-mac-app)).
 
 **Turning it off.** `hive settings set update.latest_url off` (or an
 emptied field in **Settings → This machine → Updates**) stops the look:
