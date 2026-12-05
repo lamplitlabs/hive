@@ -65,7 +65,7 @@ use crate::additions::{
 };
 use crate::code_deliveries::code_delivery_positive_int;
 use crate::httpx::{Request, ResponseWriter};
-use crate::server::{Handler, write_error, write_json};
+use crate::server::{Handler, write_error, write_json_etag};
 use anyhow::Result;
 use hive_tasks::STATUSES;
 use rusqlite::types::Value as SqlValue;
@@ -139,7 +139,7 @@ impl Handler {
             before: cursor,
         };
         match self.task_list_page(r, &ask) {
-            Ok(page) => write_json(w, 200, page),
+            Ok(page) => write_json_etag(w, r, page),
             Err(e) => addition_failure(w, e.to_string()),
         }
     }
