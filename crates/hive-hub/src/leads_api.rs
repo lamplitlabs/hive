@@ -52,11 +52,23 @@ impl Handler {
         };
         // Gaps are a per-project reading; a hub serving every project asks
         // for one with ?project=.
-        let suggestions = if project.is_empty() || project == hive_store::COMMONS_SLUG {
+        let mut suggestions = if project.is_empty() || project == hive_store::COMMONS_SLUG {
             Vec::new()
         } else {
             hive_runner::lead_roles::missing_leads(store, &project, &store.now())
         };
+        // The seats every project gets (`lead.default_roles`) that the
+        // runner's next pass fills here: said as on their way, not suggested.
+        let pending = if project.is_empty() {
+            Vec::new()
+        } else {
+            hive_runner::lead_roles::pending_default_seats(store, &project, "daemon").0
+        };
+        suggestions.retain(|g| !pending.iter().any(|r| r.name == g.role));
+        let defaults_pending: Vec<serde_json::Value> = pending
+            .iter()
+            .map(|r| json!({"role": r.name, "title": r.title, "every": r.every}))
+            .collect();
         write_json(
             w,
             200,
@@ -64,6 +76,7 @@ impl Handler {
                 "project": project,
                 "leads": list,
                 "suggestions": suggestions,
+                "defaults_pending": defaults_pending,
                 "roles": roles(store, &project),
             }),
         );
@@ -161,6 +174,9 @@ impl Handler {
 /// The roles the project can seat: the built-in ones and the project's
 /// `role` records, each with its `source` (`builtin` or `store`).
 fn roles(store: &hive_store::Store, project: &str) -> Vec<serde_json::Value> {
+    // `default`: every project gets a lead for the role without being asked
+    // (`lead.default_roles`); the Leads panel marks those seats.
+    let defaults = leads::default_roles(store);
     leads::roles(store, project)
         .iter()
         .map(|r| {
@@ -170,6 +186,7 @@ fn roles(store: &hive_store::Store, project: &str) -> Vec<serde_json::Value> {
                 "about": r.about,
                 "every": r.every,
                 "source": r.source,
+                "default": defaults.contains(&r.name),
             })
         })
         .collect()
@@ -191,6 +208,15 @@ mod tests {
         assert_eq!(v["leads"].as_array().unwrap().len(), 0);
         assert_eq!(v["roles"].as_array().unwrap().len(), 13);
         assert!(v["suggestions"].is_array());
+        // A project nobody seated a lead on: the two default seats are on
+        // their way, in the setting's order.
+        let pending: Vec<&str> = v["defaults_pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(pending, ["RSI lead", "Test lead"]);
 
         let (code, v) = call(
             "POST",
@@ -278,6 +304,19 @@ mod tests {
         assert_eq!(roles[13]["role"], "content");
         assert_eq!(roles[13]["title"], "Content lead");
         assert_eq!(roles[13]["source"], "store");
+        // The roles every project gets are marked, as the setting ships.
+        let defaults: Vec<&str> = roles
+            .iter()
+            .filter(|r| r["default"] == true)
+            .map(|r| r["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(defaults, ["rsi", "tests"]);
+        assert!(
+            roles
+                .iter()
+                .any(|r| r["role"] == "quality" && r["title"] == "Code quality lead")
+        );
+        assert!(roles.iter().all(|r| r["role"] != "tidy"));
 
         let (code, _) = call("POST", "/api/v1/leads/LEAD-001/dance", "{}");
         assert_eq!(code, 404);

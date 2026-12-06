@@ -4682,13 +4682,21 @@ async function handle(req, res) {
     const live = new Set(
       leads.filter((l) => l.status !== "ended").map((l) => l.role),
     );
+    // The leads every project gets (roles marked `default`) that this
+    // project never had: the runner seats them on its next pass, so they
+    // are on their way and not suggested.
+    const had = new Set(leads.map((l) => l.role));
+    const defaults_pending = state.leads.roles
+      .filter((r) => r.default && !had.has(r.role))
+      .map((r) => ({ role: r.role, title: r.title, every: r.every }));
     const suggestions = (state.leads.suggestions[p] || []).filter(
-      (g) => !live.has(g.role),
+      (g) => !live.has(g.role) && !defaults_pending.some((r) => r.role === g.role),
     );
     return send(res, 200, {
       project: p,
       leads,
       suggestions,
+      defaults_pending,
       roles: state.leads.roles,
     });
   }

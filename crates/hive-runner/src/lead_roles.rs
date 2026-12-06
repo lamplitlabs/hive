@@ -2,7 +2,7 @@
 //! (`<slug>-lead`) owns the owner's tasks and messages; a role lead
 //! (`<slug>-lead-<role>`) owns one standing concern - the self-improvement
 //! loop, the guide docs, security, monitoring, the tests, dependencies,
-//! releases, performance, accessibility, issue triage, tidiness, developer
+//! releases, performance, accessibility, issue triage, code quality, developer
 //! experience, or a word of the owner's - and sits down on a cadence to look
 //! after it. Each sitting is one `lead` job whose source starts with
 //! `lead-role:`; the daemon leases it to the role's own agent, so its posts,
@@ -14,6 +14,12 @@
 //! the owner is away the security seat is the one the daemon fills itself
 //! (the one built-in role whose spec is `away_seatable`): a known
 //! vulnerability does not wait for a question.
+//!
+//! Some seats are not asked about at all: the roles `lead.default_roles`
+//! names (out of the box the RSI lead and the test lead) are seated on every
+//! project by the daemon's next pass, once, and said on the board
+//! (`seat_default_leads`). A seat of a built-in role hive renamed is carried
+//! over to the new word on the same pass (`carry_renamed_leads`).
 //!
 //! What each role looks at comes from the registry in `hive_tasks::leads`:
 //! the built-in specs, overlaid by the project's `role` records. A spec's
@@ -315,6 +321,14 @@ pub(crate) fn role_brief(s: &hive_store::Store, lead: &Lead, now: &str, max_jobs
             format!("at {}", lead.last_at)
         }
     );
+    if let Some((_, seated_as)) = leads::split_agent(&lead.agent)
+        && seated_as != role
+    {
+        let _ = write!(
+            b,
+            "This seat was the `{seated_as}` seat until hive renamed the role, and you kept its agent name: your earlier posts are on `hive board --project {slug} --area {seated_as}`, so read them before you post in area `{role}`.\n\n"
+        );
+    }
     if !lead.brief.trim().is_empty() {
         let _ = write!(
             b,
@@ -1374,7 +1388,7 @@ fn seat_unasked(s: &hive_store::Store, gap: &LeadGap, now: &str, actor: &str) ->
                 ),
                 format!(
                     "`{slug}` shows this: {why}.\n\n\
-The owner is away (`owner.presence = away`), so hive seated the **{title}** itself instead of asking: {id}, agent `{agent}`, a sitting every {every}. A known vulnerability is Tier 0 work that should not wait for a question nobody is there to answer; every other seat still waits for you.\n\n\
+The owner is away (`owner.presence = away`), so hive seated the **{title}** itself instead of asking: {id}, agent `{agent}`, a sitting every {every}. A known vulnerability is Tier 0 work that should not wait for a question nobody is there to answer; the other seats hive suggests still wait for you.\n\n\
 Undo it: `hive lead end {id}` - hive never seats a role the project has had a lead for again. With the owner present hive asks first; `hive settings set lead.suggest_days 0` stops lead suggestions for good.",
                     why = gap.why,
                     title = gap.title,
@@ -1461,6 +1475,247 @@ Seat it by hand: `{command}`.",
     lines
 }
 
+/// Carries the project's seat of a built-in role hive renamed (the tidy-up
+/// seat is the code quality seat now) over to the role's new word, once:
+/// the lead keeps its id, its agent, its cadence and its sittings. Returns
+/// the daemon's log lines.
+pub(crate) fn carry_renamed_leads(s: &hive_store::Store, slug: &str, actor: &str) -> Vec<String> {
+    match leads::carry_renamed(s, slug, actor) {
+        Ok(carried) => carried
+            .iter()
+            .map(|l| {
+                format!(
+                    "lead {} of {slug} is the {} now (role {}): hive renamed the role it was seated under; agent {}, its cadence and its sittings stay",
+                    l.id,
+                    l.title,
+                    l.role,
+                    l.agent
+                )
+            })
+            .collect(),
+        Err(e) => vec![format!(
+            "leads of {slug}: a renamed seat was not carried over: {}",
+            crate::run::err_message(&e)
+        )],
+    }
+}
+
+/// The default seats the daemon's next pass fills for `slug`, in the
+/// order of `lead.default_roles`, and the words of the setting that are no
+/// role of the project. A role the project has had a lead for - live,
+/// paused or ended, under this word or the word hive renamed it from - is
+/// never seated again, and neither is one whose thread the owner declined:
+/// both are the owner's word on that seat.
+pub fn pending_default_seats(
+    s: &hive_store::Store,
+    slug: &str,
+    actor: &str,
+) -> (Vec<leads::RoleSpec>, Vec<String>) {
+    let mut seats: Vec<leads::RoleSpec> = Vec::new();
+    let mut unknown = Vec::new();
+    if slug == hive_store::COMMONS_SLUG {
+        return (seats, unknown);
+    }
+    let Ok(conn) = s.conn() else {
+        return (seats, unknown);
+    };
+    for word in leads::default_roles(s) {
+        // A retired word in the setting means the role that took its place,
+        // unless the project's own records still define the old one.
+        let role = match leads::renamed_to(&word) {
+            Some(new) if leads::spec_of(s, slug, &word).is_none() => new.to_string(),
+            _ => word,
+        };
+        if seats.iter().any(|r| r.name == role) || unknown.contains(&role) {
+            continue;
+        }
+        let allowed = seat_unasked_allowed(&conn, slug, &role, actor)
+            && leads::RENAMED_ROLES
+                .iter()
+                .filter(|(_, new, _)| *new == role)
+                .all(|(old, _, _)| seat_unasked_allowed(&conn, slug, old, actor));
+        if !allowed {
+            continue;
+        }
+        match leads::spec_of(s, slug, &role) {
+            Some(spec) => seats.push(spec),
+            None => unknown.push(role),
+        }
+    }
+    (seats, unknown)
+}
+
+/// Seats the leads every project gets without being asked: the roles
+/// `lead.default_roles` names, out of the box the RSI lead and the test
+/// lead. The setting is the owner's standing yes, so nothing is asked and
+/// the owner's presence does not matter; each seat is said once on the
+/// board thread `lead/<role>` as a `result`, with how to undo it, and its
+/// first sitting is due at once. `pending_default_seats` says which seats
+/// those are. A word that is no role of the project is skipped with one log
+/// line a day. Returns the daemon's log lines.
+pub(crate) fn seat_default_leads(
+    s: &hive_store::Store,
+    slug: &str,
+    now: &str,
+    actor: &str,
+) -> Vec<String> {
+    let (seats, unknown) = pending_default_seats(s, slug, actor);
+    let mut lines = Vec::new();
+    for spec in &seats {
+        lines.extend(seat_default(s, slug, spec, now, actor));
+    }
+    if !unknown.is_empty()
+        && let Ok(conn) = s.conn()
+    {
+        // A typo in the setting is said once a day, not once a pass.
+        let key = format!("lead-default-unknown:{slug}");
+        let last = must_one(&conn, "SELECT value AS x FROM meta WHERE key = ?", &[&key]).str("x");
+        if last.is_empty() || last <= plus_hours(now, -24.0) {
+            let _ = conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![key, now],
+            );
+            lines.push(format!(
+                "lead.default_roles names {} and {slug} has no such role, so no lead was seated for it (hive lead roles --project {slug} lists the roles)",
+                unknown.join(", ")
+            ));
+        }
+    }
+    lines
+}
+
+/// Seats one default lead and says so on the board thread `lead/<role>`.
+/// A seat that could not be made is said there too, once: the `result`
+/// keeps the next pass from trying again.
+fn seat_default(
+    s: &hive_store::Store,
+    slug: &str,
+    spec: &leads::RoleSpec,
+    now: &str,
+    actor: &str,
+) -> Vec<String> {
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let role = spec.name.as_str();
+    let command = format!("hive lead add --project {slug} --role {role}");
+    let mut lines = Vec::new();
+    let seated = leads::add(
+        s,
+        leads::LeadInput {
+            project: slug.to_string(),
+            role: role.to_string(),
+            author: actor.to_string(),
+            ..Default::default()
+        },
+    );
+    let (summary, body) = match &seated {
+        Ok(lead) => {
+            if let Err(e) = ensure_role_lead(s, lead) {
+                lines.push(format!(
+                    "lead {} ({role}) for {slug}: {}",
+                    lead.id,
+                    crate::run::err_message(&e)
+                ));
+            }
+            // The seat is stamped with the clock as it reads now, a moment
+            // after this pass took its own reading: due by the pass's clock,
+            // so the pass that seats the lead also queues its first sitting.
+            let _ = conn.execute(
+                "UPDATE leads SET next_at = ?1 WHERE id = ?2 AND next_at > ?1",
+                rusqlite::params![now, lead.id],
+            );
+            (
+                trunc(
+                    &format!(
+                        "Seated the {} for {slug}: every project gets one",
+                        lead.title
+                    ),
+                    230,
+                ),
+                format!(
+                    "The **{title}** is seated on every project without being asked (`lead.default_roles`), so hive seated it for `{slug}`: {id}, agent `{agent}`, a sitting every {every}. It {about}.\n\n\
+Its first sitting is queued on this pass.\n\n\
+Undo it: `hive lead end {id}`, or **End** in the Leads panel of the project's Team & tools tab - hive never seats a role again that the project has had a lead for. `hive lead pause {id}` keeps the seat and stops its sittings. `hive settings set lead.default_roles none` stops default seats on every project.",
+                    title = lead.title,
+                    id = lead.id,
+                    agent = lead.agent,
+                    every = lead.every(),
+                    about = spec.about,
+                ),
+            )
+        }
+        Err(e) => {
+            let e = crate::run::err_message(e);
+            (
+                trunc(
+                    &format!("Could not seat the {} for {slug}: {e}", spec.title),
+                    230,
+                ),
+                format!(
+                    "The **{title}** is seated on every project without being asked (`lead.default_roles`), and hive could not seat it for `{slug}`: {e}\n\n\
+Seat it by hand: `{command}`.",
+                    title = spec.title,
+                ),
+            )
+        }
+    };
+    let post = match crate::board::create_post(
+        s,
+        now.to_string(),
+        crate::board::PostOpts {
+            kind: "result".into(),
+            project: slug.to_string(),
+            area: leads::BOARD_AREA.into(),
+            thread: role.to_string(),
+            summary,
+            body,
+            agent: crate::board::actor_agent(s, actor.to_string()),
+            resolution: if seated.is_ok() {
+                "proceeded"
+            } else {
+                "dropped"
+            }
+            .into(),
+            date: now.to_string(),
+            ..Default::default()
+        },
+    ) {
+        Ok(p) => p.str("id"),
+        Err(e) => {
+            lines.push(format!(
+                "default lead seat for {slug}: {role} not posted: {}",
+                crate::run::err_message(&e)
+            ));
+            String::new()
+        }
+    };
+    match seated {
+        Ok(lead) => {
+            event_at(
+                &conn,
+                now,
+                actor,
+                "lead.seated_default",
+                &lead.id,
+                json!({"project": slug, "role": role, "post": post, "agent": lead.agent, "title": lead.title}),
+            );
+            lines.push(format!(
+                "seated {} ({role}) for {slug}: the {} is seated on every project (lead.default_roles); agent {}, sits every {} ({post})",
+                lead.id,
+                lead.title,
+                lead.agent,
+                lead.every()
+            ));
+        }
+        Err(e) => lines.push(format!(
+            "could not seat the default {role} lead for {slug}: {} ({post})",
+            crate::run::err_message(&e)
+        )),
+    }
+    lines
+}
+
 /// Seats the lead the owner said yes to: every decided-yes question in the
 /// project's `lead` area whose body carries `lead-role: <slug> <role>` and
 /// that no pass has acted on yet. One look per decision (the `meta` key
@@ -1493,7 +1748,12 @@ pub(crate) fn seat_decided_leads(
         if &caps[1] != slug {
             continue;
         }
-        let role = caps[2].to_string();
+        // A question asked under a role word hive has renamed since (a yes
+        // to "seat a tidy-up lead") seats the role that took its place.
+        let role = match leads::renamed_to(&caps[2]) {
+            Some(new) if leads::spec_of(s, slug, &caps[2]).is_none() => new.to_string(),
+            _ => caps[2].to_string(),
+        };
         let remember = |note: &str| {
             let _ = conn.execute(
                 "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -2061,22 +2321,22 @@ Feed the blog of {slug}; {blocked_jobs} wait on the environment.
     }
 
     #[test]
-    fn the_check_and_the_environment_make_tests_tidy_and_dx_gaps() {
+    fn the_check_and_the_environment_make_tests_quality_and_dx_gaps() {
         let _serial = crate::test_helpers::serial();
         let s = new_store();
         new_bare_repo(&s);
         let now = s.now();
         let conn = s.conn().unwrap();
-        // A check without a linter is the tidy lead's gap, and no longer the
-        // tests lead's.
+        // A check without a linter is the code quality lead's gap, and no
+        // longer the tests lead's.
         conn.execute(
             "UPDATE projects SET verify_cmd = 'cargo test --workspace' WHERE slug = 'proj'",
             [],
         )
         .unwrap();
         let gaps = missing_leads(&s, "proj", &now);
-        assert_eq!(roles_of(&gaps), vec!["tidy"], "{gaps:?}");
-        assert!(why_of(&gaps, "tidy").contains("runs no linter or formatter"));
+        assert_eq!(roles_of(&gaps), vec!["quality"], "{gaps:?}");
+        assert!(why_of(&gaps, "quality").contains("runs no linter or formatter"));
         conn.execute(
             "UPDATE projects SET verify_cmd = 'cargo clippy -- -D warnings && cargo test' WHERE slug = 'proj'",
             [],
@@ -2440,6 +2700,42 @@ Feed the blog of {slug}; {blocked_jobs} wait on the environment.
     }
 
     #[test]
+    fn a_yes_to_an_old_tidy_up_question_seats_the_code_quality_lead() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        let now = s.now();
+        // The question as the daemon asked it before the role was renamed.
+        let asked = crate::hygiene::post_daemon_owner_question(
+            &s,
+            crate::hygiene::DaemonQuestionAsk {
+                project: "proj".into(),
+                ask_kind: ASK_KIND.into(),
+                area: leads::BOARD_AREA.into(),
+                thread: "tidy".into(),
+                summary: "Seat a tidy-up lead for proj? the check runs no linter".into(),
+                body: format!(
+                    "Yes: seat it.\nNo: leave it.\nRecommended: Yes\n\n{DECISION_MARKER} proj tidy\n"
+                ),
+                actor: "daemon".into(),
+                now: now.clone(),
+            },
+        )
+        .unwrap()
+        .expect("asked");
+        hive_board::jobs::decide(&s, &asked.str("id"), "yes", "", hive_store::HUMAN_AGENT).unwrap();
+        let lines = seat_decided_leads(&s, "proj", &now, "hive");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("seated LEAD-001 (quality) for proj on the owner's yes to "),
+            "{lines:?}"
+        );
+        let lead = leads::for_role(&s, "proj", "quality").unwrap().unwrap();
+        assert_eq!(lead.title, "Code quality lead");
+        assert_eq!(lead.agent, "proj-lead-quality");
+    }
+
+    #[test]
     fn github_repo_reads_every_spelling_of_a_github_remote() {
         for url in [
             "git@github.com:acme/app.git",
@@ -2644,5 +2940,369 @@ Feed the blog of {slug}; {blocked_jobs} wait on the environment.
             ]
         );
         assert!(leads::for_role(&s, "proj", "security").unwrap().is_none());
+    }
+
+    /// The roles with a live seat on `proj`, in the order they were seated.
+    fn live_roles(s: &hive_store::Store) -> Vec<String> {
+        let mut live: Vec<Lead> = leads::list(s, "proj", "")
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.status != "ended")
+            .collect();
+        live.sort_by(|a, b| a.id.cmp(&b.id));
+        live.into_iter().map(|l| l.role).collect()
+    }
+
+    #[test]
+    fn every_project_gets_an_rsi_lead_and_a_test_lead_unasked() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        let now = s.now();
+        // The test store turns default seats off; this is the setting as
+        // hive ships it.
+        set_setting(&s, "lead.default_roles", "rsi,tests");
+        // Nothing about the project asks for either seat: the loop is off
+        // and nothing has landed.
+        assert!(missing_leads(&s, "proj", &now).is_empty());
+        // Before the pass the two seats are pending, which the hub says.
+        let (pending, unknown) = pending_default_seats(&s, "proj", "daemon");
+        assert_eq!(
+            pending.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["RSI lead", "Test lead"]
+        );
+        assert!(unknown.is_empty());
+        let lines = seat_default_leads(&s, "proj", &now, "daemon");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(pending_default_seats(&s, "proj", "daemon").0.is_empty());
+        assert!(
+            lines[0].starts_with(
+                "seated LEAD-001 (rsi) for proj: the RSI lead is seated on every project (lead.default_roles); agent proj-lead-rsi, sits every 1d ("
+            ),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with(
+                "seated LEAD-002 (tests) for proj: the Test lead is seated on every project (lead.default_roles); agent proj-lead-tests, sits every 1d ("
+            ),
+            "{lines:?}"
+        );
+        assert_eq!(live_roles(&s), ["rsi", "tests"]);
+        for (role, agent) in [("rsi", "proj-lead-rsi"), ("tests", "proj-lead-tests")] {
+            let lead = leads::for_role(&s, "proj", role).unwrap().expect("seated");
+            assert_eq!(lead.created_by, "daemon");
+            assert_eq!(s.agent(agent).unwrap().unwrap().kind, "lead");
+        }
+        // Each seat is said once on the board, with how to undo it.
+        let posts = must_rows(
+            &s,
+            "SELECT kind, area, thread, summary, body, resolution FROM posts WHERE project = 'proj' ORDER BY thread",
+            &[],
+        );
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert_eq!(
+            (
+                posts[0].str("kind"),
+                posts[0].str("area"),
+                posts[0].str("thread"),
+                posts[0].str("resolution"),
+                posts[0].str("summary"),
+            ),
+            (
+                "result".to_string(),
+                "lead".to_string(),
+                "rsi".to_string(),
+                "proceeded".to_string(),
+                "Seated the RSI lead for proj: every project gets one".to_string(),
+            )
+        );
+        let body = posts[1].str("body");
+        for want in [
+            "The **Test lead** is seated on every project without being asked (`lead.default_roles`), so hive seated it for `proj`",
+            "LEAD-002, agent `proj-lead-tests`, a sitting every 1d",
+            "Undo it: `hive lead end LEAD-002`",
+            "`hive settings set lead.default_roles none` stops default seats on every project",
+        ] {
+            assert!(body.contains(want), "{want:?} not in {body}");
+        }
+        assert_eq!(
+            must_rows(
+                &s,
+                "SELECT subject FROM events WHERE action = 'lead.seated_default' ORDER BY seq",
+                &[]
+            )
+            .iter()
+            .map(|r| r.str("subject"))
+            .collect::<Vec<_>>(),
+            ["LEAD-001", "LEAD-002"]
+        );
+        // The seats are due at once: the same pass queues their first sittings.
+        let queued = tend_role_leads(&s, "proj", &now, "daemon");
+        assert_eq!(queued.len(), 2, "{queued:?}");
+        // The next pass seats nothing and says nothing.
+        assert!(seat_default_leads(&s, "proj", &plus_hours(&now, 1.0), "daemon").is_empty());
+        assert_eq!(leads::list(&s, "proj", "").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_default_seat_is_due_by_the_clock_of_the_pass_that_seats_it() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        set_setting(&s, "lead.default_roles", "tests");
+        // A real pass reads its clock once, before it seats anything; the
+        // seat is stamped a moment later. It is still due on that pass.
+        let pass_began = plus_hours(&s.now(), -0.01);
+        assert_eq!(
+            seat_default_leads(&s, "proj", &pass_began, "daemon").len(),
+            1
+        );
+        assert_eq!(
+            leads::for_role(&s, "proj", "tests")
+                .unwrap()
+                .unwrap()
+                .next_at,
+            pass_began
+        );
+        let queued = tend_role_leads(&s, "proj", &pass_began, "daemon");
+        assert_eq!(queued.len(), 1, "{queued:?}");
+    }
+
+    #[test]
+    fn a_default_seat_the_owner_ended_or_declined_is_not_seated_again() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        let now = s.now();
+        set_setting(&s, "lead.default_roles", "rsi,tests");
+        // The daemon asked about a test lead once, and the owner declined.
+        crate::board::create_post(
+            &s,
+            now.clone(),
+            crate::board::PostOpts {
+                kind: "question".into(),
+                project: "proj".into(),
+                area: leads::BOARD_AREA.into(),
+                thread: "tests".into(),
+                summary: "Seat a test lead for proj?".into(),
+                body: "Yes: seat it.\nNo: leave it.\nRecommended: Yes".into(),
+                agent: crate::board::actor_agent(&s, "daemon".to_string()),
+                date: now.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        hive_board::threads::resolve_thread(
+            &s,
+            hive_board::threads::ResolveInput {
+                project: "proj".into(),
+                key: "lead/tests".into(),
+                resolution: "declined".into(),
+                summary: "no test lead here".into(),
+                body: String::new(),
+                agent: hive_store::HUMAN_AGENT.into(),
+                session: String::new(),
+            },
+        )
+        .unwrap();
+        let lines = seat_default_leads(&s, "proj", &now, "daemon");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(live_roles(&s), ["rsi"]);
+        // The owner ends the RSI lead: an ended seat is the owner's no.
+        let rsi = leads::for_role(&s, "proj", "rsi").unwrap().unwrap();
+        leads::end(&s, &rsi.id, "not on this project", hive_store::HUMAN_AGENT).unwrap();
+        let later = plus_hours(&now, 2.0);
+        assert!(seat_default_leads(&s, "proj", &later, "daemon").is_empty());
+        assert!(live_roles(&s).is_empty());
+        // A tidy-up seat the owner ended before the rename is a no to the
+        // code quality seat that took its place.
+        let s = new_store();
+        new_bare_repo(&s);
+        let now = s.now();
+        set_setting(&s, "lead.default_roles", "quality");
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO leads (id, project, role, agent, title, every_minutes, status, next_at, created_by, created_at, updated_at)
+                 VALUES ('LEAD-001', 'proj', 'tidy', 'proj-lead-tidy', 'Tidy-up lead', 10080, 'ended', ?, 'human', ?, ?)",
+                rusqlite::params![now, now, now],
+            )
+            .unwrap();
+        assert!(seat_default_leads(&s, "proj", &now, "daemon").is_empty());
+        assert!(live_roles(&s).is_empty());
+        // A paused seat is a live seat: nothing is added beside it.
+        let s = new_store();
+        new_bare_repo(&s);
+        set_setting(&s, "lead.default_roles", "tests");
+        let lead = seat(&s, "tests");
+        leads::pause(&s, &lead.id, "quiet week", hive_store::HUMAN_AGENT).unwrap();
+        assert!(seat_default_leads(&s, "proj", &s.now(), "daemon").is_empty());
+        assert_eq!(leads::list(&s, "proj", "").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn default_seats_follow_the_setting() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        let now = s.now();
+        // Off: no project gets a lead by itself.
+        set_setting(&s, "lead.default_roles", "none");
+        assert!(seat_default_leads(&s, "proj", &now, "daemon").is_empty());
+        assert!(live_roles(&s).is_empty());
+        // The owner's own list, a retired word and a word that is no role:
+        // `tidy` means the code quality seat, `nope` is said once a day.
+        set_setting(&s, "lead.default_roles", "tidy,nope,quality,docs");
+        let lines = seat_default_leads(&s, "proj", &now, "daemon");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines[0].starts_with("seated LEAD-001 (quality) for proj"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("seated LEAD-002 (docs) for proj"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines[2],
+            "lead.default_roles names nope and proj has no such role, so no lead was seated for it (hive lead roles --project proj lists the roles)"
+        );
+        assert_eq!(live_roles(&s), ["quality", "docs"]);
+        assert!(seat_default_leads(&s, "proj", &plus_hours(&now, 1.0), "daemon").is_empty());
+        let next_day = seat_default_leads(&s, "proj", &plus_hours(&now, 25.0), "daemon");
+        assert_eq!(next_day.len(), 1, "{next_day:?}");
+        assert!(next_day[0].contains("names nope"), "{next_day:?}");
+        // The shared board is no project: it gets no lead.
+        set_setting(&s, "lead.default_roles", "rsi");
+        assert!(seat_default_leads(&s, hive_store::COMMONS_SLUG, &now, "daemon").is_empty());
+    }
+
+    #[test]
+    fn a_daemon_pass_seats_the_default_leads_and_runs_their_first_sittings() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        crate::test_helpers::new_repo(&s);
+        crate::test_helpers::join(&s, "aurora");
+        s.set_setting(hive_store::HUMAN_AGENT, "minutes_per_job", "1")
+            .unwrap();
+        set_setting(&s, "lead.default_roles", "tests");
+        let out = crate::test_helpers::OutBuf::new();
+        let result = crate::daemon::daemon(
+            &hive_bus::CancellationToken::new(),
+            &s,
+            crate::daemon::DaemonOpts {
+                max_loops: 1,
+                interval: 1,
+                worker_cmd: "sh -c 'echo SUMMARY: used the command, it works'".into(),
+                out: Some(out.writer()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(result, "done", "daemon log:\n{}", out.string());
+        assert!(
+            out.string().contains(
+                "seated LEAD-001 (tests) for proj: the Test lead is seated on every project"
+            ),
+            "{}",
+            out.string()
+        );
+        let jobs = must_rows(
+            &s,
+            "SELECT status, lease_agent, source FROM jobs WHERE kind = 'lead'",
+            &[],
+        );
+        assert_eq!(jobs.len(), 1, "lead jobs: {jobs:?}\n{}", out.string());
+        assert!(
+            jobs[0].str("status") == "done"
+                && jobs[0].str("lease_agent") == "proj-lead-tests"
+                && jobs[0].str("source").starts_with("lead-role:proj:tests:"),
+            "sitting: {:?}\n{}",
+            jobs[0],
+            out.string()
+        );
+    }
+
+    #[test]
+    fn a_tidy_seat_becomes_the_code_quality_seat_and_keeps_sitting() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        let now = s.now();
+        // A seat as a store made before the rename holds it, with its agent.
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO leads (id, project, role, agent, title, brief, every_minutes, status, next_at, runs, created_by, created_at, updated_at)
+                 VALUES ('LEAD-001', 'proj', 'tidy', 'proj-lead-tidy', 'Tidy-up lead', '', 10080, 'active', ?, 5, 'human', ?, ?)",
+                rusqlite::params![now, now, now],
+            )
+            .unwrap();
+        hive_board::join_agent(
+            &s,
+            hive_board::JoinInput {
+                name: "proj-lead-tidy".into(),
+                kind: crate::lead::LEAD_KIND.into(),
+                runner: hive_store::HARNESS_RUNNER.into(),
+                display: "proj tidy-up lead".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let lines = carry_renamed_leads(&s, "proj", "daemon");
+        assert_eq!(
+            lines,
+            vec![
+                "lead LEAD-001 of proj is the Code quality lead now (role quality): hive renamed the role it was seated under; agent proj-lead-tidy, its cadence and its sittings stay"
+                    .to_string()
+            ]
+        );
+        assert!(carry_renamed_leads(&s, "proj", "daemon").is_empty());
+        let lead = leads::for_role(&s, "proj", "quality")
+            .unwrap()
+            .expect("carried");
+        assert_eq!((lead.id.as_str(), lead.runs), ("LEAD-001", 5));
+        assert_eq!(
+            s.agent("proj-lead-tidy").unwrap().unwrap().display,
+            "proj code quality lead"
+        );
+        // It is no gap any more, and no second seat is made beside it.
+        set_setting(&s, "lead.default_roles", "quality");
+        assert!(seat_default_leads(&s, "proj", &now, "daemon").is_empty());
+        // Its next sitting is the code quality brief, run by the same agent,
+        // and tells it where its earlier posts are.
+        let queued = tend_role_leads(&s, "proj", &now, "daemon");
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        assert!(
+            queued[0].contains("for proj-lead-tidy: Code quality lead: quality sitting for proj"),
+            "{queued:?}"
+        );
+        let jobs = must_rows(
+            &s,
+            "SELECT source, brief FROM jobs WHERE kind = 'lead'",
+            &[],
+        );
+        assert!(
+            jobs[0].str("source").starts_with("lead-role:proj:quality:"),
+            "{jobs:?}"
+        );
+        let brief = jobs[0].str("brief");
+        for want in [
+            "You are the Code quality lead of project `proj` - agent `proj-lead-tidy`",
+            "This seat was the `tidy` seat until hive renamed the role",
+            "`hive board --project proj --area tidy`",
+            "## Your concern: code quality (",
+            "1. Review before you change anything",
+        ] {
+            assert!(brief.contains(want), "{want:?} not in the brief");
+        }
+        assert_eq!(
+            role_lead_of_job(
+                &s,
+                &must_rows(&s, "SELECT * FROM jobs WHERE kind = 'lead'", &[])[0]
+            )
+            .unwrap()
+            .id,
+            "LEAD-001"
+        );
     }
 }

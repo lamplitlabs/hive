@@ -192,6 +192,8 @@ const LOOP = [
   "schedule.red",
   "lead.run",
   "lead.seated",
+  "lead.seated_default",
+  "lead.renamed",
   "task.followup",
   "task.lead",
   "task.nudged",

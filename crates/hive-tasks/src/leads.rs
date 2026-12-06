@@ -1,7 +1,7 @@
 //! Role leads: besides the one lead every project has, the owner can seat a
 //! lead per concern - RSI, guide docs, security, monitoring, tests,
 //! dependencies, releases, performance, accessibility, issue triage,
-//! tidiness, developer experience, or a word of their own - each with a
+//! code quality, developer experience, or a word of their own - each with a
 //! standing brief and a cadence. The daemon queues a
 //! lead job for a role lead when it is due; the job runs as the role's own
 //! agent (`<slug>-lead-<role>`), so its posts, runs and memory carry its
@@ -186,7 +186,7 @@ pub const BUILTIN_ROLES: &[Role] = &[
         // the worker's model.
         model_class: "worker",
         section: "## Your concern: the self-improvement loop (level {level}: {reason})\n\n\
-1. Read the loop as it stands: `hive evolve status --project {slug}`, `hive evolve report --project {slug}` (the last 7 days: research, ballots, plans, experiments, landings), `hive ballot --project {slug}`, and `docs/evolution/archive.md` in the clone (summaries only, never the whole file).\n\
+1. Read the loop as it stands: `hive evolve status --project {slug}`, `hive evolve report --project {slug}` (the last 7 days: research, ballots, plans, experiments, landings), `hive ballot --project {slug}`, and `docs/evolution/archive.md` in the clone (summaries only, never the whole file). When the level is not D the loop is not running yet: fix what an agent can (a fixture that does not score, a baseline job that failed), tell the owner the one step `hive evolve status` names as theirs - once: skip it when a post on `hive board --project {slug} --area rsi` already says it, and record it there as a `finding` when you send it - and leave points 2 to 5 until the loop runs.\n\
 2. Judge the selection pressure, not the throughput: kept rows whose scores are flat mean the fixtures measure hygiene, not behaviour. When that is so, add ONE fixture that measures something the product does for its users (`hive evolve fixture list --project {slug}`, `hive help evolve`), landed with its baseline re-measured; one new fixture per sitting.\n\
 3. Clear what stalls the loop: cards below quorum nobody votes on (vote on the eligible ones yourself with evidence from the clone), blocked jobs whose cause has cleared (`hive job list --project {slug} --status blocked`), stale `evolve/*` branches with no job (`hive evolve status` names them), a baseline older than the fixtures.\n\
 4. Leave the experiment lane alone: the daemon runs one cycle at a time; you do not start a cycle, edit the constitution or the evaluators' tolerances (Tier 2), or touch another agent's worktree.\n\
@@ -241,15 +241,17 @@ pub const BUILTIN_ROLES: &[Role] = &[
     Role {
         name: "tests",
         title: "Test lead",
-        about: "keeps the tests worth trusting: what is untested, what is flaky, what is slow, and that the check proves what a change claims",
+        about: "tests the system the way its users use it and keeps the test suite worth trusting: what is untested, flaky or slow, and that the check proves what a change claims",
         every: "1d",
         away_seatable: false,
         model_class: "",
         section: "## Your concern: the tests ({verify_text}; {failed_verifies} landings failed the check in the last {window_days} days)\n\n\
 1. The check is the contract: `hive env show --project {slug}` names the verify command, and the runner runs it before every commit lands. A project without one gets one from you: the smallest script in the repo that runs the project's own tests, landed first; pointing `hive init --verify` at it is the owner's, so put the exact command in your one message.\n\
-2. Flaky tests are bugs: `hive job list --project {slug} --status failed` and the landings that failed the check (`hive status`) name them. A test that fails and passes on the same code gets fixed now, or a job with the failing output in its brief; never deleted, never retried into green.\n\
-3. Coverage where it matters: what changed since your last sitting (`git log --since=<last sitting> --stat` in the clone) and which of it no test touches. Write the test that would have caught the last bug the board or the failed jobs show; a reproducing test with its fix is a Tier 0 job. One good test per sitting beats a sweep.\n\
-4. Keep the check fast enough to run on every commit: the slowest tests, tests that hit the network or the clock, fixtures that could be shared. Time the check when you start and when you finish, and say in your summary whether it moved.\n\n",
+2. Test the system, not only its tests: build it and use it the way its user does - the command, the page, the API, the install - along one path per sitting that no test walks (the README's promises and `hive goal --project {slug}` name the paths that matter). What breaks is a `finding` with the exact steps and the output, and a failing test that reproduces it: with its fix when the fix is small, as a job with the reproduction in its brief when it is not.\n\
+3. Flaky tests are bugs: `hive job list --project {slug} --status failed` and the landings that failed the check (`hive status`) name them. A test that fails and passes on the same code gets fixed now, or a job with the failing output in its brief; never deleted, never retried into green.\n\
+4. Judge the suite as a whole, once it is green: which layer is thin (unit, integration, end to end), which module has no test that would fail if it broke (the ecosystem's coverage tool when it is installed - `cargo llvm-cov`, `c8`, `coverage.py`, `go test -cover` - otherwise what changed since your last sitting, `git log --since=<last sitting> --stat` in the clone, against the test files), which tests assert nothing or mock away the thing they test. Write the test that would have caught the last bug the board or the failed jobs show; a reproducing test with its fix is a Tier 0 job. One good test per sitting beats a sweep.\n\
+5. Keep the check fast enough to run on every commit: the slowest tests, tests that hit the network or the clock, fixtures that could be shared. Time the check when you start and when you finish, and say in your summary whether it moved.\n\
+6. Say where testing stands, in your summary and as a `finding` on thread `tests/state` when it moved: what you used and what broke, what is covered now that was not, what is still untested and why that matters to a user.\n\n",
         gaps: &[GapRule::NoVerifyOrFailed],
     },
     Role {
@@ -283,15 +285,18 @@ pub const BUILTIN_ROLES: &[Role] = &[
     Role {
         name: "perf",
         title: "Performance lead",
-        about: "measures what users wait for - startup, the hot paths, the size of what ships - keeps the benchmarks honest and catches regressions",
+        about: "reviews the algorithms on the paths users wait for, measures them, reports what to change in words the owner can read, and puts a better algorithm - a new one when none fits - to the vote before it is built",
         every: "1w",
         away_seatable: false,
         model_class: "",
         section: "## Your concern: performance ({benches_text})\n\n\
 1. Measure before you touch: the project's benchmarks when it has them (`cargo bench`, `npm run bench`, `go test -bench .`, `pytest --benchmark-only`), otherwise the startup, the request or the build a user waits for. Run it three times, keep the median, and write the numbers in your summary and on your board thread so the next sitting can compare.\n\
 2. A project without one measurement gets one from you: a benchmark or a timed smoke script in the repo that prints one number, landed first, then `hive schedule add --project {slug} --title \"Benchmark\" --every 1w --kind check --script <repo-relative path>` so a regression shows as a red check.\n\
-3. Regressions are bugs: a number a fifth worse than your last sitting's with no reason in `git log` is a Tier 0 job with both measurements in its brief.\n\
-4. Improve only with a measurement on both sides and the project's checks green, and never trade correctness or a readable function for a microsecond nobody waits for. Sizes count too: the binary, the bundle, the image, the dependency tree.\n\n",
+3. Review the algorithms, not only the numbers: for the two or three paths the measurements or the code name as hot (the request, the loop over every row, the query inside a loop, the build step), read the code and write down what it does now - the algorithm and its data structure, its cost as the input grows (O(n), O(n log n), O(n^2), the queries or allocations per item), the work it repeats or does and throws away - and what would do the same job for less: another algorithm or data structure, an index, a cache with a rule for when it goes stale, a batch in place of a loop, work moved off the path. When nothing known fits the problem, design one: say the idea, why it gives the same answers (the invariant, the edge cases) and what it costs.\n\
+4. Write the report so the owner can read it without the code: as the body of a `finding` on thread `perf/report-<YYYY-MM-DD>` (`hive post finding --project {slug} --area perf --thread report-<YYYY-MM-DD> --summary \"...\" --body-file F`; the hub's board shows it, table and all), with a copy kept as `performance-report.md` in `$HIVE_ARTIFACTS` when that folder is set. Open with three lines - what users wait for, the slowest thing you measured, the one change you would make first - then a table with one row per path, `Path | What it does now | Measured (median of 3) | Cost as input grows | Proposed change | Expected gain | Risk`, then one short part per proposal in plain words: the algorithm today, the algorithm proposed, a small worked example, how the gain will be measured. No term without its meaning, every number with its unit and the command that produced it.\n\
+5. Ask for the vote before a change of algorithm is built: one `suggestion` per proposal (`hive post suggestion --project {slug} --area perf --thread <topic> --summary \"...\" --body-file F`) whose body explains it as the report does and ends in the card, on one line: `Class: product; File: <the one file>; Variable: <the algorithm changed>; Hypothesis: <what gets faster and by how much, with the answers unchanged>; Tier: 0|1; Signal: check:<a command that fails today and passes with the change, such as a test that holds the path to a time or a count budget>`. `hive ballot --project {slug}` lists the open cards: vote on the other agents' performance cards with your measurements as the evidence. A card the fleet votes eligible is planned into a job by the daemon and built by a worker; a card of yours that is voted eligible and still has no job at your next sitting (`hive queue --project {slug}` lists the cards and their state; one whose `Signal:` names no check that fails today, or no evidence that exists at HEAD, is listed and never planned) is yours to finish - post what it lacks as an `opinion` on its thread, or build it in this sitting under a claim on its thread (`hive post claim --project {slug} --area perf --thread <topic> --claim-hours 4 --summary \"...\"`), measured on both sides.\n\
+6. Regressions are bugs: a number a fifth worse than your last sitting's with no reason in `git log` is a Tier 0 job with both measurements in its brief.\n\
+7. Improve only with a measurement on both sides and the project's checks green, and never trade correctness or a readable function for a microsecond nobody waits for. Sizes count too: the binary, the bundle, the image, the dependency tree. A fix that keeps the algorithm (a missing index, a call hoisted out of a loop) needs no vote: make it now, with both numbers in the commit message.\n\n",
         gaps: &[GapRule::BenchesUnscheduled],
     },
     Role {
@@ -323,17 +328,19 @@ pub const BUILTIN_ROLES: &[Role] = &[
         gaps: &[],
     },
     Role {
-        name: "tidy",
-        title: "Tidy-up lead",
-        about: "keeps the code easy to change: lint findings, dead code, duplicates, TODOs that aged, files that grew past their name",
+        name: "quality",
+        title: "Code quality lead",
+        about: "reviews the code the way a senior engineer would - design, readability, duplication, error handling, dead code, lint - reports where it stands and improves it one coherent change at a time",
         every: "1w",
         away_seatable: false,
         model_class: "",
-        section: "## Your concern: code health ({linter_text})\n\n\
-1. Run the linters and formatters the ecosystem has with everything on (`cargo clippy --all-targets -- -W clippy::pedantic`, `eslint`, `ruff check --select ALL`, `golangci-lint`, `rubocop`) and read the findings as a reviewer would: fix the ones that make the code harder to change, in small commits proved by the project's checks; a rule the repository disagrees with is a `finding`, not an allow on every file.\n\
-2. The dead and the duplicate: functions nothing calls (`cargo udeps`, `knip`, `vulture`, `deadcode`), copies of one helper, files past a thousand lines that two concerns share, `TODO` and `FIXME` older than a quarter - each either done now or a job with the plan.\n\
-3. Names and structure as the repository's own conventions state them (the README, `CONTRIBUTING`, the ADRs): a module that grew past its name, an error that is a string, a test that tests nothing. Never a sweep that touches every file; one coherent tidy-up per sitting, readable as one change.\n\
-4. A check without a linter gets one from you: the ecosystem's formatter and linter wired into the verify script with the existing findings fixed first, so the check is green the day it lands - then ask the owner in your one message to point `hive init --verify` at it.\n\n",
+        section: "## Your concern: code quality ({linter_text})\n\n\
+1. Review before you change anything: read what changed since your last sitting (`git log --since=<last sitting> --stat` in the clone) and the two or three modules it touched most, the way a senior engineer reviews a pull request - does each function do one thing, does each module keep to its name, are errors handled or swallowed (an error that is a string, a result nobody reads), is the same logic written twice, would a newcomer follow it, do the tests pin the behaviour or the implementation. Judge by the repository's own conventions (the README, `CONTRIBUTING`, the ADRs), not by taste.\n\
+2. Run the linters and formatters the ecosystem has with everything on (`cargo clippy --all-targets -- -W clippy::pedantic`, `eslint`, `ruff check --select ALL`, `golangci-lint`, `rubocop`) and read the findings as a reviewer would: fix the ones that make the code harder to change, in small commits proved by the project's checks; a rule the repository disagrees with is a `finding`, not an allow on every file.\n\
+3. The dead and the duplicate: functions nothing calls (`cargo udeps`, `knip`, `vulture`, `deadcode`), copies of one helper, files past a thousand lines that two concerns share, `TODO` and `FIXME` older than a quarter - each either done now or a job with the plan.\n\
+4. Report where the code stands, so the owner can read it without the code: as the body of a `finding` on thread `quality/report-<YYYY-MM-DD>` (`hive post finding --project {slug} --area quality --thread report-<YYYY-MM-DD> --summary \"...\" --body-file F`; the hub's board shows it, table and all), with a copy kept as `code-quality-report.md` in `$HIVE_ARTIFACTS` when that folder is set. Open with three lines - the state of the code in a sentence, the worst thing you found, what you changed this sitting - then the score, `Design | Readability | Duplication | Error handling | Dead code and lint`, each out of 5 (5: you would change this code without fear; 3: it works and it slows every change; 1: nobody dares touch it) with the fact that set it and the last report's score beside it, so the owner sees what moved - a score is never rounded up to be kind; then a table, worst first and ten rows at most, `Area | Finding | What it costs | Fix | Size (now, a job, the owner)`, each row with its file and line; then the numbers the next sitting can compare: lint findings, files past a thousand lines, `TODO` and `FIXME`, functions nothing calls.\n\
+5. Improve it: the fix that makes the code easiest to change is made now, in small commits proved by the project's checks - one coherent improvement per sitting, readable as one change, never a sweep that touches every file; the next ones are jobs with the plan in their brief; a change of design (a module split, a new boundary, a public interface) is a `suggestion` for the vote with its `File:` and `Signal:` lines, not yours to make alone.\n\
+6. A check without a linter gets one from you: the ecosystem's formatter and linter wired into the verify script with the existing findings fixed first, so the check is green the day it lands - then ask the owner in your one message to point `hive init --verify` at it.\n\n",
         gaps: &[GapRule::VerifyWithoutLinter],
     },
     Role {
@@ -388,6 +395,90 @@ pub fn roles(s: &hive_store::Store, project: &str) -> Vec<RoleSpec> {
 /// The role of that name for the project, built in or from a record.
 pub fn spec_of(s: &hive_store::Store, project: &str, role: &str) -> Option<RoleSpec> {
     roles(s, project).into_iter().find(|r| r.name == role)
+}
+
+/// Built-in role words hive no longer seats: the old word, the word that
+/// took its place, and the title the old built-in gave its leads. A seat
+/// under the old word is carried over by `carry_renamed`.
+pub const RENAMED_ROLES: &[(&str, &str, &str)] = &[("tidy", "quality", "Tidy-up lead")];
+
+/// The word that took the place of a retired built-in role word.
+pub fn renamed_to(role: &str) -> Option<&'static str> {
+    RENAMED_ROLES
+        .iter()
+        .find(|(old, _, _)| *old == role)
+        .map(|(_, new, _)| *new)
+}
+
+/// The roles every project gets a lead for without being asked
+/// (`lead.default_roles`), in the setting's order; empty for `none`.
+pub fn default_roles(s: &hive_store::Store) -> Vec<String> {
+    hive_store::default_lead_role_names(&s.setting("lead.default_roles", ""))
+}
+
+/// Carries the project's live seat of a renamed built-in role over to the
+/// role's new word. The lead keeps its id, its agent, its cadence, its
+/// standing brief and its sittings - the sources of the jobs it queued are
+/// rewritten, so they stay its history - and takes the new role word and,
+/// when it still carries the old built-in title, the new title. A project
+/// whose `role` records still define the old word keeps its seat as it is;
+/// so does one that already has a live lead under the new word. Returns the
+/// leads carried over.
+pub fn carry_renamed(s: &hive_store::Store, project: &str, author: &str) -> Result<Vec<Lead>> {
+    let mut out = Vec::new();
+    for (old, new, old_title) in RENAMED_ROLES {
+        let Some(lead) = for_role(s, project, old)? else {
+            continue;
+        };
+        if spec_of(s, project, old).is_some() || for_role(s, project, new)?.is_some() {
+            continue;
+        }
+        let Some(spec) = spec_of(s, project, new) else {
+            continue;
+        };
+        let title = if lead.title == *old_title {
+            spec.title.clone()
+        } else {
+            lead.title.clone()
+        };
+        let from = format!("{SOURCE_PREFIX}{project}:{old}:");
+        let to = format!("{SOURCE_PREFIX}{project}:{new}:");
+        let now = s.now();
+        let tx = s.begin()?;
+        tx.execute(
+            "UPDATE leads SET role = ?, title = ?, updated_at = ? WHERE id = ?",
+            params![new, title, now, lead.id],
+        )?;
+        // Equality on the prefix, not LIKE: a slug may hold `_` or `%`.
+        let jobs = tx.execute(
+            "UPDATE jobs SET source = ? || substr(source, ?) WHERE substr(source, 1, ?) = ?",
+            params![to, from.len() as i64 + 1, from.len() as i64, from],
+        )?;
+        tx.execute(
+            "UPDATE agents SET display = ? WHERE name = ? AND display = ?",
+            params![
+                format!("{project} {}", title.to_lowercase()),
+                lead.agent,
+                format!("{project} {}", old_title.to_lowercase())
+            ],
+        )?;
+        tx.event(
+            author,
+            "lead.renamed",
+            &lead.id,
+            hive_store::Detail::json(json!({
+                "project": project,
+                "from": old,
+                "role": new,
+                "agent": lead.agent,
+                "title": title,
+                "jobs": jobs,
+            }))?,
+        )?;
+        tx.commit()?;
+        out.push(get(s, &lead.id)?);
+    }
+    Ok(out)
 }
 
 /// Record statuses that take a role record out of the registry.
@@ -950,6 +1041,16 @@ fn scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<Lead> {
 pub fn add(s: &hive_store::Store, input: LeadInput) -> Result<Lead> {
     let role = check_role(&input.role)?;
     let known = spec_of(s, &input.project, &role);
+    if known.is_none()
+        && let Some(new) = renamed_to(&role)
+    {
+        return Err(self::input(
+            2,
+            format!("The {role} role is the {new} role now"),
+            "hive seats that concern under its new word; a lead seated under the old one was carried over",
+            format!("--role {new}"),
+        ));
+    }
     let title = {
         let t = clean(&input.title);
         if !t.is_empty() {
@@ -1447,6 +1548,18 @@ mod tests {
         );
         assert_eq!(spec_of(&s, "demo", "content"), None);
         assert_eq!(role_names(&s, "demo"), builtin_names());
+        // Code quality took the tidy-up seat's place in the list.
+        assert_eq!(
+            spec_of(&s, "demo", "quality").unwrap().title,
+            "Code quality lead"
+        );
+        assert_eq!(spec_of(&s, "demo", "tidy"), None);
+        for (old, new, _) in RENAMED_ROLES {
+            assert!(
+                builtin(old).is_none() && builtin(new).is_some(),
+                "{old} -> {new}"
+            );
+        }
     }
 
     fn put_role(
@@ -1866,5 +1979,205 @@ list: [a, 'b c', 2]\nnested:\n  one: 1\n  deep:\n    - x\n    - y\n---\nBody {sl
         assert_eq!(split_source("lead-idle:demo:x"), None);
         assert_eq!(split_agent("demo-lead-rsi"), Some(("demo", "rsi")));
         assert_eq!(split_agent("demo-lead"), None);
+    }
+
+    /// A seat as a store made before the rename holds it: role `tidy`, the
+    /// old built-in title, the old agent name.
+    fn seat_old_tidy(s: &hive_store::Store, title: &str) -> Lead {
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO leads (id, project, role, agent, title, brief, every_minutes, status, next_at, runs, created_by, created_at, updated_at)
+                 VALUES ('LEAD-001', 'demo', 'tidy', 'demo-lead-tidy', ?, '', 10080, 'active', ?, 5, 'human', ?, ?)",
+                params![title, s.now(), s.now(), s.now()],
+            )
+            .unwrap();
+        get(s, "LEAD-001").unwrap()
+    }
+
+    #[test]
+    fn the_tidy_seat_is_carried_over_to_code_quality() {
+        let s = store();
+        let old = seat_old_tidy(&s, "Tidy-up lead");
+        queue_sitting(&s, &old, "J-old");
+        // A sitting of another role is not this seat's history.
+        queue_sitting(&s, &seat(&s, "docs"), "J-docs");
+        assert_eq!(spec_of(&s, "demo", "tidy"), None, "the word is retired");
+        assert_eq!(renamed_to("tidy"), Some("quality"));
+        assert_eq!(renamed_to("quality"), None);
+
+        let carried = carry_renamed(&s, "demo", "daemon").unwrap();
+        assert_eq!(carried.len(), 1);
+        let l = &carried[0];
+        assert_eq!(
+            (l.id.as_str(), l.role.as_str(), l.title.as_str()),
+            ("LEAD-001", "quality", "Code quality lead")
+        );
+        // The same agent, cadence and count: its posts and memory keep their name.
+        assert_eq!(l.agent, "demo-lead-tidy");
+        assert_eq!((l.every_minutes, l.runs), (10080, 5));
+        assert_eq!(for_agent(&s, "demo-lead-tidy").unwrap().unwrap().id, l.id);
+        assert!(for_role(&s, "demo", "tidy").unwrap().is_none());
+        // Its sittings came with it, and only its own.
+        let sittings = jobs(&s, l).unwrap();
+        assert_eq!(
+            sittings.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(),
+            ["J-old"]
+        );
+        let source = |id: &str| -> String {
+            s.conn()
+                .unwrap()
+                .query_row("SELECT source FROM jobs WHERE id = ?", [id], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(source("J-old"), "lead-role:demo:quality:20260101T000000Z");
+        assert_eq!(source("J-docs"), "lead-role:demo:docs:20260101T000000Z");
+        let events: i64 = s
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE action = 'lead.renamed' AND subject = 'LEAD-001'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(events, 1);
+        // Once carried, a second pass finds nothing to do.
+        assert!(carry_renamed(&s, "demo", "daemon").unwrap().is_empty());
+        // The old word no longer seats; the refusal names the new one.
+        let err = add(
+            &s,
+            LeadInput {
+                project: "demo".into(),
+                role: "tidy".into(),
+                author: "owner".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("The tidy role is the quality role now"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_renamed_seat_keeps_a_title_the_owner_gave_it() {
+        let s = store();
+        seat_old_tidy(&s, "Cleanliness lead");
+        let carried = carry_renamed(&s, "demo", "daemon").unwrap();
+        assert_eq!(carried[0].role, "quality");
+        assert_eq!(carried[0].title, "Cleanliness lead");
+    }
+
+    #[test]
+    fn a_renamed_seat_stays_when_the_project_defines_the_old_word_or_seats_the_new() {
+        // A role record of the project's own named `tidy` is still a role.
+        let s = store();
+        seat_old_tidy(&s, "Tidy-up lead");
+        put_role(
+            &s,
+            "demo",
+            "tidy",
+            "store",
+            "active",
+            "---\ntitle: Tidy-up lead\n---\n## Your concern: tidiness\n\nKeep it tidy.\n",
+        );
+        assert!(spec_of(&s, "demo", "tidy").is_some());
+        assert!(carry_renamed(&s, "demo", "daemon").unwrap().is_empty());
+        assert_eq!(
+            for_role(&s, "demo", "tidy").unwrap().unwrap().id,
+            "LEAD-001"
+        );
+
+        // A live quality lead already owns the concern: two leads never share a role.
+        let s = store();
+        seat_old_tidy(&s, "Tidy-up lead");
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO leads (id, project, role, agent, title, every_minutes, status, next_at, created_by, created_at, updated_at)
+                 VALUES ('LEAD-002', 'demo', 'quality', 'demo-lead-quality', 'Code quality lead', 10080, 'active', ?, 'human', ?, ?)",
+                params![s.now(), s.now(), s.now()],
+            )
+            .unwrap();
+        assert!(carry_renamed(&s, "demo", "daemon").unwrap().is_empty());
+        assert_eq!(
+            for_role(&s, "demo", "tidy").unwrap().unwrap().id,
+            "LEAD-001"
+        );
+    }
+
+    #[test]
+    fn default_roles_follow_the_setting() {
+        let s = store();
+        assert_eq!(default_roles(&s), ["rsi", "tests"]);
+        s.set_setting("human", "lead.default_roles", "tests, quality")
+            .unwrap();
+        assert_eq!(default_roles(&s), ["tests", "quality"]);
+        s.set_setting("human", "lead.default_roles", "none")
+            .unwrap();
+        assert!(default_roles(&s).is_empty());
+    }
+
+    #[test]
+    fn the_briefs_say_what_each_lead_is_for() {
+        let section = |role: &str| builtin(role).unwrap().section;
+        // Code quality: review first, a readable report, then one improvement.
+        let q = section("quality");
+        assert!(q.starts_with("## Your concern: code quality ({linter_text})"));
+        for want in [
+            "1. Review before you change anything",
+            "the way a senior engineer reviews a pull request",
+            "as the body of a `finding` on thread `quality/report-<YYYY-MM-DD>`",
+            "a copy kept as `code-quality-report.md` in `$HIVE_ARTIFACTS`",
+            "`Design | Readability | Duplication | Error handling | Dead code and lint`, each out of 5",
+            "the last report's score beside it",
+            "`Area | Finding | What it costs | Fix | Size (now, a job, the owner)`",
+            "5. Improve it:",
+            "one coherent improvement per sitting",
+        ] {
+            assert!(q.contains(want), "quality lacks {want:?}");
+        }
+        // Tests: use the system, judge the suite, say where testing stands.
+        let t = section("tests");
+        for want in [
+            "2. Test the system, not only its tests",
+            "4. Judge the suite as a whole",
+            "which tests assert nothing or mock away the thing they test",
+            "6. Say where testing stands",
+        ] {
+            assert!(t.contains(want), "tests lacks {want:?}");
+        }
+        // Performance: review the algorithms, report, invent, ask for the vote, build.
+        let p = section("perf");
+        for want in [
+            "3. Review the algorithms, not only the numbers",
+            "When nothing known fits the problem, design one",
+            "as the body of a `finding` on thread `perf/report-<YYYY-MM-DD>`",
+            "a copy kept as `performance-report.md` in `$HIVE_ARTIFACTS`",
+            "`Path | What it does now | Measured (median of 3) | Cost as input grows | Proposed change | Expected gain | Risk`",
+            "5. Ask for the vote before a change of algorithm is built",
+            "hive post suggestion --project {slug} --area perf",
+            "Signal: check:<a command that fails today and passes with the change",
+            "or build it in this sitting under a claim on its thread",
+        ] {
+            assert!(p.contains(want), "perf lacks {want:?}");
+        }
+        // The numbered points of every rewritten section run 1..n with no gap.
+        for role in ["quality", "tests", "perf", "rsi"] {
+            let s = section(role);
+            let mut n = 0;
+            for line in s.lines() {
+                if let Some((head, _)) = line.split_once(". ")
+                    && let Ok(k) = head.parse::<usize>()
+                {
+                    n += 1;
+                    assert_eq!(k, n, "{role}: point {k} follows {}", n - 1);
+                }
+            }
+            assert!(n >= 5, "{role} has {n} points");
+        }
     }
 }

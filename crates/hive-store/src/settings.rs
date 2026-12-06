@@ -344,7 +344,7 @@ pub static DAEMON_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new
     }
 });
 pub static LEAD_SETTINGS: LazyLock<BTreeMap<String, String>> = LazyLock::new(
-    || map! {"lead.idle_hours"=>"6","lead.idle_max_jobs"=>"3","lead.stuck_thread_jobs"=>"3","lead.research_minutes"=>"60","lead.research_per_day"=>"12","lead.idle_factor"=>"3","lead.ballot_hours"=>"1","lead.ballot_cap"=>"10","plan.operating_layer_per_day"=>"3","plan.operating_layer_fill"=>"on","plan.loop_per_day"=>"1","schedule.min_minutes"=>"30","schedule.max_per_project"=>"10","schedule.script_timeout_minutes"=>"20","schedule.scripts_per_tick"=>"2","manifest.load"=>"on","lead.suggest_days"=>"30","toolkit.suggest_days"=>"30","goal.review_days"=>"7","goal.recheck_days"=>"14",},
+    || map! {"lead.idle_hours"=>"6","lead.idle_max_jobs"=>"3","lead.stuck_thread_jobs"=>"3","lead.research_minutes"=>"60","lead.research_per_day"=>"12","lead.idle_factor"=>"3","lead.ballot_hours"=>"1","lead.ballot_cap"=>"10","plan.operating_layer_per_day"=>"3","plan.operating_layer_fill"=>"on","plan.loop_per_day"=>"1","schedule.min_minutes"=>"30","schedule.max_per_project"=>"10","schedule.script_timeout_minutes"=>"20","schedule.scripts_per_tick"=>"2","manifest.load"=>"on","lead.suggest_days"=>"30","lead.default_roles"=>"rsi,tests","toolkit.suggest_days"=>"30","goal.review_days"=>"7","goal.recheck_days"=>"14",},
 );
 pub static LEAD_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|| {
     rules! {
@@ -365,6 +365,7 @@ pub static LEAD_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|
         "schedule.scripts_per_tick"=>("count",Some(1),[],None,"check and watch scripts the daemon runs at once, off its loop, the longest overdue first; the rest wait until one ends, and none starts while the machine is saturated"),
         "manifest.load"=>("choice",None,["on","off"],None,"on: the daemon reads each project's own Hive files, .hive/automations/<name>.yaml and .hive/hive.yaml on the default branch, and the SKILL.md folders beside them (.hive/skills, .claude/skills, .github/skills, .agents/skills) whenever a commit changes them: the schedules the files name are added, updated, paused and ended in the store (hive schedule list shows them with their origin), the skills join the hive skill registry under the project that keeps them and are offered to the agents of every project (a project's own skill of the same name wins there), and what a file gets wrong is a problem on the project board, never a stopped schedule; off: the files are left to the native harness, which still offers the skill folders to the model"),
         "lead.suggest_days"=>("count",Some(0),[],None,"days before the daemon asks the owner again to seat a role lead (`hive lead add`) for a concern of a project nobody owns - a self-improvement loop with no rsi lead, code landing without docs and no docs lead, a dependency manifest with no security lead, no check or watcher and no monitor lead; one question per project per pass, on the board thread lead/<role>; 0 turns the suggestions off"),
+        "lead.default_roles"=>("text",None,[],None,"the role leads every project gets without being asked, as role words separated by commas: the daemon seats each one (`hive lead add`) on its next pass over a project that never had a lead for that role, says so on the board thread lead/<role>, and queues its first sitting; a seat the owner ended, paused or declined is never seated again; a word that is no role of the project is skipped with a line in the log; none seats nothing"),
         "toolkit.suggest_days"=>("count",Some(0),[],None,"days before the daemon asks the owner again to connect a tool (an MCP server) or add a skill that a project's shape asks for and it does not have - a GitHub remote with no github tool, a UI with no browser, Postgres in the dependencies with no schema reader, migrations with no recipe for them (`hive toolkit` lists them); one question per project at a time, on the board thread toolkit/tool-<name> or toolkit/skill-<name>; 0 turns the suggestions off"),
         "goal.recheck_days"=>("count",Some(0),[],None,"days between the daemon's re-drafts of the project goal: a model side-call reads the README, the docs, recent commits, accepted ADRs, the board's goal readings, the tasks and the owner's words and drafts a goal; a draft that differs materially from the goal in force and from every dismissed draft is posted as a proposal on goal/amend that the owner takes with one yes in the console (the Sessions strip, Project > Overview) or `hive decide`, never set silently. A goal review verdict of drift, stale or reached, a newly accepted ADR or new owner direction re-drafts sooner; 0 turns the daemon's re-drafts off"),
         "goal.review_days"=>("count",Some(1),[],None,"days between the lead's readings of the project goal: `hive goal review` and the hub's goal panel score the last work against the goal from the store (what landed, what passed its checks, how much of it speaks to the goal's words, how the pace compares with the window before) and blend in the lead's latest reading (a finding on the board thread goal/review with a `Score: NN` line) when it is this recent; when none is, the lead's brief asks for one, and the lead may propose a new goal (an opinion on goal/amend whose first line is `goal: amend`) that the owner takes with one yes"),
@@ -397,7 +398,7 @@ pub static OWNER_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(
         "owner.computer_use"=>("choice",None,["off","ask","on"],None,"whether an agent in one of your conversations may look at and work your screen with the computer tool (ADR-048): off, the default, offers no such tool to any agent; ask shows you every screenshot, click and keystroke for approval before it happens, whatever the conversation's Auto says; on lets actions inside the apps you allowed for the project run without a prompt. Either way the tool exists only in a conversation you are in, for a project listed in owner.computer_use.allow, every action is recorded as a computer.action event, and hive stop or your own mouse and keyboard halt it. The two macOS permissions it needs go to a helper program on this Mac, not to one conversation, and you set that up yourself, also while this is off (in the console under Settings, Computer use, Set up): Hive's rules stop an agent's mistakes, not an agent that sets out to break the helper from its own shell, and the permissions stay granted, also while this is off, until you remove Hive Computer Use in System Settings"),
         "owner.computer_use.allow"=>("text",None,[],None,"the apps the computer tool may see and touch, per project, as project=bundle-id|bundle-id entries separated by commas or new lines: my-project=com.apple.Safari|com.apple.Notes. A project that is not listed gets no computer tool even while owner.computer_use is on; a screenshot shows only the windows of the listed apps and blanks the rest, and a click or keystroke is refused while another app is in front. No wildcard, and terminals, editors with a terminal of their own, Finder, Automator, Shortcuts, System Settings, Keychain Access and password managers are refused whatever you write; leave out any other app that can run a command or that holds secrets. Empty, the default, allows nothing"),
         "owner.name"=>("text",None,[],None,"what the console calls you: the owner row of the sidebar uses it; one line of at most 64 characters, trimmed; empty means the console says you"),
-        "owner.presence"=>("choice",None,["present","away"],None,"either way each project's lead decides the routine asks addressed to you (proposals, questions, findings, handoffs, suggestions) on your behalf with its best judgement, recorded as the lead's decision and never as yours - only hard stops wait for you: money (compute), destructive or irreversible acts, credentials, publication, Tier 2 decisions (ADRs), the constitution's protected sections and the kill switch; present: hive asks before it adds a tool, a skill or a lead seat; away: hive adds the toolkit a project's shape asks for on its own (a drafted skill, a tool that needs no secret) and says so on the board, and lead seats are not asked about (the hub's Leads gallery shows them)"),
+        "owner.presence"=>("choice",None,["present","away"],None,"either way each project's lead decides the routine asks addressed to you (proposals, questions, findings, handoffs, suggestions) on your behalf with its best judgement, recorded as the lead's decision and never as yours - only hard stops wait for you: money (compute), destructive or irreversible acts, credentials, publication, Tier 2 decisions (ADRs), the constitution's protected sections and the kill switch; present: hive asks before it adds a tool, a skill or a lead seat (the seats lead.default_roles names are made without asking, present or away); away: hive adds the toolkit a project's shape asks for on its own (a drafted skill, a tool that needs no secret) and says so on the board, and lead seats are not asked about (the hub's Leads gallery shows them)"),
     }
 });
 pub const NONE_WORDS: &[&str] = &["none", "off", "unlimited"];
@@ -756,6 +757,51 @@ fn hub_host_names(text: &str) -> Result<String> {
     Ok(names.join(", "))
 }
 
+/// `lead.default_roles` in its stored shape: the role words in the order
+/// given, once each, joined by commas; `none` for an empty list. A word has
+/// the shape of a role (`hive lead add --role`): 2 to 24 lowercase letters,
+/// digits and hyphens, starting with a letter. Whether a project knows the
+/// role is the daemon's to say, project by project: a `role` record can add
+/// one.
+fn default_lead_roles(text: &str) -> Result<String> {
+    let lower = text.to_ascii_lowercase();
+    if lower.is_empty() || NONE_WORDS.contains(&lower.as_str()) {
+        return Ok("none".into());
+    }
+    let mut roles: Vec<&str> = Vec::new();
+    for word in lower
+        .split([',', ' ', '\n', '\t'])
+        .filter(|w| !w.is_empty())
+    {
+        let shaped = (2..=24).contains(&word.len())
+            && word.starts_with(|c: char| c.is_ascii_lowercase())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && !word.contains("--")
+            && !word.ends_with('-')
+            && !word.split('-').any(|part| part == "lead");
+        if !shaped {
+            return Err(input_err(format!(
+                "lead.default_roles takes role words separated by commas, such as rsi,tests (hive lead roles --project SLUG lists them), or none; {} is not a role word",
+                py_repr(word)
+            )));
+        }
+        if !roles.contains(&word) {
+            roles.push(word);
+        }
+    }
+    Ok(roles.join(","))
+}
+
+/// The roles `lead.default_roles` names, in order; empty for `none`.
+pub fn default_lead_role_names(value: &str) -> Vec<String> {
+    match default_lead_roles(value.trim()) {
+        Ok(v) if v != "none" => v.split(',').map(str::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn validate_setting(name: &str, value: &str) -> Result<String> {
     if AUTOMATIC_SETTINGS.contains(&name) {
         return Err(input_err(format!(
@@ -883,6 +929,9 @@ pub fn validate_setting(name: &str, value: &str) -> Result<String> {
             ));
         }
         return Ok(url);
+    }
+    if name == "lead.default_roles" {
+        return default_lead_roles(text);
     }
     if name == "capacity" {
         let lower = text.to_ascii_lowercase();
@@ -2126,6 +2175,45 @@ mod go_settings_tests {
     }
 
     #[test]
+    fn default_lead_roles_are_role_words_or_none() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = set_job_empty();
+        let s = store("2026-09-08T10:00:00Z");
+        // Out of the box every project gets the loop's lead and the test lead.
+        assert_eq!(s.setting("lead.default_roles", ""), "rsi,tests");
+        assert_eq!(
+            default_lead_role_names(&s.setting("lead.default_roles", "")),
+            ["rsi", "tests"]
+        );
+        // Stored in one shape: lower case, once each, in the order given.
+        s.set_setting(
+            "human",
+            "lead.default_roles",
+            " Tests, quality  tests ,rsi ",
+        )
+        .unwrap();
+        assert_eq!(s.setting("lead.default_roles", ""), "tests,quality,rsi");
+        for off in ["none", "off", " None ", ""] {
+            s.set_setting("human", "lead.default_roles", off).unwrap();
+            assert_eq!(s.setting("lead.default_roles", ""), "none", "{off:?}");
+            assert!(default_lead_role_names(&s.setting("lead.default_roles", "")).is_empty());
+        }
+        for bad in ["x", "two_words", "-rsi", "tests,", "docs-lead", "a--b"] {
+            let got = s.set_setting("human", "lead.default_roles", bad);
+            if bad == "tests," {
+                // A trailing comma names no second role.
+                got.unwrap();
+                assert_eq!(s.setting("lead.default_roles", ""), "tests");
+                continue;
+            }
+            let err = got.unwrap_err().to_string();
+            assert!(err.contains("is not a role word"), "{bad:?}: {err}");
+        }
+        // A value written past the check reads as no default seat, not a panic.
+        assert!(default_lead_role_names("Not A Role!").is_empty());
+    }
+
+    #[test]
     fn lead_idle_settings() {
         let _serial = crate::test_helpers::serial();
         let _guard = set_job_empty();
@@ -2153,7 +2241,7 @@ mod go_settings_tests {
                 "goal.review_days",
                 "lead.ballot_cap",
                 "lead.ballot_hours",
-                "lead.idle_factor"
+                "lead.default_roles"
             ]
         );
         assert_eq!(s.setting("baseline.retry_hours", ""), "6");

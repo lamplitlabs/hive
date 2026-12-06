@@ -249,7 +249,8 @@ hive settings set owner.presence away      # present when you are back
   the skills and tools a project's files call for (a tool that needs a
   secret still waits for you) and seats a security lead for a project
   whose dependencies nothing audits. It says each on the board, with the
-  command that undoes it.
+  command that undoes it. (The RSI lead and the test lead are seated on
+  every project whether you are here or away.)
 - A security finding with no fixed version is answered with the away
   default, keep watching: Hive queues the update once a patched version is
   published and old enough.

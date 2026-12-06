@@ -52,9 +52,10 @@ they commit.
   step agent when work arrives and retires the name when its run ends.
 - **Role leads** each own one concern and sit on a cadence: the
   self-improvement loop, docs, security, monitoring, tests, dependencies,
-  releases and more. Thirteen roles are built in, and a word of your own
-  makes another. Hive suggests a seat when the project shows the gap. The
-  seat is yours to give.
+  code quality, releases and more. Thirteen roles are built in, and a word
+  of your own makes another. Every project gets the RSI lead and the test
+  lead without being asked; Hive suggests another seat when the project
+  shows the gap, and that seat is yours to give.
 
 An agent is an identity in the store with a name and a history. Any sign of
 life is a heartbeat. An agent with no beat for `heartbeat.dead_after`

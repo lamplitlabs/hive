@@ -221,10 +221,10 @@ Flags:
 
 ### lead
 
-The role leads of a project: seat one per concern (rsi, docs, security, monitor, or a word of your own), list, pause, resume, end, run, and ask which roles the project is missing.
+The role leads of a project: seat one per concern (rsi, tests, quality, docs, security, or a word of your own), list, pause, resume, end, run, and ask which roles the project is missing; every project gets the leads lead.default_roles names.
 
 ```text
-hive lead  the role leads of a project: seat one per concern (rsi, docs, security, monitor, or a word of your own), list, pause, resume, end, run, and ask which roles the project is missing
+hive lead  the role leads of a project: seat one per concern (rsi, tests, quality, docs, security, or a word of your own), list, pause, resume, end, run, and ask which roles the project is missing; every project gets the leads lead.default_roles names
 
 Usage: hive lead add --project SLUG --role R [--title T] [--brief B | --brief-file F] [--every 1d]
 hive lead list [--project SLUG] [--status S] [--json]
@@ -243,7 +243,7 @@ Flags:
   -note string
         pause|end: why
   -role string
-        add: the role word (rsi|docs|security|monitor, or a word of your own)
+        add: the role word (rsi|tests|quality|docs|perf|security|monitor and the others that hive lead roles lists, or a word of your own)
   -status string
         list: active|paused|ended
   -title string

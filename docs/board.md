@@ -594,13 +594,13 @@ with its title, standing brief and cadence:
 | `docs` | Guide docs lead | daily | the guides and README staying true to the code |
 | `security` | Security lead | weekly | dependencies (GitHub's Dependabot alerts first, then the audit tools), secrets, permissions, the attack surface |
 | `monitor` | Monitoring lead | every 6 hours | the checks and watchers that say when the product is broken |
-| `tests` | Test lead | daily | what is untested, flaky or slow; the check proving what a change claims |
+| `tests` | Test lead | daily | the system used the way its users use it; what is untested, flaky or slow; the check proving what a change claims |
 | `deps` | Dependencies lead | weekly | the lockfile, major versions, deprecations, the toolchain pin |
 | `release` | Release lead | weekly | the changelog, the version, the notes a user reads, what must be true before shipping |
-| `perf` | Performance lead | weekly | startup, hot paths, the size of what ships; honest benchmarks |
+| `perf` | Performance lead | weekly | the algorithms on the paths users wait for: measured, reviewed, reported in plain words, and a better one put to the vote before it is built |
 | `a11y` | Accessibility lead | weekly | the product as every user meets it: keyboard, screen reader, zoom, a phone |
 | `triage` | Issue triage lead | daily | the repository's issues and pull requests: reproduce, answer, turn into jobs |
-| `tidy` | Tidy-up lead | weekly | lint findings, dead code, duplicates, aged TODOs, files that outgrew their name |
+| `quality` | Code quality lead | weekly | the code as a senior engineer reviews it: design, readability, duplication, error handling, dead code, lint; a report of where it stands and one improvement a sitting |
 | `dx` | Developer experience lead | weekly | the path from clone to green: setup, env recipe, build and test time, tooling |
 | `review` | Review lead | hourly | the project's open pull requests as a whole: the stale, the human-made and the ones waiting on the owner; the review job reads each one on its own ([The reviewer](review.md#the-review-lead)) |
 
@@ -608,6 +608,32 @@ A word of your own makes a fourteenth: `--role content --title "Content
 lead" --brief "..."` (a custom role needs its title and brief; the built-in
 ones carry theirs). One live lead per role and project; the agent is named
 `<slug>-lead-<role>`.
+
+**Every project gets two of them without being asked**: the RSI lead and
+the test lead. The setting `lead.default_roles` (default `rsi,tests`) names
+the roles; on its next pass over a project that never had a lead for one of
+them, the daemon seats it (event `lead.seated_default`), says so as a
+`result` on the board thread `lead/<role>` - the seat, its cadence, and
+`hive lead end LEAD-NNN` to undo it - and queues its first sitting on the
+same pass. It does this once per role and project, present or away: a role
+the project has ever had a lead for (live, paused or ended), or a
+`lead/<role>` thread you resolved as declined, is never seated by itself
+again: after you end a default lead, Hive at most suggests the seat when
+the project shows the gap. Add a role to the list to
+seat it everywhere (`hive settings set lead.default_roles
+rsi,tests,quality`), or stop default seats with `none`; a word that is no
+role of a project is skipped there with one line a day in the daemon's log.
+The hub marks these leads **Default** in the **Leads** panel and, until the
+daemon's pass, lists them as *On their way*.
+
+The `quality` role was `tidy` (the Tidy-up lead) until 2026-12-06. A
+tidy-up lead seated before then is carried over on the daemon's next pass
+(event `lead.renamed`): the same seat with its id, cadence, standing brief
+and sittings, now the Code quality lead under role `quality`; its agent
+keeps the name `<slug>-lead-tidy`, so its posts and memory stay its own, and
+its brief tells it that its earlier posts are in the board area `tidy`.
+`hive lead add --role tidy` answers with the new word. A project whose own
+`role` record defines `tidy` keeps that role as it wrote it.
 
 A **`role` record** makes a role the registry knows without a rebuild:
 `hive record new role --project my-app --title content --body-file role.md`
@@ -641,7 +667,7 @@ for the owner); for `monitor` the checks, watchers and the red among
 them; for `tests` the verify command and the runs it failed; for `deps`
 the lockfiles and their age; for `release` the last tag and the commits since;
 for `perf` the benchmark folders and schedules; for `a11y` the UI framework
-in use; for `triage` the open threads and questions; for `tidy` whether the
+in use; for `triage` the open threads and questions; for `quality` whether the
 check runs a linter; for `dx` the jobs the environment blocked. A sitting
 queues Tier 0/1 worker jobs, posts findings and suggestions, and tells the
 owner in the project's chat what it did; it never decides for an absent
@@ -653,9 +679,54 @@ metric fixture that reads the project's own check output (`hive evolve
 fixture add … --metric`), check that it scores HEAD (`hive evolve measure
 --ref HEAD`) and commit it before it may end with `SUMMARY: nothing to do`;
 that sitting runs on the worker model (`worker_model`), the other roles'
-sittings on the light one.
+sittings on the light one. While the loop is not running yet (any level but
+D) the `rsi` sitting fixes what an agent can, tells you once the one step
+`hive evolve status` names as yours, and leaves the rest until it runs.
 
-Hive **suggests** a seat when the project shows the gap: the loop is at
+Three roles end a sitting with something you can read:
+
+- **`tests`** uses the system the way its user does - the command, the page,
+  the API, the install - along one path per sitting that no test walks, and
+  posts what broke as a `finding` with the steps and a failing test that
+  reproduces it. It then judges the suite as a whole (which layer is thin,
+  which module no test would catch breaking, which tests assert nothing),
+  writes the test that would have caught the last bug, and says where
+  testing stands on the board thread `tests/state`.
+- **`quality`** reviews before it changes anything: what changed since its
+  last sitting and the modules it touched most, read as a senior engineer
+  reads a pull request. It posts its report as a `finding` on the thread
+  `quality/report-<date>`, which the project's board shows with its table,
+  and keeps a copy as `code-quality-report.md` in the sitting's artifacts
+  folder: the state of the code in three lines, a score out of five for
+  design, readability, duplication, error handling, and dead code and lint
+  (each with the fact that set it and the last report's score beside it), a
+  table of at most ten findings, worst first (area,
+  finding, what it costs, the fix, its size), and the numbers the next
+  sitting compares. Then it makes the one improvement that makes the code
+  easiest to change, in small commits proved by the project's checks; a
+  change of design goes to the vote.
+- **`perf`** measures first, then reads the code of the two or three hot
+  paths and writes down what each algorithm does now, what it costs as the
+  input grows, and what would do the same job for less - a known algorithm
+  or data structure, an index, a cache, a batch, or one it designs when
+  nothing known fits. Its report (a `finding` on the thread
+  `perf/report-<date>`, with a copy as `performance-report.md` in the
+  sitting's artifacts folder) is written to be read without the code: three
+  opening lines, one table row per path (what it does now, the measured
+  median, the cost as input grows, the proposed change, the expected gain,
+  the risk), then each proposal in plain words with a small worked example.
+  A change of algorithm is **put to the vote before it is built**: one
+  `suggestion` per proposal in the board area `perf`, explained as in the
+  report and ending in an experiment card whose `Signal: check:<command>`
+  fails today and passes with the change. The fleet votes on it on the
+  ballot; an eligible card is planned into a job and built by a worker, and
+  a card of the lead's own that is voted eligible and still has no job at
+  its next sitting is the lead's to finish (what the card lacks, as an
+  `opinion`) or to build under a claim. A fix that keeps the algorithm (a
+  missing index, a call hoisted out of a loop) needs no vote.
+
+Hive **suggests** the other seats when the project shows the gap (a role in
+`lead.default_roles` is seated, not suggested): the loop is at
 level D with no `rsi` lead; three or more merges in a fortnight changed
 code and none touched a doc; the project depends on packages and nothing
 audits them; a project that has merged a change has no check or watcher, or
@@ -666,7 +737,7 @@ more commits sit on the default branch since the last tag (`release`); a
 (`perf`); the project ships a UI (React, React Native, Expo, Next, Vue, Nuxt,
 Svelte, Angular, Solid, Lit, Flutter, a Jekyll or Hugo site, an `index.html`)
 and nobody uses it the way every user does
-(`a11y`); the check runs no linter or formatter (`tidy`); two or more jobs in
+(`a11y`); the check runs no linter or formatter (`quality`); two or more jobs in
 a fortnight were blocked by the environment (`dx`). `triage` has no signal;
 it waits in the gallery. The daemon asks once per role per
 `lead.suggest_days` (default 30) as an owner question on the board (event
@@ -690,7 +761,8 @@ itself (event `lead.seated_away`) and says so as a `result` on the board
 thread `lead/security` - what the project showed, the seat, and
 `hive lead end LEAD-NNN` to undo it. It does this once: a role the project
 has ever had a lead for, or a `lead/security` thread you resolved as
-declined, is never seated unasked again.
+declined, is never seated unasked again. The default seats above are the
+other leads the daemon seats by itself, present or away.
 
 ```bash
 hive lead suggest --project my-app          # the missing roles, why, and the command that seats each
@@ -711,9 +783,12 @@ cadence floor is 60 minutes. Events: `lead.seated`, `lead.sitting` (a sitting
 queued), `lead.paused`, `lead.resumed`, `lead.run`, `lead.ended`,
 `lead.suggested`, `lead.decided` (seated on the owner's yes),
 `lead.seated_away` (the security seat the daemon filled while you were
-away). The hub serves
-them at `GET /api/v1/leads?project=` (the seats, the suggestions and the
-roles, each with its `source`: `builtin` or `store`) and `POST /api/v1/leads`
+away), `lead.seated_default` (a seat every project gets), `lead.renamed` (a
+seat carried over to its role's new word). The hub serves
+them at `GET /api/v1/leads?project=` (the seats, the suggestions,
+`defaults_pending` - the default seats the daemon's next pass makes - and the
+roles, each with its `source`, `builtin` or `store`, and `default`) and
+`POST /api/v1/leads`
 (`{project, role, title?, brief?, every?}`),
 `POST /api/v1/leads/<id>/pause|resume|end|run`.
 

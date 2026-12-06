@@ -53,6 +53,24 @@
       "created_by": "you",
       "created_at": "2026-08-20T09:00:00Z",
       "updated_at": "2026-08-29T09:00:00Z"
+    },
+    {
+      "id": "LEAD-004",
+      "project": "demo-app",
+      "role": "tests",
+      "agent": "demo-app-lead-tests",
+      "title": "Test lead",
+      "brief": "",
+      "every_minutes": 1440,
+      "status": "active",
+      "next_at": "2026-09-02T09:05:00Z",
+      "last_at": "2026-09-01T09:05:00Z",
+      "last_job": "JOB-0413",
+      "runs": 1,
+      "note": "",
+      "created_by": "daemon",
+      "created_at": "2026-09-01T09:05:00Z",
+      "updated_at": "2026-09-01T09:05:00Z"
     }
   ],
   "suggestions": {
@@ -87,11 +105,11 @@
     "hive": [
       {
         "project": "hive",
-        "role": "tidy",
-        "title": "Tidy-up lead",
-        "about": "keeps the code easy to change: lint findings, dead code, duplicates, TODOs that aged, files that grew past their name",
+        "role": "quality",
+        "title": "Code quality lead",
+        "about": "reviews the code the way a senior engineer would - design, readability, duplication, error handling, dead code, lint - reports where it stands and improves it one coherent change at a time",
         "why": "the check `cargo test --workspace` runs no linter or formatter",
-        "command": "hive lead add --project hive --role tidy"
+        "command": "hive lead add --project hive --role quality"
       }
     ]
   },
@@ -100,73 +118,85 @@
       "role": "rsi",
       "title": "RSI lead",
       "about": "keeps the self-improvement loop measured and moving: the evolution plan, the ballot, the experiment lane and the archive",
-      "every": "1d"
+      "every": "1d",
+      "default": true
     },
     {
       "role": "docs",
       "title": "Guide docs lead",
       "about": "keeps the guides and README true to what the code does, writing the pages a change left behind",
-      "every": "1d"
+      "every": "1d",
+      "default": false
     },
     {
       "role": "security",
       "title": "Security lead",
       "about": "watches dependencies, secrets, permissions and the attack surface, and queues the fixes",
-      "every": "1w"
+      "every": "1w",
+      "default": false
     },
     {
       "role": "monitor",
       "title": "Monitoring lead",
       "about": "keeps the checks and watchers that tell when the product is broken, and reads what they say",
-      "every": "6h"
+      "every": "6h",
+      "default": false
     },
     {
       "role": "tests",
       "title": "Test lead",
-      "about": "keeps the tests worth trusting: what is untested, what is flaky, what is slow, and that the check proves what a change claims",
-      "every": "1d"
+      "about": "tests the system the way its users use it and keeps the test suite worth trusting: what is untested, flaky or slow, and that the check proves what a change claims",
+      "every": "1d",
+      "default": true
     },
     {
       "role": "deps",
       "title": "Dependencies lead",
       "about": "keeps dependencies current and the upgrade path short: the lockfile, major versions, deprecations, the toolchain pin",
-      "every": "1w"
+      "every": "1w",
+      "default": false
     },
     {
       "role": "release",
       "title": "Release lead",
       "about": "prepares each release: the changelog, the version, the notes a user reads, and what must be true before shipping",
-      "every": "1w"
+      "every": "1w",
+      "default": false
     },
     {
       "role": "perf",
       "title": "Performance lead",
-      "about": "measures what users wait for - startup, the hot paths, the size of what ships - keeps the benchmarks honest and catches regressions",
-      "every": "1w"
+      "about": "reviews the algorithms on the paths users wait for, measures them, reports what to change in words the owner can read, and puts a better algorithm - a new one when none fits - to the vote before it is built",
+      "every": "1w",
+      "default": false
     },
     {
       "role": "a11y",
       "title": "Accessibility lead",
       "about": "uses the product the way every user does - keyboard, screen reader, zoom, a phone - and fixes what gets in the way",
-      "every": "1w"
+      "every": "1w",
+      "default": false
     },
     {
       "role": "triage",
       "title": "Issue triage lead",
       "about": "reads the repository's issues and pull requests, reproduces the bugs, drafts the answers and turns the rest into jobs",
-      "every": "1d"
+      "every": "1d",
+      "default": false
     },
     {
-      "role": "tidy",
-      "title": "Tidy-up lead",
-      "about": "keeps the code easy to change: lint findings, dead code, duplicates, TODOs that aged, files that grew past their name",
-      "every": "1w"
+      "role": "quality",
+      "title": "Code quality lead",
+      "about": "reviews the code the way a senior engineer would - design, readability, duplication, error handling, dead code, lint - reports where it stands and improves it one coherent change at a time",
+      "every": "1w",
+      "default": false
     },
     {
       "role": "dx",
       "title": "Developer experience lead",
       "about": "keeps the path from clone to green short: setup, the env recipe, build and test time, the tooling every worker and newcomer touches",
-      "every": "1w"
+      "every": "1w",
+      "default": false
     }
   ]
 }

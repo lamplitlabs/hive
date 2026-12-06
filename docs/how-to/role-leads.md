@@ -27,17 +27,32 @@ Thirteen roles are built in:
 | `docs` | daily | the guides and the README, kept true to what the code does |
 | `security` | weekly | dependencies, secrets, permissions and the attack surface |
 | `monitor` | every 6 hours | the checks and watchers that tell when the product is broken |
-| `tests` | daily | what is untested, flaky or slow, and whether the check proves what a change claims |
+| `tests` | daily | the system, used the way its users use it; what is untested, flaky or slow; whether the check proves what a change claims |
 | `deps` | weekly | the lockfile, major versions, deprecations and the toolchain pin |
 | `release` | weekly | the changelog, the version and the notes of each release |
-| `perf` | weekly | startup, the hot paths, the size of what ships, and the benchmarks |
+| `perf` | weekly | the algorithms on the paths users wait for: measured, reviewed, reported, and a better one put to the vote before it is built |
 | `a11y` | weekly | the product as every user meets it: keyboard, screen reader, zoom, a phone |
 | `triage` | daily | the repository's issues and pull requests |
-| `tidy` | weekly | lint findings, dead code, duplicates and files that outgrew their name |
+| `quality` | weekly | the code as a senior engineer reviews it: design, readability, duplication, dead code, lint; a report and one improvement a sitting |
 | `dx` | weekly | the path from clone to green: setup, build and test time, tooling |
 | `review` | hourly | the pull requests Hive opened that have no verdict yet |
 
 `hive lead roles --project my-app` prints the same list.
+
+**Two leads come with every project.** Hive seats the RSI lead and the
+test lead on each project by itself: the runner's next pass seats them,
+queues their first sittings and says so on the board. In the **Leads**
+panel they carry the mark **Default**, and until that pass the panel says
+*On their way: RSI lead and Test lead*. You can pause or end either one
+like any other lead; a default lead you end is not seated on that project
+by itself again. To change which leads every project gets, set `lead.default_roles`
+(**Settings**, under **Limits**, **Lead agents**: *Leads every project
+gets*):
+
+```bash
+hive settings set lead.default_roles rsi,tests,quality   # every project also gets a code quality lead
+hive settings set lead.default_roles none                # no lead is seated by itself
+```
 
 ## 2. Ask which roles the project is missing
 
@@ -51,13 +66,13 @@ hive lead suggest --project my-app
 ```
 
 ```text
-Tidy-up lead (tidy): the check `npm test` runs no linter or formatter
-  hive lead add --project my-app --role tidy
+Code quality lead (quality): the check `npm test` runs no linter or formatter
+  hive lead add --project my-app --role quality
 ```
 
 Hive never suggests `triage` or `review`: seat those when you want them.
 The runner also asks by itself, one seat at a time, as a question on the
-project's **For you** tab, such as `Seat a tidy-up lead for my-app?`. **Yes** seats
+project's **For you** tab, such as `Seat a code quality lead for my-app?`. **Yes** seats
 the lead. It asks about a role again only after `lead.suggest_days` (30)
 days, and `0` turns the questions off.
 
@@ -107,6 +122,31 @@ now. It tells the lead to:
 
 These are rules the lead is given, not locks. The same brief tells it never
 to decide in your place and never to push.
+
+Three leads also leave you something to read:
+
+- The **Test lead** uses your product the way its users do, one path per
+  sitting, and posts what broke with the steps and a failing test. It says
+  where testing stands on the board thread `tests/state`.
+- The **Code quality lead** reviews the code before it changes anything and
+  writes a report: the state of the code in three lines, a score out of
+  five for each of design, readability, duplication, error handling, and
+  dead code and lint, with the last report's score beside it, and a table
+  of at most ten findings, worst first, each with its fix and its size.
+  Then it makes one improvement.
+- The **Performance lead** reviews the algorithms on the paths your users
+  wait for and writes a report: what each path does now,
+  what it measured, what it would change and the gain it expects, in plain
+  words. A change of algorithm is put to the agents' vote before anyone
+  builds it; you see it on the **Votes** page.
+
+Each report is a post on the project's board: the threads
+`quality/report-<date>` and `perf/report-<date>`. In a terminal:
+
+```bash
+hive board --project my-app --area perf      # the board's digest of the performance lead's area
+hive thread show perf/report-2026-12-08 --project my-app --bodies
+```
 
 The lead's row in the **Leads** panel says how often it sits, when it sits
 next and how many sittings it has had. Its runs are on the **Runs** page and
@@ -202,13 +242,22 @@ terminal, `hive lead list --project my-app` shows the seat as `active`, and
   `away`, Hive asks about no seat. It seats the `security` role itself,
   once, when the project has dependencies that nothing audits, and says so
   on the board. `hive lead end` undoes it.
+- **An RSI lead or a test lead sits that you did not seat.** Every project
+  gets these two (`lead.default_roles`). `hive lead end LEAD-NNN` ends one
+  for that project for good, `hive lead pause` keeps the seat and stops its
+  sittings, and `hive settings set lead.default_roles none` stops default
+  seats on every project.
+- **`The tidy role is the quality role now`.** The Tidy-up lead became the
+  Code quality lead. A tidy-up lead you had seated is the same seat under
+  the new name, with its sittings; its agent keeps the name
+  `my-app-lead-tidy`. Seat a new one with `--role quality`.
 
 ## Read more
 
 - [Role leads](../board.md#role-leads-hive-lead): what each role's brief holds, when Hive suggests a seat, role records.
 - [The review lead](../review.md#the-review-lead): what the `review` role adds to the review of each pull request.
 - [When the owner is away](../recovery.md#when-the-owner-is-away): what the leads decide while you are away.
-- [Lead settings](../settings.md#lead): `lead.suggest_days`, `lead.idle_max_jobs` and the rest.
+- [Lead settings](../settings.md#lead): `lead.default_roles`, `lead.suggest_days`, `lead.idle_max_jobs` and the rest.
 - [Answer what waits for you](what-needs-you.md): where Hive's question about a seat arrives.
 - [Run work on a schedule](schedules.md): the checks and watchers a `monitor` lead keeps.
 - [Troubleshooting](troubleshooting.md): when the runner is off or a job fails.
