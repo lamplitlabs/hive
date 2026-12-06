@@ -2674,7 +2674,7 @@ impl Runtime {
     fn record_finished(&self, f: &Finished) {
         self.add_message("note", &f.line(), &json!({"closed": f.by()}));
         let note = self.noted_save_failure(f.note());
-        let _ = self.store.chat_set_status(&self.id, "closed", &note);
+        self.set_status_or_warn("closed", &note);
         self.write_unsent();
         if *f != Finished::Parent {
             self.report_up(REPORT_FINISHED, &f.report());
@@ -7592,6 +7592,38 @@ mod tests {
         assert!(warnings[0].contains("status disk full"), "{}", warnings[0]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A store that refuses to record a finish (the session standing
+    /// closed) leaves one note naming that state, not a silent stale
+    /// "running" or "idle" in the console.
+    #[test]
+    fn status_write_failure_warns_once_when_closed() {
+        let _env = hive_testutil::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        refuse_status(&s, "closed");
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = s
+            .chat_create(&Row {
+                id: "c-closed".into(),
+                title: "closed".into(),
+                status: "idle".into(),
+                ..Row::default()
+            })
+            .expect("create row");
+        let rt = m.runtime(&row);
+        rt.record_finished(&Finished::Owner);
+        rt.record_finished(&Finished::Owner);
+        let warnings = status_warnings(&s, &row.id);
+        assert_eq!(
+            warnings.len(),
+            1,
+            "one warning for two refused closed writes: {warnings:?}"
+        );
+        assert!(warnings[0].contains("it is closed"), "{}", warnings[0]);
+        assert!(warnings[0].contains("status disk full"), "{}", warnings[0]);
     }
 
     /// A store that refuses to record that the agent waits on the owner
