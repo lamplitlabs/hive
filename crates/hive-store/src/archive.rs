@@ -144,8 +144,8 @@ pub fn open_archive(s: &Store) -> Result<Option<Connection>> {
     if !path.exists() {
         return Ok(None);
     }
-    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    configure_conn(&conn, true)?;
+    let mut conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    configure_conn(&mut conn, true)?;
     Ok(Some(conn))
 }
 
@@ -400,13 +400,13 @@ impl Store {
             rep.skipped = format!("{ARCHIVE_DAYS} is 0, so nothing is archived");
             return Ok(rep);
         }
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             self.db_path(),
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        configure_conn(&conn, false)?;
+        configure_conn(&mut conn, false)?;
         let plans = plans(self, &conn, &mut rep)?;
         if dry_run {
             for plan in &plans {
@@ -484,13 +484,13 @@ impl Store {
         if !path.exists() {
             return Ok(0);
         }
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             self.db_path(),
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        configure_conn(&conn, false)?;
+        configure_conn(&mut conn, false)?;
         conn.execute(
             "ATTACH DATABASE ?1 AS archive",
             [path.display().to_string()],

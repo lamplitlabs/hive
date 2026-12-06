@@ -122,7 +122,7 @@ impl DerefMut for PooledConn {
 }
 impl Drop for PooledConn {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take() {
+        if let Some(mut conn) = self.conn.take() {
             // A borrower's progress handler must not outlive the borrow.
             let _ = conn.progress_handler(0, None::<fn() -> bool>);
             let mut pool = self.store.inner.pool.lock().expect("store pool poisoned");
@@ -221,7 +221,7 @@ impl Store {
     /// connection a cancelled `ctx` interrupts the running statement, which
     /// surfaces as the token's cause too (see [`ctx_error`]).
     pub fn conn_ctx(&self, ctx: &CancellationToken) -> Result<PooledConn> {
-        let conn = self.acquire(ctx)?;
+        let mut conn = self.acquire(ctx)?;
         let watch = ctx.clone();
         conn.progress_handler(1000, Some(move || watch.is_cancelled()))?;
         Ok(PooledConn {
@@ -281,8 +281,8 @@ impl Store {
         } else {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
         };
-        let conn = Connection::open_with_flags(&self.inner.path, flags)?;
-        configure_conn(&conn, self.inner.read_only)?;
+        let mut conn = Connection::open_with_flags(&self.inner.path, flags)?;
+        configure_conn(&mut conn, self.inner.read_only)?;
         Ok(conn)
     }
 
@@ -1039,8 +1039,8 @@ pub fn create(path: impl AsRef<Path>) -> Result<()> {
         anyhow::bail!("{} already exists", path.display());
     }
     fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    let conn = Connection::open(path)?;
-    configure_conn(&conn, false)?;
+    let mut conn = Connection::open(path)?;
+    configure_conn(&mut conn, false)?;
     init_schema(&conn, &now())?;
     let s = Store {
         inner: Arc::new(Inner {
@@ -1178,7 +1178,7 @@ pub(crate) fn init_schema(conn: &Connection, at: &str) -> Result<()> {
     }
 }
 
-pub(crate) fn configure_conn(conn: &Connection, read_only: bool) -> Result<()> {
+pub(crate) fn configure_conn(conn: &mut Connection, read_only: bool) -> Result<()> {
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
     conn.pragma_update(None, "foreign_keys", 1)?;
     if !read_only {
@@ -1190,7 +1190,7 @@ pub(crate) fn configure_conn(conn: &Connection, read_only: bool) -> Result<()> {
         conn.trace_v2(
             rusqlite::trace::TraceEventCodes::SQLITE_TRACE_PROFILE,
             Some(say_slow_statement),
-        );
+        )?;
     }
     Ok(())
 }
@@ -2485,8 +2485,8 @@ mod tests {
 
     fn open_with_thin_mcp_table(rows: &str) -> (tempfile::TempDir, TestStore) {
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-11T00:00:00Z").unwrap();
         db.execute_batch(&format!("{THIN_MCP_SERVERS}; {rows}"))
             .unwrap();
@@ -2568,8 +2568,8 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap();
         set_env("HIVE_JOB", "");
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-11T00:00:00Z").unwrap();
         // The registry shape as it shipped before `oauth` joined the auth kinds.
         let narrow = MCP_DDL[0].replace(",'oauth'", "");
@@ -2643,8 +2643,8 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap();
         set_env("HIVE_JOB", "");
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-10-30T00:00:00Z").unwrap();
         let current = MCP_DDL
             .iter()
@@ -2704,8 +2704,8 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap();
         set_env("HIVE_JOB", "");
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-11T00:00:00Z").unwrap();
         // The hooks shape as it shipped before `job` joined the kinds, with
         // its trigger.
@@ -2778,8 +2778,8 @@ mod tests {
             );
         }
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-11T00:00:00Z").unwrap();
         db.execute_batch(
             "CREATE TABLE schedules (id TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'task', brief TEXT NOT NULL DEFAULT '', tier INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 0, every_minutes INTEGER NOT NULL, at_time TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','ended')), next_at TEXT NOT NULL, last_at TEXT NOT NULL DEFAULT '', last_job TEXT NOT NULL DEFAULT '', runs INTEGER NOT NULL DEFAULT 0, max_runs INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); \
