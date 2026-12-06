@@ -861,7 +861,8 @@ project's shape asks for is added on its own and said so on the board (see
 [The toolkit](board.md#the-toolkit-hive-toolkit)), and open lead seats stay in the gallery unasked,
 except one: a `security` lead is seated, once, for a project whose
 dependencies nothing audits, and the board says so with the command that
-ends it. What
+ends it (the seats every project gets, `lead.default_roles`, are made
+present or away). What
 still waits for you, away or not: hard stops
 (`STOP`, the evolve loop-gate question), money (compute requests -
 `compute.auto_approve` and the caps are how you pre-authorize spend), Tier 2

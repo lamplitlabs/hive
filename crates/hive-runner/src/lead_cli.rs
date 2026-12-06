@@ -11,7 +11,7 @@ pub(crate) fn lead_flags(fs: &mut FlagSet) {
     fs.string_var(
         "role",
         "",
-        "add: the role word (rsi|docs|security|monitor, or a word of your own)",
+        "add: the role word (rsi|tests|quality|docs|perf|security|monitor and the others that hive lead roles lists, or a word of your own)",
     );
     fs.string_var(
         "title",
@@ -68,6 +68,9 @@ pub(crate) struct RoleOut {
     pub every: String,
     /// `builtin`, or `store` for a role a `role` record defines.
     pub source: leads::RoleSource,
+    /// Whether every project gets a lead for this role without being asked
+    /// (`lead.default_roles`).
+    pub default: bool,
 }
 
 #[derive(Serialize)]
@@ -85,9 +88,11 @@ fn signal_names() -> Vec<&'static str> {
 }
 
 pub(crate) fn roles_out(s: &hive_store::Store, project: &str) -> Vec<RoleOut> {
+    let defaults = leads::default_roles(s);
     leads::roles(s, project)
         .into_iter()
         .map(|r| RoleOut {
+            default: defaults.contains(&r.name),
             role: r.name,
             title: r.title,
             about: r.about,
@@ -429,9 +434,14 @@ pub(crate) fn cmd_lead(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result
                     leads::RoleSource::Builtin => "built in",
                     leads::RoleSource::Store => "role record",
                 };
+                let default = if r.default {
+                    ", seated on every project"
+                } else {
+                    ""
+                };
                 writeln!(
                     c.out,
-                    "{} {} every {}, {source}: {}",
+                    "{} {} every {}, {source}{default}: {}",
                     st.bold(&r.role),
                     r.title,
                     r.every,
@@ -569,5 +579,38 @@ mod tests {
         );
         let (_, err, code) = invoke(&s, "lead", "nope", &["roles"]);
         assert!(code != 0 && err.contains("No project"), "{code} {err}");
+        // The roles every project gets say so, in words and in the JSON.
+        crate::test_helpers_daemon::set_setting(&s, "lead.default_roles", "rsi,tests");
+        let out = invoke_ok(&s, "lead", "proj", &["roles"]);
+        assert!(
+            out.contains("rsi RSI lead every 1d, built in, seated on every project:"),
+            "{out}"
+        );
+        assert!(
+            out.contains("tests Test lead every 1d, built in, seated on every project:"),
+            "{out}"
+        );
+        assert!(
+            out.contains("quality Code quality lead every 1w, built in: reviews the code"),
+            "{out}"
+        );
+        assert!(!out.contains("tidy"), "the old word is gone: {out}");
+        let v = serde_json::to_value(super::roles_out(&s, "proj")).unwrap();
+        let defaults: Vec<&str> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["default"] == true)
+            .map(|r| r["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(defaults, ["rsi", "tests"]);
+        // The old word is refused with the new one named.
+        let (_, err, code) = invoke(&s, "lead", "proj", &["add", "--role", "tidy"]);
+        assert!(
+            code != 0
+                && err.contains("The tidy role is the quality role now")
+                && err.contains("--role quality"),
+            "{code} {err}"
+        );
     }
 }

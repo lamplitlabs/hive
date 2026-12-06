@@ -164,6 +164,11 @@ const LEAD_ROLES: Record<string, string> = {
   monitor: "Monitoring lead",
   tests: "Test lead",
   deps: "Dependencies lead",
+  perf: "Performance lead",
+  quality: "Code quality lead",
+  // A seat made before the tidy-up role became code quality keeps its
+  // agent name ("demo-app-lead-tidy"); it is the same lead.
+  tidy: "Code quality lead",
 };
 
 export function agentName(id?: string | null, project?: string): string {

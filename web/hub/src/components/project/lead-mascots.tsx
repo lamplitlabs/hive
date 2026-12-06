@@ -19,6 +19,9 @@ const BODY: Record<string, string> = {
   perf: "oklch(0.84 0.13 95)",
   a11y: "oklch(0.8 0.1 335)",
   triage: "oklch(0.78 0.09 270)",
+  quality: "oklch(0.8 0.1 130)",
+  // The seat's word before it became code quality: a project whose own role
+  // record still defines it keeps the broom.
   tidy: "oklch(0.8 0.1 130)",
   dx: "oklch(0.75 0.12 42)",
   tool: "oklch(0.78 0.12 200)",
@@ -268,7 +271,26 @@ function Inbox({ mood }: BodyProps) {
   );
 }
 
-// tidy: a broom, the face on the bristles.
+// quality: a magnifying glass with the face in the lens - the code read
+// closely - and the sparkles of the broom whose seat it took. They pop when
+// the card is picked.
+function Lens({ mood }: BodyProps) {
+  return (
+    <>
+      <path d="M43 43 l13 13" stroke="var(--m-deep)" strokeWidth={8} strokeLinecap="round" />
+      <circle cx={27} cy={28} r={23} fill="var(--m-deep)" />
+      <circle cx={27} cy={28} r={18.5} fill="var(--m-light)" />
+      <path d="M14 22 a14 14 0 0 1 9 -8" fill="none" stroke={PAPER} strokeWidth={2.4} strokeLinecap="round" opacity={0.85} />
+      <g className="mascot-sparkle" fill="var(--m-deep)">
+        <path d="M54 3 l1.8 4.2 l4.2 1.8 l-4.2 1.8 l-1.8 4.2 l-1.8 -4.2 l-4.2 -1.8 l4.2 -1.8 z" />
+        <path d="M58 21 l1 2.2 l2.2 1 l-2.2 1 l-1 2.2 l-1 -2.2 l-2.2 -1 l2.2 -1 z" opacity={0.7} />
+      </g>
+      <Face cx={27} cy={31} w={6} scale={0.9} mood={mood} />
+    </>
+  );
+}
+
+// tidy: a broom, the face on the bristles (the code quality seat's old word).
 function Broom({ mood }: BodyProps) {
   return (
     <>
@@ -362,6 +384,7 @@ const BODIES: Record<string, (p: BodyProps) => React.JSX.Element> = {
   perf: Stopwatch,
   a11y: Glasses,
   triage: Inbox,
+  quality: Lens,
   tidy: Broom,
   dx: Toolbox,
   tool: Plug,

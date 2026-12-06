@@ -40,8 +40,10 @@ that tends the project applies them from the default branch.
 [Run work on a schedule](docs/how-to/schedules.md).
 
 **Role leads.** Give one concern of a project, such as its docs, its
-tests or its security, an agent of its own that looks after it on a
-cadence. [Seat role leads on a project](docs/how-to/role-leads.md).
+code quality or its security, an agent of its own that looks after it on a
+cadence. Every project gets two without being asked: one for the
+self-improvement loop and one for its tests.
+[Seat role leads on a project](docs/how-to/role-leads.md).
 
 **Self-improvement under a constitution.** Hive improves each project it
 works on, and runs the same loop on its own source. Between tasks the

@@ -2575,6 +2575,14 @@ pub(crate) fn daemon(
                     ) {
                         say(&o, line);
                     }
+                    // Seats first, sittings after: a lead seated on this
+                    // pass (a default seat, a renamed one) sits on it too.
+                    for line in crate::lead_roles::carry_renamed_leads(s, &slug, &actor) {
+                        say(&o, line);
+                    }
+                    for line in crate::lead_roles::seat_default_leads(s, &slug, &now, &actor) {
+                        say(&o, line);
+                    }
                     for line in crate::lead_roles::tend_role_leads(s, &slug, &now, &actor) {
                         say(&o, line);
                     }

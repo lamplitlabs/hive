@@ -1428,8 +1428,12 @@ export interface AgentHygiene {
 
 // GET /leads?project=x: the role leads seated on a project (`hive lead`), the
 // seats Hive suggests from what the project shows, and the built-in roles.
-// A lead is a standing agent with one concern - rsi, docs, security, monitor
-// or a word of the owner's - that sits at its cadence under its brief.
+// A lead is a standing agent with one concern - rsi, tests, quality, docs,
+// security or a word of the owner's - that sits at its cadence under its
+// brief. Some roles are seated on every project without being asked (the
+// lead.default_roles setting: out of the box rsi and tests): `default` marks
+// them in `roles`, and `defaults_pending` lists the ones the runner's next
+// pass seats on this project.
 export type LeadStatus = "active" | "paused" | "ended";
 
 export interface Lead {
@@ -1465,12 +1469,22 @@ export interface LeadRole {
   title: string;
   about: string;
   every: string;
+  // Every project gets a lead for this role. Absent from an older hub.
+  default?: boolean;
+}
+
+export interface PendingLeadSeat {
+  role: string;
+  title: string;
+  every: string;
 }
 
 export interface LeadsPayload {
   project: string;
   leads: Lead[];
   suggestions: LeadGap[];
+  // Absent from an older hub.
+  defaults_pending?: PendingLeadSeat[];
   roles: LeadRole[];
 }
 

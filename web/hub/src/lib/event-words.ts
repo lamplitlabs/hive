@@ -169,6 +169,8 @@ export const VERB: Record<string, string> = {
   // a project's tasks into jobs.
   "lead.run": "asked a lead to plan now",
   "lead.seated": "gave a project a lead",
+  "lead.seated_default": "gave a project a lead that every project gets",
+  "lead.renamed": "moved a lead to its role\u2019s new name",
   "task.followup": "followed up on a task whose job failed or that its lead held",
   "task.lead": "handed a task to its lead to plan",
   "task.nudged": "moved a task\u2019s jobs up the queue because you asked about it",

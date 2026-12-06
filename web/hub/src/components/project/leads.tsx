@@ -13,18 +13,21 @@ import { Panel } from "@/components/hive/panel";
 import { StatusBadge } from "@/components/hive/status-badge";
 import { Mono, When } from "@/components/hive/who";
 import { RoleMascot } from "@/components/project/lead-mascots";
+import { DEFAULT_CHIP, DEFAULT_TIP, defaultRoles, leadsSummary, pendingWords } from "@/components/project/leads-state";
 import { writes, type Lead, type LeadGap, type LeadInput, type LeadRole, type LeadsPayload } from "@/lib/api";
 import { num, plural } from "@/lib/format";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
 import { loadFailed } from "@/lib/words";
 
-// The seats on a project: one lead per concern (the twelve built-in roles,
-// or a word of the owner's), each sitting at its cadence under its brief.
-// The panel lists who sits, offers the seats Hive suggests from what the
-// project shows, and opens a gallery of the rest - one illustrated card per
-// role - where a click picks a seat and one more seats it. The last card
-// takes a role of the owner's own: a word, a title, a brief, a cadence.
+// The seats on a project: one lead per concern (the built-in roles, or a
+// word of the owner's), each sitting at its cadence under its brief. The
+// panel lists who sits - marking the leads every project gets - says which
+// of those the runner is about to seat, offers the seats Hive suggests from
+// what the project shows, and opens a gallery of the rest - one illustrated
+// card per role - where a click picks a seat and one more seats it. The
+// last card takes a role of the owner's own: a word, a title, a brief, a
+// cadence.
 export function LeadsPanel({ slug, canDecide = true }: { slug: string; canDecide?: boolean }) {
   const q = useApi<LeadsPayload>(slug === "commons" ? null : "leads?project=" + encodeURIComponent(slug), { refresh: 60000 });
   const [busy, setBusy] = useState("");
@@ -35,6 +38,9 @@ export function LeadsPanel({ slug, canDecide = true }: { slug: string; canDecide
   const suggestions = d?.suggestions ?? [];
   const seated = new Set(leads.map((l) => l.role));
   const spare = (d?.roles ?? []).filter((r) => !seated.has(r.role));
+  const defaults = defaultRoles(d?.roles);
+  const pending = d?.defaults_pending ?? [];
+  const coming = pendingWords(pending);
   const refresh = () => invalidate((p) => p.startsWith("leads") || p.startsWith("roster") || p.startsWith("projects/"));
 
   const act = async (key: string, what: string, run: () => Promise<unknown>, done: string) => {
@@ -55,7 +61,7 @@ export function LeadsPanel({ slug, canDecide = true }: { slug: string; canDecide
   };
   const seat = (input: LeadInput, title: string) => act("seat:" + input.role, "Seating the " + title.toLowerCase(), () => writes.addLead(input), title + " seated. Its first sitting is queued.");
 
-  const summary = leads.length ? plural(leads.length, "lead") + " seated" + (suggestions.length ? ", " + plural(suggestions.length, "suggestion") : "") : suggestions.length ? plural(suggestions.length, "suggested seat") : undefined;
+  const summary = leadsSummary(leads, suggestions, pending);
   return (
     <Panel
       title="Leads"
@@ -78,14 +84,27 @@ export function LeadsPanel({ slug, canDecide = true }: { slug: string; canDecide
           {leads.length ? (
             <ul className="grid gap-3 md:grid-cols-2" aria-label="Seated leads">
               {leads.map((l) => (
-                <LeadRow key={l.id} lead={l} busy={busy} canDecide={canDecide} act={act} />
+                <LeadRow key={l.id} lead={l} isDefault={defaults.has(l.role)} busy={busy} canDecide={canDecide} act={act} />
               ))}
             </ul>
-          ) : (
+          ) : coming ? null : (
             <p className="text-sm leading-relaxed text-muted-foreground">
-              No role lead sits on {slug} yet. The project lead tends the board; a role lead owns one concern and sits at its own cadence - the self-improvement loop, the guides, the security read, the health watch, the tests, the releases, and more.
+              No role lead sits on {slug} yet. The project lead tends the board; a role lead owns one concern and sits at its own cadence - the self-improvement loop, the tests, the code quality, the guides, the security read, the health watch, the releases, and more.
             </p>
           )}
+          {coming ? (
+            <div className="flex min-w-0 items-start gap-3 rounded-lg border border-dashed bg-card/40 p-4" role="status">
+              <div className="flex shrink-0 gap-1">
+                {pending.map((p) => (
+                  <RoleMascot key={p.role} role={p.role} size={44} title={p.title} className="mt-0.5" />
+                ))}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-foreground">{coming.title}</p>
+                <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{coming.note}</p>
+              </div>
+            </div>
+          ) : null}
           {suggestions.length ? (
             <div className="grid gap-2">
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Hive suggests</p>
@@ -118,7 +137,7 @@ export function LeadsPanel({ slug, canDecide = true }: { slug: string; canDecide
   );
 }
 
-function LeadRow({ lead: l, busy, canDecide, act }: { lead: Lead; busy: string; canDecide: boolean; act: (key: string, what: string, run: () => Promise<unknown>, done: string) => Promise<boolean> }) {
+function LeadRow({ lead: l, isDefault, busy, canDecide, act }: { lead: Lead; isDefault: boolean; busy: string; canDecide: boolean; act: (key: string, what: string, run: () => Promise<unknown>, done: string) => Promise<boolean> }) {
   const paused = l.status === "paused";
   const mine = busy.startsWith(l.id + ":");
   const every = everyText(l.every_minutes);
@@ -130,6 +149,11 @@ function LeadRow({ lead: l, busy, canDecide, act }: { lead: Lead; busy: string; 
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-foreground">{l.title}</span>
             <StatusBadge status={paused ? "paused" : "active"} label={paused ? "Paused" : "Active"} size="sm" />
+            {isDefault ? (
+              <span className="inline-flex h-5 shrink-0 items-center rounded-md border px-1 text-xs font-medium whitespace-nowrap text-muted-foreground" title={DEFAULT_TIP}>
+                {DEFAULT_CHIP}
+              </span>
+            ) : null}
             <Mono>{l.agent}</Mono>
           </div>
           <p className="mt-1 text-[13px] text-muted-foreground">
@@ -257,6 +281,7 @@ function SeatGallery({ slug, roles, suggested, busy, onClose, onSeat }: { slug: 
               {"Sits " + everyWord(chosen.every) + " as "}
               <Mono>{slug + "-lead-" + chosen.role}</Mono>
               {suggested.has(chosen.role) ? <span className="ml-1.5 text-you-ink">{"· suggested: " + suggested.get(chosen.role)}</span> : null}
+              {chosen.default ? <span className="ml-1.5">· every project gets this lead</span> : null}
             </p>
           </div>
           <Button size="sm" disabled={busy} onClick={submit}>

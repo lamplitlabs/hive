@@ -1499,6 +1499,18 @@
     },
     {
       "choices": null,
+      "default": "rsi,tests",
+      "description": "the role leads every project gets without being asked, as role words separated by commas: the daemon seats each one (`hive lead add`) on its next pass over a project that never had a lead for that role, says so on the board thread lead/<role>, and queues its first sitting; a seat the owner ended, paused or declined is never seated again; a word that is no role of the project is skipped with a line in the log; none seats nothing",
+      "kind": "text",
+      "min": null,
+      "name": "lead.default_roles",
+      "secret": false,
+      "updated_at": "",
+      "updated_by": "default",
+      "value": "rsi,tests"
+    },
+    {
+      "choices": null,
       "default": "3",
       "description": "operating-layer improve jobs the planner may create from suggestion cards for one project per UTC day; product cards are unaffected and are planned first; 0 turns this cap off",
       "kind": "count",
