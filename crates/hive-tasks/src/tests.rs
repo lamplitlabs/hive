@@ -7068,14 +7068,19 @@ fn count_statement(e: rusqlite::trace::TraceEvent<'_>) {
 
 /// The statements one read of a project's lifecycles runs on `conn`.
 fn lifecycle_statements(s: &hive_store::Store, project: &str) -> (usize, Vec<TaskLifecycle>) {
-    let conn = s.conn().unwrap();
+    let mut conn = s.conn().unwrap();
     STATEMENTS.with(|c| c.set(0));
     conn.trace_v2(
         rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
         Some(count_statement),
-    );
+    )
+    .unwrap();
     let all = crate::lifecycle::project_lifecycles(&conn, project).unwrap();
-    conn.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
+    conn.trace_v2(
+        rusqlite::trace::TraceEventCodes::empty(),
+        None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+    )
+    .unwrap();
     (STATEMENTS.with(std::cell::Cell::get), all)
 }
 
@@ -7167,14 +7172,19 @@ fn count_row(e: rusqlite::trace::TraceEvent<'_>) {
 
 /// The rows one read of a project's lifecycles brings back on `conn`.
 fn lifecycle_rows(s: &hive_store::Store, project: &str) -> (usize, Vec<TaskLifecycle>) {
-    let conn = s.conn().unwrap();
+    let mut conn = s.conn().unwrap();
     ROWS.with(|c| c.set(0));
     conn.trace_v2(
         rusqlite::trace::TraceEventCodes::SQLITE_TRACE_ROW,
         Some(count_row),
-    );
+    )
+    .unwrap();
     let all = crate::lifecycle::project_lifecycles(&conn, project).unwrap();
-    conn.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
+    conn.trace_v2(
+        rusqlite::trace::TraceEventCodes::empty(),
+        None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+    )
+    .unwrap();
     (ROWS.with(std::cell::Cell::get), all)
 }
 

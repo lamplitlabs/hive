@@ -1851,8 +1851,8 @@ mod go_harness_tests {
         let _guard = TEST_LOCK.lock().unwrap();
         unsafe { std::env::set_var("HIVE_JOB", "") };
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        crate::store::configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        crate::store::configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-11T00:00:00Z").unwrap();
         drop(db);
         let s = open_temp(Options {
@@ -1873,8 +1873,8 @@ mod go_harness_tests {
         let fresh = store("2026-09-11T00:00:00Z");
         assert!(has_column(&fresh.conn().unwrap(), "harness_sessions", "executor").unwrap());
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        crate::store::configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        crate::store::configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-11T00:00:00Z").unwrap();
         db.execute_batch("CREATE TABLE harness_sessions (id TEXT PRIMARY KEY, run_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running', exit_status TEXT NOT NULL DEFAULT '', submission TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', steps INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, started_at TEXT NOT NULL, updated_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', trajectory TEXT NOT NULL DEFAULT '')").unwrap();
         assert!(!has_column(&db, "harness_sessions", "executor").unwrap());

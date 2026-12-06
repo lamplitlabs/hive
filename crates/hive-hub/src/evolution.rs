@@ -556,7 +556,6 @@ fn query_rows(
     let mut stmt = conn.prepare(sql)?;
     let names = stmt
         .column_names()
-        .into_iter()
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     let mut rows = stmt.query(args)?;

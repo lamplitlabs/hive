@@ -51,7 +51,7 @@ hive-computer = { path = "crates/hive-computer" }
 anyhow = "1.0"
 thiserror = "2.0"
 # sqlite (bundled: no system library, like modernc.org/sqlite was)
-rusqlite = { version = "0.40", features = ["bundled", "backup", "functions", "column_decltype", "hooks", "trace"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup", "functions", "column_decltype", "hooks", "trace"] }
 # serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }

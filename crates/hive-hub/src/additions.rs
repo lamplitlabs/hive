@@ -197,7 +197,7 @@ impl Handler {
             .ok_or_else(|| anyhow!("the store is unavailable"))?;
         let conn = store.conn()?;
         let mut stmt = conn.prepare(query)?;
-        let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let columns: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
         let refs: Vec<&dyn rusqlite::ToSql> =
             args.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
         let rows = stmt.query_map(refs.as_slice(), |row| {
