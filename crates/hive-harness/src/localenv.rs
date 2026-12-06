@@ -508,6 +508,7 @@ impl Environment for LocalEnv {
                     exit_code: 127,
                     duration: start.elapsed(),
                     timed_out: false,
+                    ..Observation::default()
                 };
             }
         };
@@ -541,6 +542,7 @@ impl Environment for LocalEnv {
                         exit_code: 127,
                         timed_out: false,
                         duration: start.elapsed(),
+                        ..Observation::default()
                     };
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -580,6 +582,7 @@ impl Environment for LocalEnv {
             exit_code: if timed_out { -1 } else { code },
             timed_out,
             duration: start.elapsed(),
+            ..Observation::default()
         }
     }
 

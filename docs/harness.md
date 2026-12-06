@@ -42,7 +42,9 @@ One run, from the brief to the final report:
 Every run offers the same typed tools, each a JSON
 schema the provider's tool-calling API sees, and subject to the same deny
 rules and output cap as a shell command. The file tools (`read`, `grep`,
-`glob`, `edit`, `write`) take paths inside the clone only. A `bash`
+`glob`, `edit`, `write`) take paths inside the clone only, with one
+exception: `read` also takes a picture by its absolute path from the run's
+artifacts folder or its temp folder ([Pictures](#pictures)). A `bash`
 command is not confined to the clone: it runs as your user with the clone
 as its working directory, and the deny rules match the text of the command
 ([security.md](security.md#agents)). The tools:
@@ -50,7 +52,7 @@ as its working directory, and the deny rules match the text of the command
 | tool | what it does |
 |------|--------------|
 | `bash` | one non-interactive `/bin/sh -c` command, a fresh process each time, with a `description` - one plain sentence on what it does, kept as the step's title and shown to the owner in place of the command line; `background: true` starts it as a **background process** instead (below) |
-| `read` | one file, every line numbered; `start`/`end` read a range, a binary file reports its size |
+| `read` | one file, every line numbered; `start`/`end` read a range, a binary file reports its size; a PNG or JPEG is shown to the model as a picture ([Pictures](#pictures)) |
 | `grep` | a Rust regex over the clone, a directory, a file or a glob; `path:line: text` lines back |
 | `glob` | the files whose path matches a glob (`*` crosses `/`), at most 500, `.git` left out |
 | `edit` | exact search/replace in one file, each search matching once; `edits` applies several in order; an empty search creates the file |
@@ -110,6 +112,60 @@ your approval:
 │ the observation the model reads                                      │
 └──────────────────────────────────────────────────────────────────────┘
 ```
+
+### Pictures
+
+An agent that takes a screenshot has to be able to look at it. `read` on a
+PNG or JPEG file does that: the tool result names the picture (`picture,
+image/png, 1440x900 pixels, 174212 bytes`) and the picture itself reaches
+the model in a message of its own after the results of that reply, the way
+a `computer` screenshot does - a tool result carries text only. The file
+is told from its first bytes, not its name. A picture in the clone is read
+by its relative path like any file; one in the run's artifacts folder
+(`$HIVE_ARTIFACTS`) or temp folder (`$TMPDIR`), where a run saves its
+screenshots, by its absolute path. Nothing but a picture is read by an
+absolute path, and nothing outside those folders; the deny rules apply to
+the path as they do to every other.
+
+A picture costs bytes of the request, not tokens, and a request holds about
+a megabyte (`provider.max_request_mb`, [Compaction](#compaction)). So:
+
+- Every picture is decoded first. One that does not decode is not sent,
+  and a GIF or WebP is named but not sent: a file the provider cannot read
+  would fail the whole request.
+- A picture of at most 240 kB and 1568 pixels a side goes as the file it
+  is. One with a longer side is scaled to 1568 pixels, and one with more
+  bytes is written as a JPEG on white, its quality and then its size
+  stepped down until it fits. The message says what it was scaled to and
+  that it was recompressed, so the model does not take a JPEG's blur for
+  a defect of the screen.
+- `start` and `end` on a picture are rows of pixels: that range is cut out
+  and sent at full size, as a JPEG. A full-page screenshot scaled to fit
+  is too small to read, a screenful of it is not.
+- The pictures attached at one time share half of the request budget, and
+  never more than 480 kB. A reply shows at most four, each with an equal
+  share; a fifth is refused with the advice to get it in the next reply.
+  Older pictures give their bytes up, oldest first, where newer ones need
+  the room.
+- A picture stays attached for the model's next three replies. After that
+  its message says it is no longer attached; the file is still where it
+  was and can be read again.
+- When the provider refuses a request that carries pictures (as too large,
+  or HTTP 400, 415 or 422), the pictures are taken out and the request is
+  sent again before anything of the conversation is compacted; each
+  picture's message then says why it went. After a refusal for size the
+  pictures of that run get half the bytes they had, so one read again
+  comes smaller.
+
+A model that its provider's list names without vision
+(`hive harness models --json`, `vision`) gets none: the message says so,
+and that the agent should say so where the work depends on seeing. A model
+the list does not name gets the picture, as it gets an image the owner
+attached; a provider that refuses it has it taken out again. An MCP
+tool result's image parts (a browser server's screenshot) reach the model
+the same way. Each picture leaves a note in the run's steps - `picture
+after-home.png shown to the model (as it is, 175 kB)` or why it was not
+shown.
 
 ### Step timeouts
 
@@ -332,7 +388,8 @@ such as Brave, or Playwright's own download - instead of Playwright's
 assumption of Chrome; `hive mcp show playwright` prints the line. So an
 agent's `browser_take_screenshot` lands in the conversation's artifacts
 folder where the owner sees it, and a run on a machine with only Edge
-works out of the box. When the run ends, a stdio server gets its stdin
+works out of the box. An image a tool returns in its result is shown to
+the model as a picture ([Pictures](#pictures)). When the run ends, a stdio server gets its stdin
 closed and a few seconds to shut its browser down before it is killed.
 
 ### Skills as tools
@@ -808,7 +865,9 @@ README.md
 ````
 
 `read` takes one relative path per line, optionally with `:START-END` line
-ranges, and returns numbered text lines; binary files report their size only.
+ranges, and returns numbered text lines; binary files report their size
+only, and a PNG or JPEG is shown to the model as a picture
+([Pictures](#pictures)), the range then being rows of pixels.
 
 ````text
 ```grep
