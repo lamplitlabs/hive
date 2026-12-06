@@ -19,6 +19,7 @@ import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createMeasuresMock, emptyMeasures } from "./measures.mjs";
 import { createAutomationsMock } from "./automations.mjs";
+import { createTrackersMock } from "./trackers.mjs";
 import { REMOTE_REFUSAL, checkAllow, createComputerMock, remotePending } from "./computer.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { archivePage, archiveView } from "./evolution.mjs";
@@ -378,6 +379,19 @@ async function init() {
     now,
     emit,
   });
+  // Issue trackers: the fixture's trackers and the issues they imported; the
+  // tasks of those issues that the task fixtures do not hold are filed here,
+  // before the loop below gives every task its detail. A brand-new machine
+  // (MOCK_FRESH) has no tracker yet.
+  state.trackers = createTrackersMock({
+    data: FRESH ? { trackers: [], links: [] } : await loadJson("trackers.json"),
+    options: await loadJson("trackers/options.json"),
+    projects: () => state.projects.map((p) => p.slug),
+    tasks: () => state.tasks,
+    fileTask: trackerTask,
+    now,
+    emit,
+  });
   // MOCK_COMPUTER=missing|differs|no_toolchain|failed|unsupported|remote|silent|waiting|hive_holds|not_asked|uncleared
   // starts Settings -> Computer use in that state (default: helper ready,
   // mode Ask, never checked by this hub, Accessibility not granted), so each
@@ -450,6 +464,33 @@ function tickBackground() {
   if (t - backgroundMoved < BACKGROUND_STEP_MS) return;
   backgroundMoved = t;
   advanceBackground(state.background, now());
+}
+
+// A task an issue tracker files (mock/trackers.mjs): the row it composed,
+// given an id, its counts and the detail the task routes read. A task filed
+// by a sync (no id yet) is announced like any other new task.
+function trackerTask(row) {
+  const t = {
+    id: row.id ?? nextId("TASK", state.tasks),
+    jobs_total: 0,
+    jobs_queued: 0,
+    jobs_blocked: 0,
+    jobs_running: 0,
+    jobs_done: 0,
+    jobs_failed: 0,
+    working: [],
+    ...row,
+  };
+  if (!t.lead && t.status !== "open") t.lead = t.project + "-lead";
+  t._detail = {
+    task: t,
+    revisions: [{ rev: 1, title: t.title, brief: t.brief, note: "", author: t.created_by, at: t.created_at }],
+    messages: [],
+    jobs: [],
+  };
+  state.tasks.push(t);
+  if (!row.id) emit(t.created_by, "task.created", t.id, { project: t.project, title: t.title });
+  return t;
 }
 
 const streams = new Set();
@@ -1575,6 +1616,22 @@ async function handle(req, res) {
   }
 
   if (segs[0] === "voice") return voiceRoute(req, res, segs, q);
+
+  // Issue trackers (mock/trackers.mjs): the list, the kinds' options, one
+  // tracker with its issues, and the writes (add, try, PATCH, status, test,
+  // sync, DELETE).
+  if (segs[0] === "trackers") {
+    let body = {};
+    if (req.method === "POST" || req.method === "PATCH") {
+      try {
+        body = await readBody(req);
+      } catch (e) {
+        return fail(res, 400, "bad request", String(e.message), "send a JSON object");
+      }
+    }
+    const r = state.trackers.route(req.method, segs.slice(1), q, body);
+    return send(res, r.status, r.body);
+  }
 
   // The fleet's own sessions (crates/hive-hub/src/chat_background.rs), read
   // before anything of a conversation so `background` is never taken for a
@@ -4258,7 +4315,7 @@ async function handle(req, res) {
       405,
       "no such write",
       req.method + " " + url.pathname + " is not an owner action",
-      "the writes are tasks, tasks/<id>/amend|cancel|status, messages, decide, settings, compute/<id>/approve|deny, projects, projects/<slug>/goal|needs|remove|restore, compute/executors/<name>/remove, machines/join-codes, machines/devices/<id>/revoke, records/<id>/accept|status|adopt|discard|draft-job, heldout, heldout/fixtures, cred/token|op/vaults|op/items|set|clear|generate, mcp, mcp/<id> (PATCH), mcp/<id>/connect|status|login|logout, skills, skills/<id> (PATCH), skills/<id>/status, automations, automations/check|remove, automations/<id>/pause|resume|end|run, chat, chat/<id>/auto|lockdown, memory, memory/forget, voice/setup|transcribe|unload, voice/model (DELETE)",
+      "the writes are tasks, tasks/<id>/amend|cancel|status, messages, decide, settings, compute/<id>/approve|deny, projects, projects/<slug>/goal|needs|remove|restore, compute/executors/<name>/remove, machines/join-codes, machines/devices/<id>/revoke, records/<id>/accept|status|adopt|discard|draft-job, heldout, heldout/fixtures, cred/token|op/vaults|op/items|set|clear|generate, mcp, mcp/<id> (PATCH), mcp/<id>/connect|status|login|logout, skills, skills/<id> (PATCH), skills/<id>/status, automations, automations/check|remove, automations/<id>/pause|resume|end|run, trackers, trackers/try, trackers/<id> (PATCH, DELETE), trackers/<id>/status|test|sync, chat, chat/<id>/auto|lockdown, memory, memory/forget, voice/setup|transcribe|unload, voice/model (DELETE)",
     );
   }
 
@@ -5209,8 +5266,12 @@ function chatWithFlips(c) {
   };
 }
 
+// A task as it is served: without the mock's own fields, and with the issue
+// it was imported from (`external`) when an issue tracker filed it.
 const strip = (t) =>
-  Object.fromEntries(Object.entries(t).filter(([k]) => !k.startsWith("_")));
+  state.trackers.decorate(
+    Object.fromEntries(Object.entries(t).filter(([k]) => !k.startsWith("_"))),
+  );
 
 // ----- MCP servers and skills (TASK-022) --------------------------------
 // The mock keeps the hub's rules: slugs, one endpoint per transport, an

@@ -341,6 +341,9 @@ async function capture() {
     for (const route of ["activity", "compute", "events", "executors", "git-app", "health", "hygiene", "messages", "notices", "org", "clouds", "proposals", "questions", "runner", "running", "settings", "timeline", "votes"]) write(route, await get(route));
     write("constitution", await get("constitution?project=hive"));
     for (const route of ["mcp", "mcp/options", "skills"]) write(route, await get(route));
+    // What the issue tracker form is drawn from (the kinds, their fields and
+    // sign-ins); the trackers themselves are hand-written in trackers.json.
+    write("trackers/options", await get("trackers/options"));
     const records = write("records", await get("records"));
     for (const r of records.records) write("records/" + r.id, await get("records/" + encodeURIComponent(r.id)));
     const taskRows = await get("tasks");

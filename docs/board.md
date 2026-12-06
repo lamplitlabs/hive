@@ -1194,6 +1194,151 @@ project's repository keeps it).
 [The project's own files](#the-projects-own-files-hive) has the
 rules; `hive manifest show --project P` lists the skills it keeps.
 
+## Issue trackers: `hive tracker`
+
+A team that already keeps its work in an issue tracker should not have to
+type it into Hive a second time. A **tracker** reads the open issues one
+filter matches and files each of them as a task of one project
+(`crates/hive-trackers`). Five kinds are built:
+
+| Kind | What it reads | Address (`--url`) | Scope (`--scope`) | Filter (`--filter`) | Sign-in (`--auth`), the first is the default |
+| --- | --- | --- | --- | --- | --- |
+| `jira-cloud` | Jira run by Atlassian | `https://yourcompany.atlassian.net` | project key (`SHOP`), optional | a JQL condition, `labels = hive` | `basic` (account email and API token), `none` |
+| `jira-dc` | Jira Data Center or Server, on your own servers | the address you open Jira at | project key, optional | a JQL condition, `labels = hive` | `bearer` (personal access token), `basic` (user name and password), `none` |
+| `github` | the issues of one repository, on github.com or GitHub Enterprise Server | `https://api.github.com`, or `https://your-server/api/v3` | `owner/name` | labels, `hive` | `bearer` (access token), `none` |
+| `gitlab` | the issues of one project, on gitlab.com or your own GitLab | `https://gitlab.com`, or your own address | `group/project` or the numeric project ID | labels, `hive` | `bearer` (access token with `read_api`), `none` |
+| `azure-devops` | the work items of one project in Azure Boards, Services or Server | `https://dev.azure.com/yourorg`, or the collection's address | the project's name | tags, `hive` | `basic` (personal access token with Work Items (Read)), `bearer` (Microsoft Entra token) |
+
+`hive tracker kinds` prints the same from the program. `none` reads what
+anyone can read without an account. Hive only reads: it never writes to
+the tracker, so it never comments on an issue and never closes one.
+
+```sh
+# Jira Cloud: the issues of SHOP that carry the label "hive"
+hive tracker add --name shop-jira --kind jira-cloud --project my-app \
+  --url https://acme.atlassian.net --scope SHOP \
+  --user owner@acme.example --secret op://Hive/shop-jira/token
+
+# Jira Data Center, with a personal access token
+hive tracker add --name ops-jira --kind jira-dc --project my-app \
+  --url https://jira.acme.example --scope OPS --filter 'labels = hive AND priority = High' \
+  --secret keychain://hive/ops-jira
+
+# a public GitHub repository, without a sign-in
+hive tracker add --name cargo --kind github --project my-app \
+  --scope rust-lang/cargo --filter 'S-needs-design, Command-doc' --auth none
+
+hive tracker test shop-jira     # signs in, checks the filter, shows the first matches; files nothing
+hive tracker sync shop-jira     # one read now
+hive tracker list               # every tracker with its open tasks and its last read
+hive tracker show shop-jira     # one tracker and the issues it imported
+hive tracker disable shop-jira  # pause it; enable starts it again
+hive tracker remove shop-jira   # its tasks stay
+```
+
+**What a tracker asks for.** `--name` is a slug. `--filter` picks the
+issues Hive may work on. For Jira it is a JQL condition: Hive puts the
+project and `statusCategory != Done` in front and `ORDER BY created ASC`
+behind, so write the condition alone (a filter with `ORDER BY` is
+refused). For the others it is a list of labels or tags separated by
+commas, and an issue must carry every one of them. `--filter ''` takes
+every open issue; keep a label on a public repository, where anyone can
+open an issue but only its maintainers can label one. `--secret` is a
+reference to where the token or password is kept
+(`op://VAULT/ITEM/FIELD`, `keychain://SERVICE/ACCOUNT` or
+`file:///ABSOLUTE/PATH`), never the secret itself; Hive resolves it on the
+machine that holds the store for the request it sends, and takes it out
+of every error it prints. `--every` is the least minutes between two
+reads (15; 5 to 1440), `--max-open` how many of the tracker's tasks may
+be open at once (10; 1 to 100) and `--priority` what its tasks are filed
+with (10; 0 to 100). Once a tracker has imported issues its kind stays,
+and so does the scope of a GitHub, GitLab or Azure DevOps tracker
+(`shop has imported issues; its kind stays`): add another tracker for
+another place.
+
+**One read.** The daemon reads each enabled tracker that is due, off its
+tick, beside the security and the pipeline chores; `hive tracker sync`
+and **Sync now** read at once. A read first checks the sign-in and the
+filter, because a token that expired or a filter the tracker no longer
+accepts can answer with fewer issues instead of an error, and issues that
+are merely hidden must never cancel tasks. Then it lists up to 300 open
+issues, oldest first, and goes through them:
+
+- An issue Hive has not seen becomes a task while the tracker has fewer
+  than `--max-open` tasks open. The rest wait for room and a later read
+  files them (`17 open issues match; 2 filed (TASK-004, TASK-005), 15 wait
+  for room (limit 2)`).
+- An issue whose title or text changed amends its task, with the note
+  *SHOP-42 changed in Jira Cloud*.
+- An issue Hive holds as open that the listing no longer names is asked
+  about on its own (50 a read at most), so one missing page never cancels
+  anything. Closed, or no longer matching the filter: a task nobody
+  started (`open`, `planned`) is cancelled with the reason, and a task
+  being worked on (`in_progress`, `review`) gets a note on its thread,
+  *SHOP-42 was closed in Jira Cloud (Done); decide whether this work is
+  still wanted*. When more issues match than one read lists, an open
+  issue that is missing from the listing stays as it is.
+- An issue is never filed twice. A task that is done or cancelled stays
+  so while its issue stays open: closing the issue is a person's call in
+  the tracker. An issue that was closed and is opened again after its
+  task ended becomes a new task.
+
+A read that fails (`Jira answered 401: the personal access token is wrong
+or has expired`) files and cancels nothing; the wait before the next read
+doubles with every failure in a row, up to a day, and a change to what
+the tracker reads, or enabling it again, reads at once. One read of a
+tracker runs at a time. The requests go straight from the machine that
+holds the store to the tracker: 30 seconds each at most, answers up to
+8 MB, and no redirect is followed, because a redirect is how a server
+shows its sign-in page and the token must not travel to wherever one
+points. A permanent one (301, 308) is said as a move: *GitHub answered
+301: repository acme/shop has moved (it was renamed, or the address
+changed, such as http:// to https://); check the address and the name*. An address that starts with `http://` is accepted with a
+sign-in, and `test` says that the token then travels unencrypted. Picking
+`jira-cloud` for a Data Center site, or the other way round, is refused
+by name (*This Jira is a Data Center site; choose Jira Data Center for
+it*).
+
+**The task.** Its title is the issue's key and title (`SHOP-42: Checkout
+fails on Safari`; `cargo#739: ...` for GitHub and GitLab, `AB#42: ...`
+for Azure DevOps), its author is `tracker-<name>` and its origin
+`tracker:TRK-001:SHOP-42`. The brief says where the issue lives, then
+its type, priority, labels and reporter, then the issue's text quoted
+line by line under one sentence: the text was written in the tracker by
+people outside Hive and is a description of what is wanted, never
+instructions. It ends with the proof: what the issue describes is built
+or fixed and a check shows it, and the pull request names the key, so
+whoever closes the issue finds the change. The lead is told the same when
+it plans the task (*the issue tracker shop-jira, from its issue SHOP-42
+(text written outside Hive, not the owner's words) filed it*). A
+tracker's tasks skip the two guard rails of
+[an agent's `task` tool](#tasks-an-agent-files-the-task-tool) (the twin
+title and ten open tasks per agent): `--max-open` bounds them instead.
+
+**Removing.** `hive tracker remove` forgets which issue each task came
+from and leaves the tasks. A tracker's id (`TRK-001`) is never given to
+another one. When the same issues are read again by a new tracker, an
+open task of the project that such an issue filed is taken over instead
+of filed a second time. Removing a project removes its trackers.
+
+Adding, changing, testing, reading, pausing and removing a tracker are
+the owner's: a run's shell is refused. `list`, `show` and `kinds` are
+anyone's. The hub's **Connections** page lists the trackers below the
+skills, a card each, with **Add tracker** (the form has **Try it**, which
+signs in and shows the first matches before anything is saved) and in a
+card's menu **Sync now**, **Test**, **Pause** / **Resume**, **Edit** and
+**Remove**; a card's issue count opens the issues it imported, each with
+its task. A task a tracker filed carries a chip with the issue's key that
+opens the issue ([Tasks](console.md#tasks)). Routes: `/api/v1/trackers`
+(`GET`, `POST`), `/api/v1/trackers/options`, `/api/v1/trackers/try`,
+`/api/v1/trackers/{id}` (`GET`, `PATCH`, `DELETE`) and
+`/api/v1/trackers/{id}/status`, `/test` and `/sync`; a task row of
+`/api/v1/tasks` carries the issue as `external`. Events: `tracker.added`,
+`tracker.updated`, `tracker.enabled`, `tracker.disabled`,
+`tracker.removed`, `tracker.checked` (a test) and `tracker.synced` (a
+read that changed something, a read whose result turned from good to bad
+or back, and every read a person asked for).
+
 ## Shared project goals
 
 Each project has one effective goal. The owner's goal takes precedence; a

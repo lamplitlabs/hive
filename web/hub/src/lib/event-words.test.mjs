@@ -324,6 +324,43 @@ test("tool connection and skill events name what they changed", () => {
   assert.equal(eventDetailText({ action: "mcp.updated", detail: { name: "x", changed: [] } }), "");
 });
 
+// The issue tracker events (hive tracker): the detail carries name, project,
+// kind; tracker.synced also ok, matches, filed, updated, cancelled, noted, waiting.
+const TRACKER_EVENTS = ["tracker.added", "tracker.updated", "tracker.enabled", "tracker.disabled", "tracker.removed", "tracker.synced", "tracker.checked"];
+
+test("every issue tracker event has a plain-words sentence that names the tracker", () => {
+  for (const action of TRACKER_EVENTS) {
+    assert.ok(VERB[action], action + " has a VERB entry");
+    for (const detail of [null, {}, { name: "shop-jira", project: "demo-app", kind: "jira-cloud", ok: true, matches: 3, filed: 1 }]) {
+      const said = eventVerb({ action, subject: "TRK-001", detail });
+      assert.notEqual(said, raw(action), action + " is not its raw words");
+      assert.doesNotMatch(said, /\b(sync|synced|enabled|disabled|connector|integration)\b/i, action + " uses the console's words: " + said);
+      if (detail?.name) assert.match(said, /the issue tracker shop-jira/, action + " names the tracker: " + said);
+      else assert.match(said, /an issue tracker/, action + " without a name: " + said);
+    }
+  }
+  assert.equal(eventVerb({ action: "tracker.added", subject: "TRK-001", detail: { name: "shop-jira", project: "demo-app", kind: "jira-cloud" } }), "added the issue tracker shop-jira");
+  assert.equal(eventVerb({ action: "tracker.disabled", subject: "TRK-001", detail: { name: "shop-jira" } }), "paused the issue tracker shop-jira");
+  assert.equal(eventVerb({ action: "tracker.enabled", subject: "TRK-001", detail: { name: "shop-jira" } }), "resumed the issue tracker shop-jira");
+  assert.equal(eventVerb({ action: "tracker.checked", subject: "TRK-001", detail: { name: "shop-jira", ok: true } }), "tested the issue tracker shop-jira, which answered");
+  assert.equal(eventVerb({ action: "tracker.checked", subject: "TRK-001", detail: { name: "shop-jira", ok: false } }), "tested the issue tracker shop-jira, which did not answer");
+  assert.equal(eventVerb({ action: "tracker.synced", subject: "TRK-001", detail: { name: "shop-jira", ok: true } }), "read the issue tracker shop-jira");
+  assert.equal(eventVerb({ action: "tracker.synced", subject: "TRK-003", detail: { name: "ops-jira", ok: false } }), "read the issue tracker ops-jira, which did not answer");
+});
+
+test("a read of an issue tracker says what it found and what it did", () => {
+  const synced = (detail) => eventDetailText({ action: "tracker.synced", detail: { name: "shop-jira", project: "demo-app", kind: "jira-cloud", ...detail } });
+  assert.equal(synced({ ok: true, matches: 12, filed: 2, updated: 1, cancelled: 0, noted: 0, waiting: 4 }), "12 open issues match; 2 filed, 1 updated, 4 wait for room");
+  assert.equal(synced({ ok: true, matches: 1, filed: 0, updated: 0, cancelled: 1, noted: 1, waiting: 1 }), "1 open issue matches; 1 cancelled, 1 noted on the task, 1 waits for room");
+  assert.equal(synced({ ok: true, matches: 3, filed: 0, updated: 0, cancelled: 0, noted: 0, waiting: 0 }), "3 open issues match; nothing new");
+  // The counts may travel as the lists they count.
+  assert.equal(synced({ ok: true, matches: 2, filed: [{ task_id: "TASK-031" }], updated: ["TASK-014"], cancelled: [], noted: [], waiting: 0 }), "2 open issues match; 1 filed, 1 updated");
+  assert.equal(synced({ ok: false, note: "Jira answered 401: the API token is wrong" }), "Jira answered 401: the API token is wrong");
+  assert.equal(synced({ ok: false }), "");
+  assert.equal(synced({}), "", "no counts, nothing said");
+  assert.equal(eventDetailText({ action: "tracker.added", detail: { name: "shop-jira" } }), "");
+});
+
 test("project and record events say what happened to them", () => {
   assert.equal(eventVerb({ action: "project.renamed", subject: "demo-app", detail: { from: "Demo", to: "Demo App" } }), "renamed the project from \u201cDemo\u201d to \u201cDemo App\u201d");
   assert.equal(eventVerb({ action: "project.renamed", subject: "demo-app", detail: {} }), "renamed the project");

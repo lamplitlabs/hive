@@ -1,0 +1,28 @@
+[package]
+name = "hive-trackers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Hive: issue trackers whose open issues become tasks"
+
+[dependencies]
+hive-cli.workspace = true
+hive-cred.workspace = true
+hive-store.workspace = true
+hive-tasks.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+base64.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+hive-testutil.workspace = true
+tempfile.workspace = true
+rusqlite.workspace = true

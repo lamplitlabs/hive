@@ -29,6 +29,7 @@ hive-hooks.workspace = true
 hive-hub.workspace = true
 hive-inspect.workspace = true
 hive-mcp.workspace = true
+hive-trackers.workspace = true
 hive-provider-copilot.workspace = true
 hive-provider-openai.workspace = true
 hive-provider-anthropic.workspace = true

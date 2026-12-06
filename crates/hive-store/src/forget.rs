@@ -42,6 +42,7 @@ const CASCADE: &[(&str, &str)] = &[
          UNION ALL SELECT id FROM task_suggestions WHERE project = ?1 \
          UNION ALL SELECT id FROM messages WHERE project = ?1 \
          UNION ALL SELECT id FROM schedules WHERE project = ?1 \
+         UNION ALL SELECT id FROM trackers WHERE project = ?1 \
          UNION ALL SELECT id FROM leads WHERE project = ?1 \
          UNION ALL SELECT id FROM compute_requests WHERE project = ?1 \
          UNION ALL SELECT id FROM evolution_fixtures WHERE project = ?1 \
@@ -92,6 +93,8 @@ const CASCADE: &[(&str, &str)] = &[
     ("task_suggestions", "project = ?1"),
     ("messages", "project = ?1"),
     ("schedules", "project = ?1"),
+    ("tracker_links", "project = ?1"),
+    ("trackers", "project = ?1"),
     (
         "compute_machines",
         "request_id IN (SELECT id FROM compute_requests WHERE project = ?1)",
@@ -538,6 +541,26 @@ mod tests {
             "INSERT INTO schedules (id, project, title, every_minutes, next_at, created_by, created_at, updated_at) VALUES (?, ?, 'Nightly', 60, ?, 'tester', ?, ?)",
             &[&format!("SCHED-{slug}"), &slug, &NOW, &NOW, &NOW],
         );
+        x(
+            "INSERT INTO trackers (id, name, kind, project, url, created_by, created_at, updated_at) VALUES (?, ?, 'github', ?, 'https://api.github.com', 'tester', ?, ?)",
+            &[
+                &format!("TRK-{slug}"),
+                &format!("{slug}-issues"),
+                &slug,
+                &NOW,
+                &NOW,
+            ],
+        );
+        x(
+            "INSERT INTO tracker_links (tracker_id, external_id, project, key, task_id, first_seen_at, last_seen_at) VALUES (?, '7', ?, 'repo#7', ?, ?, ?)",
+            &[
+                &format!("TRK-{slug}"),
+                &slug,
+                &format!("TASK-{slug}"),
+                &NOW,
+                &NOW,
+            ],
+        );
         // A role lead: its seat and its own agent go with the project too.
         x(
             "INSERT INTO agents (name, kind, created_at, posts) VALUES (?, 'lead', ?, 0)",
@@ -620,6 +643,7 @@ mod tests {
             format!("SUG-{slug}"),
             format!("MSG-{slug}"),
             format!("SCHED-{slug}"),
+            format!("TRK-{slug}"),
             format!("LEAD-{slug}"),
             format!("CR-{slug}"),
             format!("fx-{slug}"),
@@ -680,7 +704,7 @@ mod tests {
                 // the owner goal and the incumbent pointer
                 "settings" => 2,
                 // the project, its lead and one per row seeded with an event
-                "events" => 16,
+                "events" => 17,
                 _ => 1,
             };
             assert_eq!(t.rows, want, "preview rows of {}", t.table);
@@ -751,7 +775,7 @@ mod tests {
         assert_eq!(v["path"], "/nonexistent/gone");
         assert_eq!(v["lead"], "gone-lead");
         assert_eq!(v["rows"]["posts"], 2);
-        assert_eq!(v["rows"]["events"], 16);
+        assert_eq!(v["rows"]["events"], 17);
         assert_eq!(v["total"], rep.total());
         // The guards hold again: the forgotten event itself cannot be deleted.
         assert!(
@@ -844,7 +868,7 @@ mod tests {
         assert_eq!(pre.lead, "", "the lead posted elsewhere, so it stays");
         assert_eq!(pre.rows("agents"), 1, "only the role lead goes");
         assert_eq!(pre.rows("meta"), 0);
-        assert_eq!(pre.rows("events"), 15, "the lead's agent.join stays too");
+        assert_eq!(pre.rows("events"), 16, "the lead's agent.join stays too");
         let rep = s.forget_project("gone", "").unwrap();
         assert_eq!(rep.rows("agents"), 1);
         assert!(s.agent("gone-lead").unwrap().is_some());

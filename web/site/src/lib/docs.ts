@@ -440,6 +440,7 @@ export const GUIDE_KEYWORDS: Readonly<Record<string, string>> = {
   [`${GUIDES_DIR}/sessions`]: "chat conversation lockdown steer copilot claude hooks worktree",
   [`${GUIDES_DIR}/schedules`]: "automation automations cron recurring cadence watch script monitor manifest",
   [`${GUIDES_DIR}/role-leads`]: "security monitor rsi sitting seat triage",
+  [`${GUIDES_DIR}/issue-trackers`]: "jira github gitlab azure devops tracker trackers sync import ticket tickets backlog label jql",
   [`${GUIDES_DIR}/skills-and-tools`]: "mcp server servers connections toolkit hook hooks webhook playwright secret",
   [`${GUIDES_DIR}/models`]: "provider providers openai anthropic gemini ollama api key token cost copilot reasoning",
   [`${GUIDES_DIR}/add-a-machine`]: "pair pairing executor hand hands join ssh linux needs offers labels docker",

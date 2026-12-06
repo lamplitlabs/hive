@@ -72,7 +72,7 @@ under **Needs you** on Sessions, with its **Merge** button.
 
 ## Tasks
 
-![The Tasks page as a board: a task planned and a task in progress, each saying what it waits on, above the columns Asked you and Done](images/console-tasks.webp)
+![The Tasks page as a board: three tasks planned, two of them filed from Jira issues, and two in progress, each saying what it waits on, above the columns Asked you and Done](images/console-tasks.webp)
 
 A task is a piece of work you hand over. **New task** opens the form: a
 project, a title and a brief. The project's lead (the agent that owns the
@@ -170,7 +170,9 @@ starts the pairing ([Add a second machine](add-a-machine.md)).
 
 **Connections** holds the tools (MCP servers) and the skills agents can
 use. **Add connection** adds a tool and **Add skill** adds a skill
-([Give agents skills and tools](skills-and-tools.md)).
+([Give agents skills and tools](skills-and-tools.md)). Below them,
+**Issue trackers** lists the trackers Hive reads issues from, and **Add
+tracker** adds one ([Turn issues into tasks](issue-trackers.md)).
 
 ![The Automations page: a week strip and one card per schedule with its cadence and last results](images/console-automations.webp)
 

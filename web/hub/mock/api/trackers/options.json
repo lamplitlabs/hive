@@ -1,0 +1,247 @@
+{
+  "defaults": {
+    "every_minutes": 15,
+    "max_open": 10,
+    "priority": 10
+  },
+  "kinds": [
+    {
+      "about": "Jira run by Atlassian, at an atlassian.net address.",
+      "auths": [
+        {
+          "help": "Create a token at https://id.atlassian.com/manage-profile/security/api-tokens. Hive only reads, so a read-only scoped token is enough.",
+          "label": "Email and API token",
+          "name": "basic",
+          "secret_label": "API token",
+          "user_label": "Atlassian account email",
+          "user_placeholder": "you@company.com"
+        },
+        {
+          "help": "Hive reads what anyone can read without an account.",
+          "label": "No sign-in (public issues only)",
+          "name": "none",
+          "secret_label": "",
+          "user_label": "",
+          "user_placeholder": ""
+        }
+      ],
+      "filter": {
+        "default": "labels = hive",
+        "help": "A JQL condition that picks the issues Hive may work on. Hive adds the project and \"not done\" itself, so write the condition only, without ORDER BY.",
+        "label": "Filter (JQL)",
+        "placeholder": "labels = hive",
+        "required": false
+      },
+      "kind": "jira-cloud",
+      "scope": {
+        "default": "",
+        "help": "The letters in front of an issue's number: SHOP in SHOP-42. Leave it empty to read every project the filter matches.",
+        "label": "Project key",
+        "placeholder": "SHOP",
+        "required": false
+      },
+      "title": "Jira Cloud",
+      "url": {
+        "default": "",
+        "help": "The address you open Jira at, without anything after .net.",
+        "label": "Site address",
+        "placeholder": "https://yourcompany.atlassian.net",
+        "required": true
+      }
+    },
+    {
+      "about": "Jira your company runs on its own servers (Data Center or Server).",
+      "auths": [
+        {
+          "help": "Create one in Jira under your profile picture, Profile, Personal Access Tokens (Jira 8.14 and later).",
+          "label": "Personal access token",
+          "name": "bearer",
+          "secret_label": "Personal access token",
+          "user_label": "",
+          "user_placeholder": ""
+        },
+        {
+          "help": "For a Jira older than 8.14, or one where tokens are switched off.",
+          "label": "User name and password",
+          "name": "basic",
+          "secret_label": "Password",
+          "user_label": "Jira user name",
+          "user_placeholder": "dana"
+        },
+        {
+          "help": "Hive reads what anyone can read without an account.",
+          "label": "No sign-in (public issues only)",
+          "name": "none",
+          "secret_label": "",
+          "user_label": "",
+          "user_placeholder": ""
+        }
+      ],
+      "filter": {
+        "default": "labels = hive",
+        "help": "A JQL condition that picks the issues Hive may work on. Hive adds the project and \"not done\" itself, so write the condition only, without ORDER BY.",
+        "label": "Filter (JQL)",
+        "placeholder": "labels = hive",
+        "required": false
+      },
+      "kind": "jira-dc",
+      "scope": {
+        "default": "",
+        "help": "The letters in front of an issue's number: SHOP in SHOP-42. Leave it empty to read every project the filter matches.",
+        "label": "Project key",
+        "placeholder": "SHOP",
+        "required": false
+      },
+      "title": "Jira Data Center",
+      "url": {
+        "default": "",
+        "help": "The address you open Jira at, with its path when it has one (https://issues.example.org/jira).",
+        "label": "Jira address",
+        "placeholder": "https://jira.yourcompany.com",
+        "required": true
+      }
+    },
+    {
+      "about": "The issues of one repository on GitHub or GitHub Enterprise Server.",
+      "auths": [
+        {
+          "help": "A fine-grained personal access token with read access to Issues of this repository is enough.",
+          "label": "Access token",
+          "name": "bearer",
+          "secret_label": "Access token",
+          "user_label": "",
+          "user_placeholder": ""
+        },
+        {
+          "help": "Hive reads what anyone can read without an account.",
+          "label": "No sign-in (public issues only)",
+          "name": "none",
+          "secret_label": "",
+          "user_label": "",
+          "user_placeholder": ""
+        }
+      ],
+      "filter": {
+        "default": "hive",
+        "help": "Only open issues that carry every one of these labels become tasks; separate several with commas. Keep a label on a public repository: anyone can open an issue there, but only its maintainers can label one. Empty takes every open issue.",
+        "label": "Labels",
+        "placeholder": "hive",
+        "required": false
+      },
+      "kind": "github",
+      "scope": {
+        "default": "",
+        "help": "The owner and the name as in the repository's address: rust-lang/cargo.",
+        "label": "Repository",
+        "placeholder": "owner/name",
+        "required": true
+      },
+      "title": "GitHub Issues",
+      "url": {
+        "default": "https://api.github.com",
+        "help": "Leave it as it is for github.com. For GitHub Enterprise Server use https://your-server/api/v3.",
+        "label": "API address",
+        "placeholder": "https://api.github.com",
+        "required": true
+      }
+    },
+    {
+      "about": "The issues of one project on GitLab.com or a GitLab you run yourself.",
+      "auths": [
+        {
+          "help": "A personal or project access token with the read_api scope is enough.",
+          "label": "Access token",
+          "name": "bearer",
+          "secret_label": "Access token",
+          "user_label": "",
+          "user_placeholder": ""
+        },
+        {
+          "help": "Hive reads what anyone can read without an account.",
+          "label": "No sign-in (public issues only)",
+          "name": "none",
+          "secret_label": "",
+          "user_label": "",
+          "user_placeholder": ""
+        }
+      ],
+      "filter": {
+        "default": "hive",
+        "help": "Only open issues that carry every one of these labels become tasks; separate several with commas. Keep a label on a public repository: anyone can open an issue there, but only its maintainers can label one. Empty takes every open issue.",
+        "label": "Labels",
+        "placeholder": "hive",
+        "required": false
+      },
+      "kind": "gitlab",
+      "scope": {
+        "default": "",
+        "help": "The path as in the project's address (group/subgroup/project), or its numeric project ID.",
+        "label": "Project",
+        "placeholder": "group/project",
+        "required": true
+      },
+      "title": "GitLab Issues",
+      "url": {
+        "default": "https://gitlab.com",
+        "help": "Leave it as it is for gitlab.com. For your own GitLab use the address you open it at.",
+        "label": "GitLab address",
+        "placeholder": "https://gitlab.com",
+        "required": true
+      }
+    },
+    {
+      "about": "The work items of one project in Azure Boards (Services or Server).",
+      "auths": [
+        {
+          "help": "Create one under User settings, Personal access tokens, with the scope Work Items (Read).",
+          "label": "Personal access token",
+          "name": "basic",
+          "secret_label": "Personal access token",
+          "user_label": "",
+          "user_placeholder": ""
+        },
+        {
+          "help": "For an organization that has switched personal access tokens off. Such a token expires within hours, so the reference must point at something that renews it.",
+          "label": "Microsoft Entra token",
+          "name": "bearer",
+          "secret_label": "Access token",
+          "user_label": "",
+          "user_placeholder": ""
+        }
+      ],
+      "filter": {
+        "default": "hive",
+        "help": "Only open work items that carry every one of these tags become tasks; separate several with commas. Leave it empty to take every open work item.",
+        "label": "Tags",
+        "placeholder": "hive",
+        "required": false
+      },
+      "kind": "azure-devops",
+      "scope": {
+        "default": "",
+        "help": "The project's name as Azure DevOps shows it.",
+        "label": "Project",
+        "placeholder": "Shop",
+        "required": true
+      },
+      "title": "Azure DevOps",
+      "url": {
+        "default": "",
+        "help": "For Azure DevOps Server use the collection's address (https://your-server/tfs/DefaultCollection).",
+        "label": "Organization address",
+        "placeholder": "https://dev.azure.com/yourorg",
+        "required": true
+      }
+    }
+  ],
+  "limits": {
+    "every_minutes": [
+      5,
+      1440
+    ],
+    "max_open": [
+      1,
+      100
+    ]
+  }
+}

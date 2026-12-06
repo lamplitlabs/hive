@@ -399,7 +399,7 @@ export function CommandPaletteHost() {
               <ServerIcon aria-hidden="true" className={itemIcon} /> Machines
             </CommandItem>
             <CommandItem
-              value="page connections mcp servers skills"
+              value="page connections mcp servers skills issue trackers jira github gitlab azure devops"
               className={itemStyle}
               onSelect={() => go(hrefs.connections())}
             >

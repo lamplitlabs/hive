@@ -152,6 +152,9 @@ pub enum Origin {
     Job(String),
     /// An accepted suggestion became it (`suggestion:<id>`).
     Suggestion(String),
+    /// An issue tracker filed it from one of its issues
+    /// (`tracker:<TRK id>:<key>`, such as `tracker:TRK-001:SHOP-42`).
+    Tracker { tracker: String, key: String },
 }
 
 impl Origin {
@@ -162,6 +165,7 @@ impl Origin {
             Origin::Conversation(id) => format!("chat:{id}"),
             Origin::Job(id) => format!("job:{id}"),
             Origin::Suggestion(id) => format!("suggestion:{id}"),
+            Origin::Tracker { tracker, key } => format!("tracker:{tracker}:{key}"),
         }
     }
 
@@ -189,6 +193,14 @@ pub fn agent_origin(origin: &str) -> bool {
     !origin.is_empty()
 }
 
+/// The tracker id and the issue key a stored `origin` names, when an issue
+/// tracker filed the task: `tracker:TRK-001:SHOP-42` gives `TRK-001` and
+/// `SHOP-42`. A key may hold a colon itself; an id never does.
+pub fn tracker_origin(origin: &str) -> Option<(&str, &str)> {
+    let (id, key) = origin.strip_prefix("tracker:")?.split_once(':')?;
+    (!id.is_empty() && !key.is_empty()).then_some((id, key))
+}
+
 /// Files a task the owner's way: `hive task new` and the hub's form come
 /// here, with no origin to record. The guard rails of [`file`] still hold
 /// for an agent author.
@@ -209,7 +221,8 @@ pub fn new(
 /// [`AGENT_OPEN_CAP`] open tasks per author and project: the lead plans
 /// each one, and an agent that files in a loop would fill its queue. An
 /// accepted suggestion skips the cap: another agent's review stood in
-/// for it.
+/// for it. An issue tracker's task skips both rails: the tracker's own
+/// limit of open tasks bounds it.
 pub fn file(
     s: &hive_store::Store,
     project: &str,
@@ -259,7 +272,10 @@ pub fn file(
     check_project(s, project)?;
     let now = s.now();
     let tx = s.begin()?;
-    if agent {
+    // An issue tracker's tasks are bounded by its own limit of open tasks and
+    // told apart by the issue each one names, not by the rails for an agent
+    // that files in a loop.
+    if agent && !matches!(origin, Origin::Tracker { .. }) {
         let same: Option<String> = tx
             .query_row(
                 "SELECT id FROM tasks WHERE project = ? AND lower(title) = lower(?) AND status NOT IN ('done', 'cancelled') LIMIT 1",

@@ -78,6 +78,7 @@ impl Handler {
             "automations" => self.addition_automations(w, r, parts),
             "hygiene" => self.addition_hygiene(w, r, parts),
             "mcp" => self.addition_mcp(w, r, parts),
+            "trackers" => self.addition_trackers(w, r, parts),
             "memory" => self.addition_memory(w, r, parts),
             "secrets" => self.addition_secrets(w, r, parts),
             "skills" => self.addition_skills(w, r, parts),
@@ -248,7 +249,7 @@ impl Handler {
             })
             .collect::<Vec<_>>();
         let work = hive_tasks::work_for(store, &tasks)?;
-        for row in rows {
+        for row in rows.iter_mut() {
             let w = work
                 .get(&addition_row_string(&*row, "id"))
                 .cloned()
@@ -266,6 +267,8 @@ impl Handler {
                 row.insert("waiting".to_string(), value_from(wait));
             }
         }
+        // The issue a task was imported from, for those an issue tracker filed.
+        self.addition_task_externals(rows)?;
         Ok(())
     }
 
@@ -1792,7 +1795,10 @@ pub(crate) fn addition_failure<E: AdditionFailureArg>(w: &mut ResponseWriter, er
     let mut what = err;
     let mut why = "The store could not complete this request.".to_string();
     let mut fix = "Refresh the page and check the request.".to_string();
+    // An error that says why itself keeps its own words below.
+    let mut said_why = false;
     if let Some((head, rest)) = what.split_once("\n  why: ") {
+        said_why = true;
         let parsed_why;
         if let Some((w, f)) = rest.split_once("\n  fix: ") {
             parsed_why = w.to_string();
@@ -1816,8 +1822,10 @@ pub(crate) fn addition_failure<E: AdditionFailureArg>(w: &mut ResponseWriter, er
         fix = "Select an existing item from its list.".to_string();
     } else if what.starts_with("Invalid ") {
         code = 400;
-        why = "The request contains an invalid value.".to_string();
-        fix = "Correct the value and submit again.".to_string();
+        if !said_why {
+            why = "The request contains an invalid value.".to_string();
+            fix = "Correct the value and submit again.".to_string();
+        }
     } else if what.contains("Not a directory") || what.contains("Not a git checkout") {
         code = 400;
     } else if what.starts_with("No task ")
@@ -1827,6 +1835,7 @@ pub(crate) fn addition_failure<E: AdditionFailureArg>(w: &mut ResponseWriter, er
         || what.starts_with("No project ")
         || what.starts_with("No executor ")
         || what.starts_with("No MCP server ")
+        || what.starts_with("No tracker ")
         || what.starts_with("No skill ")
     {
         code = 404;

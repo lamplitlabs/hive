@@ -21,6 +21,7 @@ import { StatusBadge } from "@/components/hive/status-badge";
 import { Mono, When } from "@/components/hive/who";
 import { ConnectDialog, McpServerDialog, SignInDialog, refreshMcp } from "@/components/connections/mcp-dialogs";
 import { SkillDialog, SkillViewDialog, refreshSkills } from "@/components/connections/skill-dialogs";
+import { TrackerDetails, TrackerPanelLead, TrackersSection, useOpenTracker } from "@/components/connections/trackers";
 import { connectionState, dedupeSuggestions, servesProjects, skillAudience, skillFrom, skillKeptByTitle, skillReach, skillServesTitle, skillUseText, skillsInView, skillsViewNote, toolCountText, unconnectedSuggestions, type SkillOrigin } from "@/components/connections/connections-state";
 import { ToolkitGallery, refreshToolkit } from "@/components/project/toolkit";
 import { query, skillRepoPath, writes, type McpAuth, type McpOptions, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type Skill, type SkillsPayload, type ToolSuggestion, type ToolkitPayload, type ToolkitProject } from "@/lib/api";
@@ -137,7 +138,23 @@ export function ConnectionsPageClient() {
   const options = useApiOptions();
   const skills = useApiSkills(project);
   const projects = useApiProjects();
-  const [openId, setOpenId] = useOpenItem("open");
+  const [openId, setOpenTool] = useOpenItem("open");
+  const [trackerId, setOpenTracker] = useOpenItem("tracker");
+  // One panel beside the list: a tool's details or a tracker's issues. Opening
+  // one closes the other (each setter writes the address from what it read, so
+  // the two params change in one write here).
+  const show = (next: { open?: string | null; tracker?: string | null }) => {
+    const q = new URLSearchParams(sp.toString());
+    q.delete("open");
+    q.delete("tracker");
+    if (next.open) q.set("open", next.open);
+    if (next.tracker) q.set("tracker", next.tracker);
+    const s = q.toString();
+    router.replace(pathname + (s ? "?" + s : ""), { scroll: false });
+  };
+  const setOpenId = (id: string | null) => (id && trackerId ? show({ open: id }) : setOpenTool(id));
+  const setTrackerId = (id: string | null) => (id && openId ? show({ tracker: id }) : setOpenTracker(id));
+  const openTracker = useOpenTracker(project, trackerId);
   const [addMcp, setAddMcp] = useState(false);
   const [preset, setPreset] = useState<Partial<McpForm> | null>(null);
   const [editMcp, setEditMcp] = useState<McpServer | null>(null);
@@ -149,7 +166,7 @@ export function ConnectionsPageClient() {
   const go = (next: { project?: string }) => {
     const p = next.project ?? project;
     // `tab` was the old split of this page; a link that still carries it lands on the same page.
-    router.replace(pathname + query({ project: p || undefined, open: openId || undefined }), { scroll: false });
+    router.replace(pathname + query({ project: p || undefined, open: openId || undefined, tracker: trackerId || undefined }), { scroll: false });
   };
   const opts = options.data ?? DEFAULT_OPTIONS;
   const serverRows = sortScoped(servers.data?.servers ?? []);
@@ -157,7 +174,8 @@ export function ConnectionsPageClient() {
   const enabledServers = serverRows.filter((s) => s.status === "enabled").length;
   const enabledSkills = skillRows.filter((k) => k.status === "enabled").length;
   const scopeNote = project ? " Showing " + project + "'s own and the ones every project shares." : "";
-  const open = openId ? (serverRows.find((s) => s.id === openId) ?? null) : null;
+  // A tracker's panel wins when an old link carries both.
+  const open = openId && !openTracker ? (serverRows.find((s) => s.id === openId) ?? null) : null;
   // The skills section is this page's second half; `?tab=skills` links from before scroll to it.
   const skillsFirst = sp.get("tab") === "skills";
 
@@ -178,12 +196,15 @@ export function ConnectionsPageClient() {
   );
 
   return (
-    <div className="flex min-w-0 items-start gap-0">
+    // The row reaches the foot of the page (the shell's bottom padding moves
+    // inside the column): the panel beside the list sticks under the top bar
+    // for the whole page, also at its end, where the issue trackers are.
+    <div className="flex min-w-0 items-start gap-0 lg:-mb-14">
       {/* The page's column beside its side panel. The shell holds the one <main>. */}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 lg:pb-14">
         <PageHeader
           title="Connections"
-          subtitle="Tools and skills your agents can use"
+          subtitle="Tools and skills your agents can use, and the issue trackers Hive reads"
           action={
             <Button onClick={() => setAddMcp(true)}>
               <PlusIcon /> Add connection
@@ -284,9 +305,14 @@ export function ConnectionsPageClient() {
               ) : null}
             </div>
           </section>
+
+          <TrackersSection project={project} openId={openTracker?.id ?? null} onOpen={setTrackerId} className={cn(skillsFirst && "order-3")} />
         </div>
       </div>
 
+      <SidePanel open={!!openTracker} onClose={() => setTrackerId(null)} width="detail" title={openTracker?.name ?? "Issue tracker"} subtitle={openTracker ? "Files tasks in " + openTracker.project : undefined} lead={<TrackerPanelLead t={openTracker} />}>
+        {openTracker ? <TrackerDetails t={openTracker} onClose={() => setTrackerId(null)} /> : null}
+      </SidePanel>
       <SidePanel open={!!open} onClose={() => setOpenId(null)} width="detail" title={open?.name ?? "Tool"} subtitle={open ? scopeTitle(open.project) : undefined} lead={open ? <LogoTile name={open.name} size={28} fallback={MCP_28} /> : undefined}>
         {open ? <ServerDetails s={open} onConnect={setConnecting} onEdit={setEditMcp} onSignIn={setSigningIn} /> : null}
       </SidePanel>

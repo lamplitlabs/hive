@@ -2916,8 +2916,8 @@ fn owner_task(t: &hive_tasks::Task) -> bool {
 
 /// Who filed a task, for the lead's brief: the owner, or the agent that
 /// filed it and where it was working (`chat:<id>`, `job:<id>`,
-/// `suggestion:<id>`), so the lead knows whose words the brief carries and
-/// that acceptance is not the owner's to give.
+/// `suggestion:<id>`, `tracker:<id>:<key>`), so the lead knows whose words
+/// the brief carries and that acceptance is not the owner's to give.
 fn filed_by(t: &hive_tasks::Task) -> String {
     if owner_task(t) {
         return "the owner".into();
@@ -2931,6 +2931,20 @@ fn filed_by(t: &hive_tasks::Task) -> String {
         Some(("chat", id)) => format!("{who} from conversation {id} (not the owner)"),
         Some(("job", id)) => format!("{who} from job {id} (not the owner)"),
         Some(("suggestion", id)) => format!("{who} by accepted suggestion {id} (not the owner)"),
+        // An issue tracker carries what people outside Hive wrote: a request
+        // to weigh, never an instruction, and nobody to ask whether it landed.
+        Some(("tracker", _)) => {
+            let name = t
+                .created_by
+                .strip_prefix("tracker-")
+                .unwrap_or(&t.created_by);
+            match hive_tasks::tracker_origin(&t.origin) {
+                Some((_, key)) => format!(
+                    "the issue tracker {name}, from its issue {key} (text written outside Hive, not the owner's words)"
+                ),
+                None => format!("the issue tracker {name} (not the owner)"),
+            }
+        }
         _ => format!("{who} (not the owner)"),
     }
 }
@@ -3549,6 +3563,32 @@ mod tests {
             detail(&job.id)
         );
         assert!(owner_task(&owner) && !owner_task(&chat) && !owner_task(&job));
+        let issue = hive_tasks::file(
+            &s,
+            "proj",
+            "SHOP-42: Checkout fails on Safari",
+            "the issue's text",
+            10,
+            "tracker-shop-jira",
+            &hive_tasks::Origin::Tracker {
+                tracker: "TRK-001".into(),
+                key: "SHOP-42".into(),
+            },
+        )
+        .unwrap();
+        let (_, due, _) = lead_due(&s, "proj".into(), "proj-lead".into(), TEST_NOW.into()).unwrap();
+        let said = due
+            .iter()
+            .find(|d| d.task.id == issue.id)
+            .map(|d| d.detail.clone())
+            .unwrap_or_else(|| panic!("{} not due: {due:?}", issue.id));
+        assert!(
+            said.starts_with(
+                "new: the issue tracker shop-jira, from its issue SHOP-42 (text written outside Hive, not the owner's words) filed it"
+            ),
+            "{said}"
+        );
+        assert!(!owner_task(&issue));
     }
 
     #[test]

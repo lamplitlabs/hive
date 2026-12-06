@@ -525,6 +525,7 @@ impl Store {
                     "task_suggestions",
                     "messages",
                     "schedules",
+                    "trackers",
                     "leads",
                     "compute_requests",
                     "evolution_fixtures",

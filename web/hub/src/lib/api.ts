@@ -3088,6 +3088,22 @@ export interface Task {
   // The oldest open wait the daemon named (job.owner-wait): an owner job
   // queued past ten minutes and the holds it waited behind.
   waiting?: TaskWait;
+  // Only on a task an issue tracker filed: the issue it came from.
+  external?: TaskExternal;
+}
+
+// The issue a task was imported from. `status` is the tracker's own word
+// for it ("In Progress"); `state` is what Hive makes of it: still open,
+// closed there, or gone (it no longer matches the tracker's filter).
+export interface TaskExternal {
+  tracker_id: string;
+  tracker_name: string;
+  kind: string;
+  kind_title: string;
+  key: string;
+  url: string;
+  status: string;
+  state: TrackerLinkState;
 }
 
 export interface TaskWait {
@@ -4138,6 +4154,165 @@ export interface McpConnectResult {
   server: McpServer;
 }
 
+// ----- Issue trackers --------------------------------------------------------
+
+// An issue tracker Hive reads, as `hive tracker list --json` prints it: the
+// open issues that match `filter` are filed as tasks of `project`. One way
+// only, Hive never writes to the tracker. The secret never travels:
+// `secret_ref` is a reference (op://, keychain://, file://) read on this
+// machine, like an MCP server's.
+export type TrackerAuth = "none" | "basic" | "bearer";
+export type TrackerStatus = "enabled" | "disabled";
+export type TrackerLinkState = "open" | "closed" | "gone";
+
+export interface Tracker {
+  id: string; // TRK-NNN
+  name: string; // a slug, unique
+  kind: string; // "jira-cloud" | "jira-dc" | "github" | "gitlab" | "azure-devops"
+  kind_title: string;
+  project: string; // the Hive project its tasks go to
+  url: string;
+  scope: string; // Jira project key, owner/repo, group/project or Azure project
+  filter: string; // Jira: a JQL condition; the others: labels or tags, comma-separated
+  auth: TrackerAuth;
+  auth_user: string; // basic only; may be ""
+  secret_ref: string; // "" with auth none
+  status: TrackerStatus;
+  every_minutes: number;
+  max_open: number;
+  priority: number;
+  last_sync_at: string; // "" = never
+  last_sync_ok: boolean | null; // null = never
+  last_sync_note: string;
+  next_sync_at: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  linked: number; // issues ever imported
+  open_tasks: number; // of them, tasks not done and not cancelled
+}
+
+export interface TrackersPayload {
+  trackers: Tracker[];
+}
+
+// What POST trackers, PATCH trackers/{id} and POST trackers/try take. What
+// a POST leaves out takes the kind's default.
+export interface TrackerInput {
+  name: string;
+  kind: string;
+  project: string;
+  url?: string;
+  scope?: string;
+  filter?: string;
+  auth?: TrackerAuth;
+  auth_user?: string;
+  secret_ref?: string;
+  every_minutes?: number;
+  max_open?: number;
+  priority?: number;
+}
+
+export type TrackerPatch = Partial<TrackerInput>;
+
+// One imported issue and the task it became.
+export interface TrackerLink {
+  tracker_id: string;
+  external_id: string;
+  key: string;
+  url: string;
+  task_id: string;
+  task_status: TaskStatus;
+  title: string;
+  status: string; // the tracker's own status word
+  state: TrackerLinkState;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+// GET trackers/{id}: the tracker and its issues, newest first, 50 at most.
+export interface TrackerDetail {
+  tracker: Tracker;
+  links: TrackerLink[];
+}
+
+export interface TrackerIssue {
+  key: string;
+  title: string;
+  url: string;
+  status: string;
+}
+
+// What a read of the tracker found, with nothing saved and nothing filed.
+export interface TrackerTry {
+  ok: boolean;
+  note: string;
+  matches: number | null; // null when the tracker does not say
+  sample: TrackerIssue[]; // 5 at most
+}
+
+export interface TrackerFiled {
+  task_id: string;
+  key: string;
+  title: string;
+}
+
+// What one sync did. `updated` are tasks amended because the issue's text
+// changed, `cancelled` tasks whose issue closed before work started,
+// `noted` tasks whose issue closed while they were in progress, `waiting`
+// the matching issues not filed because the limit of open tasks is reached.
+export interface TrackerSync {
+  ok: boolean;
+  note: string;
+  matches: number | null;
+  filed: TrackerFiled[];
+  updated: string[];
+  cancelled: string[];
+  noted: string[];
+  waiting: number;
+  tracker: Tracker;
+}
+
+// One field of the form, as the kind words it.
+export interface TrackerField {
+  label: string;
+  placeholder: string;
+  help: string;
+  default?: string;
+  required?: boolean;
+}
+
+// One way to sign in. `user_label` "" = no user field; `secret_label` "" =
+// no secret field.
+export interface TrackerAuthOption {
+  name: TrackerAuth;
+  label: string;
+  user_label: string;
+  user_placeholder: string;
+  secret_label: string;
+  help: string;
+}
+
+// One kind of tracker and how its form reads. The first of `auths` is the
+// kind's default.
+export interface TrackerKind {
+  kind: string;
+  title: string;
+  about: string;
+  url: TrackerField;
+  scope: TrackerField;
+  filter: TrackerField;
+  auths: TrackerAuthOption[];
+}
+
+// GET trackers/options: every label, placeholder, default and help text of
+// the form comes from here.
+export interface TrackerOptions {
+  kinds: TrackerKind[];
+  defaults: { every_minutes: number; max_open: number; priority: number };
+  limits: { every_minutes: [number, number]; max_open: [number, number] };
+}
+
 // A shared skill: a markdown recipe agents read before work it covers.
 export interface Skill {
   id: string;
@@ -4779,6 +4954,24 @@ export const writes = {
     patch<{ skill: Skill }>("skills/" + enc(id), input),
   setSkillStatus: (id: string, status: McpStatus) =>
     post<{ skill: Skill }>("skills/" + enc(id) + "/status", { status }),
+  // Issue trackers: the same functions `hive tracker` runs. `try` and
+  // `test` read the tracker and file nothing; `sync` is one sync now.
+  addTracker: (input: TrackerInput) =>
+    post<{ tracker: Tracker }>("trackers", input),
+  tryTracker: (input: TrackerPatch) => post<TrackerTry>("trackers/try", input),
+  updateTracker: (id: string, input: TrackerPatch) =>
+    patch<{ tracker: Tracker }>("trackers/" + enc(id), input),
+  setTrackerStatus: (id: string, status: TrackerStatus) =>
+    post<{ tracker: Tracker }>("trackers/" + enc(id) + "/status", { status }),
+  testTracker: (id: string) =>
+    post<TrackerTry & { tracker: Tracker }>("trackers/" + enc(id) + "/test", {}),
+  syncTracker: (id: string) =>
+    post<TrackerSync>("trackers/" + enc(id) + "/sync", {}),
+  removeTracker: (id: string) =>
+    api<{ removed: string; tasks_kept: number }>("trackers/" + enc(id), {
+      method: "DELETE",
+      credentials: "same-origin",
+    }),
   // Secrets: the same writes `hive secret set` / `hive secret rm` make.
   setSecret: (name: string, value: string) =>
     post<{ secret: SecretEntry }>("secrets", { name, value }),

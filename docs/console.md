@@ -23,7 +23,9 @@ of them have no section of their own below. **Memory** shows the files that
 hold what agents remember across runs ([Memory](harness.md#memory)).
 **Connections** holds the tools and skills agents can use
 ([`hive mcp`](board.md#connecting-the-outside-world-hive-mcp),
-[`hive skill`](board.md#shared-skills-hive-skill)). **Insights** is described
+[`hive skill`](board.md#shared-skills-hive-skill)) and, below them, the
+issue trackers whose open issues become tasks
+([`hive tracker`](board.md#issue-trackers-hive-tracker)). **Insights** is described
 under [Insights](#insights). There is no Home page and no For you page any
 more (TASK-129): what they held that still needs a person sits on Sessions,
 described under [What Sessions shows first](#what-sessions-shows-first).
@@ -383,7 +385,7 @@ goal is there.
 
 ## Tasks
 
-![The Tasks page as a board: a task planned and a task in progress, each saying what it waits on, above the columns Asked you and Done](how-to/images/console-tasks.webp)
+![The Tasks page as a board: three tasks planned, two of them filed from Jira issues, and two in progress, each saying what it waits on, above the columns Asked you and Done](how-to/images/console-tasks.webp)
 
 Write a brief, set a priority, amend or cancel it later; each revision is kept.
 The project's lead agent starts on it at once - your write wakes the daemon
@@ -410,6 +412,14 @@ or the groups `active` and `closed`), `q=` (text looked for in the id, the
 title and the brief), `limit=` (1 to 200) and `before=` (the `next_before`
 of the page before), and answers `tasks` newest change first with `counts`
 per status for the project, `total`, `has_more` and `next_before`.
+
+A task an [issue tracker](board.md#issue-trackers-hive-tracker) filed
+carries a chip with the issue's key and the tracker's kind (*SHOP-42 · Jira
+Cloud*) on its card and in its header: it opens the issue in a new tab,
+and says so when the issue was closed there or no longer matches the
+tracker's filter. `GET /api/v1/tasks` and `/api/v1/tasks/{id}` carry it as
+`external` (`key`, `url`, `kind`, `kind_title`, `tracker_id`,
+`tracker_name`, `state` and the issue's own `status`).
 
 Your work leases before the fleet's own: a lead run, an answer, or a job
 planned from a task (`task:TASK-NNN`, or `task:TASK-NNN:<label>` when one task

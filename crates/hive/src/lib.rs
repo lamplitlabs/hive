@@ -155,6 +155,7 @@ pub fn register_all() {
         hive_hub::register();
         hive_inspect::register();
         hive_mcp::register();
+        hive_trackers::register();
         hive_provider_copilot::register();
         hive_provider_openai::register();
         hive_provider_anthropic::register();

@@ -60,7 +60,8 @@ pub(crate) struct DaemonChores {
     stage: crate::daemon_maintenance::Stage,
 }
 
-/// The daemon's chores: security and pipeline per project, then compute.
+/// The daemon's chores: security, pipeline and the issue trackers per
+/// project, then compute.
 pub(crate) fn start(
     s: &hive_store::Store,
     actor: &str,
@@ -69,11 +70,18 @@ pub(crate) fn start(
 ) -> DaemonChores {
     let security: ProjectChore = Arc::new(crate::security::tend_dependency_alerts);
     let pipeline: ProjectChore = Arc::new(crate::pipeline::tend_pipeline);
+    // The issue trackers that are due (hive-trackers): each read is a few
+    // HTTP calls to an outside system, so it runs here, off the tick.
+    let trackers: ProjectChore = Arc::new(hive_trackers::tend);
     let compute: PassChore = Arc::new(move |_, now| compute.tick(&compute_ctx, now));
     start_with(
         s,
         actor,
-        vec![("security", security), ("pipeline", pipeline)],
+        vec![
+            ("security", security),
+            ("pipeline", pipeline),
+            ("trackers", trackers),
+        ],
         compute,
     )
 }

@@ -608,6 +608,55 @@ Flags:
         show: include the catalog entries no signal called for
 ```
 
+### tracker
+
+Issue trackers (Jira Cloud and Data Center, GitHub, GitLab, Azure DevOps) whose open issues become tasks: add, list, show, update, test, sync, enable, disable, remove, kinds.
+
+```text
+hive tracker  issue trackers (Jira Cloud and Data Center, GitHub, GitLab, Azure DevOps) whose open issues become tasks: add, list, show, update, test, sync, enable, disable, remove, kinds
+aliases: trackers
+
+Usage: hive tracker add --name N --kind K --project P [--url U] [--scope S] [--filter F] [--auth none|basic|bearer] [--user U] [--secret REF] [--every MINUTES] [--max-open N] [--priority N]
+hive tracker list [--project P] [--json]
+hive tracker show N|TRK-NNN [--json]        (the tracker and the issues it imported)
+hive tracker update N|TRK-NNN [the flags of add]
+hive tracker test N|TRK-NNN [--json]        (signs in, checks the filter, shows the first matches; files nothing)
+hive tracker sync N|TRK-NNN [--json]        (one read now: files, updates and cancels tasks)
+hive tracker disable|enable N|TRK-NNN       (pause it, start it again)
+hive tracker remove N|TRK-NNN               (its tasks stay)
+hive tracker kinds [--json]                 (what each kind asks for)
+
+A tracker reads the open issues one filter matches in Jira Cloud (jira-cloud), Jira Data Center (jira-dc), GitHub (github), GitLab (gitlab) or Azure DevOps (azure-devops) and files each one as a task of one project; the daemon reads it every --every minutes (15). Hive only reads: it never writes to the tracker. A task the lead has not started is cancelled when its issue is closed there; one in progress gets a note.
+
+--scope is the Jira project key, the GitHub owner/repo, the GitLab group/project or the Azure DevOps project. --filter is a JQL condition for Jira (labels = hive) and labels or tags, comma-separated, for the others (hive). --secret is where the token is kept (op://VAULT/ITEM/FIELD, keychain://SERVICE/ACCOUNT or file:///PATH), never the token itself. --max-open (10) is how many of its tasks may be open at once; the rest wait for room.
+
+Adding, changing, testing, reading and removing a tracker are the owner's; list, show and kinds are anyone's.
+
+Flags:
+  -auth string
+        none, basic or bearer (add, update)
+  -every int
+        least minutes between two reads (add, update; 15)
+  -filter string
+        which open issues become tasks: a JQL condition for Jira, labels or tags for the others (add, update; --filter '' takes every open issue)
+  -kind string
+        jira-cloud, jira-dc, github, gitlab or azure-devops (add)
+  -max-open int
+        most of its tasks open at once (add, update; 10)
+  -name string
+        the tracker's name, a slug (add, update)
+  -priority int
+        the priority its tasks are filed with (add, update; 10)
+  -scope string
+        the Jira project key, GitHub owner/repo, GitLab group/project or Azure DevOps project (add, update)
+  -secret reference
+        a reference to where the token or password is kept (add, update)
+  -url string
+        the site or API address (add, update)
+  -user string
+        the user or email of a basic sign-in (add, update)
+```
+
 ### vote
 
 Shortcut: vote up or down on a suggestion or amendment.

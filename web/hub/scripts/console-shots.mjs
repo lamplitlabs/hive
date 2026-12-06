@@ -127,6 +127,33 @@ const showWork = async (page) => {
   await page.locator(WORK).first().waitFor({ state: "visible" });
 };
 
+// The issue trackers sit below the tools and the skills on Connections: the
+// page is scrolled until the section stands under the top bar.
+const toTrackers = async (page) => {
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(() => {
+      const s = document.querySelector("#trackers");
+      window.scrollTo(0, s.getBoundingClientRect().top + window.scrollY - 76);
+    });
+    await page.waitForTimeout(300);
+  }
+};
+// The Add dialog as the guide's reader fills it in: Jira Cloud, a project key,
+// a reference to the token, then Try it and the mock's answer.
+const tryTracker = async (page) => {
+  await toTrackers(page);
+  await page.locator("#trackers").getByRole("button", { name: "Add tracker", exact: true }).click();
+  await page.locator("#tracker-url").waitFor({ state: "visible" });
+  await page.fill("#tracker-url", "https://acme.atlassian.net");
+  await page.fill("#tracker-scope", "WEB");
+  await page.fill("#tracker-user", "dana@acme.example");
+  await page.fill("#tracker-secret", "keychain://hive/web-jira");
+  await page.click("#tracker-project");
+  await page.getByRole("option", { name: "demo-app" }).first().click();
+  await page.getByRole("button", { name: "Try it", exact: true }).click();
+  await page.locator('[data-try="ok"]').waitFor({ state: "visible" });
+};
+
 // The Connect a provider wizard is opened by the Settings address: `connect=1`
 // on its first step, `connect=<name>` on that provider's Connect step
 // (components/settings/harness.tsx). `step` is the wizard showing that title.
@@ -189,7 +216,8 @@ export const SHOTS = [
   // console-tour.md, Sessions first; console.md
   { name: "sessions", path: "/chat/", ready: "#hard-stops", clip: column() },
   // console-tour.md, Tasks; console.md. At 1024 the board's four columns stand two by two.
-  { name: "tasks", path: "/tasks/", ready: "#col-done", clip: column("#col-done") },
+  // Tall enough for the demo's three planned tasks (two of them filed by an issue tracker) above Asked you and Done.
+  { name: "tasks", path: "/tasks/", viewport: { width: 1024, height: 1200 }, ready: "#col-done", clip: column("#col-done") },
   // console-tour.md, Sessions: a session's steps and, after Show work, the work beside them.
   // An open session takes the whole page, so the window is the narrowest (1024):
   // the transcript and the work panel then fill about the column the others are cut to.
@@ -234,6 +262,9 @@ export const SHOTS = [
   { name: "add-machine", path: "/compute/", ready: "text=Waiting for you", act: click("Add a machine"), clip: dialog },
   { name: "add-tool", path: "/connections/", ready: "#tools", act: click("Add connection"), clip: dialog },
   { name: "new-automation", path: "/automations/", ready: "text=New automation", act: click("New automation"), clip: dialog },
+  // issue-trackers.md: the trackers on Connections, and the Add dialog filled in and tried.
+  { name: "trackers", path: "/connections/", viewport: { width: 1024, height: 1100 }, ready: "#trackers article", act: toTrackers, clip: (page) => region(page, ["#trackers"], { pad: 16 }) },
+  { name: "add-tracker", path: "/connections/", viewport: { width: 1024, height: 1300 }, ready: "#trackers article", act: tryTracker, clip: dialog },
   { name: "add-project", path: "/chat/", sidebar: "open", ready: "#hard-stops", act: click("Add a project"), clip: dialog },
   // provider-key.md, provider-sign-in.md, provider-local.md: the steps of the
   // Connect a provider wizard, each cut to the dialog. Only OpenAI is given a

@@ -412,6 +412,7 @@ crates/hive-board             posts, agents, projects, jobs, decide, init, expor
 crates/hive-tally             board digest, ballot, proposals, queue, amendments, constitution
 crates/hive-records           typed records, Markdown import, guide, export, lead time, the seed bundle
 crates/hive-tasks             owner tasks, messages, compute requests and caps
+crates/hive-trackers          issue trackers read into tasks: the Jira, GitHub, GitLab and Azure DevOps connectors, the sync rules, `hive tracker`
 crates/hive-goals*            shared project goals and the `hive goal` command
 crates/hive-cred*             push credential references, the `hive cred` command and setup
 crates/hive-codedelivery      code delivery signals for the tally
