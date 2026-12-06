@@ -279,7 +279,7 @@ function VoteRow({ row, now, showProject, narrow, selected, onOpen }: { row: Row
           <span className="inline-flex min-w-0 max-w-full items-center gap-1.5" title={step?.title}>
             {narrow ? badge : null}
             {step ? <step.icon className={cn("size-3.5 shrink-0", TONE_ICON[step.tone])} aria-hidden /> : null}
-            {step ? <span className="min-w-0 truncate">{step.text}</span> : null}
+            {step ? <span className="min-w-0">{step.text}</span> : null}
           </span>
         ) : null}
       </ListRow>
