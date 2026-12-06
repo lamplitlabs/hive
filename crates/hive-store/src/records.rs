@@ -783,8 +783,8 @@ mod go_record_tests {
         let _guard = TEST_LOCK.lock().unwrap();
         unsafe { std::env::set_var("HIVE_JOB", "") };
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        crate::store::configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        crate::store::configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-08T00:00:00Z").unwrap();
         assert!(!has_column(&db, "executors", "admin").unwrap());
         drop(db);
@@ -841,8 +841,8 @@ mod go_record_tests {
         let _guard = TEST_LOCK.lock().unwrap();
         unsafe { std::env::set_var("HIVE_JOB", "") };
         let home = tempfile::tempdir().unwrap();
-        let db = Connection::open(home.path().join(STORE_NAME)).unwrap();
-        crate::store::configure_conn(&db, false).unwrap();
+        let mut db = Connection::open(home.path().join(STORE_NAME)).unwrap();
+        crate::store::configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-08T00:00:00Z").unwrap();
         db.execute("ALTER TABLE jobs DROP COLUMN agent", [])
             .unwrap();

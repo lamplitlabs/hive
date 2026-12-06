@@ -167,7 +167,6 @@ fn query_rows(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Result
     let mut stmt = q.conn().prepare(query)?;
     let names = stmt
         .column_names()
-        .into_iter()
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     let mut rows = stmt.query(args)?;

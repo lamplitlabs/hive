@@ -10,7 +10,6 @@ fn query_rows_dyn(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Re
     let mut stmt = q.conn().prepare(query)?;
     let names = stmt
         .column_names()
-        .into_iter()
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     let mut rows = stmt.query(args)?;
@@ -11705,14 +11704,15 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
     /// Every connection the store lends from here on tells `watcher` of
     /// each statement it finishes.
     fn watch_statements(s: &hive_store::Store, watcher: fn(rusqlite::trace::TraceEvent<'_>)) {
-        let pool = (0..hive_store::MAX_POOL)
+        let mut pool = (0..hive_store::MAX_POOL)
             .map(|_| s.conn().unwrap())
             .collect::<Vec<_>>();
-        for conn in &pool {
+        for conn in &mut pool {
             conn.trace_v2(
                 rusqlite::trace::TraceEventCodes::SQLITE_TRACE_PROFILE,
                 Some(watcher),
-            );
+            )
+            .unwrap();
         }
     }
 

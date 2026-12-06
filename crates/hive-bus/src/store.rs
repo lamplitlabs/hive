@@ -122,14 +122,28 @@ fn hold_until_commit(conn: &rusqlite::Connection, e: Event) {
     let mut held = pending();
     let entry = held.entry(key).or_default();
     if entry.is_empty() {
-        let _ = conn.commit_hook(Some(move || {
+        // rusqlite 0.41 sets hooks through `&mut Connection` only, and a
+        // caller inside a `Transaction` holds just `&Connection`. The hooks
+        // live in SQLite's client data on the handle, not in the Rust
+        // object, so they are set through a view that does not own (and
+        // never closes) the same handle.
+        // SAFETY: `conn` is borrowed for this call on its own thread (a
+        // Connection is not Sync); the view prepares no statement and is
+        // dropped before this function returns, leaving the handle open.
+        let Ok(mut hooks) = (unsafe { rusqlite::Connection::from_handle(conn.handle()) }) else {
+            // Without hooks a held event would never go out: publish it now.
+            drop(held);
+            default().publish_once(e);
+            return;
+        };
+        let _ = hooks.commit_hook(Some(move || {
             let events = pending().remove(&key);
             if let Some(events) = events {
                 publish_after(&events);
             }
             false
         }));
-        let _ = conn.rollback_hook(Some(move || {
+        let _ = hooks.rollback_hook(Some(move || {
             pending().remove(&key);
         }));
     }
