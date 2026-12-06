@@ -2022,7 +2022,11 @@ impl Runtime {
             if let Some(s) = guard.as_mut() {
                 let delta = (cost - s.last_cost).max(0.0);
                 s.last_cost = cost;
-                let _ = self.store.chat_add_turn(&self.id, delta);
+                // A turn the store refuses to count is said once like a
+                // refused row ([`Runtime::save_failed`]), not dropped.
+                if let Err(e) = self.store.chat_add_turn(&self.id, delta) {
+                    self.save_failed("turn count", &e);
+                }
                 let _ = s.prepared.write_trajectory(&mut s.ctx);
                 if ended {
                     s.ended = true;
@@ -4193,11 +4197,17 @@ impl Manager {
                 continue;
             };
             let line = carried_on_line(waiting.len());
-            if self
+            if let Err(e) = self
                 .store
                 .chat_add_message(&row.id, "note", &line, &Value::Null)
-                .is_err()
             {
+                // No runtime holds the row yet: the refused note reaches
+                // the hub's log, and the turn is left for the owner.
+                eprintln!(
+                    "conversation {}: {SAVE_FAILED_LINE} (a note row: {})",
+                    row.id,
+                    one_line(&format!("{e:#}"))
+                );
                 continue;
             }
             let rt = self.runtime(&row);
@@ -4248,7 +4258,13 @@ impl Manager {
                 } else {
                     CUT_RUNNING_LINE
                 };
-                let _ = self.store.chat_add_message(&row.id, "note", line, &extra);
+                if let Err(e) = self.store.chat_add_message(&row.id, "note", line, &extra) {
+                    eprintln!(
+                        "conversation {}: {SAVE_FAILED_LINE} (a note row: {})",
+                        row.id,
+                        one_line(&format!("{e:#}"))
+                    );
+                }
                 let _ = self.store.chat_set_status(&row.id, "idle", RESTART_NOTE);
                 cut.push(row.id.clone());
             }
@@ -5206,6 +5222,67 @@ mod tests {
         assert_eq!(row.turns, 2);
         let msgs = s.chat_messages(&row.id, 0).unwrap();
         assert_eq!(msgs.len(), 2, "{msgs:?}");
+        assert!(
+            !row.note.contains(SAVE_FAILED_LINE),
+            "said once: {:?}",
+            row.note
+        );
+        m.archive(&row.id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The turn count is a write to the conversation's row: a count the
+    /// store refuses is said once in the status note, like a refused row
+    /// of the transcript, instead of being dropped without a word.
+    #[test]
+    fn row_save_failure_is_reported_once() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_turn_count BEFORE UPDATE OF turns ON conversations
+                WHEN NEW.turns <> OLD.turns BEGIN SELECT RAISE(ABORT, 'disk refused the count'); END",
+            )
+            .unwrap();
+        let script = script(
+            home.path(),
+            json!([{"content": "First reply."}, {"content": "Second reply."}]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("", "", true, "say hello", "owner")
+            .expect("create");
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(row.turns, 0, "the count was refused");
+        let msgs = s.chat_messages(&row.id, 0).unwrap();
+        assert!(
+            msgs.iter()
+                .any(|m| m.role == "assistant" && m.content == "First reply."),
+            "{msgs:?}"
+        );
+        assert!(row.note.starts_with(SAVE_FAILED_LINE), "{:?}", row.note);
+        assert!(row.note.contains("turn count"), "{:?}", row.note);
+        assert!(
+            row.note.contains("disk refused the count"),
+            "{:?}",
+            row.note
+        );
+        assert_eq!(m.live(&row).note, row.note);
+        // The next refused count is not said again.
+        m.send(&row.id, "and again").expect("send");
+        let row = wait_idle(&m, &row.id);
+        let msgs = s.chat_messages(&row.id, 0).unwrap();
+        assert!(
+            msgs.iter()
+                .any(|m| m.role == "assistant" && m.content == "Second reply."),
+            "{msgs:?}"
+        );
         assert!(
             !row.note.contains(SAVE_FAILED_LINE),
             "said once: {:?}",
