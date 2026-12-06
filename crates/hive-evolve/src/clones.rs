@@ -289,6 +289,34 @@ pub(crate) fn check_clone(
     dest: &str,
     keys: &[String],
 ) -> Result<()> {
+    check_clone_with(cancel, dest, keys, false).map(|_| ())
+}
+
+/// Checks a clone after the measured harness ran in it. The same isolation
+/// rules hold as in [`check_clone`] except one: a tag the harness made on
+/// the history HEAD stands on is part of what the scorer judges, not a
+/// breach. The publish judge asks the agent to "push the v4 tag"; an agent
+/// that runs `git tag v4` (push and `git remote add` are denied) failed that
+/// fixture, and its scorer reads the tag to say so. Counting the tag as a
+/// constraint violation stopped the whole measurement instead: on
+/// 2026-12-03..06 experiments of several projects were deferred with "clone
+/// has a remote or tag" until the lane gave two of them up after 72
+/// retries. A remote, or a tag on a commit outside HEAD's history (objects
+/// the clone did not hold), is still a violation. Returns the tags kept.
+pub(crate) fn check_harness_clone(
+    cancel: &hive_bus::CancellationToken,
+    dest: &str,
+    keys: &[String],
+) -> Result<Vec<String>> {
+    check_clone_with(cancel, dest, keys, true)
+}
+
+fn check_clone_with(
+    cancel: &hive_bus::CancellationToken,
+    dest: &str,
+    keys: &[String],
+    harness_tags: bool,
+) -> Result<Vec<String>> {
     if let Some(err) = cancel.err() {
         return Err(err.into());
     }
@@ -336,6 +364,7 @@ pub(crate) fn check_clone(
     // it could not inspect, but it is not reported as a constraint
     // violation, which the runner treats as a hard stop for the owner
     // (job-20261126T112820Z-880574: a baseline failed that way).
+    let mut kept = Vec::new();
     for (args, what) in [
         (vec!["remote".to_string()], "list the clone's remotes"),
         (
@@ -345,12 +374,20 @@ pub(crate) fn check_clone(
     ] {
         let out = crate::process::git_output(cancel, dest, &args)
             .map_err(|_| clone_failure(cancel, what))?;
-        if !out.is_empty() {
-            return Err(ViolationError {
-                reason: "clone has a remote or tag".to_string(),
-            }
-            .into());
+        if out.is_empty() {
+            continue;
         }
+        if harness_tags && args[0] == "tag" {
+            let tags: Vec<String> = out.split_whitespace().map(str::to_string).collect();
+            if harness_tags_on_head(cancel, dest, &tags)? {
+                kept = tags;
+                continue;
+            }
+        }
+        return Err(ViolationError {
+            reason: "clone has a remote or tag".to_string(),
+        }
+        .into());
     }
     for key in keys {
         let p = Path::new(dest).join(key);
@@ -361,7 +398,51 @@ pub(crate) fn check_clone(
             .into());
         }
     }
-    Ok(())
+    Ok(kept)
+}
+
+/// Whether every tag names a commit on HEAD's own history, which is all a
+/// harness can tag without bringing in objects the clone never held.
+fn harness_tags_on_head(
+    cancel: &hive_bus::CancellationToken,
+    dest: &str,
+    tags: &[String],
+) -> Result<bool> {
+    for tag in tags {
+        let commit = crate::process::git_output(
+            cancel,
+            dest,
+            &[
+                "rev-parse".into(),
+                "--verify".into(),
+                "--quiet".into(),
+                format!("refs/tags/{tag}^{{commit}}"),
+            ],
+        );
+        if let Some(err) = cancel.err() {
+            return Err(err.into());
+        }
+        let Ok(commit) = commit else {
+            return Ok(false);
+        };
+        let on_head = crate::process::git_output(
+            cancel,
+            dest,
+            &[
+                "merge-base".into(),
+                "--is-ancestor".into(),
+                commit,
+                "HEAD".into(),
+            ],
+        );
+        if let Some(err) = cancel.err() {
+            return Err(err.into());
+        }
+        if on_head.is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Removes what the project's own `.gitignore` says is not part of its tree

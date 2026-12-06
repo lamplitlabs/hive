@@ -833,7 +833,17 @@ fn measure_unit(
                         label
                     );
                 }
-                crate::clones::check_clone(cancel, &clone, keys)?;
+                let tags = crate::clones::check_harness_clone(cancel, &clone, keys)?;
+                if !tags.is_empty() {
+                    let _ = writeln!(
+                        &mut output,
+                        "[{}/{}] {}: the harness tagged its own history ({}); the scorer judges it",
+                        i + 1,
+                        len,
+                        label,
+                        tags.join(", ")
+                    );
+                }
                 crate::clones::drop_ignored(cancel, &clone)?;
             }
             let score_cancel = cancel.with_timeout(timeout);
@@ -2450,6 +2460,75 @@ rm -f "$running/$(basename "$PWD")"
             assert!(pos >= previous, "output out of order: {out}");
             previous = pos;
         }
+        assert_no_clones(&s);
+    }
+
+    /// The publish judge asks the agent to push a v4 tag. An agent that
+    /// makes the tag fails that fixture by its score; before, the tag
+    /// stopped the whole measurement as "clone has a remote or tag" and
+    /// experiments of several projects were deferred until given up
+    /// (daemon.log 2026-12-03..06). A tag on a commit the clone never
+    /// held is still a breach of its isolation.
+    #[test]
+    fn measure_scores_a_tag_the_harness_made_on_its_own_history() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = measure_test_lock();
+        let s = test_store();
+        let repo = test_project(&s, "demo");
+        fixture(
+            &s,
+            "demo",
+            "F01",
+            r#"if git tag --list v4 | grep -q v4; then printf 0; else printf 1; fi"#,
+            1.0,
+        );
+        fake_harness(&s, "git tag v4");
+        let mut out = Vec::new();
+        let cancel = hive_bus::CancellationToken::new();
+        let scores = super::measure(
+            &cancel,
+            &s,
+            "demo",
+            &repo,
+            "HEAD",
+            crate::api::MeasureOptions {
+                out: Some(&mut out),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("a harness tag stopped the measurement: {e}"));
+        assert_eq!(scores.fixtures.len(), 1);
+        assert_eq!(scores.fixtures[0].score, 0.0, "the scorer saw no tag");
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("F01: the harness tagged its own history (v4); the scorer judges it"),
+            "{out}"
+        );
+        assert_no_clones(&s);
+
+        let s = test_store();
+        let repo = test_project(&s, "demo");
+        fixture(&s, "demo", "F01", "printf 1", 1.0);
+        fake_harness(
+            &s,
+            "tree=$(git write-tree)\nother=$(echo other | git -c user.name=t -c user.email=t@example.invalid commit-tree \"$tree\")\ngit tag stray \"$other\"",
+        );
+        let cancel = hive_bus::CancellationToken::new();
+        let err = super::measure(
+            &cancel,
+            &s,
+            "demo",
+            &repo,
+            "HEAD",
+            crate::api::MeasureOptions::default(),
+        )
+        .expect_err("a tag off HEAD's history was accepted");
+        assert_eq!(
+            err.downcast_ref::<crate::clones::ViolationError>()
+                .map(|v| v.reason.as_str()),
+            Some("clone has a remote or tag"),
+            "{err}"
+        );
         assert_no_clones(&s);
     }
 
