@@ -1644,6 +1644,12 @@ fn transcript_markdown(msgs: &[Message], session_id: &str, model: &str) -> Strin
     for m in msgs {
         match m.role {
             Role::System => continue,
+            // A picture the agent read, not something the person wrote.
+            Role::User if crate::picture::is_picture_note(&m.content) => {
+                md.push('\n');
+                md.push_str(m.content.trim_end());
+                md.push('\n');
+            }
             Role::User => {
                 md.push_str("\n## You\n\n");
                 md.push_str(m.content.trim_end());
@@ -3552,6 +3558,14 @@ esac
                 images: Vec::new(),
             },
             Message {
+                role: Role::User,
+                content: crate::picture::not_shown("shot.png", "it cannot be decoded"),
+                tool_calls: Vec::new(),
+                tool_call_id: String::new(),
+                name: String::new(),
+                images: Vec::new(),
+            },
+            Message {
                 role: Role::Assistant,
                 content: "hi there".into(),
                 tool_calls: Vec::new(),
@@ -3563,6 +3577,12 @@ esac
         let md = transcript_markdown(&msgs, "S1", "m");
         assert!(!md.contains("secret prompt"));
         assert!(md.contains("## You\n\nhello"));
+        // A picture the agent read is not put in the person's mouth.
+        assert_eq!(md.matches("## You").count(), 1, "{md}");
+        assert!(
+            md.contains("\n[picture] shot.png was not shown: it cannot be decoded\n"),
+            "{md}"
+        );
         assert!(md.contains("bash result"));
         assert!(md.contains("more characters"));
         assert!(md.contains("## Assistant\n\nhi there"));

@@ -158,6 +158,8 @@ pub fn render_transcript(msgs: &[Message], cut: usize) -> String {
                     let head =
                         if i >= 2 && m.content.starts_with(super::harness::RETURN_CODE_PREFIX) {
                             "## observation"
+                        } else if crate::picture::is_picture_note(&m.content) {
+                            "## picture shown to the assistant"
                         } else {
                             "## user"
                         };
@@ -464,6 +466,18 @@ mod tests {
             "the task is not part of the transcript"
         );
         assert!(text.len() < 4000, "{}", text.len());
+    }
+
+    #[test]
+    fn a_picture_shown_to_the_model_is_not_the_user_speaking() {
+        let mut msgs = conversation();
+        let shown = crate::picture::not_shown("shot.png", "it cannot be decoded");
+        msgs.insert(3, m(Role::User, &shown));
+        let text = render_transcript(&msgs, msgs.len());
+        assert!(
+            text.contains(&format!("## picture shown to the assistant\n{shown}\n")),
+            "{text}"
+        );
     }
 
     #[test]

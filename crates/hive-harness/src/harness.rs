@@ -22,6 +22,7 @@ use crate::hooks::{
 };
 use crate::memory::{MEMORY_TOOL, Memory, MemoryAction, memory_paragraph, memory_tool};
 use crate::permissions::{self, Rule, Rules};
+use crate::picture::{self, PictureFile};
 use crate::repair::{RepairedCall, invalid_arguments_result, repair_call, repair_tool_arguments};
 use crate::rewind::{self, Rewind};
 use crate::search::{SEARCH_TIMEOUT, WEB_SEARCH_TOOL, WebSearch, web_search_tool};
@@ -132,11 +133,11 @@ pub fn bash_tool_for(background: bool) -> Tool {
 pub fn read_tool() -> Tool {
     Tool {
         name: "read".to_string(),
-        description: "Read one file inside the clone, every line numbered. Give start and end (1-based, inclusive) to read a range; a binary file reports its size.".to_string(),
+        description: "Read one file inside the clone, every line numbered. Give start and end (1-based, inclusive) to read a range; a binary file reports its size. A PNG or JPEG picture is shown to you as a picture, in a message after the results; one in the run's artifacts or temp folder is read by its absolute path. A large picture is scaled down to fit the request, and start and end then show a range of its rows of pixels at full size. A reply shows up to four pictures, each for your next three replies: read the ones you compare in one reply.".to_string(),
         parameters: json!({"type":"object","properties":{
-            "path":{"type":"string","description":"Path relative to the clone root."},
-            "start":{"type":"integer","description":"First line to show (1-based)."},
-            "end":{"type":"integer","description":"Last line to show (inclusive)."}
+            "path":{"type":"string","description":"Path relative to the clone root; for a picture in the run's artifacts or temp folder, its absolute path."},
+            "start":{"type":"integer","description":"First line to show (1-based); for a picture, the first row of pixels."},
+            "end":{"type":"integer","description":"Last line to show (inclusive); for a picture, the last row of pixels."}
         },"required":["path"]}),
     }
 }
@@ -683,6 +684,10 @@ pub struct Observation {
     pub exit_code: i32,
     pub timed_out: bool,
     pub duration: Duration,
+    /// The picture files the call read (`read` on a PNG or JPEG): they
+    /// reach the model as images after the reply's tool results (the
+    /// agent's `flush_pictures`).
+    pub pictures: Vec<PictureFile>,
 }
 
 pub trait Environment: Send {
@@ -816,6 +821,19 @@ pub struct Agent {
     current_subjects: Vec<String>,
     /// Computer use (the `computer` tool), where a hub session has it.
     computer: Option<ComputerDesk>,
+    /// The picture files the calls of the reply being run brought back
+    /// (`read` on a picture, an MCP tool's image): shown to the model once
+    /// every call has its result.
+    pending_pictures: Vec<PictureFile>,
+    /// The folders beside the clone a picture is read from by its
+    /// absolute path: the run's artifacts folder and its temp folder.
+    picture_roots: Vec<PathBuf>,
+    /// Whether the model takes pictures, whether its provider's list said
+    /// so itself, and when ([`Agent::takes_pictures`]).
+    sees: Option<(bool, bool, Instant)>,
+    /// What the pictures attached at one time are held to once the
+    /// provider refused a request with pictures as too large; 0 before.
+    pictures_cap: usize,
     /// The person at the keyboard of an interactive session: approves the
     /// calls that change things and answers the `question` tool. None in
     /// a job.
@@ -1120,6 +1138,10 @@ pub trait McpBackend: Send {
 pub struct McpToolResult {
     pub is_error: bool,
     pub text: String,
+    /// The images among the result's content parts: the model gets them
+    /// as pictures after the reply's tool results, like a picture file it
+    /// read (the agent's `flush_pictures`).
+    pub pictures: Vec<PictureFile>,
 }
 
 impl McpBackend for hive_mcp::Client {
@@ -1127,9 +1149,33 @@ impl McpBackend for hive_mcp::Client {
         let r = hive_mcp::Client::call_tool(self, name, arguments)?;
         Ok(McpToolResult {
             is_error: r.is_error,
+            pictures: mcp_pictures(name, &r.content),
             text: r.text,
         })
     }
+}
+
+/// The images among an MCP tool result's content parts (`type: image`,
+/// base64 in `data`), named after the tool that returned them. A part
+/// whose data is not base64 is left to the text, which names it.
+pub fn mcp_pictures(tool: &str, content: &[Value]) -> Vec<PictureFile> {
+    use base64::Engine;
+    content
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|part| part.get("data").and_then(Value::as_str))
+        .filter_map(|data| {
+            base64::engine::general_purpose::STANDARD
+                .decode(data.trim())
+                .ok()
+        })
+        .enumerate()
+        .map(|(i, data)| PictureFile {
+            name: format!("{tool} picture {}", i + 1),
+            data,
+            rows: None,
+        })
+        .collect()
 }
 
 /// A connected MCP server and the tools it listed, ready for
@@ -1384,6 +1430,10 @@ pub fn new_shared(
         permissions: Rules::new(),
         current_subjects: Vec::new(),
         computer: None,
+        pending_pictures: Vec::new(),
+        picture_roots: Vec::new(),
+        sees: None,
+        pictures_cap: 0,
         ui: None,
         finish_tool: false,
         chat_tool: false,
@@ -2190,6 +2240,7 @@ impl Agent {
     /// Replaces the model for the next calls (`/model` in a session).
     pub fn set_model(&mut self, model: &str, context_window: i32) {
         self.cfg.model = model.to_string();
+        self.sees = None;
         if context_window > 0 {
             self.cfg.context_window = context_window;
         }
@@ -2370,6 +2421,7 @@ impl Agent {
             self.start_notes.insert(0, READ_ONLY_START_NOTE.to_string());
         }
         self.compile_deny()?;
+        self.picture_roots = picture_roots(&self.cfg.env);
         for note in std::mem::take(&mut self.start_notes) {
             self.emit(Step {
                 kind: StepKind::Note,
@@ -2432,6 +2484,10 @@ impl Agent {
             // What the owner sent into the turn since the last call goes
             // to the model now, before the call it steers.
             self.take_steering();
+            // A picture the model has had for three replies leaves the
+            // conversation here, before the request that would carry it
+            // a fourth time.
+            self.age_pictures();
             let tools = self.tools();
             {
                 // Compaction first: it keeps the facts in a summary the
@@ -2615,6 +2671,21 @@ impl Agent {
                         EXIT_PROVIDER_ERROR
                     };
                     let mut msg = one_line(&err.to_string(), 400);
+                    if status == EXIT_PROVIDER_ERROR {
+                        // A picture the agent read rides in this request.
+                        // It comes out before anything else is given up:
+                        // the conversation loses nothing by it, and a
+                        // picture is the likeliest thing a provider
+                        // refuses a request for.
+                        let too_large = hive_provider::is_request_too_large(&err);
+                        let refused = too_large
+                            || (hive_provider::provider_error(&err)
+                                .is_some_and(|e| matches!(e.status, 400 | 415 | 422))
+                                && !hive_provider::is_invalid_tool_arguments(&err));
+                        if refused && self.take_pictures_out(&msg, too_large) > 0 {
+                            continue;
+                        }
+                    }
                     if status == EXIT_PROVIDER_ERROR && hive_provider::is_request_too_large(&err) {
                         // The body was too big for the provider, not the
                         // network too slow: the same request again fails
@@ -2894,6 +2965,7 @@ impl Agent {
                 name: String::new(),
                 ..Default::default()
             });
+            self.flush_pictures();
             if submit {
                 return (true, true, sub, false);
             }
@@ -3026,9 +3098,10 @@ impl Agent {
                 outcomes[i] = Some(ToolOutcome::clean(text));
                 continue;
             }
-            let (Some(p), Some(obs)) = (&batch[i], observations[i].take()) else {
+            let (Some(p), Some(mut obs)) = (&batch[i], observations[i].take()) else {
                 continue;
             };
+            self.pending_pictures.append(&mut obs.pictures);
             if let Some(err) = p.error_step(&obs) {
                 self.emit(Step {
                     kind: StepKind::Error,
@@ -3062,6 +3135,7 @@ impl Agent {
             }
             if outcome.submitted {
                 self.push_pictures(pictures);
+                self.flush_pictures();
                 return (true, true, outcome.submission, false);
             }
             if self.fatal.is_some() {
@@ -3069,6 +3143,7 @@ impl Agent {
             }
         }
         self.push_pictures(pictures);
+        self.flush_pictures();
         (all_clean, false, String::new(), false)
     }
 
@@ -3101,6 +3176,193 @@ impl Agent {
             }
             self.msgs.push(m);
         }
+    }
+
+    /// Whether the run's model gets pictures. No when its provider's
+    /// model list names it without vision: a picture sent to a model that
+    /// takes none fails the request or, worse, is ignored and answered
+    /// about anyway. Yes when the list says so, and also when the list
+    /// does not answer or does not name the model (asked again a minute
+    /// later), as for an image the owner attached: a provider that then
+    /// refuses the request has the pictures taken out of it again
+    /// ([`Agent::take_pictures_out`]).
+    fn takes_pictures(&mut self) -> bool {
+        const ASK_AGAIN_AFTER: Duration = Duration::from_secs(60);
+        if let Some((sees, listed, at)) = self.sees
+            && (listed || at.elapsed() < ASK_AGAIN_AFTER)
+        {
+            return sees;
+        }
+        let cancel = CancelToken::new().with_timeout(Duration::from_secs(10));
+        let listed = self
+            .p
+            .models(&cancel)
+            .ok()
+            .and_then(|models| models.into_iter().find(|m| m.id == self.cfg.model))
+            .map(|m| m.vision);
+        let sees = listed.unwrap_or(true);
+        self.sees = Some((sees, listed.is_some(), Instant::now()));
+        sees
+    }
+
+    /// The bytes the pictures attached at one time may travel with, before
+    /// base64: half of what one request may hold
+    /// (`Config::max_request_bytes`), never more than
+    /// [`picture::PICTURES_TOTAL_BYTES`], and half of that again each time
+    /// the provider refused a request with pictures as too large
+    /// ([`Agent::take_pictures_out`]).
+    fn pictures_total(&self) -> usize {
+        let total = match self.cfg.max_request_bytes {
+            0 => picture::PICTURES_TOTAL_BYTES,
+            budget => picture::PICTURES_TOTAL_BYTES.min(budget / 2 / 4 * 3),
+        };
+        match self.pictures_cap {
+            0 => total,
+            cap => total.min(cap),
+        }
+    }
+
+    /// The bytes each of `n` new pictures may travel with: an equal share
+    /// of [`Agent::pictures_total`], less where the request has less room
+    /// left under its budget, and never under
+    /// [`picture::PICTURE_MIN_BYTES`]. The older pictures do not count
+    /// against the room: they leave where the new ones need it.
+    fn picture_limit(&self, n: usize) -> usize {
+        let n = n.max(1);
+        let share = (self.pictures_total() / n)
+            .clamp(picture::PICTURE_MIN_BYTES, picture::PICTURE_MAX_BYTES);
+        if self.cfg.max_request_bytes == 0 {
+            return share;
+        }
+        let older: usize = self.msgs.iter().map(picture::attached_bytes).sum();
+        let used = self
+            .request_bytes(&self.tools())
+            .saturating_sub(older / 3 * 4);
+        // A kibibyte each for the message that carries it.
+        let room = self.cfg.max_request_bytes.saturating_sub(used + n * 1024) / 4 * 3;
+        (room / n).clamp(picture::PICTURE_MIN_BYTES, share)
+    }
+
+    /// Hands the picture files the reply's calls brought back to the
+    /// model: one user message each, after every tool result of the reply
+    /// (a result must follow its call, and carries text only), as with a
+    /// screenshot. A picture is decoded and, where it is too large, scaled
+    /// to its share of the room first ([`picture::fit`]); one that cannot
+    /// be shown - the model takes no pictures, it is the fifth of the
+    /// reply, it does not decode - becomes a message that says why. Older
+    /// pictures give their bytes up, oldest first, where these would take
+    /// the pictures past [`Agent::pictures_total`].
+    fn flush_pictures(&mut self) {
+        let files = std::mem::take(&mut self.pending_pictures);
+        if files.is_empty() {
+            return;
+        }
+        let sees = self.takes_pictures();
+        let limit = self.picture_limit(files.len().min(picture::PICTURES_PER_REPLY));
+        let mut ready: Vec<Message> = Vec::with_capacity(files.len());
+        let mut notes: Vec<String> = Vec::with_capacity(files.len());
+        for (i, file) in files.into_iter().enumerate() {
+            let fitted = if !sees {
+                Err(format!(
+                    "the model {} is not listed by its provider as taking pictures; say so where the work depends on seeing it",
+                    self.cfg.model
+                ))
+            } else if i >= picture::PICTURES_PER_REPLY {
+                Err(format!(
+                    "one reply shows {} pictures; get it again in your next reply",
+                    picture::PICTURES_PER_REPLY
+                ))
+            } else {
+                picture::fit(&file.data, file.rows, limit)
+            };
+            let mut m = Message::new(Role::User);
+            match fitted {
+                Ok(p) => {
+                    notes.push(format!(
+                        "picture {} shown to the model ({})",
+                        file.name,
+                        p.sent_as()
+                    ));
+                    m.content = p.caption(&file.name);
+                    m.images = vec![p.image];
+                }
+                Err(why) => {
+                    notes.push(format!(
+                        "picture {} not shown to the model: {why}",
+                        file.name
+                    ));
+                    m.content = picture::not_shown(&file.name, &why);
+                }
+            }
+            ready.push(m);
+        }
+        let total = self.pictures_total();
+        let new: usize = ready.iter().map(picture::attached_bytes).sum();
+        let mut older: usize = self.msgs.iter().map(picture::attached_bytes).sum();
+        for m in &mut self.msgs {
+            if older + new <= total {
+                break;
+            }
+            let bytes = picture::attached_bytes(m);
+            if picture::drop_picture_bytes(m) {
+                older -= bytes;
+            }
+        }
+        self.msgs.extend(ready);
+        for content in notes {
+            self.emit(Step {
+                kind: StepKind::Note,
+                content,
+                ..Step::default()
+            });
+        }
+    }
+
+    /// Takes the bytes off every picture the model has had for
+    /// [`picture::PICTURE_KEEP_CALLS`] replies: by then it has looked and
+    /// written down what it saw, and a picture that stayed would ride in
+    /// every request to the end of the session.
+    fn age_pictures(&mut self) {
+        let mut replies_after = 0;
+        for m in self.msgs.iter_mut().rev() {
+            if m.role == Role::Assistant {
+                replies_after += 1;
+            } else if replies_after >= picture::PICTURE_KEEP_CALLS {
+                picture::drop_picture_bytes(m);
+            }
+        }
+    }
+
+    /// Takes every attached picture out of the conversation after the
+    /// provider refused the request that carried them (`why`, and whether
+    /// it was for the request's size); how many went. Each one's message
+    /// then says so, and what the agent can do instead. After a refusal
+    /// for size the pictures of this run are held to half the bytes they
+    /// had, so one read again does come smaller.
+    fn take_pictures_out(&mut self, why: &str, too_large: bool) -> usize {
+        let short = one_line(why, 160);
+        let attached: usize = self.msgs.iter().map(picture::attached_bytes).sum();
+        let mut taken = 0;
+        for m in &mut self.msgs {
+            if picture::refused_picture_bytes(m, &short, too_large) {
+                taken += 1;
+            }
+        }
+        if taken > 0 && too_large {
+            self.pictures_cap =
+                (attached.min(self.pictures_total()) / 2).max(picture::PICTURE_MIN_BYTES);
+        }
+        if taken > 0 {
+            self.emit(Step {
+                kind: StepKind::Note,
+                content: format!(
+                    "the provider refused the request ({why}); took {taken} picture{} out of it and asking again",
+                    if taken == 1 { "" } else { "s" }
+                ),
+                ..Step::default()
+            });
+        }
+        taken
     }
 
     /// The reply whose calls are about to run is the last assistant
@@ -4992,12 +5254,25 @@ impl Agent {
             return ToolOutcome::clean(format_observation(&declined, self.cfg.output_limit));
         }
         let obs = match self.mcp.call(name, args) {
-            Ok(r) => Observation {
-                output: r.text,
-                exit_code: i32::from(r.is_error),
-                duration: start.elapsed(),
-                ..Observation::default()
-            },
+            Ok(mut r) => {
+                // The result's images: the text names each as so many
+                // base64 bytes, the model gets them as pictures.
+                if !r.is_error && !r.pictures.is_empty() {
+                    r.text.push_str(&format!(
+                        "\n[{} picture{}: {}]",
+                        r.pictures.len(),
+                        if r.pictures.len() == 1 { "" } else { "s" },
+                        picture::PICTURE_FOLLOWS
+                    ));
+                    self.pending_pictures.append(&mut r.pictures);
+                }
+                Observation {
+                    output: r.text,
+                    exit_code: i32::from(r.is_error),
+                    duration: start.elapsed(),
+                    ..Observation::default()
+                }
+            }
             Err(e) => Observation {
                 output: format!("{name}: {}", one_line(&e.to_string(), 2000)),
                 exit_code: 1,
@@ -5621,7 +5896,9 @@ impl Agent {
         {
             self.rewind.capture(&resolved.rel);
         }
-        self.fs().execute(call)
+        let mut obs = self.fs().execute(call);
+        self.pending_pictures.append(&mut obs.pictures);
+        obs
     }
 
     /// The file side of the native tools, borrowed from the agent.
@@ -5629,6 +5906,7 @@ impl Agent {
         NativeFs {
             cwd: &self.cfg.cwd,
             deny: &self.deny,
+            picture_roots: &self.picture_roots,
         }
     }
 
@@ -5815,6 +6093,8 @@ impl ParallelCall {
 struct NativeFs<'a> {
     cwd: &'a str,
     deny: &'a [DenyRule],
+    /// The folders beside the clone `read` takes a picture from.
+    picture_roots: &'a [PathBuf],
 }
 
 impl NativeFs<'_> {
@@ -5850,9 +6130,10 @@ impl NativeFs<'_> {
             return action_error("read: missing path".into(), start, 1);
         }
         let mut out = String::new();
+        let mut pictures: Vec<PictureFile> = Vec::new();
         for target in targets {
             let path = target.path.as_str();
-            let resolved = match self.resolve_action_path(path, false) {
+            let (resolved, outside) = match self.resolve_read_path(path) {
                 Ok(p) => p,
                 Err(e) => return action_error(e, start, 126),
             };
@@ -5870,7 +6151,48 @@ impl NativeFs<'_> {
                 Ok(d) => d,
                 Err(e) => return action_error(format!("read {}: {e}", path), start, 1),
             };
+            let kind = picture::kind(&data);
+            if outside && kind.is_none() {
+                return action_error(
+                    format!(
+                        "read: {path} is not a PNG or JPEG picture: by its absolute path read shows a picture only; a file of the clone is read by its path relative to the clone"
+                    ),
+                    start,
+                    126,
+                );
+            }
             out.push_str(&format!("==> {} <==\n", resolved.rel));
+            if let Some(kind) = kind {
+                // A picture: the model gets it as a picture, in a message
+                // after the reply's results, not as its bytes here.
+                let size = if data.len() > picture::PICTURE_MAX_FILE_BYTES {
+                    Err(format!(
+                        "a picture file of more than {} bytes is not read",
+                        picture::PICTURE_MAX_FILE_BYTES
+                    ))
+                } else {
+                    picture::inspect(&data).map(|(_, size)| size)
+                };
+                match size {
+                    Ok((w, h)) => {
+                        out.push_str(&format!(
+                            "picture, {kind}, {w}x{h} pixels, {} bytes: {}\n",
+                            data.len(),
+                            picture::PICTURE_FOLLOWS
+                        ));
+                        pictures.push(PictureFile {
+                            name: resolved.rel.clone(),
+                            data,
+                            rows: target.range,
+                        });
+                    }
+                    Err(why) => out.push_str(&format!(
+                        "picture, {kind}, {} bytes, not shown: {why}\n",
+                        data.len()
+                    )),
+                }
+                continue;
+            }
             if data.contains(&0) {
                 out.push_str(&format!("binary file, {} bytes\n", data.len()));
                 continue;
@@ -5901,6 +6223,7 @@ impl NativeFs<'_> {
         Observation {
             output: out,
             duration: start.elapsed(),
+            pictures,
             ..Observation::default()
         }
     }
@@ -6133,6 +6456,61 @@ impl NativeFs<'_> {
         }
     }
 
+    /// Where `read` finds `path`, and whether it was given by its absolute
+    /// path. A relative path is inside the clone, as for every native
+    /// action. An absolute one must lie in the clone or in a folder the
+    /// run keeps beside it - its artifacts folder, its temp folder - and
+    /// only a picture is read that way: those folders are where a run
+    /// saves its screenshots, and a picture is the one thing a shell
+    /// command cannot show the model.
+    fn resolve_read_path(&self, path: &str) -> std::result::Result<(ResolvedPath, bool), String> {
+        let given = path.trim();
+        if !Path::new(given).is_absolute() {
+            return self.resolve_action_path(given, false).map(|r| (r, false));
+        }
+        let outside = || {
+            format!(
+                "path {given:?} must be relative and stay inside the clone (a PNG or JPEG picture is also read by its absolute path from the run's artifacts or temp folder)"
+            )
+        };
+        let clone = PathBuf::from(if self.cwd.is_empty() { "." } else { self.cwd });
+        let roots: Vec<&PathBuf> = std::iter::once(&clone).chain(self.picture_roots).collect();
+        let Ok(canon) = fs::canonicalize(given) else {
+            // Whether a file exists is said of the run's own folders only.
+            let inside = roots.iter().any(|root| {
+                Path::new(given).starts_with(root)
+                    || fs::canonicalize(root).is_ok_and(|r| Path::new(given).starts_with(r))
+            });
+            return Err(if inside {
+                format!("read: {given} does not exist")
+            } else {
+                outside()
+            });
+        };
+        for text in [given, &canon.to_string_lossy()] {
+            if let Some(rule) = self.denied(text) {
+                return Err(format!(
+                    "refused by policy: {}. Native actions use the same deny rules as shell commands.",
+                    rule.description
+                ));
+            }
+        }
+        let allowed = roots
+            .iter()
+            .filter_map(|root| fs::canonicalize(root).ok())
+            .any(|root| canon.starts_with(root));
+        if !allowed {
+            return Err(outside());
+        }
+        Ok((
+            ResolvedPath {
+                rel: given.to_string(),
+                path: canon,
+            },
+            true,
+        ))
+    }
+
     fn resolve_action_path(
         &self,
         rel: &str,
@@ -6299,6 +6677,23 @@ impl ToolOutcome {
     }
 }
 
+/// The folders beside the clone a picture is read from, as the run's
+/// environment names them (`NAME=value` lines, the last one wins): its
+/// artifacts folder and its temp folder.
+fn picture_roots(env: &[String]) -> Vec<PathBuf> {
+    [crate::artifacts::ARTIFACTS_ENV, "TMPDIR"]
+        .iter()
+        .filter_map(|name| {
+            env.iter()
+                .rev()
+                .find_map(|kv| kv.strip_prefix(&format!("{name}=")))
+        })
+        // A folder of the run's own, never the whole disk.
+        .filter(|dir| Path::new(dir).is_absolute() && Path::new(dir).parent().is_some())
+        .map(PathBuf::from)
+        .collect()
+}
+
 fn create_parent(path: &Path) -> std::io::Result<()> {
     match path.parent() {
         Some(p) if !p.as_os_str().is_empty() && !p.exists() => fs::create_dir_all(p),
@@ -6382,7 +6777,7 @@ pub use write_trajectory as WriteTrajectory;
 
 pub const DEFAULT_PROMPT_TEMPLATE: &str = concat!(
     "You are an autonomous software engineering agent working in {{.Info.cwd}} on {{.Info.os}}.\n",
-    "Your tools: bash runs one non-interactive shell command; read shows a file with line numbers (optionally a line range); grep searches file contents with a regex; glob lists files by pattern; edit replaces exact text in one file or creates it; write creates a file; plan keeps the checklist the owner sees.\n",
+    "Your tools: bash runs one non-interactive shell command; read shows a file with line numbers (optionally a line range), or a PNG or JPEG picture as a picture; grep searches file contents with a regex; glob lists files by pattern; edit replaces exact text in one file or creates it; write creates a file; plan keeps the checklist the owner sees.\n",
     "Some runs also offer skill (loads a repository skill's instructions before work it covers), fetch (reads a web page as text, allowed hosts only), subagent (a bounded helper run on a self-contained sub-task that returns a report), memory (remembers a short fact about this project for later runs: a convention the files do not state, a gotcha, where things live; not secrets, not what the files already say) and mcp__ tools; use them when they are offered.\n",
     "Call tools with JSON arguments. Independent calls go in one reply, each with its own result: read, grep and glob calls of one reply run at the same time, the rest in order; a call that needs an earlier result waits for your next reply.\n",
     "Prefer read, grep, glob and edit over shell for the same job: they cost less and their errors are precise.\n",
@@ -6432,7 +6827,7 @@ pub use DEFAULT_PROMPT_TEMPLATE as DefaultPromptTemplate;
 /// instead of a task brief and a report format.
 pub const CHAT_PROMPT_TEMPLATE: &str = concat!(
     "You are a software engineering agent working with the user in their checkout at {{.Info.cwd}} on {{.Info.os}}, in an interactive session: they write, you work and answer, they write again.\n",
-    "Your tools: bash runs one non-interactive shell command; read shows a file with line numbers (optionally a line range); grep searches file contents with a regex; glob lists files by pattern; edit replaces exact text in one file or creates it; write creates a file; plan keeps the checklist the user sees; question asks the user one thing and waits for the answer.\n",
+    "Your tools: bash runs one non-interactive shell command; read shows a file with line numbers (optionally a line range), or a PNG or JPEG picture as a picture; grep searches file contents with a regex; glob lists files by pattern; edit replaces exact text in one file or creates it; write creates a file; plan keeps the checklist the user sees; question asks the user one thing and waits for the answer.\n",
     "Some sessions also offer skill (loads a repository skill's instructions before work it covers), fetch (reads a web page as text, allowed hosts only), subagent (a bounded helper run on a self-contained sub-task that returns a report), memory (remembers a short fact about this project or the user's preferences for later sessions: a convention the files do not state, a gotcha, how they like things done; not secrets, not what the files already say; remember when the user says to, or when you learned something the next session would need) and mcp__ tools; use them when they are offered.\n",
     "Call tools with JSON arguments. Independent calls go in one reply, each with its own result: read, grep and glob calls of one reply run at the same time, the rest in order; a call that needs an earlier result waits for your next reply.\n",
     "Prefer read, grep, glob and edit over shell for the same job: they cost less and their errors are precise.\n",
@@ -7469,19 +7864,26 @@ fn subjects_of(tool: &str, arguments: &str, cwd: &str) -> Vec<String> {
 }
 
 /// A path as a rule sees it: relative to the working directory when it
-/// lies inside it, as given otherwise.
+/// lies inside it, as given otherwise. Inside it under another spelling
+/// too (a link on the way, `/var` for `/private/var`): `read` takes a
+/// picture by its absolute path, and a rule on `secret/*` must hold for
+/// every way of writing that folder.
 fn relative_subject(path: &str, cwd: &str) -> String {
     let p = Path::new(path);
-    if p.is_absolute()
-        && !cwd.is_empty()
-        && let Ok(rel) = p.strip_prefix(cwd)
-    {
-        let rel = rel.to_string_lossy();
-        return if rel.is_empty() {
-            ".".to_string()
-        } else {
-            rel.into_owned()
-        };
+    if p.is_absolute() && !cwd.is_empty() {
+        let rel = p.strip_prefix(cwd).map(Path::to_path_buf).ok().or_else(|| {
+            let canon = fs::canonicalize(p).ok()?;
+            let root = fs::canonicalize(cwd).ok()?;
+            canon.strip_prefix(root).map(Path::to_path_buf).ok()
+        });
+        if let Some(rel) = rel {
+            let rel = rel.to_string_lossy();
+            return if rel.is_empty() {
+                ".".to_string()
+            } else {
+                rel.into_owned()
+            };
+        }
     }
     path.to_string()
 }
@@ -7855,6 +8257,7 @@ pub fn is_turn_start(msg: &Message) -> bool {
         && !msg.content.starts_with(RETURN_CODE_PREFIX)
         && !msg.content.starts_with(COMPACT_MARKER)
         && !is_screenshot_note(&msg.content)
+        && !picture::is_picture_note(&msg.content)
         && !msg.content.starts_with("Note: resumed an earlier session")
 }
 
@@ -8357,6 +8760,7 @@ mod tests {
             exit_code: -1,
             duration: Duration::from_secs(1500),
             timed_out: true,
+            ..Observation::default()
         };
         let gate = VerifyGate {
             verify_cmd: "cargo test".into(),
@@ -8395,6 +8799,7 @@ mod tests {
                     exit_code: -1,
                     duration: Duration::from_secs(1500),
                     timed_out: true,
+                    ..Observation::default()
                 },
             ],
             ..FakeEnv::default()
@@ -9771,6 +10176,7 @@ mod tests {
             Ok(McpToolResult {
                 is_error: name == "broken",
                 text: format!("{name} saw {arguments}"),
+                ..McpToolResult::default()
             })
         }
     }
@@ -11374,6 +11780,7 @@ mod tests {
                 exit_code: 0,
                 timed_out: true,
                 duration: Duration::from_secs(1),
+                ..Observation::default()
             },
         ] {
             let p = Arc::new(FakeProvider::new(vec![
@@ -11423,6 +11830,7 @@ mod tests {
                 exit_code: 124,
                 timed_out: true,
                 duration: Duration::from_secs(1),
+                ..Observation::default()
             },
             200,
         );
@@ -11554,6 +11962,7 @@ mod tests {
             exit_code: -1,
             timed_out: true,
             duration: Duration::from_secs(900),
+            ..Observation::default()
         };
         let out = format_observation(&obs, 2000);
         assert!(
@@ -11596,6 +12005,7 @@ mod tests {
                 exit_code: -1,
                 timed_out: true,
                 duration: Duration::from_millis(900_400),
+                ..Observation::default()
             },
             2000,
         );
@@ -16103,6 +16513,894 @@ mod tests {
         assert!(
             h.turn(&cancel, "more").is_err(),
             "a job agent takes no turns"
+        );
+    }
+
+    /// A provider whose model list says whether `m` takes pictures. It
+    /// keeps every request, and can refuse the ones that carry a picture.
+    struct SeeingProvider {
+        vision: bool,
+        /// The HTTP status a request with a picture is refused with; 0
+        /// takes it.
+        refuse: i32,
+        responses: Mutex<Vec<hive_provider::Response>>,
+        requests: Mutex<Vec<Request>>,
+    }
+
+    impl SeeingProvider {
+        fn new(vision: bool, refuse: i32, responses: Vec<hive_provider::Response>) -> Arc<Self> {
+            Arc::new(Self {
+                vision,
+                refuse,
+                responses: Mutex::new(responses),
+                requests: Mutex::new(Vec::new()),
+            })
+        }
+        fn requests(&self) -> Vec<Request> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    struct SharedSeeing(Arc<SeeingProvider>);
+
+    impl Provider for SharedSeeing {
+        fn name(&self) -> &str {
+            "copilot"
+        }
+        fn label(&self) -> &str {
+            "Seeing"
+        }
+        fn chat(
+            &self,
+            _cancel: &CancelToken,
+            req: Request,
+        ) -> anyhow::Result<hive_provider::Response> {
+            self.0.requests.lock().unwrap().push(req.clone());
+            if self.0.refuse != 0 && req.messages.iter().any(|m| !m.images.is_empty()) {
+                return Err(hive_provider::ProviderError::new(
+                    "copilot",
+                    self.0.refuse,
+                    "",
+                    "the request was refused",
+                    false,
+                )
+                .into());
+            }
+            let mut responses = self.0.responses.lock().unwrap();
+            if responses.is_empty() {
+                return Err(anyhow!("no response"));
+            }
+            Ok(responses.remove(0))
+        }
+        fn models(&self, _cancel: &CancelToken) -> anyhow::Result<Vec<Model>> {
+            Ok(vec![Model {
+                id: "m".into(),
+                name: "M".into(),
+                vendor: "fake".into(),
+                chat: true,
+                tool_calls: true,
+                vision: self.0.vision,
+                premium: 0.0,
+                preview: false,
+                context_window: 128_000,
+                max_output: 0,
+                default: true,
+            }])
+        }
+        fn status(&self, _cancel: &CancelToken) -> anyhow::Result<Login> {
+            Ok(Login::default())
+        }
+    }
+
+    /// A job agent in `dir` on a [`SeeingProvider`]; `tweak` changes its
+    /// configuration before the run.
+    fn seeing_agent(dir: &Path, p: Arc<SeeingProvider>, tweak: impl FnOnce(&mut Config)) -> Agent {
+        let mut cfg = base_config();
+        cfg.cwd = dir.display().to_string();
+        cfg.max_steps = 20;
+        tweak(&mut cfg);
+        new(
+            Box::new(SharedSeeing(p)),
+            Box::new(crate::localenv::new_local_env(
+                dir.display().to_string(),
+                None,
+            )),
+            cfg,
+            Vec::new(),
+        )
+    }
+
+    /// The messages of a request that carry a picture.
+    fn pictures_in(req: &Request) -> Vec<&Message> {
+        req.messages
+            .iter()
+            .filter(|m| !m.images.is_empty())
+            .collect()
+    }
+
+    /// The bytes of the pictures a request carries, before base64.
+    fn picture_bytes_in(req: &Request) -> usize {
+        req.messages.iter().map(picture::attached_bytes).sum()
+    }
+
+    /// What the run told the owner about pictures.
+    fn picture_notes(h: &Agent) -> Vec<String> {
+        h.trajectory()
+            .steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Note && s.content.contains("picture"))
+            .map(|s| s.content.clone())
+            .collect()
+    }
+
+    fn decoded(image: &ImageContent) -> Vec<u8> {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(&image.data)
+            .unwrap()
+    }
+
+    const ATTACHED_TAIL: &str =
+        "is attached for your next three replies, or until newer pictures need the room.";
+
+    #[test]
+    fn a_picture_file_the_agent_reads_reaches_the_model_as_a_picture() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        let shot = picture::samples::flat_png(1440, 900, [250, 250, 250]);
+        let photo = picture::samples::flat_jpeg(640, 480, [10, 20, 30]);
+        fs::write(dir.path().join("shot.png"), &shot).unwrap();
+        fs::write(dir.path().join("photo.jpg"), &photo).unwrap();
+        fs::write(dir.path().join("notes.txt"), "alpha\n").unwrap();
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                // One call: it runs in order.
+                resp(calls(&[("r1", "read", json!({"path": "shot.png"}))])),
+                // Several: they run side by side.
+                resp(calls(&[
+                    ("r2", "read", json!({"path": "notes.txt"})),
+                    ("r3", "read", json!({"path": "photo.jpg"})),
+                ])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        let got = h.run().unwrap();
+        assert_eq!(got.exit_status, EXIT_SUBMITTED, "{got:?}");
+        let by_id: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            by_id["r1"].contains(&format!(
+                "picture, image/png, 1440x900 pixels, {} bytes: a message after these results shows it to you, or says why not",
+                shot.len()
+            )),
+            "{}",
+            by_id["r1"]
+        );
+        assert!(!by_id["r1"].contains("binary file"), "{}", by_id["r1"]);
+        assert!(by_id["r2"].contains("alpha"), "{}", by_id["r2"]);
+        assert!(
+            by_id["r3"].contains("picture, image/jpeg, 640x480 pixels"),
+            "{}",
+            by_id["r3"]
+        );
+        let reqs = p.requests();
+        assert_eq!(reqs.len(), 3);
+        assert!(pictures_in(&reqs[0]).is_empty());
+        // The second request carries the picture as the file it is, in a
+        // message of its own after the result of the call that read it.
+        let msgs = &reqs[1].messages;
+        let at = msgs.iter().position(|m| !m.images.is_empty()).unwrap();
+        assert_eq!(msgs[at].role, Role::User);
+        assert_eq!(
+            msgs[at].content,
+            format!("[picture] shot.png, 1440x900 pixels, {ATTACHED_TAIL}")
+        );
+        assert_eq!(msgs[at].images.len(), 1);
+        assert_eq!(msgs[at].images[0].media_type, "image/png");
+        assert_eq!(decoded(&msgs[at].images[0]), shot);
+        assert_eq!(msgs[at - 1].role, Role::Tool);
+        assert_eq!(msgs[at - 1].tool_call_id, "r1");
+        assert!(
+            !is_turn_start(&msgs[at]),
+            "a picture is not the owner speaking"
+        );
+        // The third carries both, the photo after both results of its reply.
+        let msgs = &reqs[2].messages;
+        assert_eq!(pictures_in(&reqs[2]).len(), 2);
+        let at = msgs
+            .iter()
+            .position(|m| {
+                m.content
+                    .starts_with("[picture] photo.jpg, 640x480 pixels, ")
+            })
+            .unwrap();
+        assert_eq!(decoded(&msgs[at].images[0]), photo);
+        assert_eq!(msgs[at - 1].tool_call_id, "r3");
+        assert_eq!(msgs[at - 2].tool_call_id, "r2");
+        // The owner's transcript says what went.
+        assert_eq!(
+            picture_notes(&h),
+            [
+                format!(
+                    "picture shot.png shown to the model (as it is, {} kB)",
+                    shot.len().div_ceil(1000)
+                ),
+                format!(
+                    "picture photo.jpg shown to the model (as it is, {} kB)",
+                    photo.len().div_ceil(1000)
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_beside_the_clone_is_read_by_its_absolute_path_and_nothing_else_is() {
+        let _serial = crate::test_helpers::serial();
+        let root = tempfile::tempdir().unwrap();
+        let clone = root.path().join("clone");
+        let art = root.path().join("artifacts");
+        let tmp = root.path().join("tmp");
+        let other = root.path().join("other");
+        for d in [&clone, &art, &tmp, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let png = picture::samples::flat_png(40, 30, [1, 2, 3]);
+        fs::write(art.join("after-home.png"), &png).unwrap();
+        fs::write(art.join("report.json"), "{}").unwrap();
+        fs::write(tmp.join("sheet.png"), &png).unwrap();
+        fs::write(other.join("secret.png"), &png).unwrap();
+        fs::write(clone.join("logo.png"), &png).unwrap();
+        fs::write(clone.join("notes.txt"), "alpha\n").unwrap();
+        fs::create_dir_all(art.join(".hive/private")).unwrap();
+        fs::write(art.join(".hive/private/key.png"), &png).unwrap();
+        // A link in the artifacts folder to a picture outside it.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(other.join("secret.png"), art.join("link.png")).unwrap();
+        #[cfg(not(unix))]
+        fs::write(art.join("link.png"), &png).unwrap();
+        let abs = |p: PathBuf| p.display().to_string();
+        let reads = |p: &SeeingProvider| -> Vec<String> {
+            pictures_in(&p.requests()[1])
+                .iter()
+                .map(|m| m.content.clone())
+                .collect()
+        };
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                resp(calls(&[
+                    (
+                        "a1",
+                        "read",
+                        json!({"path": abs(art.join("after-home.png"))}),
+                    ),
+                    ("a2", "read", json!({"path": abs(tmp.join("sheet.png"))})),
+                    ("a3", "read", json!({"path": abs(clone.join("logo.png"))})),
+                    ("b1", "read", json!({"path": abs(art.join("report.json"))})),
+                    ("b2", "read", json!({"path": abs(clone.join("notes.txt"))})),
+                    ("b3", "read", json!({"path": abs(other.join("secret.png"))})),
+                    (
+                        "b4",
+                        "read",
+                        json!({"path": abs(art.join(".hive/private/key.png"))}),
+                    ),
+                    ("b5", "read", json!({"path": abs(art.join("missing.png"))})),
+                    ("b6", "read", json!({"path": abs(art.join("link.png"))})),
+                    (
+                        "b7",
+                        "read",
+                        json!({"path": abs(other.join("missing.png"))}),
+                    ),
+                ])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let env = vec![
+            format!("HIVE_ARTIFACTS={}", art.display()),
+            format!("TMPDIR={}", tmp.display()),
+        ];
+        let mut h = seeing_agent(&clone, p.clone(), |cfg| cfg.env = env);
+        let got = h.run().unwrap();
+        assert_eq!(got.exit_status, EXIT_SUBMITTED, "{got:?}");
+        let by_id: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        for id in ["a1", "a2", "a3"] {
+            assert!(
+                by_id[id].contains("picture, image/png, 40x30 pixels"),
+                "{id}: {}",
+                by_id[id]
+            );
+        }
+        // Only a picture is read that way: a text file of either folder
+        // is not, and nothing outside the run's folders is.
+        for id in ["b1", "b2"] {
+            assert!(
+                by_id[id].contains(
+                    "is not a PNG or JPEG picture: by its absolute path read shows a picture only"
+                ),
+                "{id}: {}",
+                by_id[id]
+            );
+        }
+        let outside = "must be relative and stay inside the clone (a PNG or JPEG picture is also read by its absolute path from the run's artifacts or temp folder)";
+        assert!(by_id["b3"].contains(outside), "{}", by_id["b3"]);
+        assert!(by_id["b4"].contains("refused by policy"), "{}", by_id["b4"]);
+        assert!(
+            by_id["b5"].contains("missing.png does not exist"),
+            "{}",
+            by_id["b5"]
+        );
+        #[cfg(unix)]
+        assert!(by_id["b6"].contains(outside), "{}", by_id["b6"]);
+        // Outside the run's folders the answer is the same whether the
+        // file is there or not.
+        assert!(by_id["b7"].contains(outside), "{}", by_id["b7"]);
+        assert!(!by_id["b7"].contains("does not exist"), "{}", by_id["b7"]);
+        // Each is named by the path it was read by.
+        let shown = reads(&p);
+        assert_eq!(shown.len(), if cfg!(unix) { 3 } else { 4 }, "{shown:?}");
+        assert_eq!(
+            shown[0],
+            format!(
+                "[picture] {}, 40x30 pixels, {ATTACHED_TAIL}",
+                abs(art.join("after-home.png"))
+            )
+        );
+        // The whole disk is nobody's artifacts folder, and the last value
+        // of a name set twice is the one that counts.
+        assert_eq!(
+            picture_roots(&[
+                "TMPDIR=/".to_string(),
+                "HIVE_ARTIFACTS=/a".to_string(),
+                "HIVE_ARTIFACTS=relative".to_string(),
+            ]),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            picture_roots(&["TMPDIR=/t/1".to_string(), "TMPDIR=/t/2".to_string()]),
+            [PathBuf::from("/t/2")]
+        );
+        // A run whose environment names no such folder reads none of it.
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                resp(calls(&[(
+                    "a1",
+                    "read",
+                    json!({"path": abs(art.join("after-home.png"))}),
+                )])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let mut h = seeing_agent(&clone, p.clone(), |_| {});
+        h.run().unwrap();
+        let replies = tool_replies(&h);
+        assert!(replies[0].1.contains(outside), "{}", replies[0].1);
+        assert!(reads(&p).is_empty());
+    }
+
+    #[test]
+    fn a_model_that_takes_no_pictures_is_told_what_it_missed() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("shot.png"),
+            picture::samples::flat_png(200, 100, [0, 0, 0]),
+        )
+        .unwrap();
+        // A fenced read block, the way a model without tool calls reads.
+        let replies = || {
+            vec![
+                resp(msg("```read\nshot.png\n```")),
+                resp(msg("SUMMARY: done")),
+            ]
+        };
+        let p = SeeingProvider::new(false, 0, replies());
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        let reqs = p.requests();
+        assert!(reqs.iter().all(|r| pictures_in(r).is_empty()));
+        let told = reqs[1].messages.last().unwrap();
+        assert_eq!(
+            told.content,
+            "[picture] shot.png was not shown: the model m is not listed by its provider as taking pictures; say so where the work depends on seeing it"
+        );
+        assert!(!is_turn_start(told));
+        assert_eq!(
+            picture_notes(&h),
+            [
+                "picture shot.png not shown to the model: the model m is not listed by its provider as taking pictures; say so where the work depends on seeing it"
+            ]
+        );
+        // The same read for a model that does: the picture follows the
+        // observation.
+        let p = SeeingProvider::new(true, 0, replies());
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        let msgs = &p.requests()[1].messages;
+        let shown = msgs.last().unwrap();
+        assert_eq!(shown.images.len(), 1);
+        assert_eq!(
+            shown.content,
+            format!("[picture] shot.png, 200x100 pixels, {ATTACHED_TAIL}")
+        );
+        let before = &msgs[msgs.len() - 2];
+        assert!(
+            before
+                .content
+                .contains("picture, image/png, 200x100 pixels"),
+            "{}",
+            before.content
+        );
+        // A model the list does not name gets the picture, as it gets an
+        // image the owner attached: only a listed no is a no.
+        let p = Arc::new(FakeProvider::new(replies()));
+        let mut h = local_agent(dir.path(), p.clone());
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        assert_eq!(pictures_in(&p.requests()[1]).len(), 1);
+        // A picture that does not decode is not sent either.
+        let mut broken = picture::samples::flat_png(600, 400, [1, 2, 3]);
+        let end = broken.len();
+        broken[end / 2..end - 12].fill(0x5A);
+        fs::write(dir.path().join("shot.png"), broken).unwrap();
+        let p = SeeingProvider::new(true, 0, replies());
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        let reqs = p.requests();
+        assert!(pictures_in(&reqs[1]).is_empty());
+        let told = &reqs[1].messages.last().unwrap().content;
+        assert!(
+            told.starts_with("[picture] shot.png was not shown: it cannot be decoded"),
+            "{told}"
+        );
+    }
+
+    #[test]
+    fn a_tall_picture_is_scaled_and_a_range_of_its_rows_comes_at_full_size() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("page.png"),
+            picture::samples::banded_png(1200, 4000, 1000),
+        )
+        .unwrap();
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                resp(calls(&[("r1", "read", json!({"path": "page.png"}))])),
+                resp(calls(&[(
+                    "r2",
+                    "read",
+                    json!({"path": "page.png", "start": 1001, "end": 1400}),
+                )])),
+                resp(calls(&[(
+                    "r3",
+                    "read",
+                    json!({"path": "page.png", "start": 4001, "end": 4100}),
+                )])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        let reqs = p.requests();
+        // Whole, it is scaled to the longest side that is sent, and the
+        // message says how to get a part of it.
+        let whole = pictures_in(&reqs[1])[0];
+        assert_eq!(
+            whole.content,
+            format!(
+                "[picture] page.png, 1200x4000 pixels, {ATTACHED_TAIL} It was scaled down to 470x1568 and recompressed to fit the request, so small text may not be readable and blur around fine detail is not in the file: the read tool shows a part of a picture file at full size (start and end are rows of pixels, up to 1568 at a time)."
+            )
+        );
+        assert_eq!(whole.images[0].media_type, "image/jpeg");
+        let img = image::load_from_memory(&decoded(&whole.images[0])).unwrap();
+        assert_eq!((img.width(), img.height()), (470, 1568));
+        // A range of rows is cut out and not scaled.
+        let part = *pictures_in(&reqs[2]).last().unwrap();
+        assert_eq!(
+            part.content,
+            format!(
+                "[picture] page.png, rows 1001-1400 of 1200x4000 pixels, {ATTACHED_TAIL} It was recompressed as a JPEG to fit the request: blur or blocks around fine detail are not in the file."
+            )
+        );
+        let img = image::load_from_memory(&decoded(&part.images[0])).unwrap();
+        assert_eq!((img.width(), img.height()), (1200, 400));
+        // A range past the picture says how many rows there are.
+        let told = &reqs[3].messages.last().unwrap().content;
+        assert_eq!(
+            told,
+            "[picture] page.png was not shown: it has 4000 rows of pixels; start 4001 is past the last"
+        );
+        assert_eq!(
+            picture_notes(&h)[0],
+            format!(
+                "picture page.png shown to the model (scaled to 470x1568, as a JPEG of {} kB)",
+                picture::attached_bytes(whole).div_ceil(1000)
+            )
+        );
+    }
+
+    #[test]
+    fn pictures_leave_after_three_replies_and_share_the_room_of_a_request() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("small.png"),
+            picture::samples::flat_png(300, 200, [9, 9, 9]),
+        )
+        .unwrap();
+        // Noise: nothing compresses it, so each one is cut to its share.
+        let noise = picture::samples::noise_png(700, 500);
+        for n in 1..=6 {
+            fs::write(dir.path().join(format!("n{n}.png")), &noise).unwrap();
+        }
+        let read = |id: &'static str, path: &str| (id, "read", json!({ "path": path }));
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                resp(calls(&[read("s", "small.png")])),
+                resp(tool("echo one")),
+                resp(tool("echo two")),
+                resp(tool("echo three")),
+                resp(calls(&[
+                    read("n1", "n1.png"),
+                    read("n2", "n2.png"),
+                    read("n3", "n3.png"),
+                    read("n4", "n4.png"),
+                    read("n5", "n5.png"),
+                ])),
+                resp(calls(&[read("n6", "n6.png")])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        let got = h.run().unwrap();
+        assert_eq!(got.exit_status, EXIT_SUBMITTED, "{got:?}");
+        let reqs = p.requests();
+        assert_eq!(reqs.len(), 7);
+        let small = |req: &Request| -> Message {
+            req.messages
+                .iter()
+                .find(|m| m.content.starts_with("[picture] small.png"))
+                .cloned()
+                .unwrap()
+        };
+        // The model has the picture for its next three replies.
+        for req in &reqs[1..4] {
+            assert_eq!(small(req).images.len(), 1);
+        }
+        // Then its bytes are gone, and the message says so.
+        let gone = small(&reqs[4]);
+        assert!(gone.images.is_empty());
+        assert_eq!(
+            gone.content,
+            "[picture] small.png, 300x200 pixels. This picture is no longer attached; get it again if you need to see it."
+        );
+        assert!(!is_turn_start(&gone));
+        // Four pictures of one reply share the room, a quarter each; the
+        // fifth is not shown.
+        let four = pictures_in(&reqs[5]);
+        assert_eq!(four.len(), 4);
+        let share = picture::PICTURES_TOTAL_BYTES / 4;
+        for m in &four {
+            let bytes = picture::attached_bytes(m);
+            assert!(bytes <= share, "{bytes} over {share}");
+            assert!(m.content.contains("It was scaled down to"), "{}", m.content);
+        }
+        let fifth = reqs[5]
+            .messages
+            .iter()
+            .find(|m| m.content.starts_with("[picture] n5.png"))
+            .unwrap();
+        assert_eq!(
+            fifth.content,
+            "[picture] n5.png was not shown: one reply shows 4 pictures; get it again in your next reply"
+        );
+        // One picture alone gets more, and the oldest make room for it.
+        let last = &reqs[6];
+        let n6 = last
+            .messages
+            .iter()
+            .find(|m| m.content.starts_with("[picture] n6.png"))
+            .unwrap();
+        let n6_bytes = picture::attached_bytes(n6);
+        assert!(
+            n6_bytes > share && n6_bytes <= picture::PICTURE_MAX_BYTES,
+            "{n6_bytes}"
+        );
+        let n1 = last
+            .messages
+            .iter()
+            .find(|m| m.content.starts_with("[picture] n1.png"))
+            .unwrap();
+        assert!(n1.images.is_empty(), "the oldest left first");
+        assert!(
+            n1.content.ends_with(picture::PICTURE_DROPPED),
+            "{}",
+            n1.content
+        );
+        for req in &reqs {
+            let bytes = picture_bytes_in(req);
+            assert!(
+                bytes <= picture::PICTURES_TOTAL_BYTES,
+                "{bytes} bytes of pictures in one request"
+            );
+        }
+    }
+
+    #[test]
+    fn a_picture_fits_the_room_a_request_has_under_its_budget() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("noise.png"),
+            picture::samples::noise_png(700, 500),
+        )
+        .unwrap();
+        let budget = 400 * 1024;
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                resp(calls(&[("r1", "read", json!({"path": "noise.png"}))])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let mut h = seeing_agent(dir.path(), p.clone(), |cfg| {
+            cfg.max_request_bytes = budget;
+            cfg.context_window = 1_000_000;
+        });
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        let reqs = p.requests();
+        assert_eq!(reqs.len(), 2);
+        // Half of the budget is the pictures', as base64 on the wire.
+        let bytes = picture_bytes_in(&reqs[1]);
+        assert!(bytes > 0 && bytes <= budget / 2 / 4 * 3, "{bytes}");
+        for req in &reqs {
+            let size = estimate_request_bytes(&req.messages, &req.tools);
+            assert!(size <= budget, "{size} over {budget}");
+        }
+        assert!(
+            picture_notes(&h).iter().all(|n| !n.contains("compacted")),
+            "{:?}",
+            picture_notes(&h)
+        );
+    }
+
+    #[test]
+    fn a_request_the_provider_refuses_with_a_picture_goes_again_without_it() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("shot.png"),
+            picture::samples::flat_png(300, 200, [9, 9, 9]),
+        )
+        .unwrap();
+        // Noise, so the bytes it travels with are what it is allowed.
+        fs::write(
+            dir.path().join("noise.png"),
+            picture::samples::noise_png(700, 500),
+        )
+        .unwrap();
+        // Refused for its size, a picture read again comes at half that.
+        let p = SeeingProvider::new(
+            true,
+            408,
+            vec![resp(calls(&[("r1", "read", json!({"path": "noise.png"}))]))],
+        );
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        assert_eq!(h.run().unwrap().exit_status, EXIT_PROVIDER_ERROR);
+        let reqs = p.requests();
+        // The read, the request with the picture, the one without it; the
+        // script has no reply left for that one, which ends the run.
+        assert_eq!(reqs.len(), 3);
+        let first = picture_bytes_in(&reqs[1]);
+        assert!(
+            first > 150_000 && first <= picture::PICTURE_MAX_BYTES,
+            "{first}"
+        );
+        assert_eq!(h.pictures_total(), first / 2);
+        assert_eq!(h.picture_limit(1), first / 2);
+        for (status, advice) in [
+            (400, "do not read it again as it is"),
+            (408, "read it again for a smaller one, or read a part of it"),
+        ] {
+            let p = SeeingProvider::new(
+                true,
+                status,
+                vec![
+                    resp(calls(&[("r1", "read", json!({"path": "shot.png"}))])),
+                    resp(msg("SUMMARY: done")),
+                ],
+            );
+            let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+            let got = h.run().unwrap();
+            assert_eq!(got.exit_status, EXIT_SUBMITTED, "{status}: {got:?}");
+            let reqs = p.requests();
+            assert_eq!(reqs.len(), 3, "{status}");
+            assert_eq!(pictures_in(&reqs[1]).len(), 1);
+            assert!(pictures_in(&reqs[2]).is_empty());
+            let told = reqs[2]
+                .messages
+                .iter()
+                .find(|m| m.content.starts_with("[picture] shot.png"))
+                .unwrap();
+            assert_eq!(
+                told.content,
+                format!(
+                    "[picture] shot.png, 300x200 pixels was not shown: the provider refused the request that carried it (copilot: the request was refused (HTTP {status})), so it was taken out; {advice}"
+                )
+            );
+            // Nothing else of the conversation was given up for it.
+            assert_eq!(reqs[2].messages.len(), reqs[1].messages.len());
+            assert_eq!(
+                picture_notes(&h)[1],
+                format!(
+                    "the provider refused the request (copilot: the request was refused (HTTP {status})); took 1 picture out of it and asking again"
+                )
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_deny_rule_holds_for_a_picture_read_by_another_spelling_of_its_path() {
+        let _serial = crate::test_helpers::serial();
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        let clone = real.join("clone");
+        fs::create_dir_all(clone.join("secret")).unwrap();
+        fs::create_dir_all(clone.join("open")).unwrap();
+        let png = picture::samples::flat_png(40, 30, [1, 2, 3]);
+        fs::write(clone.join("secret/plan.png"), &png).unwrap();
+        fs::write(clone.join("open/logo.png"), &png).unwrap();
+        // The same clone under a second name.
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let cwd = clone.display().to_string();
+        let by_alias = |rel: &str| alias.join("clone").join(rel).display().to_string();
+        assert_eq!(
+            relative_subject(&by_alias("secret/plan.png"), &cwd),
+            "secret/plan.png"
+        );
+        assert_eq!(
+            relative_subject(&clone.join("secret/plan.png").display().to_string(), &cwd),
+            "secret/plan.png"
+        );
+        assert_eq!(
+            relative_subject(&alias.display().to_string(), &cwd),
+            alias.display().to_string()
+        );
+        assert_eq!(
+            relative_subject("/no/such/file.png", &cwd),
+            "/no/such/file.png"
+        );
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                resp(calls(&[
+                    ("d1", "read", json!({"path": by_alias("secret/plan.png")})),
+                    ("o1", "read", json!({"path": by_alias("open/logo.png")})),
+                ])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let mut h = seeing_agent(&clone, p.clone(), |_| {});
+        h.set_permissions(rules(&[(false, "read(secret/*)")]));
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        let by_id: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            by_id["d1"].contains("refused by permission rule `deny read(secret/*)`"),
+            "{}",
+            by_id["d1"]
+        );
+        assert!(
+            by_id["o1"].contains("picture, image/png, 40x30 pixels"),
+            "{}",
+            by_id["o1"]
+        );
+        let reqs = p.requests();
+        let shown = pictures_in(&reqs[1]);
+        assert_eq!(shown.len(), 1);
+        assert!(
+            shown[0].content.contains("open/logo.png"),
+            "{}",
+            shown[0].content
+        );
+    }
+
+    /// An MCP server whose one tool answers with a text and pictures.
+    struct PictureMcp(Vec<u8>);
+
+    impl McpBackend for PictureMcp {
+        fn call_tool(&mut self, name: &str, _arguments: Value) -> anyhow::Result<McpToolResult> {
+            use base64::Engine;
+            let data = base64::engine::general_purpose::STANDARD.encode(&self.0);
+            let content = vec![
+                json!({"type": "text", "text": "Took the viewport screenshot and saved it as page.png"}),
+                json!({"type": "image", "mimeType": "image/png", "data": data}),
+                json!({"type": "image", "mimeType": "image/png", "data": "not base64!"}),
+                json!({"type": "audio", "mimeType": "audio/wav", "data": "AAAA"}),
+            ];
+            Ok(McpToolResult {
+                is_error: false,
+                text: hive_mcp::content_text(&content),
+                pictures: mcp_pictures(name, &content),
+            })
+        }
+    }
+
+    #[test]
+    fn a_picture_an_mcp_tool_returns_reaches_the_model() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        let shot = picture::samples::flat_png(320, 200, [4, 5, 6]);
+        let p = SeeingProvider::new(
+            true,
+            0,
+            vec![
+                resp(calls(&[(
+                    "m1",
+                    "mcp__playwright__browser_take_screenshot",
+                    json!({}),
+                )])),
+                resp(msg("SUMMARY: done")),
+            ],
+        );
+        let mut h = seeing_agent(dir.path(), p.clone(), |_| {});
+        h.add_mcp_server(McpServerTools {
+            server: "playwright".into(),
+            tools: vec![tool_info("browser_take_screenshot", "Take a screenshot")],
+            backend: Box::new(PictureMcp(shot.clone())),
+        });
+        assert_eq!(h.run().unwrap().exit_status, EXIT_SUBMITTED);
+        let replies = tool_replies(&h);
+        assert!(
+            replies[0].1.contains("saved it as page.png")
+                && replies[0].1.contains(
+                    "[1 picture: a message after these results shows it to you, or says why not]"
+                ),
+            "{}",
+            replies[0].1
+        );
+        let reqs = p.requests();
+        let shown = pictures_in(&reqs[1]);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            shown[0].content,
+            format!("[picture] browser_take_screenshot picture 1, 320x200 pixels, {ATTACHED_TAIL}")
+        );
+        assert_eq!(decoded(&shown[0].images[0]), shot);
+        // Only the image parts that are base64 count, in their order.
+        let content = vec![
+            json!({"type": "text", "text": "x"}),
+            json!({"type": "image", "mimeType": "image/png", "data": "AAEC"}),
+            json!({"type": "image", "mimeType": "image/png", "data": "***"}),
+            json!({"type": "image", "mimeType": "image/jpeg", "data": " AwQF\n"}),
+            json!({"type": "resource", "resource": {"blob": "AAEC"}}),
+        ];
+        let found = mcp_pictures("shoot", &content);
+        assert_eq!(
+            found,
+            [
+                PictureFile {
+                    name: "shoot picture 1".into(),
+                    data: vec![0, 1, 2],
+                    rows: None
+                },
+                PictureFile {
+                    name: "shoot picture 2".into(),
+                    data: vec![3, 4, 5],
+                    rows: None
+                },
+            ]
         );
     }
 }

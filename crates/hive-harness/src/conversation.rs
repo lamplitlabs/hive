@@ -6148,6 +6148,86 @@ mod tests {
     }
 
     #[test]
+    fn a_session_agent_reads_a_picture_from_its_artifacts_folder() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let path = home.path().join("script.json");
+        let model = |id: &str| {
+            json!({
+                "id": id, "name": id, "vendor": "fake", "chat": true,
+                "tool_calls": true, "vision": true, "premium": 0.0, "preview": false,
+                "context_window": 128000, "max_output": 0, "default": id == "fake-1"
+            })
+        };
+        let write = |replies: Value| {
+            std::fs::write(
+                &path,
+                json!({"replies": replies, "models": [model("fake-1"), model("fake-2")]})
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        write(json!([{"content": "Hello."}]));
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &path) };
+        // The model is not pinned, so the row's model is the one the
+        // session runs on and another one starts its agent again.
+        let m =
+            Manager::new(&home.path().display().to_string(), s.clone()).with_provider("fake", "");
+        let row = m
+            .create_with("", "", "fake-1", "", true, "hi", "owner")
+            .expect("create");
+        let row = wait_idle(&m, &row.id);
+        let art = m.artifacts_dir(&row.id);
+        let png = crate::picture::samples::flat_png(320, 200, [7, 8, 9]);
+        std::fs::write(art.join("after-home.png"), &png).unwrap();
+        let shot = std::fs::canonicalize(art.join("after-home.png")).unwrap();
+        // The folder is known only once the session exists. Another model
+        // starts the session's agent again on the next turn, and with it
+        // the fake provider, which reads its script then.
+        write(json!([
+            {"tool": "read", "args": {"path": shot.display().to_string()}},
+            {"content": "It is a grey card."}
+        ]));
+        m.set_model(&row.id, "fake-2").unwrap();
+        m.send(&row.id, "look at the after picture").expect("send");
+        let row = wait_idle(&m, &row.id);
+        let sent = {
+            let rt = m.running(&row.id).expect("running");
+            let guard = rt.started.lock().unwrap();
+            let a = guard.as_ref().unwrap().agent.lock().unwrap();
+            a.messages()
+        };
+        let shown: Vec<_> = sent.iter().filter(|m| !m.images.is_empty()).collect();
+        assert_eq!(
+            shown.len(),
+            1,
+            "{:?}",
+            sent.iter().map(|m| &m.content).collect::<Vec<_>>()
+        );
+        assert!(
+            shown[0].content.starts_with(&format!(
+                "[picture] {}, 320x200 pixels, is attached",
+                shot.display()
+            )),
+            "{}",
+            shown[0].content
+        );
+        assert_eq!(shown[0].images[0].media_type, "image/png");
+        let msgs = s.chat_messages(&row.id, 0).unwrap();
+        assert_eq!(
+            msgs.iter()
+                .rfind(|m| m.role == "assistant")
+                .unwrap()
+                .content,
+            "It is a grey card."
+        );
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    #[test]
     fn inline_images_validate_save_and_read_back() {
         use base64::Engine;
         use base64::engine::general_purpose::STANDARD;

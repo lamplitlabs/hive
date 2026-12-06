@@ -21,6 +21,7 @@ pub mod localenv;
 pub mod lockdown;
 pub mod memory;
 pub mod permissions;
+pub mod picture;
 pub mod readonly;
 pub mod repair;
 pub mod report;
