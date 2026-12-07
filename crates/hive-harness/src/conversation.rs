@@ -2520,15 +2520,16 @@ impl Runtime {
     /// transcript first, under the lock the agent wakes through: once the
     /// agent has the answer it can finish its turn, note a move and ask
     /// again, and none of that may land above the answer that caused it.
-    /// A failed write leaves the question waiting.
+    /// A row the store refuses does not keep the answer from the agent:
+    /// it is said once in the status note like the turn's other rows
+    /// ([`Runtime::add_message`]), and the agent goes on with the answer.
     fn answer(&self, text: String) -> Result<()> {
         let mut st = self.shared.lock();
         let Some(Pending::Question { id, .. }) = &st.pending else {
             bail!("the agent is not waiting for an answer");
         };
         let id = *id;
-        self.store
-            .chat_add_message(&self.id, "answer", &text, &Value::Null)?;
+        self.add_message("answer", &text, &Value::Null);
         st.answer = Some((id, Answer::Text(text)));
         st.pending = None;
         self.shared.bump(&mut st);
@@ -5414,6 +5415,88 @@ mod tests {
         m.approve(&id, "deny", "").expect("deny");
         let row = wait_idle(&m, &id);
         assert_eq!(row.turns, 2);
+        assert!(
+            !row.note.contains(SAVE_FAILED_LINE),
+            "said once: {:?}",
+            row.note
+        );
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The owner's answer row is written while the question waits: a row
+    /// the store refuses there is said once in the status note, and the
+    /// agent still gets the answer instead of the question waiting on.
+    #[test]
+    fn answer_save_failure_is_reported_once() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_answers BEFORE INSERT ON conversation_messages
+                WHEN NEW.role = 'answer' BEGIN SELECT RAISE(ABORT, 'disk refused the answer'); END",
+            )
+            .unwrap();
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "question", "args": {"question": "Red or blue?", "choices": ["red", "blue"], "recommended": "red"}},
+                {"content": "Blue it is."},
+                {"tool": "question", "args": {"question": "Big or small?", "choices": ["big", "small"], "recommended": "big"}},
+                {"content": "Small it is."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let id = m
+            .create("", "", true, "pick a colour", "owner")
+            .expect("create")
+            .id;
+        while !matches!(wait_pending(&m, &id), Pending::Question { .. }) {
+            thread::sleep(Duration::from_millis(25));
+        }
+        // The refused row does not refuse the answer: the agent gets it.
+        m.answer(&id, "blue").expect("answer");
+        let row = wait_idle(&m, &id);
+        let msgs = s.chat_messages(&id, 0).unwrap();
+        assert!(
+            msgs.iter().all(|m| m.role != "answer"),
+            "the answer row was refused: {msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.role == "assistant" && m.content == "Blue it is."),
+            "{msgs:?}"
+        );
+        // The refused row is said, with the store's words, once.
+        assert!(row.note.starts_with(SAVE_FAILED_LINE), "{:?}", row.note);
+        assert!(row.note.contains("answer row"), "{:?}", row.note);
+        assert!(
+            row.note.contains("disk refused the answer"),
+            "{:?}",
+            row.note
+        );
+        assert_eq!(row.note.matches(SAVE_FAILED_LINE).count(), 1);
+        assert_eq!(m.live(&row).note, row.note);
+        // The next refused answer is not said again.
+        m.send(&id, "and the size").expect("send");
+        while !matches!(wait_pending(&m, &id), Pending::Question { .. }) {
+            thread::sleep(Duration::from_millis(25));
+        }
+        m.answer(&id, "small").expect("answer");
+        let row = wait_idle(&m, &id);
+        assert_eq!(row.turns, 2);
+        let msgs = s.chat_messages(&id, 0).unwrap();
+        assert!(
+            msgs.iter()
+                .any(|m| m.role == "assistant" && m.content == "Small it is."),
+            "{msgs:?}"
+        );
         assert!(
             !row.note.contains(SAVE_FAILED_LINE),
             "said once: {:?}",
