@@ -225,6 +225,16 @@ fn hands_helper_process_entry() {
 /// under the target directory: `cargo test --workspace` builds it with its
 /// own crate's tests. A `cargo test -p hive-runner` alone does not, so the
 /// helper builds it then, into the same target directory.
+///
+/// What it returns is a private copy ([`unreplaced_copy`]), never
+/// `target/<profile>/hive-hand` itself: every test process runs that
+/// `cargo build` once, and even a build with nothing to do links the
+/// uplifted file anew (remove, then link from `deps/`). On macOS a program
+/// started while its file is being replaced is killed by the kernel with
+/// SIGKILL before it runs a line, or hangs; under `scripts/verify-check.sh`
+/// the hive-runner chunks start in parallel, so one chunk's build replaced
+/// the file while another chunk's hand ran its key check, which then ended
+/// with exit 137 and no output (TASK-241).
 pub(crate) fn hive_hand_binary() -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("current exe");
     // target/<profile>/deps/<test binary> -> target/<profile>/hive-hand
@@ -252,6 +262,128 @@ pub(crate) fn hive_hand_binary() -> std::path::PathBuf {
             .expect("cargo build -p hive-hand");
         assert!(status.success(), "cargo build -p hive-hand failed");
     });
-    assert!(hand.exists(), "no hive-hand binary at {}", hand.display());
-    hand
+    static COPY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    COPY.get_or_init(|| unreplaced_copy(&hand)).clone()
+}
+
+/// A copy of the program at `bin` that no build ever replaces, beside it in
+/// `hive-hand-copies/` and named by its content, so an unchanged build
+/// shares one copy and a changed one gets a new name. The copy is written
+/// under a temporary name and put in place with a hard link, which fails
+/// rather than replaces when another process put the same bytes there
+/// first: a path once handed out is never unlinked under a running program.
+/// The source is read once from one open file, so a build re-linking `bin`
+/// meanwhile cannot mix two versions; the moment between its remove and its
+/// link, when `bin` does not exist, is waited out.
+pub(crate) fn unreplaced_copy(bin: &std::path::Path) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let bytes = loop {
+        match std::fs::read(bin) {
+            Ok(bytes) => break bytes,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("no program at {}: {e}", bin.display()),
+        }
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let name = bin
+        .file_name()
+        .expect("a program file name")
+        .to_string_lossy()
+        .into_owned();
+    let dir = bin
+        .parent()
+        .expect("a program directory")
+        .join("hive-hand-copies")
+        .join(format!("{:016x}-{}", hasher.finish(), bytes.len()));
+    let copy = dir.join(&name);
+    if copy.is_file() {
+        // In use today: the pruning below leaves it alone.
+        let _ =
+            std::fs::File::open(&copy).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        return copy;
+    }
+    prune_copies(dir.parent().expect("the copies directory"), &name);
+    std::fs::create_dir_all(&dir).expect("create the copies directory");
+    let temp = dir.join(format!(".{name}.{}", std::process::id()));
+    std::fs::write(&temp, &bytes).expect("write the program's copy");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
+            .expect("make the copy executable");
+    }
+    let linked = std::fs::hard_link(&temp, &copy);
+    let _ = std::fs::remove_file(&temp);
+    match linked {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => panic!("put the copy at {}: {e}", copy.display()),
+    }
+    copy
+}
+
+/// Removes the copies no test has asked for in a day, so a target shared by
+/// many trees does not gather one per build for ever. Only a copy idle that
+/// long goes: removing a file a program runs from is harmless, starting one
+/// from a path just removed is not.
+fn prune_copies(copies: &std::path::Path, name: &str) {
+    let Ok(entries) = std::fs::read_dir(copies) else {
+        return;
+    };
+    let day = Duration::from_secs(24 * 60 * 60);
+    for entry in entries.flatten() {
+        let idle = std::fs::metadata(entry.path().join(name))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|idle| idle > day);
+        if idle {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// TASK-241: the hand a test drives is not the file the next
+/// `cargo build -p hive-hand` of a parallel test process links anew. Before
+/// the fix the helper handed out `target/<profile>/hive-hand`, and the build
+/// below gave that path a new file, the moment macOS kills a program being
+/// started from it.
+#[cfg(all(test, unix))]
+#[test]
+fn the_hand_a_test_drives_is_not_replaced_by_a_build_beside_it() {
+    use std::os::unix::fs::MetadataExt;
+    let hand = hive_hand_binary();
+    let before = std::fs::metadata(&hand).expect("the hand").ino();
+    let exe = std::env::current_exe().expect("current exe");
+    let profile_dir = exe.parent().and_then(std::path::Path::parent).unwrap();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    // What another test process does when it starts.
+    let status = std::process::Command::new(cargo)
+        .args(["build", "-q", "-p", "hive-hand"])
+        .env("CARGO_TARGET_DIR", profile_dir.parent().unwrap())
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .status()
+        .expect("cargo build -p hive-hand");
+    assert!(status.success(), "cargo build -p hive-hand failed");
+    let after = std::fs::metadata(&hand)
+        .expect("the hand after the build")
+        .ino();
+    assert_eq!(
+        before,
+        after,
+        "{} was replaced by a build while tests may be starting it",
+        hand.display()
+    );
+    let out = std::process::Command::new(&hand)
+        .arg("--version")
+        .output()
+        .expect("run the hand");
+    assert!(out.status.success(), "{out:?}");
 }
