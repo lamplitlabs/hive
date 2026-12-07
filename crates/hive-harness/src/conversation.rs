@@ -4265,7 +4265,24 @@ impl Manager {
                         one_line(&format!("{e:#}"))
                     );
                 }
-                let _ = self.store.chat_set_status(&row.id, "idle", RESTART_NOTE);
+                // A refused idle write would leave the console showing the
+                // cut session as working forever: say so in its transcript
+                // like a runtime's refused state ([`Runtime::set_status_or_warn`]),
+                // and in the hub's log when even that note is refused.
+                if let Err(e) = self.store.chat_set_status(&row.id, "idle", RESTART_NOTE) {
+                    let line = format!(
+                        "{STATUS_WRITE_FAILED_LINE} (it is idle): {}",
+                        one_line(&format!("{e:#}"))
+                    );
+                    let extra = json!({"status_write_failed": "idle", "restart": true});
+                    if let Err(e) = self.store.chat_add_message(&row.id, "note", &line, &extra) {
+                        eprintln!(
+                            "conversation {}: {line} (the note was refused too: {})",
+                            row.id,
+                            one_line(&format!("{e:#}"))
+                        );
+                    }
+                }
                 cut.push(row.id.clone());
             }
             if let Some(s) = session
@@ -7714,6 +7731,32 @@ mod tests {
                 [],
             )
             .unwrap();
+    }
+
+    /// A store that refuses the idle write for a session a restart cut
+    /// leaves one note naming that state in its transcript, not a session
+    /// the console shows as working forever with no word why.
+    #[test]
+    fn recover_says_a_refused_idle_write_once() {
+        let _env = hive_testutil::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        cut_conversation(&s, "chat-cut", "running");
+        refuse_status(&s, "idle");
+        let m = Manager::new(&home.path().display().to_string(), s.clone());
+        assert_eq!(m.recover(), ["chat-cut"]);
+        assert_eq!(s.chat_get("chat-cut").unwrap().unwrap().status, "running");
+        let warnings = status_warnings(&s, "chat-cut");
+        assert_eq!(warnings.len(), 1, "one warning: {warnings:?}");
+        assert!(warnings[0].contains("it is idle"), "{}", warnings[0]);
+        assert!(warnings[0].contains("status disk full"), "{}", warnings[0]);
+        let msgs = s.chat_messages("chat-cut", 0).unwrap();
+        let cut_note = &msgs[msgs.len() - 2];
+        assert_eq!(
+            cut_note.content, CUT_RUNNING_LINE,
+            "the cut is still said first"
+        );
+        assert_eq!(msgs.last().unwrap().extra["status_write_failed"], "idle");
     }
 
     /// A store that refuses to record a turn's end (the session going
