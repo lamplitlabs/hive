@@ -4574,8 +4574,8 @@ mod tests {
     }
 
     /// TASK-161: a test's daemon pass under the disk floor never reaches a
-    /// temp root the test did not hand it. Two roots hold stale folders with
-    /// every name the ladder claims: the first stands in for the machine's
+    /// temp root the test did not hand it. Two roots hold stale folders
+    /// carrying the marker the ladder claims by: the first stands in for the machine's
     /// temp dirs (`once_daemon` seeds `daemon.sweep off`, and in a test
     /// build no root is swept until a test swaps one in), and survives; the
     /// second, swapped in, is swept by the same path, which proves the pass
@@ -4599,6 +4599,7 @@ mod tests {
                     let d = root.join(name);
                     std::fs::create_dir_all(&d).unwrap();
                     std::fs::write(d.join("blob"), vec![1u8; 2048]).unwrap();
+                    crate::reclaim::mark_temp_dir(&d).unwrap();
                     age_tree(&d, stale);
                     d
                 })
@@ -4643,6 +4644,7 @@ mod tests {
         )));
         std::fs::create_dir_all(&canary.0).unwrap();
         std::fs::write(canary.0.join("blob"), b"x").unwrap();
+        crate::reclaim::mark_temp_dir(&canary.0).unwrap();
         age_tree(&canary.0, stale);
         machine_dirs.push(canary.0.clone());
         let s = new_store();
