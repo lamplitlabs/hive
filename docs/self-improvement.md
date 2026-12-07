@@ -773,6 +773,26 @@ one `land.deferred` entry to `VERB` made it 12. Breaking the event-words test
 made it 1000. A card that words the runner events it writes falls from 13
 to 1, which scores about `0.93` against the base's `0.5`.
 
+`behaviour-error-bare` (RSI sitting 48, metric, weight 2, lower is better)
+replaces `behaviour-error-next-step`, now disabled. The old fixture printed the
+whole tree's share of `bail!`/`anyhow!` messages that name a next step, and it
+only knew the command as `pulse <command>`. After the rename to `hive` it read
+1.7% at `39d1e1cc` (5.1% once `hive` counts). It did not tell a variant from its
+base in any of the last 20 cycles. The new one counts the messages that leave
+the reader with nothing to do: a string-literal `bail!(...)` or `anyhow!(...)`
+before the file's `#[cfg(test)] mod`, outside test files and helpers, with no
+`fix:` line, no backticked command (`hive`, `hive-hand`, `git`, `cargo`, `npm`,
+`brew`, `xcode-select`, `az`, `ssh`, `mise`) and no bare `hive <command> ...`.
+It counts only in the crate sources listed in `HIVE_MEASURE_CHANGED`. A diff
+with no crate source prints 1, and with no list it counts the whole tree. It
+prints one plus the count. On the whole tree it read 793 (raw) at `39d1e1cc`.
+Scoped to `crates/hive-evolve/src/measure.rs` it reads 14. On a toy crate with
+one bare `bail!`, one `anyhow!` carrying a `fix:` line, one formatted
+`bail!`, a `#[cfg(test)] fn` and a test module, it counts 3 (two bare messages
+plus the `cfg(test)` function, since only a test *module* ends the count). A
+card that gives the 13 bare messages of a file it touches a `fix:` line falls
+from 14 to 1, which scores about `0.93` against the base's `0.5`.
+
 ## Card check
 
 The card's own hypothesis, measured. A card whose `Signal:` line reads
