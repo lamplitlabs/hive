@@ -65,7 +65,7 @@ import { RailTip } from "./rail-tip";
 import { sidebarToggleLabel } from "./sidebar-state";
 import { SystemStatus } from "./system-status";
 import { PhoneBar, TopBar, TOPBAR_H } from "./top-bar";
-import { UpdateBanner, UpdateNotice } from "./update-banner";
+import { RunningVersion, UpdateBanner, UpdateNotice } from "./update-banner";
 import { useMoreOpen } from "./use-more";
 import { useSidebarCollapsed } from "./use-sidebar";
 
@@ -745,6 +745,7 @@ function Sidebar({ pathname }: { pathname: string }) {
         {/* Sessions carries no banner over its page: the release is said here. */}
         {chat ? <UpdateNotice /> : null}
         <OwnerRow active={settingsActive} />
+        <RunningVersion />
       </div>
       <AddProjectDialog open={adding} onOpenChange={setAdding} />
     </aside>

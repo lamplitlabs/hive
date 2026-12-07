@@ -16,7 +16,7 @@ import { NAV_ICON } from "./nav-icons";
 import { activeItem, GET_STARTED_ITEM, MORE_GROUPS, PRIMARY_ITEMS, SETTINGS_ITEM, type NavItem } from "./nav-items";
 import { PresenceSwitch } from "./owner-row";
 import { SystemStatus } from "./system-status";
-import { UpdateNotice, useUpdateWaiting } from "./update-banner";
+import { RunningVersion, UpdateNotice, useUpdateWaiting } from "./update-banner";
 import { LiveStatus } from "./top-bar";
 
 const cell = "relative flex min-w-0 flex-col items-center justify-center gap-1 rounded-md px-1 py-1.5 text-xs font-medium leading-none text-muted-foreground transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -185,6 +185,7 @@ export function BottomBar() {
               <UpdateNotice />
               <SystemStatus />
               <LiveStatus className="justify-center" />
+              <RunningVersion className="text-center" />
             </section>
           </div>
         </SheetContent>

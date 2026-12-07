@@ -23,6 +23,7 @@ import {
   updateSettled,
   updatedDetail,
   updatedLine,
+  versionLabel,
   writeDismissed,
   type UpdateStorage,
 } from "@/lib/update-state";
@@ -314,5 +315,17 @@ export function UpdateNotice({ className }: { className?: string }) {
       </RailTip>
       {dialog}
     </>
+  );
+}
+
+// The Hive this console talks to, as one quiet line (the full string on hover).
+export function RunningVersion({ className }: { className?: string }) {
+  const { data } = useApi<UpdatePayload>("update", { refresh: UPDATE_POLL_IDLE_MS });
+  const label = versionLabel(data?.running);
+  if (!label) return null;
+  return (
+    <p data-testid="running-version" title={`Hive ${data?.running}`} className={cn("tnum truncate px-1 text-[11px] leading-tight text-muted-foreground collapsed:sr-only", className)}>
+      Hive {label}
+    </p>
   );
 }

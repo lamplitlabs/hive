@@ -334,3 +334,12 @@ test("where a package manager installed Hive the banner names its command and of
   // Not managed: the button is back, with hive update's own command in the payload.
   assert.equal(updateApplyView({ ...onRelease, managed_by: "", install_command: "hive update" }).button, "Update and restart");
 });
+
+test("the running version reads short", async () => {
+  const { versionLabel } = await import("./update-state.ts");
+  assert.equal(versionLabel("v0.1.19"), "v0.1.19");
+  assert.equal(versionLabel("v0.1.20-0.20261206140616-fa63641f82e8"), "v0.1.20 dev · fa63641");
+  assert.equal(versionLabel("v0.0.0-20260909100531-6a5be5c7240c+dirty"), "v0.0.0 dev · 6a5be5c+");
+  assert.equal(versionLabel(""), "");
+  assert.equal(versionLabel(undefined), "");
+});
