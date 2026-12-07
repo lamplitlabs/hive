@@ -7,6 +7,8 @@
 //! piped git's streams and never pumped them, and every such fetch answered
 //! "Could not read from remote repository" (TASK-133).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -48,12 +50,13 @@ fn git_fetches_a_job_clone_through_the_forced_command() {
     // sshd's part: the last word git passes is the command line; the hand
     // reads it from SSH_ORIGINAL_COMMAND, the session on stdin and stdout.
     let fake_ssh = root_path.join("fake-ssh");
+    let hand = common::private_hand(&root_path);
     std::fs::write(
         &fake_ssh,
         format!(
             "#!/bin/sh\nfor last; do :; done\nSSH_ORIGINAL_COMMAND=\"$last\" HIVE_HANDS_WORKDIR='{}' exec '{}'\n",
             workdir.display(),
-            env!("CARGO_BIN_EXE_hive-hand")
+            hand.display()
         ),
     )
     .unwrap();

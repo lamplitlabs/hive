@@ -2,6 +2,8 @@
 //! the binary, no brain crate in its dependency graph, and the check that
 //! guards the graph fails on a manifest that pulls the brain in.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -59,7 +61,8 @@ fn check(args: &[&str]) -> std::process::Output {
 
 #[test]
 fn the_binary_carries_no_brief_text() {
-    let bin = std::fs::read(env!("CARGO_BIN_EXE_hive-hand")).expect("read hive-hand");
+    let copies = tempfile::tempdir().unwrap();
+    let bin = std::fs::read(common::private_hand(copies.path())).expect("read hive-hand");
     for phrase in SENTINELS {
         assert_eq!(
             count(&bin, phrase.as_bytes()),
@@ -78,12 +81,13 @@ fn the_binary_carries_no_brief_text() {
 
 #[test]
 fn the_binary_answers_its_version_and_refuses_an_unknown_verb() {
-    let bin = env!("CARGO_BIN_EXE_hive-hand");
-    let out = Command::new(bin).arg("--version").output().unwrap();
+    let copies = tempfile::tempdir().unwrap();
+    let bin = common::private_hand(copies.path());
+    let out = Command::new(&bin).arg("--version").output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("hive-hand "));
     let work = tempfile::tempdir().unwrap();
-    let out = Command::new(bin)
+    let out = Command::new(&bin)
         .arg("no-such-verb")
         .env("HIVE_HANDS_WORKDIR", work.path())
         .env_remove("SSH_ORIGINAL_COMMAND")
