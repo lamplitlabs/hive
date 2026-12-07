@@ -2031,6 +2031,10 @@ export interface ChatPendingQuestion {
   // the agent recommends; absent from a question asked by an older build.
   choices: string[];
   recommended?: string;
+  // When the choices are looks: one picture per choice, in the order of
+  // `choices` - a file of the session's artifacts, "" for a choice with
+  // nothing to show. Absent from a question asked in words.
+  pictures?: string[];
 }
 export interface ChatPendingApproval {
   kind: "approval";

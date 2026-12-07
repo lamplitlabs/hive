@@ -1786,6 +1786,105 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    /// A question whose choices are looks reaches the console with one
+    /// picture per choice, each served from the session's artifacts; the
+    /// transcript keeps them beside the pick. A picture that is not in the
+    /// folder is refused before anything is asked.
+    #[test]
+    fn a_question_shows_a_picture_per_choice_over_http() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (h, _script) = fake_handler(
+            &ts,
+            json!([
+                {"content": "Ready."},
+                {"tool": "question", "args": {
+                    "question": "Which header?",
+                    "choices": ["rail - a side rail", "tabs - tabs on top", "plain - leave it"],
+                    "recommended": "tabs",
+                    "pictures": ["option-a.png", "missing.png", ""]
+                }},
+                {"tool": "question", "args": {
+                    "question": "Which header?",
+                    "choices": ["rail - a side rail", "tabs - tabs on top", "plain - leave it"],
+                    "recommended": "tabs",
+                    "pictures": ["option-a.png", "option-b.png", ""]
+                }},
+                {"content": "Building the rail."}
+            ]),
+        );
+        let (code, body, raw) = call(&h, "POST", "/api/v1/chat", json!({"text": "hello"}));
+        assert_eq!(code, 201, "{raw}");
+        let id = body["conversation"]["id"].as_str().unwrap().to_string();
+        wait_status(&h, &id, &["idle"]);
+        // The agent's takes, where it saves them: the session's artifacts.
+        let dir = h.chats().unwrap().artifacts_dir(&id);
+        for name in ["option-a.png", "option-b.png"] {
+            std::fs::write(dir.join(name), b"\x89PNG fake bytes").unwrap();
+        }
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/message"),
+            json!({"text": "a new header please"}),
+        );
+        assert_eq!(code, 200, "{raw}");
+        let shown = wait_status(&h, &id, &["waiting"]);
+        let pending = &shown["live"]["pending"];
+        assert_eq!(pending["kind"], "question", "{pending}");
+        // The recommended choice is first, and its picture with it.
+        assert_eq!(
+            pending["choices"],
+            json!([
+                "tabs - tabs on top",
+                "rail - a side rail",
+                "plain - leave it"
+            ])
+        );
+        assert_eq!(
+            pending["pictures"],
+            json!(["option-b.png", "option-a.png", ""]),
+            "{pending}"
+        );
+        // The call that named a file the folder does not hold never asked.
+        let asked: Vec<&Value> = shown["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "question")
+            .collect();
+        assert_eq!(asked.len(), 1, "{:?}", shown["messages"]);
+        // Each picture is a file the console can load.
+        let srv = crate::test_helpers_http::server(h.clone());
+        let client = crate::test_helpers::client();
+        for name in ["option-a.png", "option-b.png"] {
+            let resp = client
+                .get(format!("{}/api/v1/chat/{id}/artifacts/{name}", srv.url))
+                .send()
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200, "{name}");
+            assert_eq!(resp.headers()["content-type"], "image/png", "{name}");
+        }
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/answer"),
+            json!({"text": "rail - a side rail"}),
+        );
+        assert_eq!(code, 200, "{raw}");
+        let shown = wait_status(&h, &id, &["idle"]);
+        let rows = shown["messages"].as_array().unwrap();
+        let at = rows.iter().position(|m| m["role"] == "question").unwrap();
+        assert_eq!(
+            rows[at]["extra"]["pictures"],
+            json!(["option-b.png", "option-a.png", ""]),
+            "the answered question keeps what it showed"
+        );
+        assert_eq!(rows[at + 1]["role"], "answer");
+        assert_eq!(rows[at + 1]["content"], "rail - a side rail");
+        assert_eq!(rows.last().unwrap()["content"], "Building the rail.");
+    }
+
     #[test]
     fn a_restart_waits_for_working_conversations_and_a_new_hub_recovers_cut_ones() {
         let _env = hive_testutil::env_lock();

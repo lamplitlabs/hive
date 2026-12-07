@@ -228,6 +228,20 @@ export const SHOTS = [
     act: showWork,
     clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 48, bottom: 892 }),
   },
+  // console.md, Sessions: a question whose choices are looks, the takes side by side with a button each.
+  // The picture waits for the three takes to be drawn, and is cut to the card.
+  {
+    name: "question-takes",
+    path: "/chat/?id=chat-20261018T103000-a11ce5",
+    ready: "[data-takes]",
+    act: async (page) => {
+      await page.waitForFunction(() => {
+        const all = [...document.querySelectorAll("[data-takes] img")];
+        return all.length > 0 && all.every((i) => i.complete && i.naturalWidth > 0);
+      });
+    },
+    clip: (page) => region(page, ['[aria-label="The agent asked a question"]'], { pad: 12, gap: false }),
+  },
   // console-tour.md: a task open in Sessions, its work shown the same way.
   {
     name: "task",

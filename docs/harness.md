@@ -1072,7 +1072,10 @@ hears (`bash: declined by the user: not that file`). `--yes` approves
 everything from the start and `/approve` toggles it. Reads, searches, the
 `plan`, `skill`, `fetch` and `subagent` tools and commands that only look
 run without asking. The model may also **ask you** through a `question`
-tool (a question and optional choices; a number picks one). When the input
+tool (a question with two to six choices, the one it recommends first; a
+number picks one). In a hub session a question can also show a picture
+per choice - files the agent saved in the session's artifacts folder - so
+you pick a look by seeing it. When the input
 is a pipe rather than a terminal - `echo 'what does this build?' | hive
 harness chat -C .` - every line is a turn, changes are declined unless
 `--yes`, questions go unanswered (the model is told to decide), and stdout

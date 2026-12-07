@@ -619,6 +619,23 @@ choices and a recommended one, so there is no box to type in; a message you
 send from the composer still reaches the agent), **Allow once**, **Always
 allow** or **Deny** with a reason the agent reads; nothing else blocks.
 
+When what you asked for is a look - a new screen, a redesign, a layout with
+more than one good answer - the agent shows before it builds. It draws two to
+four takes that really differ, in the project's own styles, saves a picture of
+each in the session's artifacts and asks with them: the card then shows the
+takes side by side (stacked on a phone), each with its name, what picking it
+gives and its own **Pick** button, the one the agent would build first and
+marked **Recommended**. A click on a picture opens it large in the canvas
+beside the transcript. You pick one and the agent builds that one, and only
+that one; a choice with nothing to show (*none of these*) stays a line under
+the takes. Once answered, the transcript keeps the takes small beside your
+answer, the one you picked marked **Picked**. A request that already says how
+it should look, or has one right look (a fix, an alignment), is built without
+asking. On a card taller than the transcript's box - a phone, three takes -
+the box opens at the question, not at the last take.
+
+![A session's question with three takes of a pricing page side by side - Cards, marked Recommended, Table and Slider - each with a picture, a line on what it gives and its own Pick button](how-to/images/console-question-takes.webp)
+
 **Auto** (on by default) lets tools run
 without asking, as the daemon's own jobs do; switch it off for a
 session you want to watch step by step, and flipping it on while an

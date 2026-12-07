@@ -56,7 +56,6 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   SquareDashedMousePointerIcon,
-  StarIcon,
   UsersIcon,
   XIcon,
   ZapIcon,
@@ -121,11 +120,20 @@ import {
 } from "@/components/ui/tooltip";
 import { useFollowEnd } from "@/lib/follow-end";
 import { logoFor } from "@/lib/logos";
-import { pendingChoices } from "@/lib/pending-question";
 import { BackButton, Pane, PHONE_DOCK, Split } from "@/components/chat/split";
 import { useWorkPanel } from "@/components/chat/use-work-panel";
 import { holdTitle } from "@/components/shell/hold-title";
 import { MicButton, useDictation } from "@/components/chat/mic";
+import {
+  QuestionCard,
+  QuestionTakes,
+  ShowPictureContext,
+} from "@/components/chat/question-card";
+import {
+  answerAfter,
+  pendingChoices,
+  type PendingQuestionLike,
+} from "@/lib/pending-question";
 import { TaskView } from "@/components/chat/task-view";
 import {
   Activity,
@@ -2196,6 +2204,13 @@ function ConversationBody({
     shownReport.current = true;
     openCanvas("artifact", REPORT_PAGE);
   }, [reportReady, openCanvas]);
+  // A take of a question opens large in the canvas, like any other file
+  // the agent saved for the owner.
+  const showPicture = (name: string) => {
+    setShowWork(true);
+    openCanvas("artifact", name);
+    revealCanvas();
+  };
   const texts = useMemo(
     () => [
       ...d.messages.map((m) => m.content),
@@ -2239,7 +2254,7 @@ function ConversationBody({
   // end marker would also pull every overflowing ancestor along. It also
   // follows the box resizing and the lines rewrapping (the canvas opening
   // beside it), so the session opens at its newest message (TASK-171).
-  const { box: followBox, content: followContent, away, onScroll: onFollowScroll, jump } = useFollowEnd(lastKey);
+  const { box: followBox, content: followContent, card: followCard, away, onScroll: onFollowScroll, jump } = useFollowEnd(lastKey);
 
   const act = async (
     what: string,
@@ -2736,6 +2751,7 @@ function ConversationBody({
           aria-label="Transcript"
         >
           <div ref={followContent} className="min-w-0">
+          <ShowPictureContext.Provider value={showPicture}>
           <SessionIdContext.Provider value={c.id}>
             <Transcript d={d} loadSession={loadSession} />
             {running || live.status === "waiting" ? (
@@ -2743,14 +2759,24 @@ function ConversationBody({
             ) : null}
           </SessionIdContext.Provider>
           {waiting && live.pending ? (
-            <PendingCard
-              id={c.id}
-              pending={live.pending}
-              auto={live.auto_approve}
-              busy={busy}
-              act={act}
-            />
+            // A question is read from its top: with a picture per choice
+            // it can be taller than this box, which then opens at the
+            // question and not at the last choice.
+            <div
+              key={live.pending.id}
+              ref={live.pending.kind === "question" ? followCard : undefined}
+              className="min-w-0"
+            >
+              <PendingCard
+                id={c.id}
+                pending={live.pending}
+                auto={live.auto_approve}
+                busy={busy}
+                act={act}
+              />
+            </div>
           ) : null}
+          </ShowPictureContext.Provider>
           {steered.length ? (
             <ul
               className="mx-auto mt-3 grid w-full max-w-3xl gap-1"
@@ -2933,6 +2959,7 @@ function Transcript({
           key={m.n}
           m={m}
           status={messageStatus(m, rows.slice(i + 1))}
+          answered={answerAfter(rows, i)}
           d={d}
           loadSession={loadSession}
         />
@@ -3009,11 +3036,14 @@ function PickChips({
 function MessageRow({
   m,
   status,
+  answered,
   d,
   loadSession,
 }: {
   m: ConversationMessage;
   status: MessageStatus;
+  /** For a question: the answer that followed it, as it was sent; else empty. */
+  answered: string;
   d: Loaded;
   loadSession: (sid: string) => Promise<void>;
 }) {
@@ -3077,9 +3107,20 @@ function MessageRow({
     );
   }
   if (role === "question") {
-    const choices = Array.isArray(m.extra?.choices)
+    const all = Array.isArray(m.extra?.choices)
       ? (m.extra.choices as string[])
       : [];
+    // A question that showed its choices keeps the pictures in the row, the
+    // picked one marked; only the choices without one are listed in words.
+    const asked: PendingQuestionLike = {
+      choices: all,
+      pictures: Array.isArray(m.extra?.pictures)
+        ? (m.extra.pictures as string[])
+        : [],
+    };
+    const choices = pendingChoices(asked)
+      .choices.filter((c) => !c.picture)
+      .map((c) => c.answer);
     return (
       <li className="enter grid min-w-0 gap-3">
         <TurnSteps m={m} d={d} loadSession={loadSession} />
@@ -3088,9 +3129,15 @@ function MessageRow({
             Asked you:
           </span>
           <span className="whitespace-pre-wrap anywhere">{m.content}</span>
+          <QuestionTakes
+            id={d.conversation.id}
+            asked={asked}
+            picked={answered}
+          />
           {choices.length ? (
             <span className="mt-1 block text-xs text-muted-foreground">
-              Choices: {choices.join(" / ")}
+              {choices.length < all.length ? "Also offered" : "Choices"}:{" "}
+              {choices.join(" / ")}
             </span>
           ) : null}
         </div>
@@ -3388,102 +3435,12 @@ function PendingCard({
     done?: string,
   ) => Promise<void>;
 }) {
-  const [text, setText] = useState("");
   const [reason, setReason] = useState("");
   const [denying, setDenying] = useState(false);
-  if (pending.kind === "question") {
-    // TASK-149 item 13: the agent names two to six choices and recommends
-    // one; the answer is one pick. Only a question from an older build
-    // without choices is typed.
-    const asked = pendingChoices(pending);
+  if (pending.kind === "question")
     return (
-      <div className="mx-auto mt-4 w-full max-w-3xl min-w-0">
-        <div
-          className="pop surface-you grid min-w-0 gap-3 rounded-lg border-2 px-4 py-3 shadow-card"
-          role="group"
-          aria-label="The agent asked a question"
-        >
-          <div className="flex items-start gap-2">
-            <ShieldQuestionIcon className="mt-0.5 size-4 shrink-0 text-you-ink" />
-            <p className="min-w-0 text-sm leading-relaxed font-medium whitespace-pre-wrap text-foreground anywhere">
-              {pending.question}
-            </p>
-          </div>
-          {asked.choices.length ? (
-            <div
-              className="grid min-w-0 gap-1.5"
-              role="group"
-              aria-label="Choices"
-            >
-              {asked.choices.map((ch) => (
-                <Button
-                  key={ch.answer}
-                  type="button"
-                  size="sm"
-                  variant={ch.recommended ? "default" : "outline"}
-                  disabled={!!busy}
-                  aria-label={ch.label + (ch.recommended ? " (recommended)" : "")}
-                  onClick={() =>
-                    void act("answer", () => writes.chatAnswer(id, ch.answer))
-                  }
-                  className="pop h-auto min-h-8 w-full min-w-0 justify-start py-1.5 text-left whitespace-normal anywhere"
-                >
-                  {ch.recommended ? <StarIcon aria-hidden /> : null}
-                  <span className="min-w-0">
-                    <span className="font-medium">{ch.label}</span>
-                    {ch.effect ? (
-                      <span className="font-normal opacity-80">
-                        {" - "}
-                        {ch.effect}
-                      </span>
-                    ) : null}
-                    {ch.recommended ? (
-                      <span className="ml-1.5 text-xs font-normal opacity-80">
-                        Recommended
-                      </span>
-                    ) : null}
-                  </span>
-                </Button>
-              ))}
-            </div>
-          ) : null}
-          {asked.typed ? (
-            <form
-              className="flex min-w-0 gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const t = text.trim();
-                if (!t) return;
-                void act("answer", () => writes.chatAnswer(id, t)).then(() =>
-                  setText(""),
-                );
-              }}
-            >
-              <Input
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="Your answer…"
-                aria-label="Your answer"
-                autoFocus
-              />
-              <Button
-                type="submit"
-                size="default"
-                disabled={!text.trim() || !!busy}
-              >
-                {busy === "answer" ? (
-                  <LoaderCircleIcon className="animate-spin" />
-                ) : (
-                  <ArrowUpIcon />
-                )}{" "}
-                Answer
-              </Button>
-            </form>
-          ) : null}
-        </div>
-      </div>
+      <QuestionCard id={id} pending={pending} busy={busy} act={act} />
     );
-  }
   // The computer tool (ADR-048): the action in plain words as the heading,
   // and the newest screenshot with a ring where a click or scroll would
   // land, so the owner sees it before saying yes.

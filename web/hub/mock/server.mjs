@@ -101,6 +101,9 @@ const state = {
   // The approval cards answered in this mock run (POST chat/<id>/approve),
   // by conversation id: the card that was answered and how.
   chatDecided: {},
+  // The questions answered in this mock run (POST chat/<id>/answer), by
+  // conversation id: the question that was answered and the pick.
+  chatAnswered: {},
   // Conversations started from the console in this mock run (POST chat), by
   // id, each held as the whole GET chat/<id> answer; listed ahead of the
   // fixtures, gone when the mock restarts.
@@ -1881,6 +1884,22 @@ async function handle(req, res) {
       if (body.decision === "always" && !pending.always)
         return fail(res, 400, "Nothing to allow always", "This request has no rule to keep for the session.", "Allow it once, or deny it.");
       state.chatDecided[segs[1]] = { id: pending.id, tool: pending.tool, summary: pending.summary, decision: body.decision, reason: String(body.reason ?? "").trim(), at: now() };
+      return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
+    }
+    // A question answered (crates/hive-hub/src/chat.rs): { text }, the pick
+    // as the agent wrote the choice. Like an approval, the mock ends the
+    // turn there: the card goes, the transcript keeps the question (with
+    // the pictures of its choices, when it showed any) and the answer.
+    if (segs[0] === "chat" && segs.length === 3 && segs[2] === "answer") {
+      const d = await fixture("chat/" + encodeURIComponent(segs[1]));
+      if (d === null)
+        return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text) return fail(res, 400, "Invalid text", "text is the answer, in words.", "Send the choice you pick as text.");
+      const pending = liveNow(segs[1], d.live)?.pending;
+      if (!pending || pending.kind !== "question")
+        return fail(res, 409, "Nothing waits for an answer", "the agent is not waiting for an answer", "Reload the session.");
+      state.chatAnswered[segs[1]] = { id: pending.id, text, at: now() };
       return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
     }
     // Computer use (crates/hive-hub/src/computer.rs): setup builds the
@@ -5208,6 +5227,8 @@ async function handle(req, res) {
     const id = d.conversation.id;
     const flips = state.chatFlips[id];
     const decided = state.chatDecided[id];
+    const answered = state.chatAnswered[id];
+    const next = Array.isArray(d.messages) ? d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1 : 1;
     return send(res, 200, {
       ...d,
       conversation: chatRow(d.conversation),
@@ -5219,14 +5240,16 @@ async function handle(req, res) {
               ...d.messages,
               {
                 conversation_id: id,
-                n: d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1,
+                n: next,
                 at: decided.at,
                 role: "approval",
                 content: decided.summary,
                 extra: { tool: decided.tool, decision: decided.decision, ...(decided.reason ? { reason: decided.reason } : {}) },
               },
             ]
-          : d.messages,
+          : answered && Array.isArray(d.messages)
+            ? [...d.messages, { conversation_id: id, n: next, at: answered.at, role: "answer", content: answered.text, extra: {} }]
+            : d.messages,
       children: Array.isArray(d.children)
         ? d.children.map(chatRow)
         : d.children,
@@ -5245,7 +5268,8 @@ function liveNow(id, live) {
   if (!live) return live;
   let out = live;
   const decided = state.chatDecided[id];
-  if (decided && out.pending?.id === decided.id)
+  const answered = state.chatAnswered[id];
+  if ((decided && out.pending?.id === decided.id) || (answered && out.pending?.id === answered.id))
     out = { ...out, status: "idle", pending: null, version: (out.version || 0) + 1 };
   if (REMOTE && out.pending) out = { ...out, pending: remotePending(out.pending) };
   return out;
@@ -5256,7 +5280,7 @@ function chatRow(c) {
   const f = chatWithFlips(c);
   if (!f) return f;
   const live = liveNow(f.id, f.live);
-  const decided = state.chatDecided[f.id];
+  const decided = state.chatDecided[f.id] ?? state.chatAnswered[f.id];
   return { ...f, ...(decided ? { status: "idle" } : {}), ...(f.live ? { live } : {}) };
 }
 

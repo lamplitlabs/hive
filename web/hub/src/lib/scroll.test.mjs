@@ -137,3 +137,25 @@ test("following the end: near it follows, a move up lets go, a move down keeps",
   // Scrolling down short of the end does not catch on again by itself.
   assert.equal(followAfterScroll(false, 300, at(600)), false);
 });
+
+test("a waiting card taller than the box is shown from its top; one that fits leaves the end", async () => {
+  const { pinTop, followAfterCardScroll, PIN_MARGIN } = await import("./scroll.ts");
+  const box = { scrollTop: 0, scrollHeight: 1400, clientHeight: 460 };
+  assert.equal(pinTop(box, null), 940, "no card: the end, as a log");
+  // The card starts 300 down and runs to the end (1100 tall): its top shows, the margin above it.
+  assert.equal(pinTop(box, 300), 300 - PIN_MARGIN);
+  // A card that fits (the last 260): the end, so everything of it shows.
+  assert.equal(pinTop(box, 1140), 940);
+  assert.equal(pinTop(box, 10), 0, "never a negative scroll");
+  assert.equal(pinTop({ scrollTop: 0, scrollHeight: 300, clientHeight: 460 }, 100), 0, "content shorter than the box");
+
+  // Pinned at the card's top (276): the pin's own scroll event keeps following,
+  const at = (scrollTop) => ({ ...box, scrollTop });
+  assert.equal(followAfterCardScroll(276, at(276)), true);
+  assert.equal(followAfterCardScroll(276, at(276.4)), true, "a rounded offset is the same place");
+  // the reader's move down the card, or up, lets go, so a resize does not pull the card back,
+  assert.equal(followAfterCardScroll(276, at(520)), false);
+  assert.equal(followAfterCardScroll(276, at(100)), false);
+  // and at the end it follows again.
+  assert.equal(followAfterCardScroll(276, at(900)), true);
+});

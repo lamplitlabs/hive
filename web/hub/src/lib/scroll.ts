@@ -92,3 +92,27 @@ export function followAfterScroll(
   if (box.scrollTop < prevTop) return false;
   return following;
 }
+
+// A followed box shows a card that waits for an answer from its top: the
+// question is what the reader needs first, and its choices (a picture
+// each, when they are looks) can make the card taller than the box. This
+// much of the box stays free above the card, clear of the fade at its edge.
+export const PIN_MARGIN = 24;
+
+// Where a followed box is pinned: at its end - or, when the newest thing is
+// such a card (`cardTop` is its offset inside the box's content) and the
+// card does not fit, at the card's top. A card that fits leaves the end.
+export function pinTop(box: ScrollBox, cardTop: number | null): number {
+  const end = Math.max(0, box.scrollHeight - box.clientHeight);
+  if (cardTop === null) return end;
+  return Math.max(0, Math.min(end, cardTop - PIN_MARGIN));
+}
+
+// After a scroll event of a box pinned to a card's top, short of its end:
+// the reader's own move, up or down, is theirs to keep (the next resize
+// must not pull the card back to its top), until they reach the end. A
+// scroll event that reports the offset the pin itself set is not a move.
+export function followAfterCardScroll(pinnedTop: number, box: ScrollBox): boolean {
+  if (endGap(box) < FOLLOW_SLACK) return true;
+  return Math.abs(box.scrollTop - pinnedTop) < 1;
+}
