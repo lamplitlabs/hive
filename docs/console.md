@@ -88,7 +88,8 @@ can work on.
 After that Sessions shows a notice with the same step behind its button:
 **Start runner** while no runner runs, **Keep Hive running** while one runs
 in a terminal only. The sidebar's foot shows a line while the runner is
-off or the provider needs a sign-in. This
+off or the provider needs a sign-in, and the running version sits there too
+(a release as `v0.1.19`, a build between releases as `v0.1.19 dev · abc1234`). This
 machine's card on the **Machines** page has **Pause** and, after a pause,
 **Start**, and the runner's settings are under **Settings → This machine**.
 The runner's controls are at the top of that section: **Keep Hive running**,
