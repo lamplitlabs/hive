@@ -366,3 +366,15 @@ export function updateNotice(p: UpdatePayload | null | undefined, dismissed: str
   if (view.button) return { label, sub: view.tone === "bad" ? "It did not install. Try again" : view.button, action: "confirm" };
   return { label, sub: view.tone === "ok" ? "Start the console again" : "How to update", action: "page" };
 }
+
+// The running build at the foot of the sidebar and the phone's More sheet:
+// a release reads as itself (v0.1.19); a build between releases, whose Go-style
+// pseudo-version is v0.1.20-0.<UTC stamp>-<commit>, reads as the release it
+// leads to, "dev", and its short commit. The whole string is the tooltip.
+export function versionLabel(running: string | null | undefined): string {
+  const v = (running || "").trim();
+  if (!v) return "";
+  const m = /^(v\d+\.\d+\.\d+)-(?:[0-9A-Za-z.]+\.)?\d{14}-([0-9a-f]{12})(\+dirty)?$/.exec(v);
+  if (!m) return v;
+  return `${m[1]} dev · ${m[2].slice(0, 7)}${m[3] ? "+" : ""}`;
+}
