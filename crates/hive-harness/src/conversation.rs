@@ -284,6 +284,27 @@ fn now() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// A sub-session's question as the agent of the session that started it
+/// reads it: the question, its choices, and the pictures it shows (files
+/// of the sub-session's artifacts), when there are any.
+fn question_report(question: &str, choices: &[String], pictures: &[String]) -> String {
+    let mut text = question.to_string();
+    if !choices.is_empty() {
+        text.push_str("\nChoices: ");
+        text.push_str(&choices.join(" | "));
+    }
+    let shown: Vec<&str> = pictures
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !shown.is_empty() {
+        text.push_str("\nPictures: ");
+        text.push_str(&shown.join(" | "));
+    }
+    text
+}
+
 /// What the agent waits for from the owner.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -297,6 +318,12 @@ pub enum Pending {
         /// The choice the agent recommends (the first of `choices`); empty
         /// for a question asked before choices were required.
         recommended: String,
+        /// One picture per choice, in the order of `choices`: the name of a
+        /// file of the session's artifacts that shows what picking it
+        /// gives ("" for a choice with none). Empty when the question
+        /// shows no pictures.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
     },
     Approval {
         id: u64,
@@ -757,7 +784,7 @@ impl WebUi {
 
     /// Tells the conversation that started this one (if any) that its
     /// agent asks a question, so it can answer or leave it to the owner.
-    fn report_question(&self, question: &str, choices: &[String]) {
+    fn report_question(&self, question: &str, choices: &[String], pictures: &[String]) {
         let Some(m) = self.manager() else { return };
         let Ok(Some(row)) = self.store.chat_get(&self.id) else {
             return;
@@ -765,12 +792,11 @@ impl WebUi {
         if row.parent.is_empty() {
             return;
         }
-        let mut text = question.to_string();
-        if !choices.is_empty() {
-            text.push_str("\nChoices: ");
-            text.push_str(&choices.join(" | "));
-        }
-        m.deliver_report(&row, REPORT_ASKS, &text);
+        m.deliver_report(
+            &row,
+            REPORT_ASKS,
+            &question_report(question, choices, pictures),
+        );
     }
     fn park(&self, pending: Pending, note: String) -> Option<Answer> {
         let id = pending.id();
@@ -909,21 +935,22 @@ impl Ui for WebUi {
         decision
     }
 
-    fn ask(&mut self, question: &str, choices: &[String]) -> Option<String> {
+    fn ask(&mut self, question: &str, choices: &[String], pictures: &[String]) -> Option<String> {
         let id = self.next_id();
         let recommended = choices.first().cloned().unwrap_or_default();
-        self.add_message(
-            "question",
-            question,
-            &json!({"choices": choices, "recommended": recommended, "pending": id}),
-        );
+        let mut extra = json!({"choices": choices, "recommended": recommended, "pending": id});
+        if !pictures.is_empty() {
+            extra["pictures"] = json!(pictures);
+        }
+        self.add_message("question", question, &extra);
         let pending = Pending::Question {
             id,
             question: question.to_string(),
             choices: choices.to_vec(),
             recommended,
+            pictures: pictures.to_vec(),
         };
-        self.report_question(question, choices);
+        self.report_question(question, choices, pictures);
         match self.park(
             pending,
             format!("waiting for your answer: {}", one_line(question)),
@@ -4834,6 +4861,15 @@ pub fn brief_text_with(
         "Files meant for the owner to look at (screenshots, reports, HTML pages, images, CSVs) go in ${ARTIFACTS_ENV} ({}); the hub shows that folder beside this session.\n",
         artifacts.display()
     ));
+    if row.parent.is_empty() {
+        b.push_str(&format!(
+            "When the owner asks for a change to something a person sees and how it should look is still open (a new screen, a new part of one, a redesign, a layout: anything with more than one good look), show before you build. \
+             Make two to four takes that really differ, quickly and in the project's own styles (the real page changed on a scratch copy, or a static HTML page), take a picture of each the same way - the same part of the screen at the same size, cut to what changes so it reads when small - and save them in ${ARTIFACTS_ENV} as option-a.png, option-b.png and so on. \
+             Then ask with the question tool: one choice per take, its picture in `pictures`, the one you would build as `recommended`; the owner sees the pictures side by side and picks one. \
+             Build the one they pick, and only that one. \
+             Skip this when the request already says how it should look, or when there is one right look (a fix, a typo, an alignment).\n"
+        ));
+    }
     if ui_report != "off" {
         b.push_str(&format!(
             "When your change touches anything a person sees (a page, a view, a stylesheet, a native screen), finish it with a before/after report in ${ARTIFACTS_ENV}: \
@@ -6446,6 +6482,103 @@ mod tests {
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// A question whose choices are looks parks with one picture per
+    /// choice, in the order of the choices (the recommended one first), and
+    /// the stored question says the same; a question without pictures has
+    /// no such key.
+    #[test]
+    fn a_question_with_pictures_parks_with_them_and_the_row_carries_them() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"content": "Hello."},
+                {"tool": "question", "args": {
+                    "question": "Which header?",
+                    "choices": ["rail - a side rail", "tabs - tabs on top", "plain - as it is"],
+                    "recommended": "tabs",
+                    "pictures": ["option-a.png", "option-b.png", ""]
+                }},
+                {"content": "Tabs it is."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        // The session's folder is known only once the session exists.
+        let row = m.create("looks", "", true, "hello", "owner").unwrap();
+        let row = wait_idle(&m, &row.id);
+        let art = m.artifacts_dir(&row.id);
+        let png = crate::picture::samples::flat_png(32, 20, [7, 8, 9]);
+        for name in ["option-a.png", "option-b.png"] {
+            std::fs::write(art.join(name), &png).unwrap();
+        }
+        m.send(&row.id, "a new header please").expect("send");
+        let pending = wait_pending(&m, &row.id);
+        let moved = ["option-b.png", "option-a.png", ""];
+        match &pending {
+            Pending::Question {
+                choices,
+                recommended,
+                pictures,
+                ..
+            } => {
+                assert_eq!(
+                    choices,
+                    &[
+                        "tabs - tabs on top",
+                        "rail - a side rail",
+                        "plain - as it is"
+                    ]
+                );
+                assert_eq!(recommended, "tabs - tabs on top");
+                assert_eq!(pictures, &moved, "each picture moves with its choice");
+            }
+            other => panic!("{other:?}"),
+        }
+        let live = serde_json::to_value(&pending).unwrap();
+        assert_eq!(live["kind"], "question");
+        assert_eq!(live["pictures"], json!(moved), "{live}");
+        let msgs = s.chat_messages(&row.id, 0).unwrap();
+        let asked = msgs.iter().find(|m| m.role == "question").expect("row");
+        assert_eq!(asked.extra["pictures"], json!(moved), "{asked:?}");
+        assert_eq!(asked.extra["choices"][0], "tabs - tabs on top");
+        m.answer(&row.id, "tabs - tabs on top").expect("answer");
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(replies_of(&s, &row.id).last().unwrap(), "Tabs it is.");
+
+        // No pictures, no key: the question reads as it always did.
+        let plain = serde_json::to_value(Pending::Question {
+            id: 1,
+            question: "Red or blue?".into(),
+            choices: vec!["red".into(), "blue".into()],
+            recommended: "red".into(),
+            pictures: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            plain,
+            json!({"kind": "question", "id": 1, "question": "Red or blue?", "choices": ["red", "blue"], "recommended": "red"})
+        );
+        // The session that started a sub-session reads the pictures' names
+        // with its question.
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            question_report("Which header?", &v(&["tabs", "rail", "plain"]), &v(&moved)),
+            "Which header?\nChoices: tabs | rail | plain\nPictures: option-b.png | option-a.png"
+        );
+        assert_eq!(
+            question_report("Red or blue?", &v(&["red", "blue"]), &[]),
+            "Red or blue?\nChoices: red | blue"
+        );
+        m.archive(&row.id).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
     /// A turn parked on a question is still in flight: a steer written
     /// then is in the transcript at once and reaches the agent with the
     /// answer, before its next model call, instead of waiting for a turn
@@ -7216,6 +7349,31 @@ mod tests {
                 .contains("still lands, and its landing says it has none")
         );
         assert!(!brief_text_with(&loose, &projects, art, "off").contains("hive report"));
+        // A look that is still open is shown as two to four pictures the
+        // owner picks from, before anything is built; whatever the
+        // project's report setting is.
+        for ui_report in ["require", "warn", "off"] {
+            let text = brief_text_with(&loose, &projects, art, ui_report);
+            assert!(text.contains("show before you build"), "{ui_report}");
+            assert!(
+                text.contains("save them in $HIVE_ARTIFACTS as option-a.png, option-b.png"),
+                "{ui_report}"
+            );
+            assert!(
+                text.contains(
+                    "its picture in `pictures`, the one you would build as `recommended`"
+                ),
+                "{ui_report}"
+            );
+            assert!(
+                text.contains("Build the one they pick, and only that one."),
+                "{ui_report}"
+            );
+        }
+        let files = text.find("Files meant for the owner").unwrap();
+        let show = text.find("show before you build").unwrap();
+        let report = text.find("finish it with a before/after report").unwrap();
+        assert!(files < show && show < report, "{text}");
         // The owner's words are looked up on the shared board before the
         // agent asks what they mean.
         assert!(text.contains("The owner's words are Hive's own - RSI, lead, board"));
@@ -7273,6 +7431,9 @@ mod tests {
         };
         let text = brief_text(&child, &projects, art);
         assert!(text.contains("You are working in sub-session chat-2 of session chat-1"));
+        // Which look to build is settled by the session that started it.
+        assert!(!text.contains("show before you build"), "{text}");
+        assert!(!text.contains("`pictures`"), "{text}");
         assert!(text.contains("Do your part yourself"));
         assert!(text.contains("only when that part is itself big enough to need a page"));
         assert!(!text.contains("Fan the work out"));

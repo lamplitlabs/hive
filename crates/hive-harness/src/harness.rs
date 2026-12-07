@@ -920,8 +920,10 @@ pub trait Ui: Send {
     /// the user's reason, which the model is told.
     fn approve(&mut self, req: &ApprovalRequest) -> Approval;
     /// The user's answer to the model's question, None when nobody can
-    /// answer (stdin closed).
-    fn ask(&mut self, question: &str, choices: &[String]) -> Option<String>;
+    /// answer (stdin closed). `pictures` is empty, or names one file of the
+    /// session's artifacts folder per choice, in the order of `choices`
+    /// ("" for a choice with nothing to show).
+    fn ask(&mut self, question: &str, choices: &[String], pictures: &[String]) -> Option<String>;
     /// The model says the request is complete (`finish` tool): the
     /// conversation closes once this turn's reply is in. False where there
     /// is nothing to close (a terminal chat), which the model is told.
@@ -1052,6 +1054,17 @@ pub fn question_choices(
     choices: &[String],
     recommended: &str,
 ) -> std::result::Result<Vec<String>, String> {
+    question_choices_with_pictures(choices, recommended, &[]).map(|(choices, _)| choices)
+}
+
+/// [`question_choices`] for choices that come with pictures: `pictures` is
+/// empty or has one entry per choice, and each picture moves with its
+/// choice, so the recommended one's is first too.
+pub fn question_choices_with_pictures(
+    choices: &[String],
+    recommended: &str,
+    pictures: &[String],
+) -> std::result::Result<(Vec<String>, Vec<String>), String> {
     if choices.len() < MIN_QUESTION_CHOICES || choices.len() > MAX_QUESTION_CHOICES {
         return Err(format!(
             "question: give {MIN_QUESTION_CHOICES} to {MAX_QUESTION_CHOICES} choices (`<label> - <what picking it does>`) and name the one you recommend in `recommended`; the user answers with one pick, never by typing"
@@ -1073,27 +1086,138 @@ pub fn question_choices(
             recommended, choices
         ));
     };
-    let mut out = choices.to_vec();
-    let rec = out.remove(i);
-    out.insert(0, rec);
+    if !pictures.is_empty() && pictures.len() != choices.len() {
+        return Err(picture_count_refusal(pictures.len(), choices.len()));
+    }
+    let first = |all: &[String]| {
+        let mut out = all.to_vec();
+        if i < out.len() {
+            let rec = out.remove(i);
+            out.insert(0, rec);
+        }
+        out
+    };
+    Ok((first(choices), first(pictures)))
+}
+
+fn picture_count_refusal(pictures: usize, choices: usize) -> String {
+    format!(
+        "question: `pictures` needs one entry per choice, in the order of `choices` (\"\" for a choice with nothing to show); you gave {pictures} for {choices} choices"
+    )
+}
+
+/// The file extensions a choice's picture may have, in any case.
+pub const QUESTION_PICTURE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+/// The pictures of a `question` call with `choices` choices, as file names
+/// of the session's artifacts folder `dir` ("" stays ""), or why the call
+/// is refused: no such folder, another count than the choices', no picture
+/// named at all, a name that is not a plain PNG, JPEG or WebP file name, or
+/// a file that is not there. An absolute path whose parent is the folder
+/// counts as its file name.
+pub fn question_pictures(
+    pictures: &[String],
+    choices: usize,
+    dir: Option<&Path>,
+) -> std::result::Result<Vec<String>, String> {
+    let env = crate::artifacts::ARTIFACTS_ENV;
+    if pictures.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(dir) = dir else {
+        return Err(format!(
+            "question: this session has no artifacts folder (${env}) to show pictures from; ask without pictures and describe the choices in words"
+        ));
+    };
+    if pictures.len() != choices {
+        return Err(picture_count_refusal(pictures.len(), choices));
+    }
+    if pictures.iter().all(|p| p.is_empty()) {
+        return Err(
+            "question: every entry of `pictures` is empty; name a picture for at least one choice, or leave `pictures` out"
+                .to_string(),
+        );
+    }
+    let same_dir = |parent: &Path| {
+        parent == dir
+            || matches!(
+                (fs::canonicalize(parent), fs::canonicalize(dir)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    };
+    let mut out = Vec::with_capacity(pictures.len());
+    for given in pictures {
+        if given.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let path = Path::new(given);
+        let name = match (path.is_absolute(), path.parent(), path.file_name()) {
+            (true, Some(parent), Some(name)) if same_dir(parent) => {
+                name.to_string_lossy().into_owned()
+            }
+            _ => given.clone(),
+        };
+        if !crate::artifacts::plain_file_name(&name) || name.starts_with('.') {
+            return Err(format!(
+                "question: picture {given:?} is not a plain file name; save the picture in ${env} ({}) and give its name there, such as option-a.png",
+                dir.display()
+            ));
+        }
+        let known = Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                QUESTION_PICTURE_EXTENSIONS
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(e))
+            });
+        if !known {
+            return Err(format!(
+                "question: picture {name:?} is not a PNG, JPEG or WebP file (.png, .jpg, .jpeg, .webp); save the picture as one of those and name that file"
+            ));
+        }
+        if crate::artifacts::file(dir, &name).is_none() {
+            return Err(format!(
+                "question: picture {name:?} is not in ${env} ({}); save it there first, then ask again",
+                dir.display()
+            ));
+        }
+        out.push(name);
+    }
     Ok(out)
 }
 
-pub fn question_tool() -> Tool {
+/// The `question` tool. `pictures` offers a picture per choice: for a
+/// session with an artifacts folder the user's screen shows.
+pub fn question_tool(pictures: bool) -> Tool {
+    let mut description = format!(
+        "Ask the user one question and wait for the answer. Use it when a decision is theirs: which of several approaches, whether to go further, a detail the request leaves out. The user answers with one pick, never by typing: give {MIN_QUESTION_CHOICES} to {MAX_QUESTION_CHOICES} short choices, each `<label> - <what picking it does>`, and name the one you recommend in `recommended`."
+    );
+    let mut parameters = json!({
+        "type": "object",
+        "properties": {
+            "question": {"type": "string", "description": "the question, one or two sentences"},
+            "choices": {"type": "array", "items": {"type": "string"}, "minItems": MIN_QUESTION_CHOICES, "maxItems": MAX_QUESTION_CHOICES, "description": "the answers to pick from, each `<label> - <what picking it does>`"},
+            "recommended": {"type": "string", "description": "the choice you recommend, written as in `choices` (or its label)"}
+        },
+        "required": ["question", "choices", "recommended"]
+    });
+    if pictures {
+        let env = crate::artifacts::ARTIFACTS_ENV;
+        description.push_str(&format!(
+            " When the choices are looks (a screen, a layout, a design), show them: save one picture per choice in ${env} and name them in `pictures`, in the order of `choices`; the user sees them side by side and picks one."
+        ));
+        parameters["properties"]["pictures"] = json!({
+            "type": "array",
+            "items": {"type": "string"},
+            "description": format!("one picture per choice, in the order of `choices`: the name of a PNG, JPEG or WebP file in ${env} that shows what picking that choice gives (\"\" for a choice with nothing to show)")
+        });
+    }
     Tool {
         name: QUESTION_TOOL.into(),
-        description: format!(
-            "Ask the user one question and wait for the answer. Use it when a decision is theirs: which of several approaches, whether to go further, a detail the request leaves out. The user answers with one pick, never by typing: give {MIN_QUESTION_CHOICES} to {MAX_QUESTION_CHOICES} short choices, each `<label> - <what picking it does>`, and name the one you recommend in `recommended`."
-        ),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "question": {"type": "string", "description": "the question, one or two sentences"},
-                "choices": {"type": "array", "items": {"type": "string"}, "minItems": MIN_QUESTION_CHOICES, "maxItems": MAX_QUESTION_CHOICES, "description": "the answers to pick from, each `<label> - <what picking it does>`"},
-                "recommended": {"type": "string", "description": "the choice you recommend, written as in `choices` (or its label)"}
-            },
-            "required": ["question", "choices", "recommended"]
-        }),
+        description,
+        parameters,
     }
 }
 
@@ -1942,7 +2066,7 @@ impl Agent {
             out.push(subagent_tool(&self.agents));
         }
         if self.offers_question() {
-            out.push(question_tool());
+            out.push(question_tool(artifacts_root(&self.cfg.env).is_some()));
         }
         if self.offers_finish() {
             out.push(finish_tool());
@@ -3628,7 +3752,27 @@ impl Agent {
             .get("recommended")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let choices = match question_choices(&choices, recommended) {
+        // One picture per choice, in the order the choices were given.
+        let pictures: Vec<String> = match args.get("pictures") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|v| v.as_str().unwrap_or_default().trim().to_string())
+                .collect(),
+            Some(_) => {
+                return self.tool_error(
+                    "question: `pictures` must be an array of file names, one per choice"
+                        .to_string(),
+                );
+            }
+        };
+        // The choices are checked first, then the pictures; each picture
+        // then moves with its choice.
+        let dir = artifacts_root(&self.cfg.env);
+        let checked = question_choices(&choices, recommended)
+            .and_then(|_| question_pictures(&pictures, choices.len(), dir.as_deref()))
+            .and_then(|names| question_choices_with_pictures(&choices, recommended, &names));
+        let (choices, pictures) = match checked {
             Ok(c) => c,
             Err(e) => return self.tool_error(e),
         };
@@ -3644,7 +3788,7 @@ impl Agent {
         let answer = self.ui.as_ref().and_then(|ui| {
             ui.lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .ask(&question, &choices)
+                .ask(&question, &choices, &pictures)
         });
         let obs = match answer {
             Some(a) => Observation {
@@ -6683,15 +6827,24 @@ impl ToolOutcome {
 fn picture_roots(env: &[String]) -> Vec<PathBuf> {
     [crate::artifacts::ARTIFACTS_ENV, "TMPDIR"]
         .iter()
-        .filter_map(|name| {
-            env.iter()
-                .rev()
-                .find_map(|kv| kv.strip_prefix(&format!("{name}=")))
-        })
-        // A folder of the run's own, never the whole disk.
+        .filter_map(|name| env_folder(env, name))
+        .collect()
+}
+
+/// The folder the run's environment names as `name` (`NAME=value` lines,
+/// the last one wins): a folder of the run's own, never the whole disk.
+fn env_folder(env: &[String], name: &str) -> Option<PathBuf> {
+    env.iter()
+        .rev()
+        .find_map(|kv| kv.strip_prefix(&format!("{name}=")))
         .filter(|dir| Path::new(dir).is_absolute() && Path::new(dir).parent().is_some())
         .map(PathBuf::from)
-        .collect()
+}
+
+/// The session's artifacts folder, when its environment names one: where
+/// the pictures of a `question` call are read from.
+fn artifacts_root(env: &[String]) -> Option<PathBuf> {
+    env_folder(env, crate::artifacts::ARTIFACTS_ENV)
 }
 
 fn create_parent(path: &Path) -> std::io::Result<()> {
@@ -14406,6 +14559,8 @@ mod tests {
         answers: Vec<Option<String>>,
         seen: Vec<ApprovalRequest>,
         asked: Vec<(String, Vec<String>)>,
+        /// The pictures each question came with, beside `asked`.
+        shown: Vec<Vec<String>>,
         /// Summaries the agent finished with; `finishes` false refuses them.
         finished: Vec<String>,
         finishes: bool,
@@ -14442,9 +14597,15 @@ mod tests {
                 Approval::Deny("not that".into())
             }
         }
-        fn ask(&mut self, question: &str, choices: &[String]) -> Option<String> {
+        fn ask(
+            &mut self,
+            question: &str,
+            choices: &[String],
+            pictures: &[String],
+        ) -> Option<String> {
             let mut ui = self.lock().unwrap();
             ui.asked.push((question.to_string(), choices.to_vec()));
+            ui.shown.push(pictures.to_vec());
             if ui.answers.is_empty() {
                 None
             } else {
@@ -16207,6 +16368,254 @@ mod tests {
                 .any(|t| t.name == QUESTION_TOOL),
             "the question tool is offered when a ui is set"
         );
+    }
+
+    /// A question whose choices are looks shows one picture per choice: a
+    /// file of the session's artifacts folder, which moves with its choice
+    /// when the recommended one goes first. Anything else is refused with
+    /// how to fix it and never reaches the user, and a session without the
+    /// folder is not offered pictures at all.
+    #[test]
+    fn chat_question_tool_shows_a_picture_per_choice_from_the_artifacts_folder() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let art = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let png = crate::picture::samples::flat_png(32, 20, [7, 8, 9]);
+        fs::create_dir(art.path().join("sub")).unwrap();
+        for name in [
+            "option-a.png",
+            "option-b.PNG",
+            "option-c.webp",
+            "option-d.jpeg",
+            "notes.txt",
+            "sub/inner.png",
+        ] {
+            fs::write(art.path().join(name), &png).unwrap();
+        }
+        fs::write(other.path().join("elsewhere.png"), &png).unwrap();
+        let abs = |p: PathBuf| p.display().to_string();
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ask = |id: &'static str, pictures: Value| {
+            resp(calls(&[(
+                id,
+                "question",
+                json!({
+                    "question": "Which header?",
+                    "choices": ["rail - a side rail", "tabs - tabs on top", "plain - as it is"],
+                    "recommended": "tabs",
+                    "pictures": pictures,
+                }),
+            )]))
+        };
+        // The folder by another spelling of its path is the same folder.
+        let spelled = fs::canonicalize(art.path()).unwrap().join("option-a.png");
+        let p = Arc::new(FakeProvider::new(vec![
+            ask("p1", json!([abs(spelled), "option-b.PNG", ""])),
+            ask("p2", json!(["option-a.png", "option-b.PNG"])),
+            ask("p3", json!(["", "", ""])),
+            ask("p4", json!(["sub/inner.png", "", ""])),
+            ask("p5", json!(["notes.txt", "", ""])),
+            ask("p6", json!(["option-a.png", "missing.png", ""])),
+            ask(
+                "p7",
+                json!([abs(other.path().join("elsewhere.png")), "", ""]),
+            ),
+            ask("p8", json!("option-a.png")),
+            ask("p9", json!([])),
+            resp(msg("tabs then")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            answers: vec![Some("tabs - tabs on top".into()), Some("plain".into())],
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p.clone(), Some(ui.clone()), steps.clone());
+        h.cfg.env = vec![
+            "HIVE_ARTIFACTS=/somewhere/earlier".to_string(),
+            format!("HIVE_ARTIFACTS={}", art.path().display()),
+        ];
+        // Seven refusals in a row are this test's subject, not a model
+        // that cannot call tools.
+        h.cfg.max_format_errors = 20;
+        let cancel = CancelToken::new();
+        let turn = h.turn(&cancel, "a new header please").unwrap();
+        assert!(
+            matches!(&turn, Turn::Reply(t) if t == "tabs then"),
+            "{turn:?}"
+        );
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            replies["p1"].contains("The user answered: tabs - tabs on top"),
+            "{}",
+            replies["p1"]
+        );
+        let folder = art.path().display().to_string();
+        for (id, words) in [
+            (
+                "p2",
+                vec![
+                    "question: `pictures` needs one entry per choice",
+                    "you gave 2 for 3 choices",
+                ],
+            ),
+            (
+                "p3",
+                vec![
+                    "question: every entry of `pictures` is empty",
+                    "or leave `pictures` out",
+                ],
+            ),
+            (
+                "p4",
+                vec![
+                    "question: picture \"sub/inner.png\" is not a plain file name",
+                    folder.as_str(),
+                ],
+            ),
+            (
+                "p5",
+                vec![
+                    "question: picture \"notes.txt\" is not a PNG, JPEG or WebP file",
+                    "save the picture as one of those",
+                ],
+            ),
+            (
+                "p6",
+                vec![
+                    "question: picture \"missing.png\" is not in $HIVE_ARTIFACTS",
+                    folder.as_str(),
+                    "save it there first",
+                ],
+            ),
+            (
+                "p7",
+                vec!["elsewhere.png\" is not a plain file name", folder.as_str()],
+            ),
+            (
+                "p8",
+                vec!["question: `pictures` must be an array of file names"],
+            ),
+        ] {
+            for word in words {
+                assert!(replies[id].contains(word), "{id}: {}", replies[id]);
+            }
+            assert!(
+                replies[id].starts_with("question: "),
+                "{id}: {}",
+                replies[id]
+            );
+        }
+        assert!(
+            replies["p9"].contains("The user answered: plain"),
+            "{}",
+            replies["p9"]
+        );
+        let (asked, shown) = {
+            let ui = ui.lock().unwrap();
+            (ui.asked.clone(), ui.shown.clone())
+        };
+        assert_eq!(asked.len(), 2, "a refused call never reaches the user");
+        assert_eq!(
+            asked[0].1,
+            v(&[
+                "tabs - tabs on top",
+                "rail - a side rail",
+                "plain - as it is"
+            ])
+        );
+        assert_eq!(
+            shown[0],
+            v(&["option-b.PNG", "option-a.png", ""]),
+            "each picture moves with its choice, as a file name of the folder"
+        );
+        assert_eq!(shown[1], Vec::<String>::new(), "[] is no pictures");
+        // What the model reads and the step say what they always did.
+        assert!(steps.lock().unwrap().iter().any(|s| s.kind == StepKind::Note
+            && s.content
+                == "question: Which header?\ntabs - tabs on top | rail - a side rail | plain - as it is"));
+        let offered = |p: &FakeProvider| {
+            p.requests()[0]
+                .tools
+                .iter()
+                .find(|t| t.name == QUESTION_TOOL)
+                .cloned()
+                .expect("the question tool")
+        };
+        let tool = offered(&p);
+        assert!(
+            tool.description.ends_with(
+                "When the choices are looks (a screen, a layout, a design), show them: save one picture per choice in $HIVE_ARTIFACTS and name them in `pictures`, in the order of `choices`; the user sees them side by side and picks one."
+            ),
+            "{}",
+            tool.description
+        );
+        assert_eq!(
+            tool.parameters["properties"]["pictures"]["description"],
+            "one picture per choice, in the order of `choices`: the name of a PNG, JPEG or WebP file in $HIVE_ARTIFACTS that shows what picking that choice gives (\"\" for a choice with nothing to show)"
+        );
+        assert_eq!(
+            tool.parameters["required"],
+            json!(["question", "choices", "recommended"])
+        );
+
+        // The pair on its own: every kind of picture file, a path into the
+        // folder, and the order of the choices.
+        assert_eq!(
+            question_pictures(
+                &v(&[&abs(art.path().join("option-c.webp")), "option-d.jpeg", ""]),
+                3,
+                Some(art.path())
+            )
+            .unwrap(),
+            v(&["option-c.webp", "option-d.jpeg", ""])
+        );
+        assert_eq!(
+            question_choices_with_pictures(&v(&["a", "b", "c"]), "c", &v(&["1.png", "", "3.png"]))
+                .unwrap(),
+            (v(&["c", "a", "b"]), v(&["3.png", "1.png", ""]))
+        );
+        assert_eq!(
+            question_choices_with_pictures(&v(&["a", "b"]), "a", &[]).unwrap(),
+            (v(&["a", "b"]), Vec::new())
+        );
+        assert!(
+            question_choices_with_pictures(&v(&["a", "b"]), "a", &v(&["1.png"]))
+                .unwrap_err()
+                .contains("you gave 1 for 2 choices")
+        );
+
+        // A session with no artifacts folder (a terminal chat) is not
+        // offered pictures, and a call that names some is told to ask in
+        // words.
+        let p = Arc::new(FakeProvider::new(vec![
+            ask("n1", json!(["option-a.png", "option-b.PNG", ""])),
+            resp(msg("in words then")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi::default()));
+        let mut h = chat_agent(dir.path(), p.clone(), Some(ui.clone()), steps.clone());
+        h.cfg.env = vec!["HIVE_ARTIFACTS=relative".to_string()];
+        let turn = h.turn(&cancel, "a new header please").unwrap();
+        assert!(
+            matches!(&turn, Turn::Reply(t) if t == "in words then"),
+            "{turn:?}"
+        );
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            replies["n1"].starts_with("question: this session has no artifacts folder")
+                && replies["n1"].contains("ask without pictures and describe the choices in words"),
+            "{}",
+            replies["n1"]
+        );
+        assert!(ui.lock().unwrap().asked.is_empty());
+        let tool = offered(&p);
+        assert!(
+            !tool.description.contains("pictures"),
+            "{}",
+            tool.description
+        );
+        assert!(tool.parameters["properties"].get("pictures").is_none());
+        assert_eq!(tool, question_tool(false));
     }
 
     /// The finish tool is offered only to a session whose ui takes a

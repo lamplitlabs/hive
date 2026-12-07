@@ -1451,12 +1451,16 @@ impl Ui for ChatUi {
         }
     }
 
-    fn ask(&mut self, question: &str, choices: &[String]) -> Option<String> {
+    fn ask(&mut self, question: &str, choices: &[String], pictures: &[String]) -> Option<String> {
         let _ = writeln!(self.err, "\nquestion: {}", question.trim());
         for (i, choice) in choices.iter().enumerate() {
             // The question tool puts the recommended choice first.
             let mark = if i == 0 { " (recommended)" } else { "" };
             let _ = writeln!(self.err, "  {}) {}{mark}", i + 1, choice);
+            // What picking it gives: a file of the session's artifacts.
+            if let Some(picture) = pictures.get(i).filter(|p| !p.is_empty()) {
+                let _ = writeln!(self.err, "     picture: {picture}");
+            }
         }
         if !self.tty {
             let _ = writeln!(self.err, "  (no terminal to answer; the model decides)");

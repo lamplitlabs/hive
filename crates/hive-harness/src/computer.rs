@@ -1306,7 +1306,12 @@ mod tests {
                 o.answers.remove(0)
             }
         }
-        fn ask(&mut self, _question: &str, _choices: &[String]) -> Option<String> {
+        fn ask(
+            &mut self,
+            _question: &str,
+            _choices: &[String],
+            _pictures: &[String],
+        ) -> Option<String> {
             None
         }
     }
