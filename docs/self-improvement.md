@@ -570,8 +570,10 @@ recipe's built target, so a warm run takes seconds. A daemon started by launchd
 or systemd carries no `CARGO_TARGET_DIR`; its measurements share
 `HIVE_HOME/cache/cargo-target-measure/<project>` instead (each measurement
 home's `build/cargo-target` links there), so only the first one builds the
-dependencies cold. Reclaim frees that cache under the disk floor like the
-other `cache/cargo-target*` caches.
+dependencies cold. The daemon's sweep keeps that cache in bounds: every pass
+prunes it like a shared Cargo target, and once nothing was built into it for
+`daemon.build_cache_keep_days` (an hour under the disk floor) it is removed
+whole, never while a measurement root on disk links to it.
 Such a fixture answers `scope: diff` after its score line, the log marks it
 `[diff-scoped]` and the archive row records it (`diff_scoped` in the measurement and in the `evolution.archived` event). A
 diff-scoped score is per card, so the cached project baseline never serves it:

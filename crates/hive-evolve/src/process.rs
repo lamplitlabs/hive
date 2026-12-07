@@ -308,8 +308,12 @@ const MEASUREMENT_CACHE_KEYS: &[&str] = &[
 /// `CARGO_TARGET_DIR` of its own. A daemon started by launchd or systemd
 /// carries no recipe variables, and a cold per-home target rebuilt every
 /// dependency for each fixture run until the measurement passed its budget
-/// ("context deadline exceeded"). The `cargo-target` prefix puts it among the
-/// caches reclaim frees under the disk floor.
+/// ("context deadline exceeded"). The daemon's sweep keeps it in bounds
+/// (`sweep_side_caches` in the runner): pruned like a shared Cargo target
+/// every pass, removed whole once nothing was built into it for
+/// `daemon.build_cache_keep_days` (an hour under the disk floor), and never
+/// removed while a measurement root links to it
+/// (`clones::measurement_cargo_targets`).
 pub(crate) fn measurement_cargo_target(hive_home: &str, project: &str) -> std::path::PathBuf {
     let mut slug: String = project
         .chars()
@@ -372,6 +376,16 @@ pub(crate) fn prepare_measurement_caches(
         std::fs::create_dir_all(dir)?;
     }
     Ok(())
+}
+
+/// Where a measurement home keeps its Cargo target: `build/cargo-target`, a
+/// link to the shared target when `prepare_measurement_caches` made one.
+pub(crate) fn measurement_cargo_link(home: &Path) -> std::path::PathBuf {
+    measurement_cache_dirs(&home.display().to_string())
+        .into_iter()
+        .find(|(key, _)| *key == "CARGO_TARGET_DIR")
+        .map(|(_, dir)| dir)
+        .unwrap_or_else(|| home.join("build").join("cargo-target"))
 }
 
 fn measurement_cache_env(home: &str) -> Vec<String> {

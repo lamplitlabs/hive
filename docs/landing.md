@@ -1248,8 +1248,9 @@ under - on 2026-10-12 one laptop carried 105,774 of them, 19.7 GB, the test
 homes of `cargo test` runs the step deadline had killed before their
 destructors ran. Rung two runs the sweep in pressure mode: finished job work
 goes at once instead of after its hour of grace, work the store does not know
-and run logs after a day instead of the configured keep, build-cache lanes idle
-for an hour instead of `daemon.build_cache_keep_days`, and the store gives its
+and run logs after a day instead of the configured keep, build-cache lanes and
+Hive's other Cargo caches (a project's measurement target, a scheduled check's)
+idle for an hour instead of `daemon.build_cache_keep_days`, and the store gives its
 free pages back past 64 MB instead of `daemon.vacuum_free_mb`; the things the
 sweep never touches stay untouched under pressure too. A floor still not clear
 after both rungs is reported with the five largest entries under the temp roots
