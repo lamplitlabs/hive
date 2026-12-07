@@ -329,6 +329,7 @@ impl Sweeper {
         }
         self.sweep_binaries();
         self.sweep_build_cache();
+        self.sweep_side_caches();
         self.sweep_store_space();
         if !self.o.dry_run {
             crate::retention::empty_trash_later(Path::new(&self.home));
@@ -717,12 +718,26 @@ impl Sweeper {
         project: String,
         why: String,
     ) -> bool {
+        let bytes = disk_usage(path.clone());
+        self.remove_measured(kind, path, project, why, bytes)
+    }
+    /// `remove` for a folder the caller measured already (`bytes`), so that
+    /// the walk of a folder of gigabytes does not stand between the caller's
+    /// last look at who uses it and the folder going.
+    fn remove_measured(
+        &mut self,
+        kind: String,
+        path: String,
+        project: String,
+        why: String,
+        bytes: i64,
+    ) -> bool {
         let mut item = Swept {
             kind,
             path: path.clone(),
             project,
             why,
-            bytes: disk_usage(path.clone()),
+            bytes,
             patch: String::new(),
         };
         // Whatever a run left running under the folder (a dev server, a
@@ -1893,6 +1908,156 @@ impl Sweeper {
             if total.pruned() {
                 self.rep.cargo_target.push(total);
             }
+        }
+    }
+
+    /// Hive's other Cargo caches, `HIVE_HOME/cache/cargo-target-<kind>/<project>`:
+    /// the target a project's measurements share (`cargo-target-measure`),
+    /// the one a scheduled check builds into
+    /// (`cargo-target-check/<project>/<schedule>`) and the landing lane a
+    /// hook falls back to (`cargo-target-land`). Nothing looked at them until
+    /// 2026-12-07, when the first two held 61 GB between them and the disk
+    /// floor had held the owner's jobs for five hours. The rules follow the
+    /// lanes' (`sweep_build_cache`): a cache nothing was built into for
+    /// `daemon.build_cache_keep_days` (an hour under the disk floor) goes
+    /// whole, and so does one of a project the store no longer lists as
+    /// active, an hour after its last build (a lane is locked for a whole
+    /// run, these are not, so a build of minutes ago may be a check between
+    /// two of its steps); any other is pruned like a shared Cargo target,
+    /// under the project's verify lock. A cache in use (`side_cache_in_use`)
+    /// is never removed whole. The target a project's verify command names
+    /// is the project's own and stays with `sweep_cargo_targets`.
+    pub(crate) fn sweep_side_caches(&mut self) {
+        if self.s.setting("hygiene.cargo_target", "on") == "off" {
+            return;
+        }
+        let home = PathBuf::from(&self.home);
+        // Read from the store, not `self.projects`: a project whose checkout
+        // probe timed out this pass is still a project. A store that cannot
+        // be read names no project, which must not read as "none is left".
+        let active = self.s.conn().map_err(|e| e.to_string()).and_then(|conn| {
+            crate::util::query_rows(
+                &conn,
+                "SELECT slug, verify_cmd FROM projects WHERE status = 'active'",
+                &[],
+            )
+            .map_err(|e| e.to_string())
+        });
+        let active = match active {
+            Ok(rows) => rows,
+            Err(err) => {
+                self.failed(
+                    format!("cargo caches left alone: cannot read projects: {err}"),
+                    vec![],
+                );
+                return;
+            }
+        };
+        let mut known: BTreeMap<String, String> = BTreeMap::new();
+        let mut named: Vec<PathBuf> = Vec::new();
+        for p in &active {
+            let slug = p.str("slug");
+            known.insert(crate::buildcache::lane_slug(&slug), slug.clone());
+            known.insert(slug.clone(), slug);
+            if let Some(target) = cargo_target_dir_from_verify(&p.str("verify_cmd")) {
+                named.push(canonical_or_self(Path::new(&target)));
+            }
+        }
+        let mut targets = side_cache_targets(&home);
+        targets.retain(|(_, target)| {
+            let canon = canonical_or_self(target);
+            !named
+                .iter()
+                .any(|n| canon.starts_with(n) || n.starts_with(&canon))
+        });
+        if targets.is_empty() {
+            return;
+        }
+        if self.o.pressure {
+            targets.sort_by_cached_key(|(_, target)| {
+                std::cmp::Reverse(disk_usage(target.display().to_string()))
+            });
+        }
+        let now: std::time::SystemTime = self.clock.into();
+        // Read again wherever it decides: a wait for the verify lock may
+        // have taken minutes, and a build since then makes the age zero.
+        let idle = |target: &Path| {
+            cargo_target_last_built(target)
+                .and_then(|t| now.duration_since(t).ok())
+                .unwrap_or(Duration::ZERO)
+        };
+        for (folder, target) in targets {
+            let path = target.display().to_string();
+            let Some(project) = known.get(&folder).cloned() else {
+                let gone = "no active project of that name";
+                if idle(&target) < PRESSURE_CACHE_KEEP {
+                    self.held(
+                        "cache".into(),
+                        path,
+                        folder,
+                        format!(
+                            "{gone}; removed {} after its last build",
+                            round_duration(PRESSURE_CACHE_KEEP)
+                        ),
+                    );
+                } else {
+                    self.remove_side_cache(&target, folder, gone.into());
+                }
+                continue;
+            };
+            // Nothing was ever built there (every project gets a measurement
+            // folder, also one that builds nothing with Cargo): nothing to
+            // prune or free, and no reason to take the project's lock.
+            if cargo_profile_dirs(&target).is_empty() {
+                continue;
+            }
+            // Where verifications take turns (`verify.lock`) a check, a
+            // landing and a commit hook build under this lock, so holding it
+            // means none of the project is between two of its builds - the
+            // rule the lanes and the verify targets are pruned under. A
+            // build that does not take it is kept out by each profile's
+            // `.cargo-lock` and the executables in use, and by
+            // `side_cache_in_use` before a cache goes whole.
+            let Some(_verify_lock) = (match self.take_verify_lock(&project) {
+                Ok(lock) => Some(lock),
+                Err(reason) => {
+                    self.held("cache".into(), path.clone(), project.clone(), reason);
+                    None
+                }
+            }) else {
+                continue;
+            };
+            let idle = idle(&target);
+            if idle >= self.cache_keep
+                && self.remove_side_cache(
+                    &target,
+                    project.clone(),
+                    format!("nothing built into it for {}", round_duration(idle)),
+                )
+            {
+                continue;
+            }
+            let total = self.prune_cargo_cache(&project, &target, Some("a build holds it"));
+            if total.pruned() {
+                self.rep.cargo_target.push(total);
+            }
+        }
+    }
+
+    /// Removes the unused cache at `target` whole, for the reason `why`,
+    /// unless something uses it this minute (`side_cache_in_use`), which is
+    /// then why it is held. It is measured first: the walk of a cache of
+    /// gigabytes takes seconds, and the look at who uses it has to be the
+    /// last thing before the folder goes. Says whether it went.
+    fn remove_side_cache(&mut self, target: &Path, project: String, why: String) -> bool {
+        let path = target.display().to_string();
+        let bytes = disk_usage(path.clone());
+        match side_cache_in_use(&self.s, target) {
+            Some(used) => {
+                self.held("cache".into(), path, project, format!("{why}, but {used}"));
+                false
+            }
+            None => self.remove_measured("cache".into(), path, project, why, bytes),
         }
     }
 
@@ -3386,12 +3551,14 @@ fn verify_lock_safe_slug(slug: &str) -> String {
 
 /// Every Cargo profile directory (one that holds `deps/`) of a target: its
 /// own (`<target>/debug`, `<target>/release`) and those of the sub-targets
-/// one level down, where scripts build with `CARGO_TARGET_DIR` set to
+/// up to two levels down, where scripts build with `CARGO_TARGET_DIR` set to
 /// `<target>/<name>` (`verify-check`, `not-unix`, `crate-panic-sites`, and
 /// whatever a later script adds) - `scripts/verify-check.sh` builds there,
-/// so that is where nearly all of a shared target's bytes are.
+/// so that is where nearly all of a shared target's bytes are, and its
+/// off-unix step builds one level further, into `verify-check/not-unix`
+/// (330 MB a target on 2026-12-07, which no pass reached).
 fn cargo_profile_dirs(target: &Path) -> Vec<PathBuf> {
-    fn profiles_of(dir: &Path, out: &mut Vec<PathBuf>, subtargets: &mut Vec<PathBuf>) {
+    fn profiles_of(dir: &Path, levels: usize, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -3403,19 +3570,128 @@ fn cargo_profile_dirs(target: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             if path.join("deps").is_dir() {
                 out.push(path);
-            } else {
-                subtargets.push(path);
+            } else if levels > 0 {
+                profiles_of(&path, levels - 1, out);
             }
         }
     }
     let mut out = Vec::new();
-    let mut subtargets = Vec::new();
-    profiles_of(target, &mut out, &mut subtargets);
-    for sub in subtargets {
-        profiles_of(&sub, &mut out, &mut Vec::new());
+    profiles_of(target, 2, &mut out);
+    out.sort();
+    out
+}
+
+/// The Cargo targets under `HIVE_HOME/cache/cargo-target-<kind>/<project>`,
+/// each with its project folder's name: the project folder itself when it is
+/// empty or holds a profile (`debug/deps`), else every folder in it - a
+/// scheduled check builds into `<project>/<schedule>`, and one schedule that
+/// ended must not stay because another still runs. The lanes
+/// (`cache/cargo-target`, no suffix) are `sweep_build_cache`'s.
+fn side_cache_targets(home: &Path) -> Vec<(String, PathBuf)> {
+    // A link may point anywhere; only real folders are listed.
+    fn folders(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect()
+    }
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for cache in folders(&home.join("cache")) {
+        if !name(&cache).starts_with("cargo-target-") {
+            continue;
+        }
+        for project in folders(&cache) {
+            let slug = name(&project);
+            let inner = folders(&project);
+            if inner.is_empty() || inner.iter().any(|d| d.join("deps").is_dir()) {
+                out.push((slug, project));
+            } else {
+                out.extend(inner.into_iter().map(|d| (slug.clone(), d)));
+            }
+        }
     }
     out.sort();
     out
+}
+
+/// When the Cargo target at `target` was last built into: the newest of each
+/// profile's `deps/` folder and the files in it, where every compiled unit
+/// lands. A prune of this sweep's removes files there and so counts as well,
+/// which only keeps a cache longer: the files alone would not do, since a
+/// cache in daily use whose workspace units are pruned between two uses
+/// holds nothing newer than the dependencies of its first build. A target
+/// with no profile is as old as its folder. A build that found everything
+/// fresh wrote nothing and does not count; the builds these caches serve
+/// run in a clone of their own and so compile the workspace every time.
+fn cargo_target_last_built(target: &Path) -> Option<std::time::SystemTime> {
+    let modified = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
+    let mut newest: Option<std::time::SystemTime> = None;
+    let mut see = |t: Option<std::time::SystemTime>| {
+        if let Some(t) = t
+            && newest.is_none_or(|seen| t > seen)
+        {
+            newest = Some(t);
+        }
+    };
+    for profile in cargo_profile_dirs(target) {
+        let deps = profile.join("deps");
+        see(modified(&deps));
+        for e in std::fs::read_dir(&deps).into_iter().flatten().flatten() {
+            see(modified(&e.path()));
+        }
+    }
+    newest.or_else(|| modified(target))
+}
+
+/// What uses the cache at `target` this minute, if anything, so that the
+/// pass does not remove it whole. Read at the moment of the decision, not
+/// once a pass: a running check listed a test binary of it or one runs out
+/// of it, a process works in it (removing the folder kills what works under
+/// it), a build holds one of its profiles, or a measurement root on disk
+/// builds into it. The roots are read last, to be the freshest thing known
+/// when the folder goes: a measurement makes its root, clones the project
+/// into it, and only then links its homes to the cache, so a root with no
+/// home yet holds every cache, and so does a listing that fails. A root
+/// whose measurement died holds until `sweep_measure_roots` takes it.
+fn side_cache_in_use(s: &hive_store::Store, target: &Path) -> Option<String> {
+    let canon = canonical_or_self(target);
+    if ExecutablesInUse::scan().in_profile(target).is_some() {
+        return Some("a check or a test runs a binary of it".into());
+    }
+    if let Some(p) = crate::proc::processes_under(target).first() {
+        return Some(format!("{} (pid {}) works in it", p.name, p.pid));
+    }
+    // Only a lock file that is there is tried: taking one makes it.
+    let held = |profile: &PathBuf| {
+        profile.join(".cargo-lock").is_file() && acquire_cargo_profile_lock(profile).is_err()
+    };
+    if cargo_profile_dirs(target).iter().any(held) {
+        return Some("a build holds it".into());
+    }
+    let Ok(roots) = hive_evolve::clones::measurement_cargo_targets(s) else {
+        return Some("the measurement roots could not be read".into());
+    };
+    for (id, targets) in roots {
+        let Some(targets) = targets else {
+            return Some(format!("measurement {id} has not named its target yet"));
+        };
+        if targets
+            .iter()
+            .map(|m| canonical_or_self(m))
+            .any(|m| canon.starts_with(&m) || m.starts_with(&canon))
+        {
+            return Some("a measurement builds into it".into());
+        }
+    }
+    None
 }
 
 struct CargoLockGuard(File);
@@ -4953,9 +5229,10 @@ mod tests {
             .unwrap();
     }
 
-    /// `scripts/verify-check.sh` builds into `$CARGO_TARGET_DIR/verify-check`:
-    /// the sweep walks one level down and prunes the sub-targets' profiles
-    /// too, each under its own `.cargo-lock`.
+    /// `scripts/verify-check.sh` builds into `$CARGO_TARGET_DIR/verify-check`
+    /// and its off-unix step into `verify-check/not-unix`: the sweep walks
+    /// two levels down and prunes the sub-targets' profiles too, each under
+    /// its own `.cargo-lock`.
     #[test]
     fn cargo_target_sweep_prunes_the_sub_targets_scripts_build_into() {
         let _serial = crate::test_helpers::serial();
@@ -4983,22 +5260,32 @@ mod tests {
             "nu",
             "3333333333333333",
         );
-        // Two levels down is not a sub-target the scripts make.
+        let nested = dead_clone_unit(
+            &target.join("verify-check/not-unix/debug"),
+            root.path(),
+            "nested",
+            "4444444444444444",
+        );
+        // Three levels down is not a sub-target the scripts make.
         let deep = dead_clone_unit(
-            &target.join("a/b/debug"),
+            &target.join("a/b/c/debug"),
             root.path(),
             "deep",
-            "4444444444444444",
+            "5555555555555555",
         );
         let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
         assert!(rep.errors.is_empty(), "{:?}", rep.errors);
         assert!(!own.exists());
         assert!(!check.exists(), "verify-check/debug was not pruned");
         assert!(!not_unix.exists(), "not-unix/debug was not pruned");
+        assert!(
+            !nested.exists(),
+            "verify-check/not-unix/debug was not pruned"
+        );
         assert!(deep.exists());
         let ct = &rep.cargo_target[0];
         assert!(ct.skipped.is_empty(), "{ct:?}");
-        assert_eq!(ct.units, 3, "{ct:?}");
+        assert_eq!(ct.units, 4, "{ct:?}");
     }
 
     /// Sets the mtime of `path` and everything under it `ago` in the past.
@@ -5341,6 +5628,257 @@ mod tests {
             "the pass did not prune once the lock was free"
         );
         assert!(!lock.exists(), "the pass left its verify lock behind");
+    }
+
+    /// `HIVE_HOME/cache/cargo-target-<kind>/<rest>`.
+    fn side_cache(s: &hive_store::Store, kind: &str, rest: &str) -> PathBuf {
+        Path::new(&s.home)
+            .join("cache")
+            .join(format!("cargo-target-{kind}"))
+            .join(rest)
+    }
+
+    /// A Cargo target at `cache` that was last built into `ago`: one
+    /// registry dependency's unit in `sub` (a profile such as `debug`), the
+    /// whole tree that old. Returns the unit's rlib.
+    fn built_cache(cache: &Path, sub: &str, root: &Path, ago: Duration) -> PathBuf {
+        let unit = registry_unit(&cache.join(sub), root, "serde", "aaaaaaaaaaaaaaaa", ago);
+        age_tree(cache, ago);
+        unit
+    }
+
+    const WEEK_AND_A_DAY: Duration = Duration::from_secs(8 * 24 * 3600);
+
+    /// The caches no verify command names - a project's measurement target,
+    /// a scheduled check's - go whole once nothing was built into them for
+    /// `daemon.build_cache_keep_days`, one schedule's without the other's;
+    /// one in use is pruned like a shared target and stays. A dry run and
+    /// `hygiene.cargo_target off` remove nothing.
+    #[test]
+    fn side_caches_unused_for_the_keep_days_go_whole_and_live_ones_are_pruned() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        new_bare_repo(&s);
+        let root = tempfile::tempdir().unwrap();
+        let measure = side_cache(&s, "measure", "proj");
+        built_cache(&measure, "debug", root.path(), WEEK_AND_A_DAY);
+        let ended = side_cache(&s, "check", "proj/SCHED-001");
+        built_cache(&ended, "debug", root.path(), WEEK_AND_A_DAY);
+        let live = side_cache(&s, "check", "proj/SCHED-002");
+        let kept = built_cache(&live, "debug", root.path(), HOUR);
+        let dead = dead_clone_unit(
+            &live.join("verify-check/not-unix/debug"),
+            root.path(),
+            "dead",
+            "1111111111111111",
+        );
+        // A project that builds nothing with Cargo has a folder too.
+        crate::test_helpers::new_bare_repo_named(&s, "web");
+        let never = side_cache(&s, "measure", "web");
+        std::fs::create_dir_all(&never).unwrap();
+        age_tree(&never, WEEK_AND_A_DAY);
+
+        set_setting(&s, "hygiene.cargo_target", "off");
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(swept_paths(&rep.removed, "cache").is_empty(), "{rep:?}");
+        assert!(measure.exists() && ended.exists() && dead.exists());
+        set_setting(&s, "hygiene.cargo_target", "on");
+
+        let would = vec![ended.display().to_string(), measure.display().to_string()];
+        let rep = sweep(
+            &s,
+            project_rows(&s),
+            TEST_NOW.into(),
+            SweepOpts {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(swept_paths(&rep.removed, "cache"), would);
+        assert!(measure.exists() && ended.exists() && dead.exists());
+
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert_eq!(swept_paths(&rep.removed, "cache"), would);
+        assert!(!measure.exists(), "the unused measurement target stayed");
+        assert!(!ended.exists(), "the ended schedule's target stayed");
+        let why: Vec<&str> = rep
+            .removed
+            .iter()
+            .filter(|x| x.kind == "cache")
+            .map(|x| x.why.as_str())
+            .collect();
+        assert_eq!(why, vec!["nothing built into it for 8d"; 2]);
+        assert!(kept.exists(), "a dependency of a cache in use was pruned");
+        assert!(!dead.exists(), "a cache in use was not pruned");
+        let pruned: Vec<&CargoTargetSweep> = rep
+            .cargo_target
+            .iter()
+            .filter(|c| c.target == live.display().to_string())
+            .collect();
+        assert_eq!(pruned.len(), 1, "{:?}", rep.cargo_target);
+        assert_eq!((pruned[0].units, pruned[0].project.as_str()), (1, "proj"));
+        // The folder nothing was built into is neither removed nor listed.
+        assert!(never.exists());
+        assert_eq!(held_why(&rep.held, &never), "");
+    }
+
+    /// A cache of a project the store no longer lists goes an hour after
+    /// its last build, not at once: these caches are not locked for a run
+    /// the way a lane is.
+    #[test]
+    fn side_cache_of_a_project_that_left_goes_an_hour_after_its_last_build() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        new_bare_repo(&s);
+        let root = tempfile::tempdir().unwrap();
+        let left = side_cache(&s, "measure", "left");
+        built_cache(&left, "debug", root.path(), 2 * HOUR);
+        let young = side_cache(&s, "check", "left/SCHED-009");
+        built_cache(&young, "debug", root.path(), Duration::from_secs(60));
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(!left.exists());
+        assert_eq!(
+            swept_paths(&rep.removed, "cache"),
+            vec![left.display().to_string()]
+        );
+        assert!(young.exists());
+        assert_eq!(
+            held_why(&rep.held, &young),
+            "no active project of that name; removed 1h after its last build"
+        );
+    }
+
+    /// A measurement root on disk whose home links to the cache holds it,
+    /// however old its last build; once the root is gone the cache goes.
+    #[cfg(unix)]
+    #[test]
+    fn side_cache_a_measurement_builds_into_stays_until_its_root_is_gone() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        new_bare_repo(&s);
+        let root = tempfile::tempdir().unwrap();
+        let cache = side_cache(&s, "measure", "proj");
+        built_cache(&cache, "debug", root.path(), WEEK_AND_A_DAY);
+        let measuring = Path::new(&s.home)
+            .join("fleet")
+            .join("measure-20260918T000000Z-a11e00");
+        mkdir_file(
+            measuring.join(".hive-pid"),
+            &format!("{}\n", std::process::id()),
+        );
+        let build = measuring.join("homes/1/build");
+        std::fs::create_dir_all(&build).unwrap();
+        unix_fs::symlink(&cache, build.join("cargo-target")).unwrap();
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(cache.exists(), "a measurement's target went under it");
+        assert_eq!(
+            held_why(&rep.held, &cache),
+            "nothing built into it for 8d, but a measurement builds into it"
+        );
+        // A measurement that still clones has made no home, so it names no
+        // target: it may link to this one within the second.
+        std::fs::remove_dir_all(measuring.join("homes")).unwrap();
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(cache.exists(), "a cache went under a starting measurement");
+        assert_eq!(
+            held_why(&rep.held, &cache),
+            "nothing built into it for 8d, but measurement measure-20260918T000000Z-a11e00 \
+             has not named its target yet"
+        );
+        std::fs::remove_dir_all(&measuring).unwrap();
+        sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(!cache.exists());
+    }
+
+    /// A scheduled check builds under the project's verify lock: while a
+    /// verification holds it the cache is left, and goes on a later pass.
+    #[test]
+    fn side_cache_is_left_while_a_verification_of_the_project_runs() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        new_bare_repo(&s);
+        let root = tempfile::tempdir().unwrap();
+        let cache = side_cache(&s, "check", "proj/SCHED-001");
+        built_cache(&cache, "debug", root.path(), WEEK_AND_A_DAY);
+        let locks = Path::new(&s.home).join("locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let lock = locks.join("verify-proj.lock");
+        symlink_lock(&std::process::id().to_string(), &lock).unwrap();
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(cache.exists());
+        assert_eq!(held_why(&rep.held, &cache), "busy: verify lock held");
+        // The lock is a link to its holder's pid, which is no file: ask
+        // for the link itself.
+        let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+        assert!(there(&lock), "the pass took a lock that is held");
+        std::fs::remove_file(&lock).unwrap();
+        sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(!cache.exists());
+        assert!(!there(&lock), "the pass left its verify lock behind");
+    }
+
+    /// Removing a folder kills what works under it, so a cache a process
+    /// has its working directory in is held instead.
+    #[cfg(unix)]
+    #[test]
+    fn side_cache_a_process_works_in_is_held() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        new_bare_repo(&s);
+        let root = tempfile::tempdir().unwrap();
+        let cache = side_cache(&s, "check", "proj/SCHED-001");
+        built_cache(&cache, "debug", root.path(), WEEK_AND_A_DAY);
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .current_dir(&cache)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(cache.exists(), "a cache went under a process working in it");
+        let why = held_why(&rep.held, &cache);
+        assert!(
+            why.starts_with("nothing built into it for 8d, but ") && why.ends_with(" works in it"),
+            "{why}"
+        );
+    }
+
+    /// The target a project's verify command names is the project's own:
+    /// pruned by the Cargo-target stage, never removed whole by this one,
+    /// however long nothing was built into it.
+    #[test]
+    fn the_target_a_verify_command_names_is_not_removed_whole() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        new_bare_repo(&s);
+        let root = tempfile::tempdir().unwrap();
+        let land = side_cache(&s, "land", "proj");
+        point_project_at_target(&s, &root.path().join("project"), &land);
+        let unit = built_cache(&land, "verify-check/debug", root.path(), WEEK_AND_A_DAY);
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(swept_paths(&rep.removed, "cache").is_empty(), "{rep:?}");
+        assert!(unit.exists());
     }
 
     #[test]

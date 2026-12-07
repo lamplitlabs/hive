@@ -572,6 +572,43 @@ pub fn measurement_roots(s: &hive_store::Store) -> Result<Vec<MeasurementRoot>> 
     Ok(roots)
 }
 
+/// Every measurement root on disk with the Cargo targets it builds into:
+/// where its homes' `build/cargo-target` links point (the daemon's own
+/// target, or the project's shared `cache/cargo-target-measure/<project>`;
+/// see `process::prepare_measurement_caches`). The sweep keeps a cache one
+/// of them names until the root itself is swept, so a measurement between
+/// two builds never finds its target gone. `None` for a root none of whose
+/// homes has a Cargo target yet: a measurement makes its root, clones the
+/// project into it and only then prepares its first home, so such a root
+/// may name any cache a moment later. Homes with a target of their own (a
+/// directory, not a link) name nothing.
+pub fn measurement_cargo_targets(
+    s: &hive_store::Store,
+) -> Result<Vec<(String, Option<Vec<PathBuf>>)>> {
+    let mut out = Vec::new();
+    for root in measurement_roots(s)? {
+        let mut targets = BTreeSet::new();
+        let mut prepared = false;
+        let homes = fs::read_dir(Path::new(&root.path).join("homes"));
+        for home in homes.into_iter().flatten().flatten() {
+            let link = crate::process::measurement_cargo_link(&home.path());
+            if fs::symlink_metadata(&link).is_err() {
+                continue;
+            }
+            prepared = true;
+            let Ok(target) = fs::read_link(&link) else {
+                continue;
+            };
+            targets.insert(match link.parent() {
+                Some(parent) if target.is_relative() => parent.join(target),
+                _ => target,
+            });
+        }
+        out.push((root.id, prepared.then(|| targets.into_iter().collect())));
+    }
+    Ok(out)
+}
+
 /// Removes a measurement clone root by id (see `measurement_roots`).
 pub fn remove_measurement_root(s: &hive_store::Store, id: &str) -> Result<()> {
     if !id.starts_with(MEASURE_ROOT_PREFIX) {
@@ -783,5 +820,61 @@ mod tests {
         );
         let restore = crate::readonly::freeze_tree(&root).expect("the tree freezes now");
         restore().unwrap();
+    }
+
+    /// The sweep keeps a Cargo cache a measurement root links to: each root
+    /// names where its homes' links point, once; one whose homes have a
+    /// target of their own names nothing, one with no home yet is `None`;
+    /// a folder that is no measurement root is not read.
+    #[cfg(unix)]
+    #[test]
+    fn measurement_cargo_targets_are_where_the_homes_links_point() {
+        let _serial = crate::test_helpers::serial();
+        let s = test_store();
+        let fleet = super::fleet_root(&s, true).unwrap();
+        fs::create_dir_all(&fleet).unwrap();
+        assert!(super::measurement_cargo_targets(&s).unwrap().is_empty());
+        let shared = Path::new(&s.home).join("cache/cargo-target-measure/demo");
+        let other = Path::new(&s.home).join("cache/cargo-target-land/demo");
+        let link = |root: &str, home: &str, to: &Path| {
+            let build = Path::new(&fleet)
+                .join(root)
+                .join("homes")
+                .join(home)
+                .join("build");
+            fs::create_dir_all(&build).unwrap();
+            std::os::unix::fs::symlink(to, build.join("cargo-target")).unwrap();
+        };
+        let linked = "measure-20260918T000000Z-aaaaaa";
+        link(linked, "1", &shared);
+        link(linked, "2", &shared);
+        let check = "measure-check-20260918T000000Z-bbbbbb";
+        link(check, "1", &other);
+        // A home whose target is a directory of its own.
+        let own = "measure-20260918T000000Z-cccccc";
+        fs::create_dir_all(
+            Path::new(&fleet)
+                .join(own)
+                .join("homes/1/build/cargo-target"),
+        )
+        .unwrap();
+        // A root that is still cloning has no home yet.
+        let cloning = "measure-20260918T000000Z-dddddd";
+        fs::create_dir_all(Path::new(&fleet).join(cloning).join("1")).unwrap();
+        // A prepared fleet is not a measurement.
+        link(
+            "fleet-20260918T000000Z-eeeeee",
+            "1",
+            Path::new("/elsewhere"),
+        );
+        assert_eq!(
+            super::measurement_cargo_targets(&s).unwrap(),
+            vec![
+                (linked.to_string(), Some(vec![shared])),
+                (own.to_string(), Some(vec![])),
+                (cloning.to_string(), None),
+                (check.to_string(), Some(vec![other])),
+            ]
+        );
     }
 }

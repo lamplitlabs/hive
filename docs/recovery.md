@@ -389,6 +389,17 @@ recipe that sets `CARGO_TARGET_DIR` itself wins, and a lane unused for
 `daemon.build_cache_keep_days` (default 7) or of a project the store no
 longer lists is swept, while a live lane is pruned of dead units and stale
 incremental caches like any shared Cargo target (`hygiene.cargo_target`).
+Hive's other Cargo caches under `~/.hive/cache` follow the same days: the
+target a project's measurements share (`cargo-target-measure/<slug>`), the
+one a scheduled check builds into (`cargo-target-check/<slug>/<schedule>`)
+and a landing lane no verify command names (`cargo-target-land/<slug>`). One
+that nothing was built into for `daemon.build_cache_keep_days` is removed
+whole, one of a project the store no longer lists an hour after its last
+build, and any other is pruned like a lane, under the project's verify lock.
+None is removed while a measurement root on disk links to it, a check or a
+test runs a binary of it, a process works in it or a build holds it; `hive
+sweep --held` names the reason. Until 2026-12-07 no pass looked at these
+caches, and two of them had grown to 61 GB.
 A dead unit is one whose dep-info points into a clone that is gone, or a
 workspace crate's unit that nothing has written to for
 `hygiene.cargo_target_hours` (default 24): Cargo names a workspace crate's
