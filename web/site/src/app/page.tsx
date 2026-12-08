@@ -61,16 +61,17 @@ const X = (points: number) => points / 1440;
 const Y = (points: number) => points / 900;
 
 /**
- * The picture the page opens with: the console from its top down to the rule under the first row of "Your sessions"
- * (850 of the picture's 900 points), so no row is cut in half; the foot fades.
+ * The picture the page opens with: the console from its top down to the gap under the last row of "Needs you" and
+ * above the heading "Your sessions" (806 of the picture's 900 points, in the gap from 792 to 817 that runs the whole
+ * width), so no row is cut in half; the foot fades. The first row of "Your sessions" no longer ends inside the picture.
  */
 const HERO: { shot: string; alt: string; crop: Crop; cropSmall: Crop } = {
   shot: "console-sessions.webp",
   alt: "Sessions, the first page of the console: a box to tell an agent what you need, and under it Needs you: the decisions only you can make, and the work that waits for you",
-  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 850 },
+  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 806 },
   // On a phone: "Needs you" alone, from the gap left of it and above its heading (456, 396) to the gap under its
-  // list (737), so no row is cut across. It is wider than a phone can show at a size to read, so the right side fades.
-  cropSmall: { x: X(456), y: Y(396), w: X(400), ratio: 400 / 341, hard: ["left", "top", "bottom"] },
+  // list (806), so no row is cut across. It is wider than a phone can show at a size to read, so the right side fades.
+  cropSmall: { x: X(456), y: Y(396), w: X(400), ratio: 400 / 410, hard: ["left", "top", "bottom"] },
 };
 
 type Step = {
@@ -103,10 +104,10 @@ const STORY: readonly Step[] = [
     shot: "console-task.webp",
     alt: "A task open in the console while an agent works on it: the agent's own words, a command it ran, and a push that policy refused",
     // The conversation's box edge to edge, cut in the gaps round it: 280 and 790 stand 8 points outside its sides (the
-    // sidebar ends at 264, the work panel starts at 798), 203 in the gap between the notice above it and its top.
-    crop: { x: X(280), y: Y(203), w: X(510), ratio: 4 / 3, hard: ["left", "right", "top"] },
+    // sidebar ends at 264, the work panel starts at 798), 233 in the gap between the notice above it and its top.
+    crop: { x: X(280), y: Y(233), w: X(510), ratio: 4 / 3, hard: ["left", "right", "top"] },
     // On a phone: the same box edge to edge, a little taller, so the command keeps its time and its exit code.
-    cropSmall: { x: X(280), y: Y(203), w: X(510), ratio: 5 / 4, hard: ["left", "right", "top"] },
+    cropSmall: { x: X(280), y: Y(233), w: X(510), ratio: 5 / 4, hard: ["left", "right", "top"] },
     more: { to: PAGES.harness.path, label: "How an agent runs" },
   },
   {
