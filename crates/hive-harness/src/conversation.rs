@@ -1780,9 +1780,7 @@ impl Runtime {
             Err(e) => {
                 let why = format!("could not start the agent: {e:#}");
                 self.add_message("note", &why, &Value::Null);
-                let _ = self
-                    .store
-                    .chat_set_status(&self.id, "ended", &one_line(&why));
+                self.set_status_or_warn("ended", &one_line(&why));
                 {
                     let mut st = self.shared.lock();
                     st.status = Status::Ended;
@@ -8001,6 +7999,50 @@ mod tests {
             "the cut is still said first"
         );
         assert_eq!(msgs.last().unwrap().extra["status_write_failed"], "idle");
+    }
+
+    /// A store that refuses the "ended" state of a conversation whose
+    /// agent could not start leaves one note naming that state, not a
+    /// conversation the console shows in its old state with no word why.
+    #[test]
+    fn start_failure_says_a_refused_ended_write_once() {
+        let _env = hive_testutil::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        refuse_status(&s, "ended");
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("no-such-provider", "none-1");
+        let row = m.create("", "", true, "one", "owner").expect("create");
+        let id = row.id.clone();
+        let mut warnings = Vec::new();
+        for _ in 0..400 {
+            let started = s
+                .chat_messages(&id, 0)
+                .unwrap()
+                .iter()
+                .any(|m| m.content.starts_with("could not start the agent"));
+            warnings = status_warnings(&s, &id);
+            if started && (!warnings.is_empty() || m.live(&m.row(&id).unwrap()).status == "ended") {
+                thread::sleep(Duration::from_millis(100));
+                warnings = status_warnings(&s, &id);
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(warnings.len(), 1, "one warning: {warnings:?}");
+        assert!(warnings[0].contains("it is ended"), "{}", warnings[0]);
+        assert!(warnings[0].contains("status disk full"), "{}", warnings[0]);
+        assert_ne!(s.chat_get(&id).unwrap().unwrap().status, "ended");
+        let msgs = s.chat_messages(&id, 0).unwrap();
+        let why = msgs
+            .iter()
+            .position(|m| m.content.starts_with("could not start the agent"))
+            .expect("the cause is said");
+        let warned = msgs
+            .iter()
+            .position(|m| m.extra["status_write_failed"] == "ended")
+            .expect("the refusal is said");
+        assert!(why < warned, "the cause is said first");
     }
 
     /// A store that refuses to record a turn's end (the session going
