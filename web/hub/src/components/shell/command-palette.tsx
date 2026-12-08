@@ -20,6 +20,7 @@ import {
   ClipboardCheckIcon,
   CornerDownLeftIcon,
   FolderIcon,
+  GavelIcon,
   HistoryIcon,
   HomeIcon,
   InboxIcon,
@@ -74,6 +75,7 @@ const projectTabIcon: Record<ProjectCanonicalTab, typeof HomeIcon> = {
   board: MessagesSquareIcon,
   evolution: SparklesIcon,
   team: UsersIcon,
+  rules: GavelIcon,
   history: HistoryIcon,
 };
 const projectTabs = PROJECT_TABS as {

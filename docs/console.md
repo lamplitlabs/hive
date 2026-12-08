@@ -312,7 +312,8 @@ once) - and a short note that says only what the tiles don't.
 
 ### A project's For you tab
 
-Each project's **For you** tab holds every ask of that project, hard stop or
+Each project's **For you** page (**See all** beside **Needs you** on its
+Overview) holds every ask of that project, hard stop or
 not: proposed decisions (ADRs), board proposals, compute requests and the
 questions only the owner answers - posts an agent marked `--for-owner` and
 the evolution loop's "Evolution stopped; owner review needed" stops. Every
@@ -581,9 +582,9 @@ delivery makes a new tag and the next poll brings it.
 ## Suggested work
 
 The agents propose the next task; another agent judges it before it reaches
-you. The Work tab's **Suggested next** panel lists each suggestion with who
+you. The Work page's **Suggested next** panel lists each suggestion with who
 made it and where its review stands; a verdict the reviewer would not make for
-you (*Your call*) joins the project's **For you** tab with Accept and Decline, Accept making the
+you (*Your call*) joins the project's **For you** page with Accept and Decline, Accept making the
 task on the spot. You can suggest work yourself from the same panel - an agent
 reviews it the same way - and withdraw a suggestion of yours while it waits.
 See [Suggested work](board.md#suggested-work-hive-task-suggest).
@@ -1059,13 +1060,37 @@ takes the next plannable one. Near-identical ballot cards with the same
 normalized files and summary appear once, on the oldest card, with the newer
 ids shown as `dup of <id>` lines so voters put quorum on one thread.
 
-## Project tabs
+## A project's page
 
-Each project has **Overview**, **For you**, **Work**, **Board**,
-**Self-improvement**, **Team & tools** and **History**. Old `?tab=` ids still
-work: tasks and chat land in Work; proposals land in For you; threads,
-suggestions, amendments and notices land in Board; timeline lands in History
-and env in Team & tools. Work holds the
+A project is one page, its **Overview**, and the pages that open from it.
+There is no strip of tabs. The Overview shows, on the left, **Needs you**
+(the first three asks; **See all** opens the project's **For you** page),
+**Working now** and **Open tasks** (five at most, the ones being worked on
+first; **All tasks** opens Work). On the right stand the **Goal** and **In
+this project**, the list that opens every other page:
+
+| Row | What is behind it | What the row adds |
+| --- | --- | --- |
+| **Work** | Tasks, and sessions with the lead | how many tasks are open |
+| **Board** | Threads, suggestions, rule changes and notices | how many threads are open |
+| **Leads and tools** | The leads who run the project, their toolkit, the machines it runs on | *No machine runs it* when none fits |
+| **Self-improvement** | The path from suggestion to change, the test cases, the experiments, the scoring rules | *On*, *Off*, *Stopped* or *Not set up* |
+| **Rules and records** | The rules (constitution), how to build and run the project, its records | |
+| **History** | The repository and what was merged, the timeline, the posts, the cleanup | when work was last merged |
+
+A page other than the Overview shows, under the project's name, the way back:
+**← Overview / Work**. The rules are printed once, on **Rules and records**;
+**Board › Rule changes** and **Self-improvement** link there. Long lists open
+short and say how much more there is: five experiments, six test cases and
+nine records, each with a button for the rest. On a phone **In this project**
+comes right after **Needs you**. The shared board's Overview lists its open
+threads where a project lists its open tasks.
+
+The address still carries the page as `?tab=`, and old ids still work: tasks
+and chat land in Work; proposals land in For you; threads, suggestions,
+amendments and notices land in Board; timeline lands in History; `env` and
+`tab=team&sub=env` (the old *Team & tools › Setup and records*) land in Rules
+and records. Work holds the
 task list and lead conversation (`msg`), optionally pinned to a task. Board
 holds suggestions that reached the vote threshold and constitutional
 amendments; a yes queues one job. With `owner.presence` set to `away`, each
@@ -1250,7 +1275,7 @@ for the model.
 **Settings → Notifications** (`/settings/#notify`) has three switches, all
 off until you turn them on:
 
-- **When something waits for you**: every ask the project **For you** tabs count (a
+- **When something waits for you**: every ask the project **For you** pages count (a
   proposed decision, a proposal, a question only you can answer or a
   loop stop, a compute request, suggested work the agents could not settle,
   a drafted constitution or evaluators, a gate step), a task whose lead waits
@@ -1455,8 +1480,8 @@ top bar's breadcrumb and these docs:
 - **Reports** - the page of finished tasks with what merged and the evidence.
 - **Ask** - the quick-answer panel (⌘J), on its button, in ⌘K and in the
   shortcuts list.
-- A project's tab and its sub-page read as the strip and the picker name
-  them: *Board › Threads*, *Team & tools › Setup and records*,
+- A project's page and its sub-page read as the Overview's list and the
+  picker name them: *Board › Threads*, *Rules and records*,
   *History › Timeline*.
 - A task's state is its column on the Tasks board - *Planned*, *In
   progress*, *Asked you*, *Done* - on Sessions too; *Working* is a single
@@ -1503,7 +1528,7 @@ would answer and whether the provider is signed in.
 ## Agents
 
 The console has no Agents page. **Runs** lists the agents at
-work, a project's **Team & tools** tab shows its lead agents, and **Runs**
+work, a project's **Leads and tools** page shows its lead agents, and **Runs**
 lists every run with the agent that made it. The roster itself is in a
 terminal: `hive agents` lists each agent with its presence, its last
 heartbeat and its last useful output, which are separate, and what it is

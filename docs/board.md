@@ -745,7 +745,7 @@ it waits in the gallery. The daemon asks once per role per
 on a project, the other seats wait their turn. A **yes** on that question
 seats the lead: the question carries the line `lead-role: <slug> <role>`, so
 the yes queues no worker and the daemon seats it on its next pass (event
-`lead.decided`). The project's **Team & tools** tab in the hub shows the same
+`lead.decided`). The project's **Leads and tools** page in the hub shows the same
 suggestions in its **Leads** panel with a one-click seat, and **Seat a lead**
 opens a gallery -
 an illustrated card per role nobody sits in, the suggested ones marked, and
@@ -988,7 +988,7 @@ skill, a tool without a secret - and says so on the thread (a `result` with
 were present; event `toolkit.added`) with the line that undoes it (`hive
 skill disable NAME`, `hive mcp disable NAME`); a tool that needs a secret
 stays a card on the hub and is asked about when you are back. The
-project's **Team & tools** tab in the hub shows the same
+project's **Leads and tools** page in the hub shows the same
 suggestions in its **Toolkit** panel - an illustrated card per tool and
 skill; pick one to read why, what it reaches and the shell line, then add it
 with a click (a tool that needs a secret opens the Add tool form filled in,

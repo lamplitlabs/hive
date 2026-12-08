@@ -251,7 +251,8 @@ export const SHOTS = [
     clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 48, bottom: 892 }),
   },
   // console-tour.md, A project's page
-  { name: "project", path: "/project/?slug=demo-app", ready: "#goal", clip: column() },
+  // The Overview is two columns of lists with no clear band across both, so the window is tall enough to hold the whole page and the cut ends under its last line.
+  { name: "project", path: "/project/?slug=demo-app", viewport: { width: 1024, height: 1200 }, ready: "text=In this project", clip: column() },
   { name: "self-improvement", path: "/project/?slug=demo-app&tab=evolution", viewport: { width: 1024, height: 1000 }, ready: "text=Test cases", clip: column() },
   // console-tour.md, Knowledge
   { name: "votes", path: "/votes/", ready: "text=Agreed", clip: column() },

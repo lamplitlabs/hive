@@ -164,8 +164,8 @@ The same pass of the runner seats two **role leads** on the project, as it
 does on every project: the RSI lead, which looks after the self-improvement
 loop, and the test lead, which tests your product and its test suite. Each
 is an agent of its own that sits once a day; their first sittings appear
-in the queue as jobs of the kind `lead`. The project's **Team & tools** tab
-lists them under **Leads**, marked **Default**, where you can pause or end
+in the queue as jobs of the kind `lead`. The project's **Leads and tools**
+page lists them under **Leads**, marked **Default**, where you can pause or end
 either one ([Seat role leads on a project](role-leads.md)).
 
 `hive onboard`, run in the checkout, registers the project too. It also

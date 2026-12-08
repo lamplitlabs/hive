@@ -132,8 +132,9 @@ queued, read `hive status` from the top:
   suggestions and research wait. Your tasks, the lead's replies, reviews and
   security updates still start. Raise the cap under **Settings**, **Limits**,
   **How much work runs**, or with `hive settings set jobs_per_day 10`.
-- **No machine offers what the project needs.** On the project's page, under
-  **Team & tools**, the panel **Runs on** says **Nothing can take this
+- **No machine offers what the project needs.** On the project's page, the
+  row **Leads and tools** says **No machine runs it**. Open it: the panel
+  **Runs on** says **Nothing can take this
   project's jobs right now.** Press **Change** to edit what the project needs,
   or add a machine that offers it ([Add a second machine](add-a-machine.md)).
 - **Every slot is taken.** Once the next step of a task has waited ten

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { healthLines, parseRemote, posterNames, projectHealth, recentFailures, repoChip, tabCountLabel, topThreads } from "./project-state.ts";
+import { healthLines, openTaskRows, pageLines, parseRemote, projectHealth, recentFailures, repoChip, topThreads } from "./project-state.ts";
 
 test("parseRemote reads ssh and https remotes into a host and a path", () => {
   assert.deepEqual(parseRemote("git@github.com:owner/demo-app.git"), { host: "github", path: "owner/demo-app", web: "https://github.com/owner/demo-app" });
@@ -44,24 +44,6 @@ test("recentFailures counts only the jobs that failed in the last day", () => {
   assert.equal(recentFailures(null, now), 0);
 });
 
-test("posterNames lists the agents who post here, newest first, without the owner", () => {
-  const agents = [
-    { name: "cinder", posts: 4, last: "2026-09-07T08:00:00Z" },
-    { name: "human", posts: 9, last: "2026-09-07T09:00:00Z" },
-    { name: "iris", posts: 2, last: "2026-09-07T08:30:00Z" },
-    { name: "cinder", posts: 1, last: "2026-09-06T08:00:00Z" },
-    { name: "quartz", posts: 7, last: "2026-09-05T08:00:00Z" },
-    { name: "ash", posts: 1, last: "2026-09-04T08:00:00Z" },
-    { name: "bo", posts: 1, last: "2026-09-03T08:00:00Z" },
-    { name: "cy", posts: 1, last: "2026-09-02T08:00:00Z" },
-    { name: "dee", posts: 1, last: "2026-09-01T08:00:00Z" },
-  ];
-  assert.deepEqual(posterNames(agents), { shown: ["iris", "cinder", "quartz", "ash", "bo"], more: 2 });
-  assert.deepEqual(posterNames(agents, 2), { shown: ["iris", "cinder"], more: 5 });
-  assert.deepEqual(posterNames([]), { shown: [], more: 0 });
-  assert.deepEqual(posterNames(null), { shown: [], more: 0 });
-});
-
 test("topThreads puts threads with open asks first, then the latest, capped", () => {
   const rows = [
     { key: "a", last: "2026-09-07T01:00:00Z", open_questions: 0 },
@@ -83,9 +65,36 @@ test("healthLines say the three things in plain words", () => {
   assert.equal(healthLines({ delivered: "—" }).delivered, "Merged work: not counted yet");
 });
 
-test("tabCountLabel reads a count for a screen reader", () => {
-  assert.equal(tabCountLabel("for-you", 1), "1 thing waits for you");
-  assert.equal(tabCountLabel("for-you", 3), "3 things wait for you");
-  assert.equal(tabCountLabel("work", 1), "1 open task");
-  assert.equal(tabCountLabel("board", 2), "2 open threads");
+test("openTaskRows lists what is being worked on first, newest first, without finished tasks", () => {
+  const tasks = [
+    { id: "T1", status: "planned", updated_at: "2026-12-01T10:00:00Z" },
+    { id: "T2", status: "done", updated_at: "2026-12-07T10:00:00Z" },
+    { id: "T3", status: "in_progress", updated_at: "2026-11-20T10:00:00Z" },
+    { id: "T4", status: "open", updated_at: "2026-12-05T10:00:00Z" },
+    { id: "T5", status: "review", updated_at: "2026-11-01T10:00:00Z" },
+    { id: "T6", status: "cancelled", updated_at: "2026-12-06T10:00:00Z" },
+    { id: "T7", status: "in_progress", updated_at: "2026-12-02T10:00:00Z" },
+  ];
+  assert.deepEqual(openTaskRows(tasks).map((t) => t.id), ["T7", "T3", "T5", "T4", "T1"]);
+  assert.deepEqual(openTaskRows(tasks, 2).map((t) => t.id), ["T7", "T3"]);
+  assert.deepEqual(openTaskRows([]), []);
+  assert.equal(tasks[0].id, "T1", "the list it was given keeps its order");
+});
+
+test("pageLines say what changes on each page of a project", () => {
+  const quiet = pageLines({});
+  assert.deepEqual(quiet, { work: {}, board: {}, team: {}, evolution: {}, rules: {}, history: {} }, "nothing known: every row keeps its fixed line");
+  const busy = pageLines({ openTasks: 4, openThreads: 2, machines: 3, lastMerge: "2 hours ago", loop: "on", evolution: true });
+  assert.deepEqual(busy.work, { count: 4 });
+  assert.deepEqual(busy.board, { count: 2 });
+  assert.deepEqual(busy.team, {}, "machines that fit are not news");
+  assert.deepEqual(busy.evolution, { state: "On" });
+  assert.deepEqual(busy.history, { note: "Last merge 2 hours ago" });
+  assert.deepEqual(pageLines({ openTasks: 0, openThreads: 0 }).work, {}, "no chip for a zero");
+  assert.deepEqual(pageLines({ loop: "off", evolution: true }).evolution, { state: "Off" });
+  assert.deepEqual(pageLines({ loop: "on", evolution: false }).evolution, { state: "Not set up" });
+  assert.deepEqual(pageLines({ loop: "on", evolution: true, stopped: true }).evolution, { state: "Stopped", warn: true }, "a stop wins over on");
+  assert.deepEqual(pageLines({ machines: 0 }).team, { note: "No machine runs it", warn: true });
+  assert.deepEqual(pageLines({ machines: 0, needsWords: true }).team, { note: "No machine fits its needs", warn: true });
+  assert.deepEqual(pageLines({ machines: null }).team, {}, "unknown is not a warning");
 });

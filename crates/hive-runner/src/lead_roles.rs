@@ -1636,7 +1636,7 @@ fn seat_default(
                 format!(
                     "The **{title}** is seated on every project without being asked (`lead.default_roles`), so hive seated it for `{slug}`: {id}, agent `{agent}`, a sitting every {every}. It {about}.\n\n\
 Its first sitting is queued on this pass.\n\n\
-Undo it: `hive lead end {id}`, or **End** in the Leads panel of the project's Team & tools tab - hive never seats a role again that the project has had a lead for. `hive lead pause {id}` keeps the seat and stops its sittings. `hive settings set lead.default_roles none` stops default seats on every project.",
+Undo it: `hive lead end {id}`, or **End** in the Leads panel of the project's Leads and tools page - hive never seats a role again that the project has had a lead for. `hive lead pause {id}` keeps the seat and stops its sittings. `hive settings set lead.default_roles none` stops default seats on every project.",
                     title = lead.title,
                     id = lead.id,
                     agent = lead.agent,

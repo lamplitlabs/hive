@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { FolderInputIcon, GitBranchIcon, HistoryIcon, LayoutDashboardIcon, ListChecksIcon, MessagesSquareIcon, MoreHorizontalIcon, PencilLineIcon, PlusIcon, ScaleIcon, Trash2Icon, TrendingUpIcon, UsersIcon, type LucideIcon } from "lucide-react";
+import { ArrowLeftIcon, FolderInputIcon, GitBranchIcon, HistoryIcon, ListChecksIcon, MessagesSquareIcon, MoreHorizontalIcon, PencilLineIcon, PlusIcon, Trash2Icon, UsersIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -14,52 +14,34 @@ import { SectionHeading } from "@/components/hive/section-heading";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { BrandLogo } from "@/components/hive/logo";
 import { StatusBadge } from "@/components/hive/status-badge";
-import { Avatar, Mono, When } from "@/components/hive/who";
+import { Mono, When } from "@/components/hive/who";
 import { CommonsLine, ProjectCard } from "@/components/hive/cards";
 import { PostSheet, ThreadSheet } from "@/components/board/sheets";
 import { NewTaskDialog } from "@/components/tasks/task-dialogs";
 import { AddProjectButton, MoveDialog, RemoveDialog, RenameDialog, RestoreButton } from "@/components/project/project-dialogs";
-import { AmendmentsTab, ChatTab, CleanupTab, EvolutionTab, ForYouTab, HistoryActivity, NoticesTab, OverviewTab, SuggestionsTab, TasksTab, TeamTab, ThreadsTab, TimelineTab } from "@/components/project/tabs";
-import { posterNames, projectHealth, RECENT_FAILURES_PAGE, recentFailures, repoChip, tabCountLabel, type CountedTab } from "@/components/project/project-state";
-import { hrefs, PROJECT_SUBS, PROJECT_TABS, resolveProjectTab, type ProjectCanonicalTab } from "@/lib/nav";
-import { allProjects, projectPath, registeredProjects, tasksPath, type Org, type Overview, type ProjectInfo, type ProjectsPayload, type RegisteredProject, type TasksPayload } from "@/lib/api";
+import { AmendmentsTab, ChatTab, CleanupTab, EvolutionTab, ForYouTab, HistoryActivity, NoticesTab, OverviewTab, ProjectFacts, RulesTab, SuggestionsTab, TasksTab, TeamTab, ThreadsTab, TimelineTab } from "@/components/project/tabs";
+import { PAGE_ICON } from "@/components/project/page-icons";
+import { projectHealth, RECENT_FAILURES_PAGE, recentFailures, repoChip } from "@/components/project/project-state";
+import { hrefs, PROJECT_SUBS, projectTabLabel, resolveProjectTab, type ProjectCanonicalTab } from "@/lib/nav";
+import { allProjects, projectPath, registeredProjects, type Org, type ProjectInfo, type ProjectsPayload, type RegisteredProject } from "@/lib/api";
 import { failedJobsPath, type FailedJobsPage } from "@/lib/job-repair";
 import { useApi, useNow } from "@/lib/use-api";
 import { useInbox } from "@/components/hive/inbox";
 import { gateStep } from "@/components/hive/evolve";
-import { num } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ArchiveIcon, FolderOpenIcon } from "lucide-react";
-import { StripMore } from "@/components/hive/strip-more";
 import { loadFailed } from "@/lib/words";
 
 type BoardSub = "threads" | "suggestions" | "amendments" | "notices";
 type HistorySub = "timeline" | "cleanup";
-type TeamSub = "team" | "env";
 
 // The pickers' labels and notes live in lib/nav.ts PROJECT_SUBS, which the
 // top bar's breadcrumb reads too, so a sub-page has one name (TASK-176).
 const BOARD_SUBS = PROJECT_SUBS.board as { id: BoardSub; label: string; note: string }[];
 const HISTORY_SUBS = PROJECT_SUBS.history as { id: HistorySub; label: string; note: string }[];
-const TEAM_SUBS = PROJECT_SUBS.team as { id: TeamSub; label: string; note: string }[];
 
 const boardSub = (v: string | null | undefined): BoardSub => (v === "suggestions" || v === "amendments" || v === "notices" ? v : "threads");
 const historySub = (v: string | null | undefined): HistorySub => (v === "cleanup" ? "cleanup" : "timeline");
-const teamSub = (v: string | null | undefined): TeamSub => (v === "env" ? "env" : "team");
-
-// The tab strip's icons, one per section (spec "Project" - tabs with icons
-// and counts). The ids come from lib/nav.ts so links and aliases agree.
-const TAB_ICON: Record<ProjectCanonicalTab, LucideIcon> = {
-  overview: LayoutDashboardIcon,
-  "for-you": ScaleIcon,
-  work: ListChecksIcon,
-  board: MessagesSquareIcon,
-  evolution: TrendingUpIcon,
-  team: UsersIcon,
-  history: HistoryIcon,
-};
-
-const isCounted = (id: ProjectCanonicalTab): id is CountedTab => id === "for-you" || id === "work" || id === "board";
 
 export default function ProjectPage() {
   return (
@@ -75,21 +57,18 @@ function ProjectScreen() {
   const pathname = usePathname();
   const slug = sp.get("slug") || "";
   const tabParam = sp.get("tab");
-  const resolved = resolveProjectTab(tabParam);
+  // The old "Team & tools › Setup and records" address is the Rules and records page now.
+  const resolved = resolveProjectTab(tabParam, sp.get("sub"));
   const tab: ProjectCanonicalTab = resolved.tab;
   const subParam = sp.get("sub") || resolved.sub;
   const board = boardSub(subParam);
   const history = historySub(subParam);
-  const team = teamSub(subParam);
   const thread = sp.get("thread");
   const post = sp.get("post");
   const task = sp.get("task");
   const org = useApi<Org>("org");
-  // The open tasks only (the header counts them): finished ones stay with the hub.
-  const taskSummary = useApi<TasksPayload>(slug ? tasksPath({ project: slug, status: "active" }) : null, { refresh: 30000 });
-  // The header's repository chip and the faces of the agents who post here.
+  // The header's repository chip.
   const info = useApi<ProjectInfo>(slug && slug !== "commons" ? projectPath(slug, "project") : null, { refresh: 60000 });
-  const ov = useApi<Overview>(slug ? projectPath(slug, "overview") : null);
   const failed = useApi<FailedJobsPage>(slug && slug !== "commons" ? failedJobsPath(slug, "", RECENT_FAILURES_PAGE) : null, { refresh: 30000 });
   const now = useNow(60000);
   // The registry (inactive rows included) only matters on the picker.
@@ -124,7 +103,7 @@ function ProjectScreen() {
   useEffect(() => {
     if (!slug) return;
     const wanted = tab === "overview" ? null : tab;
-    const wantedSub = tab === "board" ? board : tab === "history" ? history : tab === "team" && team !== "team" ? team : null;
+    const wantedSub = tab === "board" ? board : tab === "history" ? history : null;
     if ((tabParam || null) === wanted && (sp.get("sub") || null) === wantedSub) return;
     const q = new URLSearchParams(sp.toString());
     if (wanted) q.set("tab", wanted);
@@ -132,7 +111,7 @@ function ProjectScreen() {
     if (wantedSub) q.set("sub", wantedSub);
     else q.delete("sub");
     router.replace(pathname + (q.toString() ? "?" + q.toString() : ""), { scroll: false });
-  }, [slug, tab, board, history, team, tabParam, sp, router, pathname]);
+  }, [slug, tab, board, history, tabParam, sp, router, pathname]);
 
   if (!slug) {
     const projects = registeredProjects(org.data);
@@ -191,17 +170,14 @@ function ProjectScreen() {
   const canDecide = org.data?.can_decide ?? true;
   const mine = card ? inbox.forProject(card.slug) : null;
   const forYou = mine?.total ?? 0;
-  const openList = (taskSummary.data?.tasks ?? []).filter((t) => t.status !== "done" && t.status !== "cancelled");
-  const openTasks = openList.length;
   // The project's own name leads; the slug (its id in every link) stands
   // beside it once the two differ, so a renamed project is still findable.
   const name = (card?.name || "").trim();
   const title = isCommons ? "Shared board" : name && name !== slug ? name : slug;
-  const counts: Partial<Record<ProjectCanonicalTab, number>> = card ? { "for-you": forYou, work: openTasks, board: card.threads_open } : {};
   const removed = () => setParams({ slug: null, tab: null, sub: null, thread: null, post: null, task: null });
 
   // A slug Hive doesn't know (an old link, a typo, a removed project): say
-  // so and offer the way back, instead of six tabs that each fail to load.
+  // so and offer the way back, instead of a page whose every panel fails to load.
   if (!card && !isCommons && org.data) {
     const gone = (reg.data?.projects ?? []).some((p) => p.slug === slug);
     return (
@@ -230,10 +206,9 @@ function ProjectScreen() {
         : { status: "ok", label: "All quiet" }
       : projectHealth(card, { forYou, step: step?.label ?? null, failed: failed.error ? 0 : recentFailures(failed.data?.jobs, now) })
     : null;
-  const posters = posterNames(ov.data?.agents ?? card?.active_claims ?? []);
 
   return (
-    <Tabs value={tab} onValueChange={(v) => setParams({ tab: v === "overview" ? null : v, sub: null, thread: null, post: null })} className="gap-0">
+    <div className="flex flex-col">
       <header className="mb-6 min-w-0 pt-5 sm:pt-6" aria-label={title}>
         <div className="flex min-w-0 items-start justify-between gap-x-4 gap-y-3 max-sm:flex-wrap">
           <div className="flex min-w-0 flex-1 items-start gap-3.5">
@@ -266,7 +241,6 @@ function ProjectScreen() {
                 ) : (
                   <span>Loading the project…</span>
                 )}
-                {posters.shown.length ? <Posters names={posters.shown} more={posters.more} /> : null}
               </div>
             </div>
           </div>
@@ -307,20 +281,19 @@ function ProjectScreen() {
             </div>
           )}
         </div>
-        <div className="mt-4 min-w-0">
-          <SectionTabs tab={tab} counts={counts} />
-        </div>
+        {tab === "overview" ? null : <PagePath slug={slug} tab={tab} />}
       </header>
 
-      {/* A thread or a post opens in a side panel docked to the right of the tab's content (a sheet below a desktop). */}
+      {/* A thread or a post opens in a side panel docked to the right of the page's content (a sheet below a desktop). */}
       <div className="flex min-w-0 items-start gap-0 lg:gap-6">
-        <div role="tabpanel" aria-label={PROJECT_TABS.find((t) => t.id === tab)?.label ?? tab} className="min-w-0 flex-1">
-          {tab === "overview" ? <OverviewTab slug={slug} canDecide={canDecide} /> : null}
+        <div data-page={tab} className="min-w-0 flex-1">
+          {tab === "overview" ? <OverviewTab slug={slug} canDecide={canDecide} loop={card?.loop} stopped={card?.stop_present} evolution={card?.evolution_present} /> : null}
           {tab === "for-you" ? <ForYouTab slug={slug} canDecide={canDecide} /> : null}
           {tab === "work" ? <WorkTab slug={slug} task={task} setParams={setParams} /> : null}
           {tab === "board" ? <BoardTab slug={slug} value={board} onValueChange={(next) => setParams({ tab: "board", sub: next, thread: null, post: null })} thread={thread} setParams={setParams} /> : null}
           {tab === "evolution" ? <EvolutionTab slug={slug} canDecide={canDecide} /> : null}
-          {tab === "team" ? <TeamSection slug={slug} value={team} canDecide={canDecide} onValueChange={(next) => setParams({ tab: "team", sub: next === "team" ? null : next })} /> : null}
+          {tab === "team" ? <TeamTab slug={slug} canDecide={canDecide} /> : null}
+          {tab === "rules" ? <RulesTab slug={slug} /> : null}
           {tab === "history" ? <HistoryTab slug={slug} value={history} onValueChange={(next) => setParams({ tab: "history", sub: next })} /> : null}
         </div>
         <ThreadSheet slug={slug} threadKey={post ? null : thread} onClose={() => setParams({ thread: null })} />
@@ -330,7 +303,26 @@ function ProjectScreen() {
       {card && !isCommons ? <RemoveDialog open={removing} onOpenChange={setRemoving} kind="project" name={slug} onApplied={removed} /> : null}
       {card && !isCommons ? <RenameDialog open={renaming} onOpenChange={setRenaming} slug={slug} name={card.name || slug} /> : null}
       {card && !isCommons ? <MoveDialog open={moving} onOpenChange={setMoving} slug={slug} name={card.name || slug} path={card.path} present={card.present} /> : null}
-    </Tabs>
+    </div>
+  );
+}
+
+// A page other than the Overview says where it is, under the header: the
+// way back to the Overview, then its own name. It stands where the tab strip
+// stood; the Overview's "In this project" list is what opens a page.
+function PagePath({ slug, tab }: { slug: string; tab: ProjectCanonicalTab }) {
+  const Icon = PAGE_ICON[tab];
+  return (
+    <nav aria-label="Where you are in this project" className="mt-4 flex min-w-0 items-center gap-2 border-b pb-3 text-sm">
+      <Link href={hrefs.project(slug)} className="-ml-1 inline-flex shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <ArrowLeftIcon className="size-4 shrink-0" aria-hidden /> Overview
+      </Link>
+      <span aria-hidden className="text-muted-foreground/60">/</span>
+      <span aria-current="page" className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="truncate">{projectTabLabel(tab)}</span>
+      </span>
+    </nav>
   );
 }
 
@@ -363,68 +355,6 @@ function RepoChip({ chip, head }: { chip: ReturnType<typeof repoChip>; head?: st
     <span className={cls} title={label} aria-label={label}>
       {body}
     </span>
-  );
-}
-
-// The agents who post here, five faces and a "+N" for the rest.
-function Posters({ names, more }: { names: string[]; more: number }) {
-  return (
-    <span className="inline-flex items-center" role="img" aria-label={"Agents here: " + names.join(", ") + (more ? " and " + more + " more" : "")} title={names.join(", ") + (more ? " and " + more + " more" : "")}>
-      <span className="flex items-center -space-x-1.5">
-        {names.map((n) => (
-          <Avatar key={n} seed={n} size={22} className="ring-2 ring-background" />
-        ))}
-      </span>
-      {more ? <span className="tnum ml-1.5 text-xs font-medium text-muted-foreground">+{num(more)}</span> : null}
-    </span>
-  );
-}
-
-// The project's sections as underlined tabs with an icon and a count each.
-// On a phone the seven don't fit: the strip scrolls sideways with a fading
-// edge, and it scrolls itself (not the page) so the open section is always
-// in view, also when a link opened it.
-function SectionTabs({ tab, counts }: { tab: ProjectCanonicalTab; counts: Partial<Record<ProjectCanonicalTab, number>> }) {
-  const strip = useRef<HTMLDivElement>(null);
-  const countKey = PROJECT_TABS.map((t) => counts[t.id as ProjectCanonicalTab] || 0).join(",");
-  useEffect(() => {
-    const c = strip.current;
-    const el = c?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
-    if (!c || !el) return;
-    const pad = 16;
-    const left = el.offsetLeft - c.offsetLeft;
-    const right = left + el.offsetWidth;
-    if (left < c.scrollLeft + pad) c.scrollTo({ left: Math.max(0, left - pad), behavior: "smooth" });
-    else if (right > c.scrollLeft + c.clientWidth - pad) c.scrollTo({ left: right - c.clientWidth + pad, behavior: "smooth" });
-  }, [tab, countKey]);
-  return (
-    <div className="relative min-w-0 max-w-full">
-    <div ref={strip} className="scroll-strip min-w-0 max-w-full">
-      <TabsList aria-label="Project sections">
-        {PROJECT_TABS.map((t) => {
-          const id = t.id as ProjectCanonicalTab;
-          const Icon = TAB_ICON[id];
-          const n = counts[id];
-          const you = id === "for-you";
-          return (
-            <TabsTrigger key={id} value={id} className="gap-1.5 px-3">
-              <Icon className="size-4 shrink-0" aria-hidden />
-              <span>{t.label}</span>
-              {n ? (
-                <>
-                  <span aria-hidden className={cn("tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-semibold", you ? "bg-kind-marigold-soft text-kind-marigold" : "bg-muted text-muted-foreground")}>
-                    {num(n)}
-                  </span>
-                  {isCounted(id) ? <span className="sr-only">{", " + tabCountLabel(id, n)}</span> : null}
-                </>
-              ) : null}
-            </TabsTrigger>
-          );
-        })}
-      </TabsList>
-    </div>
-      <StripMore strip={strip} />
-    </div>
   );
 }
 
@@ -477,29 +407,6 @@ function BoardTab({ slug, value, onValueChange, thread, setParams }: { slug: str
   );
 }
 
-// Team & tools: the leads and the toolkit, with the project's setup and
-// records (the old History > "Setup and records") one segment away.
-function TeamSection({ slug, value, onValueChange, canDecide }: { slug: string; value: TeamSub; onValueChange: (next: TeamSub) => void; canDecide: boolean }) {
-  const note = TEAM_SUBS.find((s) => s.id === value)?.note;
-  return (
-    <Tabs value={value} onValueChange={(next) => onValueChange(teamSub(next))} className="gap-0">
-      <div className="mb-5 grid gap-2">
-        <div className="scroll-strip min-w-0 max-w-full">
-          <TabsList aria-label="Team and tools sections">
-            {TEAM_SUBS.map((s) => (
-              <TabsTrigger key={s.id} value={s.id} className="px-3">
-                {s.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
-        {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
-      </div>
-      <TeamTab slug={slug} sub={value} canDecide={canDecide} />
-    </Tabs>
-  );
-}
-
 // History: the timeline first, then notices and the posting activity that
 // used to crowd the Overview; cleanup keeps its own segment.
 function HistoryTab({ slug, value, onValueChange }: { slug: string; value: HistorySub; onValueChange: (next: HistorySub) => void }) {
@@ -520,6 +427,7 @@ function HistoryTab({ slug, value, onValueChange }: { slug: string; value: Histo
       </div>
       {value === "timeline" ? (
         <div className="grid gap-10">
+          <ProjectFacts slug={slug} />
           <section aria-label="Timeline" className="min-w-0">
             <SectionHeading icon={HistoryIcon}>Timeline</SectionHeading>
             <TimelineTab slug={slug} />

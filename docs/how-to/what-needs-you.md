@@ -290,7 +290,7 @@ hive settings set owner.presence away      # present when you are back
 ## Read more
 
 - [What Sessions shows first](../console.md#what-sessions-shows-first):
-  the strips, and [a project's For you tab](../console.md#a-projects-for-you-tab)
+  the strips, and [a project's For you page](../console.md#a-projects-for-you-tab)
   with the stop questions of the loop.
 - [The board](../board.md): how a post is marked for the owner and what
   retires it.

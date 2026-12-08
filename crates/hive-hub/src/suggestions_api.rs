@@ -119,7 +119,7 @@ impl Handler {
                 2,
                 &format!("No suggestion {id:?}"),
                 "No suggestion matches this ID in the selected project.",
-                "Select a suggestion from the Work tab.",
+                "Select a suggestion from the Work page.",
             )
             .into());
         }

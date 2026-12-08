@@ -161,7 +161,7 @@ export function RecordChip({ r, what, className }: { r: EvolveRecordRef | null |
   // ADR-046: a seeded record says what waits on it - a draft to adopt, a drafting job, or nothing yet.
   if (r.draft)
     return (
-      <ToneBadge tone="info" title={r.draft.author + " drafted it from the repository. Read and adopt it on the Self-improvement tab."} className={className}>
+      <ToneBadge tone="info" title={r.draft.author + " drafted it from the repository. Read and adopt it on the Self-improvement page."} className={className}>
         {word + ": draft to review"}
       </ToneBadge>
     );
@@ -565,10 +565,16 @@ export function DocRev({ doc, slug }: { doc: EvolutionDoc; slug: string }) {
   );
 }
 
+const FIXTURES_FIRST = 6;
+
 // The test cases as compact rows: name, origin, who may see it, state, weight
 // and who added it when. Never the request or the scorer, never an edit control.
 export function FixtureList({ fixtures, className }: { fixtures: EvolveFixture[]; className?: string }) {
   const enabled = fixtures.filter((f) => f.enabled).length;
+  // Six rows first: a project grows dozens, and the line above already counts them.
+  const [all, setAll] = useState(false);
+  const fold = !all && fixtures.length > FIXTURES_FIRST;
+  const shown = fold ? fixtures.slice(0, FIXTURES_FIRST) : fixtures;
   return (
     <section className={className} aria-label="Test cases">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -577,7 +583,7 @@ export function FixtureList({ fixtures, className }: { fixtures: EvolveFixture[]
       </div>
       {fixtures.length ? (
         <ul className="grid gap-1.5">
-          {fixtures.map((f) => (
+          {shown.map((f) => (
             <li key={f.kind + "/" + f.name} title={f.kind === "public" ? "Agents may see it; it counts in the score" : undefined} className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border bg-card px-3 py-2 text-[13px]", !f.enabled && "opacity-60")}>
               <span className="min-w-0 font-mono text-[13px] font-medium anywhere">{f.name}</span>
               {f.starter ? <ToneBadge tone="info" title="Part of the starter set added when the project was set up">Starter</ToneBadge> : null}
@@ -594,6 +600,14 @@ export function FixtureList({ fixtures, className }: { fixtures: EvolveFixture[]
               </span>
             </li>
           ))}
+          {fold ? (
+            <li className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1 text-[13px] text-muted-foreground">
+              <span>{FIXTURES_FIRST + " of " + num(fixtures.length) + " shown."}</span>
+              <Button size="sm" variant="outline" onClick={() => setAll(true)}>
+                {"Show all " + num(fixtures.length)}
+              </Button>
+            </li>
+          ) : null}
         </ul>
       ) : (
         <div className="grid gap-2 rounded-xl border border-dashed px-4 py-3 text-[13px] leading-relaxed text-muted-foreground">

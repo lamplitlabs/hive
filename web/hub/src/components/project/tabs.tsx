@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
-import { ActivityIcon, ArrowRightIcon, BarChart3Icon, BellIcon, CheckCircle2Icon, FileDiffIcon, FolderGit2Icon, FolderIcon, FunnelIcon, LayoutGridIcon, ListIcon, MessageCircleQuestionIcon, MessageSquareIcon, MessagesSquareIcon, PencilIcon, RadioIcon, ScaleIcon, SearchIcon, ServerIcon, SettingsIcon, TargetIcon, VoteIcon } from "lucide-react";
+import { ActivityIcon, ArrowRightIcon, BarChart3Icon, ChevronRightIcon, ListChecksIcon, BellIcon, CheckCircle2Icon, FileDiffIcon, FolderGit2Icon, FolderIcon, FunnelIcon, LayoutGridIcon, ListIcon, MessageCircleQuestionIcon, MessageSquareIcon, MessagesSquareIcon, PencilIcon, RadioIcon, ScaleIcon, SearchIcon, ServerIcon, SettingsIcon, TargetIcon, VoteIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
@@ -28,7 +28,8 @@ import { Markdown } from "@/components/hive/markdown";
 import { GOAL_ANCHOR, GoalEditor } from "@/components/project/goal";
 import { LeadsPanel } from "@/components/project/leads";
 import { MachinesPanel } from "@/components/project/machines";
-import { healthLines, topThreads } from "@/components/project/project-state";
+import { healthLines, openTaskRows, pageLines, topThreads } from "@/components/project/project-state";
+import { PAGE_ICON } from "@/components/project/page-icons";
 import { PagedTail, useDebounced, usePaged } from "@/components/project/board-pages";
 import { BOARD_PAGE, boardListPath, cursorOf, finishedChips, hiddenLine, LIVE_SUGGESTIONS, liveChips, liveRows, matchesThread, threadChips, threadStatus, threadStatusLine, type ThreadStatus } from "@/components/project/board-state";
 import { alertTone, FUNNEL_HINTS, funnelLine, funnelStages, heldGroups, missingRecordsLine, ruleLine, settledLine } from "@/components/project/funnel-state";
@@ -46,9 +47,9 @@ import { TaskCards } from "@/components/tasks/task-card";
 import { NewTaskButton } from "@/components/tasks/task-dialogs";
 import { SuggestedWorkPanel, WorkSuggestionCard } from "@/components/tasks/suggested-work";
 import { TASK_COLUMNS } from "@/components/tasks/task-columns";
-import { closedWord, countOf, finishedScope, matchesStatus, matchesText, mergePages } from "@/components/tasks/tasks-state";
+import { closedWord, countOf, finishedScope, matchesStatus, matchesText, mergePages, stepsLine } from "@/components/tasks/tasks-state";
 import { kindLabel, RECORD_COLUMNS, RecordCards, RecordSheet } from "@/components/records/records";
-import { hrefs } from "@/lib/nav";
+import { hrefs, PROJECT_PAGES } from "@/lib/nav";
 import { askTitle, questionAnswers } from "@/lib/owner-questions";
 import { cn } from "@/lib/utils";
 import { num, plural, rel, sentence } from "@/lib/format";
@@ -122,11 +123,17 @@ const NONE: never[] = [];
 
 // ----- overview -----------------------------------------------------------
 
-// A project's home in five panels (spec "Project"): what needs you, who is
-// working, the open threads, the goal and the project's health. Everything
-// else moved: leads and the toolkit to Team & tools, posts to History,
-// failed jobs to Runs behind one link.
-export function OverviewTab({ slug, canDecide = true }: { slug: string; canDecide?: boolean }) {
+// A project's home is one page with no tabs: on the left what needs you,
+// who is working and the open tasks; on the right the goal and "In this
+// project", the list that opens every other page (Work, Board, Leads and
+// tools, Self-improvement, Rules and records, History). What used to be a
+// tab each is a row there, so the page says one thing at a time. On a
+// phone the list comes right after what needs you, so the way to the other
+// pages is never under a long list. The shared board has no tasks, so its
+// open threads stand where a project's open tasks do.
+// `loop`, `stopped` and `evolution` come from the project's card (the org
+// payload), which knows whether self-improvement is on, stopped or not set up.
+export function OverviewTab({ slug, canDecide = true, loop, stopped, evolution }: { slug: string; canDecide?: boolean; loop?: string; stopped?: boolean; evolution?: boolean }) {
   const ov = useApi<Overview>(projectPath(slug, "overview"));
   // The open tasks, for who is working on what: finished ones stay with the hub.
   const tasks = useApi<TasksPayload>(tasksPath({ project: slug, status: "active" }));
@@ -139,32 +146,48 @@ export function OverviewTab({ slug, canDecide = true }: { slug: string; canDecid
     <Wait q={ov} rows={8}>
       {(o) => {
         const open = (tasks.data?.tasks ?? []).filter(isActiveTask);
+        const openTotal = Math.max(tasks.data?.total ?? 0, open.length);
         return (
-          <div className="grid gap-6 lg:grid-cols-12">
-            <div className="grid min-w-0 content-start gap-8 lg:col-span-8">
-              {goal ? <GoalProposalPanel slug={slug} g={goal.goal} canDecide={canDecide && goal.can_decide !== false} /> : null}
-              <NeedsYou slug={slug} mine={withoutGoalProposals(mine)} canDecide={canDecide} />
-              <section aria-label="Working now" className="min-w-0">
+          <div className="grid gap-x-6 gap-y-8 lg:grid-cols-12">
+            <div className="grid min-w-0 content-start gap-8 max-lg:contents lg:col-span-8">
+              {goal ? (
+                <div className="min-w-0 max-lg:order-1">
+                  <GoalProposalPanel slug={slug} g={goal.goal} canDecide={canDecide && goal.can_decide !== false} />
+                </div>
+              ) : null}
+              <div className="min-w-0 max-lg:order-1">
+                <NeedsYou slug={slug} mine={withoutGoalProposals(mine)} canDecide={canDecide} />
+              </div>
+              <section aria-label="Working now" className="min-w-0 max-lg:order-3">
                 <SectionHeading icon={RadioIcon} count={o.claims_active || undefined} note={workingSummary(workingRows(o.active_claims, open, slug), o.claims_active)} as="h2">
                   Working now
                 </SectionHeading>
                 <WorkingRowsList claims={o.active_claims} slug={slug} tasks={open} />
                 {o.stale_claims.length ? <StaleClaims claims={o.stale_claims} total={Math.max(o.claims_expired ?? 0, o.stale_claims.length)} slug={slug} /> : null}
               </section>
-              <section aria-label="Open threads" className="min-w-0">
-                <SectionHeading icon={MessagesSquareIcon} count={o.threads_open || undefined} action={<SeeAll href={hrefs.project(slug, "board")}>Open the board</SeeAll>} as="h2">
-                  Open threads
-                </SectionHeading>
-                {o.open_threads.length ? (
-                  <ThreadRows rows={topThreads(o.open_threads, 5)} slug={slug} />
-                ) : (
-                  <p className="rounded-lg border border-dashed px-4 py-3 text-sm leading-relaxed text-muted-foreground">No thread is open. Agents open one when they pick up work or ask each other something.</p>
-                )}
-              </section>
+              {commons ? (
+                // The shared board has no tasks: its threads are the work.
+                <section aria-label="Open threads" className="min-w-0 max-lg:order-4">
+                  <SectionHeading icon={MessagesSquareIcon} count={o.threads_open || undefined} action={<SeeAll href={hrefs.project(slug, "board")}>Open the board</SeeAll>} as="h2">
+                    Open threads
+                  </SectionHeading>
+                  {o.open_threads.length ? (
+                    <ThreadRows rows={topThreads(o.open_threads, 5)} slug={slug} />
+                  ) : (
+                    <p className="rounded-lg border border-dashed px-4 py-3 text-sm leading-relaxed text-muted-foreground">No thread is open. Agents open one when they pick up work or ask each other something.</p>
+                  )}
+                </section>
+              ) : (
+                <OpenTasks slug={slug} tasks={open} total={openTotal} loading={tasks.data === undefined && !tasks.error} />
+              )}
             </div>
-            <aside className="grid min-w-0 content-start gap-8 lg:col-span-4" aria-label="About this project">
-              {commons ? null : <GoalPanel slug={slug} />}
-              <HealthPanel slug={slug} commons={commons} />
+            <aside className="grid min-w-0 content-start gap-8 max-lg:contents lg:col-span-4" aria-label="About this project">
+              {commons ? null : (
+                <div className="min-w-0 max-lg:order-2">
+                  <GoalPanel slug={slug} />
+                </div>
+              )}
+              <ProjectPages slug={slug} commons={commons} openTasks={openTotal} openThreads={o.threads_open} loop={loop} stopped={stopped || mine.questions.some((x) => x.stop)} evolution={evolution} />
             </aside>
           </div>
         );
@@ -173,8 +196,110 @@ export function OverviewTab({ slug, canDecide = true }: { slug: string; canDecid
   );
 }
 
+// The open tasks, five at most: the ones being worked on first. The Work
+// page holds them all, with the sessions beside them.
+function OpenTasks({ slug, tasks, total, loading }: { slug: string; tasks: Task[]; total: number; loading: boolean }) {
+  const rows = openTaskRows(tasks, 5);
+  return (
+    <section aria-label="Open tasks" className="min-w-0 max-lg:order-4">
+      <SectionHeading icon={ListChecksIcon} count={total || undefined} action={<SeeAll href={hrefs.project(slug, "work")}>All tasks</SeeAll>} as="h2">
+        Open tasks
+      </SectionHeading>
+      {loading ? (
+        <SkeletonRows n={3} />
+      ) : rows.length ? (
+        <ListRows ariaLabel="Open tasks">
+          {rows.map((t) => {
+            const steps = (t.jobs_total ?? 0) > 0 ? stepsLine(t.jobs_done ?? 0, t.jobs_total ?? 0) + " done" : null;
+            return (
+              <ListRow
+                key={t.id}
+                lead={<KindTile kind="task" size={28} title="Task" />}
+                title={t.title}
+                meta={<span className="rounded-md bg-muted px-1.5 py-px font-mono text-xs">{t.id}</span>}
+                status={<StatusBadge status={t.status} size="sm" />}
+                time={<When d={t.updated_at} />}
+                href={hrefs.task(t.id)}
+                ariaLabel={"Task " + t.title}
+              >
+                {steps}
+              </ListRow>
+            );
+          })}
+        </ListRows>
+      ) : (
+        <p className="rounded-lg border border-dashed px-4 py-3 text-sm leading-relaxed text-muted-foreground">No task is open. Say what you want done with New task, and the project&apos;s lead plans it.</p>
+      )}
+    </section>
+  );
+}
+
+// "In this project": the pages a project has, one row each, with the line
+// that says what is behind it and what is true there now - how many tasks
+// and threads are open, whether self-improvement is on, when work was last
+// merged. It stands where the tab strip and the Health panel stood.
+function ProjectPages({ slug, commons, openTasks, openThreads, loop, stopped, evolution }: { slug: string; commons: boolean; openTasks: number; openThreads: number; loop?: string; stopped?: boolean; evolution?: boolean }) {
+  const needs = useApi<ProjectNeeds>(commons ? null : "projects/" + encodeURIComponent(slug) + "/needs", { refresh: 60000 });
+  const cd = useApi<CodeDeliveriesPayload>(commons ? null : codeDeliveriesPath({ project: slug, limit: 1 }), { refresh: 60000 });
+  const last = cd.data?.deliveries?.[0]?.at ?? null;
+  const fits = needs.data ? needs.data.machines.filter((m) => m.fits && m.status === "active").length : null;
+  const lines = pageLines({ openTasks, openThreads, machines: commons ? null : fits, needsWords: !!needs.data?.needs, lastMerge: last ? rel(last) : null, loop: commons ? undefined : loop, stopped, evolution: commons ? undefined : evolution });
+  return (
+    <section aria-label="In this project" className="min-w-0 max-lg:order-2">
+      <SectionHeading as="h2">{commons ? "On the shared board" : "In this project"}</SectionHeading>
+      <ul className="grid gap-0 rounded-lg border bg-card">
+        {PROJECT_PAGES.map((p) => {
+          const Icon = PAGE_ICON[p.id];
+          const l = lines[p.id];
+          const note = l.note ?? p.note;
+          return (
+            <li key={p.id} className="border-b last:border-b-0">
+              <Link
+                href={hrefs.project(slug, p.id)}
+                aria-label={p.label + ": " + note + (l.count ? ", " + num(l.count) + " open" : "") + (l.state ? ", " + l.state.toLowerCase() : "")}
+                className="flex min-h-14 items-center gap-3 px-4 py-2.5 text-sm text-foreground transition-colors first:rounded-t-lg hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
+              >
+                <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="grid min-w-0 flex-1 gap-px">
+                  <span className="truncate font-medium">{p.label}</span>
+                  {/* What is true now leads the line (Stopped, On), so a narrow column cuts the fixed words, never the news. */}
+                  <span className="truncate text-[13px] leading-snug text-muted-foreground">
+                    {l.state ? (
+                      <>
+                        <span className={l.warn ? "font-medium text-status-failed" : "text-foreground"}>{l.state}</span>
+                        {" · "}
+                      </>
+                    ) : null}
+                    <span className={l.warn && l.note ? "text-status-failed" : undefined}>{note}</span>
+                  </span>
+                </span>
+                {l.count ? (
+                  <span aria-hidden className="tnum inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-xs font-semibold text-muted-foreground">
+                    {num(l.count)}
+                  </span>
+                ) : null}
+                <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+      {commons ? null : (
+        <p className="mt-2 text-[13px] text-muted-foreground">
+          <Link href={hrefs.harness({ project: slug, status: "failed" })} className="font-medium text-link underline-offset-2 hover:underline">
+            Jobs that failed
+          </Link>
+          {" "}are on the Runs page.
+        </p>
+      )}
+    </section>
+  );
+}
+
 // The top three things that wait for the owner here, as rows the owner can
-// act on in place; the For you tab holds them all. Every kind the inbox
+// act on in place; the For you page holds them all, and what was answered.
+// Its link always shows (it reads "Answered" when nothing waits): the page
+// had a tab of its own, and the Overview is the only way to it now. Every kind the inbox
 // knows gets a row; the ones with a yes/no get their buttons.
 function NeedsYou({ slug, mine, canDecide, limit = 3, heading = true }: { slug: string; mine: ReturnType<ReturnType<typeof useInbox>["forProject"]>; canDecide: boolean; limit?: number; heading?: boolean }) {
   const [openRecord, setOpenRecord] = useState<RecordRow | null>(null);
@@ -185,7 +310,7 @@ function NeedsYou({ slug, mine, canDecide, limit = 3, heading = true }: { slug: 
   return (
     <section aria-label="Needs you" className="min-w-0">
       {heading ? (
-        <SectionHeading icon={ScaleIcon} count={mine.total || undefined} action={more > 0 || rows.length > 0 ? <SeeAll href={hrefs.project(slug, "for-you")}>{more > 0 ? "See all " + num(rows.length) : "See all"}</SeeAll> : undefined} note={mine.agentsDeciding ? plural(mine.agentsDeciding, "question") + " the agents answered themselves" : undefined} as="h2">
+        <SectionHeading icon={ScaleIcon} count={mine.total || undefined} action={<SeeAll href={hrefs.project(slug, "for-you")}>{more > 0 ? "See all " + num(rows.length) : rows.length ? "See all" : "Answered"}</SeeAll>} note={mine.agentsDeciding ? plural(mine.agentsDeciding, "question") + " the agents answered themselves" : undefined} as="h2">
           Needs you
         </SectionHeading>
       ) : null}
@@ -487,9 +612,11 @@ function GoalPanel({ slug }: { slug: string }) {
   );
 }
 
-// Three lines: the repository and what landed last, the machines that run
-// the project, and the code delivered in the window.
-function HealthPanel({ slug, commons }: { slug: string; commons: boolean }) {
+// Three facts over the timeline: the repository and what was merged last,
+// the machines that run the project, and the work merged in the window.
+// They stood on the Overview as "Health"; they are history, so they lead it.
+export function ProjectFacts({ slug }: { slug: string }) {
+  const commons = slug === "commons";
   const info = useApi<ProjectInfo>(commons ? null : projectPath(slug, "project"), { refresh: 60000 });
   const needs = useApi<ProjectNeeds>(commons ? null : "projects/" + encodeURIComponent(slug) + "/needs", { refresh: 60000 });
   const cd = useApi<CodeDeliveriesPayload>(commons ? null : codeDeliveriesPath({ project: slug, limit: 100 }), { refresh: 60000 });
@@ -499,11 +626,8 @@ function HealthPanel({ slug, commons }: { slug: string; commons: boolean }) {
   const fits = needs.data ? needs.data.machines.filter((m) => m.fits && m.status === "active").length : null;
   const lines = healthLines({ branch: info.data?.branch, lastLanded: last ? rel(last) : null, machines: fits, needsWords: !!needs.data?.needs, delivered: kpi.n });
   return (
-    <section aria-label="Health" className="min-w-0">
-      <SectionHeading icon={ActivityIcon} as="h2">
-        Health
-      </SectionHeading>
-      <ul className="grid gap-0 rounded-lg border bg-card">
+    <section aria-label="Repository and merged work" className="min-w-0">
+      <ul className="grid gap-0 rounded-lg border bg-card sm:grid-cols-3 sm:[&>li]:border-b-0 sm:[&>li]:border-r sm:[&>li:last-child]:border-r-0">
         <HealthLine icon={FolderGit2Icon} href={hrefs.codeDeliveries({ project: slug })} title={info.data?.head ? "At commit " + info.data.head.slice(0, 8) : undefined}>
           {info.data || info.error ? lines.repository : "Repository: checking"}
         </HealthLine>
@@ -514,12 +638,6 @@ function HealthPanel({ slug, commons }: { slug: string; commons: boolean }) {
           {lines.delivered}
         </HealthLine>
       </ul>
-      <p className="mt-2 text-[13px] text-muted-foreground">
-        <Link href={hrefs.harness({ project: slug, status: "failed" })} className="font-medium text-link underline-offset-2 hover:underline">
-          Jobs that failed
-        </Link>
-        {" "}are on the Runs page.
-      </p>
     </section>
   );
 }
@@ -1004,7 +1122,6 @@ function suggestionsOf(d: SuggestionsPayload | Suggestion[]): SuggestionsPayload
 
 export function AmendmentsTab({ slug }: { slug: string }) {
   const q = useApi<Amendment[]>(projectPath(slug, "amendments"));
-  const c = useApi<Constitution>("constitution?project=" + encodeURIComponent(slug), { refresh: 60000 });
   return (
     <Wait q={q}>
       {(all) => (
@@ -1020,10 +1137,23 @@ export function AmendmentsTab({ slug }: { slug: string }) {
               Nobody has proposed a change to the rules. An agent proposes one on the board; it passes when enough agents vote for it.
             </EmptyState>
           )}
-          <ConstitutionPanel c={c} slug={slug} />
+          <RulesLink slug={slug} />
         </div>
       )}
     </Wait>
+  );
+}
+
+// Where the rules themselves are: printed once, on Rules and records. The
+// pages that used to print them again (Rule changes, Self-improvement) say so.
+function RulesLink({ slug, children = "The rules these proposals would change are on Rules and records." }: { slug: string; children?: React.ReactNode }) {
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed px-4 py-3 text-sm leading-relaxed text-muted-foreground">
+      <span>{children}</span>
+      <Link href={hrefs.project(slug, "rules")} className="inline-flex items-center gap-1 font-medium text-link underline-offset-2 hover:underline">
+        Read the rules <ArrowRightIcon className="size-3.5" aria-hidden />
+      </Link>
+    </p>
   );
 }
 
@@ -1073,17 +1203,26 @@ function noRecord(err: string): boolean {
 const kept = (r: EvolutionArchiveRow) => r.kept === 1 || r.kept === true;
 const score = (n: number) => (Number.isFinite(n) ? n.toFixed(3).replace(/\.?0+$/, "") : "—");
 
+// How many experiments the panel opens on.
+const EXPERIMENTS_FIRST = 5;
+
 // The archive's newest page comes with the tab; Show older reads the next
 // page from evolution/archive (TASK-207), and the tallies count every row.
 function ExperimentsPanel({ slug, archive }: { slug: string; archive: Evolution["archive"] | undefined }) {
   const first = archive?.rows ?? [];
   const [older, setOlder] = useState<{ rows: EvolutionArchiveRow[]; next: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
-  const rows = archiveRows(first, older?.rows ?? []);
+  // The page opens on the newest five: a project that has run for months has
+  // hundreds, each with a note of many lines. "Show all" opens what is
+  // loaded; "Show older" then reads on.
+  const [all, setAll] = useState(false);
+  const loaded = archiveRows(first, older?.rows ?? []);
+  const folded = !all && loaded.length > EXPERIMENTS_FIRST;
+  const rows = folded ? loaded.slice(0, EXPERIMENTS_FIRST) : loaded;
   const next = older ? older.next : (archive?.next_before ?? null);
-  const more = !!next;
+  const more = !folded && !!next;
   const tally = archiveTally(archive);
-  const shown = archiveShown(rows.length, archive?.total);
+  const shown = archiveShown(rows.length, archive?.total ?? loaded.length);
   const showOlder = async () => {
     if (!next) return;
     setBusy(true);
@@ -1122,16 +1261,21 @@ function ExperimentsPanel({ slug, archive }: { slug: string; archive: Evolution[
             { key: "kept", label: "Result", render: (r) => (isBaselineRow(r) ? <ToneBadge tone="neutral">Measured</ToneBadge> : <ToneBadge tone={kept(r) ? "ok" : "neutral"}>{kept(r) ? "Kept" : "Dropped"}</ToneBadge>) },
             { key: "branch", label: "Branch", render: (r) => (r.branch ? <Mono>{r.branch}</Mono> : "") },
             { key: "sandbox", label: "Where it ran", render: (r) => r.sandbox || "" },
-            { key: "note", label: "Note", render: (r) => <span className="anywhere text-muted-foreground">{r.note}</span> },
+            // A note runs to fifteen lines: two show, and "Show more" opens the rest in place (also by touch and by keyboard).
+            { key: "note", label: "Note", render: (r) => (r.note ? <Clamp lines={2} className="min-w-48 [&>p]:text-[13px] [&>p]:leading-snug">{r.note}</Clamp> : "") },
           ]}
         />
       ) : (
         <EmptyState className="m-4">No experiments yet. The runner first measures a starting score; with self-improvement on, every experiment follows here with its score and whether it was kept.</EmptyState>
       )}
-      {more || shown ? (
+      {more || folded || shown ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[13px] text-muted-foreground">
           <span>{shown}</span>
-          {more ? (
+          {folded ? (
+            <Button size="sm" variant="outline" onClick={() => setAll(true)}>
+              {next ? "Show more" : "Show all " + num(loaded.length)}
+            </Button>
+          ) : more ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void showOlder()}>
               Show older
             </Button>
@@ -1190,12 +1334,18 @@ export function EvolutionTab({ slug, canDecide = true }: { slug: string; canDeci
                   </Notice>
                 ) : null}
                 <ExperimentsPanel slug={slug} archive={e.archive} />
-                <div className="grid gap-4 lg:grid-cols-2">
+                <div className="grid items-start gap-4 lg:grid-cols-2">
+                  {/* The rules are printed once, on Rules and records; here stand their revision, a draft that waits, and the way there. */}
                   <Panel title="The rules (constitution)" icon={FileDiffIcon} actions={e.constitution ? <DocRev doc={e.constitution} slug={slug} /> : undefined} footer={e.constitution ? <span>{docWord(e.constitution)}</span> : undefined}>
                     {e.constitution ? (
                       <>
                         <RecordDraftPanel r={{ id: e.constitution.record.id, rev: e.constitution.record.current_rev, seeded: e.constitution.seeded === true, seeded_from: e.constitution.seeded_from ?? "", draft: e.constitution.draft, draft_job: e.constitution.draft_job }} body={e.constitution.draft?.body} className="mb-3" />
-                        <Markdown source={e.constitution.body} compact className="max-h-[50vh] overflow-y-auto" label="The rules (constitution)" />
+                        <p className="text-sm leading-relaxed text-muted-foreground">
+                          The limits every experiment stays inside.{" "}
+                          <Link href={hrefs.project(slug, "rules")} className="inline-flex items-center gap-1 font-medium text-link underline-offset-2 hover:underline">
+                            Read the rules <ArrowRightIcon className="size-3.5" aria-hidden />
+                          </Link>
+                        </p>
                       </>
                     ) : (
                       <p className="text-sm leading-relaxed text-muted-foreground">Not written yet. These are the limits experiments must stay inside: from the template, or in your own words.</p>
@@ -1375,13 +1525,13 @@ export function CleanupTab({ slug }: { slug: string }) {
   );
 }
 
-// ----- team & tools -----------------------------------------------------------
+// ----- leads and tools --------------------------------------------------------
 
-// Team & tools: the lead agents who run this project (one card each, robot
-// face and all), the toolkit they work with, and the machines that fit; the
-// "env" segment keeps the setup notes, the constitution and the records.
-export function TeamTab({ slug, sub, canDecide = true }: { slug: string; sub: "team" | "env"; canDecide?: boolean }) {
-  if (sub === "env") return <EnvTab slug={slug} />;
+// Leads and tools: the lead agents who run this project (one card each, robot
+// face and all), the toolkit they work with, and the machines that fit. The
+// build notes, the rules and the records are a page of their own, Rules and
+// records.
+export function TeamTab({ slug, canDecide = true }: { slug: string; canDecide?: boolean }) {
   // Each panel carries its own title, count and action (Seat a lead, Change);
   // a heading above each would say the name twice.
   return (
@@ -1393,9 +1543,13 @@ export function TeamTab({ slug, sub, canDecide = true }: { slug: string; sub: "t
   );
 }
 
-// ----- environment ----------------------------------------------------------
+// ----- rules and records ------------------------------------------------------
 
-export function EnvTab({ slug }: { slug: string }) {
+// Rules and records: the rules every agent works inside (the constitution),
+// how agents build and run the project, and the records they keep. The one
+// place the rules are printed in full; Rule changes and Self-improvement
+// link here.
+export function RulesTab({ slug }: { slug: string }) {
   const recs = useApi<RecordsPayload>("records?project=" + encodeURIComponent(slug) + "&kind=context", { refresh: 60000 });
   const all = useApi<RecordsPayload>("records?project=" + encodeURIComponent(slug), { refresh: 60000 });
   const c = useApi<Constitution>("constitution?project=" + encodeURIComponent(slug), { refresh: 60000 });
@@ -1403,6 +1557,7 @@ export function EnvTab({ slug }: { slug: string }) {
   return (
     <div className="grid gap-8">
       <div className="grid gap-4 lg:grid-cols-2">
+        <ConstitutionPanel c={c} slug={slug} />
         <Panel title="How to build and run it" icon={SettingsIcon} actions={env ? <SeeAll href={hrefs.record(env.id, slug)}>Open the record</SeeAll> : null}>
           {recs.error && !recs.data ? (
             <ErrorNotice error={recs.error} onRetry={() => void recs.reload()} />
@@ -1416,7 +1571,6 @@ export function EnvTab({ slug }: { slug: string }) {
             </p>
           )}
         </Panel>
-        <ConstitutionPanel c={c} slug={slug} />
       </div>
       <ProjectRecords slug={slug} q={all} />
     </div>
@@ -1427,10 +1581,15 @@ export function EnvTab({ slug }: { slug: string }) {
 // features, memory and evolution records as cards, the dense table one click
 // away, narrowed by kind or text, each opening in place. Every filter the
 // library knows lives on the Records page; "browse" leads there pre-filtered.
+// How many record cards the page opens on; a project that has run for
+// months holds hundreds.
+const RECORDS_FIRST = 9;
+
 function ProjectRecords({ slug, q }: { slug: string; q: Loaded<RecordsPayload> }) {
   const [kind, setKind] = useState("all");
   const [text, setText] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const [view, setView] = useViewMode("project-records");
   const all = q.data?.records ?? NONE;
   // The kinds this project holds, in the canonical order, unknown ones last.
@@ -1492,7 +1651,20 @@ function ProjectRecords({ slug, q }: { slug: string; q: Loaded<RecordsPayload> }
                 <DataTable columns={RECORD_COLUMNS(false)} rows={rows} rowKey={(r) => r.id} onRow={(r) => setOpen(r.id)} initialSort="updated" caption={"Records of " + slug} />
               </div>
             );
-          return <RecordCards rows={rows} onOpen={(r) => setOpen(r.id)} activeId={open} cols={3} />;
+          const fold = !showAll && rows.length > RECORDS_FIRST;
+          return (
+            <div className="grid gap-4">
+              <RecordCards rows={fold ? rows.slice(0, RECORDS_FIRST) : rows} onOpen={(r) => setOpen(r.id)} activeId={open} cols={3} />
+              {fold ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted-foreground">
+                  <span>{RECORDS_FIRST + " of " + num(rows.length) + " shown, newest first."}</span>
+                  <Button size="sm" variant="outline" onClick={() => setShowAll(true)}>
+                    {"Show all " + num(rows.length)}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          );
         }}
       </Wait>
       <RecordSheet id={open} project={slug} onClose={() => setOpen(null)} />
