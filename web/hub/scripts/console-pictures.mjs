@@ -138,6 +138,52 @@ async function serve(api, more = {}) {
   return { child, base: `http://127.0.0.1:${port}` };
 }
 
+// Chromium paints in tiles on several raster threads, and under load a tile can be
+// painted from an earlier partial raster or with other antialiasing: two runs then
+// differ by a few levels around the letters, and the WebP encoder carries that
+// into different bytes. These switches give one raster path on the CPU, in sRGB,
+// with unhinted glyphs, so the same page gives the same pixels.
+const LAUNCH_ARGS = [
+  "--disable-partial-raster",
+  "--disable-gpu",
+  "--disable-gpu-rasterization",
+  "--disable-skia-runtime-opts",
+  "--force-color-profile=srgb",
+  "--font-render-hinting=none",
+  "--disable-lcd-text",
+  "--disable-font-subpixel-positioning",
+  "--num-raster-threads=1",
+  "--hide-scrollbars",
+];
+
+// A picture is kept only when two screenshots in a row agree to the byte (the
+// PNG of the same pixels is the same bytes); after this many it fails, rather
+// than write a picture that differs from the last run's.
+const MAX_SHOTS = 12;
+
+/** Forces a full repaint, then screenshots until two consecutive PNGs agree. */
+async function stableScreenshot(page, clip, name) {
+  let last = null;
+  for (let i = 0; i < MAX_SHOTS; i++) {
+    // Every tile painted again: a style change that invalidates the whole page, then two frames.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const root = document.documentElement;
+          root.style.setProperty("outline", "0 solid transparent");
+          requestAnimationFrame(() => {
+            root.style.removeProperty("outline");
+            requestAnimationFrame(() => requestAnimationFrame(resolve));
+          });
+        }),
+    );
+    const png = await page.screenshot({ clip, scale: "device", animations: "disabled", caret: "hide" });
+    if (last && png.equals(last)) return png;
+    last = png;
+  }
+  throw new Error(`console-${name}: no two screenshots in a row agreed after ${MAX_SHOTS} tries`);
+}
+
 async function main() {
   const o = args(process.argv.slice(2));
   const { chromium } = await playwright();
@@ -156,7 +202,7 @@ async function main() {
     }
     return servers.get(fresh);
   };
-  const browser = await chromium.launch({ executablePath: browserPath() });
+  const browser = await chromium.launch({ executablePath: browserPath(), args: LAUNCH_ARGS });
   mkdirSync(o.out, { recursive: true });
   try {
     for (const shot of shots) {
@@ -196,7 +242,7 @@ async function main() {
       });
       await page.waitForTimeout(200);
       const clip = shot.clip ? await shot.clip(page) : undefined;
-      const png = await page.screenshot({ clip, scale: "device", animations: "disabled" });
+      const png = await stableScreenshot(page, clip, shot.name);
       const file = join(o.out, `console-${shot.name}.webp`);
       await sharp(png).webp({ quality: 82, effort: 6, smartSubsample: true }).toFile(file);
       const meta = await sharp(file).metadata();
