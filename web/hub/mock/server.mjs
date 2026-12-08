@@ -29,6 +29,7 @@ import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 import { skillsFor } from "./skills.mjs";
 import { advanceBackground, backgroundDetail, backgroundList, stopBackground } from "./background.mjs";
 import { backgroundFixtures } from "./background-fixtures.mjs";
+import { DOWNLOAD_REMOTE, FOLDER_REMOTE, MCP_MODES, RESTORE_REMOTE, WORK_TOOLS, fileBody, folderRefusal, notWork, putBackNote, mcpModeOf, mcpModeRefusal, modeOfSession, newWorkSession, openFile, restoreFile, sessionsOfMode, workCatalogTool, workFilesList, workFixtures, workServer } from "./work.mjs";
 
 // MOCK_API names another folder of fixtures with the same layout: the console's
 // pictures are taken from a pinned copy of api/ (scripts/console-pictures.mjs).
@@ -279,7 +280,15 @@ async function init() {
   state.events = (await loadJson("events.json")).events;
   state.mcp = (await loadJson("mcp.json")).servers;
   state.mcpLogins = new Map();
-  state.mcpOptions = await loadJson("mcp/options.json");
+  // Work mode: which kind of work may use a tool (`modes`), and two Work
+  // tools already connected - the third is left to add from its preset. A
+  // brand-new machine (MOCK_FRESH) has connected none.
+  state.mcpOptions = { ...(await loadJson("mcp/options.json")), modes: MCP_MODES };
+  if (!FRESH)
+    for (const t of WORK_TOOLS.slice(0, 2)) state.mcp.push(workServer(t, nextId("MCP", state.mcp), now()));
+  // Work sessions are dated back from now, like the background ones, and
+  // live in memory: a file put back stays put back for the run.
+  state.work = FRESH ? { sessions: {} } : workFixtures(now(), HOME);
   state.skills = (await loadJson("skills.json")).skills;
   state.memory = await loadJson("memory.json");
   const org = await loadJson("org.json");
@@ -377,6 +386,11 @@ async function init() {
   );
   state.leads = await loadJson("leads.json");
   state.toolkit = await loadJson("toolkit.json");
+  // The catalogue says which kind of work each tool is for, and lists Work's.
+  state.toolkit.catalog = {
+    ...state.toolkit.catalog,
+    tools: [...state.toolkit.catalog.tools.map((t) => ({ mode: "code", ...t })), ...WORK_TOOLS.map(workCatalogTool)],
+  };
   state.automations = createAutomationsMock({
     data: await loadJson("automations.json"),
     now,
@@ -514,7 +528,11 @@ const TREE = {
   "/": ["home", "tmp", "usr"],
   "/home": ["owner"],
   "/home/owner": ["Documents", "Downloads", "private", "src"],
-  "/home/owner/Documents": [],
+  "/home/owner/Documents": ["Finance", "Reports"],
+  "/home/owner/Documents/Finance": ["archive", "charts"],
+  "/home/owner/Documents/Finance/archive": [],
+  "/home/owner/Documents/Finance/charts": [],
+  "/home/owner/Documents/Reports": [],
   "/home/owner/Downloads": [],
   "/home/owner/private": [],
   "/home/owner/src": [
@@ -893,7 +911,7 @@ function freshen(path, body) {
     return { ...body, provider: { ...body.provider, login: { ...LOGGED_OUT, detail: "Not signed in yet." } } };
   if (path === "chat") {
     // Only what the run started; the count of closed sessions goes with the emptied list.
-    const conversations = Object.values(state.chatNew).map((x) => x.conversation);
+    const conversations = (body.conversations ?? []).filter((c) => state.chatNew[c.id]);
     return { ...body, conversations, tasks: [], ...("done_total" in body ? { done_total: conversations.filter((c) => c.status === "closed").length } : {}) };
   }
   if (LIST_PATHS.test(path)) {
@@ -1777,6 +1795,30 @@ async function handle(req, res) {
         return fail(res, 400, "Empty message", "text must not be empty.", "Say what the agent should do.");
       const at = now();
       const id = "chat-" + at.replace(/[-:]/g, "").replace(/Z$/, "") + "-" + Math.random().toString(16).slice(2, 8);
+      // A Work session: no project, and the folder the owner picked (or one
+      // of its own). The hub refuses a folder that is not there, a
+      // project's checkout and the home folder itself.
+      const mode = String(body.mode ?? "").trim();
+      if (mode && mode !== "code" && mode !== "work")
+        return fail(res, 400, "Invalid mode " + mode, "mode is code or work.", "Send mode:\"work\" for a Work session, or leave it out.");
+      if (mode === "work") {
+        if (String(body.project ?? "").trim())
+          return fail(res, 400, "A Work session has no project", "project and mode:\"work\" were both sent.", "Send the folder to work in, not a project.");
+        const folder = diskPath(String(body.folder ?? ""));
+        const picked = String(body.folder ?? "").trim() !== "";
+        if (picked) {
+          // A folder is a place on the disk of the machine Hive runs on.
+          if (REMOTE) return fail(res, ...FOLDER_REMOTE);
+          const about = folders(folder);
+          const refused = folderRefusal(folder, { exists: !about.error, registered: about.registered, inside: about.inside, home: HOME });
+          if (refused) return fail(res, ...refused);
+        }
+        const started = newWorkSession({ id, at, text, folder: picked ? folder : "", body, home: HOME });
+        state.chatNew[id] = started;
+        return send(res, 201, { conversation: started.conversation });
+      }
+      if (String(body.folder ?? "").trim())
+        return fail(res, 400, "Only a work session has a folder", "A code session works in its project's worktree, on a branch of its own.", "Leave the folder out, or start the session in Work.");
       const project = String(body.project ?? "").trim();
       const firstLine = text.split("\n").find((l) => l.trim())?.trim() ?? text;
       const conversation = {
@@ -1816,6 +1858,27 @@ async function handle(req, res) {
       };
       return send(res, 201, { conversation });
     }
+    // A Work session's files (crates/hive-hub: chat/{id}/restore|open): put
+    // the kept original back over a file, or open a file - or the folder,
+    // with path "" - on the machine Hive runs on.
+    if (segs[0] === "chat" && segs.length === 3 && (segs[2] === "restore" || segs[2] === "open")) {
+      const d = workDetail(segs[1]);
+      if (!d) return workMissing(res, segs[1]);
+      if (segs[2] === "restore") {
+        if (REMOTE) return fail(res, ...RESTORE_REMOTE);
+        const r = restoreFile(d.files, body.path);
+        if (Array.isArray(r)) return fail(res, ...r);
+        d.files = r.files;
+        d.conversation = { ...d.conversation, updated_at: now() };
+        // The hub says so in the transcript; the agent reads it with its next message.
+        const rel = String(body.path).trim();
+        d.messages = [...d.messages, { conversation_id: segs[1], n: d.messages.length + 1, at: now(), role: "note", content: putBackNote(rel), extra: { put_back: rel } }];
+        emit("owner", "chat.file_restored", segs[1], String(body.path));
+        return send(res, 200, r);
+      }
+      const r = openFile(d.files, body.path ?? "", body.reveal === true, REMOTE);
+      return Array.isArray(r) ? fail(res, ...r) : send(res, 200, r);
+    }
     // The Chat page's two switches on a conversation: Auto (approve tools
     // without asking) and Lockdown (sandbox). The hub flips the row and the
     // live session; the mock remembers the flip and answers the way GET
@@ -1833,7 +1896,7 @@ async function handle(req, res) {
           "on must be true or false.",
           "Send on:true or on:false.",
         );
-      const d = await fixture("chat/" + encodeURIComponent(segs[1]));
+      const d = await chatFixture(segs[1]);
       if (d === null)
         return fail(
           res,
@@ -1853,7 +1916,7 @@ async function handle(req, res) {
     // it. The mock ends the turn there: the card goes, the transcript keeps
     // the answer.
     if (segs[0] === "chat" && segs.length === 3 && segs[2] === "approve") {
-      const d = await fixture("chat/" + encodeURIComponent(segs[1]));
+      const d = await chatFixture(segs[1]);
       if (d === null)
         return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
       if (!["allow", "always", "deny"].includes(body.decision))
@@ -1891,7 +1954,7 @@ async function handle(req, res) {
     // turn there: the card goes, the transcript keeps the question (with
     // the pictures of its choices, when it showed any) and the answer.
     if (segs[0] === "chat" && segs.length === 3 && segs[2] === "answer") {
-      const d = await fixture("chat/" + encodeURIComponent(segs[1]));
+      const d = await chatFixture(segs[1]);
       if (d === null)
         return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
       const text = typeof body.text === "string" ? body.text.trim() : "";
@@ -5064,7 +5127,7 @@ async function handle(req, res) {
   if (segs[0] === "mcp") {
     if (segs.length === 1)
       return send(res, 200, {
-        servers: scoped(state.mcp, q.get("project") || ""),
+        servers: scoped(state.mcp, q.get("project") || "").map((x) => ({ ...x, mode: mcpModeOf(x) })),
       });
     if (segs.length === 2 && segs[1] === "options")
       return send(res, 200, state.mcpOptions);
@@ -5185,10 +5248,31 @@ async function handle(req, res) {
       }
     }
   }
+  // Work mode: every Work session with what it made or changed.
+  if (segs[0] === "work" && segs.length === 2 && segs[1] === "files") {
+    const started = Object.values(state.chatNew).filter((x) => modeOfSession(x.conversation) === "work");
+    const seeded = Object.values(state.work.sessions).map((x) => ({ ...x, conversation: chatRow(x.conversation), live: liveNow(x.conversation.id, x.live) }));
+    return send(res, 200, workFilesList([...started, ...seeded]));
+  }
+  // A file of a Work session's folder, or its kept original, as a download.
+  if (segs[0] === "chat" && segs.length === 3 && segs[2] === "file") {
+    const d = workDetail(segs[1]);
+    if (!d) return workMissing(res, segs[1]);
+    if (REMOTE) return fail(res, ...DOWNLOAD_REMOTE);
+    const f = fileBody(d.files, q.get("path"), ["1", "true", "yes"].includes(q.get("original") || ""));
+    if (Array.isArray(f)) return fail(res, ...f);
+    res.writeHead(200, {
+      "content-type": f.type,
+      "content-disposition": 'attachment; filename="' + f.name.replace(/[^\w.\- ]/g, "_") + '"',
+      "cache-control": "no-store",
+      "access-control-allow-origin": "*",
+    });
+    return res.end(f.body);
+  }
   // A conversation started in this mock run answers from memory.
   if (segs[0] === "chat" && segs.length === 2 && state.chatNew[segs[1]])
     return send(res, 200, state.chatNew[segs[1]]);
-  const d = await fixture(segs.map(encodeURIComponent).join("/"));
+  const d = (segs[0] === "chat" && segs.length === 2 && state.work.sessions[segs[1]]) || (await fixture(segs.map(encodeURIComponent).join("/")));
   if (d === null)
     return fail(
       res,
@@ -5210,12 +5294,15 @@ async function handle(req, res) {
   }
   if (segs[0] === "chat" && segs.length === 1 && Array.isArray(d.conversations)) {
     // TASK-206: the default list, or one page of closed/archived sessions.
-    const paged = chatList(
-      [...Object.values(state.chatNew).map((x) => x.conversation), ...d.conversations.map(chatRow)],
-      d.tasks ?? [],
-      q,
-      now(),
-    );
+    // `mode=work|code` lists that mode's sessions only (and counts them);
+    // Work has no tasks. Without it the list is every session, as before.
+    const mode = q.get("mode") || "";
+    const all = [
+      ...Object.values(state.chatNew).map((x) => x.conversation),
+      ...Object.values(state.work.sessions).map((x) => chatRow({ ...x.conversation, live: x.live })),
+      ...d.conversations.map(chatRow),
+    ];
+    const paged = chatList(sessionsOfMode(all, mode), mode === "work" ? [] : (d.tasks ?? []), q, now());
     return send(res, paged.status, paged.body);
   }
   // TASK-206: a board thread's latest 50 posts, `before=<date>~<id>` back.
@@ -5273,6 +5360,23 @@ function liveNow(id, live) {
     out = { ...out, status: "idle", pending: null, version: (out.version || 0) + 1 };
   if (REMOTE && out.pending) out = { ...out, pending: remotePending(out.pending) };
   return out;
+}
+
+// A session's whole answer, from the fixtures or - a Work session - from memory.
+async function chatFixture(id) {
+  return state.work.sessions[id] ?? (await fixture("chat/" + encodeURIComponent(id)));
+}
+
+// A Work session by id: one of the seeded ones, or one this run started.
+function workDetail(id) {
+  const d = state.work.sessions[id] ?? state.chatNew[id];
+  return d && d.files && modeOfSession(d.conversation) === "work" ? d : null;
+}
+
+function workMissing(res, id) {
+  return state.chatNew[id] || state.work.sessions[id]
+    ? fail(res, ...notWork(id))
+    : fail(res, 404, "No such conversation", "nothing under " + id + ".", "Pick a session from the list.");
 }
 
 // A conversation row as the lists show it: the owner's flips, then the above.
@@ -5423,6 +5527,9 @@ function mcpRowFrom(body, base, project) {
           )
         : base.env;
   if (has("note")) row.note = str(body.note);
+  // Which kind of work may use the tool: code (the default), work or both.
+  if (has("mode")) row.mode = str(body.mode);
+  else if (!base.id) row.mode = "code";
   if (row.auth === "none") row.secret_ref = "";
   if (row.auth === "oauth")
     row.sign_in = row.sign_in ?? {
@@ -5731,7 +5838,7 @@ function mcpWrite(req, res, segs, q, body) {
       },
       q.get("project") || "",
     );
-    const bad = mcpValidate(row);
+    const bad = mcpValidate(row) ?? mcpModeRefusal(row);
     if (bad) return fail(res, 400, ...bad);
     const dup = state.mcp.find(
       (x) => x.name === row.name && x.project === row.project,
@@ -5784,6 +5891,7 @@ function mcpWrite(req, res, segs, q, body) {
         "secret_ref",
         "env",
         "note",
+        "mode",
       ].includes(k),
     );
     if (!keys.length)
@@ -5792,10 +5900,10 @@ function mcpWrite(req, res, segs, q, body) {
         400,
         "Nothing to update",
         "The patch names no field.",
-        "Send at least one of name, project, transport, command, args, url, auth, auth_header, secret_ref, env, note.",
+        "Send at least one of name, project, transport, command, args, url, auth, auth_header, secret_ref, env, note, mode.",
       );
     const row = mcpRowFrom(body, server, server.project);
-    const bad = mcpValidate(row);
+    const bad = mcpValidate(row) ?? mcpModeRefusal(row);
     if (bad) return fail(res, 400, ...bad);
     const dup = state.mcp.find(
       (x) =>
@@ -5883,6 +5991,17 @@ function mcpWrite(req, res, segs, q, body) {
 }
 
 const CANNED_TOOLS = {
+  excel: [
+    ["create_workbook", "Create a new Excel workbook."],
+    ["read_data_from_excel", "Read the cells of a sheet."],
+    ["write_data_to_excel", "Write rows to a sheet."],
+    ["apply_formula", "Put a formula in a cell."],
+    ["format_range", "Format a range of cells."],
+    ["create_chart", "Add a chart to a sheet."],
+    ["create_pivot_table", "Add a pivot table from a range."],
+  ],
+  markitdown: [["convert_to_markdown", "Read a PDF, Word, Excel or PowerPoint file as text."]],
+  duckdb: [["query", "Run SQL over CSV, Excel and Parquet files."]],
   github: [
     [
       "list_issues",

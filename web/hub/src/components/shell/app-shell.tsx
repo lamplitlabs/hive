@@ -42,6 +42,7 @@ import { openAsk } from "@/components/ask/ask-panel";
 import { COMMONS_HINT, projectLabel, type Org } from "@/lib/api";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
+import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
 import { AwakeTheme } from "./awake";
 import { BottomBar } from "./bottom-bar";
@@ -49,6 +50,7 @@ import { CommandPaletteHost, setPaletteOpen } from "./command-palette";
 import { CrumbsProvider, useCurrentCrumbs } from "./crumbs";
 import { documentTitle } from "./crumbs-state";
 import { holdTitle } from "./hold-title";
+import { ModeSwitch } from "./mode-switch";
 import { NAV_ICON } from "./nav-icons";
 import {
   GET_STARTED_ITEM,
@@ -56,6 +58,7 @@ import {
   MORE_GROUPS,
   PRIMARY_ITEMS,
   shortcutWords,
+  WORK_ITEMS,
   type NavItem,
 } from "./nav-items";
 import { OwnerNotifier } from "./owner-notifier";
@@ -144,14 +147,30 @@ function SidebarHeader() {
 
 // ----- New -----------------------------------------------------------------
 
-// The one ink button: start a session, give a task, add a project.
+// The one ink button: start a session, give a task, add a project. In Work
+// there are no tasks and no projects, so it starts a session and that is all.
 function NewMenu({ onAddProject }: { onAddProject: () => void }) {
   const [task, setTask] = useState(false);
   const pathname = usePathname();
   const params = useSearchParams();
+  const [mode] = useMode();
   const project = pathname.startsWith("/project")
     ? params.get("slug") || undefined
     : undefined;
+  if (mode === "work")
+    return (
+      <RailTip label="New session" hint="Ask an agent to work on your files">
+        <Button
+          asChild
+          className="h-9 w-full justify-start gap-2 px-3 collapsed:w-9 collapsed:justify-center collapsed:px-0"
+        >
+          <Link href={hrefs.conversations()} aria-label="New session">
+            <PlusIcon aria-hidden className="size-4" strokeWidth={2.25} />
+            <span className="collapsed:sr-only">New</span>
+          </Link>
+        </Button>
+      </RailTip>
+    );
   return (
     <>
       <DropdownMenu>
@@ -346,7 +365,40 @@ function NavLink({
 // choice; on the rail it is a menu. Get started joins Sessions and Tasks
 // while the machine is being set up, and is the last row of More afterwards
 // (and while the setup is still being read, so the rows do not jump).
+//
+// In Work the sidebar is three pages and nothing else: Sessions, Files and
+// Tools (WORK_ITEMS). Both navigations are in the first markup and CSS shows
+// the one <html data-mode> names, so a reload in Work never paints Code's
+// rows for a frame; once the mode is read the other one is not rendered.
 function NavGroups({
+  pathname,
+  projects,
+}: {
+  pathname: string;
+  projects: React.ReactNode;
+}) {
+  const [mode] = useMode();
+  return (
+    <>
+      <nav aria-label="Your work" className="in-code:hidden">
+        <ul className="grid gap-0.5">
+          {WORK_ITEMS.map((n) => (
+            <li key={n.href}>
+              <NavLink item={n} active={n.match(pathname)} />
+            </li>
+          ))}
+        </ul>
+      </nav>
+      {mode === "code" ? (
+        <div className="contents in-work:hidden">
+          <CodeNav pathname={pathname} projects={projects} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function CodeNav({
   pathname,
   projects,
 }: {
@@ -720,6 +772,10 @@ function Sidebar({ pathname }: { pathname: string }) {
       className="fixed inset-y-0 left-0 z-40 hidden w-[264px] flex-col border-r border-sidebar-border bg-sidebar pt-[env(safe-area-inset-top)] transition-[width] duration-200 ease-out-soft motion-reduce:transition-none lg:flex collapsed:w-16"
     >
       <SidebarHeader />
+      {/* Code | Work, for the whole console: what the pages below are about. */}
+      <Suspense fallback={<div className="mx-3 mb-3 h-9 rounded-lg bg-muted collapsed:mx-auto collapsed:h-[76px] collapsed:w-10" />}>
+        <ModeSwitch className="mx-3 mb-3 collapsed:mx-auto" />
+      </Suspense>
       <div className="grid gap-2 px-3 pb-3 collapsed:justify-items-center collapsed:px-2">
         <Suspense
           fallback={

@@ -19,6 +19,7 @@ pub const MCP_DDL: &[&str] = &[
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'code',  -- which work may use it: code (a project's agents), work (desk work on the owner's files), both
   UNIQUE(project, name)
 );"####,
     r####"CREATE TABLE IF NOT EXISTS skills (
@@ -43,4 +44,12 @@ pub const SKILL_COLUMNS: &[crate::Column] = &[crate::Column {
     table: r####"skills"####,
     name: r####"origin"####,
     ddl: r####"TEXT NOT NULL DEFAULT ''"####,
+}];
+
+/// Columns added after the MCP registry shipped; `ensure_records` adds each
+/// one that is missing. `mode`: which kind of work may use a server.
+pub const MCP_COLUMNS: &[crate::Column] = &[crate::Column {
+    table: r####"mcp_servers"####,
+    name: r####"mode"####,
+    ddl: r####"TEXT NOT NULL DEFAULT 'code'"####,
 }];

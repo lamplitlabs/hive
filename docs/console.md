@@ -30,6 +30,96 @@ under [Insights](#insights). There is no Home page and no For you page any
 more (TASK-129): what they held that still needs a person sits on Sessions,
 described under [What Sessions shows first](#what-sessions-shows-first).
 
+## Code and Work
+
+The console has two modes, and the switch at the top of the sidebar
+(**Code** | **Work**; on a phone under **More**) picks one. The choice is
+this browser's and is kept, so a reload opens in the mode you left; a tiny
+script sets it before the first paint. The search box has **Switch to
+Work** and **Switch to Code**.
+
+- **Code** is every page this document describes: agents build and fix
+  your software projects, on branches, and the work arrives as pull
+  requests.
+- **Work** is desk work on your own files: a spreadsheet, a document, a
+  folder of scans. Its sidebar has three pages, **Sessions**, **Files**
+  and **Tools**, and **Settings** in the owner's row.
+
+Flipping the switch keeps you on a page both modes have (Sessions' own
+list, Tools, Settings) and leads to Sessions from one the new mode does
+not have, or from an open session, which belongs to one mode. Opening a
+session by its address flips the console to that session's mode. Code
+keeps running while you are in Work: the bell still counts what waits for
+you and says "in Code", and **See all** leads back there; the foot of the
+sidebar leaves out the runner's line, which Work does not need, and keeps
+the provider's.
+
+**Sessions in Work** opens on a box that asks what you need done, with a
+folder in the place Code keeps the project. **Pick a folder** opens the
+folder browser on the machine Hive runs on; with none picked the session
+gets an empty folder of its own under the Hive home. The chip beside it
+names the Work tools the session will have, and **Options** holds the
+model, the reasoning effort, **Approve tools automatically** and
+**Lockdown (sandbox)**. Under the box are four starters that put a whole
+request in it. The list under that holds Work sessions only; Code's list
+holds Code's. The hard stops, the background sessions and the task board
+are Code's and do not show.
+
+**A Work session** reads like any session, with three differences. Its
+header says **Work session** and names the folder. The panel beside the
+transcript has a **Files** tab in the place of **Changes**: every file
+the session made, changed or removed in its folder, newest first, each
+marked **New**, **Changed** or **Removed**, with **Open** (the file's own
+program on the machine Hive runs on), **Show in folder**, **Download**
+and, for a file that was there before, **Put back**. And nothing is
+delivered: there is no branch, no review and no pull request.
+
+**Put back** asks first, then copies the file as it was when the session
+started back into the folder and notes it in the transcript. Hive keeps
+those originals itself: when a Work session starts in a folder you
+picked, it copies the folder (a copy-on-write clone where the file system
+has them, so it takes no room until a file changes) and writes a list of
+every file's size and time. A folder of more than 2 GB or 20,000 files
+gets the list and no copy; the agent is then told to keep its own copy of
+each file before it changes one, and the page says that files cannot be
+put back from there. A folder that was moved, renamed or sits on a disk
+that is not connected lists nothing and says so, so a missing folder
+never reads as a session that removed every file.
+
+**Files** lists what every Work session made and changed, session by
+session, with each session's folder, its state and **Open folder**, the
+same rows and buttons, and the files an agent left outside the folder for
+you under **Left for you to look at**. A box filters by file, folder or
+session.
+
+**Tools** is the Connections page for Work: the MCP servers a Work
+session may call, each marked **Used in Work**, and under **More tools
+for your files** the ones Hive can add in one click: **Excel**, **Read
+documents (MarkItDown)** and **Data files (DuckDB)**. All three run on
+this machine with `uvx` and need no sign-in. A server's **Used in**
+(Code, Work or Both) is on its form; a Work tool belongs to no project.
+Skills and issue trackers are Code's and are not listed.
+
+[Do desk work on your files](how-to/work-mode.md) walks through all of
+it, with pictures.
+
+The API under it: `POST /api/v1/chat` takes `mode` (`code`, the default,
+or `work`) and, for Work, `folder`; a project with `mode: work` and a
+folder without it are refused, and so is a folder named by a console
+that is not on the machine itself. `GET /api/v1/chat?mode=work|code`
+lists one mode's sessions (`tasks` is empty for Work and `done_total`
+counts that mode). A Work session's answer carries `files`: `folder`,
+`own`, `originals` (`kept`, `too big` or `none`), `truncated`, `missing`
+and `changed` (`path`, `state`, `size`, `at`, `original`).
+`GET /api/v1/chat/<id>/file?path=REL[&original=1]` downloads one file of
+the folder or its kept original, never rendered by the console's origin;
+`POST /api/v1/chat/<id>/restore {path}` puts one back and answers the
+files as they stand; `POST /api/v1/chat/<id>/open {path, reveal?}` opens
+a file or the folder on the machine, and only shows a file that could
+run. `GET /api/v1/work/files` is the Files page. A request that came
+through a team front gets the names of the changed files and nothing
+else: no bytes, no put back, nothing opened.
+
 ## Starting the console
 
 ```bash

@@ -7,10 +7,17 @@
 // new owner meets two pages, not eleven. Get started (GET_STARTED_ITEM) is
 // in no group: it sits with Sessions and Tasks while the machine is being
 // set up and at the foot of More afterwards.
+//
+// That is Code mode. In Work mode (lib/mode.ts) the sidebar is WORK_ITEMS
+// alone - Sessions, Files, Tools - with no projects and no More: one agent
+// works on a person's files, so there is no fleet to look at.
+
+import type { Mode } from "../../lib/mode";
 
 export type NavIcon =
   | "sessions"
   | "tasks"
+  | "files"
   | "records"
   | "reports"
   | "votes"
@@ -36,13 +43,14 @@ export type NavItem = {
 export type NavGroup = { label: string | null; items: NavItem[] };
 
 const under = (prefix: string) => (p: string) => p === prefix || p.startsWith(prefix + "/") || p.startsWith(prefix + "?");
+const onSessions = (p: string) => p === "/" || p === "" || under("/chat")(p);
 
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: null,
     items: [
       // The console opens on Sessions ("/" forwards there; TASK-129 removed Home and For you).
-      { href: "/chat/", label: "Sessions", hint: "Ask an agent to work, watch it, answer what only you can decide", icon: "sessions", shortcut: "S", match: (p) => p === "/" || p === "" || under("/chat")(p) },
+      { href: "/chat/", label: "Sessions", hint: "Ask an agent to work, watch it, answer what only you can decide", icon: "sessions", shortcut: "S", match: onSessions },
       { href: "/tasks/", label: "Tasks", hint: "The work you gave your agents", icon: "tasks", shortcut: "T", match: under("/tasks") },
     ],
   },
@@ -80,12 +88,45 @@ export const GET_STARTED_ITEM: NavItem = { href: "/get-started/", label: "Get st
 
 export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
+// Work mode's whole sidebar. Sessions and Tools are the pages Code calls
+// Sessions and Connections, showing Work's side of them; Files is Work's own.
+export const FILES_ITEM: NavItem = { href: "/files/", label: "Files", hint: "What your sessions made and changed, file by file", icon: "files", match: under("/files") };
+export const WORK_ITEMS: NavItem[] = [
+  { href: "/chat/", label: "Sessions", hint: "Ask an agent to work on your files, watch it, answer what only you can decide", icon: "sessions", shortcut: "S", match: onSessions },
+  FILES_ITEM,
+  { href: "/connections/", label: "Tools", hint: "What an agent may use on your files: Excel, reading documents, data files", icon: "connections", match: under("/connections") },
+];
+
 // The first group's pages make the phone's bottom bar; the rest go under More.
 export const PRIMARY_ITEMS: NavItem[] = NAV_GROUPS[0].items;
 export const MORE_GROUPS: NavGroup[] = NAV_GROUPS.slice(1);
 
 export function activeItem(pathname: string, items: NavItem[] = [...NAV_ITEMS, SETTINGS_ITEM, GET_STARTED_ITEM]): NavItem | undefined {
   return items.find((n) => n.match(pathname));
+}
+
+// The pages a mode's sidebar and phone bar lead with.
+export function primaryItems(mode: Mode): NavItem[] {
+  return mode === "work" ? WORK_ITEMS : PRIMARY_ITEMS;
+}
+
+// The groups under More: none in Work.
+export function moreGroups(mode: Mode): NavGroup[] {
+  return mode === "work" ? [] : MORE_GROUPS;
+}
+
+// Every page a mode can name, the mode's own words first: the top bar and
+// the browser tab call /connections/ "Tools" in Work and "Connections" in
+// Code. The other mode's pages follow, so a page opened by its address
+// (Files in Code, Tasks in Work) still has its name.
+export function pagesFor(mode: Mode): NavItem[] {
+  const code = [...NAV_ITEMS, SETTINGS_ITEM, GET_STARTED_ITEM, FILES_ITEM];
+  return mode === "work" ? [...WORK_ITEMS, ...code] : code;
+}
+
+// The page that is lit in a mode's navigation.
+export function activeIn(mode: Mode, pathname: string): NavItem | undefined {
+  return activeItem(pathname, pagesFor(mode));
 }
 
 // "G then H": what a tooltip says under the item's name.

@@ -7,11 +7,12 @@ import { test } from "node:test";
 register("../project/tsx-test-loader.mjs", import.meta.url);
 
 const { backHref, defaultCrumbs: derive, documentTitle, normalizePath, phoneTitle, titleToRestore } = await import("./crumbs-state.ts");
-const { GET_STARTED_ITEM, NAV_ITEMS, SETTINGS_ITEM } = await import("./nav-items.ts");
+const { NAV_ITEMS, pagesFor } = await import("./nav-items.ts");
 
-// The pages crumbs.tsx hands in (its PAGES).
-const pages = [...NAV_ITEMS, SETTINGS_ITEM, GET_STARTED_ITEM];
-const defaultCrumbs = (path, search, projects = []) => derive(path, search, projects, pages);
+// The pages crumbs.tsx hands in (its PAGES): the console's mode names them.
+const pagesOf = (mode) => pagesFor(mode).map((i) => ({ href: i.href, label: i.label }));
+const defaultCrumbs = (path, search, projects = []) => derive(path, search, projects, pagesOf("code"));
+const workCrumbs = (path, search) => derive(path, search, [], pagesOf("work"));
 
 const q = (s = "") => new URLSearchParams(s);
 const projects = [{ slug: "demo-app", name: "Demo App" }, { slug: "plain" }];
@@ -113,6 +114,15 @@ test("every page the console exports has crumbs other than the 404 page", async 
     const search = route === "/project/" ? q("slug=demo-app") : q();
     assert.notDeepEqual(defaultCrumbs(route, search, projects), [{ label: "Page not found" }], route + " has no default crumbs");
   }
+});
+
+test("a page is named by the console's mode: Connections is Tools in Work", () => {
+  assert.deepEqual(defaultCrumbs("/connections/", q()), [{ label: "Connections", href: "/connections/" }]);
+  assert.deepEqual(workCrumbs("/connections/", q()), [{ label: "Tools", href: "/connections/" }]);
+  assert.deepEqual(workCrumbs("/files/", q()), [{ label: "Files", href: "/files/" }]);
+  assert.deepEqual(defaultCrumbs("/files/", q()), [{ label: "Files", href: "/files/" }], "Files names itself in Code too, where nothing links it");
+  assert.deepEqual(workCrumbs("/chat/", q("id=chat-1")), [{ label: "Sessions", href: "/chat/" }, { label: "Session" }]);
+  assert.deepEqual(workCrumbs("/tasks/", q()), [{ label: "Tasks", href: "/tasks/" }], "a Code page opened in Work keeps its name");
 });
 
 test("the old For you address shows Sessions, where it forwards", () => {

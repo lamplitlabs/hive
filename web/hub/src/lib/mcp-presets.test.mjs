@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_PRESETS, formFromPreset, presetAccess, presetFromSuggestion, toolChoices } from "./mcp-presets.ts";
+import { MCP_PRESETS, WORK_PRESETS_NEED, WORK_PRESETS_NEED_LINK, formFromPreset, presetAccess, presetFromSuggestion, presetsFor, toolChoices } from "./mcp-presets.ts";
 
 const suggestion = (over = {}) => ({
   project: "demo-app",
@@ -49,6 +49,7 @@ test("presetFromSuggestion keeps the suggestion's details, why and project", () 
     auth_header: "",
     secret: "",
     shared: false,
+    mode: "code",
     why: "demo-app ships @sentry/node",
     project: "demo-app",
   });
@@ -65,8 +66,9 @@ test("toolChoices puts suggestions first, once per name, and drops what they ove
     ["custom-db", "Custom DB"],
   ]);
   assert.ok(!popular.some((p) => p.name === "sentry"), "the suggestion wins over the sentry preset");
-  assert.equal(popular.length, MCP_PRESETS.length - 1);
-  assert.deepEqual(popular.map((p) => p.name), MCP_PRESETS.filter((p) => p.name !== "sentry").map((p) => p.name));
+  const code = presetsFor("code");
+  assert.equal(popular.length, code.length - 1);
+  assert.deepEqual(popular.map((p) => p.name), code.filter((p) => p.name !== "sentry").map((p) => p.name));
 });
 
 test("toolChoices leaves out every name already connected", () => {
@@ -74,13 +76,55 @@ test("toolChoices leaves out every name already connected", () => {
   assert.deepEqual(suggested.map((p) => p.name), ["custom-db"]);
   const names = popular.map((p) => p.name);
   for (const gone of ["sentry", "github", "playwright"]) assert.ok(!names.includes(gone), gone);
-  assert.equal(names.length, MCP_PRESETS.length - 3);
+  assert.equal(names.length, presetsFor("code").length - 3);
 });
 
-test("toolChoices with nothing suggested or taken offers every preset", () => {
+test("toolChoices with nothing suggested or taken offers every preset of the mode", () => {
   const { suggested, popular } = toolChoices([], []);
   assert.deepEqual(suggested, []);
-  assert.deepEqual(popular, MCP_PRESETS);
+  assert.deepEqual(popular, presetsFor("code"));
+  assert.ok(popular.length > 10 && popular.every((p) => p.mode === "code"));
+});
+
+test("every preset is for Code or for Work, and each mode is offered its own", () => {
+  for (const p of MCP_PRESETS) assert.ok(["code", "work", "both"].includes(p.mode), p.name);
+  assert.equal(presetsFor("code").length + presetsFor("work").length, MCP_PRESETS.length);
+  assert.ok(presetsFor("code").some((p) => p.name === "github"));
+  assert.ok(!presetsFor("code").some((p) => p.mode === "work"));
+  assert.ok(!presetsFor("work").some((p) => p.mode === "code"));
+});
+
+test("the Work presets are the ones proved on a Mac, each started with uvx and needing no sign-in", () => {
+  const work = presetsFor("work");
+  assert.deepEqual(work.map((p) => p.name), ["excel", "markitdown", "duckdb"]);
+  for (const p of work) {
+    assert.equal(p.transport, "stdio", p.name);
+    assert.equal(p.command, "uvx", p.name);
+    assert.equal(p.auth, "none", p.name);
+    assert.equal(p.secret, "", p.name);
+    assert.equal(p.shared, true, p.name);
+    assert.equal(presetAccess(p), "Runs here, no sign-in");
+  }
+  assert.deepEqual(work[0].args, ["excel-mcp-server", "stdio"]);
+  assert.deepEqual(work[1].args, ["markitdown-mcp"]);
+  assert.deepEqual(work[2].args, ["mcp-server-motherduck", "--db-path", ":memory:", "--read-write"]);
+  assert.match(WORK_PRESETS_NEED, /uvx/);
+  assert.equal(WORK_PRESETS_NEED_LINK, "https://docs.astral.sh/uv/");
+});
+
+test("in Work nothing is suggested by a project and a connected tool drops out", () => {
+  const { suggested, popular } = toolChoices([suggestion()], ["excel"], "work");
+  assert.deepEqual(suggested, []);
+  assert.deepEqual(popular.map((p) => p.name), ["markitdown", "duckdb"]);
+});
+
+test("a Work preset starts a form for Work with no project", () => {
+  const excel = presetsFor("work")[0];
+  const f = formFromPreset(excel, "demo-app");
+  assert.equal(f.mode, "work");
+  assert.equal(f.project, "");
+  assert.equal(f.command, "uvx");
+  assert.equal(f.args, "excel-mcp-server\nstdio");
 });
 
 test("presetAccess says how a preset signs in", () => {
@@ -96,6 +140,7 @@ test("formFromPreset starts the details step with the preset's server", () => {
   assert.deepEqual(formFromPreset(playwright, "demo-app"), {
     name: "playwright",
     project: "",
+    mode: "code",
     transport: "stdio",
     command: "npx",
     args: "-y\n@playwright/mcp@latest",

@@ -1535,6 +1535,8 @@ export interface ToolkitCatalogTool {
   transport: string;
   auth: string;
   shared: boolean;
+  // Which kind of work the tool is for; absent (an older hub) is code.
+  mode?: McpMode;
 }
 
 export interface ToolkitCatalogSkill {
@@ -2120,6 +2122,88 @@ export interface Conversation {
   // The pull request opened for this conversation or from its branch, and
   // where its review stands; null while there is none.
   pr?: PrState | null;
+  // Code (an agent on a software project) or Work (an agent on a person's
+  // files); absent from hubs older than Work mode, where every session is Code.
+  mode?: SessionMode;
+  // The folder the owner picked for a Work session; "" when none was picked
+  // (the session then works in a folder of its own) and for a Code session.
+  folder?: string;
+}
+
+export type SessionMode = "code" | "work";
+
+// What a Work session made or changed in its folder (GET chat/{id} `files`,
+// and per session in GET work/files). A Work session has no branch, no pull
+// request and no diff: this list is what the owner reviews.
+export type WorkFileState = "added" | "changed" | "removed";
+
+export interface WorkFile {
+  // Relative to the session's folder.
+  path: string;
+  state: WorkFileState | string;
+  size: number;
+  // RFC 3339; "" for a removed file.
+  at: string;
+  // Whether Hive holds the file as it was, so it can be put back.
+  original: boolean;
+}
+
+// "kept": Hive holds a copy of the folder as it was when the session
+// started. "too big": it could not, and the agent keeps its own copies of
+// what it changes. "none": nothing to keep (a folder of the session's own).
+export type WorkOriginals = "kept" | "too big" | "none";
+
+export interface WorkFiles {
+  folder: string;
+  // No folder was picked: the session works in a folder of its own.
+  own: boolean;
+  originals: WorkOriginals | string;
+  // The list was cut: the folder holds more changes than are listed.
+  truncated: boolean;
+  // The folder is not there any more (moved, renamed, a disk that is not
+  // connected): `changed` is then empty on purpose, and nothing in it can
+  // be opened or put back. Absent on an older hub: the folder is there.
+  missing?: boolean;
+  changed: WorkFile[];
+}
+
+// A file the agent left for the owner beside a Work session (GET work/files).
+export interface WorkArtifact {
+  name: string;
+  size: number;
+  at: string;
+}
+
+export interface WorkFilesSession extends WorkFiles {
+  id: string;
+  title: string;
+  status: ConversationStatus | string;
+  last_at: string;
+  artifacts: WorkArtifact[];
+}
+
+// GET work/files: the Work sessions, newest first, with what each made or changed.
+export interface WorkFilesResponse {
+  sessions: WorkFilesSession[];
+}
+
+// GET chat/{id}/file?path=REL: a file of a Work session's folder, as a
+// download; `original` asks for the copy kept from before the session.
+export function chatFileHref(id: string, path: string, original = false): string {
+  return apiHref("chat/" + enc(id) + "/file" + query({ path, original: original ? 1 : undefined }));
+}
+
+// Asks the hub for a download before the browser takes it. A refusal (the
+// console is on another machine, the file or the folder is gone) is thrown
+// in the hub's own words, where the browser would have saved the refusal
+// as the file; a file is left unread for the browser to fetch.
+export async function downloadable(href: string): Promise<void> {
+  const r = await fetch(href, { cache: "no-store" });
+  if (r.ok) {
+    void r.body?.cancel().catch(() => {});
+    return;
+  }
+  await readJson(r);
 }
 
 // A pull request Hive opened on the project's forge and where its review
@@ -2372,7 +2456,11 @@ export interface ChatShowResponse {
   steps: HarnessStep[];
   after: number;
   artifacts: ChatArtifact[];
+  // Null for a Work session: it has no branch, no pull request, no diff.
   changes: ChatChanges | null;
+  // What a Work session made or changed in its folder; null for a Code
+  // session and absent from hubs older than Work mode.
+  files?: WorkFiles | null;
   // The title of `conversation.parent`; empty for a top-level conversation.
   parent_title: string;
   // This conversation's sub-conversations, put-away ones included, each
@@ -2386,6 +2474,11 @@ export interface ChatCreateInput {
   references?: string[];
   title?: string;
   project?: string;
+  // "work" starts a Work session: no project, and `folder` (an absolute
+  // path) names the folder it works in; without one it gets a folder of its
+  // own. Absent or "code" is a Code session, as before.
+  mode?: SessionMode;
+  folder?: string;
   auto_approve?: boolean;
   // Start in lockdown (sandbox) mode: the agent works with every outside
   // thing blocked.
@@ -4034,11 +4127,15 @@ export type McpTransport = "stdio" | "http" | "sse";
 export type McpAuth =
   "none" | "bearer" | "basic" | "header" | "query" | "env" | "oauth";
 export type McpStatus = "enabled" | "disabled";
+// Which kind of work may use a tool: Code sessions and the fleet's jobs get
+// code and both; Work sessions get work and both. Absent (an older hub) is code.
+export type McpMode = "code" | "work" | "both";
 
 export interface McpServer {
   id: string;
   name: string;
-  project: string; // "" = every project
+  project: string; // "" = every project (always "" for a Work tool)
+  mode?: McpMode;
   transport: McpTransport;
   command: string;
   args: string[];
@@ -4134,11 +4231,14 @@ export interface McpOptions {
   transports: McpTransport[];
   auths: McpAuthOption[];
   cred_shapes: string;
+  // Absent from hubs older than Work mode.
+  modes?: { name: McpMode; explain: string }[];
 }
 
 export interface McpServerInput {
   name: string;
   project?: string;
+  mode?: McpMode;
   transport: McpTransport;
   command?: string;
   args?: string[];
@@ -5036,6 +5136,20 @@ export const writes = {
   // Conversations: the chat window's writes, each answering with the row and its live state.
   chatCreate: (input: ChatCreateInput) =>
     post<{ conversation: Conversation }>("chat", input),
+  // A Work session's files: put a kept original back over the file (the
+  // answer is the session's list again), and open a file, or the folder
+  // with path "", with its app on the machine Hive runs on (`reveal` shows
+  // it in its folder instead). The hub refuses `open` when the console is not
+  // on that machine.
+  chatRestore: (id: string, path: string) =>
+    post<{ files: WorkFiles }>("chat/" + enc(id) + "/restore", { path }),
+  chatOpen: (id: string, path: string, reveal = false) =>
+    // `revealed`: the hub showed the file in its folder instead of opening it
+    // (it opens documents only, never a file that could run as a program).
+    post<{ ok: boolean; revealed?: boolean }>(
+      "chat/" + enc(id) + "/open",
+      reveal ? { path, reveal: true } : { path },
+    ),
   chatSend: (id: string, text: string, attachments: string[] = []) =>
     post<{ conversation: Conversation }>(
       "chat/" + enc(id) + "/message",

@@ -112,6 +112,12 @@ a chapter, live. You steer by typing into it. Your own work is leased
 before the fleet's. A **session** is the other way to work: a conversation
 with one agent, in a worktree of its own on a `hive/chat-<id>` branch.
 
+All of that is **Code**, one of the console's two modes. In **Work** a
+session does desk work on your own files instead: no project, no branch
+and no pull request, a folder you pick, tools for spreadsheets and
+documents, and a copy of the folder as it was so a file can be put back
+([Do desk work on your files](how-to/work-mode.md)).
+
 A job that fails is not dropped: a failure of the moment runs again after
 a growing pause, a failure of the work becomes one corrected job, a
 failure only another path can clear (a missing login, a hard stop) is held

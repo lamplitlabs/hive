@@ -75,6 +75,8 @@ export const SESSION_STATE_WORD: Record<SessionState, string> = {
 // Where the dismissal lives; `storage` is injectable so tests (and a hub
 // rendered without a window) need no localStorage.
 export const TIP_KEY = "hive.hub.tip.new-session";
+// Work mode's tip has its own flag: its words are other words.
+export const WORK_TIP_KEY = "hive.hub.tip.work-session";
 
 export interface TipStorage {
   getItem(key: string): string | null;
@@ -90,21 +92,21 @@ function tipStorage(storage?: TipStorage | null): TipStorage | null {
   }
 }
 
-export function tipDismissed(storage?: TipStorage | null): boolean {
+export function tipDismissed(storage?: TipStorage | null, key: string = TIP_KEY): boolean {
   const s = tipStorage(storage);
   if (!s) return false;
   try {
-    return s.getItem(TIP_KEY) === "1";
+    return s.getItem(key) === "1";
   } catch {
     return false;
   }
 }
 
-export function dismissTip(storage?: TipStorage | null): void {
+export function dismissTip(storage?: TipStorage | null, key: string = TIP_KEY): void {
   const s = tipStorage(storage);
   if (!s) return;
   try {
-    s.setItem(TIP_KEY, "1");
+    s.setItem(key, "1");
   } catch {
     // Private mode or a full store: the tip comes back next time, no harm.
   }

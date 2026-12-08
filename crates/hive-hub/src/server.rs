@@ -45,6 +45,27 @@ pub struct Handler {
     pub(crate) pairer: crate::machines::Pairer,
     /// The microphone's speech model in memory and the setup fetching it.
     pub(crate) voice: crate::voice::Voice,
+    /// How a file of a work session is opened on this machine: the
+    /// program and its arguments. Tests replace it, and a handler built
+    /// under test refuses until they do, so no test opens anything on the
+    /// screen of the machine it runs on.
+    pub(crate) opener: Opener,
+}
+
+/// Starts a program with its arguments without waiting for it.
+pub(crate) type Opener = Arc<dyn Fn(&str, &[String]) -> Result<(), String> + Send + Sync>;
+
+fn default_opener() -> Opener {
+    #[cfg(test)]
+    {
+        Arc::new(|program: &str, _: &[String]| {
+            Err(format!("a test did not replace the opener ({program})"))
+        })
+    }
+    #[cfg(not(test))]
+    {
+        Arc::new(crate::work::start_program)
+    }
 }
 
 /// Where the console's files are served from: the embedded static export, or
@@ -359,6 +380,7 @@ pub fn new_handler(
         pairings: crate::machines::Pairings::default(),
         pairer: crate::machines::real_pairer(),
         voice: crate::voice::Voice::default(),
+        opener: default_opener(),
     }
 }
 
@@ -781,6 +803,7 @@ impl Handler {
             pairings: self.pairings.clone(),
             pairer: self.pairer.clone(),
             voice: self.voice.clone(),
+            opener: self.opener.clone(),
         }
     }
 }

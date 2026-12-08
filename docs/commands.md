@@ -273,10 +273,10 @@ MCP servers agents can call: add, list, show, update, enable, disable, login, lo
 ```text
 hive mcp  MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read
 
-Usage: hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--note TEXT]
+Usage: hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--mode code|work|both] [--note TEXT]
 hive mcp list [--project P] [--json]
 hive mcp show N|MCP-NNN [--json]
-hive mcp update N|MCP-NNN [--name N] [--transport T] [--command CMD] [--arg A]... [--url U] [--auth A] [--auth-header NAME] [--secret REF] [--env K=V]... [--note TEXT] [--project P]
+hive mcp update N|MCP-NNN [--name N] [--transport T] [--command CMD] [--arg A]... [--url U] [--auth A] [--auth-header NAME] [--secret REF] [--env K=V]... [--note TEXT] [--project P] [--mode code|work|both]
 hive mcp enable|disable N|MCP-NNN
 hive mcp login N [--client-id ID [--client-secret REF]] [--flow code|device] [--scope S] [--redirect-port N] [--no-browser] [--json]   (auth oauth: sign in once, in a browser or with a code)
 hive mcp logout N [--json]               (auth oauth: revoke and forget the tokens)
@@ -291,6 +291,8 @@ The secret is a hive_cred reference, never the value: op://VAULT/ITEM/FIELD, key
 auth oauth (http, sse) takes no secret: hive mcp login N finds the server's authorization server, registers Hive as a client when the server allows it, signs in through your browser (OAuth 2.1, PKCE) and keeps the tokens in ~/.hive/secrets/mcp-oauth/, refreshing them itself. A provider that registers no clients (GitHub) signs in through a public client Hive carries - the GitHub CLI's app, the one github-models uses - with the device flow: Hive shows a code to type on github.com, where the page asks you to authorize GitHub CLI; nothing to register. --client-id and --client-secret are for a client you registered with the provider by hand instead; --redirect-port fixes the loopback port such a client was registered with. When the provider offers the device flow (RFC 8628) your client needs no secret and no port (--flow device, the default for such a client). The hub's Connections page runs the same sign-in from the browser.
 
 A server is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A project's own server replaces a shared one with the same name.
+
+--mode says which kind of work may use the server: code (the default) is a project's agents, the fleet's jobs and code sessions; work is desk work on your files (spreadsheets, documents, slides, mail) in work sessions, and belongs to no project; both is either. list shows a work server with `work` under PROJECT and one for both with `* +work`.
 
 Flags:
   -arg argument
@@ -311,6 +313,8 @@ Flags:
         stdio: K=V for the command's environment; V may be a hive_cred reference; repeat for more (update: --env '' clears them)
   -flow code
         login: code (a browser redirect) or `device` (a code typed on the provider's page; needs --client-id or a built-in client) (default: device when the client is yours or built in and the server offers it, else code)
+  -mode string
+        which work may use the server: code (default; a project's agents), work (desk work on your files, in work sessions) or both (add, update)
   -name string
         the server's name, a slug (add, update)
   -no-browser
@@ -599,6 +603,7 @@ hive toolkit  the tools (MCP servers) and skills a project's shape asks for and 
 
 Usage: hive toolkit [show] [--project SLUG] [--all] [--json]
 hive toolkit add tool|skill NAME --project SLUG
+hive toolkit add tool NAME                 (a tool for desk work: excel, markitdown, duckdb; work sessions get it, no project does)
 hive toolkit draft NAME --project SLUG      (prints the skill body hive would add)
 
 A suggestion comes from what the checkout shows: its remote, manifests, lockfiles and folders, and what is already registered. Without --project every active project is read. The daemon asks the owner about one suggestion per project at a time (toolkit.suggest_days); a yes registers it, a declined thread rests it.

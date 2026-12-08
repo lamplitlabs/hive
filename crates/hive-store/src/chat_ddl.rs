@@ -27,7 +27,9 @@ pub const CHAT_DDL: &[&str] = &[
   note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line
   parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level
   title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title
-  lockdown INTEGER NOT NULL DEFAULT 0  -- 1 = sandbox: the agent works offline, confined to its worktree
+  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree
+  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files
+  folder TEXT NOT NULL DEFAULT ''      -- work: the folder the owner picked; '' = a folder of the session's own
 );"####,
     r####"CREATE TABLE IF NOT EXISTS conversation_messages (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -64,5 +66,15 @@ pub const CHAT_COLUMNS: &[Column] = &[
         table: r####"conversations"####,
         name: r####"lockdown"####,
         ddl: r####"INTEGER NOT NULL DEFAULT 0"####,
+    },
+    Column {
+        table: r####"conversations"####,
+        name: r####"mode"####,
+        ddl: r####"TEXT NOT NULL DEFAULT 'code'"####,
+    },
+    Column {
+        table: r####"conversations"####,
+        name: r####"folder"####,
+        ddl: r####"TEXT NOT NULL DEFAULT ''"####,
     },
 ];

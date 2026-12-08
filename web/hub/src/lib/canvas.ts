@@ -14,6 +14,7 @@ export type CanvasKind =
   | "browser"
   | "plan"
   | "changes"
+  | "files"
   | "diff"
   | "artifacts"
   | "artifact"
@@ -53,6 +54,8 @@ export const KIND_LABEL: Record<CanvasKind, string> = {
   browser: "Browser",
   plan: "Plan",
   changes: "Changes",
+  // A Work session's side of Changes: the files it made or changed in its folder.
+  files: "Files",
   diff: "All changes",
   artifacts: "Artifacts",
   artifact: "Artifact",

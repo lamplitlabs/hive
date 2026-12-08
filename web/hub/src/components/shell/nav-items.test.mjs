@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GET_STARTED_ITEM, MORE_GROUPS, NAV_GROUPS, NAV_ITEMS, PRIMARY_ITEMS, SETTINGS_ITEM, activeItem, machineName, shortcutWords } from "./nav-items.ts";
+import { FILES_ITEM, GET_STARTED_ITEM, MORE_GROUPS, NAV_GROUPS, NAV_ITEMS, PRIMARY_ITEMS, SETTINGS_ITEM, WORK_ITEMS, activeIn, activeItem, machineName, moreGroups, pagesFor, primaryItems, shortcutWords } from "./nav-items.ts";
 import { GO } from "../../lib/shortcuts.ts";
 
 test("four groups in the spec's order: no label, Knowledge, Projects is rendered live, System", () => {
@@ -73,6 +73,45 @@ test("Get started is a page of its own, in no group", () => {
 test("the phone bar takes the first group and More the rest", () => {
   assert.deepEqual(PRIMARY_ITEMS.map((i) => i.label), ["Sessions", "Tasks"]);
   assert.deepEqual(MORE_GROUPS.map((g) => g.label), ["Knowledge", "System"]);
+});
+
+test("Work's sidebar is Sessions, Files and Tools, with nothing under More", () => {
+  assert.deepEqual(WORK_ITEMS.map((i) => i.label), ["Sessions", "Files", "Tools"]);
+  assert.deepEqual(WORK_ITEMS.map((i) => i.href), ["/chat/", "/files/", "/connections/"]);
+  assert.deepEqual(WORK_ITEMS.map((i) => i.icon), ["sessions", "files", "connections"]);
+  assert.ok(!WORK_ITEMS.some((i) => i.label === "Automations"), "Work automations are a later task");
+  assert.deepEqual(primaryItems("work"), WORK_ITEMS);
+  assert.deepEqual(primaryItems("code"), PRIMARY_ITEMS);
+  assert.deepEqual(moreGroups("work"), []);
+  assert.deepEqual(moreGroups("code"), MORE_GROUPS);
+  for (const i of WORK_ITEMS) {
+    assert.ok(i.hint.length > 10, i.label + " says what it is for");
+    assert.ok(i.match(i.href), i.label + " matches its own href");
+    assert.ok(i.match(i.href.replace(/\/$/, "")), i.label + " matches without the slash");
+    for (const other of WORK_ITEMS) {
+      if (other !== i) assert.ok(!other.match(i.href), other.label + " does not match " + i.href);
+    }
+  }
+  assert.equal(shortcutWords(WORK_ITEMS[0]), "G then S", "the G-chord for Sessions holds in Work");
+});
+
+test("a page is named in its mode's words", () => {
+  assert.equal(activeIn("work", "/connections/")?.label, "Tools");
+  assert.equal(activeIn("code", "/connections/")?.label, "Connections");
+  assert.equal(activeIn("work", "/files/")?.label, "Files");
+  assert.equal(activeIn("code", "/files/")?.label, "Files", "Files opened by its address in Code still has a name");
+  assert.equal(activeIn("code", "/files/"), FILES_ITEM);
+  assert.equal(activeIn("work", "/chat/")?.label, "Sessions");
+  assert.equal(activeIn("work", "/")?.label, "Sessions");
+  assert.equal(activeIn("work", "/tasks/")?.label, "Tasks", "a Code page opened in Work keeps its name");
+  assert.equal(activeIn("work", "/settings/")?.label, "Settings");
+  assert.equal(activeIn("code", "/tasks/")?.label, "Tasks");
+  assert.equal(activeIn("code", "/project/"), undefined);
+  // Code's own list is unchanged by Work: Files is no Code group's page.
+  assert.ok(!NAV_ITEMS.includes(FILES_ITEM));
+  assert.ok(!NAV_ITEMS.some((i) => i.match("/files/")), "no Code page lights on Files");
+  assert.equal(pagesFor("code").filter((i) => i.match("/connections/")).length, 1);
+  assert.equal(pagesFor("work")[0].label, "Sessions");
 });
 
 test("the machine name tidies the host and falls back", () => {

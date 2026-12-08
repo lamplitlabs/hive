@@ -84,6 +84,7 @@ impl Handler {
             "skills" => self.addition_skills(w, r, parts),
             "service" => self.addition_service(w, r, parts),
             "voice" => self.addition_voice(w, r, parts),
+            "work" => self.addition_work(w, r, parts),
             "computer" => self.addition_computer(w, r, parts),
             "machines" => self.addition_machines(w, r, parts),
             "hands" => self.addition_hands(w, r, parts),

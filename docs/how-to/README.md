@@ -28,6 +28,9 @@ runs inside WSL: the guide for that is under "Keep it running".
   you, and how to answer each.
 - [Work with an agent in a session](sessions.md): talk to one agent turn
   by turn, and bring the coding agent you already use into the Hive.
+- [Do desk work on your files (Work mode)](work-mode.md): hand an agent a
+  spreadsheet, a document or a folder, see what it changed, and put a
+  file back.
 
 ## Give the agents more to work with
 

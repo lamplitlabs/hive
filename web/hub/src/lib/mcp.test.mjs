@@ -102,6 +102,21 @@ test("a patch carries only the changed fields and an unchanged form is empty", (
   assert.deepEqual(mcpPatch(server, form({ auth: "none" })), { auth: "none", auth_header: "", secret_ref: "" });
 });
 
+test("a tool says which kind of work may use it, and a Work tool names no project", () => {
+  // A server from before Work mode carries no mode: it is a Code tool.
+  assert.equal(formFromServer(server).mode, "code");
+  assert.equal(formFromServer({ ...server, mode: "work" }).mode, "work");
+  assert.equal(formFromServer({ ...server, mode: "nonsense" }).mode, "code");
+  assert.equal(mcpInput(form()).mode, "code");
+  assert.equal(mcpInput(form({ mode: "both", project: "demo-app" })).project, "demo-app");
+  const work = mcpInput(form({ mode: "work", project: "demo-app" }));
+  assert.equal(work.mode, "work");
+  assert.equal(work.project, "");
+  assert.deepEqual(mcpPatch(server, form({ mode: "both" })), { mode: "both" });
+  assert.deepEqual(mcpPatch({ ...server, project: "demo-app" }, form({ mode: "work", project: "demo-app" })), { project: "", mode: "work" });
+  assert.deepEqual(mcpPatch({ ...server, mode: "work" }, form({ mode: "work" })), {});
+});
+
 test("a row reads its endpoint and last check", () => {
   assert.equal(endpoint(server), "github-mcp-server stdio");
   assert.equal(endpoint({ transport: "http", command: "", args: [], url: "https://x/mcp" }), "https://x/mcp");

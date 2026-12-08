@@ -7010,6 +7010,58 @@ pub const CHAT_PROMPT_TEMPLATE: &str = concat!(
     "The user's first message follows."
 );
 
+/// What a work session's prompt says where the chat prompt speaks of code:
+/// each pair is a passage of [`CHAT_PROMPT_TEMPLATE`] and the words that
+/// take its place. The rest of the prompt - the tools, the shell rules, the
+/// plan, the limits - is the same text, so the two cannot drift apart; a
+/// test holds every passage to exactly one place in the chat prompt.
+const WORK_PROMPT_SWAPS: &[(&str, &str)] = &[
+    (
+        "You are a software engineering agent working with the user in their checkout at {{.Info.cwd}} on {{.Info.os}}",
+        "You are an assistant for desk work (spreadsheets, documents, slides, data) working with the user on their own files in {{.Info.cwd}} on {{.Info.os}}",
+    ),
+    (
+        "loads a repository skill's instructions before work it covers",
+        "loads a skill's instructions before work it covers",
+    ),
+    (
+        "remembers a short fact about this project or the user's preferences for later sessions: a convention the files do not state, a gotcha, how they like things done",
+        "remembers a short fact about the user's work or preferences for later sessions: how they name files, which figures they use, how they like things done",
+    ),
+    (
+        "command that changes the checkout or leaves the machine (git commit, git push, gh, package installs, formatters that rewrite files, rm, and the like)",
+        "command that changes their files or leaves the machine (rm, mv, a script that rewrites a file, package installs, and the like)",
+    ),
+    (
+        "do not commit or push unless they ask.",
+        "never delete, move or overwrite a file they did not name.",
+    ),
+    (
+        "it may have uncommitted work of the user's in it. Leave what you did not touch as it was, and never discard changes you did not make.",
+        "the files in it are the user's own, with no version control behind them. Leave what you were not asked to change as it was.",
+    ),
+    (
+        "Scope grep, find and ls to the project tree, never ~/.hive or the home directory.",
+        "Scope grep, find and ls to the working directory, never ~/.hive or the whole home directory.",
+    ),
+    (
+        "Verify your work by running the project's own checks.",
+        "Verify your work by reading back what you wrote and comparing it with the source.",
+    ),
+];
+
+/// The system prompt of a work session (`crate::work`): desk work on the
+/// user's own files in the place of a checkout. It is the chat prompt with
+/// [`WORK_PROMPT_SWAPS`] applied, and still reads as an interactive
+/// session's to [`tmpl_is_chat`].
+pub fn work_prompt_template() -> String {
+    let mut t = CHAT_PROMPT_TEMPLATE.to_string();
+    for (from, to) in WORK_PROMPT_SWAPS {
+        t = t.replacen(from, to, 1);
+    }
+    t
+}
+
 /// Appended to the system prompt of a read-only run, after the template
 /// renders, so an owner's own template gets it too.
 pub const READ_ONLY_PROMPT: &str = concat!(
@@ -10797,6 +10849,70 @@ mod tests {
         let out = render_prompt("Hello {{.Cwd}}", data(true)).unwrap();
         assert!(out.starts_with("Hello /c\nTeacher mode is on"), "{out}");
         assert_eq!(teach_paragraph(false, true), "");
+    }
+
+    /// The work prompt is the chat prompt with the passages about code
+    /// swapped for ones about the user's files. Each passage is in the chat
+    /// prompt exactly once, so a rewording of the chat prompt that would
+    /// leave a work session with a sentence about commits fails here.
+    #[test]
+    fn the_work_prompt_is_the_chat_prompt_about_files_instead_of_code() {
+        for (from, to) in WORK_PROMPT_SWAPS {
+            assert_eq!(
+                CHAT_PROMPT_TEMPLATE.matches(from).count(),
+                1,
+                "the chat prompt no longer says, once: {from}"
+            );
+            assert!(!to.is_empty() && from != to);
+        }
+        let work = work_prompt_template();
+        assert!(tmpl_is_chat(&work), "a work session is an interactive one");
+        for (from, to) in WORK_PROMPT_SWAPS {
+            assert!(!work.contains(from), "still there: {from}");
+            assert!(work.contains(to), "missing: {to}");
+        }
+        // Nothing of a code session is left in it.
+        for word in [
+            "software engineering",
+            "checkout",
+            "commit",
+            "git ",
+            " push",
+            "repository",
+            "project",
+            "branch",
+        ] {
+            assert!(!work.contains(word), "the work prompt says {word:?}");
+        }
+        // Everything else is the same text: the same number of lines, and
+        // every line the swaps do not touch is a line of the chat prompt.
+        let chat_lines: Vec<&str> = CHAT_PROMPT_TEMPLATE.lines().collect();
+        let work_lines: Vec<&str> = work.lines().collect();
+        assert_eq!(chat_lines.len(), work_lines.len());
+        let changed = chat_lines
+            .iter()
+            .zip(&work_lines)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            (1..=WORK_PROMPT_SWAPS.len()).contains(&changed),
+            "{changed} lines differ"
+        );
+        // It renders like the chat prompt does, with the folder in it.
+        let out = render_prompt(
+            &work,
+            PromptData {
+                cwd: "/Users/me/Documents/Finance".into(),
+                info: BTreeMap::from([("os".to_string(), "darwin".to_string())]),
+                ..PromptData::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            out.starts_with("You are an assistant for desk work (spreadsheets, documents, slides, data) working with the user on their own files in /Users/me/Documents/Finance on darwin, in an interactive session"),
+            "{out}"
+        );
+        assert!(!out.contains("{{"), "{out}");
     }
 
     #[test]

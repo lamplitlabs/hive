@@ -34,6 +34,7 @@ pub mod tasks_tool;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 pub mod trim;
+pub mod work;
 
 pub use commands::*;
 pub use compact::*;

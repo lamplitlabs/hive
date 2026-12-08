@@ -19,6 +19,7 @@ import {
   ChartLineIcon,
   ClipboardCheckIcon,
   CornerDownLeftIcon,
+  FilesIcon,
   FolderIcon,
   GavelIcon,
   HistoryIcon,
@@ -56,6 +57,9 @@ import { hrefs, PROJECT_TABS, type ProjectCanonicalTab } from "@/lib/nav";
 import { CONNECT_PROVIDER_EVENT } from "@/lib/providers";
 import { useApi } from "@/lib/use-api";
 import { useDebounced } from "@/lib/use-debounced";
+import { modeLabel, otherMode, switchWords } from "@/lib/mode";
+import { MODE_ICON, useSwitchMode } from "./mode-switch";
+import { FILES_ITEM } from "./nav-items";
 import { paletteRecords, paletteTasks, PALETTE_FOUND } from "./palette-state";
 import { recordKindWord } from "@/lib/words";
 import { cn } from "@/lib/utils";
@@ -254,6 +258,9 @@ export function CommandPaletteHost() {
     setOpen(false);
     router.push(href);
   };
+  // Code or Work: the palette flips the console the way the sidebar's switch does.
+  const [mode, flipMode] = useSwitchMode();
+  const OtherModeIcon = MODE_ICON[otherMode(mode)];
   const ask = () => {
     const question = query.trim();
     setOpen(false);
@@ -323,6 +330,20 @@ export function CommandPaletteHost() {
               onSelect={() => go(hrefs.conversations())}
             >
               <MessageSquarePlusIcon aria-hidden="true" className={itemIcon} /> Start a session
+            </CommandItem>
+            <CommandItem
+              value={"switch to " + modeLabel(otherMode(mode)).toLowerCase() + " mode"}
+              keywords={["code", "work", "mode", "files", "projects", "desk"]}
+              className={itemStyle}
+              onSelect={() => {
+                setOpen(false);
+                flipMode(otherMode(mode));
+              }}
+            >
+              <OtherModeIcon aria-hidden="true" className={itemIcon} /> {switchWords(mode)}
+              <CommandShortcut className={shortcutStyle}>
+                {mode === "work" ? "Your software projects" : "Your files"}
+              </CommandShortcut>
             </CommandItem>
             <CommandItem
               value="connect a model provider sign in api key anthropic claude openai gemini copilot ollama models"
@@ -401,12 +422,21 @@ export function CommandPaletteHost() {
               <ServerIcon aria-hidden="true" className={itemIcon} /> Machines
             </CommandItem>
             <CommandItem
-              value="page connections mcp servers skills issue trackers jira github gitlab azure devops"
+              value="page connections tools mcp servers skills issue trackers jira github gitlab azure devops"
               className={itemStyle}
               onSelect={() => go(hrefs.connections())}
             >
-              <PlugIcon aria-hidden="true" className={itemIcon} /> Connections
+              <PlugIcon aria-hidden="true" className={itemIcon} /> {mode === "work" ? "Tools" : "Connections"}
             </CommandItem>
+            {mode === "work" ? (
+              <CommandItem
+                value="page files changed made spreadsheets documents slides"
+                className={itemStyle}
+                onSelect={() => go(FILES_ITEM.href)}
+              >
+                <FilesIcon aria-hidden="true" className={itemIcon} /> Files
+              </CommandItem>
+            ) : null}
             <CommandItem
               value="page automations schedules standing jobs hive.yaml"
               className={itemStyle}

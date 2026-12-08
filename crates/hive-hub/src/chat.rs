@@ -199,6 +199,11 @@ impl Handler {
                     self.chat_diff(w, &chats, id);
                 }
             }
+            [_, id, action] if action == "file" => {
+                if addition_method(w, r, vec!["GET".to_string(), "HEAD".to_string()]) {
+                    self.work_file(w, r, &chats, id);
+                }
+            }
             [_, id, action] if action == "upload" => {
                 if addition_method(w, r, vec!["POST".to_string()]) {
                     self.chat_upload(w, r, &chats, id);
@@ -241,19 +246,24 @@ impl Handler {
         } else {
             ""
         };
+        // `mode=code` or `mode=work` lists the sessions of that kind of
+        // work alone; without it the list is every session, as before.
+        let Some(mode) = list_mode(w, r) else {
+            return;
+        };
         if !page_of.is_empty() {
-            self.chat_list_page(w, r, chats, store, page_of);
+            self.chat_list_page(w, r, chats, store, page_of, &mode);
             return;
         }
         let since = crate::chat_tasks::keep_since(&store.now());
-        let rows = match store.chat_list_recent(&since, LIST_LIMIT) {
+        let rows = match store.chat_list_recent_in(&mode, &since, LIST_LIMIT) {
             Ok(rows) => rows,
             Err(e) => {
                 addition_failure(w, e);
                 return;
             }
         };
-        let done_total = match store.chat_count("closed") {
+        let done_total = match store.chat_count_in(&mode, "closed") {
             Ok(n) => n,
             Err(e) => {
                 addition_failure(w, e);
@@ -277,12 +287,17 @@ impl Handler {
             })
             .collect();
         // The tasks the page groups conversations under (chat_tasks); an
-        // older store without the task tables lists none.
-        let tasks = match crate::chat_tasks::task_groups(store, false) {
-            Ok(tasks) => tasks,
-            Err(e) => {
-                addition_failure(w, e);
-                return;
+        // older store without the task tables lists none. Desk work has
+        // no tasks: they belong to projects.
+        let tasks = if mode == "work" {
+            Vec::new()
+        } else {
+            match crate::chat_tasks::task_groups(store, false) {
+                Ok(tasks) => tasks,
+                Err(e) => {
+                    addition_failure(w, e);
+                    return;
+                }
             }
         };
         write_json(
@@ -302,6 +317,7 @@ impl Handler {
         chats: &Manager,
         store: &hive_store::Store,
         status: &str,
+        mode: &str,
     ) {
         let (limit, ok) = crate::additions::addition_integer(
             w,
@@ -323,7 +339,7 @@ impl Handler {
         };
         let cursor =
             (!before.is_empty()).then(|| before.split_once('~').unwrap_or((before.as_str(), "")));
-        let mut rows = match store.chat_list_page(status, cursor, limit) {
+        let mut rows = match store.chat_list_page_in(mode, status, cursor, limit) {
             Ok(rows) => rows,
             Err(e) => {
                 addition_failure(w, e);
@@ -339,7 +355,7 @@ impl Handler {
         // The finished tasks that moved in the same stretch: from the
         // oldest row of this page (or the dawn of time on the last page)
         // up to the cursor (or the start of the default list's window).
-        let tasks = if status == "closed" {
+        let tasks = if status == "closed" && mode != "work" {
             let to = cursor.map(|(at, _)| at.to_string()).unwrap_or(edge);
             let from = if has_more {
                 rows.last()
@@ -398,7 +414,62 @@ impl Handler {
         if !ok {
             return;
         }
-        if project.is_empty() {
+        let (mode, ok) = addition_string(w, &payload, "mode", false);
+        if !ok {
+            return;
+        }
+        let mode = match hive_store::chat_mode(&mode) {
+            Ok(m) => m,
+            Err(e) => {
+                write_error(
+                    w,
+                    400,
+                    "That is not a kind of session".to_string(),
+                    e.to_string(),
+                    "Send mode code or work, or leave it out for code.".to_string(),
+                );
+                return;
+            }
+        };
+        let work = mode == "work";
+        let (folder, ok) = addition_string(w, &payload, "folder", false);
+        if !ok {
+            return;
+        }
+        if work && !project.is_empty() {
+            write_error(
+                w,
+                400,
+                "A work session has no project".to_string(),
+                format!("The request names project {project} and mode work."),
+                "Leave the project out, or start the session in Code.".to_string(),
+            );
+            return;
+        }
+        if !work && !folder.is_empty() {
+            write_error(
+                w,
+                400,
+                "Only a work session has a folder".to_string(),
+                "A code session works in its project's worktree, on a branch of its own."
+                    .to_string(),
+                "Leave the folder out, or start the session in Work.".to_string(),
+            );
+            return;
+        }
+        // The folder is a place on this machine's disk: only a console on
+        // this machine may name one (like the folder browser it comes from).
+        if !folder.is_empty() && !crate::folders::loopback_host(r) {
+            write_error(
+                w,
+                403,
+                "A folder is picked on the machine that runs Hive".to_string(),
+                "The request names a folder on that machine's disk and did not come from a console on it.".to_string(),
+                "Open the console on 127.0.0.1 on that machine, or start the session without a folder.".to_string(),
+            );
+            return;
+        }
+        if project.is_empty() && !work {
             project = self.project.clone();
         }
         let (model, ok) = addition_string(w, &payload, "model", false);
@@ -430,7 +501,20 @@ impl Handler {
         // A sub-conversation of `parent` (the owner starting one from the
         // parent's page) takes the parent's workspace and settings; the
         // other fields are the parent's.
-        let created = if parent.is_empty() {
+        let created = if !parent.is_empty() {
+            chats.create_child(&parent, &title, &text)
+        } else if work {
+            chats.create_work(
+                &title,
+                &folder,
+                &model,
+                &reasoning,
+                auto,
+                lockdown,
+                &text,
+                hive_store::HUMAN_AGENT,
+            )
+        } else {
             chats.create_with_lockdown(
                 &title,
                 &project,
@@ -441,8 +525,6 @@ impl Handler {
                 &text,
                 hive_store::HUMAN_AGENT,
             )
-        } else {
-            chats.create_child(&parent, &title, &text)
         };
         match created {
             Ok(row) => write_json(
@@ -574,6 +656,7 @@ impl Handler {
                 "after": after,
                 "artifacts": artifacts,
                 "changes": changes,
+                "files": Self::work_files_json(chats, &row),
                 "parent_title": parent_title,
                 "children": children,
             }),
@@ -723,6 +806,14 @@ impl Handler {
                     return;
                 }
                 chats.approve_card(id, card, decision.trim(), &reason)
+            }
+            "restore" => {
+                self.work_restore(w, r, chats, id, &payload);
+                return;
+            }
+            "open" => {
+                self.work_open(w, r, chats, id, &payload);
+                return;
             }
             "cancel" => chats.cancel(id),
             "archive" => chats.archive(id),
@@ -895,7 +986,7 @@ impl Handler {
         }
     }
 
-    fn chat_row(&self, w: &mut ResponseWriter, id: &str) -> Option<Conversation> {
+    pub(crate) fn chat_row(&self, w: &mut ResponseWriter, id: &str) -> Option<Conversation> {
         let store = self.store.as_deref()?;
         match store.chat_get(id) {
             Ok(Some(row)) => Some(row),
@@ -955,6 +1046,27 @@ fn live_json(live: &hive_harness::conversation::Live, via_front: bool) -> Value 
         card.insert("local_only".to_string(), Value::Bool(true));
     }
     v
+}
+
+/// The `mode` of a list request: `code`, `work`, or empty for every
+/// session; None after answering 400 for anything else.
+fn list_mode(w: &mut ResponseWriter, r: &Request) -> Option<String> {
+    let mode = r.query("mode");
+    let mode = mode.trim();
+    if mode.is_empty() || hive_store::CHAT_MODES.contains(&mode) {
+        return Some(mode.to_string());
+    }
+    write_error(
+        w,
+        400,
+        "That is not a kind of session".to_string(),
+        format!(
+            "mode={mode} is not one of {}.",
+            hive_store::CHAT_MODES.join(", ")
+        ),
+        "Ask for mode=code or mode=work, or leave it out for every session.".to_string(),
+    );
+    None
 }
 
 fn conversation_json(

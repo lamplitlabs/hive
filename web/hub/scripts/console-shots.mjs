@@ -13,7 +13,8 @@
 //
 // Fields: name; path (the console address); viewport (default 1024 by 900);
 // ready (a selector that is visible once the page has its data); fresh (the
-// mock answers as a machine Hive was just installed on, MOCK_FRESH); act (clicks
+// mock answers as a machine Hive was just installed on, MOCK_FRESH); mode
+// ("work" opens the console in Work, hive.mode; Code otherwise); act (clicks
 // that open what the picture shows); clip (the region: an element's box, or
 // the union of several, grown by `pad` and kept inside the window).
 
@@ -272,6 +273,20 @@ export const SHOTS = [
     ready: "#at-a-glance",
     clip: (page) => region(page, ["main aside:has(#at-a-glance)"], { pad: 0, top: 48, bottom: 900 }),
   },
+  // work-mode.md: Work's pages. The first keeps the sidebar open, for the Code | Work
+  // switch and Work's three pages under it; the others are cut to the page's column.
+  { name: "work-sessions", path: "/chat/", mode: "work", sidebar: "open", ready: '[data-testid="work-text"]', clip: (page) => region(page, ["body"], { pad: 0, top: 0, bottom: 640 }) },
+  // A Work session with its Files beside it: what it made, changed and removed, and Put back.
+  {
+    name: "work-session",
+    path: "/chat/?id=chat-20261205T101500-f1a4ce",
+    mode: "work",
+    ready: WORK_BUTTON,
+    act: showWork,
+    clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 48, bottom: 892 }),
+  },
+  { name: "work-files", path: "/files/", mode: "work", viewport: { width: 1024, height: 1100 }, ready: '[data-testid="files-session"]', clip: column() },
+  { name: "work-tools", path: "/connections/", mode: "work", ready: '[data-testid="work-presets"]', clip: column() },
   // The dialogs, each on the page of its guide.
   { name: "new-task", path: "/tasks/", ready: "#col-done", act: click("New task"), clip: dialog },
   { name: "add-machine", path: "/compute/", ready: "text=Waiting for you", act: click("Add a machine"), clip: dialog },

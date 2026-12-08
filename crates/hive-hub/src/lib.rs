@@ -95,6 +95,7 @@ pub mod toolkit_api;
 pub mod trackers;
 pub mod view_cache;
 pub mod voice;
+pub mod work;
 
 pub use additions::*;
 pub use board::*;

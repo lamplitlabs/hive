@@ -169,13 +169,15 @@ async function main() {
         locale: "en-US",
         timezoneId: "UTC",
       });
-      await context.addInitScript((folded) => {
+      await context.addInitScript(([folded, mode]) => {
         localStorage.setItem("theme", "dark");
         // The release notice is not what any picture is about.
         localStorage.setItem("hive.update.dismissed", "v0.2.0");
         // The sidebar as a rail leaves the width to the page.
         if (folded) localStorage.setItem("hive.sidebar", "collapsed");
-      }, shot.sidebar !== "open");
+        // The console opens in the mode this browser last chose: Code unless a picture is of Work.
+        if (mode === "work") localStorage.setItem("hive.mode", "work");
+      }, [shot.sidebar !== "open", shot.mode ?? "code"]);
       await context.clock.setFixedTime(new Date(FIXTURE_NOW));
       const page = await context.newPage();
       // "load", never "networkidle": the console keeps an event stream open.

@@ -12,7 +12,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -20,7 +19,7 @@ import {
   ArchiveIcon,
   ArrowLeftIcon,
   ArrowUpIcon,
-  BrainIcon,
+  BriefcaseBusinessIcon,
   BugIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -30,13 +29,12 @@ import {
   CirclePauseIcon,
   CircleStopIcon,
   CornerDownRightIcon,
-  CpuIcon,
   FileTextIcon,
   FolderGitIcon,
+  FolderOpenIcon,
   GitBranchIcon,
   GitPullRequestIcon,
   InfoIcon,
-  ListChecksIcon,
   ListEndIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -56,6 +54,7 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   SquareDashedMousePointerIcon,
+  Undo2Icon,
   UsersIcon,
   XIcon,
   ZapIcon,
@@ -111,7 +110,6 @@ import {
 } from "@/components/hive/panel";
 import { Avatar, ProjectLink, When } from "@/components/hive/who";
 import { ProjectAvatar } from "@/components/hive/avatar";
-import { BrandLogo } from "@/components/hive/logo";
 import { StatusIcon } from "@/components/hive/status-badge";
 import {
   Tooltip,
@@ -119,11 +117,17 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useFollowEnd } from "@/lib/follow-end";
-import { logoFor } from "@/lib/logos";
 import { BackButton, Pane, PHONE_DOCK, Split } from "@/components/chat/split";
 import { useWorkPanel } from "@/components/chat/use-work-panel";
 import { holdTitle } from "@/components/shell/hold-title";
 import { MicButton, useDictation } from "@/components/chat/mic";
+import { EffortPicker, ModelPicker, effortName } from "@/components/chat/pickers";
+import { NewSessionTip } from "@/components/chat/session-tip";
+import { WorkBox } from "@/components/chat/work-box";
+import { WorkFilesPanel } from "@/components/chat/work-files";
+import { modeOf, type Mode } from "@/lib/mode";
+import { setConsoleMode, useMode } from "@/lib/use-mode";
+import { chatListPath, folderWords, workNoteKind } from "@/lib/work";
 import {
   QuestionCard,
   QuestionTakes,
@@ -148,7 +152,7 @@ import {
 } from "@/components/chat/background";
 import {
   LOCKDOWN_BADGE,
-  LOCKDOWN_BAR,
+  lockdownBar,
   lockdownFlipMessage,
   lockdownHint,
   lockdownOf,
@@ -156,9 +160,7 @@ import {
 import {
   RESTART_NOTE,
   SESSION_STATE_WORD,
-  dismissTip,
   sessionState,
-  tipDismissed,
   unfinished,
   type SessionState,
 } from "@/components/chat/session-state";
@@ -185,6 +187,7 @@ import type {
   ChatArtifact,
   ChatAttachment,
   ChatChanges,
+  WorkFiles,
   ChatListResponse,
   ChatPending,
   ChatShowResponse,
@@ -458,243 +461,6 @@ function fail(e: unknown, what: string) {
   });
 }
 
-// ----- the model ------------------------------------------------------------
-
-const PROVIDER_DEFAULT = "__default__";
-
-// Models an agent can run on: ones that chat and call tools. The provider's
-// own default stays first so a conversation that never chose keeps working
-// after a sign-in to a different provider.
-function agentModels(models: HarnessModel[]): HarnessModel[] {
-  return models.filter((m) => m.chat !== false && m.tool_calls !== false);
-}
-
-function modelWords(m: HarnessModel): string {
-  const bits = [
-    m.vendor,
-    m.premium
-      ? m.premium === 1
-        ? "1 premium request"
-        : num(m.premium) + " premium requests"
-      : "no premium requests",
-    m.preview ? "preview" : "",
-  ].filter(Boolean);
-  return bits.join(" · ");
-}
-
-// The provider's mark before a model name: its brand logo when lib/logos
-// knows the vendor, a plain chip icon when it does not.
-function ModelLogo({
-  vendor,
-  className,
-}: {
-  vendor: string | null | undefined;
-  className?: string;
-}) {
-  const id = logoFor(vendor);
-  return id ? (
-    <BrandLogo id={id} size={16} className={className} />
-  ) : (
-    <CpuIcon className={cn("size-4", className)} aria-hidden />
-  );
-}
-
-function ModelPicker({
-  value,
-  onChange,
-  models,
-  disabled,
-  compact,
-  label,
-}: {
-  value: string;
-  onChange: (model: string) => void;
-  models: HarnessModel[];
-  disabled?: boolean;
-  compact?: boolean;
-  label: string;
-}) {
-  const rows = agentModels(models);
-  const known = !value || rows.some((m) => m.id === value);
-  const def = rows.find((m) => m.default);
-  const picked = value ? rows.find((m) => m.id === value) : def;
-  const current = value ? picked?.name || value : "Provider default";
-  return (
-    <Select
-      value={value || PROVIDER_DEFAULT}
-      onValueChange={(v) => onChange(v === PROVIDER_DEFAULT ? "" : v)}
-      disabled={disabled}
-    >
-      <SelectTrigger
-        size={compact ? "sm" : "default"}
-        className={cn(compact ? "min-w-0 max-w-56 gap-1 px-2.5" : "w-60")}
-        aria-label={label}
-        title={label}
-      >
-        {/* The trigger shows the name alone; the items below carry a second
-            line. The logo rides inside the value: Radix drops a className
-            on SelectValue, so a value beside it would float to the middle
-            of the trigger's justify-between row. */}
-        <SelectValue placeholder="Model">
-          <span className="flex min-w-0 items-center gap-2">
-            <ModelLogo
-              vendor={picked?.vendor}
-              className="shrink-0 text-muted-foreground"
-            />
-            <span className="truncate">{current}</span>
-          </span>
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent
-        position="popper"
-        align={compact ? "end" : "start"}
-        className="max-h-80 w-72"
-      >
-        <SelectItem value={PROVIDER_DEFAULT}>
-          <span className="grid">
-            <span>
-              Provider default{def ? " · " + (def.name || def.id) : ""}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              Whatever the sign-in picks; changes with it.
-            </span>
-          </span>
-        </SelectItem>
-        {!known ? <SelectItem value={value}>{value}</SelectItem> : null}
-        {rows.map((m) => (
-          <SelectItem key={m.id} value={m.id}>
-            <span className="flex min-w-0 items-start gap-2">
-              <ModelLogo
-                vendor={m.vendor}
-                className="mt-0.5 text-muted-foreground"
-              />
-              <span className="grid min-w-0">
-                <span className="flex items-center gap-1.5">
-                  {m.name || m.id}
-                  {m.default ? (
-                    <span className="rounded-full bg-primary/10 px-1.5 text-xs font-medium text-primary">
-                      default
-                    </span>
-                  ) : null}
-                  {m.premium ? (
-                    <span className="rounded-full bg-you-soft px-1.5 text-xs font-medium text-you-ink">
-                      {m.premium === 1 ? "premium" : m.premium + "× premium"}
-                    </span>
-                  ) : null}
-                </span>
-                {!compact ? (
-                  <span className="text-xs text-muted-foreground">
-                    {modelWords(m)}
-                  </span>
-                ) : null}
-              </span>
-            </span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-// ----- the effort -----------------------------------------------------------
-
-const SETTING_EFFORT = "__setting__";
-
-// The reasoning efforts a conversation can ask of its model, in the order
-// the providers rank them; "" leaves the harness setting in charge.
-const EFFORTS: { id: string; name: string; words: string }[] = [
-  {
-    id: "default",
-    name: "Model default",
-    words: "Sends nothing; the model thinks as much as it does on its own.",
-  },
-  {
-    id: "minimal",
-    name: "Minimal",
-    words: "The quickest answers; for small, clear asks.",
-  },
-  { id: "low", name: "Low", words: "Little thinking; fast and cheap." },
-  { id: "medium", name: "Medium", words: "A balance of speed and care." },
-  {
-    id: "high",
-    name: "High",
-    words: "Longer thinking for hard, many-step work.",
-  },
-  {
-    id: "xhigh",
-    name: "Extra high",
-    words: "The most thinking the model offers; slow and dear.",
-  },
-];
-
-function effortName(id: string): string {
-  return EFFORTS.find((e) => e.id === id)?.name || id;
-}
-
-function EffortPicker({
-  value,
-  onChange,
-  disabled,
-  compact,
-  label,
-}: {
-  value: string;
-  onChange: (effort: string) => void;
-  disabled?: boolean;
-  compact?: boolean;
-  label: string;
-}) {
-  const current = value ? effortName(value) : "Effort from Settings";
-  return (
-    <Select
-      value={value || SETTING_EFFORT}
-      onValueChange={(v) => onChange(v === SETTING_EFFORT ? "" : v)}
-      disabled={disabled}
-    >
-      <SelectTrigger
-        size={compact ? "sm" : "default"}
-        className={cn(compact ? "min-w-0 max-w-52 gap-1 px-2.5" : "w-52")}
-        aria-label={label}
-        title={label}
-      >
-        {/* The icon rides inside the value, as in the model picker. */}
-        <SelectValue placeholder="Effort">
-          <span className="flex min-w-0 items-center gap-2">
-            <BrainIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="truncate">{current}</span>
-          </span>
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent
-        position="popper"
-        align={compact ? "end" : "start"}
-        className="max-h-80 w-72"
-      >
-        <SelectItem value={SETTING_EFFORT}>
-          <span className="grid">
-            <span>Effort from Settings</span>
-            <span className="text-xs text-muted-foreground">
-              The reasoning effort set in Settings; changes with it.
-            </span>
-          </span>
-        </SelectItem>
-        {EFFORTS.map((e) => (
-          <SelectItem key={e.id} value={e.id}>
-            <span className="grid">
-              <span>{e.name}</span>
-              {!compact ? (
-                <span className="text-xs text-muted-foreground">
-                  {e.words}
-                </span>
-              ) : null}
-            </span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
 // ----- attachments ----------------------------------------------------------
 
 // Files picked for the next message, before they are uploaded.
@@ -857,25 +623,31 @@ function AttachmentChips({
 // The pages of closed or archived sessions the owner asked for on the
 // Sessions page (TASK-206): each `more` adds the next page, 50 at a time,
 // newest first; the pages stay until the page is left.
-function useListPages(kind: "closed" | "archived") {
-  const [pages, setPages] = useState(() => noPages<Conversation, ChatTask>());
+//
+// The pages are one mode's (Code or Work): when the console flips, the ones
+// held are the other mode's sessions and are dropped.
+function useListPages(kind: "closed" | "archived", mode: Mode) {
+  const [held, setHeld] = useState(() => ({ mode, pages: noPages<Conversation, ChatTask>() }));
   const [busy, setBusy] = useState(false);
   const flight = useRef(false);
+  if (held.mode !== mode) setHeld({ mode, pages: noPages<Conversation, ChatTask>() });
+  const pages = held.mode === mode ? held.pages : noPages<Conversation, ChatTask>();
   const more = useCallback(async () => {
     if (flight.current) return;
     flight.current = true;
     setBusy(true);
     try {
-      const path = "chat?" + kind + "=1" + (pages.nextBefore ? "&before=" + encodeURIComponent(pages.nextBefore) : "");
+      const path = chatListPath(mode, kind + "=1" + (pages.nextBefore ? "&before=" + encodeURIComponent(pages.nextBefore) : ""));
       const page = await api<ChatListResponse>(path);
-      setPages((held) => addListPage(held, page));
+      // A page that comes back after the console flipped is the other mode's.
+      setHeld((h) => (h.mode === mode ? { mode, pages: addListPage(h.pages, page) } : h));
     } catch (e) {
       showApiError(e);
     } finally {
       flight.current = false;
       setBusy(false);
     }
-  }, [kind, pages.nextBefore]);
+  }, [kind, mode, pages.nextBefore]);
   return { pages, busy, more };
 }
 
@@ -891,16 +663,22 @@ export function ChatPageClient() {
   // A background session - a job the fleet runs on its own - opens the same
   // way, under ?job=.
   const job = id || task ? "" : sp.get("job") || "";
-  const [showArchived, setShowArchived] = useState(false);
+  // Code or Work: the list, the new-session box and the words are the
+  // console's mode's. An open session shows as what it is, whichever mode
+  // the console is in (ConversationView flips the console to match it).
+  const [mode] = useMode();
+  const work = mode === "work";
+  const [archivedIn, setArchivedIn] = useState<Mode | null>(null);
+  const showArchived = archivedIn === mode;
   // TASK-206: the poll is the default list - every open session and the
   // ones closed in the last week. "Show older" and "Show archived" fetch
   // pages and ADD them to it; the list never swaps for another one.
-  const list = useApi<ChatListResponse>("chat", { refresh: 5000 });
-  const older = useListPages("closed");
-  const archived = useListPages("archived");
+  const list = useApi<ChatListResponse>(chatListPath(mode), { refresh: 5000 });
+  const older = useListPages("closed", mode);
+  const archived = useListPages("archived", mode);
   const toggleArchived = () => {
     if (!showArchived && !archived.pages.loaded) void archived.more();
-    setShowArchived((v) => !v);
+    setArchivedIn(showArchived ? null : mode);
   };
   const projects = useApi<ProjectsPayload>("projects", { refresh: 60000 });
 
@@ -1026,17 +804,26 @@ export function ChatPageClient() {
   // what is in progress, and what is done folded away.
   return (
     <div className="mx-auto grid w-full min-w-0 max-w-[48rem] gap-6 pb-12">
-      <SessionsGreeting />
+      <SessionsGreeting work={work} />
       {notices}
-      <SessionsAlerts />
-      <NewConversation
-        projects={projects.data}
-        onCreated={(c) => open(c.id)}
-        onTaskCreated={(t) => openTask(t)}
-        busyElsewhere={
-          rows.filter((c) => (c.live?.status || c.status) === "running").length
-        }
-      />
+      <SessionsAlerts work={work} />
+      {work ? (
+        <WorkBox
+          onCreated={(c) => open(c.id)}
+          busyElsewhere={
+            rows.filter((c) => (c.live?.status || c.status) === "running").length
+          }
+        />
+      ) : (
+        <NewConversation
+          projects={projects.data}
+          onCreated={(c) => open(c.id)}
+          onTaskCreated={(t) => openTask(t)}
+          busyElsewhere={
+            rows.filter((c) => (c.live?.status || c.status) === "running").length
+          }
+        />
+      )}
       <SessionInbox
         rows={rows}
         tasks={tasks}
@@ -1050,11 +837,13 @@ export function ChatPageClient() {
         onOlder={() => void older.more()}
         archivedMore={showArchived && archived.pages.hasMore}
         onArchivedMore={() => void archived.more()}
-        decisions={<HardStops />}
-        background={<BackgroundSessions onOpen={openJob} />}
+        // The asks at a hard stop and the background sessions are the
+        // fleet's: Work has one agent per session and no fleet.
+        decisions={work ? null : <HardStops />}
+        background={work ? null : <BackgroundSessions onOpen={openJob} />}
       />
       {/* The explainer is for a new owner: it goes once there is a session. */}
-      {list.data && !rows.length && !tasks.length ? <NewSessionTip /> : null}
+      {list.data && !rows.length && !tasks.length ? <NewSessionTip work={work} /> : null}
     </div>
   );
 }
@@ -1093,7 +882,7 @@ const SEARCH_FROM = 10;
 function entryText(e: ListEntry<Conversation>): string {
   return e.kind === "task"
     ? [e.task.title, e.task.id, e.task.project].join(" ")
-    : [e.family.c.title, e.family.c.project, ...e.family.children.map((k) => k.title)].join(" ");
+    : [e.family.c.title, e.family.c.project, e.family.c.folder || "", ...e.family.children.map((k) => k.title)].join(" ");
 }
 
 function SessionInbox({
@@ -1322,7 +1111,8 @@ function InboxRow({
   const sealed = c ? lockdownOf(c, c.live) : false;
   const pr = task ? task.pr : c!.pr;
   const meta = [
-    project || "No project yet",
+    // A Work session has no project: it is named by the folder it works in.
+    c && modeOf(c) === "work" ? folderWords(c) : project || "No project yet",
     task ? (task.sessions.length ? plural(task.sessions.length, "step") + " with the team" : "With the team") : "",
     subs.length ? plural(subs.length, "sub-session") : "",
     pr ? "PR #" + pr.number : "",
@@ -1478,86 +1268,6 @@ const STARTERS: { icon: LucideIcon; label: string; text: string }[] = [
     text: "Review what merged this week and tell me what looks risky.",
   },
 ];
-
-// The one-time explainer under the composer: three short points in one
-// muted card, gone for good once dismissed (session-state.ts keeps the flag).
-const NEW_SESSION_TIP: { icon: LucideIcon; title: string; body: string }[] = [
-  {
-    icon: GitBranchIcon,
-    title: "Its own branch",
-    body: "Each session works in a worktree on hive/chat-… so your checkout stays clean. Land it when you like.",
-  },
-  {
-    icon: ShieldCheckIcon,
-    title: "Asks when it must",
-    body: "Questions and risky commands pause the agent until you answer here. Answer from your phone, too.",
-  },
-  {
-    icon: ListChecksIcon,
-    title: "Hands work on in view",
-    body: "Big work fans out: the agent starts sub-sessions, or the project's team takes it as steps. Each shows under its session in the list, open to watch or steer.",
-  },
-];
-
-// The dismissal is read as an external store: the static export renders
-// it hidden (no window), the browser shows it until dismissTip ran here
-// or in another tab (the storage event).
-const tipListeners = new Set<() => void>();
-function subscribeTip(cb: () => void) {
-  tipListeners.add(cb);
-  window.addEventListener("storage", cb);
-  return () => {
-    tipListeners.delete(cb);
-    window.removeEventListener("storage", cb);
-  };
-}
-function dismissTipHere() {
-  dismissTip();
-  for (const cb of tipListeners) cb();
-}
-
-export function NewSessionTip() {
-  const dismissed = useSyncExternalStore(
-    subscribeTip,
-    () => tipDismissed(),
-    () => true,
-  );
-  if (dismissed) return null;
-  return (
-    <aside
-      className="enter relative grid gap-3 rounded-lg border bg-muted/50 px-4 py-3 pr-12 sm:grid-cols-3"
-      aria-label="How sessions work"
-      data-testid="new-session-tip"
-    >
-      {NEW_SESSION_TIP.map((f) => (
-        <div key={f.title} className="grid gap-1">
-          <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <f.icon className="size-4 text-muted-foreground" aria-hidden />{" "}
-            {f.title}
-          </span>
-          <p className="text-[13px] leading-relaxed text-muted-foreground">
-            {f.body}
-          </p>
-        </div>
-      ))}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="absolute top-2 right-2 text-muted-foreground"
-            aria-label="Dismiss tip"
-            onClick={dismissTipHere}
-          >
-            <XIcon />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Dismiss tip</TooltipContent>
-      </Tooltip>
-    </aside>
-  );
-}
 
 // Who takes the request: one agent in a conversation here, or the project's
 // team - a task the lead agent plans and splits into steps, each a
@@ -1908,6 +1618,8 @@ interface Loaded {
   steps: Record<string, HarnessStep[]>;
   artifacts: ChatArtifact[];
   changes: ChatChanges | null;
+  // What a Work session made or changed in its folder; null for a Code one.
+  files: WorkFiles | null;
   // The conversation this one is a sub-conversation of, by title (empty
   // for a top-level one), and its own sub-conversations.
   parentTitle: string;
@@ -1931,6 +1643,14 @@ function ConversationView({
   const [error, setError] = useState("");
   const dRef = useRef<Loaded | null>(null);
   const inflight = useRef(false);
+  // A session opened from a link or a notification may be the other mode's:
+  // the console goes to the session's mode, once, when it has loaded (the
+  // switch itself leaves an open session, so the two never pull against
+  // each other).
+  const sessionMode = d ? modeOf(d.conversation) : null;
+  useEffect(() => {
+    if (sessionMode) setConsoleMode(sessionMode);
+  }, [sessionMode]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const goneRef = useRef(onGone);
   useEffect(() => {
@@ -1982,6 +1702,7 @@ function ConversationView({
         steps,
         artifacts: r.artifacts,
         changes: r.changes,
+        files: r.files ?? null,
         parentTitle: r.parent_title ?? "",
         children: r.children ?? [],
       };
@@ -2071,6 +1792,21 @@ function ConversationView({
     [pull],
   );
 
+  // A file put back answers with the session's files as they stand: show
+  // them now, then pull for the note the hub wrote into the transcript.
+  const setFiles = useCallback(
+    (files: WorkFiles) => {
+      const cur = dRef.current;
+      if (cur) {
+        const next = { ...cur, files };
+        dRef.current = next;
+        setD(next);
+      }
+      void pull();
+    },
+    [pull],
+  );
+
   if (error && !d) {
     return (
       <Pane
@@ -2103,6 +1839,7 @@ function ConversationView({
       apply={apply}
       pull={pull}
       loadSession={loadSession}
+      setFiles={setFiles}
       error={error}
     />
   );
@@ -2126,6 +1863,7 @@ function ConversationBody({
   apply,
   pull,
   loadSession,
+  setFiles,
   error,
 }: {
   d: Loaded;
@@ -2134,6 +1872,8 @@ function ConversationBody({
   apply: (r: { conversation: Conversation }, sent?: SentMessage) => void;
   pull: () => Promise<void>;
   loadSession: (sid: string) => Promise<void>;
+  /** A Work session's files, as a write answered them. */
+  setFiles: (files: WorkFiles) => void;
   error: string;
 }) {
   const c = d.conversation;
@@ -2176,6 +1916,10 @@ function ConversationBody({
   // branch's changes, the artifacts, the project and the sub-conversations
   // are a "+" away. A file from the Changes list or an artifact opens there
   // too, so the transcript never leaves the main area.
+  //
+  // A Work session has no branch and no project: Files stands where Changes
+  // does, with what the agent made or changed in its folder.
+  const workSession = modeOf(c) === "work";
   const diff = useChatDiff(c.id, d.changes);
   const steps = useMemo(
     () => d.steps[d.sessionId] ?? [],
@@ -2185,13 +1929,19 @@ function ConversationBody({
     session: d.sessionId,
     steps,
     live: running,
-    initial: [
-      ...(d.changes ? [makeTab("changes")] : []),
-      ...(d.artifacts.length ? [makeTab("artifacts")] : []),
-      ...(d.children.length ? [makeTab("subs")] : []),
-      makeTab("project"),
-    ],
-    ensure: d.changes ? [makeTab("changes")] : [],
+    initial: workSession
+      ? [
+          makeTab("files"),
+          ...(d.artifacts.length ? [makeTab("artifacts")] : []),
+          ...(d.children.length ? [makeTab("subs")] : []),
+        ]
+      : [
+          ...(d.changes ? [makeTab("changes")] : []),
+          ...(d.artifacts.length ? [makeTab("artifacts")] : []),
+          ...(d.children.length ? [makeTab("subs")] : []),
+          makeTab("project"),
+        ],
+    ensure: workSession ? [makeTab("files")] : d.changes ? [makeTab("changes")] : [],
   });
   // A finished session shows its report (Hive builds it as the session is
   // shown finished): it opens in the canvas on the way in and the moment the
@@ -2310,9 +2060,11 @@ function ConversationBody({
   const modelName = c.model
     ? models.data?.models.find((m) => m.id === c.model)?.name || c.model
     : "";
-  const changeCount = d.changes
-    ? d.changes.commits + d.changes.dirty.length
-    : 0;
+  const changeCount = workSession
+    ? (d.files?.changed.length ?? 0)
+    : d.changes
+      ? d.changes.commits + d.changes.dirty.length
+      : 0;
 
   // The model, the auto switch and Stop sit in the composer's bottom row,
   // where the Copilot app keeps them; the header is the title and the state.
@@ -2377,8 +2129,8 @@ function ConversationBody({
         )}
         title={
           sealed
-            ? "Lockdown (sandbox) is on: " + lockdownHint(true)
-            : "Lockdown (sandbox) is off: " + lockdownHint(false)
+            ? "Lockdown (sandbox) is on: " + lockdownHint(true, workSession)
+            : "Lockdown (sandbox) is off: " + lockdownHint(false, workSession)
         }
         data-testid="lockdown-toggle"
       >
@@ -2500,7 +2252,14 @@ function ConversationBody({
               {c.title || "Untitled"}
             </h1>
           )}
-          <p className="flex min-w-0 items-center gap-x-2 overflow-hidden text-[13px] text-muted-foreground">
+          <p
+            className={cn(
+              "flex min-w-0 items-center gap-x-2 overflow-hidden text-[13px] text-muted-foreground",
+              // On a phone a Work session's folder takes a line of its own
+              // rather than being cut to a letter beside the clock.
+              workSession && "max-sm:flex-wrap",
+            )}
+          >
             <span
               className={cn(
                 "inline-flex shrink-0 items-center gap-1.5 font-medium",
@@ -2518,8 +2277,25 @@ function ConversationBody({
               {mood.word}
               {running ? <TurnClock since={live.turn_started_at} /> : null}
             </span>
-            <span aria-hidden>·</span>
-            {c.project ? (
+            <span aria-hidden className={cn(workSession && "max-sm:hidden")}>·</span>
+            {workSession ? (
+              // A Work session is named by its mark and the folder it works in.
+              <span
+                className="inline-flex min-w-0 items-center gap-1.5 overflow-hidden"
+                title={c.folder ? "Works in " + c.folder : "Works in a folder of its own"}
+                data-testid="work-mark"
+              >
+                {/* On a phone the folder alone, so its name keeps its room. */}
+                <BriefcaseBusinessIcon className="size-3.5 shrink-0 max-sm:hidden" aria-hidden />
+                <span className="sr-only">Work session</span>
+                <span aria-hidden className="shrink-0 font-medium text-foreground max-sm:hidden">
+                  Work
+                </span>
+                <span aria-hidden className="max-sm:hidden">·</span>
+                <FolderOpenIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="min-w-0 truncate">{folderWords(c)}</span>
+              </span>
+            ) : c.project ? (
               <span className="min-w-0 truncate">
                 <ProjectLink slug={c.project} />
               </span>
@@ -2542,11 +2318,11 @@ function ConversationBody({
             {sealed ? (
               <span
                 className="lockdown-badge shrink-0"
-                title={LOCKDOWN_BAR}
+                title={lockdownBar(workSession)}
                 data-testid="lockdown-bar"
               >
                 <LockIcon className="size-3" aria-hidden />
-                <span className="sr-only">{LOCKDOWN_BAR}</span>
+                <span className="sr-only">{lockdownBar(workSession)}</span>
                 {/* On a phone the lock alone, so the project keeps its room. */}
                 <span aria-hidden className="max-sm:hidden">Lockdown</span>
               </span>
@@ -2560,7 +2336,11 @@ function ConversationBody({
           className="shrink-0"
           aria-pressed={showWork}
           onClick={() => setShowWork(!showWork)}
-          title={showWork ? "Hide the changes, terminal and files" : "Show the changes, terminal and files"}
+          title={
+            workSession
+              ? showWork ? "Hide the files and the terminal" : "Show the files it changed and the terminal"
+              : showWork ? "Hide the changes, terminal and files" : "Show the changes, terminal and files"
+          }
         >
           <PanelRightIcon />
           {showWork ? "Hide work" : "Show work"}
@@ -2646,7 +2426,9 @@ function ConversationBody({
                     void act(
                       "archive",
                       () => writes.chatArchive(c.id),
-                      "Archived. The branch stays until you land or delete it.",
+                      workSession
+                        ? "Archived. Its files stay where they are."
+                        : "Archived. The branch stays until you land or delete it.",
                     )
                   }
                 >
@@ -2863,22 +2645,42 @@ function ConversationBody({
       texts={texts}
       picks={archived ? undefined : pickSink}
       onAsk={(text) => setAsked((a) => ({ text, n: a.n + 1 }))}
-      menu={[
-        "terminal",
-        "browser",
-        "plan",
-        "changes",
-        "artifacts",
-        "subs",
-        "project",
-        "links",
-      ]}
+      menu={
+        workSession
+          ? ["terminal", "browser", "plan", "files", "artifacts", "subs", "links"]
+          : [
+              "terminal",
+              "browser",
+              "plan",
+              "changes",
+              "artifacts",
+              "subs",
+              "project",
+              "links",
+            ]
+      }
       counts={{
-        changes: changeCount,
+        changes: workSession ? 0 : changeCount,
+        files: workSession ? changeCount : 0,
         artifacts: d.artifacts.length,
         subs: d.children.length,
       }}
       panels={{
+        files: workSession ? (
+          <WorkFilesPanel
+            id={c.id}
+            files={
+              d.files ?? {
+                folder: c.folder || "",
+                own: !c.folder,
+                originals: "none",
+                truncated: false,
+                changed: [],
+              }
+            }
+            onChanged={setFiles}
+          />
+        ) : undefined,
         changes: (
           <ChangesPanel
             d={d}
@@ -3261,14 +3063,21 @@ function MessageRow({
       </li>
     );
   }
-  // A note: the hub's own voice (session ended, moved into a project, stopped).
+  // A note: the hub's own voice (session ended, moved into a project,
+  // stopped; in a Work session what it kept of the folder, and a file the
+  // owner put back).
   const moved = m.extra?.project ? String(m.extra.project) : "";
+  const workNote = workNoteKind(m.extra);
   return (
     <li className="enter grid min-w-0 gap-3">
       <TurnSteps m={m} d={d} loadSession={loadSession} />
       <div className="flex min-w-0 items-start gap-2.5 px-1.5 text-[13px] leading-relaxed text-muted-foreground">
         {moved ? (
           <FolderGitIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+        ) : workNote === "kept" ? (
+          <ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0 text-ok" />
+        ) : workNote === "put back" ? (
+          <Undo2Icon className="mt-0.5 size-3.5 shrink-0" />
         ) : (
           <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
         )}
