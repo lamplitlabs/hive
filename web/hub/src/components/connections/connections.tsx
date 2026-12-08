@@ -21,19 +21,22 @@ import { StatusBadge } from "@/components/hive/status-badge";
 import { Mono, When } from "@/components/hive/who";
 import { ConnectDialog, McpServerDialog, SignInDialog, refreshMcp } from "@/components/connections/mcp-dialogs";
 import { SkillDialog, SkillViewDialog, refreshSkills } from "@/components/connections/skill-dialogs";
+import { ToolMark } from "@/components/connections/tool-mark";
 import { TrackerDetails, TrackerPanelLead, TrackersSection, useOpenTracker } from "@/components/connections/trackers";
+import { WorkPresets, missingWorkPresets } from "@/components/connections/work-presets";
 import { connectionState, dedupeSuggestions, servesProjects, skillAudience, skillFrom, skillKeptByTitle, skillReach, skillServesTitle, skillUseText, skillsInView, skillsViewNote, toolCountText, unconnectedSuggestions, type SkillOrigin } from "@/components/connections/connections-state";
 import { ToolkitGallery, refreshToolkit } from "@/components/project/toolkit";
 import { query, skillRepoPath, writes, type McpAuth, type McpOptions, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type Skill, type SkillsPayload, type ToolSuggestion, type ToolkitPayload, type ToolkitProject } from "@/lib/api";
 import { num, plural } from "@/lib/format";
 import { DEFAULT_OPTIONS, TRANSPORT_SHORT, authLabel, checkReason, endpoint, lastCheck, scopeTitle, sortScoped, toolNames, type McpForm } from "@/lib/mcp";
 import { useApi } from "@/lib/use-api";
+import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
+import { mcpModeOf, serversFor, usedInWords } from "@/lib/work";
 
 // A tool with no brand mark of its own wears the MCP mark (spec "Logos" -
 // tools with no logo), not its initials: every tool here is an MCP server.
 const MCP_40 = <BrandLogo id="modelcontextprotocol" size={20} title="MCP server" />;
-const MCP_28 = <BrandLogo id="modelcontextprotocol" size={16} title="MCP server" />;
 
 // Connections (spec "Connections"): the tools and skills agents can use.
 // A tool connection (an MCP server) is the bridge to another system -
@@ -133,7 +136,11 @@ export function ConnectionsPageClient() {
   const sp = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const project = sp.get("project") || "";
+  // In Work the page is Tools: the tools a Work session may use, and nothing
+  // else (no projects, so no project filter, no skills and no trackers).
+  const [mode] = useMode();
+  const work = mode === "work";
+  const project = work ? "" : sp.get("project") || "";
   const servers = useApiServers(project);
   const options = useApiOptions();
   const skills = useApiSkills(project);
@@ -169,13 +176,16 @@ export function ConnectionsPageClient() {
     router.replace(pathname + query({ project: p || undefined, open: openId || undefined, tracker: trackerId || undefined }), { scroll: false });
   };
   const opts = options.data ?? DEFAULT_OPTIONS;
-  const serverRows = sortScoped(servers.data?.servers ?? []);
+  // Code shows the tools for Code and for both, Work the ones for Work and
+  // for both: a Work-only tool never appears in Code.
+  const serverRows = sortScoped(serversFor(mode, servers.data?.servers ?? []));
+  const missing = work && servers.data ? missingWorkPresets(servers.data.servers.map((s) => s.name)) : [];
   const skillRows = skillsInView(skills.data?.skills ?? [], project);
   const enabledServers = serverRows.filter((s) => s.status === "enabled").length;
   const enabledSkills = skillRows.filter((k) => k.status === "enabled").length;
   const scopeNote = project ? " Showing " + project + "'s own and the ones every project shares." : "";
   // A tracker's panel wins when an old link carries both.
-  const open = openId && !openTracker ? (serverRows.find((s) => s.id === openId) ?? null) : null;
+  const open = openId && !(openTracker && !work) ? (serverRows.find((s) => s.id === openId) ?? null) : null;
   // The skills section is this page's second half; `?tab=skills` links from before scroll to it.
   const skillsFirst = sp.get("tab") === "skills";
 
@@ -203,32 +213,52 @@ export function ConnectionsPageClient() {
       {/* The page's column beside its side panel. The shell holds the one <main>. */}
       <div className="min-w-0 flex-1 lg:pb-14">
         <PageHeader
-          title="Connections"
-          subtitle="Tools and skills your agents can use, and the issue trackers Hive reads"
+          title={work ? "Tools" : "Connections"}
+          subtitle={work ? "What an agent may use on your files" : "Tools and skills your agents can use, and the issue trackers Hive reads"}
           action={
             <Button onClick={() => setAddMcp(true)}>
-              <PlusIcon /> Add connection
+              <PlusIcon /> {work ? "Add a tool" : "Add connection"}
             </Button>
           }
         />
 
         <div className="grid min-w-0 gap-8 [&>*]:min-w-0">
-          <SuggestedTools
-            project={project}
-            servers={serverRows}
-            onAdd={(t) => {
-              setPreset(toolForm(t));
-            }}
-          />
+          {work ? null : (
+            <SuggestedTools
+              project={project}
+              servers={serverRows}
+              onAdd={(t) => {
+                setPreset(toolForm(t));
+              }}
+            />
+          )}
 
           <section aria-label="Tools" id="tools" className={cn(skillsFirst && "order-2")}>
-            <SectionHeading count={servers.data ? serverRows.length : undefined} note={serverRows.length ? (enabledServers === serverRows.length ? (serverRows.length === 1 ? "It is on." : "All on.") : num(enabledServers) + " of " + num(serverRows.length) + " on.") + scopeNote : undefined} action={filter}>
-              Tools
+            <SectionHeading count={servers.data ? serverRows.length : undefined} note={serverRows.length ? (enabledServers === serverRows.length ? (serverRows.length === 1 ? "It is on." : "All on.") : num(enabledServers) + " of " + num(serverRows.length) + " on.") + scopeNote : undefined} action={work ? undefined : filter}>
+              {work ? "Connected" : "Tools"}
             </SectionHeading>
             {servers.error && !servers.data ? (
               <ErrorNotice error={servers.error} onRetry={() => void servers.reload()} />
             ) : !servers.data ? (
               <SkeletonRows n={3} />
+            ) : serverRows.length === 0 && work ? (
+              <div className="grid min-w-0 gap-4" data-testid="work-tools-empty">
+                <EmptyState
+                  compact
+                  icon={<PlugZapIcon className="size-[18px]" />}
+                  title="No tool for your files yet"
+                  action={
+                    missing.length ? undefined : (
+                      <Button onClick={() => setAddMcp(true)}>
+                        <PlusIcon /> Add a tool
+                      </Button>
+                    )
+                  }
+                >
+                  A tool lets an agent work with a kind of file: read a spreadsheet and write to it, read a document, total a data file. {missing.length ? "Add the ones below with one click, or add another with Add a tool." : "Add one with Add a tool."}
+                </EmptyState>
+                <WorkPresets presets={missing} onAdded={setConnecting} />
+              </div>
             ) : serverRows.length === 0 ? (
               <EmptyState
                 icon={<PlugZapIcon className="size-[18px]" />}
@@ -244,80 +274,91 @@ export function ConnectionsPageClient() {
             ) : (
               <CardGrid cols={3}>
                 {serverRows.map((s) => (
-                  <ServerCard key={s.id} s={s} selected={s.id === openId} onOpen={() => setOpenId(s.id)} onConnect={setConnecting} onEdit={setEditMcp} onSignIn={setSigningIn} />
+                  <ServerCard key={s.id} s={s} work={work} selected={s.id === openId} onOpen={() => setOpenId(s.id)} onConnect={setConnecting} onEdit={setEditMcp} onSignIn={setSigningIn} />
                 ))}
               </CardGrid>
             )}
             {serverRows.length ? (
               <div className="mt-3">
-                <Fold summary="How agents use these">
-                  <p>
-                    Agents call a tool with <Mono>hive mcp call NAME TOOL</Mono> and see what it offers with <Mono>hive mcp tools NAME</Mono>. The tools that are on are named in every agent&apos;s brief.
-                  </p>
+                <Fold summary={work ? "How an agent uses these" : "How agents use these"}>
+                  {work ? (
+                    <p>Every Work session&apos;s agent is told which tools are on and what each one offers, and uses them when the work calls for it. Turn a tool off and it is left out from the next session on.</p>
+                  ) : (
+                    <p>
+                      Agents call a tool with <Mono>hive mcp call NAME TOOL</Mono> and see what it offers with <Mono>hive mcp tools NAME</Mono>. The tools that are on are named in every agent&apos;s brief.
+                    </p>
+                  )}
                 </Fold>
+              </div>
+            ) : null}
+            {work && serverRows.length ? (
+              <div className="mt-8">
+                <WorkPresets presets={missing} heading="More tools for your files" onAdded={setConnecting} />
               </div>
             ) : null}
           </section>
 
-          <section aria-label="Skills" id="skills" className={cn(skillsFirst && "order-1")}>
-            <SectionHeading
-              count={skills.data ? skillRows.length : undefined}
-              note={skillRows.length ? (enabledSkills === skillRows.length ? (skillRows.length === 1 ? "It is on." : "All on.") : num(enabledSkills) + " of " + num(skillRows.length) + " on.") + skillsViewNote(project) : undefined}
-              action={
-                <Button size="sm" variant="outline" onClick={() => setAddSkill(true)}>
-                  <PlusIcon /> Add skill
-                </Button>
-              }
-            >
-              Skills
-            </SectionHeading>
-            {skills.error && !skills.data ? (
-              <ErrorNotice error={skills.error} onRetry={() => void skills.reload()} />
-            ) : !skills.data ? (
-              <SkeletonRows n={3} />
-            ) : skillRows.length === 0 ? (
-              <EmptyState
-                icon={<BookOpenIcon className="size-[18px]" />}
-                title="No skill yet"
+          {work ? null : (
+            <section aria-label="Skills" id="skills" className={cn(skillsFirst && "order-1")}>
+              <SectionHeading
+                count={skills.data ? skillRows.length : undefined}
+                note={skillRows.length ? (enabledSkills === skillRows.length ? (skillRows.length === 1 ? "It is on." : "All on.") : num(enabledSkills) + " of " + num(skillRows.length) + " on.") + skillsViewNote(project) : undefined}
                 action={
-                  <Button variant="outline" onClick={() => setAddSkill(true)}>
+                  <Button size="sm" variant="outline" onClick={() => setAddSkill(true)}>
                     <PlusIcon /> Add skill
                   </Button>
                 }
               >
-                A skill is a page of instructions agents read before work it covers: how to ship, how to test the UI, what a good PR looks like here.
-              </EmptyState>
-            ) : (
-              <CardGrid cols={3}>
-                {skillRows.map((k) => (
-                  <SkillCard key={k.id} k={k} onView={setViewSkill} onEdit={setEditSkill} />
-                ))}
-              </CardGrid>
-            )}
-            <div className="mt-3 grid gap-2">
-              <SuggestedSkills project={project} />
-              {skillRows.length ? (
-                <Fold summary="How agents use these">
-                  <p>
-                    Agents read a skill with <Mono>hive skill show NAME</Mono>; each read is counted. They add their own with <Mono>hive skill add</Mono>.
-                  </p>
-                </Fold>
-              ) : null}
-            </div>
-          </section>
+                Skills
+              </SectionHeading>
+              {skills.error && !skills.data ? (
+                <ErrorNotice error={skills.error} onRetry={() => void skills.reload()} />
+              ) : !skills.data ? (
+                <SkeletonRows n={3} />
+              ) : skillRows.length === 0 ? (
+                <EmptyState
+                  icon={<BookOpenIcon className="size-[18px]" />}
+                  title="No skill yet"
+                  action={
+                    <Button variant="outline" onClick={() => setAddSkill(true)}>
+                      <PlusIcon /> Add skill
+                    </Button>
+                  }
+                >
+                  A skill is a page of instructions agents read before work it covers: how to ship, how to test the UI, what a good PR looks like here.
+                </EmptyState>
+              ) : (
+                <CardGrid cols={3}>
+                  {skillRows.map((k) => (
+                    <SkillCard key={k.id} k={k} onView={setViewSkill} onEdit={setEditSkill} />
+                  ))}
+                </CardGrid>
+              )}
+              <div className="mt-3 grid gap-2">
+                <SuggestedSkills project={project} />
+                {skillRows.length ? (
+                  <Fold summary="How agents use these">
+                    <p>
+                      Agents read a skill with <Mono>hive skill show NAME</Mono>; each read is counted. They add their own with <Mono>hive skill add</Mono>.
+                    </p>
+                  </Fold>
+                ) : null}
+              </div>
+            </section>
+          )}
 
-          <TrackersSection project={project} openId={openTracker?.id ?? null} onOpen={setTrackerId} className={cn(skillsFirst && "order-3")} />
+          {work ? null : <TrackersSection project={project} openId={openTracker?.id ?? null} onOpen={setTrackerId} className={cn(skillsFirst && "order-3")} />}
         </div>
       </div>
 
-      <SidePanel open={!!openTracker} onClose={() => setTrackerId(null)} width="detail" title={openTracker?.name ?? "Issue tracker"} subtitle={openTracker ? "Files tasks in " + openTracker.project : undefined} lead={<TrackerPanelLead t={openTracker} />}>
-        {openTracker ? <TrackerDetails t={openTracker} onClose={() => setTrackerId(null)} /> : null}
+      <SidePanel open={!!openTracker && !work} onClose={() => setTrackerId(null)} width="detail" title={openTracker?.name ?? "Issue tracker"} subtitle={openTracker ? "Files tasks in " + openTracker.project : undefined} lead={<TrackerPanelLead t={openTracker} />}>
+        {openTracker && !work ? <TrackerDetails t={openTracker} onClose={() => setTrackerId(null)} /> : null}
       </SidePanel>
-      <SidePanel open={!!open} onClose={() => setOpenId(null)} width="detail" title={open?.name ?? "Tool"} subtitle={open ? scopeTitle(open.project) : undefined} lead={open ? <LogoTile name={open.name} size={28} fallback={MCP_28} /> : undefined}>
-        {open ? <ServerDetails s={open} onConnect={setConnecting} onEdit={setEditMcp} onSignIn={setSigningIn} /> : null}
+      <SidePanel open={!!open} onClose={() => setOpenId(null)} width="detail" title={open?.name ?? "Tool"} subtitle={open ? (work ? "Used in " + usedInWords(mcpModeOf(open)) : scopeTitle(open.project)) : undefined} lead={open ? <ToolMark name={open.name} size={28} /> : undefined}>
+        {open ? <ServerDetails s={open} work={work} onConnect={setConnecting} onEdit={setEditMcp} onSignIn={setSigningIn} /> : null}
       </SidePanel>
 
-      <McpServerDialog open={addMcp} onOpenChange={setAddMcp} options={opts} onSignIn={setSigningIn} />
+      <McpServerDialog open={addMcp} onOpenChange={setAddMcp} options={opts} onSignIn={setSigningIn} mode={mode} />
       {preset ? (
         <McpServerDialog
           open
@@ -473,7 +514,7 @@ const OFF_CARD = "border-dashed bg-background shadow-none";
 // as an icon + word, the projects it serves and how many tools the last
 // check found. Turn off / Edit live in the "…" menu; the card opens its
 // details beside the list.
-function ServerCard({ s, selected, onOpen, onConnect, onEdit, onSignIn }: { s: McpServer; selected: boolean; onOpen: () => void; onConnect: (s: McpServer) => void; onEdit: (s: McpServer) => void; onSignIn: (s: McpServer) => void }) {
+function ServerCard({ s, work, selected, onOpen, onConnect, onEdit, onSignIn }: { s: McpServer; work?: boolean; selected: boolean; onOpen: () => void; onConnect: (s: McpServer) => void; onEdit: (s: McpServer) => void; onSignIn: (s: McpServer) => void }) {
   const { on, busy, signingOut, toggle, signOut } = useServerWrites(s);
   const state = connectionState(s);
   const oauth = s.auth === "oauth";
@@ -482,7 +523,7 @@ function ServerCard({ s, selected, onOpen, onConnect, onEdit, onSignIn }: { s: M
   return (
     <ItemCard onOpen={onOpen} active={selected} ariaLabel={"Open " + s.name} className={cn("gap-3 rounded-lg p-4 sm:p-4", !on && OFF_CARD)}>
       <div className="flex min-w-0 items-start gap-3">
-        <LogoTile name={s.name} size={40} fallback={MCP_40} className={cn(!on && "grayscale")} />
+        <ToolMark name={s.name} size={40} className={cn(!on && "grayscale")} />
         <div className="min-w-0 flex-1">
           <ItemCardTitle className="text-base font-semibold leading-6 tracking-tight">
             <span title={"Id " + s.id}>{s.name}</span>
@@ -529,7 +570,9 @@ function ServerCard({ s, selected, onOpen, onConnect, onEdit, onSignIn }: { s: M
       </div>
       <p className="line-clamp-2 text-[13px] leading-5 text-muted-foreground anywhere">{s.note || "No description yet. Edit it to tell agents what this tool is for and when to use it."}</p>
       <div className="mt-auto flex min-w-0 items-center gap-3 text-[13px] text-muted-foreground">
-        <Serves project={s.project} />
+        {/* A Work tool is for no project: its card says where it is used. */}
+        {work ? <span className="min-w-0 truncate">{"Used in " + usedInWords(mcpModeOf(s))}</span> : <Serves project={s.project} />}
+        {!work && mcpModeOf(s) === "both" ? <span className="shrink-0">Also in Work</span> : null}
         {oauth && !signedIn && on ? (
           <Button size="xs" className="ml-auto" onClick={() => onSignIn(s)} aria-label={"Sign in to " + s.name}>
             <KeyRoundIcon /> Sign in
@@ -542,7 +585,7 @@ function ServerCard({ s, selected, onOpen, onConnect, onEdit, onSignIn }: { s: M
 
 // A tool's details in the side panel: what it is, the last check, the
 // sign-in, where it is reached, and the same actions as the card's menu.
-function ServerDetails({ s, onConnect, onEdit, onSignIn }: { s: McpServer; onConnect: (s: McpServer) => void; onEdit: (s: McpServer) => void; onSignIn: (s: McpServer) => void }) {
+function ServerDetails({ s, work, onConnect, onEdit, onSignIn }: { s: McpServer; work?: boolean; onConnect: (s: McpServer) => void; onEdit: (s: McpServer) => void; onSignIn: (s: McpServer) => void }) {
   const { on, busy, signingOut, toggle, signOut } = useServerWrites(s);
   const state = connectionState(s);
   const oauth = s.auth === "oauth";
@@ -608,7 +651,8 @@ function ServerDetails({ s, onConnect, onEdit, onSignIn }: { s: McpServer; onCon
         <Kv
           className="text-[13px]"
           rows={[
-            ["Serves", <Serves key="p" project={s.project} />],
+            ["Used in", usedInWords(mcpModeOf(s))],
+            ...(work && !s.project ? [] : ([["Serves", <Serves key="p" project={s.project} />]] as [React.ReactNode, React.ReactNode][])),
             ["Transport", TRANSPORT_SHORT[s.transport]],
             ["Address", where ? <Mono key="w">{where}</Mono> : <span key="w" className="text-muted-foreground">no address</span>],
             ["Sign-in", auth + (s.secret_ref ? ", secret from " + s.secret_ref : "")],

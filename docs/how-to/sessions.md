@@ -9,6 +9,10 @@ over: the project's lead (`my-app-lead`, the agent that owns the project)
 cuts it into steps and other agents do them
 ([Give a task and steer it](tasks.md)).
 
+This guide is about sessions in **Code**: work on a project's code. For a
+spreadsheet, a document or a folder of files, switch the console to
+**Work** ([Do desk work on your files](work-mode.md)).
+
 **Before you start**
 
 - Hive is installed and the console opens ([Install Hive](install.md)).

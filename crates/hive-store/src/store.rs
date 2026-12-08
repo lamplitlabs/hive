@@ -1132,6 +1132,7 @@ pub fn additive_columns() -> Vec<Column> {
         .chain(COMPUTE_COLUMNS.iter())
         .chain(crate::chat_ddl::CHAT_COLUMNS.iter())
         .chain(crate::mcp_ddl::SKILL_COLUMNS.iter())
+        .chain(crate::mcp_ddl::MCP_COLUMNS.iter())
         .copied()
         .collect()
 }
@@ -2572,8 +2573,12 @@ mod tests {
         configure_conn(&mut db, false).unwrap();
         init_schema(&db, "2026-09-11T00:00:00Z").unwrap();
         // The registry shape as it shipped before `oauth` joined the auth kinds.
-        let narrow = MCP_DDL[0].replace(",'oauth'", "");
+        let narrow = MCP_DDL[0].replace(",'oauth'", "").replace(
+            "  mode TEXT NOT NULL DEFAULT 'code',  -- which work may use it: code (a project's agents), work (desk work on the owner's files), both\n",
+            "",
+        );
         assert!(!narrow.contains("oauth"));
+        assert!(!narrow.contains(" mode TEXT"), "{narrow}");
         db.execute_batch(&format!(
             "{narrow}; INSERT INTO mcp_servers (id, name, project, transport, url, auth, secret_ref, created_by, created_at, updated_at) VALUES ('MCP-001', 'github', '', 'http', 'https://x/mcp', 'bearer', 'keychain://hive/gh', 'owner', '2026-09-11T00:00:00Z', '2026-09-11T00:00:00Z')"
         ))
@@ -2592,6 +2597,17 @@ mod tests {
         let conn = s.conn().unwrap();
         assert!(table_sql_has(&conn, "mcp_servers", "'oauth'").unwrap());
         assert!(!table_present(&conn, "mcp_servers_widening").unwrap());
+        // The same open gives a registry from before the modes its `mode`
+        // column, and its rows read as code tools.
+        assert!(has_column(&conn, "mcp_servers", "mode").unwrap());
+        let mode: String = conn
+            .query_row(
+                "SELECT mode FROM mcp_servers WHERE id = 'MCP-001'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mode, "code");
         let (name, auth, secret): (String, String, String) = conn
             .query_row(
                 "SELECT name, auth, secret_ref FROM mcp_servers WHERE id = 'MCP-001'",

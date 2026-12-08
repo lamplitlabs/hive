@@ -11,9 +11,11 @@ import { useInbox } from "@/components/hive/inbox";
 import { projectLabel, type Org } from "@/lib/api";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
+import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
+import { ModeSwitch } from "./mode-switch";
 import { NAV_ICON } from "./nav-icons";
-import { activeItem, GET_STARTED_ITEM, MORE_GROUPS, PRIMARY_ITEMS, SETTINGS_ITEM, type NavItem } from "./nav-items";
+import { activeIn, GET_STARTED_ITEM, moreGroups, primaryItems, SETTINGS_ITEM, type NavItem } from "./nav-items";
 import { PresenceSwitch } from "./owner-row";
 import { SystemStatus } from "./system-status";
 import { RunningVersion, UpdateNotice, useUpdateWaiting } from "./update-banner";
@@ -95,22 +97,29 @@ function MoreProjects({ onPick, onAdd }: { onPick: () => void; onAdd: () => void
 }
 
 // Phones (spec "Phone"): Sessions, Tasks and More along the
-// bottom, safe-area padded; More opens a sheet with the projects (and Add a
-// project), the Knowledge and System pages, Get started, Settings,
-// Here/Away and the status card.
+// bottom, safe-area padded; More opens a sheet with the Code | Work switch,
+// the projects (and Add a project), the Knowledge and System pages, Get
+// started, Settings, Here/Away and the status card. In Work the bar is
+// Sessions, Files, Tools and More, and the sheet keeps the switch, Settings
+// and the status: Work has no projects and no other pages.
 export function BottomBar() {
   const pathname = usePathname();
-  const total = useHardStops().rows.length;
+  const [mode] = useMode();
+  const work = mode === "work";
+  const hardStops = useHardStops().rows.length;
+  // The asks at a hard stop are the fleet's: Work's Sessions does not count them.
+  const total = work ? 0 : hardStops;
   const [more, setMore] = useState(false);
   const [adding, setAdding] = useState(false);
-  const active = activeItem(pathname);
-  const underMore = !!active && !PRIMARY_ITEMS.includes(active);
+  const primary = primaryItems(mode);
+  const active = activeIn(mode, pathname);
+  const underMore = !!active && !primary.includes(active);
   // A release waits inside the sheet: a dot says so on the tab that opens it.
   const update = useUpdateWaiting();
   return (
     <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 backdrop-blur pb-[env(safe-area-inset-bottom)] lg:hidden">
-      <div className="grid h-16 grid-cols-3 items-stretch px-1 pt-0.5">
-        {PRIMARY_ITEMS.map((item) => (
+      <div className={cn("grid h-16 items-stretch px-1 pt-0.5", work ? "grid-cols-4" : "grid-cols-3")}>
+        {primary.map((item) => (
           <Cell key={item.href} item={item} active={active === item} count={item.icon === "sessions" ? total : undefined} />
         ))}
         <button type="button" className={cn(cell, underMore && "text-link")} aria-haspopup="dialog" aria-expanded={more} onClick={() => setMore(true)}>
@@ -130,14 +139,22 @@ export function BottomBar() {
             <SheetDescription className="sr-only">Every other page, settings and the status of this machine.</SheetDescription>
           </SheetHeader>
           <div className="grid gap-4 px-4">
-            <MoreProjects
-              onPick={() => setMore(false)}
-              onAdd={() => {
-                setMore(false);
-                setAdding(true);
-              }}
-            />
-            {MORE_GROUPS.map((g) => (
+            <section aria-label="Mode" className="grid gap-1.5">
+              <ModeSwitch rail={false} className="[&_button]:h-10" />
+              <p className="px-1 text-xs text-muted-foreground">
+                {work ? "An agent works on your files, in a folder you pick." : "Agents build and fix your software projects."}
+              </p>
+            </section>
+            {work ? null : (
+              <MoreProjects
+                onPick={() => setMore(false)}
+                onAdd={() => {
+                  setMore(false);
+                  setAdding(true);
+                }}
+              />
+            )}
+            {moreGroups(mode).map((g) => (
               <section key={g.label} aria-label={g.label ?? undefined}>
                 {g.label ? <p className="mb-1 px-1 text-xs font-medium text-muted-foreground">{g.label}</p> : null}
                 <ul className="grid grid-cols-2 gap-1">
@@ -161,17 +178,20 @@ export function BottomBar() {
                 </ul>
               </section>
             ))}
-            <section aria-label="Help">
-              <Link
-                href={GET_STARTED_ITEM.href}
-                onClick={() => setMore(false)}
-                aria-current={active === GET_STARTED_ITEM ? "page" : undefined}
-                className={cn("flex min-h-11 items-center gap-2.5 rounded-md px-2.5 text-sm font-medium text-foreground hover:bg-muted", active === GET_STARTED_ITEM && "bg-accent text-link")}
-              >
-                <NAV_ICON.start aria-hidden className={cn("size-[18px] shrink-0", active === GET_STARTED_ITEM ? "text-link" : "text-muted-foreground")} strokeWidth={1.75} />
-                <span className="truncate">{GET_STARTED_ITEM.label}</span>
-              </Link>
-            </section>
+            {/* Get started sets up projects and their agents: Code's. */}
+            {work ? null : (
+              <section aria-label="Help">
+                <Link
+                  href={GET_STARTED_ITEM.href}
+                  onClick={() => setMore(false)}
+                  aria-current={active === GET_STARTED_ITEM ? "page" : undefined}
+                  className={cn("flex min-h-11 items-center gap-2.5 rounded-md px-2.5 text-sm font-medium text-foreground hover:bg-muted", active === GET_STARTED_ITEM && "bg-accent text-link")}
+                >
+                  <NAV_ICON.start aria-hidden className={cn("size-[18px] shrink-0", active === GET_STARTED_ITEM ? "text-link" : "text-muted-foreground")} strokeWidth={1.75} />
+                  <span className="truncate">{GET_STARTED_ITEM.label}</span>
+                </Link>
+              </section>
+            )}
             <section aria-label="You">
               <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
                 <Link href={SETTINGS_ITEM.href} onClick={() => setMore(false)} className="flex min-h-9 items-center gap-2.5 text-sm font-medium">

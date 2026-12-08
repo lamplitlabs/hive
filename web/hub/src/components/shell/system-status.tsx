@@ -8,7 +8,9 @@ import type { HarnessStatus, Runner, ServicePayload, SettingsPayload } from "@/l
 import { hrefs } from "@/lib/nav";
 import { providerInfo } from "@/lib/providers";
 import { useApi, useNow } from "@/lib/use-api";
+import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
+import { statusLinesFor } from "@/lib/work";
 import { RailTip } from "./rail-tip";
 
 // The two facts every page should show without a click, at the foot of the
@@ -104,7 +106,10 @@ function StatusGlyph({ line }: { line: StatusLine }) {
 // fold into one line that leads to Sessions, where each has its fix button.
 // The phone's More sheet shows both lines always.
 export function SystemStatus({ className, problemsOnly }: { className?: string; problemsOnly?: boolean }) {
-  const all = useSystemStatus();
+  // In Work the hub runs the one agent itself: the runner being off stops
+  // nothing there, so its line is Code's alone (lib/work.ts statusLinesFor).
+  const [mode] = useMode();
+  const all = statusLinesFor(mode, useSystemStatus());
   const lines = problemsOnly ? all.filter((l) => l.tone === "warn" || l.tone === "bad") : all;
   if (!lines.length) return null;
   if (problemsOnly && lines.length > 1) {

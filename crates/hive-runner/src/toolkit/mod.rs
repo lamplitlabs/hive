@@ -75,6 +75,8 @@ pub struct CatalogTool {
     pub transport: &'static str,
     pub auth: &'static str,
     pub shared: bool,
+    /// `code`, `work` or `both`: which kind of work it is for.
+    pub mode: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +105,7 @@ pub fn catalog() -> Catalog {
                 transport: t.transport,
                 auth: t.auth,
                 shared: t.shared,
+                mode: t.mode,
             })
             .collect(),
         skills: skills::SKILLS
@@ -209,7 +212,14 @@ pub fn add_tool(
             auth_header: t.auth_header.into(),
             secret_ref: String::new(),
             env: Default::default(),
-            note: format!("{} Suggested by hive toolkit for {slug}.", t.about),
+            // A desk-work tool was not suggested for a project: its note
+            // is what a work session's agent reads about it.
+            note: if t.mode == "work" {
+                t.about.to_string()
+            } else {
+                format!("{} Suggested by hive toolkit for {slug}.", t.about)
+            },
+            mode: t.mode.into(),
         },
     )
 }
@@ -937,10 +947,21 @@ pub(crate) fn cmd_toolkit(c: &mut Context, fs: &FlagSet, args: &[String]) -> Res
             Ok(())
         }
         "add" => {
-            let project = need_project(c)?;
-            let s = store(c)?;
-            known_project(s, &project)?;
             let (kind, name) = kind_and_name(rest)?;
+            // A desk-work tool is no project's, so it asks for none and
+            // reads none: a person who only does desk work may have
+            // registered no project, and the one a shell happens to stand
+            // in (HIVE_PROJECT, a checkout) says nothing about their files.
+            let desk = kind == "tool" && tools::pick(name).is_some_and(|t| t.mode == "work");
+            let project = if desk {
+                String::new()
+            } else {
+                need_project(c)?
+            };
+            let s = store(c)?;
+            if !desk {
+                known_project(s, &project)?;
+            }
             let by = actor(c);
             match kind {
                 "tool" => {
@@ -950,7 +971,11 @@ pub(crate) fn cmd_toolkit(c: &mut Context, fs: &FlagSet, args: &[String]) -> Res
                         "{} {} ({}) added",
                         m.id,
                         m.name,
-                        if m.project.is_empty() {
+                        // A desk-work tool is no project's: it is offered
+                        // in work sessions, whichever project was named.
+                        if m.mode == "work" {
+                            "work sessions"
+                        } else if m.project.is_empty() {
                             "every project"
                         } else {
                             m.project.as_str()
@@ -1050,7 +1075,13 @@ fn print_catalog(c: &mut Context) -> Result<()> {
             t.name,
             t.transport,
             t.auth,
-            if t.shared { ", every project" } else { "" },
+            if t.mode == "work" {
+                ", work sessions"
+            } else if t.shared {
+                ", every project"
+            } else {
+                ""
+            },
             t.about
         )?;
     }
@@ -1778,6 +1809,42 @@ mod tests {
         assert!(
             out.contains("Catalog:\n  tool github (http, oauth, every project)"),
             "{out}"
+        );
+        // A desk-work tool says where it is used, in the catalogue and
+        // when added: no project's agents get it.
+        assert!(
+            out.contains("\n  tool excel (stdio, none, work sessions): Excel workbooks"),
+            "{out}"
+        );
+        // It asks for no project, and one the shell names that this store
+        // does not know is no reason to refuse: desk work has none.
+        let out = invoke_ok(&s, "toolkit", "", &["add", "tool", "excel"]);
+        assert!(out.contains(" excel (work sessions) added\n"), "{out}");
+        assert!(out.contains("Next: hive mcp connect excel"), "{out}");
+        let other = invoke_ok(
+            &s,
+            "toolkit",
+            "not-registered",
+            &["add", "tool", "markitdown"],
+        );
+        assert!(
+            other.contains(" markitdown (work sessions) added\n"),
+            "{other}"
+        );
+        assert_eq!(s.mcp_server("", "markitdown").unwrap().project, "");
+        let m = s.mcp_server("", "excel").unwrap();
+        assert_eq!((m.mode.as_str(), m.project.as_str()), ("work", ""));
+        assert_eq!(
+            m.note,
+            "Excel workbooks on this computer: create them, read and write cells and formulas, format, add charts and pivot tables. Excel itself is not needed.",
+            "a work session's agent reads the note: no word of a project in it"
+        );
+        assert!(
+            s.mcp_servers_for("proj")
+                .unwrap()
+                .iter()
+                .all(|m| m.name != "excel"),
+            "the project's agents do not get it"
         );
     }
 }

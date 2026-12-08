@@ -301,6 +301,7 @@ impl Handler {
             ("auth_header", &mut input.auth_header),
             ("secret_ref", &mut input.secret_ref),
             ("note", &mut input.note),
+            ("mode", &mut input.mode),
         ] {
             let (value, ok) = addition_string(w, &payload, key, false);
             if !ok {
@@ -308,7 +309,9 @@ impl Handler {
             }
             *slot = value;
         }
-        if input.project.is_empty() {
+        // A tool for desk work belongs to no project, the hub's own
+        // included.
+        if input.project.is_empty() && input.mode != "work" {
             input.project = self.project.clone();
         }
         let Some(args) = string_list(w, &payload, "args") else {
@@ -352,6 +355,7 @@ impl Handler {
             ("auth_header", &mut patch.auth_header),
             ("secret_ref", &mut patch.secret_ref),
             ("note", &mut patch.note),
+            ("mode", &mut patch.mode),
         ] {
             if !payload.contains_key(key) {
                 continue;
@@ -862,9 +866,14 @@ pub(crate) fn mcp_options() -> Value {
         .iter()
         .map(|a| json!({"name": a.name, "explain": a.explain, "transports": a.transports}))
         .collect::<Vec<_>>();
+    let modes = hive_store::MCP_MODES
+        .iter()
+        .map(|m| json!({"name": m.name, "explain": m.explain}))
+        .collect::<Vec<_>>();
     json!({
         "transports": hive_store::MCP_TRANSPORTS,
         "auths": auths,
+        "modes": modes,
         "cred_shapes": hive_cred::SHAPES,
     })
 }

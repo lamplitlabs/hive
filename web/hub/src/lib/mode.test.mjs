@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  MODE_ATTR,
+  MODE_BOOT_SCRIPT,
+  MODE_KEY,
+  MODES,
+  applyMode,
+  modeForKey,
+  modeLabel,
+  modeOf,
+  otherMode,
+  pageAfterSwitch,
+  pageInMode,
+  parseMode,
+  readMode,
+  switchWords,
+  writeMode,
+} from "./mode.ts";
+
+const memory = (entries = {}) => {
+  const m = new Map(Object.entries(entries));
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), keys: () => [...m.keys()] };
+};
+
+const element = () => {
+  const attrs = new Map();
+  return { setAttribute: (k, v) => void attrs.set(k, v), removeAttribute: (k) => void attrs.delete(k), attrs };
+};
+
+test("the console starts in Code and only the one stored word puts it in Work", () => {
+  assert.equal(MODE_KEY, "hive.mode");
+  assert.equal(readMode(memory()), "code");
+  assert.equal(readMode(memory({ [MODE_KEY]: "work" })), "work");
+  assert.equal(readMode(memory({ [MODE_KEY]: "code" })), "code");
+  assert.equal(readMode(memory({ [MODE_KEY]: "Work" })), "code", "an unknown value reads as the default");
+  assert.equal(parseMode(undefined), "code");
+  assert.equal(parseMode(null), "code");
+  assert.equal(parseMode("both"), "code");
+});
+
+test("choosing Work writes the key and choosing Code removes it", () => {
+  const storage = memory();
+  writeMode(storage, "work");
+  assert.deepEqual(storage.keys(), ["hive.mode"]);
+  assert.equal(readMode(storage), "work");
+  writeMode(storage, "code");
+  assert.deepEqual(storage.keys(), [], "Code and untouched read the same");
+  assert.equal(readMode(storage), "code");
+});
+
+test("the mark on the page follows the mode", () => {
+  const html = element();
+  applyMode(html, "work");
+  assert.equal(html.attrs.get(MODE_ATTR), "work");
+  applyMode(html, "code");
+  assert.equal(html.attrs.has(MODE_ATTR), false);
+});
+
+test("the boot script marks the page before paint and survives a storage that throws", () => {
+  const run = (storage) => {
+    const html = element();
+    new Function("localStorage", "document", MODE_BOOT_SCRIPT)(storage, { documentElement: html });
+    return html.attrs.get(MODE_ATTR);
+  };
+  assert.equal(run(memory({ [MODE_KEY]: "work" })), "work");
+  assert.equal(run(memory()), undefined);
+  assert.equal(run(memory({ [MODE_KEY]: "code" })), undefined);
+  assert.equal(run({ getItem() { throw new Error("blocked"); } }), undefined);
+});
+
+test("a session without a mode is a Code session", () => {
+  assert.equal(modeOf({ mode: "work" }), "work");
+  assert.equal(modeOf({ mode: "code" }), "code");
+  assert.equal(modeOf({}), "code", "an older hub sends none");
+  assert.equal(modeOf({ mode: "" }), "code");
+  assert.equal(modeOf(null), "code");
+  assert.equal(modeOf(undefined), "code");
+});
+
+test("the switch has two sides, Code first, and the palette names the flip", () => {
+  assert.deepEqual(MODES.map((m) => m.id), ["code", "work"]);
+  assert.deepEqual(MODES.map((m) => m.label), ["Code", "Work"]);
+  for (const m of MODES) assert.ok(m.hint.length > 10, m.id + " says what it is for");
+  assert.equal(otherMode("code"), "work");
+  assert.equal(otherMode("work"), "code");
+  assert.equal(modeLabel("work"), "Work");
+  assert.equal(switchWords("code"), "Switch to Work");
+  assert.equal(switchWords("work"), "Switch to Code");
+});
+
+test("the arrows flip the switch, Home and End pick a side, other keys do nothing", () => {
+  for (const key of ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"]) {
+    assert.equal(modeForKey(key, "code"), "work", key);
+    assert.equal(modeForKey(key, "work"), "code", key);
+  }
+  assert.equal(modeForKey("Home", "work"), "code");
+  assert.equal(modeForKey("End", "code"), "work");
+  assert.equal(modeForKey("Tab", "code"), null);
+  assert.equal(modeForKey("a", "work"), null);
+});
+
+test("flipping the switch leaves a page the new mode does not have", () => {
+  // Sessions' list is in both; an open session belongs to one mode.
+  assert.equal(pageAfterSwitch("/chat/", false, "work"), null);
+  assert.equal(pageAfterSwitch("/chat/", true, "work"), "/chat/");
+  assert.equal(pageAfterSwitch("/chat/", true, "code"), "/chat/");
+  assert.equal(pageAfterSwitch("/", false, "work"), null);
+  // Work has no tasks, projects or More pages.
+  assert.equal(pageAfterSwitch("/tasks/", false, "work"), "/chat/");
+  assert.equal(pageAfterSwitch("/project/", false, "work"), "/chat/");
+  assert.equal(pageAfterSwitch("/records/", false, "work"), "/chat/");
+  assert.equal(pageAfterSwitch("/automations/", false, "work"), "/chat/");
+  // Tools and Settings are in both.
+  assert.equal(pageAfterSwitch("/connections/", false, "work"), null);
+  assert.equal(pageAfterSwitch("/connections/", false, "code"), null);
+  assert.equal(pageAfterSwitch("/settings/", false, "work"), null);
+  assert.equal(pageAfterSwitch("/settings/harness/", false, "code"), null);
+  // Files is Work's.
+  assert.equal(pageAfterSwitch("/files/", false, "work"), null);
+  assert.equal(pageAfterSwitch("/files/", false, "code"), "/chat/");
+  assert.equal(pageAfterSwitch("/tasks/", false, "code"), null);
+  // A prefix is not a page: /filesystem is not /files.
+  assert.equal(pageAfterSwitch("/chatter/", false, "work"), "/chat/");
+});
+
+test("a page is in a mode when that mode's sidebar leads to it", () => {
+  assert.equal(pageInMode("/files/", "work"), true);
+  assert.equal(pageInMode("/files/", "code"), false);
+  assert.equal(pageInMode("/tasks/", "work"), false);
+  assert.equal(pageInMode("/tasks/", "code"), true);
+  assert.equal(pageInMode("/connections/", "work"), true);
+  assert.equal(pageInMode("/connections/", "code"), true);
+  assert.equal(pageInMode("/", "work"), true);
+});

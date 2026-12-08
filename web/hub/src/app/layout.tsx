@@ -4,6 +4,7 @@ import { AppShell } from "@/components/shell/app-shell";
 import { Providers } from "@/components/shell/providers";
 import { APPEARANCE_BOOT_SCRIPT } from "@/components/shell/appearance-state";
 import { SIDEBAR_BOOT_SCRIPT } from "@/components/shell/sidebar-state";
+import { MODE_BOOT_SCRIPT } from "@/lib/mode";
 
 export const metadata: Metadata = {
   title: { default: "Hive", template: "%s · Hive" },
@@ -30,6 +31,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="preload" href="/fonts/geist-mono-variable.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         {/* The sidebar's open/collapsed choice and the appearance choices (density, font, text size) go on <html> before the first paint, the way next-themes sets the theme, so a reload never folds or reflows in front of you. The hub's CSP allows inline scripts. */}
         <script dangerouslySetInnerHTML={{ __html: SIDEBAR_BOOT_SCRIPT }} />
+        {/* Code or Work (lib/mode.ts): marked on <html> before paint too, so a reload in Work never shows Code's sidebar. */}
+        <script dangerouslySetInnerHTML={{ __html: MODE_BOOT_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: APPEARANCE_BOOT_SCRIPT }} />
       </head>
       <body className="flex min-h-full flex-col bg-background text-foreground">

@@ -4,7 +4,7 @@
 // hive_store::mcp_servers so the console refuses what the hub would refuse,
 // with the same words.
 
-import type { McpAuth, McpAuthOption, McpOptions, McpServer, McpServerInput, McpServerPatch, McpTransport, Skill, SkillInput, SkillPatch } from "./api";
+import type { McpAuth, McpAuthOption, McpMode, McpOptions, McpServer, McpServerInput, McpServerPatch, McpTransport, Skill, SkillInput, SkillPatch } from "./api";
 
 export const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 export const MAX_NAME = 64;
@@ -18,6 +18,8 @@ export interface EnvRow {
 export interface McpForm {
   name: string;
   project: string; // "" = every project
+  // Which kind of work may use it: Code (projects), Work (your files), or both.
+  mode: McpMode;
   transport: McpTransport;
   command: string;
   args: string; // one argument per line
@@ -29,7 +31,7 @@ export interface McpForm {
   note: string;
 }
 
-export const EMPTY_MCP_FORM: McpForm = { name: "", project: "", transport: "stdio", command: "", args: "", url: "", auth: "none", auth_header: "", secret_ref: "", env: [], note: "" };
+export const EMPTY_MCP_FORM: McpForm = { name: "", project: "", mode: "code", transport: "stdio", command: "", args: "", url: "", auth: "none", auth_header: "", secret_ref: "", env: [], note: "" };
 
 // Fallbacks for a hub without /mcp/options (an older build): the same
 // catalogue hive_store::MCP_AUTHS carries.
@@ -262,8 +264,12 @@ export function toolNames(note: string): string[] {
     .filter(Boolean);
 }
 
+// A server from before Work mode (or from an older hub) carries no mode and
+// is a Code tool (lib/work.ts mcpModeOf says the same for the lists).
+const serverMode = (s: { mode?: string | null }): McpMode => (s.mode === "work" || s.mode === "both" ? s.mode : "code");
+
 export function formFromServer(s: McpServer): McpForm {
-  return { name: s.name, project: s.project, transport: s.transport, command: s.command, args: argsText(s.args), url: s.url, auth: s.auth, auth_header: s.auth_header, secret_ref: s.secret_ref, env: envRows(s.env), note: s.note };
+  return { name: s.name, project: s.project, mode: serverMode(s), transport: s.transport, command: s.command, args: argsText(s.args), url: s.url, auth: s.auth, auth_header: s.auth_header, secret_ref: s.secret_ref, env: envRows(s.env), note: s.note };
 }
 
 // Everything the hub would refuse, said before the request leaves. The
@@ -305,7 +311,9 @@ export function mcpInput(f: McpForm): McpServerInput {
   const program = stdio ? splitCommandLine(f.command, parseArgs(f.args)) : { command: "", args: [] };
   return {
     name: f.name.trim(),
-    project: f.project,
+    // A Work tool is for no single project: Work sessions have none.
+    project: f.mode === "work" ? "" : f.project,
+    mode: f.mode,
     transport: f.transport,
     command: program.command,
     args: program.args,
@@ -332,6 +340,7 @@ export function mcpPatch(before: McpServer, f: McpForm): McpServerPatch {
   const patch: McpServerPatch = {};
   if (next.name !== before.name) patch.name = next.name;
   if ((next.project ?? "") !== before.project) patch.project = next.project ?? "";
+  if (next.mode !== serverMode(before)) patch.mode = next.mode;
   if (next.transport !== before.transport) patch.transport = next.transport;
   if ((next.command ?? "") !== before.command) patch.command = next.command;
   if (!sameList(next.args ?? [], before.args ?? [])) patch.args = next.args;

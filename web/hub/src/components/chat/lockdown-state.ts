@@ -22,16 +22,24 @@ export function lockdownOf(
 }
 
 // The one-line explanation beside the switch, on the New conversation form
-// and in a conversation's composer.
-export function lockdownHint(on: boolean): string {
-  return on
-    ? "Sandboxed: no network, writes stay in its worktree, no fetch, web search or MCP, no credentials. Only work inside."
-    : "Works as usual: reaches the web and the tools you connected.";
+// and in a conversation's composer. A Work session has a folder, not a
+// worktree, and its tools are MCP servers: in lockdown it works with the
+// harness's own file tools alone, and the line says so.
+export function lockdownHint(on: boolean, work = false): string {
+  if (!on) return "Works as usual: reaches the web and the tools you connected.";
+  return work
+    ? "Sandboxed: no network, writes stay in its folder, no fetch or web search, none of the tools you connected, no credentials. Only work inside."
+    : "Sandboxed: no network, writes stay in its worktree, no fetch, web search or MCP, no credentials. Only work inside.";
 }
 
-// What the header's bar says while the sandbox holds.
-export const LOCKDOWN_BAR =
-  "Lockdown: this agent works in a sandbox. Nothing reaches outside this machine - no network, no pushes, no credentials - and its files stay in the worktree. Landing is yours, from here.";
+// What the header's bar says while the sandbox holds. A Work session lands
+// nothing: its files are in its folder already.
+export function lockdownBar(work = false): string {
+  return work
+    ? "Lockdown: this agent works in a sandbox. Nothing reaches outside this machine - no network, no credentials, none of the tools you connected - and its files stay in the session's folder."
+    : "Lockdown: this agent works in a sandbox. Nothing reaches outside this machine - no network, no pushes, no credentials - and its files stay in the worktree. Landing is yours, from here.";
+}
+export const LOCKDOWN_BAR = lockdownBar();
 
 // The toast after a flip. A session restarts inside (or outside) the
 // sandbox on its next turn; a turn that is running finishes the way it

@@ -82,7 +82,11 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     "{}  {:<8} {:<16} {}",
                     r.id,
                     r.status,
-                    if r.project.is_empty() {
+                    // A work session has no project: it works on the
+                    // owner's files, and says so where the project stands.
+                    if r.is_work() {
+                        "work"
+                    } else if r.project.is_empty() {
                         "(no project)"
                     } else {
                         r.project.as_str()
@@ -137,6 +141,19 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     &row.session_id
                 },
             )?;
+            if row.is_work() {
+                // Desk work on the owner's files: the folder they picked,
+                // or the session's own (its cwd) when they picked none.
+                writeln!(
+                    c.out,
+                    "work session  folder {}",
+                    if row.folder.is_empty() {
+                        "its own"
+                    } else {
+                        &row.folder
+                    }
+                )?;
+            }
             if !row.cwd.is_empty() {
                 writeln!(c.out, "cwd {}", row.cwd)?;
             }
@@ -151,7 +168,8 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             if row.lockdown {
                 writeln!(
                     c.out,
-                    "lockdown (sandbox): network off, writes confined to the worktree, no fetch/web_search/MCP, credentials unreadable"
+                    "lockdown (sandbox): network off, writes confined to the {}, no fetch/web_search/MCP, credentials unreadable",
+                    if row.is_work() { "folder" } else { "worktree" }
                 )?;
             }
             for m in messages {
@@ -355,6 +373,61 @@ mod tests {
         assert_eq!(session.aliases, vec!["chat".to_string()]);
         assert!(session.usage.starts_with("hive session list"));
         assert!(!session.summary.contains("conversation"));
+    }
+
+    /// A work session reads as one in a terminal: `work` where a project
+    /// stands in the list, and its folder when shown.
+    #[test]
+    fn a_work_session_is_listed_and_shown_with_its_folder() {
+        let _env = hive_testutil::env_lock();
+        let home = tempfile::tempdir().expect("tempdir");
+        let s = store(home.path());
+        conversation(&s, "chat-1", "idle");
+        for (id, folder, lockdown) in [
+            ("chat-2", "/Users/me/Documents/Finance", true),
+            ("chat-3", "", false),
+        ] {
+            s.chat_create(&hive_store::Conversation {
+                id: id.into(),
+                title: "Q3 totals".into(),
+                status: "idle".into(),
+                created_by: "owner".into(),
+                mode: "work".into(),
+                folder: folder.into(),
+                lockdown,
+                ..Default::default()
+            })
+            .expect("work conversation");
+        }
+        let (out, err, code) = invoke(&s, &[], &["list"]);
+        assert_eq!(code, 0, "{err}");
+        let line = |id: &str| {
+            out.lines()
+                .find(|l| l.starts_with(id))
+                .unwrap_or_else(|| panic!("no {id} in {out}"))
+                .to_string()
+        };
+        assert_eq!(line("chat-1"), "chat-1  idle     (no project)     soak");
+        assert_eq!(
+            line("chat-2"),
+            "chat-2  idle     work             Q3 totals"
+        );
+
+        let (out, err, code) = invoke(&s, &[], &["show", "chat-2"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            out.contains("\nwork session  folder /Users/me/Documents/Finance\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("writes confined to the folder,") && !out.contains("worktree"),
+            "{out}"
+        );
+        let (out, _, _) = invoke(&s, &[], &["show", "chat-3"]);
+        assert!(out.contains("\nwork session  folder its own\n"), "{out}");
+        // A code session says nothing of a folder.
+        let (out, _, _) = invoke(&s, &[], &["show", "chat-1"]);
+        assert!(!out.contains("work session"), "{out}");
     }
 
     #[test]

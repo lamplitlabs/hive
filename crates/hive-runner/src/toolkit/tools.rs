@@ -2,6 +2,14 @@
 //! each with the signal in a checkout that calls for it. A pick with no
 //! signal is in the catalog for the hub's "more tools" list but is never
 //! suggested on its own.
+//!
+//! A pick is for one kind of work (`mode`): `code` for a project's agents,
+//! `work` for desk work on the owner's files in work sessions. The work
+//! picks have no signal - a checkout says nothing about spreadsheets - and
+//! the console offers them on its Tools page in Work. Each was run on a Mac
+//! through `hive mcp connect|tools|call` before it was listed (a workbook
+//! made, written, charted and read back; a PDF, a .docx and a .pptx read;
+//! totals over a CSV), so a pick here starts.
 
 use super::shape::Shape;
 use serde::Serialize;
@@ -27,6 +35,9 @@ pub struct ToolPick {
     /// For every project (the signal is about the owner's setup) or the one
     /// project the signal came from.
     pub shared: bool,
+    /// Which kind of work it is for: `code`, `work` or `both`
+    /// (`hive_store::MCP_MODES`).
+    pub mode: &'static str,
     /// What a checkout shows when this server would help, in one sentence.
     #[serde(skip)]
     pub signal: fn(&Shape) -> Option<String>,
@@ -50,6 +61,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: |s| {
             (s.remote_host == "github.com")
                 .then(|| "The remote is on github.com and no tool reaches it yet".to_string())
@@ -68,6 +80,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: |s| {
             (s.remote_host == "gitlab.com")
                 .then(|| "The remote is on gitlab.com and no tool reaches it yet".to_string())
@@ -86,6 +99,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: |s| {
             if s.dep_any(&["@playwright/test", "playwright"])
                 || s.has_any(&[
@@ -114,6 +128,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: |s| {
             (s.deps.len() >= 3).then(|| format!("It depends on {} packages and no tool gives agents their current documentation", s.deps.len()))
         },
@@ -131,6 +146,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "DATABASE_URI",
         secret: "database URL, postgresql://user:password@host/db",
         shared: false,
+        mode: "code",
         signal: |s| {
             const DEPS: &[&str] = &[
                 "pg",
@@ -173,6 +189,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             (s.has("prisma/schema.prisma") || s.dep_any(&["prisma", "@prisma/client"])).then(|| {
                 "It uses Prisma and no tool lets agents work its schema and migrations".to_string()
@@ -192,6 +209,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             (s.has("supabase")
                 || s.dep_any(&["@supabase/supabase-js", "@supabase/ssr", "supabase"]))
@@ -211,6 +229,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             (s.has("firebase.json") || s.dep_any(&["firebase", "firebase-admin", "firebase_core"]))
                 .then(|| "It is built on Firebase and no tool reaches that project".to_string())
@@ -229,6 +248,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             s.dep_any(&[
                 "stripe",
@@ -254,6 +274,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             (s.dep_prefix("@sentry/")
                 || s.dep_any(&[
@@ -280,6 +301,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             (s.has("vercel.json")
                 || s.dep_any(&[
@@ -307,6 +329,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             (s.has_any(&["wrangler.toml", "wrangler.json", "wrangler.jsonc"])
                 || s.dep_any(&["wrangler", "@cloudflare/workers-types"]))
@@ -326,6 +349,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: |s| {
             let by_file = s.first_of(&["cdk.json", "serverless.yml", "samconfig.toml"]);
             let by_dep = s.dep_prefix("@aws-sdk/")
@@ -361,6 +385,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             s.has_any(&["*.tf", "terraform"]).then(|| {
                 "It has Terraform files and no tool gives agents the provider docs".to_string()
@@ -380,6 +405,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             s.first_of(&["k8s", "kubernetes", "Chart.yaml", "charts", "helm"]).map(|f| format!("{f} describes a Kubernetes deployment and no tool lets agents read the cluster"))
         },
@@ -397,6 +423,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: |s| {
             (s.dep_prefix("@huggingface/")
                 || s.dep_any(&[
@@ -423,6 +450,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: false,
+        mode: "code",
         signal: |s| {
             (s.has("shopify.app.toml") || s.dep_prefix("@shopify/")).then(|| {
                 "It is a Shopify app and no tool gives agents Shopify's docs and schemas"
@@ -443,6 +471,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: none,
     },
     ToolPick {
@@ -458,6 +487,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: none,
     },
     ToolPick {
@@ -473,6 +503,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: none,
     },
     ToolPick {
@@ -488,6 +519,7 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
         signal: none,
     },
     ToolPick {
@@ -503,6 +535,61 @@ pub const TOOLS: &[ToolPick] = &[
         auth_header: "",
         secret: "",
         shared: true,
+        mode: "code",
+        signal: none,
+    },
+    // ----- desk work (work sessions) -----------------------------------
+    ToolPick {
+        name: "excel",
+        title: "Excel",
+        about: "Excel workbooks on this computer: create them, read and write cells and formulas, format, add charts and pivot tables. Excel itself is not needed.",
+        docs: "https://github.com/haris-musa/excel-mcp-server",
+        transport: "stdio",
+        command: "uvx",
+        args: &["excel-mcp-server", "stdio"],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "work",
+        signal: none,
+    },
+    ToolPick {
+        name: "markitdown",
+        title: "Read documents (MarkItDown)",
+        about: "Reads PDF, Word, Excel and PowerPoint files as text, so an agent can work with what they say. It only reads. The first start downloads about 700 MB.",
+        docs: "https://github.com/microsoft/markitdown",
+        transport: "stdio",
+        command: "uvx",
+        args: &["markitdown-mcp"],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "work",
+        signal: none,
+    },
+    ToolPick {
+        name: "duckdb",
+        title: "Data files (DuckDB)",
+        about: "Totals, joins and filters over CSV, Excel and Parquet files with SQL, for data too big to read by eye.",
+        docs: "https://github.com/motherduckdb/mcp-server-motherduck",
+        transport: "stdio",
+        command: "uvx",
+        args: &[
+            "mcp-server-motherduck",
+            "--db-path",
+            ":memory:",
+            "--read-write",
+        ],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "work",
         signal: none,
     },
 ];
@@ -532,6 +619,9 @@ pub fn add_command(t: &ToolPick, project: &str) -> (String, String) {
     if !t.secret.is_empty() {
         cmd.push_str(" --secret keychain://hive/");
         cmd.push_str(t.name);
+    }
+    if t.mode != "code" {
+        cmd.push_str(&format!(" --mode {}", t.mode));
     }
     if !t.shared && !project.is_empty() {
         cmd.push_str(&format!(" --project {project}"));
@@ -587,7 +677,55 @@ mod tests {
                 "{}",
                 t.name
             );
+            assert!(
+                hive_store::MCP_MODES.iter().any(|m| m.name == t.mode),
+                "{} mode {}",
+                t.name,
+                t.mode
+            );
+            if t.mode == "work" {
+                // Desk work has no project and no checkout to read a
+                // signal from, and a one-click add carries no secret.
+                assert!(t.shared, "{} is for no single project", t.name);
+                assert!(
+                    (t.signal)(&Shape::default()).is_none(),
+                    "{} is never suggested from a checkout",
+                    t.name
+                );
+                assert_eq!(t.auth, "none", "{}", t.name);
+            }
         }
+    }
+
+    #[test]
+    fn the_work_picks_are_the_ones_proven_to_start() {
+        let work: Vec<&str> = TOOLS
+            .iter()
+            .filter(|t| t.mode == "work")
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(work, ["excel", "markitdown", "duckdb"]);
+        let (cmd, after) = add_command(pick("excel").unwrap(), "blog");
+        assert_eq!(
+            cmd,
+            "hive mcp add --name excel --transport stdio --command uvx --arg excel-mcp-server --arg stdio --mode work"
+        );
+        assert!(after.is_empty());
+        let (cmd, _) = add_command(pick("duckdb").unwrap(), "");
+        assert_eq!(
+            cmd,
+            "hive mcp add --name duckdb --transport stdio --command uvx --arg mcp-server-motherduck --arg --db-path --arg :memory: --arg --read-write --mode work"
+        );
+        // markitdown is not pinned on purpose: its pinned pre-release
+        // cannot be installed, the bare name can.
+        assert_eq!(pick("markitdown").unwrap().args, ["markitdown-mcp"]);
+        assert!(
+            TOOLS
+                .iter()
+                .filter(|t| t.mode != "work")
+                .all(|t| t.mode == "code"),
+            "every other pick is a code tool"
+        );
     }
 
     #[test]

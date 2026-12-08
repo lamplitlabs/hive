@@ -167,7 +167,9 @@ export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: b
 // warns when the folder is not one; `folder` (the held-out set, ADR-032)
 // puts "Use" on every folder and warns only when the folder is a registered
 // project or sits inside one - the hub refuses those for a private set.
-export type FolderBrowserMode = "checkout" | "folder";
+// `work` (a Work session's folder) is `folder` in Work's words, and it does
+// not offer the home folder itself: the hub refuses that one too.
+export type FolderBrowserMode = "checkout" | "folder" | "work";
 
 export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }: { id?: string; start: string; mode?: FolderBrowserMode; onPick: (path: string) => void; onClose: () => void }) {
   const [cursor, setCursor] = useState(start);
@@ -177,7 +179,8 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
   const [answered, setAnswered] = useState<string | null>(null);
   const seq = useRef(0);
   const loading = answered !== cursor;
-  const folderMode = mode === "folder";
+  const workMode = mode === "work";
+  const folderMode = mode === "folder" || workMode;
   // The project a folder belongs to, in folder mode: registered on it, or the
   // one the current listing sits inside (the hub reports that for the current
   // path; a child of a project folder is inside it too).
@@ -186,6 +189,9 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
   // in checkout mode; any folder that is not a project's in folder mode.
   const usable = (e: { checkout: boolean; registered: string }) => (folderMode ? !owner(e) : e.checkout && !e.registered);
   const hereOwner = data ? data.registered || data.inside || "" : "";
+  // A Work session may not take the whole home folder: one inside it.
+  const isHome = (path: string) => workMode && !!data?.home && path.replace(/\/+$/, "") === data.home.replace(/\/+$/, "");
+  const outside = workMode ? "This folder belongs to a project. Pick one that is not a project's." : "This folder belongs to a project. Pick one outside every project.";
 
   useEffect(() => {
     const n = ++seq.current;
@@ -292,7 +298,7 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
                   <ChevronRightIcon className="ml-auto size-3.5 shrink-0 opacity-40" />
                 </button>
                 {folderMode ? (
-                  <Button type="button" size="xs" variant="outline" onClick={() => onPick(e.path)} disabled={!usable(e)} title={usable(e) ? undefined : "This folder belongs to a project. Pick one outside every project."}>
+                  <Button type="button" size="xs" variant="outline" onClick={() => onPick(e.path)} disabled={!usable(e)} title={usable(e) ? undefined : outside}>
                     Use
                   </Button>
                 ) : usable(e) ? (
@@ -319,6 +325,10 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
                 <>
                   This folder is inside the project <span className="font-medium text-foreground">{data.inside}</span>. Pick one outside every project.
                 </>
+              ) : isHome(data.path) ? (
+                "This is your home folder. Open the folder that holds your files and pick that one."
+              ) : workMode ? (
+                "The agent works in this folder and changes the files in it."
               ) : (
                 "This folder works for private tests."
               )
@@ -333,7 +343,14 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
             )}
           </span>
           {folderMode ? (
-            <Button type="button" size="sm" variant={hereOwner ? "outline" : "default"} onClick={() => onPick(data.path)} disabled={!data.path || !!hereOwner} title={hereOwner ? "This folder belongs to a project. Pick one outside every project." : undefined}>
+            <Button
+              type="button"
+              size="sm"
+              variant={hereOwner || isHome(data.path) ? "outline" : "default"}
+              onClick={() => onPick(data.path)}
+              disabled={!data.path || !!hereOwner || isHome(data.path)}
+              title={hereOwner ? outside : isHome(data.path) ? "Pick a folder inside your home folder, not the home folder itself." : undefined}
+            >
               <FolderIcon /> Use this folder
             </Button>
           ) : (

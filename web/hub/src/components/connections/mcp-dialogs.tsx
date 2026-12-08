@@ -18,12 +18,14 @@ import { Disclosure, Notice } from "@/components/hive/panel";
 import { BrandLogo, LogoTile } from "@/components/hive/logo";
 import { ChoiceCard, WizardBody, WizardDialog, WizardFooter, WizardHeader, useWizardLock, type WizardStep } from "@/components/hive/stepper";
 import { Mono } from "@/components/hive/who";
-import { api, enc, errorText, writes, type McpAuth, type McpConnectResult, type McpLoginFlow, type McpLoginInput, type McpLoginState, type McpOptions, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type ToolkitPayload, type ToolSuggestion } from "@/lib/api";
+import { api, enc, errorText, writes, type McpAuth, type McpConnectResult, type McpMode, type McpLoginFlow, type McpLoginInput, type McpLoginState, type McpOptions, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type ToolkitPayload, type ToolSuggestion } from "@/lib/api";
 import { EMPTY_MCP_FORM, TRANSPORT_BLURB, TRANSPORT_LABEL, authExplain, authLabel, authFieldLabel, authFieldPlaceholder, authsFor, formFromServer, mcpInput, mcpPatch, mcpFormReady, needsSecret, secretHint, validateMcpForm, type EnvRow, type McpForm } from "@/lib/mcp";
-import { formFromPreset, presetAccess, toolChoices, type McpPreset } from "@/lib/mcp-presets";
+import { WORK_PRESETS_NEED, WORK_PRESETS_NEED_LINK, formFromPreset, presetAccess, toolChoices, type McpPreset } from "@/lib/mcp-presets";
+import type { Mode } from "@/lib/mode";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
+import { MCP_MODES, MCP_MODE_LABEL, mcpModeExplain } from "@/lib/work";
 
 // The owner registers an MCP server the way `hive mcp add` does: a name,
 // the project it serves (or every project), how to reach it, how it
@@ -40,8 +42,10 @@ const ALL = "__all__";
 
 // `initial` pre-fills a new server (the toolkit's suggestions use it): the
 // wizard then opens at its details. `onSignIn` is how the page offers the
-// one-time sign-in of an OAuth tool right after it is saved.
-export function McpServerDialog({ open, onOpenChange, options, server, project, initial, onSignIn }: { open: boolean; onOpenChange: (o: boolean) => void; options: McpOptions; server?: McpServer | null; project?: string; initial?: Partial<McpForm>; onSignIn?: (s: McpServer) => void }) {
+// one-time sign-in of an OAuth tool right after it is saved. `mode` is the
+// console's: a new tool starts as one for that kind of work, and in Work the
+// wizard offers the Work tools.
+export function McpServerDialog({ open, onOpenChange, options, server, project, initial, onSignIn, mode = "code" }: { open: boolean; onOpenChange: (o: boolean) => void; options: McpOptions; server?: McpServer | null; project?: string; initial?: Partial<McpForm>; onSignIn?: (s: McpServer) => void; mode?: Mode }) {
   const lock = useWizardLock();
   if (server)
     return (
@@ -51,7 +55,7 @@ export function McpServerDialog({ open, onOpenChange, options, server, project, 
     );
   return (
     <WizardDialog open={open} onOpenChange={(o) => !lock.current && onOpenChange(o)}>
-      <ToolWizard options={options} project={project ?? ""} initial={initial} close={() => onOpenChange(false)} lockRef={lock} onSignIn={onSignIn} />
+      <ToolWizard options={options} project={project ?? ""} mode={mode} initial={initial} close={() => onOpenChange(false)} lockRef={lock} onSignIn={onSignIn} />
     </WizardDialog>
   );
 }
@@ -132,6 +136,8 @@ function McpFields({ f, setF, options, simple }: { f: McpForm; setF: React.Dispa
   const fieldLabel = authFieldLabel(f.auth);
   const slugs = (projects?.projects ?? []).filter((p) => p.status === "active").map((p) => p.slug);
   const knownProject = !f.project || slugs.includes(f.project);
+  // A Work tool names no project, so picking Work drops the one chosen.
+  const setMode = (m: McpMode) => setF((cur) => ({ ...cur, mode: m, project: m === "work" ? "" : cur.project }));
   // Changing the transport can leave an auth that does not fit; fall back to none.
   const setTransport = (t: McpTransport) => {
     setF((cur) => ({ ...cur, transport: t, auth: authsFor(options, t).some((a) => a.name === cur.auth) ? cur.auth : "none" }));
@@ -215,23 +221,44 @@ function McpFields({ f, setF, options, simple }: { f: McpForm; setF: React.Dispa
           <p className="text-xs text-muted-foreground">Short and lowercase. Agents call the tool by this name.</p>
         </div>
         <div className="grid content-start gap-1.5">
-          <Label htmlFor="mcp-project">Who can use it</Label>
-          <Select value={f.project || ALL} onValueChange={(v) => set("project", v === ALL ? "" : v)}>
-            <SelectTrigger id="mcp-project" className="w-full">
+          <Label htmlFor="mcp-mode">Used in</Label>
+          <Select value={f.mode} onValueChange={(v) => (MCP_MODES.includes(v as McpMode) ? setMode(v as McpMode) : undefined)}>
+            <SelectTrigger id="mcp-mode" className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={ALL}>All projects</SelectItem>
-              {!knownProject ? <SelectItem value={f.project}>{f.project}</SelectItem> : null}
-              {slugs.map((slug) => (
-                <SelectItem key={slug} value={slug}>
-                  {slug}
+              {MCP_MODES.map((m) => (
+                <SelectItem key={m} value={m}>
+                  {MCP_MODE_LABEL[m]}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <p className="text-xs text-muted-foreground">Agents of every project, or of one. A project&apos;s own tool replaces a shared one with the same name.</p>
+          <p className="text-xs text-muted-foreground anywhere" data-testid="mcp-mode-explain">
+            {mcpModeExplain(f.mode, options)}
+          </p>
         </div>
+        {/* A Work tool is for no single project: Work sessions have none. */}
+        {f.mode === "work" ? null : (
+          <div className="grid content-start gap-1.5">
+            <Label htmlFor="mcp-project">Who can use it</Label>
+            <Select value={f.project || ALL} onValueChange={(v) => set("project", v === ALL ? "" : v)}>
+              <SelectTrigger id="mcp-project" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All projects</SelectItem>
+                {!knownProject ? <SelectItem value={f.project}>{f.project}</SelectItem> : null}
+                {slugs.map((slug) => (
+                  <SelectItem key={slug} value={slug}>
+                    {slug}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">Agents of every project, or of one. A project&apos;s own tool replaces a shared one with the same name.</p>
+          </div>
+        )}
       </div>
 
       {simple ? (
@@ -278,12 +305,15 @@ const TOOL_STEPS: WizardStep[] = [
   { id: "check", label: "Connect" },
 ];
 
-function ToolWizard({ options, project, initial, close, lockRef, onSignIn }: { options: McpOptions; project: string; initial?: Partial<McpForm>; close: () => void; lockRef: React.RefObject<boolean>; onSignIn?: (s: McpServer) => void }) {
+function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn }: { options: McpOptions; project: string; mode: Mode; initial?: Partial<McpForm>; close: () => void; lockRef: React.RefObject<boolean>; onSignIn?: (s: McpServer) => void }) {
+  const work = mode === "work";
+  // A new tool starts as one for the console's mode; in Work it has no project.
+  const blank: McpForm = { ...EMPTY_MCP_FORM, project: work ? "" : project, mode };
   const [step, setStep] = useState<ToolStep>(initial ? "details" : "pick");
   const [reach, setReach] = useState(initial ? 1 : 0);
   const [choice, setChoice] = useState<string>(initial?.name ? "preset:" + initial.name : "");
   const [simple, setSimple] = useState(!!initial);
-  const [f, setF] = useState<McpForm>(() => ({ ...EMPTY_MCP_FORM, project, ...initial }));
+  const [f, setF] = useState<McpForm>(() => ({ ...blank, ...initial }));
   const [saved, setSaved] = useState<McpServer | null>(null);
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
@@ -299,7 +329,7 @@ function ToolWizard({ options, project, initial, close, lockRef, onSignIn }: { o
     return (d.projects ?? [{ project: d.project, tools: d.tools ?? [], skills: [] }]).flatMap((g) => g.tools);
   }, [toolkit.data]);
   const taken = (servers.data?.servers ?? []).map((s) => s.name);
-  const { suggested, popular } = toolChoices(suggestions, taken);
+  const { suggested, popular } = toolChoices(suggestions, taken, mode);
   const needle = q.trim().toLowerCase();
   const hit = (p: McpPreset) => !needle || (p.name + " " + p.title + " " + p.about).toLowerCase().includes(needle);
   const all = [...suggested, ...popular];
@@ -317,13 +347,13 @@ function ToolWizard({ options, project, initial, close, lockRef, onSignIn }: { o
     setTouched(false);
     if (key === "custom") {
       setSimple(false);
-      setF({ ...EMPTY_MCP_FORM, project });
+      setF(blank);
       return;
     }
     const p = all.find((x) => "preset:" + x.name === key);
     if (p) {
       setSimple(true);
-      setF({ ...EMPTY_MCP_FORM, ...formFromPreset(p, project) });
+      setF({ ...blank, ...formFromPreset(p, project) });
     }
   };
 
@@ -356,7 +386,9 @@ function ToolWizard({ options, project, initial, close, lockRef, onSignIn }: { o
   const title = step === "pick" ? "Add a tool" : step === "details" ? (chosen ? "Add " + chosen.title : f.name ? "Add " + f.name : "Describe the tool") : step === "check" ? (saved?.auth === "oauth" ? "Sign in to " + saved.name : "Connect " + (saved?.name ?? "the tool")) : "Done";
   const description =
     step === "pick"
-      ? "A tool lets agents reach another system: issues, docs, a browser, your database. Pick one and Hive fills in the details."
+      ? work
+        ? "A tool lets an agent work with a kind of file: spreadsheets, documents, data. Pick one and Hive fills in the details."
+        : "A tool lets agents reach another system: issues, docs, a browser, your database. Pick one and Hive fills in the details."
       : step === "details"
         ? simple
           ? "Hive filled this in. Check who may use it" + (needsSecret(f.auth) ? " and say where the secret is kept." : ".")
@@ -379,7 +411,10 @@ function ToolWizard({ options, project, initial, close, lockRef, onSignIn }: { o
             {suggested.filter(hit).length ? (
               <PresetGroup title="Suggested for your projects" note="From what the projects' files show." items={suggested.filter(hit)} choice={choice} onPick={pick} onNext={() => go("details")} suggested />
             ) : null}
-            {popular.filter(hit).length ? <PresetGroup title="Popular tools" note="Well-known servers, ready to use." items={popular.filter(hit)} choice={choice} onPick={pick} onNext={() => go("details")} /> : null}
+            {popular.filter(hit).length ? (
+              <PresetGroup title={work ? "Tools for your files" : "Popular tools"} note={work ? "Each was tried on a Mac before it was listed." : "Well-known servers, ready to use."} items={popular.filter(hit)} choice={choice} onPick={pick} onNext={() => go("details")} />
+            ) : null}
+            {work && popular.filter(hit).length ? <UvNote /> : null}
             {needle && !all.some(hit) ? <p className="text-sm text-muted-foreground">No well-known tool matches &ldquo;{q.trim()}&rdquo;. Start blank instead.</p> : null}
             <section className="grid gap-2" aria-label="Something else">
               <h3 className="text-sm font-semibold">Something else</h3>
@@ -468,6 +503,18 @@ function ToolWizard({ options, project, initial, close, lockRef, onSignIn }: { o
         }
       />
     </>
+  );
+}
+
+// The Work presets are all started with uvx: said once, under them.
+export function UvNote({ className }: { className?: string }) {
+  return (
+    <p className={cn("text-[13px] leading-relaxed text-muted-foreground", className)} data-testid="work-presets-need">
+      {WORK_PRESETS_NEED}{" "}
+      <a href={WORK_PRESETS_NEED_LINK} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">
+        How to install uv
+      </a>
+    </p>
   );
 }
 

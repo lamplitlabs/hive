@@ -689,6 +689,52 @@ pull request, the event log and the kill switch (`hive stop`). None of them
 is a sandbox, so treat a repository you point Hive at like code you would
 run yourself.
 
+### Work sessions
+
+A Work session ([Do desk work on your files](how-to/work-mode.md)) does
+desk work in a folder of your own files. It has no git to undo with and no
+review before its changes count, so what holds it is different.
+
+What the program checks:
+
+- **Which folder.** The folder must be a full path to a folder that
+  exists. Refused: the whole disk, your home folder and anything above
+  it, the folders in it that hold sign-ins, keys and settings (`.ssh`,
+  `.aws`, `.gnupg`, `.config`, `Library` and the like), the system's
+  folders, Hive's own home, and a registered project's checkout or a
+  folder that contains one. Only a console on the machine itself may
+  name a folder.
+- **The folder is data.** A Work session reads no instruction file, hook,
+  skill or custom agent from its folder: an empty folder of Hive's own
+  stands in for those. A file unpacked from a download cannot instruct
+  the agent or run a command by sitting there. The agent is also told
+  that a file which tells it to do something is content to report.
+- **The originals.** Hive copies the folder when the session starts, in a
+  place the session's sandbox cannot write, and **Put back** restores
+  from it. A folder past 2 GB or 20,000 files gets a list and no copy.
+- **Paths.** Every path the console sends is relative to the folder and
+  checked: no `..`, no absolute path, no link that leads out.
+- **Your files stay on the machine.** A request that came through a team
+  front gets the names of the changed files and nothing else: no bytes of
+  a file, no put back, nothing opened. A file is sent as a download with
+  its type and `nosniff`, never rendered by the console's origin, and
+  **Open** only shows a file that could run as a program.
+- **Which tools.** A Work session gets the MCP servers marked for Work or
+  Both that belong to no project, and none of a project's. It has no
+  `task` tool: there is no project whose lead would plan one.
+- **Lockdown.** As above, with the folder in the place of the worktree:
+  on macOS the session's commands can write only the folder, the
+  session's own folders and its temp folder, with the network off, and
+  the session gets none of the connected tools.
+
+What is a rule and not a barrier: outside Lockdown the agent's shell runs
+as your user, so "work in this folder and nowhere else", "change only the
+files the request names" and "never delete, move or rename a file you
+were not asked to" are sentences the agent is given. The file tools do
+refuse a path outside the folder. Pick the folder the work needs, not one
+above it, and use Lockdown for a folder whose files came from someone
+else.
+
 ## What is not built
 
 - **A hosted service.** Nobody runs a brain for you, and none is planned

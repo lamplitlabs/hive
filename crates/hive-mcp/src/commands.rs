@@ -120,7 +120,7 @@ struct SkillsOut<'a> {
 
 pub fn register() {
     REGISTER.call_once(|| {
-        hive_cli::register(Command { name:"mcp".into(), group:"agents".into(), summary:"MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read".into(), usage:"hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--note TEXT]\nhive mcp list [--project P] [--json]\nhive mcp show N|MCP-NNN [--json]\nhive mcp update N|MCP-NNN [--name N] [--transport T] [--command CMD] [--arg A]... [--url U] [--auth A] [--auth-header NAME] [--secret REF] [--env K=V]... [--note TEXT] [--project P]\nhive mcp enable|disable N|MCP-NNN\nhive mcp login N [--client-id ID [--client-secret REF]] [--flow code|device] [--scope S] [--redirect-port N] [--no-browser] [--json]   (auth oauth: sign in once, in a browser or with a code)\nhive mcp logout N [--json]               (auth oauth: revoke and forget the tokens)\nhive mcp connect N [--json]              (initialize + tools/list; records the check)\nhive mcp tools N [--json]\nhive mcp call N TOOL [--args JSON | stdin] [--json]   (exit 1 when the tool reports an error)\nhive mcp resources N [--json]\nhive mcp read N URI [--json]\n\nThe secret is a hive_cred reference, never the value: op://VAULT/ITEM/FIELD, keychain://SERVICE/ACCOUNT or file:///ABSOLUTE/PATH. For basic auth it resolves to user:password. Env values may be references too.\n\nauth oauth (http, sse) takes no secret: hive mcp login N finds the server's authorization server, registers Hive as a client when the server allows it, signs in through your browser (OAuth 2.1, PKCE) and keeps the tokens in ~/.hive/secrets/mcp-oauth/, refreshing them itself. A provider that registers no clients (GitHub) signs in through a public client Hive carries - the GitHub CLI's app, the one github-models uses - with the device flow: Hive shows a code to type on github.com, where the page asks you to authorize GitHub CLI; nothing to register. --client-id and --client-secret are for a client you registered with the provider by hand instead; --redirect-port fixes the loopback port such a client was registered with. When the provider offers the device flow (RFC 8628) your client needs no secret and no port (--flow device, the default for such a client). The hub's Connections page runs the same sign-in from the browser.\n\nA server is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A project's own server replaces a shared one with the same name.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_mcp, flags:Some(mcp_flags) });
+        hive_cli::register(Command { name:"mcp".into(), group:"agents".into(), summary:"MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read".into(), usage:"hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--mode code|work|both] [--note TEXT]\nhive mcp list [--project P] [--json]\nhive mcp show N|MCP-NNN [--json]\nhive mcp update N|MCP-NNN [--name N] [--transport T] [--command CMD] [--arg A]... [--url U] [--auth A] [--auth-header NAME] [--secret REF] [--env K=V]... [--note TEXT] [--project P] [--mode code|work|both]\nhive mcp enable|disable N|MCP-NNN\nhive mcp login N [--client-id ID [--client-secret REF]] [--flow code|device] [--scope S] [--redirect-port N] [--no-browser] [--json]   (auth oauth: sign in once, in a browser or with a code)\nhive mcp logout N [--json]               (auth oauth: revoke and forget the tokens)\nhive mcp connect N [--json]              (initialize + tools/list; records the check)\nhive mcp tools N [--json]\nhive mcp call N TOOL [--args JSON | stdin] [--json]   (exit 1 when the tool reports an error)\nhive mcp resources N [--json]\nhive mcp read N URI [--json]\n\nThe secret is a hive_cred reference, never the value: op://VAULT/ITEM/FIELD, keychain://SERVICE/ACCOUNT or file:///ABSOLUTE/PATH. For basic auth it resolves to user:password. Env values may be references too.\n\nauth oauth (http, sse) takes no secret: hive mcp login N finds the server's authorization server, registers Hive as a client when the server allows it, signs in through your browser (OAuth 2.1, PKCE) and keeps the tokens in ~/.hive/secrets/mcp-oauth/, refreshing them itself. A provider that registers no clients (GitHub) signs in through a public client Hive carries - the GitHub CLI's app, the one github-models uses - with the device flow: Hive shows a code to type on github.com, where the page asks you to authorize GitHub CLI; nothing to register. --client-id and --client-secret are for a client you registered with the provider by hand instead; --redirect-port fixes the loopback port such a client was registered with. When the provider offers the device flow (RFC 8628) your client needs no secret and no port (--flow device, the default for such a client). The hub's Connections page runs the same sign-in from the browser.\n\nA server is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A project's own server replaces a shared one with the same name.\n\n--mode says which kind of work may use the server: code (the default) is a project's agents, the fleet's jobs and code sessions; work is desk work on your files (spreadsheets, documents, slides, mail) in work sessions, and belongs to no project; both is either. list shows a work server with `work` under PROJECT and one for both with `* +work`.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_mcp, flags:Some(mcp_flags) });
         hive_cli::register(Command { name:"skill".into(), group:"agents".into(), summary:"skills shared between agents - a setup, a debugging recipe, a check: add, list, show, file, update, enable, disable".into(), usage:"hive skill add --name N --description D (--file F | --body TEXT | stdin) [--project P]\nhive skill list [--project P] [--json]\nhive skill show N|SKILL-NNN [--json]      (prints the body)\nhive skill file N|SKILL-NNN PATH [--json] (prints a file a repository keeps beside the skill)\nhive skill update N|SKILL-NNN [--name N] [--description D] [--file F | --body TEXT | stdin] [--project P]\nhive skill enable|disable N|SKILL-NNN\n\nA skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A skill a project's repository keeps (a SKILL.md folder on its default branch) is offered to every project too: list shows it with * and the keeping project under BY, and in another project show prints it under a note - use it as a method, with your own project's paths, commands and settings. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; a project's own skill of a name takes the place of another project's there, and by name show and update look from your shell's project first and ask for the id when several projects use it.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_skill, flags:Some(skill_flags) });
     });
 }
@@ -129,6 +129,11 @@ fn mcp_flags(fs: &mut FlagSet) {
     fs.string_var("name", "", "the server's name, a slug (add, update)");
     scope_flag(fs, "server");
     fs.string_var("transport", "", "stdio, http or sse (add, update)");
+    fs.string_var(
+        "mode",
+        "",
+        "which work may use the server: code (default; a project's agents), work (desk work on your files, in work sessions) or both (add, update)",
+    );
     fs.string_var("command", "", "stdio: the program to run (add, update)");
     fs.strings_var(
         "arg",
@@ -447,16 +452,58 @@ fn last_check(m: &McpServer) -> String {
     }
 }
 
+/// Who a server is for, after "added: name (...)": its project or every
+/// project, and work sessions when its mode says so.
+fn serves_words(m: &McpServer) -> String {
+    match (m.mode.as_str(), m.project.is_empty()) {
+        ("work", _) => " for work sessions".to_string(),
+        ("both", true) => " for every project and work sessions".to_string(),
+        ("both", false) => format!(" in {} and work sessions", m.project),
+        (_, true) => " for every project".to_string(),
+        (_, false) => format!(" in {}", m.project),
+    }
+}
+
+/// The PROJECT cell of `hive mcp list`: `*` for every project, the slug
+/// for one, `work` for a desk-work server, `+work` added for both.
+fn serves_cell(m: &McpServer) -> String {
+    let project = if m.project.is_empty() {
+        "*".to_string()
+    } else {
+        m.project.clone()
+    };
+    match m.mode.as_str() {
+        "work" => "work".to_string(),
+        "both" => format!("{project} +work"),
+        _ => project,
+    }
+}
+
 fn print_server(c: &mut Context, m: &McpServer) -> Result<()> {
     printf(c, format_args!("{} {}\n", m.id, m.name))?;
     printf(
         c,
         format_args!(
             "  project:    {}\n",
-            if m.project.is_empty() {
+            if m.mode == "work" {
+                // Desk work belongs to no project: "every project" would
+                // say a project's agents get it, and they do not.
+                "(none)"
+            } else if m.project.is_empty() {
                 "(every project)"
             } else {
                 &m.project
+            }
+        ),
+    )?;
+    printf(
+        c,
+        format_args!(
+            "  used in:    {}\n",
+            match m.mode.as_str() {
+                "work" => "work sessions (desk work on your files)",
+                "both" => "code and work sessions",
+                _ => "code (a project's agents)",
             }
         ),
     )?;
@@ -545,6 +592,7 @@ pub fn run_mcp(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     secret_ref: fs.get_string("secret"),
                     env: parse_env(&fs.get_strings("env"))?,
                     note: fs.get_string("note"),
+                    mode: fs.get_string("mode"),
                 },
             )?;
             if c.json {
@@ -558,11 +606,7 @@ pub fn run_mcp(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     m.name,
                     m.transport,
                     m.endpoint(),
-                    if m.project.is_empty() {
-                        " for every project".to_string()
-                    } else {
-                        format!(" in {}", m.project)
-                    },
+                    serves_words(&m),
                     m.name
                 ),
             )
@@ -582,11 +626,7 @@ pub fn run_mcp(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     vec![
                         m.id.clone(),
                         m.name.clone(),
-                        if m.project.is_empty() {
-                            "*".to_string()
-                        } else {
-                            m.project.clone()
-                        },
+                        serves_cell(m),
                         m.transport.clone(),
                         m.auth.clone(),
                         m.status.clone(),
@@ -647,6 +687,7 @@ pub fn run_mcp(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     None
                 },
                 note: set("note"),
+                mode: set("mode"),
             };
             if patch.is_empty() {
                 return Err(hive_cli::errorf(
@@ -1653,6 +1694,128 @@ mod tests {
         assert!(err.to_string().contains("unknown subcommand"), "{err}");
         let err = run_cmd(&mut c, "mcp", &[]).unwrap_err();
         assert!(err.to_string().contains("needs a subcommand"), "{err}");
+    }
+
+    #[test]
+    fn a_server_for_desk_work_is_added_listed_and_shown() {
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        let (mut c, out) = ctx_for(&s, false);
+        run_cmd(
+            &mut c,
+            "mcp",
+            &[
+                "add",
+                "--name",
+                "github",
+                "--transport",
+                "stdio",
+                "--command",
+                "npx",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            s.mcp_server_by_id("MCP-001").unwrap().mode,
+            "code",
+            "no --mode is a code server"
+        );
+        out.clear();
+        // --mode work: the server belongs to work sessions, not to a project.
+        run_cmd(
+            &mut c,
+            "mcp",
+            &[
+                "add",
+                "--name",
+                "excel",
+                "--transport",
+                "stdio",
+                "--command",
+                "uvx",
+                "--arg",
+                "excel-mcp-server",
+                "--arg",
+                "stdio",
+                "--mode",
+                "work",
+            ],
+        )
+        .unwrap();
+        assert!(
+            out.string().contains(
+                "MCP-002 added: excel (stdio uvx excel-mcp-server stdio) for work sessions"
+            ),
+            "{}",
+            out.string()
+        );
+        assert_eq!(s.mcp_server_by_id("MCP-002").unwrap().mode, "work");
+        out.clear();
+        run_cmd(&mut c, "mcp", &["update", "github", "--mode", "both"]).unwrap();
+        assert_eq!(s.mcp_server_by_id("MCP-001").unwrap().mode, "both");
+        out.clear();
+
+        // list and show say which work a server is for.
+        run_cmd(&mut c, "mcp", &["list"]).unwrap();
+        let listed = out.string();
+        let row = |name: &str| {
+            listed
+                .lines()
+                .find(|l| l.split_whitespace().nth(1) == Some(name))
+                .unwrap_or_else(|| panic!("no row for {name} in {listed}"))
+                .split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(row("excel")[2], "work", "{listed}");
+        assert_eq!(row("github")[2..4], ["*", "+work"], "{listed}");
+        out.clear();
+        run_cmd(&mut c, "mcp", &["show", "excel"]).unwrap();
+        assert!(
+            out.string()
+                .contains("  used in:    work sessions (desk work on your files)"),
+            "{}",
+            out.string()
+        );
+        assert!(
+            out.string().contains("  project:    (none)\n"),
+            "a work server is no project's: {}",
+            out.string()
+        );
+        out.clear();
+        run_cmd(&mut c, "mcp", &["show", "github"]).unwrap();
+        assert!(
+            out.string()
+                .contains("  used in:    code and work sessions"),
+            "{}",
+            out.string()
+        );
+        assert!(
+            out.string().contains("  project:    (every project)\n"),
+            "{}",
+            out.string()
+        );
+        out.clear();
+
+        // Refused: a mode Hive does not know, and desk work for one project.
+        let err = run_cmd(&mut c, "mcp", &["update", "excel", "--mode", "play"]).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Invalid mode \"play\": one of code, work, both"),
+            "{err}"
+        );
+        let err = run_cmd(&mut c, "mcp", &["update", "excel", "--project", "demo"]).unwrap_err();
+        assert!(
+            err.to_string().contains("desk work has no project"),
+            "{err}"
+        );
+
+        let (mut j, jout) = ctx_for(&s, true);
+        run_cmd(&mut j, "mcp", &["list"]).unwrap();
+        let v: Value = serde_json::from_str(&jout.string()).unwrap();
+        assert_eq!(v["servers"][0]["name"], "excel");
+        assert_eq!(v["servers"][0]["mode"], "work");
+        assert_eq!(v["servers"][1]["mode"], "both");
     }
 
     #[test]

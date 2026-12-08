@@ -51,6 +51,46 @@ pub struct Conversation {
     /// without web, MCP or credential access; only work inside the sandbox.
     #[serde(default)]
     pub lockdown: bool,
+    /// What kind of work the conversation is ([`CHAT_MODES`]): `code` is a
+    /// project's code on a branch of its own; `work` is desk work on the
+    /// owner's files (spreadsheets, documents, slides) in a folder, with
+    /// no project, no branch and no pull request.
+    #[serde(default = "code_mode")]
+    pub mode: String,
+    /// The folder the owner picked for a `work` conversation, as they named
+    /// it; empty when the conversation works in a folder of its own.
+    #[serde(default)]
+    pub folder: String,
+}
+
+/// The kinds of work a conversation can be; the first is the default.
+pub const CHAT_MODES: &[&str] = &["code", "work"];
+
+fn code_mode() -> String {
+    CHAT_MODES[0].to_string()
+}
+
+/// `mode` as the store keeps it: empty reads as `code`, anything else must
+/// be one of [`CHAT_MODES`].
+pub fn chat_mode(mode: &str) -> Result<String> {
+    let mode = mode.trim();
+    if mode.is_empty() {
+        return Ok(code_mode());
+    }
+    if !CHAT_MODES.contains(&mode) {
+        return Err(input_err(format!(
+            "session mode {mode:?} is not one of {}",
+            CHAT_MODES.join(", ")
+        )));
+    }
+    Ok(mode.to_string())
+}
+
+impl Conversation {
+    /// True for desk work on the owner's files, false for a project's code.
+    pub fn is_work(&self) -> bool {
+        self.mode == "work"
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -63,7 +103,7 @@ pub struct ConversationMessage {
     pub extra: Value,
 }
 
-const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown";
+const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown, mode, folder";
 const MESSAGE_COLS: &str = "conversation_id, n, at, role, content, extra";
 /// When a conversation last moved: its newest message, else its last change.
 const CHAT_MOVED: &str = "COALESCE(NULLIF(last_at, ''), updated_at)";
@@ -103,6 +143,8 @@ fn scan_chat(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         parent: r.get(18)?,
         title_owner: title_owner != 0,
         lockdown: lockdown != 0,
+        mode: r.get(21)?,
+        folder: r.get(22)?,
     })
 }
 
@@ -198,10 +240,23 @@ impl Store {
                 CHAT_STATUSES.join(", ")
             )));
         }
+        let mode = chat_mode(&c.mode)?;
+        if mode != "work" && !c.folder.is_empty() {
+            return Err(input_err(
+                "only a work session has a folder; a code session works in its project's worktree"
+                    .to_string(),
+            ));
+        }
+        if mode == "work" && !c.project.is_empty() {
+            return Err(input_err(format!(
+                "a work session has no project, and this one names {}",
+                c.project
+            )));
+        }
         let now = self.now();
         let tx = self.begin()?;
         tx.execute(
-            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 c.id,
                 c.title,
@@ -223,7 +278,9 @@ impl Store {
                 c.reasoning,
                 c.parent,
                 c.title_owner as i64,
-                c.lockdown as i64
+                c.lockdown as i64,
+                mode,
+                c.folder
             ],
         )?;
         tx.commit()?;
@@ -265,20 +322,33 @@ impl Store {
     /// it is empty), at most `limit` of those; newest movement first. An
     /// open session never drops off behind a pile of newer closed ones.
     pub fn chat_list_recent(&self, closed_since: &str, limit: i64) -> Result<Vec<Conversation>> {
+        self.chat_list_recent_in("", closed_since, limit)
+    }
+
+    /// [`Store::chat_list_recent`] for the conversations of one `mode`
+    /// (`code` or `work`); an empty mode is every conversation.
+    pub fn chat_list_recent_in(
+        &self,
+        mode: &str,
+        closed_since: &str,
+        limit: i64,
+    ) -> Result<Vec<Conversation>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {CHAT_COLS} FROM conversations WHERE status NOT IN ('closed','archived') \
+             AND (?1 = '' OR mode = ?1) \
              ORDER BY {CHAT_MOVED} DESC, id DESC"
         ))?;
         let mut rows: Vec<Conversation> = stmt
-            .query_map([], scan_chat)?
+            .query_map(params![mode], scan_chat)?
             .collect::<rusqlite::Result<_>>()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {CHAT_COLS} FROM conversations WHERE status = 'closed' AND {CHAT_MOVED} >= ?1 \
+             AND (?3 = '' OR mode = ?3) \
              ORDER BY {CHAT_MOVED} DESC, id DESC LIMIT ?2"
         ))?;
         let closed: Vec<Conversation> = stmt
-            .query_map(params![closed_since, limit.max(1)], scan_chat)?
+            .query_map(params![closed_since, limit.max(1), mode], scan_chat)?
             .collect::<rusqlite::Result<_>>()?;
         rows.extend(closed);
         rows.sort_by(|a, b| {
@@ -299,26 +369,58 @@ impl Store {
         before: Option<(&str, &str)>,
         limit: i64,
     ) -> Result<Vec<Conversation>> {
+        self.chat_list_page_in("", status, before, limit)
+    }
+
+    /// [`Store::chat_list_page`] for the conversations of one `mode`; an
+    /// empty mode is every conversation.
+    pub fn chat_list_page_in(
+        &self,
+        mode: &str,
+        status: &str,
+        before: Option<(&str, &str)>,
+        limit: i64,
+    ) -> Result<Vec<Conversation>> {
         let conn = self.conn()?;
         let (at, id) = before.unwrap_or(("", ""));
         let mut stmt = conn.prepare(&format!(
             "SELECT {CHAT_COLS} FROM conversations WHERE status = ?1 \
+             AND (?5 = '' OR mode = ?5) \
              AND (?2 = '' OR {CHAT_MOVED} < ?2 OR ({CHAT_MOVED} = ?2 AND id < ?3)) \
              ORDER BY {CHAT_MOVED} DESC, id DESC LIMIT ?4"
         ))?;
         Ok(stmt
-            .query_map(params![status, at, id, limit.max(1) + 1], scan_chat)?
+            .query_map(params![status, at, id, limit.max(1) + 1, mode], scan_chat)?
             .collect::<rusqlite::Result<_>>()?)
     }
 
     /// How many conversations are in `status`.
     pub fn chat_count(&self, status: &str) -> Result<i64> {
+        self.chat_count_in("", status)
+    }
+
+    /// [`Store::chat_count`] for the conversations of one `mode`; an empty
+    /// mode counts every conversation.
+    pub fn chat_count_in(&self, mode: &str, status: &str) -> Result<i64> {
         let conn = self.conn()?;
         Ok(conn.query_row(
-            "SELECT count(*) FROM conversations WHERE status = ?",
-            [status],
+            "SELECT count(*) FROM conversations WHERE status = ?1 AND (?2 = '' OR mode = ?2)",
+            params![status, mode],
             |r| r.get(0),
         )?)
+    }
+
+    /// The work conversations (desk work on the owner's files), newest
+    /// movement first, archived ones left out; at most `limit`.
+    pub fn chat_list_work(&self, limit: i64) -> Result<Vec<Conversation>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHAT_COLS} FROM conversations WHERE mode = 'work' AND status != 'archived' \
+             ORDER BY {CHAT_MOVED} DESC, id DESC LIMIT ?"
+        ))?;
+        Ok(stmt
+            .query_map(params![limit.max(1)], scan_chat)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// The sub-conversations of `parent`, oldest first; archived ones
@@ -656,6 +758,88 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_is_code_or_work_and_the_lists_can_ask_for_one() {
+        let (s, _home) = new_store();
+        let code = s.chat_create(&chat("chat-code")).expect("create");
+        assert_eq!(code.mode, "code", "no mode named is a code conversation");
+        assert!(!code.is_work());
+        let work = s
+            .chat_create(&Conversation {
+                mode: "work".into(),
+                folder: "/Users/me/Documents/Finance".into(),
+                ..chat("chat-work")
+            })
+            .expect("create work");
+        assert!(work.is_work());
+        assert_eq!(work.folder, "/Users/me/Documents/Finance");
+        let own = s
+            .chat_create(&Conversation {
+                mode: "work".into(),
+                ..chat("chat-work-own")
+            })
+            .expect("create work in a folder of its own");
+        assert_eq!(own.folder, "");
+
+        let ids = |rows: Vec<Conversation>| {
+            let mut ids: Vec<String> = rows.into_iter().map(|c| c.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            ids(s.chat_list_recent_in("work", "", 50).unwrap()),
+            ["chat-work", "chat-work-own"]
+        );
+        assert_eq!(
+            ids(s.chat_list_recent_in("code", "", 50).unwrap()),
+            ["chat-code"]
+        );
+        assert_eq!(s.chat_list_recent("", 50).unwrap().len(), 3);
+        assert_eq!(
+            ids(s.chat_list_work(50).unwrap()),
+            ["chat-work", "chat-work-own"]
+        );
+
+        s.chat_set_status("chat-work", "closed", "done").unwrap();
+        s.chat_set_status("chat-code", "closed", "done").unwrap();
+        assert_eq!(s.chat_count("closed").unwrap(), 2);
+        assert_eq!(s.chat_count_in("work", "closed").unwrap(), 1);
+        assert_eq!(s.chat_count_in("code", "closed").unwrap(), 1);
+        assert_eq!(
+            ids(s.chat_list_page_in("work", "closed", None, 10).unwrap()),
+            ["chat-work"]
+        );
+        assert_eq!(s.chat_list_page("closed", None, 10).unwrap().len(), 2);
+        s.chat_set_status("chat-work", "archived", "").unwrap();
+        assert_eq!(
+            ids(s.chat_list_work(50).unwrap()),
+            ["chat-work-own"],
+            "an archived work conversation is put away"
+        );
+
+        // What the store refuses: a mode it does not know, a folder on a
+        // code conversation, a project on a work one.
+        let refused = |c: Conversation| s.chat_create(&c).unwrap_err().to_string();
+        let e = refused(Conversation {
+            mode: "play".into(),
+            ..chat("chat-x1")
+        });
+        assert!(e.contains("is not one of code, work"), "{e}");
+        let e = refused(Conversation {
+            folder: "/tmp/f".into(),
+            ..chat("chat-x2")
+        });
+        assert!(e.contains("only a work session has a folder"), "{e}");
+        let e = refused(Conversation {
+            mode: "work".into(),
+            project: "proj".into(),
+            ..chat("chat-x3")
+        });
+        assert!(e.contains("a work session has no project"), "{e}");
+        assert_eq!(chat_mode("").unwrap(), "code");
+        assert_eq!(chat_mode(" work ").unwrap(), "work");
+    }
+
+    #[test]
     fn the_agent_retitles_until_the_owner_names_the_conversation() {
         let (s, _home) = new_store();
         let c = s.chat_create(&chat("chat-1")).expect("create");
@@ -920,8 +1104,8 @@ mod tests {
         s.chat_add_message("chat-old", "assistant", "hi", &Value::Null)
             .expect("message");
         // Give the table the shape a store made before `closed` has: no
-        // `closed` in the CHECK, no `reasoning`, `parent`, `title_owner` or
-        // `lockdown` column.
+        // `closed` in the CHECK, no `reasoning`, `parent`, `title_owner`,
+        // `lockdown`, `mode` or `folder` column.
         let narrow = crate::chat_ddl::CHAT_DDL[0]
             .replace("'closed',", "")
             .replace(
@@ -929,7 +1113,7 @@ mod tests {
                 "",
             )
             .replace(
-                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0  -- 1 = sandbox: the agent works offline, confined to its worktree\n",
+                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree\n  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files\n  folder TEXT NOT NULL DEFAULT ''      -- work: the folder the owner picked; '' = a folder of the session's own\n",
                 "  note TEXT NOT NULL DEFAULT ''\n",
             )
             .replacen(
@@ -941,6 +1125,8 @@ mod tests {
         assert!(!narrow.contains("parent"), "{narrow}");
         assert!(!narrow.contains("title_owner"), "{narrow}");
         assert!(!narrow.contains("lockdown"), "{narrow}");
+        assert!(!narrow.contains(" mode TEXT"), "{narrow}");
+        assert!(!narrow.contains(" folder TEXT"), "{narrow}");
         {
             let conn = s.conn().unwrap();
             conn.pragma_update(None, "foreign_keys", 0).unwrap();
@@ -957,6 +1143,8 @@ mod tests {
             assert!(!crate::store::has_column(&conn, "conversations", "parent").unwrap());
             assert!(!crate::store::has_column(&conn, "conversations", "title_owner").unwrap());
             assert!(!crate::store::has_column(&conn, "conversations", "lockdown").unwrap());
+            assert!(!crate::store::has_column(&conn, "conversations", "mode").unwrap());
+            assert!(!crate::store::has_column(&conn, "conversations", "folder").unwrap());
         }
         s.close().unwrap();
         let s = open();
@@ -967,6 +1155,8 @@ mod tests {
             assert!(crate::store::has_column(&conn, "conversations", "parent").unwrap());
             assert!(crate::store::has_column(&conn, "conversations", "title_owner").unwrap());
             assert!(crate::store::has_column(&conn, "conversations", "lockdown").unwrap());
+            assert!(crate::store::has_column(&conn, "conversations", "mode").unwrap());
+            assert!(crate::store::has_column(&conn, "conversations", "folder").unwrap());
             assert!(!crate::store::table_present(&conn, "conversations_widened").unwrap());
             let fk: i64 = conn
                 .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
@@ -987,6 +1177,11 @@ mod tests {
         assert_eq!(got.title, "fix the login");
         assert_eq!(got.reasoning, "");
         assert!(!got.lockdown);
+        assert_eq!(
+            (got.mode.as_str(), got.folder.as_str()),
+            ("code", ""),
+            "a conversation from before the modes is a code one"
+        );
         assert_eq!(s.chat_messages("chat-old", 0).expect("messages").len(), 2);
         s.chat_set_status("chat-old", "closed", "done")
             .expect("closed");

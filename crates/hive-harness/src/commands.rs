@@ -377,6 +377,18 @@ pub(crate) struct PrepareOpts {
     /// Where the run's tasks come from; None reads the environment
     /// (`HIVE_CONVERSATION`, then `HIVE_JOB`, else the owner).
     pub(crate) origin: Option<Origin>,
+    /// Desk work on the owner's files ([`crate::work`]), not a project's
+    /// code: the agent gets the work prompt, the MCP servers connected for
+    /// desk work in the place of a project's, and no `task` tool (there is
+    /// no project whose lead would plan one).
+    pub(crate) work: bool,
+    /// The folder the instruction files, path rules, hooks, skills and
+    /// custom agents of the working directory are read from, when it is
+    /// not the working directory itself. A work session names an empty
+    /// folder of Hive's own: the owner's folder is data, and a file in it
+    /// must not instruct the agent or run a command by being there. The
+    /// owner's own files under the Hive home are read either way.
+    pub(crate) settings_dir: Option<String>,
 }
 
 /// Who a run files tasks as: the caller's word, else the command's.
@@ -550,7 +562,12 @@ pub(crate) fn prepare_agent_with(
     let agent_spec = match fs.get_string("agent").trim() {
         "" => None,
         name => {
-            let specs = load_agent_specs(&abs_cwd, &c.home, st.as_ref(), &project);
+            let specs = load_agent_specs(
+                opts.settings_dir.as_deref().unwrap_or(&abs_cwd),
+                &c.home,
+                st.as_ref(),
+                &project,
+            );
             let found = specs
                 .iter()
                 .find(|a| a.name == name)
@@ -689,7 +706,9 @@ pub(crate) fn prepare_agent_with(
     });
     // A session speaks to a person: it keeps the chat prompt unless a
     // prompt file says otherwise; a job takes the owner's template.
-    let mut system_prompt_template = if interactive {
+    let mut system_prompt_template = if opts.work {
+        crate::harness::work_prompt_template()
+    } else if interactive {
         String::new()
     } else {
         st.as_ref()
@@ -773,12 +792,15 @@ pub(crate) fn prepare_agent_with(
         && st
             .as_ref()
             .is_none_or(|s| s.setting("harness.instructions", "on") != "off");
+    // Where the folder's own settings are read from: the working directory,
+    // or the folder a caller named in its place (`PrepareOpts::settings_dir`).
+    let settings_dir = opts.settings_dir.clone().unwrap_or_else(|| abs_cwd.clone());
     let loaded = if instructions_on {
-        load_instructions(&abs_cwd, &c.home)
+        load_instructions(&settings_dir, &c.home)
     } else {
         Instructions::default()
     };
-    let path_rules = instructions_on.then(|| loaded.path_rules(&abs_cwd));
+    let path_rules = instructions_on.then(|| loaded.path_rules(&settings_dir));
     let Instructions {
         text: instructions,
         files: instruction_files,
@@ -969,6 +991,7 @@ pub(crate) fn prepare_agent_with(
     // The board: an agent's run files tasks for the fleet the way the
     // owner does, under its own name and with where it ran as the origin.
     let tasks_on = !bare
+        && !opts.work
         && !fs.get_bool("no-tasks")
         && st
             .as_ref()
@@ -985,7 +1008,12 @@ pub(crate) fn prepare_agent_with(
             .as_ref()
             .is_some_and(|s| s.setting("harness.mcp_tools", "on") != "off");
     if mcp_on && let Some(s) = &st {
-        for note in attach_mcp_servers(&mut agent, s, &project, &c.home) {
+        let servers = if opts.work {
+            s.mcp_servers_for_work()
+        } else {
+            s.mcp_servers_for(&project)
+        };
+        for note in attach_mcp_servers_of(&mut agent, servers, &c.home) {
             agent.note_at_start(note);
         }
     }
@@ -994,7 +1022,10 @@ pub(crate) fn prepare_agent_with(
         && st
             .as_ref()
             .is_none_or(|s| s.setting("harness.skills", "on") != "off");
-    if skills_on && let Some(note) = attach_skills(&mut agent, st.as_ref(), &project, &c.home) {
+    if skills_on
+        && let Some(note) =
+            attach_skills_from(&mut agent, st.as_ref(), &project, &c.home, &settings_dir)
+    {
         agent.note_at_start(note);
     }
     let agents_on = !bare
@@ -1002,7 +1033,10 @@ pub(crate) fn prepare_agent_with(
         && st
             .as_ref()
             .is_none_or(|s| s.setting("harness.subagents", "on") != "off");
-    if agents_on && let Some(note) = attach_agents(&mut agent, st.as_ref(), &project, &c.home) {
+    if agents_on
+        && let Some(note) =
+            attach_agents_from(&mut agent, st.as_ref(), &project, &c.home, &settings_dir)
+    {
         agent.note_at_start(note);
     }
     let hooks_on = !bare
@@ -1011,7 +1045,7 @@ pub(crate) fn prepare_agent_with(
             .as_ref()
             .is_none_or(|s| s.setting("harness.hooks", "on") != "off");
     if hooks_on {
-        for note in attach_hooks(&mut agent, &c.home) {
+        for note in attach_hooks_from(&mut agent, &c.home, &settings_dir) {
             agent.note_at_start(note);
         }
     }
@@ -1988,8 +2022,19 @@ pub const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 /// folder when the environment names one (`HIVE_ARTIFACTS`), so they
 /// reach the owner through the hub instead of landing in the clone.
 pub fn attach_mcp_servers(agent: &mut Agent, s: &Store, project: &str, home: &str) -> Vec<String> {
+    attach_mcp_servers_of(agent, s.mcp_servers_for(project), home)
+}
+
+/// [`attach_mcp_servers`] for servers the caller chose: a project's
+/// (`Store::mcp_servers_for`) or the ones connected for desk work
+/// (`Store::mcp_servers_for_work`).
+pub(crate) fn attach_mcp_servers_of(
+    agent: &mut Agent,
+    servers: anyhow::Result<Vec<hive_store::McpServer>>,
+    home: &str,
+) -> Vec<String> {
     let ws = mcp_workspace(&agent.cfg.cwd, &agent.cfg.env);
-    attach_mcp_servers_in(agent, s, project, home, &ws)
+    attach_mcp_servers_in(agent, servers, home, &ws)
 }
 
 /// The value of `name` in an agent's `NAME=value` environment lines, the
@@ -2017,13 +2062,12 @@ pub(crate) fn mcp_workspace(cwd: &str, env: &[String]) -> hive_mcp::Workspace {
 
 fn attach_mcp_servers_in(
     agent: &mut Agent,
-    s: &Store,
-    project: &str,
+    servers: anyhow::Result<Vec<hive_store::McpServer>>,
     home: &str,
     ws: &hive_mcp::Workspace,
 ) -> Vec<String> {
     let mut notes = Vec::new();
-    let servers = match s.mcp_servers_for(project) {
+    let servers = match servers {
         Ok(v) => v,
         Err(e) => return vec![format!("MCP servers not read from the store: {e}")],
     };
@@ -2076,8 +2120,21 @@ pub fn attach_agents(
     project: &str,
     home: &str,
 ) -> Option<String> {
+    let dir = agent.cfg.cwd.clone();
+    attach_agents_from(agent, st, project, home, &dir)
+}
+
+/// [`attach_agents`] reading the folder's own agent files from `dir`
+/// instead of the agent's working directory.
+pub(crate) fn attach_agents_from(
+    agent: &mut Agent,
+    st: Option<&Store>,
+    project: &str,
+    home: &str,
+    dir: &str,
+) -> Option<String> {
     let (agents, rejected): (Vec<AgentDef>, Vec<AgentDef>) =
-        load_agent_specs(&agent.cfg.cwd, home, st, project)
+        load_agent_specs(dir, home, st, project)
             .into_iter()
             .partition(AgentDef::loads);
     for r in &rejected {
@@ -2114,7 +2171,20 @@ pub fn attach_skills(
     project: &str,
     home: &str,
 ) -> Option<String> {
-    let mut skills = load_skills(&agent.cfg.cwd, home);
+    let dir = agent.cfg.cwd.clone();
+    attach_skills_from(agent, st, project, home, &dir)
+}
+
+/// [`attach_skills`] reading the folder's own skills from `dir` instead of
+/// the agent's working directory.
+pub(crate) fn attach_skills_from(
+    agent: &mut Agent,
+    st: Option<&Store>,
+    project: &str,
+    home: &str,
+    dir: &str,
+) -> Option<String> {
+    let mut skills = load_skills(dir, home);
     let folders = skills.len();
     let mut registry = 0;
     let mut borrowed = 0;
@@ -2182,7 +2252,14 @@ pub fn attach_skills(
 /// Runs the owner's hooks from the clone and the home around the run.
 /// Returns the start notes: what was loaded and what did not parse.
 pub fn attach_hooks(agent: &mut Agent, home: &str) -> Vec<String> {
-    let set = load_hooks(&agent.cfg.cwd, home);
+    let dir = agent.cfg.cwd.clone();
+    attach_hooks_from(agent, home, &dir)
+}
+
+/// [`attach_hooks`] reading the folder's own hook file from `dir` instead
+/// of the agent's working directory.
+pub(crate) fn attach_hooks_from(agent: &mut Agent, home: &str, dir: &str) -> Vec<String> {
+    let set = load_hooks(dir, home);
     let mut notes: Vec<String> = set
         .errors
         .iter()

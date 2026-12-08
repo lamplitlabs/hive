@@ -51,6 +51,45 @@ pub const MCP_AUTHS: &[McpAuth] = &[
     },
 ];
 
+/// Which kind of work may use a server, with the line the console and
+/// `hive mcp add` show for it. `code` is the first and the default: a
+/// project's agents (the fleet's jobs and code sessions). `work` is desk
+/// work on the owner's files (work sessions). `both` is either.
+pub const MCP_MODES: &[McpMode] = &[
+    McpMode {
+        name: "code",
+        explain: "For work on a project's code: the fleet's jobs and code sessions.",
+    },
+    McpMode {
+        name: "work",
+        explain: "For desk work on your files (spreadsheets, documents, slides, mail): work sessions only.",
+    },
+    McpMode {
+        name: "both",
+        explain: "For both: code and desk work.",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct McpMode {
+    pub name: &'static str,
+    pub explain: &'static str,
+}
+
+fn code_mode() -> String {
+    MCP_MODES[0].name.to_string()
+}
+
+/// `mode` as the store keeps it: empty reads as `code`.
+fn mode_or_code(mode: &str) -> String {
+    let mode = mode.trim();
+    if mode.is_empty() {
+        code_mode()
+    } else {
+        mode.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct McpAuth {
     pub name: &'static str,
@@ -83,11 +122,20 @@ pub struct McpServer {
     pub created_by: String,
     pub created_at: String,
     pub updated_at: String,
+    /// Which kind of work may use it ([`MCP_MODES`]); a row from before the
+    /// modes, or an empty value, is `code`.
+    #[serde(default = "code_mode")]
+    pub mode: String,
 }
 
 impl McpServer {
     pub fn enabled(&self) -> bool {
         self.status == "enabled"
+    }
+    /// True when work of `mode` (`code` or `work`) may use the server.
+    pub fn serves(&self, mode: &str) -> bool {
+        let own = mode_or_code(&self.mode);
+        own == "both" || own == mode_or_code(mode)
     }
     /// Where the server is: the command line for stdio, the url otherwise.
     pub fn endpoint(&self) -> String {
@@ -116,6 +164,9 @@ pub struct McpServerInput {
     pub secret_ref: String,
     pub env: BTreeMap<String, String>,
     pub note: String,
+    /// `code`, `work` or `both`; empty is `code`.
+    #[serde(default)]
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -131,6 +182,8 @@ pub struct McpServerPatch {
     pub secret_ref: Option<String>,
     pub env: Option<BTreeMap<String, String>>,
     pub note: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 impl McpServerPatch {
@@ -139,7 +192,7 @@ impl McpServerPatch {
     }
 }
 
-const COLS: &str = "id, name, project, transport, command, args, url, auth, auth_header, secret_ref, env, note, status, last_check_at, last_check_ok, last_check_note, created_by, created_at, updated_at";
+const COLS: &str = "id, name, project, transport, command, args, url, auth, auth_header, secret_ref, env, note, status, last_check_at, last_check_ok, last_check_note, created_by, created_at, updated_at, mode";
 
 fn scan(r: &rusqlite::Row<'_>) -> rusqlite::Result<McpServer> {
     let args: String = r.get(5)?;
@@ -165,6 +218,7 @@ fn scan(r: &rusqlite::Row<'_>) -> rusqlite::Result<McpServer> {
         created_by: r.get(16)?,
         created_at: r.get(17)?,
         updated_at: r.get(18)?,
+        mode: r.get(19)?,
     })
 }
 
@@ -221,6 +275,23 @@ fn validate(m: &McpServer) -> Result<()> {
             "Invalid transport {:?}: one of {}",
             m.transport,
             MCP_TRANSPORTS.join(", ")
+        )));
+    }
+    if !MCP_MODES.iter().any(|x| x.name == m.mode) {
+        return Err(input_err(format!(
+            "Invalid mode {:?}: one of {}",
+            m.mode,
+            MCP_MODES
+                .iter()
+                .map(|x| x.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    if m.mode == "work" && !m.project.is_empty() {
+        return Err(input_err(format!(
+            "Invalid mode work for a server of project {}: desk work has no project; drop --project, or use mode code or both",
+            m.project
         )));
     }
     let Some(auth) = mcp_auth(&m.auth) else {
@@ -423,6 +494,7 @@ impl Store {
             created_by: actor.to_string(),
             created_at: now.clone(),
             updated_at: now,
+            mode: mode_or_code(&input.mode),
         };
         validate(&m)?;
         check_project(self, &m.project)?;
@@ -447,7 +519,7 @@ impl Store {
         }
         let id = next_id(&tx, "mcp_servers", "MCP-")?;
         tx.execute(
-            "INSERT INTO mcp_servers (id, name, project, transport, command, args, url, auth, auth_header, secret_ref, env, note, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enabled', ?, ?, ?)",
+            "INSERT INTO mcp_servers (id, name, project, transport, command, args, url, auth, auth_header, secret_ref, env, note, status, created_by, created_at, updated_at, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enabled', ?, ?, ?, ?)",
             params![
                 id,
                 m.name,
@@ -463,7 +535,8 @@ impl Store {
                 m.note,
                 m.created_by,
                 m.created_at,
-                m.updated_at
+                m.updated_at,
+                m.mode
             ],
         )?;
         tx.event(
@@ -528,6 +601,9 @@ impl Store {
         if let Some(v) = patch.note {
             m.note = v.trim().to_string();
         }
+        if let Some(v) = patch.mode {
+            m.mode = mode_or_code(&v);
+        }
         if m.transport != old.transport {
             // A server that changes how it is reached starts its check history over.
             m.last_check_at.clear();
@@ -549,6 +625,7 @@ impl Store {
             ("secret_ref", m.secret_ref != old.secret_ref),
             ("env", m.env != old.env),
             ("note", m.note != old.note),
+            ("mode", m.mode != old.mode),
         ] {
             if differs {
                 changed.push(field);
@@ -573,7 +650,7 @@ impl Store {
             )));
         }
         tx.execute(
-            "UPDATE mcp_servers SET name = ?, project = ?, transport = ?, command = ?, args = ?, url = ?, auth = ?, auth_header = ?, secret_ref = ?, env = ?, note = ?, last_check_at = ?, last_check_ok = ?, last_check_note = ?, updated_at = ? WHERE id = ?",
+            "UPDATE mcp_servers SET name = ?, project = ?, transport = ?, command = ?, args = ?, url = ?, auth = ?, auth_header = ?, secret_ref = ?, env = ?, note = ?, last_check_at = ?, last_check_ok = ?, last_check_note = ?, updated_at = ?, mode = ? WHERE id = ?",
             params![
                 m.name,
                 m.project,
@@ -590,6 +667,7 @@ impl Store {
                 m.last_check_ok.map(i64::from),
                 m.last_check_note,
                 m.updated_at,
+                m.mode,
                 m.id
             ],
         )?;
@@ -629,13 +707,28 @@ impl Store {
         Ok(rows)
     }
 
-    /// The enabled servers a worker in `project` may call.
+    /// The enabled servers a worker in `project` may call: the ones for
+    /// work on code (`code` and `both`). A server for desk work only is
+    /// not a project's tool.
     pub fn mcp_servers_for(&self, project: &str) -> Result<Vec<McpServer>> {
         Ok(self
             .mcp_servers(project)?
             .into_iter()
-            .filter(McpServer::enabled)
+            .filter(|m| m.enabled() && m.serves("code"))
             .collect())
+    }
+
+    /// The enabled servers a work session (desk work on the owner's files)
+    /// may call: the ones for `work` and `both` that belong to no single
+    /// project. By name.
+    pub fn mcp_servers_for_work(&self) -> Result<Vec<McpServer>> {
+        let mut rows: Vec<McpServer> = self
+            .mcp_servers("")?
+            .into_iter()
+            .filter(|m| m.project.is_empty() && m.enabled() && m.serves("work"))
+            .collect();
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(rows)
     }
 
     pub fn mcp_server_by_id(&self, id: &str) -> Result<McpServer> {
@@ -1040,6 +1133,124 @@ mod tests {
             on.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
             vec!["alpha", "beta"]
         );
+    }
+
+    #[test]
+    fn a_server_is_for_code_for_desk_work_or_for_both() {
+        let (_h, s) = new_store();
+        let code = s.add_mcp_server("human", stdio("github", "")).unwrap();
+        assert_eq!(code.mode, "code", "no mode named is a code tool");
+        let own = s.add_mcp_server("human", stdio("deploy", "demo")).unwrap();
+        let work = s
+            .add_mcp_server(
+                "human",
+                McpServerInput {
+                    mode: "work".into(),
+                    ..stdio("excel", "")
+                },
+            )
+            .unwrap();
+        assert_eq!(work.mode, "work");
+        let both = s
+            .add_mcp_server(
+                "human",
+                McpServerInput {
+                    mode: "both".into(),
+                    ..stdio("search", "")
+                },
+            )
+            .unwrap();
+        let names = |rows: Vec<McpServer>| {
+            let mut v: Vec<String> = rows.into_iter().map(|m| m.name).collect();
+            v.sort();
+            v
+        };
+        // A project's agents never get a desk-work tool; a work session
+        // never gets a project's tool or a code-only one.
+        assert_eq!(
+            names(s.mcp_servers_for("demo").unwrap()),
+            ["deploy", "github", "search"]
+        );
+        assert_eq!(
+            names(s.mcp_servers_for_work().unwrap()),
+            ["excel", "search"]
+        );
+        assert!(work.serves("work") && !work.serves("code"));
+        assert!(both.serves("work") && both.serves("code") && both.serves(""));
+        assert!(code.serves("code") && code.serves("") && !code.serves("work"));
+
+        // The mode can be changed; the event names it.
+        let moved = s
+            .update_mcp_server(
+                "human",
+                &code.id,
+                McpServerPatch {
+                    mode: Some("both".into()),
+                    ..McpServerPatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(moved.mode, "both");
+        let updated = actions(&s, "mcp.updated");
+        assert!(
+            updated.last().unwrap().1.contains("\"mode\""),
+            "{updated:?}"
+        );
+        assert_eq!(
+            names(s.mcp_servers_for_work().unwrap()),
+            ["excel", "github", "search"]
+        );
+        s.set_mcp_server_status("human", &work.id, "disabled")
+            .unwrap();
+        assert_eq!(
+            names(s.mcp_servers_for_work().unwrap()),
+            ["github", "search"]
+        );
+
+        // Refused: a mode the store does not know, and desk work for one
+        // project (desk work has none).
+        let e = s
+            .add_mcp_server(
+                "human",
+                McpServerInput {
+                    mode: "play".into(),
+                    ..stdio("x", "")
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("Invalid mode \"play\": one of code, work, both"),
+            "{e}"
+        );
+        let e = s
+            .add_mcp_server(
+                "human",
+                McpServerInput {
+                    mode: "work".into(),
+                    ..stdio("word", "demo")
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("desk work has no project"), "{e}");
+        let e = s
+            .update_mcp_server(
+                "human",
+                &own.id,
+                McpServerPatch {
+                    mode: Some("work".into()),
+                    ..McpServerPatch::default()
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("desk work has no project"), "{e}");
+        // A row written before the modes reads as a code tool.
+        let old: McpServer =
+            serde_json::from_str(r#"{"id":"MCP-9","name":"old","project":"","transport":"stdio","command":"x","args":[],"url":"","auth":"none","auth_header":"Authorization","secret_ref":"","env":{},"note":"","status":"enabled","last_check_at":"","last_check_ok":null,"last_check_note":"","created_by":"h","created_at":"","updated_at":""}"#)
+                .unwrap();
+        assert_eq!(old.mode, "code");
     }
 
     #[test]

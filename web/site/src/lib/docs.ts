@@ -438,6 +438,7 @@ export const GUIDE_KEYWORDS: Readonly<Record<string, string>> = {
   [`${GUIDES_DIR}/pull-requests`]: "pull request requests pr prs reviewer verdict delivery land approve",
   [`${GUIDES_DIR}/what-needs-you`]: "inbox questions proposals decisions decide away presence notifications",
   [`${GUIDES_DIR}/sessions`]: "chat conversation lockdown steer copilot claude hooks worktree",
+  [`${GUIDES_DIR}/work-mode`]: "excel spreadsheet spreadsheets word pdf powerpoint office documents csv folder undo restore markitdown duckdb",
   [`${GUIDES_DIR}/schedules`]: "automation automations cron recurring cadence watch script monitor manifest",
   [`${GUIDES_DIR}/role-leads`]: "security monitor rsi sitting seat triage",
   [`${GUIDES_DIR}/issue-trackers`]: "jira github gitlab azure devops tracker trackers sync import ticket tickets backlog label jql",

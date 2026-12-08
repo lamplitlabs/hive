@@ -130,6 +130,12 @@ MCP-001  playwright  *        stdio      none    enabled  never       A real bro
 MCP-002  feedback    my-app   http       bearer  enabled  never       What users wrote in the app
 ```
 
+A server is for **Code** unless you say otherwise: the agents of your
+projects get it. `--mode work` (in the dialog, **Used in**: **Work**)
+makes it a tool for desk work, which Work sessions get and no project
+does; `--mode both` gives it to both
+([Do desk work on your files](work-mode.md)).
+
 Each argument of the command is its own `--arg`. Agents read the note.
 Adding only records the server: `hive mcp connect playwright` starts or
 reaches it, prints its tools and records the check `LAST CHECK` shows.

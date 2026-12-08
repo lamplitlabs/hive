@@ -16,6 +16,10 @@ lists every step, from the setup to what Hive can do next.
 
 The sidebar on the left is the same on every page.
 
+- **Code** | **Work** at the top picks what the console is for. This tour
+  is of **Code**, where agents work on your software projects. **Work**
+  is for desk work on your own files and has three pages of its own
+  ([Do desk work on your files](work-mode.md)).
 - **New** opens a short menu: **New session**, **New task** and
   **Add project**.
 - **Search** (⌘K, or Ctrl-K) finds pages, projects, tasks and records. A
