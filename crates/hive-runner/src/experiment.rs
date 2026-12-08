@@ -948,7 +948,12 @@ pub(crate) fn land_experiment_context(
     // whole-tree baseline stays the cached one, the fixtures the card scopes
     // (and its own check) are measured again on the base and laid over it.
     let card_check = hive_evolve::card_check_of(&job.str("brief"));
-    let pair = match hive_evolve::measure_pair(
+    // Every look of this experiment keeps its runs under the job's id until
+    // the experiment is archived: a try whose first look finished and whose
+    // second look ran out of budget carries both to the next try, instead of
+    // measuring the finished look afresh and running out of budget again.
+    let hold = job.str("id");
+    let pair = match hive_evolve::measure_pair_held(
         &ctx,
         s,
         &slug,
@@ -957,6 +962,7 @@ pub(crate) fn land_experiment_context(
         &variant_rev,
         Some(baseline),
         &card_check,
+        &hold,
         None,
     ) {
         Ok(v) => v,
@@ -1001,6 +1007,7 @@ pub(crate) fn land_experiment_context(
                     scope: Some(scope.clone()),
                     card_check: card_check.clone(),
                     look: "again".into(),
+                    hold: hold.clone(),
                     ..Default::default()
                 },
             )
@@ -1071,6 +1078,7 @@ pub(crate) fn land_experiment_context(
                 // Its own look: interrupted by the budget, the next try carries
                 // on from the runs it scored instead of measuring it afresh.
                 look: "confirm".into(),
+                hold: hold.clone(),
                 ..Default::default()
             },
         );
@@ -1209,8 +1217,10 @@ pub(crate) fn land_experiment_context(
         }
     };
     // The measurement finished and is archived: a later try reads the archive
-    // instead of measuring, so the pinned base has done its work.
+    // instead of measuring, so the pinned base and the held runs have done
+    // their work.
     unpin_base(s, &job.str("id"));
+    hive_evolve::measure::release_checkpoints(s, &hold);
     let mut measured = format!(
         "baseline {}; variant {}; tolerance {:.3}; {}",
         score_line(&baseline),
@@ -2598,6 +2608,16 @@ mod tests {
                 if n == 3 { "confirm" } else { "" },
                 "measurement {n} of {}",
                 r#ref
+            );
+            // Every look at the pair keeps its runs under the experiment's
+            // job until it is archived, so a later look out of budget does
+            // not cost the next try the finished one. The whole-tree
+            // baseline (measurement 1) goes to the baseline cache instead.
+            assert!(
+                (n == 1) == opts.hold.is_empty() && (n == 1 || opts.hold.starts_with("job-")),
+                "measurement {n} of {} holds its runs under {:?}",
+                r#ref,
+                opts.hold
             );
             Ok(hive_evolve::Scores {
                 project: slug.into(),

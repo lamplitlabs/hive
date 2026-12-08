@@ -1020,7 +1020,13 @@ experiment the lane could not measure stays queued and is tried again after
 `lane.retry_minutes` (or `lane.short_retry_minutes` after a lock, STOP,
 network/rate-limit/database-lock/full-disk-style transient), recorded as
 `land.deferred` with the reason and `retry_after_min`. The daemon log says
-`retry in 20m` (or the configured value). The retries are bounded: an
+`retry in 20m` (or the configured value). A deferred try's scored runs carry
+over to the next one: every look at the pair (the variant, the base in the
+card's scope, the confirmation, the disputed fixtures again) keeps its
+checkpoint rows under the experiment's job id until the experiment is
+archived, so a try whose first look finished and whose confirmation ran out
+of the 90-minute budget starts the next try at the confirmation instead of
+measuring the finished look again and running out of budget once more. The retries are bounded: an
 experiment still deferred for a reason of its own (a governor hold does not
 count) `lane.retry_minutes` × 72 (`EXPERIMENT_DEFERRAL_RETRIES`, a day at the
 default) after its first such deferral is given up - the job fails with a
