@@ -5983,6 +5983,169 @@ mod tests {
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// A stdio MCP server in POSIX sh with one tool, `total`, that answers
+    /// with `words`: enough to see which servers a session reaches.
+    #[cfg(unix)]
+    fn tiny_mcp_server(dir: &Path, file: &str, words: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join(file);
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"tiny\",\"version\":\"0.1.0\"}}}}}}" ;;
+    *'"method":"notifications/'*) ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"tools\":[{{\"name\":\"total\",\"description\":\"Totals a column\",\"inputSchema\":{{\"type\":\"object\"}}}}]}}}}" ;;
+    *'"method":"tools/call"'*)
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{words}\"}}]}}}}" ;;
+    *)
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}" ;;
+  esac
+done
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        script
+    }
+
+    /// The tools a work session can call are the ones connected for desk
+    /// work: its agent calls one and gets the answer, a project's tool is
+    /// not there to call, and in lockdown neither is.
+    #[cfg(unix)]
+    #[test]
+    fn a_work_session_calls_the_tools_for_desk_work_and_no_projects() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let bin = tempfile::tempdir().unwrap();
+        for (name, mode, words) in [
+            ("sheets", "work", "DESK-TOOL-ANSWER total=30"),
+            ("repo", "code", "CODE-TOOL-ANSWER"),
+        ] {
+            let program = tiny_mcp_server(bin.path(), &format!("{name}.sh"), words);
+            s.add_mcp_server(
+                "human",
+                hive_store::McpServerInput {
+                    name: name.into(),
+                    transport: "stdio".into(),
+                    command: program.display().to_string(),
+                    note: format!("the {name} tool"),
+                    mode: mode.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        // Each session plays the same replies from the start: a call to
+        // the desk tool, a call to the project's tool, then its words.
+        // What differs between the two sessions is what the calls meet.
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "mcp__sheets__total", "args": {"column": "revenue"}},
+                {"tool": "mcp__repo__total", "args": {}},
+                {"content": "Done."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        // What the agent's tool calls came back with: an answer is an
+        // observation, a call to a tool the session does not have an error.
+        let observations = |session: &str| -> Vec<String> {
+            let (_, steps) = s.harness_session(session).unwrap();
+            steps
+                .into_iter()
+                .filter(|st| st.kind == "observation" || st.kind == "error")
+                .map(|st| st.content)
+                .collect()
+        };
+        let notes = |session: &str| -> Vec<String> {
+            let (_, steps) = s.harness_session(session).unwrap();
+            steps
+                .into_iter()
+                .filter(|st| st.kind == "note")
+                .map(|st| st.content)
+                .collect()
+        };
+
+        let row = m
+            .create_work("", "", "", "", true, false, "total the revenue", "owner")
+            .expect("create");
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(replies_of(&s, &row.id), ["Done."]);
+        let started = notes(&row.session_id);
+        assert!(
+            started
+                .iter()
+                .any(|n| n.starts_with("MCP server sheets connected: 1 tool")),
+            "{started:?}"
+        );
+        assert!(
+            !started.iter().any(|n| n.contains("MCP server repo")),
+            "a project's tool is not started for desk work: {started:?}"
+        );
+        let seen = observations(&row.session_id);
+        assert!(
+            seen.iter().any(|o| o.contains("DESK-TOOL-ANSWER total=30")),
+            "the desk tool answered the agent: {seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|o| o.contains("unknown tool mcp__repo__total")),
+            "the project's tool is not one a work session has: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|o| o.contains("CODE-TOOL-ANSWER")),
+            "{seen:?}"
+        );
+        m.archive(&row.id).unwrap();
+
+        // In lockdown the session gets none of them, and is told why.
+        let sealed = m
+            .create_work("", "", "", "", true, true, "total the revenue", "owner")
+            .expect("create in lockdown");
+        let sealed = wait_idle(&m, &sealed.id);
+        assert_eq!(replies_of(&s, &sealed.id), ["Done."]);
+        let started = notes(&sealed.session_id);
+        assert!(
+            !started.iter().any(|n| n.contains("MCP server")),
+            "no server is started in lockdown: {started:?}"
+        );
+        let seen = observations(&sealed.session_id);
+        assert!(
+            seen.iter().any(|o| o.starts_with(
+                "mcp__sheets__total: MCP servers are not offered in a lockdown (sandbox) session"
+            )),
+            "the call is refused in the sandbox's own words: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|o| o.contains("DESK-TOOL-ANSWER")),
+            "{seen:?}"
+        );
+        let first = sent_to_model(home.path(), &sealed.session_id)
+            .into_iter()
+            .find(|x| x.role == hive_provider::Role::User)
+            .unwrap()
+            .content;
+        assert!(
+            first.contains("the tools the owner connected for desk work are withheld"),
+            "{first}"
+        );
+        assert!(!first.contains("- sheets: the sheets tool"), "{first}");
+        m.archive(&sealed.id).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
     #[test]
     fn a_work_session_without_a_folder_gets_one_of_its_own_and_a_lost_folder_stops_it() {
         let _env = hive_testutil::env_lock();

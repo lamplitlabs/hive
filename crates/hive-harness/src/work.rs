@@ -570,7 +570,14 @@ pub fn brief(row: &Conversation, artifacts: &Path, originals: &str, tools: &[Too
         "Change only the files the request names. For a result, prefer a new file beside the source (`Q3-sales.xlsx` gives `Q3-sales - totals.xlsx`) unless the owner asked for the change in the file itself. \
          Never delete, move or rename a file you were not asked to; never empty or tidy the folder on your own.\n",
     );
-    if tools.is_empty() {
+    if row.lockdown {
+        // The owner's tools are there and withheld: "add one under Tools"
+        // would send them to add what they already have.
+        b.push_str(
+            "LOCKDOWN (sandbox) MODE. This session runs inside a sandbox and nothing reaches outside this machine: the network is off (only localhost answers), your commands can write only in this folder and the session's own folders, credentials and private keys cannot be read, and there is no fetch, web_search or MCP tool - the tools the owner connected for desk work are withheld. \
+             Do what you can with the shell (python3 and the like) and the files in the folder. When a task needs one of those tools or the network, say so plainly - the owner can switch Lockdown off for this session - instead of working around the sandbox.\n",
+        );
+    } else if tools.is_empty() {
         b.push_str(
             "Tools: no tools for desk work are connected. Do what you can with the shell (python3 and the like), and when a task needs a tool - Excel, Word, PowerPoint, reading a PDF - say once that the owner can add one under Tools in the hub.\n",
         );
@@ -1274,6 +1281,32 @@ mod tests {
         assert!(
             !b.contains("Hive kept a copy") && !b.contains("too big"),
             "{b}"
+        );
+
+        // In lockdown the tools are withheld, not missing: the agent is
+        // told so, and does not send the owner to add what they have.
+        let sealed = Conversation {
+            lockdown: true,
+            ..row.clone()
+        };
+        let b = brief(&sealed, art, ORIGINALS_KEPT, &[]);
+        assert!(b.contains("LOCKDOWN (sandbox) MODE."), "{b}");
+        assert!(
+            b.contains("the tools the owner connected for desk work are withheld"),
+            "{b}"
+        );
+        assert!(
+            b.contains("the owner can switch Lockdown off for this session"),
+            "{b}"
+        );
+        assert!(
+            !b.contains("no tools for desk work are connected")
+                && !b.contains("under Tools in the hub"),
+            "{b}"
+        );
+        assert!(
+            !b.contains("worktree"),
+            "a work session has no worktree: {b}"
         );
 
         // A sub-session says whose part it is.
