@@ -48,9 +48,9 @@ export function defaultCrumbs(pathname: string, search: URLSearchParams, project
     const slug = search.get("slug") || "";
     if (!slug) return [{ label: "Projects", href: "/" }];
     const crumbs: Crumb[] = [{ label: projectName(slug, projects), href: projectHref(slug) }];
-    // The tab as its strip names it, then the sub-page as its picker names
-    // it when the address picks one (lib/nav.ts PROJECT_TABS, PROJECT_SUBS):
-    // one name for each place, in the page and in the bar.
+    // The page as the Overview's list names it, then the sub-page as its
+    // picker names it when the address picks one (lib/nav.ts PROJECT_TABS,
+    // PROJECT_SUBS): one name for each place, in the page and in the bar.
     const place = projectPlace(search.get("tab"), search.get("sub"));
     if (place) {
       crumbs.push({ label: place.label, href: projectHref(slug, place.tab) });

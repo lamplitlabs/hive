@@ -56,8 +56,8 @@ hive settings set lead.default_roles none                # no lead is seated by 
 
 ## 2. Ask which roles the project is missing
 
-In the console, open **my-app** under **Projects** in the sidebar and go to
-its **Team & tools** tab. The **Leads** panel lists the seated leads and,
+In the console, open **my-app** under **Projects** in the sidebar and, under
+**In this project**, open **Leads and tools**. The **Leads** panel lists the seated leads and,
 under **Hive suggests**, each seat the project shows a need for, with the
 reason. In a terminal:
 

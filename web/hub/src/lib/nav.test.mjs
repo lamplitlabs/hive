@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hrefs, resolveProjectTab } from "./nav.ts";
+import { hrefs, PROJECT_PAGES, PROJECT_TABS, projectPlace, resolveProjectTab } from "./nav.ts";
 
 test("code delivery drill-down links preserve global and project scope", () => {
   assert.equal(hrefs.codeDeliveries(), "/code-deliveries/");
@@ -61,13 +61,19 @@ test("project tab links resolve old ids to human tabs", () => {
     tab: "board",
     sub: "suggestions",
   });
-  assert.deepEqual(resolveProjectTab("env"), { tab: "team", sub: "env" });
+  // The build notes and the records were "Team & tools › Setup and records";
+  // they are the Rules and records page now, and both old addresses open it.
+  assert.deepEqual(resolveProjectTab("env"), { tab: "rules" });
+  assert.deepEqual(resolveProjectTab("team", "env"), { tab: "rules" });
+  assert.deepEqual(resolveProjectTab("rules"), { tab: "rules" });
   assert.deepEqual(resolveProjectTab("team"), { tab: "team" });
+  assert.deepEqual(resolveProjectTab("team", "team"), { tab: "team" });
   assert.deepEqual(resolveProjectTab("history"), { tab: "history" });
   assert.deepEqual(resolveProjectTab("timeline"), { tab: "history", sub: "timeline" });
   assert.deepEqual(resolveProjectTab("notices"), { tab: "board", sub: "notices" });
   assert.equal(hrefs.project("demo-app", "team"), "/project/?slug=demo-app&tab=team");
-  assert.equal(hrefs.project("demo-app", "env"), "/project/?slug=demo-app&tab=team&sub=env");
+  assert.equal(hrefs.project("demo-app", "env"), "/project/?slug=demo-app&tab=rules");
+  assert.equal(hrefs.project("demo-app", "rules"), "/project/?slug=demo-app&tab=rules");
   assert.equal(
     hrefs.project("demo-app", "tasks"),
     "/project/?slug=demo-app&tab=work",
@@ -82,6 +88,26 @@ test("project tab links resolve old ids to human tabs", () => {
   // A background session opens on Sessions too, named by its job.
   assert.equal(hrefs.backgroundSession("job-20261203T034503Z-21d763"), "/chat/?job=job-20261203T034503Z-21d763");
   assert.equal("taskActivity" in hrefs, false);
+});
+
+test("a project is its Overview and the six pages it lists, each named once", () => {
+  assert.deepEqual(
+    PROJECT_PAGES.map((p) => p.label),
+    ["Work", "Board", "Leads and tools", "Self-improvement", "Rules and records", "History"],
+  );
+  for (const p of PROJECT_PAGES) {
+    assert.equal(PROJECT_TABS.find((t) => t.id === p.id)?.label, p.label, p.id + " is called the same in the list and on its page");
+    assert.deepEqual(resolveProjectTab(p.id), { tab: p.id }, p.id + " opens itself");
+    assert.ok(p.note && !/[.!]$/.test(p.note), p.id + " says what is behind it in a few words");
+  }
+  // The Overview and "For you" (opened from the Needs you list) are pages too, but not rows of the list.
+  assert.deepEqual(
+    PROJECT_TABS.map((t) => t.id).filter((id) => !PROJECT_PAGES.some((p) => p.id === id)),
+    ["overview", "for-you"],
+  );
+  // The old sub-page of Team & tools reads in the top bar as the page it is now.
+  assert.deepEqual(projectPlace("team", "env"), { tab: "rules", label: "Rules and records" });
+  assert.deepEqual(projectPlace("team", null), { tab: "team", label: "Leads and tools" });
 });
 
 test("record evidence links agree with the board hrefs", async () => {

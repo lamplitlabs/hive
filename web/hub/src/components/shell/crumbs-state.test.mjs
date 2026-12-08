@@ -57,6 +57,9 @@ test("a project tab and sub-page read in the bar as their strip and picker name 
   }
   // An old alias reads as the tab it opens.
   assert.deepEqual(defaultCrumbs("/project/", q("slug=demo-app&tab=tasks"), projects).map((c) => c.label), ["Demo App", "Work"]);
+  // So does the old sub-page of Team & tools, which is a page of its own now.
+  assert.deepEqual(defaultCrumbs("/project/", q("slug=demo-app&tab=team&sub=env"), projects).map((c) => c.label), ["Demo App", "Rules and records"]);
+  assert.deepEqual(defaultCrumbs("/project/", q("slug=demo-app&tab=env"), projects).map((c) => c.label), ["Demo App", "Rules and records"]);
 });
 
 test("a page's sidebar label is its breadcrumb (TASK-176)", () => {

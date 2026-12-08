@@ -1,6 +1,6 @@
 // The project page's pure logic: what the header says about the repository
-// and the project's health, which agents stand in the header, and how the
-// Overview's rows are picked. No React and no "@/" imports, so node --test
+// and the project's health, and how the Overview's rows and the list of
+// its pages are picked. No React and no "@/" imports, so node --test
 // covers it (project-state.test.mjs).
 
 export type RepoHost = "github" | "gitlab" | "bitbucket" | "git" | "local";
@@ -88,21 +88,6 @@ export function projectHealth(p: {
   return { kind: "quiet", status: "ok", label: "All quiet" };
 }
 
-// The agents who post here, most recent first, de-duplicated by name; the
-// header shows `cap` faces and counts the rest.
-export function posterNames(agents: { name?: string | null; agent?: string; session?: string; last?: string; posts?: number }[] | null | undefined, cap = 5): { shown: string[]; more: number } {
-  const seen = new Set<string>();
-  const sorted = [...(agents || [])].sort((a, b) => (b.last || "").localeCompare(a.last || "") || (b.posts || 0) - (a.posts || 0));
-  const names: string[] = [];
-  for (const a of sorted) {
-    const n = (a.agent || a.name || a.session || "").trim();
-    if (!n || n === "human" || n === "owner" || seen.has(n)) continue;
-    seen.add(n);
-    names.push(n);
-  }
-  return { shown: names.slice(0, cap), more: Math.max(0, names.length - cap) };
-}
-
 // Pick the open threads the Overview shows: the ones with activity first,
 // capped at `limit`.
 export function topThreads<T extends { last?: string; posts?: number; open_questions?: number; open_handoffs?: number }>(rows: T[], limit = 5): T[] {
@@ -136,12 +121,47 @@ export function healthLines(input: {
   return { repository, machines, delivered };
 }
 
-// The project tabs' icons live in page.tsx; this says which tabs carry a
-// count and where the count comes from, so the strip and its labels agree.
-export type CountedTab = "for-you" | "work" | "board";
+// The open tasks the Overview lists: the ones being worked on first, then
+// the ones in review, then the rest, each group newest first, capped.
+export function openTaskRows<T extends { status: string; updated_at?: string }>(tasks: T[], limit = 5): T[] {
+  const rank = (t: T) => (t.status === "in_progress" ? 0 : t.status === "review" ? 1 : 2);
+  return tasks
+    .filter((t) => t.status !== "done" && t.status !== "cancelled")
+    .sort((a, b) => rank(a) - rank(b) || (b.updated_at || "").localeCompare(a.updated_at || ""))
+    .slice(0, limit);
+}
 
-export function tabCountLabel(id: CountedTab, n: number): string {
-  if (id === "for-you") return n === 1 ? "1 thing waits for you" : n + " things wait for you";
-  if (id === "work") return n === 1 ? "1 open task" : n + " open tasks";
-  return n === 1 ? "1 open thread" : n + " open threads";
+// What a row of the Overview's "In this project" list says beside the
+// page's name. The fixed line of each page lives in lib/nav.ts
+// (PROJECT_PAGES); this adds what changes with the project: how many tasks
+// and threads are open, whether self-improvement is on, off or stopped,
+// that no machine can run the project, and when work was last merged.
+export type ProjectPageKey = "work" | "board" | "team" | "evolution" | "rules" | "history";
+
+export interface PageLine {
+  note?: string; // takes the place of the page's fixed line
+  count?: number; // the chip at the row's end
+  state?: string; // a word that leads the row's line, where a count makes no sense: On, Off, Stopped
+  warn?: boolean; // the note or the state names a problem
+}
+
+export function pageLines(f: {
+  openTasks?: number;
+  openThreads?: number;
+  machines?: number | null; // machines that fit the project, null while unknown
+  needsWords?: boolean; // whether the project names what it needs
+  lastMerge?: string | null; // "2 hours ago", or null when nothing was merged
+  loop?: string; // "on" or "off"
+  stopped?: boolean;
+  evolution?: boolean; // whether the project has its self-improvement records
+}): Record<ProjectPageKey, PageLine> {
+  const evolution: PageLine = f.stopped ? { state: "Stopped", warn: true } : f.evolution === false ? { state: "Not set up" } : f.loop === "on" ? { state: "On" } : f.loop === "off" ? { state: "Off" } : {};
+  return {
+    work: f.openTasks ? { count: f.openTasks } : {},
+    board: f.openThreads ? { count: f.openThreads } : {},
+    team: f.machines === 0 ? { note: f.needsWords ? "No machine fits its needs" : "No machine runs it", warn: true } : {},
+    evolution,
+    rules: {},
+    history: f.lastMerge ? { note: "Last merge " + f.lastMerge } : {},
+  };
 }

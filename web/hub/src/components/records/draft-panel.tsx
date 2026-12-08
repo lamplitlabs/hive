@@ -42,9 +42,9 @@ const theWhat = (what: "constitution" | "evaluators") => "the " + what;
 
 // The badge suffix a chip shows for a record: what waits, if anything.
 export function draftSuffix(r: { seeded: boolean; draft?: RecordDraft | null; draft_job?: JobRef | null }): { text: string; tone: "ok" | "warn" | "info"; title: string } | null {
-  if (r.draft) return { text: "Draft to review", tone: "info", title: r.draft.author + " drafted this text from the repository. Read it, then adopt or discard it on the Self-improvement tab." };
+  if (r.draft) return { text: "Draft to review", tone: "info", title: r.draft.author + " drafted this text from the repository. Read it, then adopt or discard it on the Self-improvement page." };
   if (r.draft_job) return { text: "Being drafted", tone: "info", title: "An agent is reading the repository and writing the text (job " + r.draft_job.id + ", " + statusWord(r.draft_job.status).toLowerCase() + ")." };
-  if (r.seeded) return { text: "Template text", tone: "warn", title: "Still the template's text. The runner has an agent draft it for you, or ask for a draft now on the Self-improvement tab." };
+  if (r.seeded) return { text: "Template text", tone: "warn", title: "Still the template's text. The runner has an agent draft it for you, or ask for a draft now on the Self-improvement page." };
   return null;
 }
 

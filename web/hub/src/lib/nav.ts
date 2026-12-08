@@ -15,6 +15,7 @@ export type ProjectCanonicalTab =
   | "board"
   | "evolution"
   | "team"
+  | "rules"
   | "history";
 export type ProjectLegacyTab =
   | "tasks"
@@ -29,22 +30,42 @@ export type ProjectLegacyTab =
 export type ProjectTab = ProjectCanonicalTab | ProjectLegacyTab;
 export type ProjectTabResolution = { tab: ProjectCanonicalTab; sub?: string };
 
+// A project is one page, the Overview, and the pages it opens. There is no
+// tab strip: the Overview lists the six pages of PROJECT_PAGES under "In
+// this project", and "For you" opens from its Needs you list. The ids stay
+// the `tab` of the address, so every older link still lands.
 export const PROJECT_TABS: { id: ProjectTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "for-you", label: "For you" },
   { id: "work", label: "Work" },
   { id: "board", label: "Board" },
+  { id: "team", label: "Leads and tools" },
   { id: "evolution", label: "Self-improvement" },
-  { id: "team", label: "Team & tools" },
+  { id: "rules", label: "Rules and records" },
   { id: "history", label: "History" },
 ];
 
-// The sub-pages of the Board, History and Team & tools tabs, in the order
-// their pickers show them. One table for the page's pickers and the top
-// bar's breadcrumb, so a sub-page is called the same in both (TASK-176).
+// The pages the Overview opens, in the order it lists them, each with the
+// line that says what is behind it. One table for the Overview's list, the
+// page's own path row, the command palette and the top bar's breadcrumb, so
+// a page has one name everywhere.
+export type ProjectPageId = "work" | "board" | "team" | "evolution" | "rules" | "history";
+
+export const PROJECT_PAGES: { id: ProjectPageId; label: string; note: string }[] = [
+  { id: "work", label: "Work", note: "Tasks and sessions" },
+  { id: "board", label: "Board", note: "Threads and ideas" },
+  { id: "team", label: "Leads and tools", note: "Who runs it, and with what" },
+  { id: "evolution", label: "Self-improvement", note: "Experiments and scores" },
+  { id: "rules", label: "Rules and records", note: "Rules, decisions and guides" },
+  { id: "history", label: "History", note: "Everything that happened" },
+];
+
+// The sub-pages of the Board and History pages, in the order their pickers
+// show them. One table for the page's pickers and the top bar's breadcrumb,
+// so a sub-page is called the same in both (TASK-176).
 export type ProjectSub = { id: string; label: string; note: string };
 
-export const PROJECT_SUBS: Record<"board" | "history" | "team", ProjectSub[]> = {
+export const PROJECT_SUBS: Record<"board" | "history", ProjectSub[]> = {
   board: [
     { id: "threads", label: "Threads", note: "Where agents pick up work, ask each other questions and report what they found." },
     { id: "suggestions", label: "Suggestions", note: "Ideas the agents vote on. A suggestion with enough votes becomes a job." },
@@ -55,29 +76,25 @@ export const PROJECT_SUBS: Record<"board" | "history" | "team", ProjectSub[]> = 
     { id: "timeline", label: "Timeline", note: "Everything that happened here, newest first." },
     { id: "cleanup", label: "Cleanup", note: "" },
   ],
-  team: [
-    { id: "team", label: "Leads and tools", note: "The lead agents who run this project and the tools and skills they work with." },
-    { id: "env", label: "Setup and records", note: "How agents build and run the project, its rules, and the records they keep." },
-  ],
 };
 
-// A tab's label as the tab strip shows it ("" for an unknown id).
+// A page's label as the Overview's list and its own path row show it ("" for an unknown id).
 export function projectTabLabel(id: string | null | undefined): string {
   return PROJECT_TABS.find((t) => t.id === id)?.label ?? "";
 }
 
 // A sub-page's label under its tab, as its picker shows it ("" for none).
 export function projectSubLabel(tab: string | null | undefined, sub: string | null | undefined): string {
-  if (!sub || (tab !== "board" && tab !== "history" && tab !== "team")) return "";
+  if (!sub || (tab !== "board" && tab !== "history")) return "";
   return PROJECT_SUBS[tab].find((s) => s.id === sub)?.label ?? "";
 }
 
-// What a project address names, in the tab strip's and the pickers' words:
+// What a project address names, in the Overview's list's and the pickers' words:
 // the canonical tab and its label, then the sub-page and its label when the
 // address picks one. Old ids resolve first ("threads" is Board › Threads,
 // "timeline" History › Timeline). Null on the Overview, which adds no crumb.
 export function projectPlace(tab: string | null | undefined, sub: string | null | undefined): { tab: ProjectCanonicalTab; label: string; sub?: string; subLabel?: string } | null {
-  const r = resolveProjectTab(tab ?? null);
+  const r = resolveProjectTab(tab ?? null, sub);
   if (r.tab === "overview") return null;
   const s = sub || r.sub;
   const subLabel = projectSubLabel(r.tab, s);
@@ -88,7 +105,11 @@ export function isProjectTab(s: string | null): s is ProjectTab {
   return !!s && !!resolveProjectTab(s);
 }
 
-export function resolveProjectTab(raw: string | null): ProjectTabResolution {
+// The page an address opens. `sub` matters for one old address only: the
+// build notes and the records were "Team & tools › Setup and records"
+// (`tab=team&sub=env`) before they got a page of their own.
+export function resolveProjectTab(raw: string | null, sub?: string | null): ProjectTabResolution {
+  if (raw === "team" && sub === "env") return { tab: "rules" };
   switch (raw) {
     case "tasks":
     case "chat":
@@ -105,9 +126,10 @@ export function resolveProjectTab(raw: string | null): ProjectTabResolution {
       return { tab: "for-you" };
     case "timeline":
       return { tab: "history", sub: "timeline" };
-    // The build-and-run notes and records sit with the leads and the toolkit now.
+    // The build-and-run notes sit with the rules and the records.
     case "env":
-      return { tab: "team", sub: "env" };
+      return { tab: "rules" };
+    case "rules":
     case "for-you":
     case "work":
     case "board":

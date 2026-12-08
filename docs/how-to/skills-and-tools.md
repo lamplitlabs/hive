@@ -189,8 +189,8 @@ hive toolkit add tool context7 --project my-app     # a tool that needs no secre
 
 A tool that needs a secret, as `postgres` does, is not added for you: the
 command prints the line to run once the secret is in place. The console
-shows the suggestions under **Toolkit** on the project's **Team & tools**
-tab, and the tools on **Connections** under **Suggested for your projects**.
+shows the suggestions under **Toolkit** on the project's **Leads and tools**
+page, and the tools on **Connections** under **Suggested for your projects**.
 
 ## 7. Run something when an event happens
 

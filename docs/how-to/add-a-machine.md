@@ -187,8 +187,9 @@ lead's jobs and the reviews too, and those run only on the machine with the
 store: when it lacks one of the words, they wait in the queue and nothing
 plans the project's tasks. So give a project only words `local` offers. In
 the list above that rules out `linux` and `docker`; `gpu` is a word both
-machines now offer. In the console, open the project and its tab
-**Team & tools**: the panel **Runs on** has **Change**. Or, in the checkout:
+machines now offer. In the console, open the project and, under **In this
+project**, **Leads and tools**: the panel **Runs on** has **Change**. Or, in
+the checkout:
 
 ```bash
 cd ~/code/my-app
@@ -239,8 +240,8 @@ paired machine's card has **Remove machine…** and a joined one
   paired machine by itself, at growing waits; `hive executor probe linux-box`
   checks at once. A joined machine also comes back when it connects again:
   with its tunnel open, start `hive-hand dial` there again.
-- **A job waits and no machine takes it.** On the project's **Team & tools**
-  tab, **Runs on** names the word of the project's needs that each machine
+- **A job waits and no machine takes it.** On the project's **Leads and
+  tools** page, **Runs on** names the word of the project's needs that each machine
   lacks, and says **Nothing can take this project's jobs right now** when no
   active machine fits. The lead's jobs and the reviews need `local` to fit
   (step 6). Label a machine that has the tool, change the needs, or let one
