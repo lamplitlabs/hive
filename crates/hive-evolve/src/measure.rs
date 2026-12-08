@@ -50,12 +50,17 @@ const CHECKPOINT_HOURS: i64 = 24;
 /// a changed fixture, tree or model is measured again, and a confirmation
 /// is never handed the first look's runs nor loses its own to it. The rows
 /// of a measurement are removed when it ends, whatever its outcome, unless
-/// it was cancelled or yielded.
+/// it was cancelled or yielded, or a holder keeps them
+/// ([`MeasureOptions::hold`](crate::api::MeasureOptions::hold)) until it
+/// lets them go with [`release_checkpoints`].
 struct Checkpoint {
     store: hive_store::Store,
     /// The key's common part; empty when it could not be read (the
     /// measurement then keeps no checkpoint).
     base: String,
+    /// Who holds the rows past the measurement's end; empty when nobody
+    /// does and they go as it ends.
+    hold: String,
 }
 
 impl Checkpoint {
@@ -65,6 +70,7 @@ impl Checkpoint {
         tree: &str,
         scope: Option<&crate::api::DiffScope>,
         look: &str,
+        hold: &str,
     ) -> Self {
         let base = crate::baseline_cache::baseline_fixture_hash(s, project)
             .map(|settings| {
@@ -74,16 +80,23 @@ impl Checkpoint {
                 // The first look keeps the key it always had, so rows an
                 // interrupted measurement left before this field existed
                 // still count.
-                if look.is_empty() {
+                let mut base = if look.is_empty() {
                     format!("{project}\n{tree}\n{settings}\n{scope}")
                 } else {
                     format!("{project}\n{tree}\n{settings}\n{scope}\nlook: {look}")
+                };
+                // Held runs are the holder's own: another measurement of the
+                // same tree neither takes them nor is handed stale ones.
+                if !hold.is_empty() {
+                    base.push_str(&format!("\nhold: {hold}"));
                 }
+                base
             })
             .unwrap_or_default();
         let checkpoint = Self {
             store: s.clone(),
             base,
+            hold: hold.to_string(),
         };
         checkpoint.prune();
         checkpoint
@@ -122,6 +135,7 @@ impl Checkpoint {
             score: measured.0,
             reason: measured.1.clone(),
             scoped: measured.2,
+            hold: self.hold.clone(),
         };
         if let Ok(value) = serde_json::to_string(&row) {
             let _ = self.store.set_meta(&key, &value);
@@ -180,6 +194,30 @@ struct CheckpointRow {
     reason: String,
     #[serde(default)]
     scoped: bool,
+    /// The holder that keeps the row past its measurement's end
+    /// ([`release_checkpoints`]); empty for a row that goes as it ends.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    hold: String,
+}
+
+/// Lets go of the checkpoint rows `hold` kept past their measurements' end
+/// ([`MeasureOptions::hold`](crate::api::MeasureOptions::hold)) and returns
+/// how many went. The experiment lane holds its rows across deferred tries
+/// and calls this once the experiment is archived; rows nobody releases go
+/// after [`CHECKPOINT_HOURS`] like any other.
+pub fn release_checkpoints(s: &hive_store::Store, hold: &str) -> usize {
+    let hold = hold.trim();
+    if hold.is_empty() {
+        return 0;
+    }
+    let Ok(conn) = s.conn() else {
+        return 0;
+    };
+    conn.execute(
+        "DELETE FROM meta WHERE key LIKE 'measure.checkpoint.%' AND json_valid(value) AND json_extract(value, '$.hold') = ?",
+        [hold],
+    )
+    .unwrap_or(0)
 }
 
 pub(crate) static EXECUTABLE: LazyLock<RwLock<Option<ExecutableHook>>> =
@@ -469,7 +507,8 @@ pub(crate) fn measure(
         ],
     )
     .unwrap_or_else(|_| commit.clone());
-    let checkpoint = Checkpoint::new(s, project, &tree, scope, opts.look.trim());
+    let hold = opts.hold.trim().to_string();
+    let checkpoint = Checkpoint::new(s, project, &tree, scope, opts.look.trim(), &hold);
     let shared_target = crate::process::measurement_cargo_target(&s.home, project);
     let mut scores = crate::api::Scores {
         project: project.to_string(),
@@ -653,12 +692,13 @@ pub(crate) fn measure(
     })();
     let cleanup = crate::clones::remove_managed(&cleanup_store, &cleanup_id);
     // A measurement cancelled (a restart) or yielding to a due build keeps
-    // the runs it scored for its next try; any other end removes them.
+    // the runs it scored for its next try, and so does one a holder keeps
+    // until it releases them; any other end removes them.
     let interrupted = cancel.is_cancelled()
         || result
             .as_ref()
             .is_err_and(|e| e.to_string().contains(YIELD_ERROR));
-    if !interrupted {
+    if !interrupted && hold.is_empty() {
         checkpoint.clear(&matrix);
     }
     match (result, cleanup) {
@@ -1764,6 +1804,87 @@ printf 'score: 0.75\n'
         assert!((scores.total - 0.5).abs() < 1e-9, "{}", scores.total);
         // The measurement ended: its checkpoint is gone, so the next
         // measurement of the same tree measures afresh.
+        assert_eq!(checkpoint_rows(&s), 0);
+        assert_no_clones(&s);
+    }
+
+    /// The lane's first look at a variant finished and its next look ran out
+    /// of budget: the try was deferred, the finished look's runs had gone
+    /// when it ended, and every try measured it afresh and ran out of budget
+    /// again (job-20261207T083242Z-96d8ff, deferred five times on "context
+    /// deadline exceeded"). A held measurement keeps its runs past a finished
+    /// end; the next measurement with the same holder takes them, nobody else
+    /// does, and releasing the holder removes them.
+    #[test]
+    fn a_held_measurement_keeps_its_finished_runs_until_released() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = measure_test_lock();
+        super::yield_measurements(false);
+        let s = test_store();
+        let repo = test_project(&s, "demo");
+        s.set_setting("human", "evolve.measure_parallel", "1")
+            .unwrap();
+        let tmp = crate::test_helpers::temp_path();
+        let calls_file = tmp.join("calls");
+        crate::fixtures::add_fixture(
+            &s,
+            crate::fixtures::FixtureInput {
+                project: "demo".into(),
+                name: "m1-only".into(),
+                scorer: scripted_scorer(&calls_file, &["0.25", "0.75"]),
+                metric: true,
+                weight: 1.0,
+                actor: "human".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fake_harness(&s, "exit 9");
+        let calls = || std::fs::read_to_string(&calls_file).unwrap_or_default();
+        let held = |hold: &str| crate::api::MeasureOptions {
+            hold: hold.into(),
+            ..Default::default()
+        };
+        let measured = |opts: crate::api::MeasureOptions| {
+            super::measure(
+                &hive_bus::CancellationToken::new(),
+                &s,
+                "demo",
+                &repo,
+                "HEAD",
+                opts,
+            )
+            .unwrap()
+        };
+        // The first try's look finishes and keeps its run.
+        let first = measured(held("job-a"));
+        assert!((first.total - 0.25).abs() < 1e-9, "{}", first.total);
+        assert_eq!(calls(), "1");
+        assert_eq!(checkpoint_rows(&s), 1, "the finished held run was not kept");
+        // The next try of the same experiment takes it and measures nothing.
+        let mut out = Vec::new();
+        let again = measured(crate::api::MeasureOptions {
+            out: Some(&mut out),
+            ..held("job-a")
+        });
+        let out = String::from_utf8(out).unwrap();
+        assert!((again.total - 0.25).abs() < 1e-9, "{}", again.total);
+        assert_eq!(calls(), "1", "{out}");
+        assert!(
+            out.contains("m1-only: run 1 kept from an interrupted measurement"),
+            "{out}"
+        );
+        // Another experiment, or a measurement nobody holds, measures afresh
+        // and leaves the held run alone.
+        let other = measured(crate::api::MeasureOptions::default());
+        assert!((other.total - 0.75).abs() < 1e-9, "{}", other.total);
+        assert_eq!(calls(), "2");
+        assert_eq!(checkpoint_rows(&s), 1);
+        assert_eq!(super::release_checkpoints(&s, "job-b"), 0);
+        assert_eq!(super::release_checkpoints(&s, ""), 0);
+        assert_eq!(checkpoint_rows(&s), 1);
+        // The experiment is archived: its runs go.
+        assert_eq!(super::release_checkpoints(&s, "job-a"), 1);
         assert_eq!(checkpoint_rows(&s), 0);
         assert_no_clones(&s);
     }

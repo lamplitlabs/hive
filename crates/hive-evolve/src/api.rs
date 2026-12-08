@@ -141,6 +141,15 @@ pub struct MeasureOptions<'a> {
     /// budget carries on from its own runs on the next try: the first look
     /// at the same tree neither takes them nor clears them when it ends.
     pub look: String,
+    /// Who keeps the measurement's checkpoint rows past its end: empty, they
+    /// go when it ends; else they stay until
+    /// [`release_checkpoints`](crate::measure::release_checkpoints) names
+    /// the same holder. The experiment lane holds them under its job id: a
+    /// try whose first look finished and whose confirmation then ran out of
+    /// budget used to lose the finished look and measure it afresh on every
+    /// try (job-20261207T083242Z-96d8ff: deferred five times in a row on
+    /// "context deadline exceeded").
+    pub hold: String,
 }
 
 /// MeasuredPair is one card's base and variant measured in the same scope.
@@ -249,6 +258,38 @@ pub fn measure_pair(
     variant_ref: &str,
     cached_base: Option<Scores>,
     card_check: &str,
+    out: Option<&mut dyn Write>,
+) -> Result<MeasuredPair> {
+    measure_pair_held(
+        cancel,
+        s,
+        project,
+        repo,
+        base_ref,
+        variant_ref,
+        cached_base,
+        card_check,
+        "",
+        out,
+    )
+}
+
+/// [`measure_pair`] whose measurements keep their checkpoint rows under
+/// `hold` ([`MeasureOptions::hold`]) until
+/// [`release_checkpoints`](crate::measure::release_checkpoints) lets them
+/// go: a try that measured the variant and then ran out of budget on the
+/// base carries the variant's runs to its next try.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_pair_held(
+    cancel: &hive_bus::CancellationToken,
+    s: &hive_store::Store,
+    project: &str,
+    repo: &str,
+    base_ref: &str,
+    variant_ref: &str,
+    cached_base: Option<Scores>,
+    card_check: &str,
+    hold: &str,
     mut out: Option<&mut dyn Write>,
 ) -> Result<MeasuredPair> {
     let scope = diff_scope(cancel, repo, base_ref, variant_ref)?;
@@ -265,6 +306,7 @@ pub fn measure_pair(
                 base_ref,
                 MeasureOptions {
                     out,
+                    hold: hold.to_string(),
                     ..Default::default()
                 },
             )?,
@@ -286,6 +328,7 @@ pub fn measure_pair(
             scope: Some(scope.clone()),
             card_check: card_check.to_string(),
             out: out.as_deref_mut().map(|w| w as &mut dyn Write),
+            hold: hold.to_string(),
             ..Default::default()
         },
     )?;
@@ -308,6 +351,7 @@ pub fn measure_pair(
                     scope: Some(scope.clone()),
                     card_check: card_check.to_string(),
                     out: out.as_deref_mut().map(|w| w as &mut dyn Write),
+                    hold: hold.to_string(),
                     ..Default::default()
                 },
             )?;
@@ -323,6 +367,7 @@ pub fn measure_pair(
                 scope: Some(scope.clone()),
                 card_check: card_check.to_string(),
                 out,
+                hold: hold.to_string(),
                 ..Default::default()
             },
         )?,
