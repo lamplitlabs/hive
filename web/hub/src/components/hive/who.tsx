@@ -10,6 +10,8 @@ import { postKindWord, threadName } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import { useNow } from "@/lib/use-api";
 import type { Who as WhoRow } from "@/lib/api";
+import { isCommand } from "@/lib/copy";
+import { CommandChip } from "./copy";
 import { AgentFace } from "./mascots";
 
 // Soft tone pills: a tinted background and the tone's ink, nothing else.
@@ -71,8 +73,19 @@ export function Provenance({ ok, missing }: { ok?: number; missing?: string[] })
   );
 }
 
-// Commands, paths and ids - the only text set in the mono face.
+// The words of a Mono when it holds nothing but words: `hive move {slug}` reaches it as pieces.
+function wordsOf(children: React.ReactNode): string {
+  if (typeof children === "string") return children;
+  if (Array.isArray(children) && children.every((c) => typeof c === "string" || typeof c === "number")) return children.join("");
+  return "";
+}
+
+// Commands, paths and ids - the only text set in the mono face. A command
+// (lib/copy.ts isCommand: a program with something after it) is its own copy
+// button; a name, a path or an id stays text.
 export function Mono({ children, className }: { children: React.ReactNode; className?: string }) {
+  const words = wordsOf(children);
+  if (words && isCommand(words)) return <CommandChip text={words} className={className} />;
   return <span className={cn("rounded-md bg-muted px-1.5 py-0.5 font-mono text-[13px] text-foreground/85 anywhere", className)}>{children}</span>;
 }
 

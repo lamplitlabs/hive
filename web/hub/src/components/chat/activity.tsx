@@ -38,6 +38,7 @@ import {
   type ToolIconName,
 } from "@/components/chat/session-state";
 import { STEP_ICON, STEP_LABEL, exitWords } from "@/components/harness/harness";
+import { RanCommand } from "@/components/hive/copy";
 import { Markdown } from "@/components/hive/markdown";
 import { StatusIcon } from "@/components/hive/status-badge";
 import type { HarnessStep } from "@/lib/api";
@@ -476,10 +477,7 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
               ) : null}
             </>
           ) : s.kind === "command" ? (
-            <pre className="min-w-0 rounded-lg bg-zinc-950 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-zinc-100 anywhere dark:bg-black">
-              <span className="text-emerald-300 select-none">$ </span>
-              {s.command}
-            </pre>
+            <RanCommand command={s.command} />
           ) : (s.content || s.command) && !quiet ? (
             <pre className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
               {s.content || s.command}

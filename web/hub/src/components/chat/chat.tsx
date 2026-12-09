@@ -108,7 +108,7 @@ import {
   Notice,
   SkeletonRows,
 } from "@/components/hive/panel";
-import { Avatar, ProjectLink, When } from "@/components/hive/who";
+import { Avatar, Mono, ProjectLink, When } from "@/components/hive/who";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { StatusIcon } from "@/components/hive/status-badge";
 import {
@@ -752,7 +752,7 @@ export function ChatPageClient() {
   const notices = unavailable ? (
     <Notice tone="warn">
       Conversations need a hub built with this feature. Update Hive (
-      <code>hive update</code>) and restart the hub.
+      <Mono>hive update</Mono>) and restart the hub.
     </Notice>
   ) : list.error && !list.data ? (
     <ErrorNotice error={list.error} what="session list" onRetry={() => void list.reload()} />

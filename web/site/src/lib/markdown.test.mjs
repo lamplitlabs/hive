@@ -308,10 +308,13 @@ test("a diagram drawn in text is drawn, named for a screen reader, kept as text 
   const bad = "┌───────┐\n│ owner │\n└──────";
   const r = render(`---\nid: ADR-900\nstatus: Proposed\n---\n\n# T\n\n\`\`\`text\n${good}\n\`\`\`\n\nText.\n\n\`\`\`\n${bad}\n\`\`\`\n\n\`\`\`text\nhive status\n  → 3 running\n\`\`\`\n\n\`\`\`bash\necho "│"\n\`\`\`\n`);
   const pres = elements(r.html, "pre");
-  assert.deepEqual(pres.map((p) => p.properties.className ?? null), [["diagram-source"], ["diagram-source"], null, null], "sample output and code are not diagrams");
-  // Each diagram is a figure: the drawing, and under it the block as it was written.
+  assert.deepEqual(pres.map((p) => p.properties.className ?? null), [["diagram-source"], ["diagram-source"], null], "sample output is not a diagram");
+  // A command with a line character in it is a command to copy (doc-copy.ts), not a diagram.
+  assert.deepEqual(elements(r.html, "button").map((b) => b.properties.dataCopy), ["hive status\n  → 3 running", 'echo "│"']);
+  // Each diagram is a figure: the drawing, and under it the block as it was written. A diagram gets no button.
   const figures = elements(r.html, "figure");
   assert.deepEqual(figures.map((f) => f.properties.className), [["diagram"], ["diagram"]]);
+  assert.equal(figures.flatMap((f) => elements_in(f, "button")).length, 0);
   const drawings = elements(r.html, "svg");
   assert.equal(drawings.length, 2);
   assert.equal(drawings[0].properties.role, "img");
@@ -383,7 +386,8 @@ test("a short one-word code in a table is kept whole; an address, a command with
   assert.deepEqual(marked, [
     ["worker_model", ""],
     ["worker_model", "word"],
-    ["hive settings get worker_model", ""],
+    // A command is marked as one to copy (doc-copy.ts), and wraps as before.
+    ["hive settings get worker_model", "command"],
     ["https://api.example.com/v1/models", ""],
   ]);
 });

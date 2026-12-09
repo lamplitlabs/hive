@@ -99,6 +99,7 @@ import {
   localWhen,
   utcClockLocal,
 } from "@/lib/automations";
+import { copyText } from "@/lib/clipboard";
 import { num, plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi, useNow } from "@/lib/use-api";
@@ -1339,7 +1340,7 @@ function AutomationForm({
     const text = check?.yaml ?? "";
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       toast.success("YAML copied.", {
         description: check?.path
           ? check.form === "list"

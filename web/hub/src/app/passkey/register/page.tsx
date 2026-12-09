@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { FingerprintIcon, KeyRoundIcon, Loader2Icon } from "lucide-react";
-import { CommandBox } from "@/components/hive/evolve";
+import { CommandBox } from "@/components/hive/copy";
 import { PageHeader } from "@/components/hive/page-header";
 import { Notice, Panel } from "@/components/hive/panel";
 import { useCrumbs } from "@/components/shell/crumbs";

@@ -38,6 +38,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Mono } from "@/components/hive/who";
 import { errorText, voiceTranscribe, writes } from "@/lib/api";
 import { invalidate, load, peek, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
@@ -486,7 +487,7 @@ export function VoiceSetupDialog({
               </p>
             )}
             <p className="text-xs text-muted-foreground">
-              The same from a terminal: <code className="font-mono">hive voice setup</code>, <code className="font-mono">hive voice status</code>.
+              The same from a terminal: <Mono>hive voice setup</Mono>, <Mono>hive voice status</Mono>.
               The <code className="font-mono">voice.model</code> and <code className="font-mono">voice.language</code> settings choose the model and the language it expects.
             </p>
           </div>
