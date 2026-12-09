@@ -297,7 +297,7 @@ export function newWorkSession({ id, at, text, folder, body, home }) {
   };
   return {
     conversation,
-    live: { status: "idle", note: "", stream: "", pending: null, queued: [], turn_from: 0, turn_started_at: "", auto_approve: conversation.auto_approve, lockdown: conversation.lockdown, version: 1, session_id: "" },
+    live: { status: "idle", note: "", stream: "", pending: null, queued: [], steered: [], background: [], turn_from: 0, turn_started_at: "", auto_approve: conversation.auto_approve, lockdown: conversation.lockdown, version: 1, session_id: "" },
     session_id: "",
     messages: [
       { conversation_id: id, n: 1, at, role: "user", content: text, extra: {} },
@@ -362,7 +362,7 @@ export function workFixtures(nowIso, home = "/home/owner") {
     };
     sessions[id] = {
       conversation,
-      live: { status, note, stream: "", pending: null, queued: [], steered: [], turn_from: 0, turn_started_at: "", auto_approve: true, lockdown: false, version: steps.length + 1, session_id, ...live },
+      live: { status, note, stream: "", pending: null, queued: [], steered: [], background: [], turn_from: 0, turn_started_at: "", auto_approve: true, lockdown: false, version: steps.length + 1, session_id, ...live },
       session_id,
       messages: messages.map((m, i) => ({ conversation_id: id, n: i + 1, extra: {}, ...m })),
       since: 0,

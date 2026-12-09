@@ -4,7 +4,10 @@
 //! it. Every process belongs to the run that started it and ends with it.
 
 use hive_provider::{CancelToken, Tool};
+use serde::Serialize;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The name of the tool that manages background processes.
@@ -53,6 +56,90 @@ pub trait Process: Send {
     /// Ends the process and everything in its group: SIGTERM, a grace
     /// period, then SIGKILL. True when it was still running.
     fn stop(&mut self) -> bool;
+    /// A flag that turns true once the process has ended, readable
+    /// without the process: whoever shows the list of running commands
+    /// ([`ProcView`]) cannot reach the process itself, which sits behind
+    /// the agent's lock for as long as a turn runs.
+    fn ended_flag(&self) -> Arc<AtomicBool>;
+}
+
+/// One background command that is still running, as the hub's live state
+/// of a session names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Running {
+    pub id: String,
+    /// The agent's own sentence about the command (the bash call's
+    /// `description`); empty when the call gave none.
+    pub title: String,
+    pub command: String,
+    pub pid: i32,
+    /// When it was started: wall clock, UTC, `2026-12-09T06:20:11Z`.
+    pub started_at: String,
+    /// Handed over with `process notify`: it outlives the turn and wakes
+    /// the session when it ends. False for one the agent still holds.
+    pub kept: bool,
+}
+
+/// What a [`ProcView`] holds of one process: the words shown for it and
+/// the flag that says it has ended ([`Managed::entry`]).
+pub struct Entry {
+    id: String,
+    title: String,
+    command: String,
+    pid: i32,
+    started_at: String,
+    ended: Arc<AtomicBool>,
+}
+
+/// The background processes of a run as someone without the run can read
+/// them: a session's live state names the commands still running while
+/// the agent, and with it the processes, is locked inside a turn. The
+/// owner of the processes keeps it in step ([`Procs`] does by itself).
+/// Its mutex is a leaf: nothing else is locked while it is held, so a
+/// reader never waits on a process.
+#[derive(Clone, Default)]
+pub struct ProcView(Arc<Mutex<Vec<Entry>>>);
+
+impl ProcView {
+    fn entries(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn push(&self, entry: Entry) {
+        self.entries().push(entry);
+    }
+
+    /// Forgets one process. The pid is part of its name here: ids start
+    /// again at `bg-1` with every new agent session, while a process
+    /// handed over by an earlier one may still run under the same id.
+    pub fn remove(&self, id: &str, pid: i32) {
+        let mut entries = self.entries();
+        if let Some(i) = entries.iter().position(|e| e.id == id && e.pid == pid) {
+            entries.remove(i);
+        }
+    }
+
+    pub fn clear(&self) {
+        self.entries().clear();
+    }
+
+    /// The processes still running, in the order they were added; `kept`
+    /// is what each one says about itself. One that has ended is left
+    /// out, also when nobody has read its exit yet.
+    pub fn running(&self, kept: bool) -> Vec<Running> {
+        self.entries()
+            .iter()
+            .filter(|e| !e.ended.load(Ordering::SeqCst))
+            .map(|e| Running {
+                id: e.id.clone(),
+                title: e.title.clone(),
+                command: e.command.clone(),
+                pid: e.pid,
+                started_at: e.started_at.clone(),
+                kept,
+            })
+            .collect()
+    }
 }
 
 pub fn process_tool() -> Tool {
@@ -74,6 +161,11 @@ pub fn process_tool() -> Tool {
 pub struct Managed {
     pub id: String,
     pub command: String,
+    /// The agent's own sentence about the command; empty when it gave
+    /// none.
+    pub title: String,
+    /// When it was started: wall clock, UTC, `2026-12-09T06:20:11Z`.
+    pub started_at: String,
     proc: Box<dyn Process>,
     started: Instant,
     /// Set the first time the end was observed.
@@ -87,6 +179,18 @@ pub struct Managed {
 impl Managed {
     pub fn pid(&self) -> i32 {
         self.proc.pid()
+    }
+
+    /// What a [`ProcView`] shows of this process.
+    pub fn entry(&self) -> Entry {
+        Entry {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            command: self.command.clone(),
+            pid: self.pid(),
+            started_at: self.started_at.clone(),
+            ended: self.proc.ended_flag(),
+        }
     }
 
     /// Looks at the process once more; Some(exit) when it has ended.
@@ -186,6 +290,8 @@ impl Managed {
 pub struct Procs {
     list: Vec<Managed>,
     next: usize,
+    /// The same list for readers without the run, kept in step here.
+    view: ProcView,
 }
 
 impl Procs {
@@ -210,19 +316,30 @@ impl Procs {
         self.list.iter().filter(|m| m.ended.is_none()).count()
     }
 
-    /// Registers a started process and returns its id (`bg-1`, `bg-2`, ...).
-    pub fn add(&mut self, command: &str, proc: Box<dyn Process>) -> String {
+    /// The list as someone without the run reads it; take it before a
+    /// turn, the run is locked while one runs.
+    pub fn view(&self) -> ProcView {
+        self.view.clone()
+    }
+
+    /// Registers a started process and returns its id (`bg-1`, `bg-2`, ...);
+    /// `title` is the agent's own sentence about the command.
+    pub fn add(&mut self, command: &str, title: &str, proc: Box<dyn Process>) -> String {
         self.next += 1;
         let id = format!("bg-{}", self.next);
-        self.list.push(Managed {
+        let m = Managed {
             id: id.clone(),
             command: command.to_string(),
+            title: title.to_string(),
+            started_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             proc,
             started: Instant::now(),
             ended: None,
             read_bytes: 0,
             recent: String::new(),
-        });
+        };
+        self.view.push(m.entry());
+        self.list.push(m);
         id
     }
 
@@ -232,12 +349,15 @@ impl Procs {
 
     pub fn remove(&mut self, id: &str) -> Option<Managed> {
         let i = self.list.iter().position(|m| m.id == id)?;
-        Some(self.list.remove(i))
+        let m = self.list.remove(i);
+        self.view.remove(&m.id, m.pid());
+        Some(m)
     }
 
     /// Returns a removed process to the list (a keeper refused it); it
     /// keeps its id and its place is at the end.
     pub fn put_back(&mut self, m: Managed) {
+        self.view.push(m.entry());
         self.list.push(m);
     }
 
@@ -265,6 +385,7 @@ impl Procs {
             }
         }
         self.list.clear();
+        self.view.clear();
         stopped
     }
 }
@@ -392,7 +513,6 @@ fn one_line(s: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
 
     type Exit = Arc<Mutex<Option<i32>>>;
     type Chunks = Arc<Mutex<Vec<(String, usize)>>>;
@@ -403,6 +523,9 @@ mod tests {
         exit: Exit,
         chunks: Chunks,
         stopped: Arc<Mutex<bool>>,
+        /// What a real process's waiter sets; a test sets it by hand to
+        /// end the process behind the list's back.
+        ended: Arc<AtomicBool>,
     }
 
     impl Process for Scripted {
@@ -438,7 +561,11 @@ mod tests {
             if was_running {
                 *exit = Some(143);
             }
+            self.ended.store(true, Ordering::SeqCst);
             was_running
+        }
+        fn ended_flag(&self) -> Arc<AtomicBool> {
+            self.ended.clone()
         }
     }
 
@@ -451,6 +578,7 @@ mod tests {
                 exit: exit.clone(),
                 chunks: chunks.clone(),
                 stopped: Arc::new(Mutex::new(false)),
+                ended: Arc::new(AtomicBool::new(false)),
             },
             exit,
             chunks,
@@ -462,8 +590,8 @@ mod tests {
         let mut procs = Procs::default();
         let (a, exit_a, chunks_a) = scripted(100);
         let (b, _exit_b, _) = scripted(200);
-        assert_eq!(procs.add("npm run dev", Box::new(a)), "bg-1");
-        assert_eq!(procs.add("cargo test", Box::new(b)), "bg-2");
+        assert_eq!(procs.add("npm run dev", "", Box::new(a)), "bg-1");
+        assert_eq!(procs.add("cargo test", "", Box::new(b)), "bg-2");
         assert_eq!(procs.len(), 2);
         assert_eq!(procs.running(), 2);
         chunks_a
@@ -506,15 +634,119 @@ mod tests {
         let mut procs = Procs::default();
         let (a, exit_a, _) = scripted(100);
         let (b, _, _) = scripted(200);
-        procs.add("sleep 300", Box::new(a));
-        procs.add("tail -f log", Box::new(b));
+        procs.add("sleep 300", "", Box::new(a));
+        procs.add("tail -f log", "", Box::new(b));
         *exit_a.lock().unwrap() = Some(0);
         let stopped = procs.stop_all();
         assert_eq!(stopped, vec!["bg-2 pid 200: tail -f log".to_string()]);
         assert!(procs.is_empty());
         // Ids keep counting after a clear.
         let (c, _, _) = scripted(300);
-        assert_eq!(procs.add("x", Box::new(c)), "bg-3");
+        assert_eq!(procs.add("x", "", Box::new(c)), "bg-3");
+    }
+
+    #[test]
+    fn the_view_lists_what_still_runs_without_asking_the_processes() {
+        let mut procs = Procs::default();
+        let view = procs.view();
+        assert!(view.running(false).is_empty());
+        let (a, exit_a, _) = scripted(100);
+        let (b, _exit_b, _) = scripted(200);
+        let ended_a = a.ended_flag();
+        assert_eq!(
+            procs.add("npm run dev", "Start the server", Box::new(a)),
+            "bg-1"
+        );
+        assert_eq!(procs.add("cargo test", "", Box::new(b)), "bg-2");
+        let shown = view.running(false);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert_eq!(shown[0].id, "bg-1");
+        assert_eq!(shown[0].title, "Start the server");
+        assert_eq!(shown[0].command, "npm run dev");
+        assert_eq!(shown[0].pid, 100);
+        assert!(!shown[0].kept);
+        // Wall clock, UTC, to the second: 2026-12-09T06:20:11Z.
+        let at = &shown[0].started_at;
+        assert_eq!(at.len(), 20, "{at}");
+        assert!(at.ends_with('Z') && at.as_bytes()[10] == b'T', "{at}");
+        assert_eq!(*at, procs.get("bg-1").unwrap().started_at);
+        assert_eq!(shown[1].id, "bg-2");
+        assert_eq!(shown[1].title, "");
+        assert!(view.running(true).iter().all(|r| r.kept));
+        // The JSON the console reads, field for field.
+        assert_eq!(
+            serde_json::to_value(&shown[0]).unwrap(),
+            json!({
+                "id": "bg-1",
+                "title": "Start the server",
+                "command": "npm run dev",
+                "pid": 100,
+                "started_at": at,
+                "kept": false,
+            })
+        );
+
+        // It ends and nobody has read its exit: the flag alone takes it
+        // off the view, while the list still holds it as unread.
+        ended_a.store(true, Ordering::SeqCst);
+        let ids =
+            |v: &ProcView| -> Vec<String> { v.running(false).into_iter().map(|r| r.id).collect() };
+        assert_eq!(ids(&view), ["bg-2"]);
+        assert_eq!(procs.len(), 2);
+        assert_eq!(procs.unfinished(), 2, "nobody looked at the exit");
+
+        // Handed over and refused: off the view, then back on it with
+        // the words it had.
+        let m = procs.remove("bg-2").expect("bg-2");
+        assert!(ids(&view).is_empty());
+        let (title, at) = (m.title.clone(), m.started_at.clone());
+        procs.put_back(m);
+        let back = view.running(false);
+        assert_eq!(back.len(), 1, "{back:?}");
+        assert_eq!(
+            (
+                back[0].id.as_str(),
+                back[0].pid,
+                &back[0].title,
+                &back[0].started_at
+            ),
+            ("bg-2", 200, &title, &at)
+        );
+
+        // The end of the run stops what is left and empties the view.
+        *exit_a.lock().unwrap() = Some(0);
+        assert_eq!(procs.stop_all(), ["bg-2 pid 200: cargo test"]);
+        assert!(view.running(false).is_empty());
+        // A view handed out earlier follows what is started afterwards.
+        let (c, _, _) = scripted(300);
+        assert_eq!(procs.add("x", "", Box::new(c)), "bg-3");
+        assert_eq!(ids(&view), ["bg-3"]);
+    }
+
+    #[test]
+    fn the_view_tells_two_processes_with_one_id_apart() {
+        // Ids start again with every agent session of a conversation, so
+        // a process kept from an earlier one can share its id with a new
+        // one: removing one must leave the other.
+        let view = ProcView::default();
+        let mut first = Procs::default();
+        let mut second = Procs::default();
+        let (a, _, _) = scripted(100);
+        let (b, _, _) = scripted(200);
+        first.add("sleep 300", "", Box::new(a));
+        second.add("tail -f log", "", Box::new(b));
+        view.push(first.get("bg-1").unwrap().entry());
+        view.push(second.get("bg-1").unwrap().entry());
+        view.remove("bg-1", 200);
+        let left = view.running(true);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!((left[0].pid, left[0].kept), (100, true));
+        view.remove("bg-1", 7);
+        assert_eq!(
+            view.running(true).len(),
+            1,
+            "an unknown pid removes nothing"
+        );
     }
 
     #[test]
