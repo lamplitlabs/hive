@@ -457,7 +457,12 @@ A pull request handed to you is **Needs your review** in the hub: on the
 task's delivery line (*Needs your review: PR #n — <reasons>. <the review>*),
 and at the top of the Sessions page's list, under **Needs you**
 ([Sessions](console.md#sessions)), under the card of the task or the session
-it belongs to, with a link to the pull request and a **Merge** button. A pull
+it belongs to, with a link to the pull request and a **Merge** button. A
+session's row asks while nobody is moving its branch: write to the session
+again and the row reads *Working* while its agent is at it, then *Updating
+the pull request* once it committed, until Hive has pushed the new commits
+and the pull request is reviewed afresh; a turn that committed nothing
+leaves the ask where it was ([Sessions](console.md#sessions)). A pull
 request that belongs to neither (a job's own, or a branch proposed with
 `hive land --branch`) has no button in the hub: merge it with
 `hive review merge <n> --by owner` or on GitHub. The button asks once

@@ -4884,6 +4884,38 @@ impl Manager {
         out
     }
 
+    /// The head of the conversation's branch when it holds commits its pull
+    /// request has not got, None otherwise: `sha` is the head Hive holds for
+    /// the pull request (`PrState::sha`), and the branch has commits that
+    /// head cannot reach. The daemon pushes them once the branch's last
+    /// commit is ten minutes old and the pull request is reviewed afresh,
+    /// so what a review said of the older head asks nobody any more: the
+    /// Sessions page reads "Updating the pull request" where it read "Needs
+    /// your review". A branch that stands at the head, or behind it (a fix
+    /// pushed onto the pull request leaves the local branch behind, which
+    /// is not new work; the runner's `next_for` reads it the same way),
+    /// holds nothing new. A head this checkout does not know, a branch that
+    /// is gone and a project without a checkout answer None: the pull
+    /// request's own state stands. One `git rev-list`, which the hub pays
+    /// only for a conversation whose pull request is still open.
+    pub fn ahead_of_pr(&self, row: &Row, sha: &str) -> Option<String> {
+        let sha = sha.trim();
+        if row.branch.is_empty() || row.project.is_empty() || !commit_name(sha) {
+            return None;
+        }
+        let p = self.store.project(&row.project).ok().flatten()?;
+        if p.path.is_empty() || !Path::new(&p.path).is_dir() {
+            return None;
+        }
+        // The newest commit of the range is the branch's head: were the
+        // head reachable from `sha`, the range would be empty.
+        let range = format!("{sha}..refs/heads/{}", row.branch);
+        let tip = git(&p.path, &["rev-list", "--max-count=1", &range, "--"])
+            .trim()
+            .to_string();
+        commit_name(&tip).then_some(tip)
+    }
+
     /// The ids of the conversations among `rows` whose branch a landing is
     /// merging and checking right now (`landing_branch`): the Chat page's
     /// "Reviewing", after "Waiting to land" and before the work is on main.
@@ -5598,6 +5630,12 @@ fn default_branch(p: &Project) -> String {
     } else {
         p.default_branch.clone()
     }
+}
+
+/// Whether `sha` reads as a commit's name: 7 to 64 hex digits, so a value
+/// from an event's detail is never taken by git for an option or a range.
+fn commit_name(sha: &str) -> bool {
+    (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A project's branches `for-each-ref --no-merged` lists against its default
@@ -8787,6 +8825,75 @@ done
             m.waiting_to_land(&rows).into_iter().collect::<Vec<_>>(),
             vec!["c-ahead".to_string()]
         );
+    }
+
+    #[test]
+    fn a_branch_with_commits_its_pull_request_has_not_got_is_ahead_of_it() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let dir = project_repo(home.path(), &s, "demo");
+        let at = dir.display().to_string();
+        let tip = |name: &str| git(&at, &["rev-parse", name]).trim().to_string();
+        let commit = |file: &str, subject: &str| {
+            std::fs::write(dir.join(file), "work\n").unwrap();
+            git_in(&dir, &["add", "."]);
+            git_in(&dir, &["commit", "-q", "-m", subject]);
+        };
+        git_in(&dir, &["checkout", "-q", "-b", "hive/chat-one"]);
+        commit("ONE.md", "the work the pull request was opened for");
+        let handed_over = tip("hive/chat-one");
+        let m = Manager::new(&home.path().display().to_string(), s.clone());
+        let row = Row {
+            id: "c-one".into(),
+            project: "demo".into(),
+            branch: "hive/chat-one".into(),
+            cwd: at.clone(),
+            ..Row::default()
+        };
+        // The branch stands at the commit the pull request holds.
+        assert_eq!(m.ahead_of_pr(&row, &handed_over), None);
+        // The owner asked for more and the agent committed it: the pull
+        // request is behind until the daemon pushes.
+        commit("TWO.md", "what the owner asked for next");
+        let pushed = tip("hive/chat-one");
+        assert_eq!(m.ahead_of_pr(&row, &handed_over), Some(pushed.clone()));
+        assert_eq!(m.ahead_of_pr(&row, &pushed), None, "pushed: level again");
+        // A fix pushed onto the pull request: the local branch is behind
+        // it, which is not new work.
+        git_in(&dir, &["checkout", "-q", "-b", "fix", "hive/chat-one"]);
+        commit("FIX.md", "a fix made on the pull request");
+        let fixed = tip("fix");
+        assert_eq!(m.ahead_of_pr(&row, &fixed), None);
+        // A rebased branch has commits the old head cannot reach.
+        git_in(&dir, &["checkout", "-q", "hive/chat-one"]);
+        git_in(&dir, &["commit", "-q", "--amend", "-m", "reworded"]);
+        assert_eq!(m.ahead_of_pr(&row, &pushed), Some(tip("hive/chat-one")));
+        // Nothing to compare: the pull request's own state stands.
+        for sha in [
+            "",
+            "HEAD",
+            "--all",
+            "0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert_eq!(m.ahead_of_pr(&row, sha), None, "{sha:?}");
+        }
+        let gone = Row {
+            branch: "hive/chat-gone".into(),
+            ..row.clone()
+        };
+        assert_eq!(m.ahead_of_pr(&gone, &handed_over), None);
+        let elsewhere = Row {
+            project: "nowhere".into(),
+            ..row.clone()
+        };
+        assert_eq!(m.ahead_of_pr(&elsewhere, &handed_over), None);
+        let no_branch = Row {
+            branch: String::new(),
+            ..row
+        };
+        assert_eq!(m.ahead_of_pr(&no_branch, &handed_over), None);
     }
 
     #[test]

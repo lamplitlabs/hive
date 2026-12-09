@@ -11,10 +11,11 @@ import type { HarnessStep, RunningCommand } from "@/lib/api";
 
 // A row's state: working (the spinner - its turn runs, or the turn is over
 // and a command or a sub-session it started still runs), asks (a marigold
-// dot - the agent waits on you, or its pull request does), stopped (a
-// marigold pause - Hive stopped its turn to restart and nothing carried it
-// on, so it waits for a message), done (a tick), open (the quiet speech
-// bubble). Status by icon and word, never colour alone.
+// dot - the agent waits on you, or its pull request does and nobody is
+// moving its branch), stopped (a marigold pause - Hive stopped its turn to
+// restart and nothing carried it on, so it waits for a message), done (a
+// tick), open (the quiet speech bubble). Status by icon and word, never
+// colour alone.
 export type SessionState = "working" | "asks" | "stopped" | "done" | "open";
 
 // The row note Hive leaves on a conversation whose turn it stopped itself
@@ -23,22 +24,51 @@ export type SessionState = "working" | "asks" | "stopped" | "done" | "open";
 export const RESTART_NOTE = "Hive restarted during the last turn";
 
 export interface SessionLike {
+  id?: string;
   status: string;
   note?: string;
+  // The session this one is a sub-session of; "" for a session of its own.
+  parent?: string;
   live?: { status: string; background?: RunningCommand[] | null } | null;
-  pr?: { state: string } | null;
+  // `behind`: the session's branch holds commits the pull request has not
+  // got (the hub's answer; absent from hubs older than the field).
+  pr?: { state: string; behind?: boolean } | null;
 }
 
 // Pull request states that are the owner's turn (task-groups.ts
 // PR_NEEDS_OWNER), spelled out here so this file imports nothing at runtime.
 const PR_ASKS = new Set(["needs_owner", "review_failed", "held_for_owner"]);
 
-// The state by the session's own turn alone, whatever it left running.
-function turnState(c: SessionLike): SessionState {
+// A sub-session works on its parent's branch, so the hub gives it the same
+// pull request; the pull request is the parent's to answer for.
+export function subSession(c: SessionLike): boolean {
+  return !!c.parent && c.parent !== c.id;
+}
+
+// Whether the session's pull request waits on the owner now. A review that
+// handed the pull request over spoke of the commit it read, so its ask
+// stands only while nobody is moving the branch past that commit: the
+// session's turn is over, no sub-session of it is at work, and the branch
+// holds nothing the pull request lacks. The owner who writes again has the
+// agent at work on the same branch: the row says Working, then that the
+// pull request is being updated, and the ask comes back with the review of
+// the new commit - or at once, when the turn changed nothing. A command the
+// agent left running does not move the branch, so the ask stands over it.
+// The row's word and section read the same answer (task-groups.ts
+// sessionPrMood and groupOf; task-groups.test.mjs holds the two together).
+export function prAsks(c: SessionLike, subs: SessionLike[] = []): boolean {
+  if (!c.pr || !PR_ASKS.has(c.pr.state) || c.pr.behind || subSession(c)) return false;
   const status = c.live?.status || c.status;
-  if (c.pr && PR_ASKS.has(c.pr.state)) return "asks";
+  if (status === "running" || status === "waiting") return false;
+  return !subs.some((k) => sessionState(k) === "working");
+}
+
+// The state by the session's own turn, whatever it left running.
+function turnState(c: SessionLike, subs: SessionLike[] = []): SessionState {
+  const status = c.live?.status || c.status;
   if (status === "waiting") return "asks";
   if (status === "running") return "working";
+  if (prAsks(c, subs)) return "asks";
   if (status === "closed" || status === "archived") return "done";
   if (status === "idle" && c.note === RESTART_NOTE) return "stopped";
   return "open";
@@ -48,7 +78,7 @@ function turnState(c: SessionLike): SessionState {
 // row, the session's page). A session whose turn is over is still working
 // while a command its agent left running, or a sub-session, goes on.
 export function sessionState(c: SessionLike, subs: SessionLike[] = []): SessionState {
-  return carriesOn(c, subs) ? "working" : turnState(c);
+  return carriesOn(c, subs) ? "working" : turnState(c, subs);
 }
 
 // ----- what carries on after the turn ----------------------------------------
@@ -81,11 +111,12 @@ export function carried<T extends SessionLike>(c: SessionLike, subs: T[] = []): 
 
 // Whether that is what the session is known by: its own turn is over
 // (idle, ended or finished) and nothing waits on you. While a turn runs the
-// session is working anyway; a question, a pull request that needs you and
-// a stop by a restart come first.
+// session is working anyway; a question, a pull request that needs you now
+// (prAsks: not one whose branch a sub-session is still at work on) and a
+// stop by a restart come first.
 export function carriesOn(c: SessionLike, subs: SessionLike[] = []): boolean {
   const status = c.live?.status || c.status;
-  if (c.pr && PR_ASKS.has(c.pr.state)) return false;
+  if (prAsks(c, subs)) return false;
   if (status === "waiting" || status === "running") return false;
   if (status === "idle" && c.note === RESTART_NOTE) return false;
   const on = carried(c, subs);

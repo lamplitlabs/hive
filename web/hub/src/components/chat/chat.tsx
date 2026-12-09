@@ -179,6 +179,7 @@ import {
   carried,
   carriedWord,
   carriesOn,
+  prAsks,
   sessionState,
   unfinished,
   type SessionState,
@@ -279,6 +280,7 @@ import {
   prWaitLine,
   relShort,
   reportVerb,
+  sessionPrMood,
   taskFinished,
   taskMood,
   taskOwnerTurn,
@@ -319,11 +321,15 @@ function moodOf(
   const l = live ?? c.live;
   const status = l?.status || c.status;
   const pending = l?.pending ?? null;
-  const pr = prMood(c.pr?.state);
-  // The owner's Merge on the conversation's pull request comes before
-  // whatever its agent is doing: the reviewer handed the pull request over
-  // and nothing moves until the owner decides.
-  if (pr && c.pr && PR_NEEDS_OWNER.has(c.pr.state)) return pr;
+  const me = { ...c, live: l };
+  // The owner's Merge on the conversation's pull request comes first while
+  // nobody is moving its branch: the reviewer handed the pull request over
+  // and nothing moves until the owner decides. Once the owner writes again
+  // the agent is at work on that branch, and the row says so; a branch that
+  // moved past the commit handed over reads "Updating the pull request"
+  // until the new commits are pushed and reviewed (session-state.ts prAsks).
+  const pr = sessionPrMood(me, subs);
+  if (pr && prAsks(me, subs)) return pr;
   if (
     status === "waiting" &&
     (pending?.kind === "approval" || pending?.kind === "access")
@@ -345,7 +351,6 @@ function moodOf(
       pip: "asleep",
       dot: "bg-muted-foreground/40",
     };
-  const me = { ...c, live: l };
   if (carriesOn(me, subs))
     return {
       word: carriedWord(carried(me, subs)),
@@ -901,10 +906,10 @@ function bucketOf(e: ListEntry<Conversation>): Bucket {
   if (e.kind === "task") {
     if (taskState(e.task) === "asks") return "you";
   } else if (
-    [e.family.c, ...e.family.children].some((k) => {
-      const st = sessionState(k);
-      return st === "asks" || st === "stopped";
-    })
+    [
+      sessionState(e.family.c, e.family.children),
+      ...e.family.children.map((k) => sessionState(k)),
+    ].some((st) => st === "asks" || st === "stopped")
   )
     return "you";
   if (g === "finished" || g === "archived") return "done";
@@ -1125,7 +1130,9 @@ function SessionInbox({
 
 // One session or task: its state icon, the title, one quiet line saying
 // where it runs and what it holds, its word as a chip, and when it moved.
-// A pull request the owner has to merge keeps its Merge row under it.
+// A pull request the owner has to merge keeps its Merge row under it - a
+// session's while nobody is moving its branch, since the Merge is for the
+// commit the review read.
 function InboxRow({
   e,
   now,
@@ -1194,7 +1201,9 @@ function InboxRow({
           className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transition-none"
         />
       </button>
-      {pr && PR_NEEDS_OWNER.has(pr.state) ? <PrRow pr={pr} project={project} /> : null}
+      {pr && (task ? PR_NEEDS_OWNER.has(pr.state) : prAsks(c!, subs)) ? (
+        <PrRow pr={pr} project={project} />
+      ) : null}
     </li>
   );
 }

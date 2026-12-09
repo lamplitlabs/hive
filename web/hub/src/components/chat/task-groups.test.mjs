@@ -1,6 +1,40 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GROUP_ORDER, entryGroup, entryId, foldedEntries, jobWaitingForPr, listEntries, ownerTurn, prGroupOf, prMood, prWaitLine, sessionWords, stepWords, taskFinished, taskGroup, taskGroupOf, taskMood, taskMoodOf, taskOwnerTurn, taskPrState, taskTitleOf } from "./task-groups.ts";
+import { register } from "node:module";
+
+// task-groups.ts imports session-state extensionless, the way Next resolves
+// it; the hub's test loader resolves it here.
+register("../project/tsx-test-loader.mjs", import.meta.url);
+
+const {
+  entryGroup,
+  entryId,
+  families,
+  familyGroup,
+  foldedEntries,
+  GROUP_ORDER,
+  groupOf,
+  jobWaitingForPr,
+  listEntries,
+  ownerTurn,
+  PR_UPDATING,
+  prGroupOf,
+  prMood,
+  prWaitLine,
+  reportVerb,
+  sessionPrMood,
+  sessionWords,
+  stepWords,
+  taskFinished,
+  taskGroup,
+  taskGroupOf,
+  taskMood,
+  taskMoodOf,
+  taskOwnerTurn,
+  taskPrState,
+  taskTitleOf,
+} = await import("./task-groups.ts");
+const { prAsks, sessionState } = await import("./session-state.ts");
 
 const session = (over = {}) => ({ job: "job-1", kind: "feature", title: "Build it", job_status: "queued", agent: "", session: "", status: "", started_at: "", updated_at: "", ended_at: "", cost: 0, steps: 0, ...over });
 const task = (over = {}) => ({ id: "TASK-001", project: "one", title: "Ship it", status: "in_progress", priority: 10, lead: "one-lead", created_by: "owner", created_at: "", updated_at: "", last_at: "", messages: 0, last_message_at: "", last_author: "", needs_you: false, sessions: [], ...over });
@@ -159,17 +193,92 @@ test("a pull request's review state groups the entry first: the owner's two stat
   // The task's own page reads the same from the delivery state.
   assert.equal(taskMoodOf({ status: "in_progress", lead: "", needs_you: false, working: false, pr: "merge_asked" }).word, "Merging");
   assert.equal(taskGroupOf({ status: "in_progress", lead: "", needs_you: false, working: false, pr: "changes_requested" }), "review");
-  // A conversation: the pull request's state wins over the branch's commits,
-  // the owner's turn over a running agent; a merged one is finished whatever
-  // its branch still holds (a squash leaves commits main lacks).
+  // A conversation: the pull request's state wins over the branch's commits;
+  // a merged one is finished whatever its branch still holds (a squash
+  // leaves commits main lacks). The owner's turn stands while nobody is
+  // moving the branch (the test below): put away, it is still asked for.
   assert.equal(groupOf({ id: "c", status: "closed", waiting_to_land: true, pr: pr("pr_open") }), "review");
   assert.equal(groupOf({ id: "c", status: "closed", waiting_to_land: true, pr: pr("merged") }), "finished");
   assert.equal(groupOf({ id: "c", status: "idle", waiting_to_land: false, pr: pr("changes_requested") }), "review");
-  assert.equal(groupOf({ id: "c", status: "idle", pr: pr("needs_owner"), live: { status: "running" } }), "needs_review");
+  assert.equal(groupOf({ id: "c", status: "idle", pr: pr("needs_owner") }), "needs_review");
   assert.equal(groupOf({ id: "c", status: "idle", pr: pr("pr_open"), live: { status: "running" } }), "working");
   assert.equal(groupOf({ id: "c", status: "archived", pr: pr("needs_owner") }), "needs_review", "the owner's Merge is asked for even on a put-away conversation");
   assert.equal(groupOf({ id: "c", status: "archived", pr: pr("pr_open") }), "archived");
   assert.equal(groupOf({ id: "c", status: "closed", pr: null }), "finished");
+});
+
+// 2026-12-09: the owner wrote again in a session whose pull request the
+// reviewer had handed over. The row read "Needs your review" under Needs you
+// through the whole turn and after it, with a Merge button for a commit the
+// agent was already reworking.
+test("a session's pull request asks you only while nobody is moving its branch", () => {
+  const pr = (state, over = {}) => ({ number: 7, url: "https://g/pr/7", state, ...over });
+  const c = (over = {}) => ({ id: "c", status: "idle", parent: "", ...over });
+  for (const state of ["needs_owner", "review_failed", "held_for_owner"]) {
+    // At rest on the commit the review read: your turn, in the pull request's word.
+    const rest = c({ pr: pr(state) });
+    assert.equal(groupOf(rest), "needs_review", state);
+    assert.deepEqual(sessionPrMood(rest), prMood(state), state);
+    assert.equal(sessionState(rest), "asks", state);
+    // You wrote again: the agent works on that branch, and the row says so.
+    const turn = c({ pr: pr(state), live: { status: "running" } });
+    assert.equal(groupOf(turn), "working", state);
+    assert.equal(sessionPrMood(turn), null, state);
+    assert.equal(sessionState(turn), "working", state);
+    // It asks you something itself: its own question, under Working as any other.
+    const asks = c({ status: "waiting", pr: pr(state) });
+    assert.equal(groupOf(asks), "working", state);
+    assert.equal(sessionPrMood(asks), null, state);
+    // The turn is over and it committed: the pull request is brought up to date.
+    const moved = c({ pr: pr(state, { behind: true }) });
+    assert.equal(groupOf(moved), "review", state);
+    assert.deepEqual(sessionPrMood(moved), PR_UPDATING, state);
+    assert.equal(sessionState(moved), "open", state);
+    assert.equal(groupOf(c({ status: "closed", pr: pr(state, { behind: true }) })), "review", "a finished one too: " + state);
+    // While it runs, working comes first, whatever the branch holds.
+    assert.equal(sessionPrMood(c({ pr: pr(state, { behind: true }), live: { status: "running" } })), PR_UPDATING, state);
+    assert.equal(groupOf(c({ pr: pr(state, { behind: true }), live: { status: "running" } })), "working", state);
+    // It changed nothing: the ask is back at once.
+    assert.equal(groupOf(c({ pr: pr(state, { behind: false }) })), "needs_review", state);
+    // The section, the word and the row's icon are one rule.
+    for (const row of [rest, turn, asks, moved]) {
+      assert.equal(groupOf(row) === "needs_review", prAsks(row), state);
+      assert.equal(sessionPrMood(row)?.tone === "wait", prAsks(row), state);
+    }
+  }
+  assert.equal(PR_UPDATING.word, "Updating the pull request");
+  assert.equal(PR_UPDATING.tone, "neutral", "nobody is asked");
+  // A state that is the reviewer's keeps its word and its section, whatever the branch holds.
+  for (const state of ["pr_open", "in_review", "merge_asked", "merge_waiting", "changes_requested"]) {
+    assert.deepEqual(sessionPrMood(c({ pr: pr(state, { behind: true }) })), prMood(state), state);
+    assert.equal(groupOf(c({ pr: pr(state, { behind: true }) })), "review", state);
+  }
+  assert.equal(sessionPrMood(c({ pr: pr("merged") })), null);
+  assert.equal(sessionPrMood(c()), null);
+});
+
+test("a sub-session at work holds its parent's ask back, and never carries it itself", () => {
+  const pr = { number: 7, url: "https://g/pr/7", state: "needs_owner" };
+  const conv = (id, over = {}) => ({ id, status: "idle", parent: "", created_at: "2026-10-18T10:00:00Z", pr, ...over });
+  // The hub gives a sub-session its parent's pull request: they share the branch.
+  const [busy] = families([conv("p"), conv("k", { parent: "p", status: "running" })]);
+  assert.equal(groupOf(busy.c, busy.children), "working");
+  assert.equal(sessionPrMood(busy.c, busy.children), null);
+  assert.equal(familyGroup(busy), "working");
+  const [rest] = families([conv("p"), conv("k", { parent: "p", status: "closed" }), conv("k2", { parent: "p" })]);
+  assert.equal(groupOf(rest.c, rest.children), "needs_review");
+  assert.equal(familyGroup(rest), "needs_review");
+  assert.deepEqual(sessionPrMood(rest.c, rest.children), prMood("needs_owner"));
+  // The sub-sessions read by their own status: the ask is their parent's.
+  assert.equal(groupOf(rest.children[0]), "finished");
+  assert.equal(groupOf(rest.children[1]), "open");
+  assert.equal(sessionPrMood(rest.children[0]), null);
+  assert.equal(groupOf(busy.children[0]), "working");
+  // A sub-session whose parent is not in the list stands on its own, still without the ask.
+  const [orphan] = families([conv("k", { parent: "p-gone", status: "closed" })]);
+  assert.equal(familyGroup(orphan), "finished");
+  // A pull request still with the reviewer puts a sub-session where it put it before.
+  assert.equal(groupOf(conv("k", { parent: "p", status: "closed", pr: { ...pr, state: "in_review" } })), "review");
 });
 
 test("the one list orders tasks and conversations by what moved last, a sub-conversation counting for its parent", () => {
@@ -211,7 +320,6 @@ test("the task's title is the brief's first real line, cut at a word when long",
   assert.equal(taskTitleOf("a".repeat(200)), "a".repeat(120) + "\u2026");
 });
 
-import { familyGroup, families, groupOf, reportVerb } from "./task-groups.ts";
 
 const conv = (id, over = {}) => ({ id, status: "idle", parent: "", created_at: "2026-10-18T10:00:00Z", ...over });
 
