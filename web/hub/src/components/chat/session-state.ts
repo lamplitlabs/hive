@@ -142,9 +142,13 @@ export function commandHint(p: { kept: boolean }): string {
 }
 
 // What a command is called: the agent's sentence about it, or the command
-// itself when it gave none.
-export function commandName(p: { title: string; command: string }): string {
-  return p.title.trim() || p.command.trim();
+// itself when it gave none. `plain` is a Work session read in everyday
+// words (work-steps.ts), which shows no command line anywhere: there an
+// unnamed command is "A step on this computer".
+export const PLAIN_COMMAND = "A step on this computer";
+
+export function commandName(p: { title: string; command: string }, plain = false): string {
+  return p.title.trim() || (plain ? PLAIN_COMMAND : p.command.trim());
 }
 
 // The sub-sessions a finished session leaves behind: still working, waiting

@@ -2680,6 +2680,7 @@ function ConversationBody({
               : "",
         }))}
         over={!turnOpen(live.status)}
+        plain={plain}
       />
       <Composer
         conversation={c}

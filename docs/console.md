@@ -846,6 +846,8 @@ when Hive lets the idle agent go* for one it still holds (the setting
 `chat.idle_release_minutes`) - and each sub-session with its word and a link.
 On a phone the card is docked with the message box, over the transcript, as
 its heading alone; a tap on the heading opens the list and another folds it.
+In a Work session read in everyday words the card shows no command line: a
+command goes by the agent's sentence, or *A step on this computer*.
 A command leaves the card when it ends, also when nobody has read its
 result yet. The hub sends the list as `live.background` with every session:
 `id`, `title`, `command`, `pid`, `started_at` and `kept`.

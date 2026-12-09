@@ -54,11 +54,14 @@ export function StillRunning({
   on,
   subs,
   over,
+  plain = false,
 }: {
   on: Carried<unknown>;
   subs: RunningSub[];
   /** The session's own turn has ended: the card is why it is not idle. */
   over: boolean;
+  /** A Work session read in everyday words: no command line. */
+  plain?: boolean;
 }) {
   // On a phone the card sits in the dock with the message box, over the
   // transcript: there it is its heading until tapped, so three commands do
@@ -115,7 +118,7 @@ export function StillRunning({
         )}
       >
         {on.commands.map((p) => {
-          const name = commandName(p);
+          const name = commandName(p, plain);
           return (
             <li
               key={p.id + ":" + p.pid}
@@ -129,7 +132,7 @@ export function StillRunning({
                 <span className="truncate font-medium text-foreground" title={name}>
                   {name}
                 </span>
-                {p.title.trim() ? (
+                {p.title.trim() && !plain ? (
                   <code
                     className="truncate font-mono text-xs text-muted-foreground"
                     title={p.command}

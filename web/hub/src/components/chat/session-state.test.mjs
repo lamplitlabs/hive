@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   HELD_HINT,
   KEPT_HINT,
+  PLAIN_COMMAND,
   RESTART_NOTE,
   SESSION_STATE_ICON,
   TIP_KEY,
@@ -293,6 +294,9 @@ test("the words count what runs", () => {
 test("a command is named by the agent's sentence, and says what becomes of it", () => {
   assert.equal(commandName(command()), "Start the dev server");
   assert.equal(commandName(command({ title: "  " })), "npm run dev");
+  // A Work session read in everyday words shows no command line.
+  assert.equal(commandName(command(), true), "Start the dev server");
+  assert.equal(commandName(command({ title: "" }), true), PLAIN_COMMAND);
   assert.equal(commandHint(command({ kept: true })), KEPT_HINT);
   assert.equal(commandHint(command()), HELD_HINT);
 });
