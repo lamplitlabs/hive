@@ -1,8 +1,11 @@
 "use client";
 
-// The one button on the site that needs the browser: it puts a command on the
-// clipboard. Kept apart and small, so a page that has none ships none of it.
+// The button of a hand-written page that needs the browser: it puts a command
+// on the clipboard. Kept apart and small, so a page that has none ships none
+// of it. (A docs page has its own, one listener for all its commands:
+// copy-commands.tsx. Both copy through src/lib/clipboard.ts.)
 import { useEffect, useRef, useState } from "react";
+import { copyText } from "@/lib/clipboard";
 
 export function CopyButton({ text, what = "the command", primary = false, className = "" }: { text: string; what?: string; /** The page's main action: drawn as the primary button. */ primary?: boolean; className?: string }) {
   const [copied, setCopied] = useState(false);
@@ -10,12 +13,8 @@ export function CopyButton({ text, what = "the command", primary = false, classN
   useEffect(() => () => clearTimeout(timer.current), []);
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // No clipboard here (an old browser, a page not served over https): the line stays on the page to select.
-      return;
-    }
+    // No clipboard here either way (an old browser, a frame without the permission): the line stays on the page to select.
+    if (!(await copyText(text))) return;
     setCopied(true);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), 2000);

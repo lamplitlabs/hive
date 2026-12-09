@@ -12,6 +12,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { showApiError } from "@/components/hive/confirm";
 import { Disclosure, Notice } from "@/components/hive/panel";
+import { CommandBox } from "@/components/hive/copy";
+import { commandAndNote } from "@/lib/copy";
 import { Mono } from "@/components/hive/who";
 import { ApiError, api, enc, errorText, writes, type FoldersPayload, type InitResult, type MovedProject, type RemovePreview } from "@/lib/api";
 import { invalidate } from "@/lib/use-api";
@@ -666,11 +668,11 @@ function RemoveBody({ kind, name, busy, setBusy, onOpenChange, onApplied }: { ki
               <PreviewTitle>Left for you to do</PreviewTitle>
               <p className="mb-1.5 text-[13px] text-muted-foreground">Hive doesn&apos;t run these for you. Run them in a terminal if they apply.</p>
               <ul className="grid gap-1">
-                {preview.yours.map((cmd, i) => (
-                  <li key={i}>
-                    <code className="block rounded-md bg-muted px-2 py-1 font-mono text-[13px] anywhere">{cmd}</code>
-                  </li>
-                ))}
+                {preview.yours.map((line, i) => {
+                  // A line that starts with # is a remark ("no hive/* branches in ..."), not a step; a step may end with a note in brackets, which is shown and not copied.
+                  const step = commandAndNote(line);
+                  return <li key={i}>{line.trim().startsWith("#") ? <code className="block rounded-md bg-muted px-2 py-1 font-mono text-[13px] text-muted-foreground anywhere">{line}</code> : <CommandBox command={step.command} note={step.note} copy exact className="p-1.5 pl-2.5" />}</li>;
+                })}
               </ul>
             </section>
           ) : null}

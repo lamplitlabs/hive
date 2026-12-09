@@ -25,11 +25,12 @@
 // in computer-state.ts so node --test can check them; this file only
 // renders.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangleIcon, CheckCircle2Icon, CheckIcon, CircleDashedIcon, CircleIcon, CopyIcon, ExternalLinkIcon, ListChecksIcon, Loader2Icon, PlusIcon, RefreshCwIcon, RotateCcwIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckCircle2Icon, CircleDashedIcon, CircleIcon, ExternalLinkIcon, ListChecksIcon, Loader2Icon, PlusIcon, RefreshCwIcon, RotateCcwIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { showApiError } from "@/components/hive/confirm";
+import { CopyButton } from "@/components/hive/copy";
 import { Disclosure, ErrorNotice, Notice } from "@/components/hive/panel";
 import { ToneBadge } from "@/components/hive/who";
 import { AppIcon, AppPicker } from "@/components/settings/app-picker";
@@ -124,24 +125,13 @@ const heading = "text-sm font-medium leading-snug text-foreground";
 const hint = "max-w-2xl text-[13px] leading-relaxed text-muted-foreground anywhere";
 
 function CopyCommand({ command }: { command: string }) {
-  const [copied, setCopied] = useState(false);
+  const code = useRef<HTMLElement>(null);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <code className="min-w-0 rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-[13px] text-foreground select-all anywhere">{command}</code>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => {
-          void navigator.clipboard?.writeText(command).then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          });
-        }}
-      >
-        {copied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
-        {copied ? "Copied" : "Copy the command"}
-      </Button>
+      <code ref={code} className="min-w-0 rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-[13px] text-foreground select-all anywhere">
+        {command}
+      </code>
+      <CopyButton text={command} exact label="Copy the command" variant="outline" size="sm" done="" name={"Copy the command " + command} from={code} />
     </div>
   );
 }

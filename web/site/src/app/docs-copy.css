@@ -1,0 +1,335 @@
+/*
+  Copying from a docs page (src/lib/doc-copy.ts writes the markup,
+  src/components/copy-commands.tsx copies): a block of commands is rows, one
+  per command, each with its own button, under a bar that copies them all; one
+  command is a box with the word "Copy"; any other code keeps its block and
+  gets a button in its corner; a command inside a sentence is its own button.
+
+  A command wraps and never scrolls sideways, so the button at its end is
+  always in view. The signs are drawn here, once, for every button of a page.
+*/
+@layer components {
+  .prose {
+    --copy-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='8' y='8' width='13' height='13' rx='2'/%3E%3Cpath d='M4 16V5a1 1 0 0 1 1-1h11'/%3E%3C/svg%3E");
+    --copy-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+    --copy-terminal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19h8'/%3E%3Cpath d='m4 17 6-6-6-6'/%3E%3C/svg%3E");
+    /* The side of a button that is a sign alone. A finger gets more than a pointer. */
+    --copy-size: 2rem;
+  }
+  @media (pointer: coarse), (max-width: 47.99rem) {
+    .prose {
+      --copy-size: 2.25rem;
+    }
+  }
+
+  /* Every button that copies: a real <button>, the sign first, drawn in the colour of its text. */
+  .prose .copy-button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    border: 1px solid transparent;
+    border-radius: 0.5rem;
+    background: transparent;
+    padding: 0;
+    font-family: var(--font-ui);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      color 0.15s,
+      background-color 0.15s,
+      border-color 0.15s;
+  }
+  .prose .copy-button::before {
+    content: "";
+    flex: none;
+    width: 0.9rem;
+    height: 0.9rem;
+    background: currentColor;
+    mask: var(--copy-sign) center / contain no-repeat;
+  }
+  .prose .copy-button:hover {
+    background: var(--muted);
+    color: var(--foreground);
+  }
+  /* The ring hugs the button: a block cuts off what stands out past its rounded corners. */
+  .prose .copy-button:focus-visible {
+    outline-offset: 0;
+  }
+  .prose .copy-button[data-copied] {
+    color: var(--teal);
+  }
+  .prose .copy-button[data-copied]::before {
+    mask-image: var(--copy-check);
+  }
+  /* "Copy" and "Copied" lie one over the other: the button is as wide as the wider word, and does not move when it changes. */
+  .prose .copy-words {
+    display: inline-grid;
+  }
+  .prose .copy-words > * {
+    grid-area: 1 / 1;
+    text-align: left;
+  }
+  .prose .copy-button:not([data-copied]) .copy-done,
+  .prose .copy-button[data-copied] .copy-word {
+    visibility: hidden;
+  }
+
+  /* A block of commands: the box of a code block, with rows in it. */
+  .prose .copy-block {
+    margin-top: 1.3em;
+    margin-bottom: 1.3em;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    background: var(--code-bg);
+    font-family: var(--font-code);
+    font-size: 0.8125rem;
+    line-height: 1.375rem;
+    color: var(--foreground);
+  }
+  .prose .copy-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 2.5rem;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in oklab, var(--muted) 60%, transparent);
+    padding: 0.2rem 0.3rem 0.2rem 1rem;
+    font-family: var(--font-ui);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .prose .copy-name {
+    display: inline-flex;
+    min-width: 0;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .prose .copy-name::before {
+    content: "";
+    flex: none;
+    width: 0.9rem;
+    height: 0.9rem;
+    background: currentColor;
+    mask: var(--copy-terminal) center / contain no-repeat;
+  }
+  .prose .copy-one {
+    width: var(--copy-size);
+    height: var(--copy-size);
+  }
+  .prose .copy-all {
+    height: var(--copy-size);
+    padding: 0 0.6rem;
+    color: var(--foreground);
+  }
+  .prose .copy-rows > * + * {
+    border-top: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  }
+  /* A caption belongs to the command under it, an answer to the command over it: no line between them. */
+  .prose .copy-rows > .copy-caption + *,
+  .prose .copy-rows > * + .copy-output {
+    border-top: 0;
+  }
+  .prose .copy-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+    padding: 0.15rem 0.3rem 0.15rem 1rem;
+  }
+  /* The first line of a command sits level with the middle of its button, however many lines follow. */
+  .prose .copy-prompt,
+  .prose .copy-line {
+    padding-block: calc((var(--copy-size) - 1.375rem) / 2);
+  }
+  .prose .copy-prompt {
+    flex: none;
+    color: var(--teal);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .prose .copy-line {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .prose .copy-block code.copy-text {
+    border-radius: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+  }
+  /* A word that could break in its middle (--dry-run, an address) is a box: the line breaks between words, and inside one only when it alone is too long. */
+  .prose .copy-text .w {
+    display: inline-block;
+    max-width: 100%;
+  }
+  /* The comment that followed a command: beside it while there is room, under it, whole, when there is none. It is shown and not copied. */
+  .prose .copy-note {
+    display: inline-block;
+    max-width: 100%;
+    color: var(--code-comment);
+  }
+  .prose .copy-caption,
+  .prose .copy-output {
+    padding: 0.45rem 1rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--code-comment);
+  }
+  .prose .copy-caption {
+    padding-bottom: 0;
+  }
+  .prose .copy-row + .copy-output {
+    padding-top: 0;
+    padding-left: calc(1.7rem + 1ch);
+  }
+
+  /* One command: the box of a CopyLine (src/components/code.tsx), the button with its word. */
+  .prose .copy-single {
+    --copy-size: 2.25rem;
+  }
+  .prose .copy-single .copy-row {
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+    padding: 0.5rem 0.5rem 0.5rem 1rem;
+  }
+  .prose .copy-single .copy-one {
+    width: auto;
+    height: var(--copy-size);
+    border-color: var(--border);
+    background: var(--card);
+    padding: 0 0.75rem;
+    color: var(--foreground);
+  }
+  .prose .copy-single .copy-one:hover {
+    background: var(--muted);
+  }
+  .prose .copy-single .copy-one[data-copied] {
+    color: var(--teal);
+  }
+  /* On a narrow screen the button is a row of its own under the command, as wide as the box. */
+  @media (max-width: 39.99rem) {
+    .prose .copy-single .copy-row {
+      padding-left: 0.5rem;
+    }
+    .prose .copy-single .copy-prompt {
+      padding-left: 0.5rem;
+    }
+    .prose .copy-single .copy-line {
+      flex-basis: calc(100% - 3rem);
+    }
+    .prose .copy-single .copy-one {
+      flex: 1 0 100%;
+    }
+  }
+
+  /*
+    Any other code: the block as it is, and one button in its top right corner,
+    which stays there while the block scrolls sideways. The box is a container,
+    so the block can ask how wide it is.
+  */
+  .prose .copy-code {
+    position: relative;
+    container-type: inline-size;
+    /* The room a block had above and under it when it stood alone: 1.3em of its own smaller letters. */
+    margin-top: 1.05625rem;
+    margin-bottom: 1.05625rem;
+  }
+  /*
+    No text is ever under the button. It covers the height of the first line
+    only: a first line short enough passes beside it, and one too long (its
+    width in characters is --copy-first, written at build time) starts under
+    it. The clamp turns "longer than the room there is" into that step down or
+    into none, as docs-diagrams.css does for its hint.
+  */
+  .prose .copy-code > pre {
+    margin: 0;
+    padding-top: clamp(0.95rem, (var(--copy-first, 0) * 1ch + 4.1rem - 100cqw) * 999, 2.65rem);
+  }
+  .prose .copy-corner {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.3rem;
+    width: 2rem;
+    height: 2rem;
+    border-color: var(--border);
+    background: var(--card);
+  }
+  /* A finger gets a larger target than the eye sees: the block's second line stays clear of the button. */
+  @media (pointer: coarse), (max-width: 47.99rem) {
+    .prose .copy-corner::after {
+      content: "";
+      position: absolute;
+      inset: -0.3rem;
+    }
+  }
+
+  /*
+    A command inside a sentence: still code, and a click anywhere on it copies.
+    The sign after it says so; it is a small button of its own, for the
+    keyboard, held on the line of the command's last word.
+  */
+  .prose code.command {
+    cursor: pointer;
+    transition: background-color 0.15s;
+  }
+  .prose code.command:hover {
+    background: color-mix(in oklab, var(--teal) 16%, transparent);
+  }
+  .prose .copy-end {
+    white-space: nowrap;
+  }
+  .prose .copy-sign:focus-visible {
+    outline-offset: 1px;
+  }
+  .prose .copy-sign {
+    display: inline-block;
+    width: 1.1em;
+    height: 1.1em;
+    margin-left: 0.35em;
+    border: 0;
+    border-radius: 0.25em;
+    background: none;
+    padding: 0;
+    vertical-align: -0.16em;
+    color: inherit;
+    cursor: pointer;
+  }
+  .prose .copy-sign::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: currentColor;
+    opacity: 0.5;
+    mask: var(--copy-sign) center / 0.92em 0.92em no-repeat;
+  }
+  .prose code.command:hover .copy-sign::before,
+  .prose .copy-sign:focus-visible::before {
+    opacity: 0.9;
+  }
+  .prose code.command[data-copied] .copy-sign::before {
+    opacity: 1;
+    background: var(--teal);
+    mask-image: var(--copy-check);
+  }
+
+  /* On paper there is nothing to click. */
+  @media print {
+    .prose .copy-button,
+    .prose .copy-sign {
+      display: none;
+    }
+  }
+}

@@ -710,6 +710,28 @@ model took, then more words, and last the text still being written. No cards,
 no avatars; what you wrote sits on the right in a quiet bubble, the time shows
 on hover, and a run longer than eight lines folds its earlier rows under one.
 
+Every command the console shows can be copied with one click, here and on
+every other page (a record, a brief, a post, the console's own help text):
+
+- A block of commands shows one row per command, each with its own copy
+  button, and **Copy all** above them. A comment after a command stays on
+  its row and is not copied, and a block of one command is a box with one
+  **Copy**. A script that cannot be cut by line (an `if`, a loop, a file that
+  starts with `#!`) and any other block of code keep their shape and get one
+  copy button in the corner.
+- A command inside a sentence is itself the button: click it, or reach the
+  small copy sign at its end with Tab. Dragging across it still selects its
+  text.
+- A command the agent ran has a copy button on its row in the steps, in the
+  **Terminal** tab and on the Runs page, to run it again yourself.
+
+What lands on the clipboard is the command alone: no `$` before it, no
+comment after it, no line break at its end, so a paste never runs before you
+have read it. The button shows a check for a moment. Where the browser gives
+a page no clipboard (the console opened over plain `http` from another
+machine) the console copies the old way, and when that is refused too it
+selects the command and says which keys copy it.
+
 The checklist the agent keeps with its `plan` tool (to do, doing, done) shows
 as a card in the transcript where it changed and, for the current plan, as the
 **Plan** tab of the canvas; the sub-tasks it hands to a helper (the `subagent`

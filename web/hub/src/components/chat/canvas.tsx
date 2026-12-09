@@ -75,6 +75,7 @@ import {
   keepSelection,
 } from "@/components/chat/job-evidence-state";
 import { exitWords, planItems } from "@/components/harness/harness";
+import { CopyIconButton } from "@/components/hive/copy";
 import { EmptyState, Notice, SkeletonRows } from "@/components/hive/panel";
 import { When } from "@/components/hive/who";
 import {
@@ -785,9 +786,16 @@ function Terminal({ entries }: { entries: TerminalEntry[] }) {
               >
                 {e.kind === "process" ? "%" : "$"}
               </span>
-              <span className="min-w-0 font-medium whitespace-pre-wrap text-zinc-50 anywhere">
+              <span className="min-w-0 flex-1 font-medium whitespace-pre-wrap text-zinc-50 anywhere">
                 {e.command}
               </span>
+              {/* Pulled in above and below, so a row keeps the height of its text. */}
+              <CopyIconButton
+                text={e.command}
+                name="Copy this command"
+                tone="dark"
+                className="-my-1 size-6 pointer-coarse:-my-2 pointer-coarse:size-9"
+              />
             </p>
             {e.output ? (
               <pre className="mt-0.5 min-w-0 whitespace-pre-wrap text-zinc-300 anywhere">

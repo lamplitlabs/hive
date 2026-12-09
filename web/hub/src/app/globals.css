@@ -1574,6 +1574,70 @@ html[data-awake="holding"] body::before {
 .prose-hive pre code {
   @apply bg-transparent p-0;
 }
+/* Copying a command (components/hive/copy.tsx). A block of commands and a
+   block with a copy button in its corner take a code block's place and its
+   margin; the code inside the rows is plain, not a chip of its own. */
+.prose-hive .command-lines,
+.prose-hive .code-copy {
+  @apply my-3;
+}
+.prose-hive .command-lines code {
+  @apply rounded-none bg-transparent p-0;
+}
+.code-copy {
+  position: relative;
+}
+/* The text stays clear of the button in the corner. */
+.code-copy > pre {
+  @apply my-0 pr-11;
+}
+/* A command inside a sentence is its own copy button. Its looks sit in the
+   components layer (below), so a caller's sizes win; what follows has to hold
+   inside a Markdown body too, whose rules are outside every layer. */
+.command-chip {
+  cursor: pointer;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+.command-chip:hover {
+  background-color: color-mix(in oklab, var(--primary) 14%, var(--muted));
+  color: var(--foreground);
+}
+/* The sign at its end is the button a keyboard reaches. */
+.command-chip button {
+  display: inline-flex;
+  margin-left: 0.3125rem;
+  padding: 1px;
+  border-radius: 0.25rem;
+  vertical-align: -2px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  outline: none;
+}
+.command-chip button > svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.command-chip:hover button {
+  color: var(--foreground);
+}
+.command-chip button:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.command-chip[data-copied] {
+  background-color: color-mix(in oklab, var(--ok) 16%, var(--muted));
+}
+.command-chip[data-copied] button {
+  color: var(--ok);
+}
+@layer components {
+  .command-chip {
+    @apply rounded-md bg-muted px-1.5 py-0.5 font-mono text-[13px] text-foreground/85 anywhere;
+  }
+}
 /* A diagram drawn in text (lib/diagram.ts). The lines of one row have to meet
    the lines of the next: Geist Mono's line characters are 1.31 em tall, so a
    line height of 1.3 closes them up where the 20 px of a code block leaves

@@ -46,6 +46,7 @@ import {
   readPickMessage,
   type ElementPick,
 } from "@/lib/pick";
+import { copyText } from "@/lib/clipboard";
 import { docUrl } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
@@ -316,8 +317,7 @@ export function BrowserTab({
                   size="xs"
                   variant="outline"
                   onClick={() =>
-                    navigator.clipboard
-                      .writeText(snippet)
+                    copyText(snippet)
                       .then(() => toast.success("Copied."))
                       .catch(() =>
                         toast.error("Couldn't copy. Select it and copy it yourself."),

@@ -52,6 +52,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { ConfirmDialog } from "@/components/hive/confirm";
+import { RanCommand } from "@/components/hive/copy";
 import { DataTable, type Column } from "@/components/hive/data-table";
 import { FilterChip } from "@/components/hive/filter-chip";
 import { FailedJobsSection } from "@/components/hive/job-repair-section";
@@ -68,6 +69,7 @@ import { Avatar, When } from "@/components/hive/who";
 import type { HarnessModel, HarnessModelsResponse, HarnessSession, HarnessSessionResponse, HarnessSessionStatus, HarnessSessionsResponse, HarnessStep, JobArtifactsResponse, ProjectsPayload } from "@/lib/api";
 import { api, apiHref, enc, errorText, jobArtifactHref, jobArtifactsPath, projectLabel, query, writes } from "@/lib/api";
 import { hasReportPage, REPORT_PAGE, REPORT_WORD as SEE_REPORT, reportTip } from "@/components/chat/job-evidence-state";
+import { copyText } from "@/lib/clipboard";
 import { num, parseDate, plural, sentence, span } from "@/lib/format";
 import { agentName, statusWord } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
@@ -787,10 +789,7 @@ function StepBody({ s, session }: { s: HarnessStep; session: HarnessSession }) {
     );
   if (s.kind === "command")
     return (
-      <pre className="min-w-0 rounded-lg bg-zinc-950 px-3 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-zinc-100 anywhere dark:bg-black">
-        <span className="text-emerald-300 select-none">$ </span>
-        {s.command}
-      </pre>
+      <RanCommand command={s.command} className="py-2.5 text-[13px]" buttonClassName="top-1.5" />
     );
   if (TOOL_STEP_KINDS.includes(s.kind)) return <pre className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">{s.content || s.command}</pre>;
   if (s.kind === "plan") return <PlanCard s={s} />;
@@ -1042,7 +1041,7 @@ function RunPanel({ id, models, projects, onClose }: { id: string | null; models
                     {s.trajectory ? (
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          <Button size="icon-xs" variant="ghost" aria-label="Copy the record file path" onClick={() => navigator.clipboard.writeText(s.trajectory).then(() => toast.success("Path copied."))}>
+                          <Button size="icon-xs" variant="ghost" aria-label="Copy the record file path" onClick={() => copyText(s.trajectory).then(() => toast.success("Path copied."), () => toast.error("Couldn't copy. Select the path and copy it yourself."))}>
                             <ClipboardIcon />
                           </Button>
                         </TooltipTrigger>
@@ -1094,8 +1093,7 @@ function RunPanel({ id, models, projects, onClose }: { id: string | null; models
                   variant="ghost"
                   aria-label="Copy the transcript as text"
                   onClick={() =>
-                    navigator.clipboard
-                      .writeText(transcriptText(d))
+                    copyText(transcriptText(d))
                       .then(() => toast.success("Transcript copied."))
                       .catch(() => toast.error("Could not copy the transcript."))
                   }
