@@ -127,6 +127,12 @@ const showWork = async (page) => {
   await page.locator(WORK_BUTTON).first().click();
   await page.locator(WORK).first().waitFor({ state: "visible" });
 };
+// A Work session's button names what its column holds: the files.
+const FILES_BUTTON = 'main button[aria-pressed]:has-text("Show files")';
+const showFiles = async (page) => {
+  await page.locator(FILES_BUTTON).first().click();
+  await page.locator(WORK + ' [data-testid="work-side"]').first().waitFor({ state: "visible" });
+};
 
 // The issue trackers sit below the tools and the skills on Connections: the
 // page is scrolled until the section stands under the top bar.
@@ -276,13 +282,13 @@ export const SHOTS = [
   // work-mode.md: Work's pages. The first keeps the sidebar open, for the Code | Work
   // switch and Work's three pages under it; the others are cut to the page's column.
   { name: "work-sessions", path: "/chat/", mode: "work", sidebar: "open", ready: '[data-testid="work-text"]', clip: (page) => region(page, ["body"], { pad: 0, top: 0, bottom: 640 }) },
-  // A Work session with its Files beside it: what it made, changed and removed, and Put back.
+  // A Work session with its progress and its files beside it: what it made, changed and removed, and Put back.
   {
     name: "work-session",
     path: "/chat/?id=chat-20261205T101500-f1a4ce",
     mode: "work",
-    ready: WORK_BUTTON,
-    act: showWork,
+    ready: FILES_BUTTON,
+    act: showFiles,
     clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 48, bottom: 892 }),
   },
   { name: "work-files", path: "/files/", mode: "work", viewport: { width: 1024, height: 1100 }, ready: '[data-testid="files-session"]', clip: column() },
