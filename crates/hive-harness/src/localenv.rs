@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -286,6 +287,10 @@ pub struct LocalProcess {
     eof_rx: Receiver<()>,
     pumps: usize,
     exit: Option<i32>,
+    /// True once the child has ended, set by the waiter thread: the exit
+    /// itself is only read when someone asks for it, and the list of
+    /// running commands is shown by someone who cannot ask.
+    ended: Arc<AtomicBool>,
     spared: Arc<Mutex<HashSet<i32>>>,
 }
 
@@ -431,9 +436,15 @@ impl Process for LocalProcess {
             self.note_exit(status);
         } else {
             self.exit = Some(137);
+            // Taken as ended from here on, whatever the waiter still does.
+            self.ended.store(true, Ordering::SeqCst);
             self.forget();
         }
         true
+    }
+
+    fn ended_flag(&self) -> Arc<AtomicBool> {
+        self.ended.clone()
     }
 }
 
@@ -611,8 +622,13 @@ impl Environment for LocalEnv {
         pump(child.stdout.take(), buf.clone(), eof_tx.clone());
         pump(child.stderr.take(), buf.clone(), eof_tx);
         let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let flag = ended.clone();
         thread::spawn(move || {
-            let _ = exit_tx.send(child.wait());
+            let status = child.wait();
+            // Before the send: once the exit can be read, the flag says so.
+            flag.store(true, Ordering::SeqCst);
+            let _ = exit_tx.send(status);
         });
         Ok(Box::new(LocalProcess {
             pid,
@@ -622,6 +638,7 @@ impl Environment for LocalEnv {
             eof_rx,
             pumps: 2,
             exit: None,
+            ended,
             spared: self.spared.clone(),
         }))
     }

@@ -865,6 +865,27 @@ team*); the steps themselves - the agent on each, its state and when it
 last moved - are on the task's **Steps** tab, and a session's sub-sessions
 on its **Sub-sessions** tab.
 
+A session whose turn is over is not idle while something it started still
+runs. A command its agent left running in the background, or a sub-session
+still at work, keeps the spinner on its row and on its header, and the word
+counts what runs - *2 commands running*, *1 sub-session working*, *2
+commands, 1 sub-session* - where it would say *Idle* or *Done*; such a
+session stays under **Your sessions**, not folded into **Done**. What waits
+on you comes first: a question, a pull request that needs you and a stop by
+a restart keep their own words. On the session's page a card above the
+message box lists what runs: each command by the sentence the agent gave it,
+the command itself, how long it has run and what becomes of it - *The agent
+carries on when it ends* for one it handed over with `process notify`, *Ends
+when Hive lets the idle agent go* for one it still holds (the setting
+`chat.idle_release_minutes`) - and each sub-session with its word and a link.
+On a phone the card is docked with the message box, over the transcript, as
+its heading alone; a tap on the heading opens the list and another folds it.
+In a Work session read in everyday words the card shows no command line: a
+command goes by the agent's sentence, or *A step on this computer*.
+A command leaves the card when it ends, also when nobody has read its
+result yet. The hub sends the list as `live.background` with every session:
+`id`, `title`, `command`, `pid`, `started_at` and `kept`.
+
 A session's title follows the session: it starts as the first line
 you wrote, and after each reply the agent asks its model for a short name of
 what the talk is about now and renames the row (the list and the tab title
@@ -1198,7 +1219,9 @@ background:true` goes past the turn with `process notify ID`: the agent ends
 its turn, the process keeps running inside the hub, and when it ends a note
 with its exit code and last output starts the next turn (closing or archiving
 the session stops what it kept; a hub restart ends it with a note saying
-so). Anything the agent cannot hold - a script it wrote, a cron job, a hook at
+so). Until then the session's row and header say a command is running, and
+the card above its message box names it. Anything the agent cannot hold - a
+script it wrote, a cron job, a hook at
 the end of a pipeline, a job on another machine - says "I am done" with `hive
 session wake "what ended and how"`: the session's id comes from
 `$HIVE_CONVERSATION` (set in every shell the agent starts) or `--id`, the

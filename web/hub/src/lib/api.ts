@@ -2103,6 +2103,22 @@ export type ChatPending =
   | ChatPendingApproval
   | ChatPendingAccess;
 
+// A command a session's agent started in the background (`bash` with
+// `background: true`) that is still running: `title` is the agent's own
+// sentence about it ("" when it gave none), `kept` says it was handed over
+// with `process notify`, so it outlives the turn and the agent is woken
+// with its exit and last output when it ends. One the agent still holds
+// (`kept: false`) runs until the agent stops it or Hive lets the idle
+// agent go (`chat.idle_release_minutes`).
+export interface RunningCommand {
+  id: string;
+  title: string;
+  command: string;
+  pid: number;
+  started_at: string;
+  kept: boolean;
+}
+
 export interface ConversationLive {
   status: ConversationStatus | string;
   note: string;
@@ -2116,6 +2132,10 @@ export interface ConversationLive {
   // carry `extra.steered: true`), they reach the model before its next
   // call, and the list empties as the agent takes them.
   steered: string[];
+  // The background commands still running, oldest first; they outlive the
+  // turn, so a session can be `idle` (or `closed`) with some. Absent from
+  // an older hub (session-state.ts `backgroundOf` reads it).
+  background?: RunningCommand[];
   turn_from: number;
   turn_started_at: string;
   auto_approve: boolean;

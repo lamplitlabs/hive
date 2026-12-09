@@ -175,10 +175,15 @@ import {
 import {
   RESTART_NOTE,
   SESSION_STATE_WORD,
+  atWork,
+  carried,
+  carriedWord,
+  carriesOn,
   sessionState,
   unfinished,
   type SessionState,
 } from "@/components/chat/session-state";
+import { StillRunning } from "@/components/chat/still-running";
 import {
   QUEUE_LABEL,
   QUEUE_TITLE,
@@ -303,7 +308,14 @@ import { cn } from "@/lib/utils";
 // ----- words ----------------------------------------------------------------
 
 // One sentence per state, the same on the list, the header and the tab title.
-function moodOf(c: Conversation, live?: ConversationLive | null): Mood {
+// `subs` are the session's sub-sessions where the caller has them: with the
+// turn over, one still at work (or a command the agent left running) is the
+// session's word, so it never reads Idle or Done while something runs.
+function moodOf(
+  c: Conversation,
+  live?: ConversationLive | null,
+  subs: Conversation[] = [],
+): Mood {
   const l = live ?? c.live;
   const status = l?.status || c.status;
   const pending = l?.pending ?? null;
@@ -332,6 +344,14 @@ function moodOf(c: Conversation, live?: ConversationLive | null): Mood {
       tone: "neutral",
       pip: "asleep",
       dot: "bg-muted-foreground/40",
+    };
+  const me = { ...c, live: l };
+  if (carriesOn(me, subs))
+    return {
+      word: carriedWord(carried(me, subs)),
+      tone: "run",
+      pip: "busy",
+      dot: "bg-primary",
     };
   // Nobody at it: the pull request opened from its branch says where the
   // work stands; without one, commits main lacks wait for the daemon to open
@@ -831,18 +851,14 @@ export function ChatPageClient() {
       {work ? (
         <WorkBox
           onCreated={(c) => open(c.id)}
-          busyElsewhere={
-            rows.filter((c) => (c.live?.status || c.status) === "running").length
-          }
+          busyElsewhere={rows.filter(atWork).length}
         />
       ) : (
         <NewConversation
           projects={projects.data}
           onCreated={(c) => open(c.id)}
           onTaskCreated={(t) => openTask(t)}
-          busyElsewhere={
-            rows.filter((c) => (c.live?.status || c.status) === "running").length
-          }
+          busyElsewhere={rows.filter(atWork).length}
         />
       )}
       <SessionInbox
@@ -1124,8 +1140,8 @@ function InboxRow({
   const task = e.kind === "task" ? e.task : null;
   const c = e.kind === "conversation" ? e.family.c : null;
   const subs = e.kind === "conversation" ? e.family.children : [];
-  const m = task ? taskMood(task) : moodOf(c!);
-  const state = task ? taskState(task) : sessionState(c!);
+  const m = task ? taskMood(task) : moodOf(c!, undefined, subs);
+  const state = task ? taskState(task) : sessionState(c!, subs);
   const project = task ? task.project : c!.project;
   const title = (task ? task.title || task.id : c!.title) || "Untitled";
   const at = task ? task.last_at || task.created_at : c!.last_at || c!.created_at;
@@ -1899,8 +1915,14 @@ function ConversationBody({
 }) {
   const c = d.conversation;
   const live = d.live;
-  const mood = moodOf(c, live);
+  const mood = moodOf(c, live, d.children);
   const running = live.status === "running";
+  // What goes on whatever the turn does: the commands the agent left
+  // running and the sub-sessions at work. With the turn over they are why
+  // the session is not idle, so the header spins and names them.
+  const me = { ...c, live };
+  const on = carried(me, d.children);
+  const carrying = carriesOn(me, d.children);
   const waiting = live.status === "waiting" && !!live.pending;
   // What waits behind the turn, less what the transcript already shows as
   // just sent.
@@ -2239,7 +2261,7 @@ function ConversationBody({
           <HiveMascot
             mood={mood.pip}
             size={36}
-            className={cn("shrink-0", running && "float")}
+            className={cn("shrink-0", (running || carrying) && "float")}
             title={mood.word}
           />
         </span>
@@ -2292,7 +2314,7 @@ function ConversationBody({
                 mood.tone === "wait" ? "text-you-ink" : TONE_TEXT[mood.tone],
               )}
             >
-              {running ? (
+              {running || carrying ? (
                 <LoaderCircleIcon className="size-3.5 animate-spin" />
               ) : (
                 <span
@@ -2652,6 +2674,22 @@ function ConversationBody({
         ) : null}
       </div>
 
+      {/* On a phone what still runs is docked with the box, in view over the transcript. */}
+      <div className={cn("grid min-w-0 shrink-0 gap-3 max-lg:gap-2", PHONE_DOCK)}>
+      <StillRunning
+        on={on}
+        subs={on.subs.map((k) => ({
+          id: k.id,
+          title: k.title,
+          word: moodOf(k).word,
+          since:
+            (k.live?.status || k.status) === "running"
+              ? k.live?.turn_started_at || ""
+              : "",
+        }))}
+        over={!turnOpen(live.status)}
+        plain={plain}
+      />
       <Composer
         conversation={c}
         live={live}
@@ -2670,6 +2708,7 @@ function ConversationBody({
           apply(r, sent);
         }}
       />
+      </div>
     </section>
   );
 
@@ -3729,7 +3768,7 @@ function Composer({
   const uploading = busy.startsWith("upload");
   return (
     <form
-      className={cn("grid min-w-0 shrink-0 gap-1.5", PHONE_DOCK)}
+      className="grid min-w-0 gap-1.5"
       onSubmit={(e) => {
         e.preventDefault();
         void send();
@@ -4096,7 +4135,7 @@ function SubConversations({
                       "live-dot size-1.5 shrink-0 rounded-full",
                       km.dot,
                     )}
-                    data-live={(k.live?.status || k.status) === "running"}
+                    data-live={sessionState(k) === "working"}
                     aria-hidden
                   />
                   <span className="min-w-0 flex-1 truncate text-foreground">

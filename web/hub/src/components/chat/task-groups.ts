@@ -288,7 +288,8 @@ export interface Grouped {
   status: string;
   parent?: string;
   created_at?: string;
-  live?: { status: string } | null;
+  // `background`: the commands its agent left running (session-state.ts).
+  live?: { status: string; background?: unknown[] | null } | null;
   // The hub's answer (GET /chat): commits on the branch that main lacks.
   waiting_to_land?: boolean;
   // The pull request opened for the conversation or from its branch (GET /chat).
@@ -301,6 +302,10 @@ export function groupOf(c: Grouped): ListGroup {
   if (pr === "needs_review") return pr;
   if (status === "running" || status === "waiting") return "working";
   if (status === "archived") return "archived";
+  // Its turn is over and a command it started still runs: not finished,
+  // whatever its row says, so it stays out of the folded Done section.
+  const left = c.live?.background;
+  if (Array.isArray(left) && left.length) return "working";
   if (pr) return pr;
   if (c.waiting_to_land && !c.pr) return "review";
   if (status === "closed") return "finished";

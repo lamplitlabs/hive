@@ -1992,6 +1992,7 @@ mod tests {
         );
         assert_eq!(shown["messages"][3]["extra"]["steered"], true);
         assert_eq!(shown["live"]["steered"], json!([]));
+        assert_eq!(shown["live"]["background"], json!([]));
         // Idle, a steer is a message of its own.
         let (code, _, raw) = call(
             &h,

@@ -21,7 +21,7 @@
 //! answer outright. Files for the owner's eyes go in `$HIVE_ARTIFACTS`,
 //! which the hub serves beside the conversation.
 use crate::access::{AccessReply, AccessRequest, AccessTools, Opens, Probe, What};
-use crate::background::{Managed, fmt_dur};
+use crate::background::{Managed, ProcView, Running, fmt_dur};
 use crate::commands::{PrepareOpts, Prepared, add_agent_flags, prepare_agent_with};
 use crate::computer::ComputerDesk;
 use crate::harness::{
@@ -462,6 +462,13 @@ pub struct Live {
     pub version: u64,
     /// The harness session the live steps belong to.
     pub session_id: String,
+    /// The background commands still running, oldest first: the ones the
+    /// agent holds (`bash` with `background: true`) and the ones it handed
+    /// over with `process notify` (`kept`). They run on between turns, so
+    /// an idle session can have some. A command that has ended is not
+    /// listed, also before anyone has read its exit; its ending does not
+    /// move `version`.
+    pub background: Vec<Running>,
 }
 
 /// One file in the artifacts folder.
@@ -667,6 +674,11 @@ struct LiveState {
     /// pushed here reaches the agent before its next model call. None
     /// between turns.
     steer: Option<SteerSlot>,
+    /// The background processes of the agent's session
+    /// ([`Agent::proc_view`]), for [`Live::background`]. Left set between
+    /// turns: the agent keeps its processes then, and the end of its
+    /// session empties the view by itself.
+    procs: Option<ProcView>,
     /// What the owner (or, for a sub-session, the session that started
     /// it) steered into the running turn, in order, as shown;
     /// the last `slot.len()` of them still wait for the agent's next step.
@@ -715,6 +727,7 @@ impl Shared {
                 answer: None,
                 queued: VecDeque::new(),
                 steer: None,
+                procs: None,
                 steered: Vec::new(),
                 unsent: Vec::new(),
                 finish: None,
@@ -777,6 +790,13 @@ impl Shared {
             lockdown: st.lockdown,
             version: st.version,
             session_id: st.session_id.clone(),
+            // The agent's own; the kept ones are the runtime's to add
+            // ([`Runtime::live`]).
+            background: st
+                .procs
+                .as_ref()
+                .map(|p| p.running(false))
+                .unwrap_or_default(),
         }
     }
 
@@ -1515,6 +1535,11 @@ pub struct Runtime {
     /// wakes the conversation with the exit and the last output of each
     /// when it ends ([`Runtime::keep`]).
     kept: Mutex<Kept>,
+    /// The kept processes as the live state names them. Apart from
+    /// `kept` on purpose: the watcher holds that lock while it reads an
+    /// exit, which can take seconds, and the live state is read for every
+    /// row of the hub's list.
+    kept_view: ProcView,
     /// Whether a transcript row the store refused to save was said
     /// already: the first failure is reported, later ones stay quiet so a
     /// broken store does not flood the log or the status line.
@@ -1561,6 +1586,7 @@ impl Runtime {
             started: Mutex::new(None),
             manager,
             kept: Mutex::new(Kept::default()),
+            kept_view: ProcView::default(),
             save_failed: AtomicBool::new(false),
             save_failure: Mutex::new(None),
             status_warned: Mutex::new(BTreeSet::new()),
@@ -1670,6 +1696,7 @@ impl Runtime {
             ),
             &json!({"kept": {"id": proc.id, "command": proc.command, "pid": proc.pid()}}),
         );
+        self.kept_view.push(proc.entry());
         let spawn = {
             let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
             kept.list.push(proc);
@@ -1710,6 +1737,7 @@ impl Runtime {
                 done
             };
             for mut m in ended {
+                self.kept_view.remove(&m.id, m.pid());
                 let _ = m.take_output();
                 self.wake_for(&mut m);
             }
@@ -1771,6 +1799,7 @@ impl Runtime {
         };
         for mut m in list {
             let was_running = m.stop();
+            self.kept_view.remove(&m.id, m.pid());
             let exit = m.exit();
             let why = if shutdown {
                 "Hive stopped it to go down"
@@ -1818,8 +1847,24 @@ impl Runtime {
             .len()
     }
 
+    /// The live state. It names the background commands still running
+    /// from the two views alone, never through the agent, `started` or
+    /// `kept`: each of those can be held for seconds or for a whole turn,
+    /// and the hub asks for every row of its list.
     pub fn live(&self) -> Live {
-        self.shared.snapshot()
+        let mut live = self.shared.snapshot();
+        live.background.extend(self.kept_view.running(true));
+        // Oldest first; within one second by the number in the id, which
+        // the length gives (`bg-2` before `bg-10`).
+        live.background.sort_by(|a, b| {
+            (&a.started_at, a.id.len(), &a.id, a.pid).cmp(&(
+                &b.started_at,
+                b.id.len(),
+                &b.id,
+                b.pid,
+            ))
+        });
+        live
     }
 
     /// Queues a message and makes sure a worker is running it. The owner's
@@ -2099,7 +2144,10 @@ impl Runtime {
             None => message,
         };
         let cancel = CancelToken::new();
-        let steer = agent.lock().unwrap_or_else(|e| e.into_inner()).steer_slot();
+        let (steer, procs) = {
+            let agent = agent.lock().unwrap_or_else(|e| e.into_inner());
+            (agent.steer_slot(), agent.proc_view())
+        };
         {
             let mut st = self.shared.lock();
             st.status = Status::Running;
@@ -2107,6 +2155,7 @@ impl Runtime {
             st.stream.clear();
             st.cancel = Some(cancel.clone());
             st.steer = Some(steer.clone());
+            st.procs = Some(procs);
             st.steered.clear();
             st.turn_from = st.last_step;
             st.turn_started_at = now();
@@ -7015,6 +7064,143 @@ done
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// The live state names the background commands still running: an
+    /// idle session shows the one its agent left running, with the
+    /// agent's sentence about it, and the command leaves the list when it
+    /// ends although nobody reads its exit.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_lists_its_running_background_commands() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let flag = home.path().join("go");
+        let command = format!("while [ ! -e '{}' ]; do sleep 0.1; done", flag.display());
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "bash", "args": {"command": command, "background": true, "wait": 0, "description": "Start the server"}},
+                {"content": "The server is up."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("", "", true, "start the server", "owner")
+            .expect("create");
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(row.turns, 1);
+        let rows = s.chat_messages(&row.id, 0).unwrap().len();
+        let live = m.live(&row);
+        assert_eq!(live.status, "idle", "the turn is over");
+        assert_eq!(live.background.len(), 1, "{:?}", live.background);
+        let bg = &live.background[0];
+        assert_eq!(bg.id, "bg-1");
+        assert_eq!(bg.title, "Start the server");
+        assert_eq!(bg.command, command);
+        assert!(!bg.kept, "the agent still holds it");
+        assert!(bg.pid > 0, "{bg:?}");
+        assert_eq!(unsafe { libc::kill(bg.pid, 0) }, 0, "it is alive");
+        // Wall clock, UTC, to the second: 2026-12-09T06:20:11Z.
+        assert_eq!(bg.started_at.len(), 20, "{}", bg.started_at);
+        assert!(bg.started_at.ends_with('Z'), "{}", bg.started_at);
+        assert!(bg.started_at <= now(), "{}", bg.started_at);
+        // What the hub sends, field for field.
+        assert_eq!(
+            serde_json::to_value(&live).unwrap()["background"],
+            json!([{
+                "id": "bg-1",
+                "title": "Start the server",
+                "command": command,
+                "pid": bg.pid,
+                "started_at": bg.started_at,
+                "kept": false,
+            }])
+        );
+        // It ends. No turn runs and nobody asks the process for its exit:
+        // the list empties all the same.
+        std::fs::write(&flag, "").unwrap();
+        let mut left = live.background.clone();
+        for _ in 0..200 {
+            left = m.live(&row).background;
+            if left.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(left, [], "an ended command is not listed");
+        let row = m.row(&row.id).expect("row");
+        assert_eq!(row.turns, 1, "its end starts no turn");
+        assert_eq!(m.live(&row).status, "idle");
+        assert_eq!(s.chat_messages(&row.id, 0).unwrap().len(), rows);
+        m.archive(&row.id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The list tells the truth about a finished session too. The owner's
+    /// Finish leaves the agent's session open, so a command it left
+    /// running is named for as long as it lives; putting the session away
+    /// ends the session, and with it the command and its line.
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_session_lists_only_what_still_runs() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "bash", "args": {"command": "sleep 300", "background": true, "wait": 0}},
+                {"content": "The server is up."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("", "", true, "start the server", "owner")
+            .expect("create");
+        let row = wait_idle(&m, &row.id);
+        let live = m.live(&row);
+        assert_eq!(live.background.len(), 1, "{:?}", live.background);
+        assert_eq!(live.background[0].title, "", "the call gave no description");
+        let pid = live.background[0].pid;
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
+        m.close(&row.id).expect("close");
+        let row = m.row(&row.id).expect("row");
+        let live = m.live(&row);
+        assert_eq!(live.status, "closed");
+        assert!(
+            alive(),
+            "a finish leaves the session, and its command, as it is"
+        );
+        let listed: Vec<i32> = live.background.iter().map(|r| r.pid).collect();
+        assert_eq!(listed, [pid], "what still runs is still named");
+        // Putting it away takes the runtime out of the manager; hold it
+        // to read its own state afterwards.
+        let rt = m.running(&row.id).expect("the session's runtime");
+        m.archive(&row.id).expect("archive");
+        for _ in 0..200 {
+            if !alive() && rt.live().background.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(!alive(), "the session's end stops the command");
+        assert_eq!(rt.live().background, [], "and nothing is listed");
+        let row = m.row(&row.id).expect("row");
+        assert_eq!(
+            m.live(&row).background,
+            [],
+            "nor by a row without a runtime"
+        );
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
     // Watches a kept process by pid (libc::kill(pid, 0)): unix only for now.
     #[cfg(unix)]
     #[test]
@@ -7057,6 +7243,14 @@ done
         assert_eq!(msgs[1].extra["kept"]["id"], "bg-1");
         let pid = msgs[1].extra["kept"]["pid"].as_i64().expect("pid") as i32;
         assert!(pid > 0);
+        // The idle session names it as running, kept by the conversation
+        // and no longer the agent's.
+        let live = m.live(&row);
+        assert_eq!(live.status, "idle");
+        assert_eq!(live.background.len(), 1, "{:?}", live.background);
+        assert_eq!(live.background[0].id, "bg-1");
+        assert_eq!(live.background[0].pid, pid);
+        assert!(live.background[0].kept, "{:?}", live.background);
         let (_, steps) = s.harness_session(&row.session_id).unwrap();
         let notify = steps
             .iter()
@@ -7107,6 +7301,7 @@ done
         assert_eq!(msgs[3].extra["process"]["exit"], 7);
         assert_eq!(msgs[3].extra["process"]["tail"], "soak finished");
         assert_eq!(msgs[4].content, "The soak ended, exit 7 as expected.");
+        assert_eq!(m.live(&row).background, [], "it ended: nothing runs");
         // The agent read the wake with the tail and the hand-off reminder.
         let traj = read_trajectory(&home.path().display().to_string(), &row.session_id)
             .expect("trajectory");
@@ -10085,6 +10280,17 @@ done
             })
             .expect("the background process's pid");
         assert_eq!(unsafe { libc::kill(bg, 0) }, 0, "alive while the turn runs");
+        // The live state names it while the turn has the agent locked.
+        // The stop takes the runtime out of the manager, so hold it to
+        // read its state afterwards.
+        let rt = m.running(&cid).expect("the sub-session's runtime");
+        let listed = rt.live().background;
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(
+            (listed[0].id.as_str(), listed[0].pid, listed[0].kept),
+            ("bg-1", bg, false)
+        );
+        assert_eq!(listed[0].title, "Start the server");
         assert!(m.send_from_parent(&cid, &pid, "Hurry up.").expect("send"));
         assert!(m.stop_child(&cid, "someone-else").is_err());
         let said = m.stop_child(&cid, &pid).expect("stop");
@@ -10105,6 +10311,16 @@ done
             0,
             "the background sleep is gone"
         );
+        // A closed session lists nothing: its end stopped the command.
+        let mut left = rt.live().background;
+        for _ in 0..200 {
+            if left.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+            left = rt.live().background;
+        }
+        assert_eq!(left, [], "nothing runs in a stopped sub-session");
         let msgs = s.chat_messages(&cid, 0).unwrap();
         let contents: Vec<&str> = msgs.iter().map(|x| x.content.as_str()).collect();
         assert_eq!(

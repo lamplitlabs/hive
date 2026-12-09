@@ -5,15 +5,16 @@
 // node --test imports it directly; the components map the names returned
 // here to lucide icons.
 
-import type { HarnessStep } from "@/lib/api";
+import type { HarnessStep, RunningCommand } from "@/lib/api";
 
 // ----- the list -------------------------------------------------------------
 
-// A row's state: working (the spinner), asks (a marigold dot - the agent
-// waits on you, or its pull request does), stopped (a marigold pause - Hive
-// stopped its turn to restart and nothing carried it on, so it waits for a
-// message), done (a tick), open (the quiet speech bubble). Status by icon and
-// word, never colour alone.
+// A row's state: working (the spinner - its turn runs, or the turn is over
+// and a command or a sub-session it started still runs), asks (a marigold
+// dot - the agent waits on you, or its pull request does), stopped (a
+// marigold pause - Hive stopped its turn to restart and nothing carried it
+// on, so it waits for a message), done (a tick), open (the quiet speech
+// bubble). Status by icon and word, never colour alone.
 export type SessionState = "working" | "asks" | "stopped" | "done" | "open";
 
 // The row note Hive leaves on a conversation whose turn it stopped itself
@@ -24,7 +25,7 @@ export const RESTART_NOTE = "Hive restarted during the last turn";
 export interface SessionLike {
   status: string;
   note?: string;
-  live?: { status: string } | null;
+  live?: { status: string; background?: RunningCommand[] | null } | null;
   pr?: { state: string } | null;
 }
 
@@ -32,7 +33,8 @@ export interface SessionLike {
 // PR_NEEDS_OWNER), spelled out here so this file imports nothing at runtime.
 const PR_ASKS = new Set(["needs_owner", "review_failed", "held_for_owner"]);
 
-export function sessionState(c: SessionLike): SessionState {
+// The state by the session's own turn alone, whatever it left running.
+function turnState(c: SessionLike): SessionState {
   const status = c.live?.status || c.status;
   if (c.pr && PR_ASKS.has(c.pr.state)) return "asks";
   if (status === "waiting") return "asks";
@@ -42,12 +44,121 @@ export function sessionState(c: SessionLike): SessionState {
   return "open";
 }
 
+// `subs` are the session's sub-sessions where the caller has them (a list
+// row, the session's page). A session whose turn is over is still working
+// while a command its agent left running, or a sub-session, goes on.
+export function sessionState(c: SessionLike, subs: SessionLike[] = []): SessionState {
+  return carriesOn(c, subs) ? "working" : turnState(c);
+}
+
+// ----- what carries on after the turn ----------------------------------------
+
+// A session's turn can be over while work it started goes on: a command its
+// agent left running in the background (`live.background`), or a
+// sub-session still at it. Such a session is neither idle nor done, and
+// the list, the session's header and the card above its message box say so.
+export interface Carried<T> {
+  commands: RunningCommand[];
+  subs: T[];
+}
+
+// The commands a session's agent left running. An older hub's live state
+// has no list.
+export function backgroundOf(live: { background?: RunningCommand[] | null } | null | undefined): RunningCommand[] {
+  const list = live?.background;
+  return Array.isArray(list) ? list : [];
+}
+
+// Everything a session still has running, whatever its own turn does: its
+// commands and the sub-sessions at work (their turn runs, or it is over and
+// a command of theirs still runs). A sub-session that asks you or was
+// stopped by a restart is your turn and is said as that, not here. An
+// archived session was put away with all it ran.
+export function carried<T extends SessionLike>(c: SessionLike, subs: T[] = []): Carried<T> {
+  if ((c.live?.status || c.status) === "archived") return { commands: [], subs: [] };
+  return { commands: backgroundOf(c.live), subs: subs.filter((k) => sessionState(k) === "working") };
+}
+
+// Whether that is what the session is known by: its own turn is over
+// (idle, ended or finished) and nothing waits on you. While a turn runs the
+// session is working anyway; a question, a pull request that needs you and
+// a stop by a restart come first.
+export function carriesOn(c: SessionLike, subs: SessionLike[] = []): boolean {
+  const status = c.live?.status || c.status;
+  if (c.pr && PR_ASKS.has(c.pr.state)) return false;
+  if (status === "waiting" || status === "running") return false;
+  if (status === "idle" && c.note === RESTART_NOTE) return false;
+  const on = carried(c, subs);
+  return on.commands.length + on.subs.length > 0;
+}
+
+// Whether a session has anything of its own running: its turn, or a command
+// its agent left running. What "2 other sessions are working right now"
+// counts, each session once (a sub-session is a row of its own there).
+export function atWork(c: SessionLike): boolean {
+  return (c.live?.status || c.status) === "running" || carried(c).commands.length > 0;
+}
+
+const count = (n: number, word: string) => n + " " + word + (n === 1 ? "" : "s");
+
+// The word a session carries while its turn is over and something still
+// runs: "2 commands running", "1 sub-session working", "2 commands, 1
+// sub-session". Empty when nothing runs.
+export function carriedWord(on: { commands: unknown[]; subs: unknown[] }): string {
+  const c = on.commands.length;
+  const k = on.subs.length;
+  if (c && k) return count(c, "command") + ", " + count(k, "sub-session");
+  if (c) return count(c, "command") + " running";
+  if (k) return count(k, "sub-session") + " working";
+  return "";
+}
+
+// The card's heading. `over` says the session's own turn has ended, which
+// is when the card is news: "2 commands still running".
+export function carriedHeading(on: { commands: unknown[]; subs: unknown[] }, over: boolean): string {
+  const c = on.commands.length;
+  const k = on.subs.length;
+  const still = over ? "still " : "";
+  if (c && k) return count(c, "command") + " and " + count(k, "sub-session") + " " + still + "at work";
+  if (c) return count(c, "command") + " " + still + "running";
+  if (k) return count(k, "sub-session") + " " + still + "working";
+  return "";
+}
+
+// Under the heading once the turn is over: why the session is not done.
+export function carriedLine(on: { commands: unknown[]; subs: unknown[] }): string {
+  return "The turn is over; " + (on.commands.length + on.subs.length === 1 ? "this carries on." : "these carry on.");
+}
+
+// What becomes of a command. One handed over (`process notify`) outlives
+// the turn and wakes the agent with its result; one the agent still holds
+// runs until the agent stops it, and ends with the agent's session, which
+// Hive lets go once it has sat idle (the setting chat.idle_release_minutes).
+export const KEPT_HINT = "The agent carries on when it ends";
+export const HELD_HINT = "Ends when Hive lets the idle agent go";
+
+export function commandHint(p: { kept: boolean }): string {
+  return p.kept ? KEPT_HINT : HELD_HINT;
+}
+
+// What a command is called: the agent's sentence about it, or the command
+// itself when it gave none. `plain` is a Work session read in everyday
+// words (work-steps.ts), which shows no command line anywhere: there an
+// unnamed command is "A step on this computer".
+export const PLAIN_COMMAND = "A step on this computer";
+
+export function commandName(p: { title: string; command: string }, plain = false): string {
+  return p.title.trim() || (plain ? PLAIN_COMMAND : p.command.trim());
+}
+
 // The sub-sessions a finished session leaves behind: still working, waiting
 // on you, or stopped by a restart with nothing carrying them on. A quiet
-// (open) or finished one is not counted.
+// (open) or finished one is not counted, also while a command it left
+// running goes on: its turn is over and its report came back, so its work
+// is not missing from anything (the card above the message box names it).
 export function unfinished<T extends SessionLike>(subs: T[]): T[] {
   return subs.filter((k) => {
-    const s = sessionState(k);
+    const s = turnState(k);
     return s === "working" || s === "asks" || s === "stopped";
   });
 }

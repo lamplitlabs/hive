@@ -1,7 +1,8 @@
 use crate::agents::{AgentDef, describe_for_tool, model_allowed, withheld_tools};
 use crate::background::{
     BACKGROUND_LIMIT, BACKGROUND_WAIT_DEFAULT, BACKGROUND_WAIT_LIMIT, Managed, PROCESS_TOOL,
-    PROCESS_WAIT_DEFAULT, Process, ProcessAction, Procs, dropped_marker, fmt_dur, process_tool,
+    PROCESS_WAIT_DEFAULT, ProcView, Process, ProcessAction, Procs, dropped_marker, fmt_dur,
+    process_tool,
 };
 use crate::compact::{
     COMPACT_KEEP_RECENT, COMPACT_MARKER, COMPACT_MIN_GAP_CALLS, DEFAULT_COMPACT_AT,
@@ -2387,6 +2388,13 @@ impl Agent {
     /// the agent is locked while a turn runs.
     pub fn steer_slot(&self) -> SteerSlot {
         self.steer.clone()
+    }
+
+    /// The background processes of this run as someone outside it reads
+    /// them: the commands still running, for the session's live state.
+    /// Take it before the turn; the agent is locked while a turn runs.
+    pub fn proc_view(&self) -> ProcView {
+        self.procs.view()
     }
 
     /// Hands the steering messages waiting in the slot to the model: user
@@ -5718,7 +5726,7 @@ impl Agent {
             );
         }
         if let Some(wait) = background {
-            let obs = self.start_background(cancel, command, wait);
+            let obs = self.start_background(cancel, command, wait, title);
             self.emit_observation(&format!("{command} &"), &obs);
             return (
                 format_observation(&obs, self.cfg.output_limit),
@@ -5795,11 +5803,14 @@ impl Agent {
     /// Starts `command` in the background and gives it `wait` to end on
     /// its own: a command that does comes back whole, like a foreground
     /// one; the rest stays running under an id the `process` tool takes.
+    /// `title` is the agent's own sentence about it, shown with the
+    /// command wherever the running ones are listed.
     fn start_background(
         &mut self,
         cancel: &CancelToken,
         command: &str,
         wait: Duration,
+        title: &str,
     ) -> Observation {
         let start = Instant::now();
         let running = self.procs.running();
@@ -5825,7 +5836,7 @@ impl Agent {
                 };
             }
         };
-        let id = self.procs.add(command, proc);
+        let id = self.procs.add(command, title, proc);
         let wait = wait.min(self.step_cap());
         let m = self.procs.get(&id).expect("just added");
         let ended = m.wait(cancel, wait);
