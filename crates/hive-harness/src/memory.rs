@@ -27,11 +27,19 @@ pub const MEMORY_TEXT_LIMIT: usize = 600;
 pub const USER_FILE: &str = "user.md";
 /// The directory under the Hive home.
 pub const MEMORY_DIR: &str = "memory";
+/// The key of the file every Work session reads
+/// (`~/.hive/memory/work-sessions.md`): what the owner's desk work taught
+/// about them and how they like it done. Not plain `work`: a project can
+/// be called that, and its memory is a file of the same folder.
+pub const WORK_KEY: &str = "work-sessions";
 
-/// Whom a memory is for: this project, or the user in every project.
+/// Whom a memory is for: this project, every Work session of the user
+/// (a Work session's shelf, [`Memory::for_work`]), or the user in every
+/// project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Project,
+    Work,
     User,
 }
 
@@ -39,6 +47,7 @@ impl Scope {
     pub fn parse(s: &str) -> Result<Scope, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "" | "project" | "repo" | "repository" => Ok(Scope::Project),
+            "work" => Ok(Scope::Work),
             "user" | "global" | "me" => Ok(Scope::User),
             other => Err(format!("scope {other:?} is not project or user")),
         }
@@ -47,16 +56,21 @@ impl Scope {
     pub fn as_str(self) -> &'static str {
         match self {
             Scope::Project => "project",
+            Scope::Work => "work",
             Scope::User => "user",
         }
     }
 }
 
-/// The two memory files of one run.
+/// The memory files of one run: the project's and the user's, and for a
+/// Work session ([`Memory::for_work`]) the one every Work session shares
+/// between them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     dir: PathBuf,
     key: String,
+    /// A Work session's memory: [`Scope::Work`] is one of its shelves.
+    work: bool,
 }
 
 /// What `remember` and `forget` did, for the observation and the step.
@@ -73,6 +87,28 @@ impl Memory {
         Memory {
             dir: Path::new(home).join(MEMORY_DIR),
             key: key.to_string(),
+            work: false,
+        }
+    }
+
+    /// Memory under `home` for a Work session - desk work on the owner's
+    /// files. `work_project` is the id of the Work project the session
+    /// belongs to (`WP-001`), or empty for none. Three shelves, read in
+    /// this order: the project's own file ([`Scope::Project`], only with a
+    /// project), the file every Work session shares ([`Scope::Work`],
+    /// [`WORK_KEY`]) and the user's ([`Scope::User`]). Without a project
+    /// `project` means the shared Work file, so the default scope always
+    /// has a place.
+    pub fn for_work(home: &str, work_project: &str) -> Memory {
+        let work_project = work_project.trim();
+        Memory {
+            dir: Path::new(home).join(MEMORY_DIR),
+            key: if work_project.is_empty() {
+                WORK_KEY.to_string()
+            } else {
+                hive_store::work_project_memory_key(work_project)
+            },
+            work: true,
         }
     }
 
@@ -80,11 +116,62 @@ impl Memory {
         &self.key
     }
 
+    /// True for a Work session's memory ([`Memory::for_work`]).
+    pub fn is_work(&self) -> bool {
+        self.work
+    }
+
+    /// True for a Work session's memory that has a project's shelf.
+    fn in_work_project(&self) -> bool {
+        self.work && self.key != WORK_KEY
+    }
+
+    /// The shelves this memory reads, in reading order: the narrowest
+    /// first.
+    pub fn scopes(&self) -> Vec<Scope> {
+        match (self.work, self.in_work_project()) {
+            (false, _) => vec![Scope::Project, Scope::User],
+            (true, true) => vec![Scope::Project, Scope::Work, Scope::User],
+            (true, false) => vec![Scope::Work, Scope::User],
+        }
+    }
+
+    /// The shelf a scope names here: a Work session in no project keeps
+    /// what is meant for "the project" on the shared Work shelf. Refused:
+    /// the Work shelf outside a Work session.
+    pub fn shelf(&self, scope: Scope) -> Result<Scope, String> {
+        match scope {
+            Scope::Work if !self.work => Err(
+                "memory: scope work is the shelf of Work sessions; use project or user here"
+                    .to_string(),
+            ),
+            Scope::Project if self.work && !self.in_work_project() => Ok(Scope::Work),
+            other => Ok(other),
+        }
+    }
+
+    /// The key of the file a scope is kept in (its name without `.md`).
+    pub fn key_of(&self, scope: Scope) -> String {
+        match scope {
+            Scope::Project => self.key.clone(),
+            Scope::Work => WORK_KEY.to_string(),
+            Scope::User => USER_FILE.trim_end_matches(".md").to_string(),
+        }
+    }
+
     /// The file of one scope.
     pub fn path(&self, scope: Scope) -> PathBuf {
+        self.dir.join(format!("{}.md", self.key_of(scope)))
+    }
+
+    /// Whom a shelf is for, in a sentence: "the project", "the user", and
+    /// in a Work session "this Work project" and "every Work session".
+    pub fn whom(&self, scope: Scope) -> &'static str {
         match scope {
-            Scope::Project => self.dir.join(format!("{}.md", self.key)),
-            Scope::User => self.dir.join(USER_FILE),
+            Scope::Project if self.work => "this Work project",
+            Scope::Project => "the project",
+            Scope::Work => "every Work session",
+            Scope::User => "the user",
         }
     }
 
@@ -108,6 +195,7 @@ impl Memory {
     /// Adds one memory to a scope's file (created with a heading when new).
     /// The same text twice is kept once.
     pub fn remember(&self, scope: Scope, text: &str) -> Result<Change, String> {
+        let scope = self.shelf(scope)?;
         let text = one_line(text);
         if text.is_empty() {
             return Err("memory: nothing to remember; give text".into());
@@ -140,7 +228,13 @@ impl Memory {
             .map_err(|e| format!("memory: {}: {e}", self.dir.display()))?;
         let mut out = if existing.is_empty() {
             match scope {
+                // The same heading whichever way the shared Work file is
+                // reached: a Work session's shelf, or the hub by its key.
+                Scope::Project if self.key == WORK_KEY => {
+                    "# Memory for every Work session\n\n".to_string()
+                }
                 Scope::Project => format!("# Memory for {}\n\n", self.key),
+                Scope::Work => "# Memory for every Work session\n\n".to_string(),
                 Scope::User => "# Memory for every project\n\n".to_string(),
             }
         } else if existing.ends_with('\n') {
@@ -166,8 +260,8 @@ impl Memory {
             return Err("memory: nothing to forget; give part of the memory's text".into());
         }
         let scopes: Vec<Scope> = match scope {
-            Some(s) => vec![s],
-            None => vec![Scope::Project, Scope::User],
+            Some(s) => vec![self.shelf(s)?],
+            None => self.scopes(),
         };
         let lower = needle.to_lowercase();
         let mut hits: Vec<(Scope, String)> = Vec::new();
@@ -218,6 +312,7 @@ impl Memory {
 
     /// Empties one scope's file.
     pub fn clear(&self, scope: Scope) -> Result<usize, String> {
+        let scope = self.shelf(scope)?;
         let n = self.entries(scope).len();
         let path = self.path(scope);
         if path.exists() {
@@ -226,10 +321,10 @@ impl Memory {
         Ok(n)
     }
 
-    /// Both files for people and the model: path, count and entries.
+    /// Every file for people and the model: path, count and entries.
     pub fn list(&self) -> String {
         let mut out = Vec::new();
-        for scope in [Scope::Project, Scope::User] {
+        for scope in self.scopes() {
             let entries = self.entries(scope);
             out.push(format!(
                 "{} memory ({}): {}",
@@ -248,13 +343,51 @@ impl Memory {
 
     /// One line for `/env`.
     pub fn describe(&self) -> String {
-        let p = self.entries(Scope::Project).len();
-        let u = self.entries(Scope::User).len();
-        format!(
-            "memory: {p} for the project ({}), {u} for the user ({})",
-            self.shown_path(Scope::Project),
-            self.shown_path(Scope::User)
-        )
+        let shelves: Vec<String> = self
+            .scopes()
+            .into_iter()
+            .map(|scope| {
+                format!(
+                    "{} for {} ({})",
+                    self.entries(scope).len(),
+                    self.whom(scope),
+                    self.shown_path(scope)
+                )
+            })
+            .collect();
+        format!("memory: {}", shelves.join(", "))
+    }
+
+    /// The `memory` tool as this memory offers it: a Work session's names
+    /// its three shelves in words for desk work.
+    pub fn tool(&self) -> Tool {
+        if !self.work {
+            return memory_tool();
+        }
+        let (project, enumerated, scope_words): (&str, Value, &str) = if self.in_work_project() {
+            (
+                "It is read at the start of every later session of this Work project (scope project, the default: the project's files, names, decisions and conventions), of every Work session of this person (scope work: how they like their work done, whatever the project), or of every session, Code ones too (scope user).",
+                json!(["project", "work", "user"]),
+                "project (default): this Work project, shared by all its sessions; work: every Work session of this person; user: every session, Code ones too.",
+            )
+        } else {
+            (
+                "This session is in no Work project, so it is read at the start of every later Work session of this person (scope work, also what project means here: how they like their work done) or of every session, Code ones too (scope user).",
+                json!(["project", "work", "user"]),
+                "work (default; project means the same here, the session being in no Work project): every Work session of this person; user: every session, Code ones too.",
+            )
+        };
+        Tool {
+            name: MEMORY_TOOL.to_string(),
+            description: format!(
+                "Remember something for later sessions: how the person names their files, which figures and formats they use, who is who, a decision and its reason, where things are kept - one short fact per call, under {MEMORY_TEXT_LIMIT} characters, that will still hold in months. {project} Do not store passwords, keys or account numbers, what was just done, or what the files themselves say. forget removes a memory that no longer holds (give enough of its text to match one); list shows everything remembered."
+            ),
+            parameters: json!({"type":"object","properties":{
+                "action":{"type":"string","enum":["remember","forget","list"],"description":"remember adds text; forget removes the one memory containing text; list shows all."},
+                "text":{"type":"string","description":"The fact to remember, or part of the memory to forget."},
+                "scope":{"type":"string","enum":enumerated,"description":scope_words}
+            },"required":["action"]}),
+        }
     }
 
     /// What the system prompt carries: each file's entries, cut at
@@ -263,7 +396,7 @@ impl Memory {
     pub fn prompt_section(&self) -> (String, Vec<String>) {
         let mut out = String::new();
         let mut files = Vec::new();
-        for scope in [Scope::Project, Scope::User] {
+        for scope in self.scopes() {
             let entries = self.entries(scope);
             if entries.is_empty() {
                 continue;
@@ -712,6 +845,182 @@ mod tests {
             MemoryAction::parse("[]")
                 .unwrap_err()
                 .contains("JSON object")
+        );
+    }
+
+    /// A Work session's memory has three shelves, read narrowest first:
+    /// its Work project's, the one every Work session shares, the user's.
+    /// Without a project the default scope lands on the shared shelf.
+    #[test]
+    fn a_work_sessions_memory_has_a_shelf_for_the_project_and_one_for_all_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let m = Memory::for_work(home, " WP-001 ");
+        assert!(m.is_work());
+        assert_eq!(m.key(), "work-project-wp-001");
+        assert_eq!(m.scopes(), [Scope::Project, Scope::Work, Scope::User]);
+        assert!(
+            m.path(Scope::Project)
+                .ends_with("memory/work-project-wp-001.md")
+        );
+        assert!(m.path(Scope::Work).ends_with("memory/work-sessions.md"));
+        assert!(m.path(Scope::User).ends_with("memory/user.md"));
+        assert_eq!(
+            [
+                m.key_of(Scope::Project),
+                m.key_of(Scope::Work),
+                m.key_of(Scope::User)
+            ],
+            ["work-project-wp-001", "work-sessions", "user"]
+        );
+
+        let c = m
+            .remember(Scope::Project, "the ledger is ledger.xlsx")
+            .unwrap();
+        assert_eq!((c.scope, c.count), (Scope::Project, 1));
+        let c = m.remember(Scope::Work, "totals in euros").unwrap();
+        assert_eq!((c.scope, c.count), (Scope::Work, 1));
+        m.remember(Scope::User, "prefers short replies").unwrap();
+        assert!(
+            fs::read_to_string(m.path(Scope::Work))
+                .unwrap()
+                .starts_with("# Memory for every Work session\n\n- ["),
+        );
+        // The prompt reads the three in that order, each under its name.
+        let (text, files) = m.prompt_section();
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {text}"))
+        };
+        assert!(
+            at("--- project memory (") < at("the ledger is ledger.xlsx")
+                && at("the ledger is ledger.xlsx") < at("--- work memory (")
+                && at("--- work memory (") < at("totals in euros")
+                && at("totals in euros") < at("--- user memory (")
+                && at("--- user memory (") < at("prefers short replies"),
+            "{text}"
+        );
+        assert_eq!(files.len(), 3);
+        let list = m.list();
+        assert!(
+            list.contains("project memory (") && list.contains("work memory ("),
+            "{list}"
+        );
+        assert!(
+            m.describe().contains("1 for this Work project (")
+                && m.describe().contains("1 for every Work session (")
+                && m.describe().contains("1 for the user ("),
+            "{}",
+            m.describe()
+        );
+        // Forget without a scope looks on all three; clear takes a shelf.
+        let c = m.forget(None, "euros").unwrap();
+        assert_eq!((c.scope, c.count), (Scope::Work, 0));
+        assert_eq!(m.clear(Scope::Project).unwrap(), 1);
+        assert!(!m.path(Scope::Project).exists());
+
+        // In no project: two shelves, and "project" means the shared one.
+        let loose = Memory::for_work(home, "");
+        assert_eq!(loose.key(), WORK_KEY);
+        assert_eq!(loose.scopes(), [Scope::Work, Scope::User]);
+        let c = loose
+            .remember(Scope::Project, "reports go out as PDF")
+            .unwrap();
+        assert_eq!(c.scope, Scope::Work);
+        assert_eq!(c.path, loose.path(Scope::Work));
+        assert_eq!(loose.entries(Scope::Work), loose.entries(Scope::Project));
+        let c = loose.forget(Some(Scope::Project), "PDF").unwrap();
+        assert_eq!(c.scope, Scope::Work);
+        let (text, _) = loose.prompt_section();
+        assert!(!text.contains("--- project memory"), "{text}");
+
+        // Outside Work nothing changes: two shelves, and `work` is refused.
+        let code = Memory::new(home, "acme-app");
+        assert!(!code.is_work());
+        assert_eq!(code.scopes(), [Scope::Project, Scope::User]);
+        for refused in [
+            code.remember(Scope::Work, "x").map(|_| ()),
+            code.forget(Some(Scope::Work), "x").map(|_| ()),
+            code.clear(Scope::Work).map(|_| ()),
+        ] {
+            assert_eq!(
+                refused.unwrap_err(),
+                "memory: scope work is the shelf of Work sessions; use project or user here"
+            );
+        }
+        assert_eq!(
+            code.describe(),
+            format!(
+                "memory: 0 for the project ({}), 1 for the user ({})",
+                code.shown_path(Scope::Project),
+                code.shown_path(Scope::User)
+            )
+        );
+    }
+
+    /// The tool a Work session is offered speaks of desk work and names
+    /// its shelves; every other run's is the one it always was.
+    #[test]
+    fn the_work_tool_names_its_shelves_in_words_for_desk_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        assert_eq!(Memory::new(home, "acme-app").tool(), memory_tool());
+        let plain = memory_tool();
+        assert_eq!(
+            plain.parameters["properties"]["scope"]["enum"],
+            json!(["project", "user"])
+        );
+
+        let tool = Memory::for_work(home, "WP-001").tool();
+        assert_eq!(tool.name, MEMORY_TOOL);
+        assert_eq!(
+            tool.parameters["properties"]["scope"]["enum"],
+            json!(["project", "work", "user"])
+        );
+        assert_eq!(tool.parameters["required"], json!(["action"]));
+        for says in [
+            "how the person names their files",
+            "scope project, the default",
+            "every later session of this Work project",
+            "scope work: how they like their work done",
+            "Do not store passwords, keys or account numbers",
+        ] {
+            assert!(
+                tool.description.contains(says),
+                "{says:?}: {}",
+                tool.description
+            );
+        }
+        for not in ["repository", "this project (scope project)", "the clone"] {
+            assert!(
+                !tool.description.contains(not),
+                "{not:?}: {}",
+                tool.description
+            );
+        }
+        let loose = Memory::for_work(home, "").tool();
+        assert!(
+            loose
+                .description
+                .contains("This session is in no Work project"),
+            "{}",
+            loose.description
+        );
+        assert!(
+            loose.parameters["properties"]["scope"]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("work (default; project means the same here"),
+            "{}",
+            loose.parameters
+        );
+        // A call names the shelf like any other scope.
+        assert_eq!(
+            MemoryAction::parse(r#"{"action":"remember","scope":"work","text":"euros"}"#).unwrap(),
+            MemoryAction::Remember {
+                scope: Scope::Work,
+                text: "euros".into()
+            }
         );
     }
 

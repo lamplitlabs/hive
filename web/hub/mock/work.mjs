@@ -1,7 +1,9 @@
 // Work mode in the mock, as the hub answers it: Work sessions (one agent on
 // a person's files, in a folder they pick), what each made or changed, the
 // file a session's folder holds, putting an original back, opening a file on
-// the machine Hive runs on, and which tools a mode may use.
+// the machine Hive runs on, and which tools a mode may use. Work projects
+// too: sessions the owner keeps together, the list of Work sessions (every
+// one that is not archived), and what Work remembers.
 // Pure (no server state, no clock, no disk) so mock/work.test.mjs can drive
 // it; server.mjs keeps the sessions in memory and wires the routes.
 
@@ -266,8 +268,10 @@ export function workFilesList(details) {
 // ----- a new session --------------------------------------------------------
 
 // The session POST chat starts with mode "work": no project, no branch, the
-// picked folder (or one of its own), and nothing changed yet.
-export function newWorkSession({ id, at, text, folder, body, home }) {
+// picked folder (or one of its own), and nothing changed yet. `project` is
+// the Work project it starts in; the caller hands that project's folder
+// when none was picked.
+export function newWorkSession({ id, at, text, folder, body, home, project = null }) {
   const firstLine = text.split("\n").find((l) => l.trim())?.trim() ?? text;
   const own = !folder;
   const where = own ? home + "/.hive/work/chat/" + id + "/files" : folder;
@@ -277,6 +281,7 @@ export function newWorkSession({ id, at, text, folder, body, home }) {
     project: "",
     mode: "work",
     folder: own ? "" : folder,
+    work_project: project ? project.id : "",
     cwd: where,
     branch: "",
     status: "idle",
@@ -315,6 +320,286 @@ export function newWorkSession({ id, at, text, folder, body, home }) {
   };
 }
 
+// ----- the list of Work sessions --------------------------------------------
+
+const isWork = (c) => modeOfSession(c) === "work";
+const movedAt = (c) => c.last_at || c.updated_at || "";
+const newestFirst = (a, b) => movedAt(b).localeCompare(movedAt(a)) || b.id.localeCompare(a.id);
+
+export const WORK_LIST = 200;
+export const WORK_PAGE = 50;
+
+// GET chat?mode=work: every Work session that is not archived, whatever its
+// status or age (a Work session stays open for good, so Work has no "closed
+// in the last week"), newest movement first. `before=<last_at>~<id>` is the
+// page of rows strictly older than that one; `archived_total` counts the
+// top-level sessions put away. A refusal is [status, error, why, fix].
+export function workList(conversations, q) {
+  const before = q.get("before") || "";
+  const raw = q.get("limit");
+  let limit = before ? WORK_PAGE : WORK_LIST;
+  if (raw !== null && raw !== "") {
+    if (!/^\d+$/.test(raw) || Number(raw) > WORK_LIST)
+      return [400, "Invalid limit", "limit must be a non-negative integer within the supported range.", "Use a valid limit query parameter."];
+    limit = Number(raw);
+  }
+  limit = Math.max(1, limit);
+  const work = conversations.filter(isWork);
+  const [at, id = ""] = before.split("~");
+  const rows = work
+    .filter((c) => c.status !== "archived" && (!before || movedAt(c) < at || (movedAt(c) === at && c.id < id)))
+    .sort(newestFirst);
+  const page = rows.slice(0, limit);
+  const more = rows.length > limit;
+  const last = page[page.length - 1];
+  return {
+    conversations: page,
+    tasks: [],
+    done_total: 0,
+    archived_total: work.filter((c) => !c.parent && c.status === "archived").length,
+    has_more: more,
+    next_before: more && last ? movedAt(last) + "~" + last.id : null,
+  };
+}
+
+// The Files page lists a seeded session that has something to show: files
+// it made or changed, files it left, a folder that is gone, or work going on.
+export const showsInFiles = (d) =>
+  d.conversation.status !== "archived" &&
+  (d.files.changed.length > 0 || (d.artifacts ?? []).length > 0 || d.files.missing === true || (d.live?.status || d.conversation.status) !== "idle");
+
+// ----- putting a session away, and back --------------------------------------
+
+// POST chat/<id>/close: a top-level Work session is never closed.
+export const closeRefusal = (c) =>
+  isWork(c) && !c.parent
+    ? [409, "A Work session stays open", "Session " + c.id + " is desk work: it delivers no branch, so there is nothing to finish.", "Archive it to put it away; a message brings it back."]
+    : null;
+
+const setStatus = (d, status, at) => {
+  d.conversation.status = status;
+  d.conversation.note = "";
+  d.conversation.updated_at = at;
+  d.live = { ...d.live, status, note: "", stream: "", pending: null, version: (d.live?.version || 0) + 1 };
+};
+
+// POST chat/<id>/close on a Work session: refused at the top level; a
+// sub-session's part ends, as a Code session's does.
+export function closeSession(d, at) {
+  const refused = closeRefusal(d.conversation);
+  if (refused) return refused;
+  if (d.conversation.status !== "closed") setStatus(d, "closed", at);
+  return { conversation: d.conversation };
+}
+
+// POST chat/<id>/archive: the session leaves the list; it keeps its place in time.
+export function archiveSession(d, at) {
+  if (d.conversation.status !== "archived") setStatus(d, "archived", at);
+  return { conversation: d.conversation };
+}
+
+// POST chat/<id>/unarchive: an archived Work session stands idle again, as it
+// was left; one that is not archived is left as it is. A Code session: 400.
+export function unarchiveSession(d, at) {
+  const c = d.conversation;
+  if (!isWork(c))
+    return [400, "Only a Work session comes back from the archive", "Session " + c.id + " works on a project's code; its branch keeps what it did.", "Start a new session in the project, or read this one with `hive session show`."];
+  if (c.status === "archived") setStatus(d, "idle", at);
+  return { conversation: c };
+}
+
+// POST chat/<id>/message to a Work session: an archived one comes back first.
+export function messageSession(d, text, at) {
+  const said = String(text ?? "").trim();
+  if (!said) return [400, "Empty message", "text must not be empty.", "Say what the agent should do."];
+  if (d.conversation.status === "archived") setStatus(d, "idle", at);
+  const n = d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1;
+  d.messages = [...d.messages, { conversation_id: d.conversation.id, n, at, role: "user", content: said, extra: {} }];
+  d.conversation.last_at = at;
+  d.conversation.updated_at = at;
+  return { conversation: d.conversation };
+}
+
+// ----- Work projects ----------------------------------------------------------
+// `work` is what the mock keeps: { sessions, projects, last, memory }.
+// `conversations` are the rows of every session, the ones a write changes.
+
+export const WORK_PROJECT_IDS = { tax: "WP-001", board: "WP-002", flat: "WP-003" };
+export const WORK_PROJECT_NAME_MAX = 80;
+export const WORK_PROJECT_NOTE_MAX = 2000;
+
+// The file every Work session reads, and one Work project's own (WP-001
+// keeps work-project-wp-001.md).
+export const WORK_MEMORY_KEY = "work-sessions";
+export const workProjectMemoryKey = (id) => "work-project-" + String(id).trim().toLowerCase();
+
+// A project's sessions in sight: top level, not archived.
+const inSight = (c, id) => isWork(c) && c.work_project === id && !c.parent && c.status !== "archived";
+
+// One project as GET work/projects lists it.
+export function workProjectListed(work, p, conversations = []) {
+  const mine = conversations.filter((c) => inSight(c, p.id));
+  const key = workProjectMemoryKey(p.id);
+  return {
+    id: p.id,
+    name: p.name,
+    folder: p.folder,
+    note: p.note,
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+    sessions: mine.length,
+    last_at: mine.reduce((m, c) => (movedAt(c) > m ? movedAt(c) : m), ""),
+    memory_key: key,
+    memories: work.memory[key]?.entries.length ?? 0,
+  };
+}
+
+// GET work/projects: the one that moved last first, then by name.
+export function workProjectsList(work, conversations = []) {
+  const rows = work.projects.map((p) => workProjectListed(work, p, conversations));
+  const name = (p) => p.name.toLowerCase();
+  return { projects: rows.sort((a, b) => b.last_at.localeCompare(a.last_at) || name(a).localeCompare(name(b)) || a.id.localeCompare(b.id)) };
+}
+
+const PROJECT_RULE =
+  "A Work project has a name of one line, up to " + WORK_PROJECT_NAME_MAX + " characters, that no other Work project has, and a note of up to " + WORK_PROJECT_NOTE_MAX + " characters.";
+const invalid = (key, kind) => [400, "Invalid " + key, key + " must be a " + kind + ".", "Send a JSON object with a valid " + key + "."];
+export const noWorkProject = (id, code = 404) => [
+  code,
+  "No such Work project",
+  "There is no Work project " + id + ".",
+  "Pick one of the Work projects (GET /api/v1/work/projects lists them), or leave work_project out.",
+];
+
+// What a write names of name, folder and note, as the store keeps them, or
+// the refusal. `checkFolder(folder)` answers the folder as it is kept, or why
+// a session cannot work there.
+function projectFields(work, input, id, checkFolder) {
+  const out = {};
+  for (const key of ["name", "folder", "note"]) {
+    if (!(key in input)) continue;
+    if (typeof input[key] !== "string" || (key === "name" && !input[key].trim())) return invalid(key, key === "name" ? "non-empty string" : "string");
+    out[key] = input[key].trim();
+  }
+  if (!id && out.name === undefined) return invalid("name", "non-empty string");
+  if (out.folder) {
+    const kept = checkFolder(out.folder);
+    if (Array.isArray(kept)) return kept;
+    out.folder = kept;
+  }
+  if (out.name !== undefined) {
+    if (/[\n\r]/.test(out.name)) return [400, "A Work project's name is one line", PROJECT_RULE, "Write the rest in its note."];
+    const n = [...out.name].length;
+    if (n > WORK_PROJECT_NAME_MAX) return [400, "A Work project's name has at most " + WORK_PROJECT_NAME_MAX + " characters, not " + n, PROJECT_RULE, "Write the rest in its note."];
+    const taken = work.projects.find((p) => p.id !== id && p.name.toLowerCase() === out.name.toLowerCase());
+    if (taken) return [400, "A Work project is already called " + taken.name + " (" + taken.id + ")", PROJECT_RULE, "Pick another name or use that project."];
+  }
+  if (out.note !== undefined && [...out.note].length > WORK_PROJECT_NOTE_MAX)
+    return [400, "A Work project's note has at most " + WORK_PROJECT_NOTE_MAX + " characters, not " + [...out.note].length, PROJECT_RULE, "Keep what every session of the project should know."];
+  return out;
+}
+
+// POST work/projects {name, folder?, note?}: ids count up and are not given twice.
+export function createWorkProject(work, input, at, checkFolder = (f) => f, conversations = []) {
+  const f = projectFields(work, input ?? {}, "", checkFolder);
+  if (Array.isArray(f)) return f;
+  const n = Math.max(work.last ?? 0, ...work.projects.map((p) => Number(p.id.slice(3)) || 0)) + 1;
+  const project = { id: "WP-" + String(n).padStart(3, "0"), name: f.name, folder: f.folder ?? "", note: f.note ?? "", created_at: at, updated_at: at };
+  work.last = n;
+  work.projects.push(project);
+  work.memory[workProjectMemoryKey(project.id)] = workMemoryFile(workProjectMemoryKey(project.id), [], "", project);
+  return { project: workProjectListed(work, project, conversations) };
+}
+
+// POST work/projects/<id> {name?, folder?, note?}: what is given changes; an
+// empty folder clears it.
+export function updateWorkProject(work, id, input, at, checkFolder = (f) => f, conversations = []) {
+  const p = work.projects.find((x) => x.id === String(id).trim());
+  if (!p) return noWorkProject(id);
+  const f = projectFields(work, input ?? {}, p.id, checkFolder);
+  if (Array.isArray(f)) return f;
+  Object.assign(p, f, { updated_at: at });
+  const file = work.memory[workProjectMemoryKey(p.id)];
+  if (file) file.project = p.name;
+  return { project: workProjectListed(work, p, conversations) };
+}
+
+// DELETE work/projects/<id>: the project and what it remembered go; its
+// sessions stay, in no project. `sessions` is the count the list showed.
+export function deleteWorkProject(work, id, conversations = []) {
+  const i = work.projects.findIndex((x) => x.id === String(id).trim());
+  if (i < 0) return noWorkProject(id);
+  const p = work.projects[i];
+  const key = workProjectMemoryKey(p.id);
+  const sessions = conversations.filter((c) => inSight(c, p.id)).length;
+  const memories = work.memory[key]?.entries.length ?? 0;
+  for (const c of conversations) if (c.work_project === p.id) c.work_project = "";
+  work.projects.splice(i, 1);
+  delete work.memory[key];
+  return { ok: true, sessions, memories };
+}
+
+// POST chat/<id>/project {work_project}: into a Work project, or out with "".
+export function moveSession(work, c, body, at) {
+  if (!body || typeof body.work_project !== "string")
+    return [400, "Invalid work_project", "work_project is the id of a Work project, or empty for none.", 'Send work_project: "WP-001", or "" to take the session out of its project.'];
+  if (!isWork(c))
+    return [400, "Only a Work session belongs to a Work project", "Session " + c.id + " works on a project's code, on a branch of that project.", "Move a session of Work, or start a new Work session in the project."];
+  if (c.parent) return [400, "A sub-session moves with the session that started it", "Session " + c.id + " is a sub-session of " + c.parent + ".", "Move session " + c.parent + " instead."];
+  const to = body.work_project.trim();
+  if (to && !work.projects.some((p) => p.id === to))
+    return [400, "No such Work project", "There is no Work project " + to + ".", "Pick one of the Work projects, or leave the project out."];
+  if (c.work_project !== to) {
+    c.work_project = to;
+    c.updated_at = at;
+  }
+  return { conversation: c };
+}
+
+// POST chat {mode:"work", work_project}: the project a new session starts
+// in (null for none), or the refusal.
+export function projectOfNewSession(work, mode, raw) {
+  const id = String(raw ?? "").trim();
+  if (!id) return null;
+  if (mode !== "work")
+    return [400, "Only a work session belongs to a Work project", "The request names Work project " + id + " and a code session works in a project's worktree.", "Leave work_project out, or start the session in Work."];
+  return work.projects.find((p) => p.id === id) ?? noWorkProject(id, 400);
+}
+
+// ----- what Work remembers --------------------------------------------------
+
+export const memoryEntry = (day, text) => ({ day, text, line: "[" + day + "] " + text });
+
+// A memory file as GET memory lists it: the one every Work session reads
+// (kind "work"), or one Work project's (kind "work-project", `project` its
+// name and `work_project` its id). Listed also when it holds nothing.
+export function workMemoryFile(key, entries, at, project = null) {
+  return {
+    key,
+    kind: project ? "work-project" : "work",
+    project: project ? project.name : "",
+    ...(project ? { work_project: project.id } : {}),
+    scope: "project",
+    path: "~/.hive/memory/" + key + ".md",
+    exists: entries.length > 0,
+    size: entries.reduce((n, e) => n + e.line.length + 3, 0),
+    updated_at: entries.length ? at : "",
+    entries,
+  };
+}
+
+// The Work files in the order GET memory shows them: the shared one, then
+// one per Work project as the projects are listed.
+export function workMemoryFiles(work, conversations = []) {
+  return [work.memory[WORK_MEMORY_KEY], ...workProjectsList(work, conversations).projects.map((p) => work.memory[p.memory_key])].filter(Boolean);
+}
+
+// The note a Work session's transcript carries when Hive kept a fact by itself.
+export const rememberedNote = (at, key, scope, text) => ({ at, role: "note", content: "Remembered: " + text, extra: { remembered: { key, scope, text } } });
+
+// Work on a machine that has done none yet (MOCK_FRESH).
+export const noWork = () => ({ sessions: {}, projects: [], last: 0, memory: { [WORK_MEMORY_KEY]: workMemoryFile(WORK_MEMORY_KEY, [], "") } });
+
 // ----- the fixtures ---------------------------------------------------------
 
 export const WORK_IDS = {
@@ -322,7 +607,26 @@ export const WORK_IDS = {
   boardPack: "chat-20261204T160000-b0a2d9",
   invoices: "chat-20261205T094000-c7e113",
   scans: "chat-20261202T083000-9d3e57",
+  // Finished desk work, in a Work project or on its own.
+  churn: "chat-20261207T140500-3c8a1f",
+  receipts: "chat-20261207T101000-7e2b44",
+  lease: "chat-20261204T113000-a94d02",
+  ledger: "chat-20261130T093000-5b17c6",
+  missing: "chat-20261119T161500-e0f3a8",
+  flats: "chat-20261112T184000-2d6b90",
+  letter: "chat-20261109T201000-8c41e7",
+  homeOffice: "chat-20261025T100000-f72a35",
+  customers: "chat-20260831T143000-1e9c5d",
+  anlageN: "chat-20260602T110000-b3d7a1",
+  notice: "chat-20260403T090000-6a0e2c",
+  phones: "chat-20251124T170000-c58f19",
+  // Archived: out of the list until it is brought back.
+  expenses: "chat-20251104T120000-4f2ab6",
 };
+
+// The two facts Hive kept by itself, each with a line in its session.
+export const BOARD_FACT = "The board summary goes out as one page, numbers in EUR thousands.";
+export const SCANS_FACT = "Name a scanned receipt with its date first, like 2026-11-03 Bakery.pdf, so a folder sorts by time.";
 
 // The Work sessions, timed from `nowIso` so the list reads the same on any
 // day: one running in a picked folder with changed files, one finished in a
@@ -334,7 +638,7 @@ export function workFixtures(nowIso, home = "/home/owner") {
   const ago = (min) => iso(now - Math.round(min * MIN));
   const sessions = {};
 
-  function add({ id, title, folder, status, created, last, turns, cost, model = "", note = "", live, messages, steps, artifacts = [], files }) {
+  function add({ id, title, project = "", folder, status, created, last, turns, cost, model = "", note = "", live, messages, steps, artifacts = [], files }) {
     const session_id = "run-" + id.slice(5, 13) + "-work-" + id.slice(-6) + "-1";
     const conversation = {
       id,
@@ -342,6 +646,7 @@ export function workFixtures(nowIso, home = "/home/owner") {
       project: "",
       mode: "work",
       folder,
+      work_project: project,
       cwd: files.folder,
       branch: "",
       status,
@@ -435,18 +740,18 @@ export function workFixtures(nowIso, home = "/home/owner") {
   add({
     id: WORK_IDS.boardPack,
     title: "Summarise the board pack as a one-page Word file",
+    project: WORK_PROJECT_IDS.board,
     folder: "",
-    status: "closed",
+    // A Work session stays open when its agent is done: idle, never closed.
+    status: "idle",
     created: 26 * 60,
     last: 25.5 * 60,
     turns: 2,
     cost: 0.5,
-    note: "The summary is in Board-pack-summary.docx: five points and the three numbers the board asked about.",
-    live: { status: "closed", note: "The summary is in Board-pack-summary.docx: five points and the three numbers the board asked about." },
     messages: [
       { at: ago(26 * 60), role: "user", content: "Read the board pack I attached and write me a one-page summary as a Word file." },
       { at: ago(25.6 * 60), role: "assistant", content: "The summary is in **Board-pack-summary.docx**: five points and the three numbers the board asked about (revenue, churn, runway). The key points are in `key-points.md` too, if you want to paste them into an email." },
-      { at: ago(25.5 * 60), role: "note", content: "The agent finished this conversation: The summary is in Board-pack-summary.docx.", extra: { closed: "agent" } },
+      rememberedNote(ago(25.5 * 60), workProjectMemoryKey(WORK_PROJECT_IDS.board), "project", BOARD_FACT),
     ],
     steps: [
       { at: ago(26 * 60 - 1), kind: "mcp", content: 'mcp__markitdown__convert_to_markdown {"uri":"file:///home/owner/.hive/work/chat/chat-20261204T160000-b0a2d9/attachments/board-pack.pdf"}', command: "mcp__markitdown__convert_to_markdown" },
@@ -508,10 +813,222 @@ export function workFixtures(nowIso, home = "/home/owner") {
       { at: ago(3 * 24 * 60 + 20), role: "user", content: "Rename the scanned receipts in this folder so each name starts with its date, like 2026-11-03 Bakery.pdf." },
       { at: ago(3 * 24 * 60 + 19.9), role: "note", content: keptNote("kept", "64 files", "212.4 MB"), extra: { originals: "kept" } },
       { at: ago(3 * 24 * 60), role: "assistant", content: "All 64 receipts are renamed: each name now starts with the date printed on the receipt. Three had no date I could read; I left those as they were and listed them in `no-date.txt`." },
+      rememberedNote(ago(3 * 24 * 60 - 0.2), WORK_MEMORY_KEY, "work", SCANS_FACT),
     ],
     steps: [],
     files: { folder: "/Volumes/Archive/Scans", own: false, originals: "kept", truncated: false, missing: true, changed: [] },
   });
 
-  return { sessions };
+  // Finished desk work: the owner's request, the folder kept where one was
+  // picked, and the agent's closing reply. `made` is a file it left there.
+  const DAY = 24 * 60;
+  function done({ id, title, project = "", folder = "", days, ask, reply, kept = ["12 files", "1.8 MB"], made = null, status = "idle" }) {
+    const own = !folder;
+    const end = days * DAY + (id.charCodeAt(id.length - 1) % 7) * 37;
+    const start = end + 9;
+    add({
+      id,
+      title,
+      project,
+      folder,
+      status,
+      created: start,
+      last: end,
+      turns: 1,
+      cost: made ? 0.3 : 0.1,
+      messages: [
+        { at: ago(start), role: "user", content: ask },
+        ...(own ? [] : [{ at: ago(start - 0.1), role: "note", content: keptNote("kept", kept[0], kept[1]), extra: { originals: "kept" } }]),
+        { at: ago(end), role: "assistant", content: reply },
+      ],
+      steps: [],
+      files: {
+        folder: own ? home + "/.hive/work/chat/" + id + "/files" : folder,
+        own,
+        originals: own ? "none" : "kept",
+        truncated: false,
+        missing: false,
+        changed: made ? [{ path: made[0], state: "added", size: made[1], at: ago(end + 1), original: false }] : [],
+      },
+    });
+  }
+
+  const P = WORK_PROJECT_IDS;
+  const board = home + "/Documents/Board";
+  const tax = home + "/Documents/Tax 2026";
+
+  // Board pack Q3: the summary above, and two more sessions on the numbers.
+  done({
+    id: WORK_IDS.churn,
+    title: "Chart the churn by month",
+    project: P.board,
+    folder: board,
+    days: 2,
+    kept: ["9 files", "3.1 MB"],
+    ask: "Chart the churn by month for the board pack: logo churn and revenue churn, January to September.",
+    reply: "The chart is in **Churn-by-month.xlsx**: one line each for logo churn and revenue churn, January to September, with the numbers on a second sheet. September is the low point at 1,8 %.",
+    made: ["Churn-by-month.xlsx", 18_420],
+  });
+  done({
+    id: WORK_IDS.ledger,
+    title: "Check the numbers against the ledger",
+    project: P.board,
+    folder: board,
+    days: 9,
+    kept: ["8 files", "2.9 MB"],
+    ask: "Check the revenue numbers in the board pack against the ledger export and tell me where they differ.",
+    reply: "The pack and the ledger agree on eight of the nine months. July differs by 4.200 EUR: the pack counts a refund in August that the ledger books in July. Nothing else is off, and I changed no file.",
+  });
+
+  // Tax return 2026: five sessions over most of a year.
+  done({
+    id: WORK_IDS.receipts,
+    title: "Sort the receipts into the tax categories",
+    project: P.tax,
+    folder: tax,
+    days: 2,
+    kept: ["143 files", "388.0 MB"],
+    ask: "Sort this year's receipts into the tax categories and give me the total of each.",
+    reply: "The receipts are sorted in **Receipts-by-category.xlsx**: one sheet per category, each receipt with its date and amount, and the totals on the first sheet. Six receipts fit no category; they are listed last.",
+    made: ["Receipts-by-category.xlsx", 31_208],
+  });
+  done({
+    id: WORK_IDS.missing,
+    title: "List what is still missing for the return",
+    project: P.tax,
+    folder: tax,
+    days: 20,
+    kept: ["131 files", "352.6 MB"],
+    ask: "What is still missing for the 2026 return? Go by what last year's return needed.",
+    reply: "Three things are still missing:\n\n- the December payslip (it arrives in January)\n- the health insurer's yearly statement\n- the bank's tax certificate for the savings account\n\nEverything else last year's return needed is in the folder.",
+  });
+  done({
+    id: WORK_IDS.homeOffice,
+    title: "Add up the home-office days",
+    project: P.tax,
+    folder: tax,
+    days: 45,
+    kept: ["118 files", "301.2 MB"],
+    ask: "Add up my home-office days for 2026 from the calendar export in this folder.",
+    reply: "The calendar export counts **112 home-office days** from January to the end of October. I counted a day as home office when the calendar says so for the whole day; the nine half days are not in the 112.",
+  });
+  done({
+    id: WORK_IDS.anlageN,
+    title: "Fill in the Anlage N from the payslips",
+    project: P.tax,
+    folder: tax,
+    days: 190,
+    kept: ["74 files", "160.9 MB"],
+    ask: "Read the payslips so far and tell me the numbers that go into the Anlage N.",
+    reply: "From the five payslips so far: gross pay 31.250,00 EUR, income tax withheld 5.812,40 EUR, solidarity surcharge 0,00 EUR. These are the lines 6, 7 and 8 of the Anlage N; the rest waits for the year's last payslip.",
+  });
+  done({
+    id: WORK_IDS.notice,
+    title: "Find last year's assessment notice",
+    project: P.tax,
+    folder: tax,
+    days: 250,
+    kept: ["52 files", "97.3 MB"],
+    ask: "Find last year's assessment notice in this folder; I need the date it was issued.",
+    reply: "It is `2025/Steuerbescheid-2025.pdf`, issued on 14.03.2026. The notice follows the return except for one line: the home-office days were cut from 120 to 104.",
+  });
+
+  // Flat hunt Berlin: a project without a folder, each session in its own.
+  done({
+    id: WORK_IDS.flats,
+    title: "Compare the three flats in a table",
+    project: P.flat,
+    days: 27,
+    ask: "Compare the three flats from the listings I attached: rent, size, the way to work and what is wrong with each.",
+    reply: "| Flat | Rent warm | Size | To work | What is wrong |\n| --- | --- | --- | --- | --- |\n| Prenzlauer Berg | 1.480 EUR | 62 m² | 25 min | fourth floor, no lift |\n| Friedrichshain | 1.390 EUR | 58 m² | 20 min | faces the main road |\n| Schöneberg | 1.620 EUR | 71 m² | 35 min | free only from March |\n\nFriedrichshain is the cheapest per square metre; Schöneberg the only one with a second room.",
+  });
+  done({
+    id: WORK_IDS.letter,
+    title: "Draft the application letter",
+    project: P.flat,
+    days: 30,
+    ask: "Draft a short application letter to a landlord, in German: who we are, what we earn, when we can move in.",
+    reply: "Here is the draft, eleven lines: who you are, both incomes with the employer's name, no pets, moving in from the first of the month. I left the landlord's name and the flat's address open, in brackets, so it fits any listing.",
+  });
+
+  // On their own, in no project.
+  done({
+    id: WORK_IDS.lease,
+    title: "Summarise the lease as bullet points",
+    days: 5,
+    ask: "Summarise the lease I attached as bullet points: what I pay, what I may not do, how I get out.",
+    reply: "- Rent 1.240 EUR cold, 210 EUR for heating and water, due on the third working day\n- Deposit: three months' cold rent\n- No subletting without the landlord's written yes\n- Notice: three months to the end of a month, in writing\n- Small repairs are yours up to 120 EUR each, 400 EUR a year",
+  });
+  done({
+    id: WORK_IDS.customers,
+    title: "Clean up the customer list",
+    folder: home + "/Documents/Customers",
+    days: 100,
+    kept: ["4 files", "0.6 MB"],
+    ask: "Clean up customers.csv: the same customer is in there more than once, and the postcodes are a mess.",
+    reply: "The list had 1.312 rows and 1.187 customers: 125 rows named a customer a second time. I did not change the file - the duplicates are listed here by row, and 41 postcodes that are not five digits. Say the word and I write a cleaned copy beside it.",
+  });
+  done({
+    id: WORK_IDS.phones,
+    title: "Compare the two phone contracts",
+    days: 380,
+    ask: "Compare the two phone contracts I attached and tell me which is cheaper over two years.",
+    reply: "Over 24 months the first contract costs 718,80 EUR and the second 654,00 EUR, the phone included. The second is cheaper by 64,80 EUR, and you can leave it after twelve months.",
+  });
+  // Put away: it shows under archived=1 and comes back with unarchive.
+  done({
+    id: WORK_IDS.expenses,
+    title: "Old expense report for 2024",
+    days: 400,
+    status: "archived",
+    ask: "Add up the 2024 expense report I attached by month.",
+    reply: "2024 comes to 8.412,60 EUR. March is the highest month with 1.208,10 EUR, August the lowest with 301,45 EUR.",
+  });
+
+  const projects = [
+    { id: P.tax, name: "Tax return 2026", folder: tax, note: "My German tax return for 2026. Receipts are scans named by date.", created_at: ago(252 * DAY), updated_at: ago(45 * DAY) },
+    { id: P.board, name: "Board pack Q3", folder: board, note: "The quarterly pack for the board: numbers come from the finance workbook, the summary goes out as one page.", created_at: ago(10 * DAY), updated_at: ago(10 * DAY) },
+    { id: P.flat, name: "Flat hunt Berlin", folder: "", note: "", created_at: ago(31 * DAY), updated_at: ago(31 * DAY) },
+  ];
+
+  // What Work remembers: the file every Work session reads, and one per project.
+  const fact = (days, text) => memoryEntry(ago(days * DAY).slice(0, 10), text);
+  const file = (key, entries, days, project) => [key, workMemoryFile(key, entries, ago(days * DAY), project)];
+  const memory = Object.fromEntries([
+    file(
+      WORK_MEMORY_KEY,
+      [
+        fact(250, "Write numbers the German way: a comma for decimals and a point for thousands, like 1.234,56."),
+        fact(190, "Dates are written the German way in a document, 03.11.2026."),
+        fact(100, "Never overwrite a workbook: save the changed one as a copy beside it and say which is which."),
+        fact(27, "A summary is one page: the points first, the detail after them."),
+        fact(3, SCANS_FACT),
+      ],
+      3,
+    ),
+    file(
+      workProjectMemoryKey(P.tax),
+      [
+        fact(250, "Last year's assessment notice is 2025/Steuerbescheid-2025.pdf; it cut the home-office days from 120 to 104."),
+        fact(190, "The payslips are in Payslips, one PDF a month; December's arrives in January."),
+        fact(45, "Home-office days come from the calendar export, whole days only."),
+        fact(2, "The tax categories are Werbungskosten, Sonderausgaben, Haushaltsnahe Dienstleistungen and Außergewöhnliche Belastungen."),
+      ],
+      2,
+      projects[0],
+    ),
+    file(
+      workProjectMemoryKey(P.board),
+      [
+        fact(9, "The pack's numbers come from the finance workbook; the ledger export is the check, not the source."),
+        fact(2, "Churn is shown by month as a line chart, logo churn and revenue churn together."),
+        fact(1, BOARD_FACT),
+      ],
+      1,
+      projects[1],
+    ),
+    file(workProjectMemoryKey(P.flat), [], 0, projects[2]),
+  ]);
+
+  return { sessions, projects, last: 3, memory };
 }

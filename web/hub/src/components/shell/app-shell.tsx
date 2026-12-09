@@ -38,6 +38,7 @@ import {
 import { useSetupOpen } from "@/components/get-started/use-setup-open";
 import { AddProjectDialog } from "@/components/project/project-dialogs";
 import { NewTaskDialog } from "@/components/tasks/task-dialogs";
+import { WorkSidebarList } from "@/components/work/work-list";
 import { openAsk } from "@/components/ask/ask-panel";
 import { COMMONS_HINT, projectLabel, type Org } from "@/lib/api";
 import { hrefs } from "@/lib/nav";
@@ -59,6 +60,7 @@ import {
   PRIMARY_ITEMS,
   shortcutWords,
   WORK_ITEMS,
+  WORK_SIDE_ITEMS,
   type NavItem,
 } from "./nav-items";
 import { OwnerNotifier } from "./owner-notifier";
@@ -148,7 +150,8 @@ function SidebarHeader() {
 // ----- New -----------------------------------------------------------------
 
 // The one ink button: start a session, give a task, add a project. In Work
-// there are no tasks and no projects, so it starts a session and that is all.
+// there are no tasks, so it starts a session and that is all (a Work project
+// is made from the Projects heading under it).
 function NewMenu({ onAddProject }: { onAddProject: () => void }) {
   const [task, setTask] = useState(false);
   const pathname = usePathname();
@@ -166,7 +169,7 @@ function NewMenu({ onAddProject }: { onAddProject: () => void }) {
         >
           <Link href={hrefs.conversations()} aria-label="New session">
             <PlusIcon aria-hidden className="size-4" strokeWidth={2.25} />
-            <span className="collapsed:sr-only">New</span>
+            <span className="collapsed:sr-only">New session</span>
           </Link>
         </Button>
       </RailTip>
@@ -366,10 +369,14 @@ function NavLink({
 // while the machine is being set up, and is the last row of More afterwards
 // (and while the setup is still being read, so the rows do not jump).
 //
-// In Work the sidebar is three pages and nothing else: Sessions, Files and
-// Tools (WORK_ITEMS). Both navigations are in the first markup and CSS shows
-// the one <html data-mode> names, so a reload in Work never paints Code's
-// rows for a frame; once the mode is read the other one is not rendered.
+// In Work the sidebar reads like a chat program's: Files, Tools and Memory
+// (WORK_SIDE_ITEMS), then the Work projects as folders and every session
+// under the day or month it last moved (WorkSidebarList). The list is the
+// sessions, so Sessions has no row there; the folded rail has no room for a
+// list and keeps the Sessions icon instead. Both navigations are in the
+// first markup and CSS shows the one <html data-mode> names, so a reload in
+// Work never paints Code's rows for a frame; once the mode is read the
+// other one is not rendered.
 function NavGroups({
   pathname,
   projects,
@@ -382,13 +389,24 @@ function NavGroups({
     <>
       <nav aria-label="Your work" className="in-code:hidden">
         <ul className="grid gap-0.5">
-          {WORK_ITEMS.map((n) => (
+          {/* The rail's way to the sessions; the open sidebar lists them below. */}
+          <li className="hidden collapsed:block">
+            <NavLink item={WORK_ITEMS[0]} active={WORK_ITEMS[0].match(pathname)} />
+          </li>
+          {WORK_SIDE_ITEMS.map((n) => (
             <li key={n.href}>
               <NavLink item={n} active={n.match(pathname)} />
             </li>
           ))}
         </ul>
       </nav>
+      {mode === "work" ? (
+        <div className="contents in-code:hidden">
+          <Suspense fallback={null}>
+            <WorkSidebarList />
+          </Suspense>
+        </div>
+      ) : null}
       {mode === "code" ? (
         <div className="contents in-work:hidden">
           <CodeNav pathname={pathname} projects={projects} />

@@ -23,13 +23,17 @@ of that folder as it was so a file can be put back.
 ## 1. Switch to Work
 
 At the top of the sidebar, under the machine's name, press **Work** (on a
-phone: **More**, then **Work**). The sidebar shrinks to Work's three
-pages: **Sessions**, **Files** and **Tools**. **Settings** stays where it
-was. Your choice is kept in this browser, so the console opens in Work
-next time; **Code** brings everything back. The search box (⌘K) has
-**Switch to Work** and **Switch to Code** too.
+phone: **More**, then **Work**). The sidebar turns into the one a chat
+program has: **New session**, the pages **Files**, **Tools** and
+**Memory**, then your **Projects** and every session you started.
+**Settings** stays where it was. Your choice is kept in this browser, so
+the console opens in Work next time; **Code** brings everything back. The
+search box (⌘K) has **Switch to Work** and **Switch to Code** too.
 
-![The console in Work: the Code and Work switch at the top of the sidebar, Work's three pages under it, and the box that starts a session with its folder, its tools and four starters](images/console-work-sessions.webp)
+To open in Work on every browser, set **Open the console in** to **Work**
+under **Settings**.
+
+![The console in Work: the Code and Work switch at the top of the sidebar, then New session, the pages Files, Tools and Memory, three projects and the sessions under Today and Last 7 days, beside the box that starts a session with its folder, its tools and four starters](images/console-work-sessions.webp)
 
 Nothing in Code changes or stops while you are in Work. The bell still
 counts what waits for you there and says so: **See all** takes you back to
@@ -166,7 +170,83 @@ session by session, with the same buttons and **Open folder** for each
 session's folder. The box at the top filters by file, folder or session. Files the agent left outside the folder for you to look at, such as
 a preview or its notes, are listed under **Left for you to look at**.
 
-![The Files page: seven files from two sessions, grouped by session with each session's folder and state, a Put back button on the changed and removed files, and a line that says whether Hive kept the originals](images/console-work-files.webp)
+![The Files page: nine files from four sessions, grouped by session with each session's folder and state, a Put back button on the changed and removed files, and a line that says whether Hive kept the originals](images/console-work-files.webp)
+
+## 7. Come back to a session, even months later
+
+A Work session never closes. There is nothing to finish: the session
+stays in the sidebar under the day or the month you last used it, and the
+agent keeps everything that was said in it. Open one from last spring,
+write "now do the same for this year", and it carries on. A session you
+left for more than two weeks says so over the box: "You left this 6
+months ago. It is still open: write, and the agent carries on with
+everything said here."
+
+The sidebar shows the newest sessions first; **Show older** at its foot
+loads the ones before them, as far back as you have any.
+
+To tidy the list without losing anything, open a session's **⋯** menu and
+pick **Archive**. **Archived (N)** at the foot of the list shows what you
+put away, and **Bring back** on an archived session returns it to the
+list as it was.
+
+## 8. Keep related sessions in a project
+
+Work that comes back, such as a tax return or a quarter's board pack, is
+easier in a project. Press **+** beside **Projects** in the sidebar and
+give it:
+
+- a **name**, for example `Tax return 2026`;
+- optionally **what it is about**, in your own words. Every session of
+  the project reads this before your first message;
+- optionally a **folder**. New sessions of the project then work there
+  without your picking it each time.
+
+Press the project's name to open its page, and start sessions from the
+box there.
+
+![The page of the project Tax return 2026: what it is about in the owner's words, a line that says it remembers 4 things, its folder and its 5 sessions, the box that starts a session in it, and the project's sessions from two days ago back to January; the sidebar shows the same five under the project](images/console-work-project.webp)
+
+The sessions of a project share what they know:
+
+- each reads what the project remembers (step 9);
+- each is told in a few lines what the project's other sessions did, so
+  you do not explain the background again.
+
+A session you already have moves into a project with **Move to project**
+in its **⋯** menu, and out again with **No project**. It keeps everything
+said in it either way.
+
+**Edit** on the project's page changes its name, its words and its
+folder. **Remove the project** keeps its sessions, which go back to the
+dated list, and removes what the project remembered. No file in any
+folder is touched.
+
+## 9. See what Work remembers
+
+Work builds a memory by itself, slowly. After a reply Hive asks the
+session's model one question: did this exchange teach something that will
+still matter in months? Most replies teach nothing and nothing is kept.
+When one does, such as "sums are in EUR thousands" or "name scans by
+date, like 2026-11-03 Bakery.pdf", the session shows a line:
+
+```text
+Remembered  Name scans by date, like 2026-11-03 Bakery.pdf.  Kept for every Work session
+```
+
+There are two places a line can go:
+
+- **the project's memory**, read by every session of that project;
+- **the memory every Work session reads**, for what is true of you and
+  how you like your work done, whatever the project.
+
+**Memory** in the sidebar lists both. There you read what is kept,
+correct a line, add one yourself and remove what is wrong. To stop Hive
+from adding lines by itself, switch **Keep what Work sessions learn** off
+under **Settings**; you and a session's agent can still write memories
+down.
+
+![The Memory page in Work: Every Work session with 5 memories, the project Board pack Q3 with 3, Tax return 2026 with 4, Flat hunt Berlin with nothing yet, and You with 3; the open list shows five lines such as Name a scanned receipt with its date first, each with its age and buttons to change or forget it](images/console-work-memory.webp)
 
 ## Check that it worked
 

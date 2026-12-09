@@ -1656,9 +1656,12 @@ fn initiator(req: &Request) -> String {
     if req.initiator == "user" || req.initiator == "agent" {
         return req.initiator.clone();
     }
-    // A side call Hive makes for itself (naming a conversation) is the
-    // agent's doing even though its last message is a user turn.
-    if req.initiator == hive_provider::TITLE_INITIATOR {
+    // A side call Hive makes for itself (naming a conversation, asking
+    // what a Work session's exchange taught) is the agent's doing even
+    // though its last message is a user turn.
+    if req.initiator == hive_provider::TITLE_INITIATOR
+        || req.initiator == hive_provider::LEARN_INITIATOR
+    {
         return "agent".to_string();
     }
     if req
@@ -2280,6 +2283,19 @@ mod tests {
                 model: "gpt-4.1".to_string(),
                 messages: vec![msg(Role::User, "name this")],
                 initiator: hive_provider::TITLE_INITIATOR.to_string(),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(*saw.lock().unwrap(), "agent");
+        // So is the call that asks what a Work session's exchange taught.
+        *saw.lock().unwrap() = String::new();
+        p.chat(
+            &cancel(),
+            Request {
+                model: "gpt-4.1".to_string(),
+                messages: vec![msg(Role::User, "what did this teach")],
+                initiator: hive_provider::LEARN_INITIATOR.to_string(),
                 ..Request::default()
             },
         )

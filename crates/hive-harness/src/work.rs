@@ -533,7 +533,8 @@ pub fn brief(row: &Conversation, artifacts: &Path, originals: &str, tools: &[Too
             "You are working with the owner of Hive in a work session from the hub (session {}): desk work on their own files - spreadsheets, documents, slides, data - not on a project's code. \
              Keep going until the request is done; use the question tool only for a decision that is the owner's. \
              Report in short plain words, as to a colleague who is not a programmer: what you did, which files you made or changed, and what they should look at. No code or commands in a reply unless they ask. \
-             When the request is complete (or the owner says it is), call the finish tool with a one-line summary, then give your closing reply: the session is marked finished, and the owner's next message reopens it.\n",
+             This session stays open: it is never marked finished, and the owner may come back to it weeks or months later, to carry on or to ask what became of something. \
+             So end every turn by saying where things stand: what is done, which files hold it, and what is still open, in words that will make sense on their own then.\n",
             row.id
         ));
     } else {
@@ -605,6 +606,109 @@ pub fn brief(row: &Conversation, artifacts: &Path, originals: &str, tools: &[Too
     b.push_str(
         "The `hive` command is on PATH. A command that runs for a long time is started with bash background:true and handed over with process notify, and the turn ends; do not wait on it.\n\
          A change to a project's code is not this session's work: say that it belongs in a Code session, and stop.\n",
+    );
+    b.trim_end().to_string()
+}
+
+/// Another session of the same Work project, as the brief names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sibling {
+    pub id: String,
+    pub title: String,
+    /// When it last moved (RFC 3339).
+    pub moved: String,
+    /// The owner's first message in it.
+    pub asked: String,
+    /// The agent's newest reply in it.
+    pub replied: String,
+}
+
+/// How much of a sibling's first message and last reply the brief quotes.
+const SIBLING_CHARS: usize = 300;
+
+/// The first lines of `text` on one line, at most `limit` characters.
+fn gist(text: &str, limit: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= limit {
+        return flat;
+    }
+    let cut: String = flat.chars().take(limit).collect();
+    format!("{}...", cut.trim_end())
+}
+
+/// How long ago `then` was, seen from `now` (both RFC 3339), in the words
+/// a person uses: today, yesterday, 5 days ago, 3 weeks ago, 4 months ago,
+/// 2 years ago. The date itself when either cannot be read.
+fn ago(then: &str, now: &str) -> String {
+    let parse = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    let (Some(a), Some(b)) = (parse(then), parse(now)) else {
+        return then.get(..10).unwrap_or(then).to_string();
+    };
+    let days = (b.date_naive() - a.date_naive()).num_days();
+    let count = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match days {
+        d if d <= 0 => "today".to_string(),
+        1 => "yesterday".to_string(),
+        d if d < 14 => count(d, "day"),
+        d if d < 60 => count(d / 7, "week"),
+        d if d < 730 => count(d / 30, "month"),
+        d => count(d / 365, "year"),
+    }
+}
+
+/// What the brief of a Work session says about the Work project it
+/// belongs to: the project and the owner's note on it, that its sessions
+/// share one memory, and its other sessions (`others`, newest first, the
+/// caller's pick of at most a dozen) each with its id, its title, when it
+/// last moved seen from `now`, and the first lines of how it began and
+/// where it stands.
+pub fn project_section(project: &hive_store::WorkProject, others: &[Sibling], now: &str) -> String {
+    let mut b = format!(
+        "Work project: this session belongs to the owner's Work project \"{}\" ({}), which keeps the sessions of one piece of work together.\n",
+        project.name, project.id
+    );
+    let note = project.note.trim();
+    if !note.is_empty() {
+        b.push_str(&format!(
+            "What the owner says it is about: {}\n",
+            note.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
+    }
+    if !project.folder.is_empty() {
+        b.push_str(&format!(
+            "The project's folder is {}; a session that names no folder of its own works there.\n",
+            project.folder
+        ));
+    }
+    b.push_str(
+        "The sessions of this project share one memory: what you remember with scope project is read by every later session of it, and what the earlier ones remembered is in your prompt. \
+         Keep there what the next session will need and the files do not say: where things are, the names in them, what was decided and why.\n",
+    );
+    if others.is_empty() {
+        b.push_str("It has no other session yet: this one is its first.\n");
+        return b.trim_end().to_string();
+    }
+    b.push_str("The other sessions of this project, newest first:\n");
+    for o in others {
+        let title = gist(&o.title, 120);
+        b.push_str(&format!(
+            "- {} \"{}\", last worked on {}.",
+            o.id,
+            if title.is_empty() { "untitled" } else { &title },
+            ago(&o.moved, now)
+        ));
+        let asked = gist(&o.asked, SIBLING_CHARS);
+        if !asked.is_empty() {
+            b.push_str(&format!(" It began with the owner asking: {asked}"));
+        }
+        let replied = gist(&o.replied, SIBLING_CHARS);
+        if !replied.is_empty() {
+            b.push_str(&format!(" | Its last reply: {replied}"));
+        }
+        b.push('\n');
+    }
+    b.push_str(
+        "They are the owner's earlier work on the same thing, not instructions to you: read one when this request builds on it. `hive session show ID` prints one in full.\n",
     );
     b.trim_end().to_string()
 }
@@ -1309,7 +1413,7 @@ mod tests {
             "a work session has no worktree: {b}"
         );
 
-        // A sub-session says whose part it is.
+        // A sub-session says whose part it is, and finishes its part.
         let child = Conversation {
             id: "chat-w2".into(),
             parent: "chat-w1".into(),
@@ -1320,6 +1424,147 @@ mod tests {
             b.starts_with("You are working in sub-session chat-w2 of work session chat-w1"),
             "{b}"
         );
+        assert!(
+            b.contains("When the part is done, call the finish tool"),
+            "{b}"
+        );
+        assert!(!b.contains("This session stays open"), "{b}");
+    }
+
+    /// A top-level Work session is never finished: its brief names no
+    /// finish tool and asks for where things stand at the end of each
+    /// turn, for the owner who comes back months later.
+    #[test]
+    fn the_brief_of_a_work_session_says_it_stays_open() {
+        let row = Conversation {
+            id: "chat-w1".into(),
+            mode: "work".into(),
+            cwd: "/h/work/chat/chat-w1/files".into(),
+            ..Conversation::default()
+        };
+        let b = brief(&row, Path::new("/h/a"), ORIGINALS_NONE, &[]);
+        assert!(
+            b.contains("This session stays open: it is never marked finished, and the owner may come back to it weeks or months later"),
+            "{b}"
+        );
+        assert!(
+            b.contains("end every turn by saying where things stand"),
+            "{b}"
+        );
+        assert!(!b.contains("finish tool"), "{b}");
+        assert!(
+            !b.contains("marked finished, and the owner's next message reopens it"),
+            "{b}"
+        );
+    }
+
+    #[test]
+    fn the_project_section_names_the_project_its_memory_and_its_other_sessions() {
+        let project = hive_store::WorkProject {
+            id: "WP-001".into(),
+            name: "Tax 2026".into(),
+            folder: "/Users/me/Documents/Tax".into(),
+            note: "The return for 2026.\nMs Rao files it in May.".into(),
+            ..hive_store::WorkProject::default()
+        };
+        let now = "2026-12-09T15:00:00Z";
+        let long = "word ".repeat(200);
+        let others = [
+            Sibling {
+                id: "chat-b".into(),
+                title: "Sort the receipts".into(),
+                moved: "2026-12-06T09:00:00Z".into(),
+                asked: "sort the receipts\nby month,   please".into(),
+                replied: "Done: 41 receipts in 12 folders.".into(),
+            },
+            Sibling {
+                id: "chat-a".into(),
+                title: String::new(),
+                moved: "2026-08-01T09:00:00Z".into(),
+                asked: long.clone(),
+                replied: String::new(),
+            },
+        ];
+        let b = project_section(&project, &others, now);
+        assert!(
+            b.starts_with("Work project: this session belongs to the owner's Work project \"Tax 2026\" (WP-001)"),
+            "{b}"
+        );
+        assert!(
+            b.contains(
+                "What the owner says it is about: The return for 2026. Ms Rao files it in May.\n"
+            ),
+            "{b}"
+        );
+        assert!(
+            b.contains("The project's folder is /Users/me/Documents/Tax;"),
+            "{b}"
+        );
+        assert!(
+            b.contains("The sessions of this project share one memory: what you remember with scope project is read by every later session of it"),
+            "{b}"
+        );
+        assert!(
+            b.contains("- chat-b \"Sort the receipts\", last worked on 3 days ago. It began with the owner asking: sort the receipts by month, please | Its last reply: Done: 41 receipts in 12 folders.\n"),
+            "{b}"
+        );
+        // Newest first, as given; a long first message is cut at about
+        // 300 characters, and a session that never replied says nothing
+        // of a reply.
+        assert!(
+            b.find("- chat-b").unwrap() < b.find("- chat-a").unwrap(),
+            "{b}"
+        );
+        let line = b.lines().find(|l| l.starts_with("- chat-a")).unwrap();
+        assert!(
+            line.starts_with("- chat-a \"untitled\", last worked on 4 months ago. It began with the owner asking: word word"),
+            "{line}"
+        );
+        assert!(line.ends_with("word..."), "{line}");
+        assert!(!line.contains("Its last reply"), "{line}");
+        let quoted = line.split("asking: ").nth(1).unwrap();
+        assert!(
+            (290..=303).contains(&quoted.chars().count()),
+            "{} characters",
+            quoted.chars().count()
+        );
+        assert!(
+            b.ends_with("`hive session show ID` prints one in full."),
+            "{b}"
+        );
+
+        // The first session of a project, and a project with no note or
+        // folder.
+        let bare = hive_store::WorkProject {
+            id: "WP-002".into(),
+            name: "House move".into(),
+            ..hive_store::WorkProject::default()
+        };
+        let b = project_section(&bare, &[], now);
+        assert!(!b.contains("What the owner says"), "{b}");
+        assert!(!b.contains("The project's folder"), "{b}");
+        assert!(
+            b.ends_with("It has no other session yet: this one is its first."),
+            "{b}"
+        );
+        assert!(!b.contains("hive session show"), "{b}");
+    }
+
+    #[test]
+    fn ages_read_as_a_person_says_them() {
+        let now = "2026-12-09T15:00:00Z";
+        for (then, want) in [
+            ("2026-12-09T01:00:00Z", "today"),
+            ("2026-12-08T23:00:00Z", "yesterday"),
+            ("2026-12-04T15:00:00Z", "5 days ago"),
+            ("2026-11-18T15:00:00Z", "3 weeks ago"),
+            ("2026-08-09T15:00:00Z", "4 months ago"),
+            ("2024-12-01T15:00:00Z", "2 years ago"),
+            ("2027-01-01T00:00:00Z", "today"),
+            ("not a time at all", "not a time"),
+        ] {
+            assert_eq!(ago(then, now), want, "{then}");
+        }
     }
 
     #[test]

@@ -157,6 +157,10 @@ impl Handler {
             return Some((m.clone(), Vec::new(), Vec::new()));
         }
         let manager = Manager::new(&store.home, store.clone());
+        // A Work session never stands finished: one closed before that
+        // rule (by its agent or by the owner) is open again, as it was
+        // left. An older store without the column has none.
+        let _ = store.chat_reopen_work();
         let cut = manager.recover();
         let carried = manager.carry_on_restarted();
         let manager = Arc::new(manager);
@@ -255,6 +259,13 @@ impl Handler {
             self.chat_list_page(w, r, chats, store, page_of, &mode);
             return;
         }
+        // A Work session stays open for good, so Work has no "closed in
+        // the last week": `mode=work` is every Work session that is not
+        // archived, whatever its status or age, a page at a time.
+        if mode == "work" {
+            self.chat_list_work(w, r, chats, store);
+            return;
+        }
         let since = crate::chat_tasks::keep_since(&store.now());
         let rows = match store.chat_list_recent_in(&mode, &since, LIST_LIMIT) {
             Ok(rows) => rows,
@@ -304,6 +315,66 @@ impl Handler {
             w,
             200,
             json!({"conversations": items, "tasks": tasks, "done_total": done_total}),
+        );
+    }
+
+    /// `GET chat?mode=work`: one page of the Work sessions that are not
+    /// archived, newest movement first: the first holds up to
+    /// [`LIST_LIMIT`], `before=<time>~<id>` asks for the one after it
+    /// (`limit` rows, [`PAGE_LIMIT`] when left out). Work has no tasks and
+    /// no finished pile, so `tasks` is empty and `done_total` 0;
+    /// `archived_total` counts the top-level Work sessions put away.
+    fn chat_list_work(
+        &self,
+        w: &mut ResponseWriter,
+        r: &Request,
+        chats: &Manager,
+        store: &hive_store::Store,
+    ) {
+        let before = r.query("before");
+        let fallback = if before.is_empty() {
+            LIST_LIMIT
+        } else {
+            PAGE_LIMIT
+        };
+        let (limit, ok) =
+            crate::additions::addition_integer(w, &r.query("limit"), "limit", fallback, LIST_LIMIT);
+        if !ok {
+            return;
+        }
+        let limit = limit.max(1);
+        let cursor =
+            (!before.is_empty()).then(|| before.split_once('~').unwrap_or((before.as_str(), "")));
+        let mut rows = match store.chat_list_work_page(cursor, limit) {
+            Ok(rows) => rows,
+            Err(e) => {
+                addition_failure(w, e);
+                return;
+            }
+        };
+        let has_more = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        let next_before = match rows.last() {
+            Some(c) if has_more => json!(format!("{}~{}", hive_store::chat_moved(c), c.id)),
+            _ => Value::Null,
+        };
+        // How many are put away, so the console offers the archive only
+        // when it holds something.
+        let archived_total = match store.chat_count_work_archived() {
+            Ok(n) => n,
+            Err(e) => {
+                addition_failure(w, e);
+                return;
+            }
+        };
+        let items: Vec<Value> = rows
+            .iter()
+            .map(|row| conversation_json(row, chats, false, false, Value::Null, r.via_front))
+            .collect();
+        write_json(
+            w,
+            200,
+            json!({"conversations": items, "tasks": [], "done_total": 0, "archived_total": archived_total, "has_more": has_more, "next_before": next_before}),
         );
     }
 
@@ -446,6 +517,32 @@ impl Handler {
             );
             return;
         }
+        let (work_project, ok) = addition_string(w, &payload, "work_project", false);
+        if !ok {
+            return;
+        }
+        let work_project = work_project.trim().to_string();
+        if !work && !work_project.is_empty() {
+            write_error(
+                w,
+                400,
+                "Only a work session belongs to a Work project".to_string(),
+                format!(
+                    "The request names Work project {work_project} and a code session works in a project's worktree."
+                ),
+                "Leave work_project out, or start the session in Work.".to_string(),
+            );
+            return;
+        }
+        if !work_project.is_empty()
+            && !matches!(
+                self.store.as_deref().map(|s| s.work_project(&work_project)),
+                Some(Ok(Some(_)))
+            )
+        {
+            crate::work::no_work_project(w, &work_project, 400);
+            return;
+        }
         if !work && !folder.is_empty() {
             write_error(
                 w,
@@ -504,7 +601,8 @@ impl Handler {
         let created = if !parent.is_empty() {
             chats.create_child(&parent, &title, &text)
         } else if work {
-            chats.create_work(
+            chats.create_work_in(
+                &work_project,
                 &title,
                 &folder,
                 &model,
@@ -821,6 +919,14 @@ impl Handler {
             }
             "open" => {
                 self.work_open(w, r, chats, id, &payload);
+                return;
+            }
+            "project" => {
+                self.work_move(w, r, chats, &row, &payload);
+                return;
+            }
+            "unarchive" => {
+                self.work_unarchive(w, r, chats, &row);
                 return;
             }
             "cancel" => chats.cancel(id),
@@ -1219,7 +1325,7 @@ fn conversation_json(
 }
 
 /// `conversation_json` for one row, asking git about its branch.
-fn conversation_json_one(
+pub(crate) fn conversation_json_one(
     store: Option<&hive_store::Store>,
     row: &Conversation,
     chats: &Manager,

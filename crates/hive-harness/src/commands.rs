@@ -365,6 +365,10 @@ pub(crate) struct PrepareOpts {
     /// so what one learns the next one reads. Empty means the directory's
     /// own key (its `origin` remote, else its path).
     pub(crate) memory: String,
+    /// The Work project (`WP-001`) a work session belongs to, whose
+    /// memory it reads before the one every Work session shares; empty
+    /// for none. Read only with `work`.
+    pub(crate) work_project: String,
     /// Variables added to the agent's environment (`NAME=value`).
     pub(crate) env: Vec<String>,
     /// Lockdown (sandbox) mode ([`crate::lockdown`]): the commands run
@@ -817,10 +821,16 @@ pub(crate) fn prepare_agent_with(
                 .as_ref()
                 .is_some_and(|s| s.setting("harness.teach", "off") == "on"));
     let memory = memory_on.then(|| {
-        Memory::new(
-            &c.home,
-            &memory_key_for(&project, &opts.memory, st.as_ref(), &abs_cwd),
-        )
+        if opts.work {
+            // Desk work has shelves of its own: the Work project's, the
+            // one every Work session shares, the user's.
+            Memory::for_work(&c.home, &opts.work_project)
+        } else {
+            Memory::new(
+                &c.home,
+                &memory_key_for(&project, &opts.memory, st.as_ref(), &abs_cwd),
+            )
+        }
     });
     let (memory_text, memory_files) = memory
         .as_ref()

@@ -2,8 +2,8 @@
 
 use anyhow::Result;
 use hive_provider::{
-    CancelToken, Login, Logouter, Message, Model, Provider, ProviderError, Request, Response, Role,
-    TITLE_INITIATOR, Tool, ToolCall, Usage, register as register_provider,
+    CancelToken, LEARN_INITIATOR, Login, Logouter, Message, Model, Provider, ProviderError,
+    Request, Response, Role, TITLE_INITIATOR, Tool, ToolCall, Usage, register as register_provider,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -64,6 +64,12 @@ pub struct Script {
     /// replies are not consumed by it.
     #[serde(rename = "title", default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// What the fake answers a request that asks what a Work session's
+    /// exchange taught (its initiator is `learn`); empty: `NONE`, nothing
+    /// worth keeping. Like a title request it does not consume the
+    /// scripted replies.
+    #[serde(rename = "learn", default, skip_serializing_if = "String::is_empty")]
+    pub learn: String,
     /// Replies chosen by the depth of the conversation that asks: the
     /// first list for a top-level session, the second for its
     /// sub-session, the third for a sub-session of that one, and the last
@@ -215,6 +221,25 @@ impl Provider for FakeProvider {
             drop(inner);
             let mut msg = Message::new(Role::Assistant);
             msg.content = title;
+            return Ok(Response {
+                message: Some(msg),
+                finish_reason: "stop".to_string(),
+                usage: Usage::default(),
+                model: req.model,
+                ..Response::default()
+            });
+        }
+        if req.initiator == LEARN_INITIATOR {
+            // So is the question what a Work session's exchange taught:
+            // nothing, unless the script says otherwise.
+            let learned = if inner.script.learn.is_empty() {
+                "NONE".to_string()
+            } else {
+                inner.script.learn.clone()
+            };
+            drop(inner);
+            let mut msg = Message::new(Role::Assistant);
+            msg.content = learned;
             return Ok(Response {
                 message: Some(msg),
                 finish_reason: "stop".to_string(),

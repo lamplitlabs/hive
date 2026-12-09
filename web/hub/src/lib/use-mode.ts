@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
-import { applyMode, DEFAULT_MODE, MODE_KEY, readMode, writeMode, type Mode } from "./mode";
+import { applyMode, DEFAULT_MODE, MODE_KEY, readMode, startMode, writeMode, type Mode, type StartMode } from "./mode";
 
 // The console's mode and the one way to change it. Every part that reads it
 // (the sidebar, the phone's bar, Sessions, Tools, the palette) re-renders
@@ -56,6 +56,16 @@ export function setConsoleMode(next: Mode): void {
     held = next;
   }
   tell();
+}
+
+// Open the console the way the owner's setting `owner.mode` says: "code" or
+// "work" puts it in that mode, "last" leaves it where this browser was. The
+// start page calls this before it forwards to Sessions. Returns the mode the
+// console is in afterwards.
+export function openInStartMode(owner: StartMode): Mode {
+  const mode = startMode(owner, read());
+  setConsoleMode(mode);
+  return mode;
 }
 
 export function useMode(): [Mode, (mode: Mode) => void] {

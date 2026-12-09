@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contextChip, groupIcon, modelFamily } from "./settings-state.ts";
+import { choiceWords, contextChip, groupIcon, HARNESS_TOGGLES, modelFamily, settingsNamed } from "./settings-state.ts";
 
 test("groupIcon names a lucide icon per settings group", () => {
   assert.equal(groupIcon("general"), "Settings2");
@@ -38,4 +38,44 @@ test("contextChip shortens tokens to k or M", () => {
   assert.equal(contextChip(0), "");
   assert.equal(contextChip(undefined), "");
   assert.equal(contextChip(null), "");
+});
+
+test("owner.mode's choices read as a person would pick them", () => {
+  assert.deepEqual(choiceWords("owner.mode"), { last: "Where I left off", code: "Code", work: "Work" });
+  // Every value the catalogue allows has words.
+  for (const v of ["last", "code", "work"]) assert.ok(choiceWords("owner.mode")[v]);
+  assert.equal(choiceWords("owner.name"), undefined, "a setting without words of its own shows the catalogue's");
+});
+
+test("the Harness card's switches hold work.learn right after the memory switch", () => {
+  const at = HARNESS_TOGGLES.indexOf("work.learn");
+  assert.ok(at > 0);
+  assert.equal(HARNESS_TOGGLES[at - 1], "harness.memory");
+  assert.equal(new Set(HARNESS_TOGGLES).size, HARNESS_TOGGLES.length);
+  assert.ok(HARNESS_TOGGLES.includes("harness.teach"));
+});
+
+test("a switch shows from whichever list carries it, the card's own first", () => {
+  const harness = [
+    { name: "harness.memory", value: "on" },
+    { name: "harness.teach", value: "off" },
+  ];
+  const catalogue = [
+    { name: "harness.memory", value: "off" },
+    { name: "work.learn", value: "on" },
+    { name: "owner.mode", value: "last" },
+  ];
+  assert.deepEqual(
+    settingsNamed(["harness.memory", "work.learn", "harness.teach"], harness, catalogue),
+    [
+      { name: "harness.memory", value: "on" },
+      { name: "work.learn", value: "on" },
+      { name: "harness.teach", value: "off" },
+    ],
+    "in the order asked for; the first list wins",
+  );
+  // The catalogue is still loading, or the hub is older and has no work.learn.
+  assert.deepEqual(settingsNamed(["harness.memory", "work.learn"], harness, undefined).map((s) => s.name), ["harness.memory"]);
+  assert.deepEqual(settingsNamed(["work.learn"], undefined, null), []);
+  assert.deepEqual(settingsNamed(HARNESS_TOGGLES, harness, catalogue).map((s) => s.name), ["harness.memory", "work.learn", "harness.teach"]);
 });

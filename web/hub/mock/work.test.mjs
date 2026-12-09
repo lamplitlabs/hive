@@ -4,30 +4,56 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
+  BOARD_FACT,
   MCP_MODES,
+  SCANS_FACT,
   WORK_IDS,
+  WORK_MEMORY_KEY,
+  WORK_PROJECT_IDS,
   WORK_TOOLS,
+  archiveSession,
+  closeRefusal,
+  closeSession,
+  createWorkProject,
+  deleteWorkProject,
   fileBody,
   folderRefusal,
   keptNote,
   mcpModeOf,
   mcpModeRefusal,
+  memoryEntry,
+  messageSession,
   modeOfSession,
+  moveSession,
   newWorkSession,
+  noWork,
   openFile,
+  projectOfNewSession,
   putBackNote,
   restoreFile,
   safeRel,
   sessionsOfMode,
+  showsInFiles,
+  unarchiveSession,
+  updateWorkProject,
   workCatalogTool,
   workFilesList,
   workFixtures,
+  workList,
+  workMemoryFiles,
+  workProjectMemoryKey,
+  workProjectsList,
 } from "./work.mjs";
 
 // Work mode in the mock (mock/work.mjs), as the hub answers it: the Work
 // sessions and their files, and which tools a mode may use. The pure parts
 // first, then the routes through a running mock.
 const NOW = "2026-12-08T09:00:00Z";
+const LATER = "2026-12-08T09:05:00Z";
+const DAY = 86_400_000;
+// The rows of the fixtures' sessions, the ones a write changes.
+const rowsOf = (work) => Object.values(work.sessions).map((d) => d.conversation);
+const query = (s = "") => new URLSearchParams(s);
 const here = dirname(fileURLToPath(import.meta.url));
 
 test("a session without a mode is a Code session, and the list can ask for one mode", () => {
@@ -66,7 +92,8 @@ test("the fixtures hold the Work sessions: running, finished, waiting, and one w
   assert.ok(running.files.changed.filter((f) => f.state === "added").every((f) => !f.original), "a new file has no original");
 
   const done = sessions[WORK_IDS.boardPack];
-  assert.equal(done.live.status, "closed");
+  assert.equal(done.live.status, "idle", "finished work stands idle: a Work session is never closed");
+  assert.ok(Object.values(sessions).every((d) => d.conversation.status !== "closed" && d.live.status !== "closed"));
   assert.equal(done.conversation.folder, "", "no folder was picked");
   assert.deepEqual({ own: done.files.own, originals: done.files.originals }, { own: true, originals: "none" });
   assert.deepEqual(done.files.changed.map((f) => [f.path, f.state]), [["Board-pack-summary.docx", "added"]]);
@@ -83,12 +110,16 @@ test("the fixtures hold the Work sessions: running, finished, waiting, and one w
 test("GET work/files lists the Work sessions newest first, with files and artifacts", () => {
   const { sessions } = workFixtures(NOW);
   const code = { conversation: { id: "chat-code", title: "Code", last_at: NOW }, files: null, artifacts: [] };
-  const list = workFilesList([...Object.values(sessions), code]);
-  assert.deepEqual(list.sessions.map((s) => s.id), [WORK_IDS.finance, WORK_IDS.invoices, WORK_IDS.boardPack, WORK_IDS.scans]);
+  // The page keeps to the sessions with something to show: of the finished
+  // ones, the two that made a file.
+  const shown = Object.values(sessions).filter(showsInFiles);
+  const list = workFilesList([...shown, code]);
+  assert.deepEqual(list.sessions.map((s) => s.id), [WORK_IDS.finance, WORK_IDS.invoices, WORK_IDS.boardPack, WORK_IDS.receipts, WORK_IDS.churn, WORK_IDS.scans]);
+  assert.deepEqual(list.sessions.slice(3, 5).map((s) => s.changed.map((f) => f.path)), [["Receipts-by-category.xlsx"], ["Churn-by-month.xlsx"]]);
   const first = list.sessions[0];
   assert.deepEqual(Object.keys(first).sort(), ["artifacts", "changed", "folder", "id", "last_at", "missing", "originals", "own", "status", "title", "truncated"]);
-  assert.deepEqual(list.sessions.map((s) => s.missing), [false, false, false, true], "the last one's folder is not there any more");
-  assert.deepEqual(list.sessions[3].changed, [], "so it lists nothing");
+  assert.deepEqual(list.sessions.map((s) => s.missing), [false, false, false, false, false, true], "the last one's folder is not there any more");
+  assert.deepEqual(list.sessions[5].changed, [], "so it lists nothing");
   assert.equal(first.status, "running");
   const done = list.sessions[2];
   assert.deepEqual(Object.keys(done.artifacts[0]).sort(), ["at", "name", "size"], "an artifact is {name, size, at}");
@@ -208,6 +239,301 @@ test("the Work tools are the three proven ones, each started with uvx", () => {
   }
 });
 
+// ----- Work projects, the list, and what Work remembers ----------------------
+
+test("the fixtures hold three Work projects, and every session names its project", () => {
+  const work = workFixtures(NOW);
+  const rows = rowsOf(work);
+  assert.deepEqual(WORK_PROJECT_IDS, { tax: "WP-001", board: "WP-002", flat: "WP-003" });
+  const { projects } = workProjectsList(work, rows);
+  assert.deepEqual(
+    projects.map((p) => [p.id, p.name, p.sessions, p.memories]),
+    [
+      ["WP-002", "Board pack Q3", 3, 3],
+      ["WP-001", "Tax return 2026", 5, 4],
+      ["WP-003", "Flat hunt Berlin", 2, 0],
+    ],
+    "the one that moved last comes first",
+  );
+  assert.deepEqual(Object.keys(projects[0]), ["id", "name", "folder", "note", "created_at", "updated_at", "sessions", "last_at", "memory_key", "memories"]);
+  assert.deepEqual(projects.map((p) => p.folder), ["/home/owner/Documents/Board", "/home/owner/Documents/Tax 2026", ""]);
+  assert.deepEqual(projects.map((p) => p.memory_key), ["work-project-wp-002", "work-project-wp-001", "work-project-wp-003"]);
+  assert.match(projects[1].note, /^My German tax return for 2026/);
+  assert.equal(projects[2].note, "", "a project needs no note and no folder");
+  assert.equal(projects[0].last_at, work.sessions[WORK_IDS.boardPack].conversation.last_at, "last_at is its newest session's");
+
+  const of = (id) => rows.filter((c) => c.work_project === id).map((c) => c.title);
+  assert.deepEqual(of("WP-002").sort(), ["Chart the churn by month", "Check the numbers against the ledger", "Summarise the board pack as a one-page Word file"]);
+  assert.equal(of("WP-001").length, 5);
+  assert.deepEqual(of("WP-003").sort(), ["Compare the three flats in a table", "Draft the application letter"]);
+  assert.deepEqual(of("").length, 7, "finance, invoices, scans, three more on their own and the archived one");
+  assert.ok(rows.every((c) => typeof c.work_project === "string"), "every session names its project, or none");
+  for (const k of ["finance", "invoices", "scans"]) assert.equal(work.sessions[WORK_IDS[k]].conversation.work_project, "", k);
+
+  // A session of a project with a folder works there; the new ones read as
+  // finished desk work: the request, the folder kept, the closing reply.
+  const churn = work.sessions[WORK_IDS.churn];
+  assert.equal(churn.conversation.folder, "/home/owner/Documents/Board");
+  assert.deepEqual(churn.messages.map((m) => m.role), ["user", "note", "assistant"]);
+  assert.deepEqual([churn.steps, churn.conversation.status, churn.live.status], [[], "idle", "idle"]);
+  assert.match(churn.messages[2].content, /Churn-by-month\.xlsx/, "the reply names what it made");
+  const flats = work.sessions[WORK_IDS.flats];
+  assert.deepEqual(flats.messages.map((m) => m.role), ["user", "assistant"], "no folder picked: nothing was kept");
+  assert.equal(flats.files.own, true);
+});
+
+test("the Work list is every session that is not archived, newest first, a page at a time", () => {
+  const work = workFixtures(NOW);
+  const rows = [...rowsOf(work), { id: "chat-code", status: "idle", last_at: NOW }, { id: "chat-old", mode: "code", status: "archived", last_at: NOW }];
+  const all = workList(rows, query());
+  assert.equal(all.conversations.length, 16);
+  assert.ok(all.conversations.every((c) => c.mode === "work" && c.status !== "archived"));
+  assert.deepEqual(
+    { tasks: all.tasks, done_total: all.done_total, archived_total: all.archived_total, has_more: all.has_more, next_before: all.next_before },
+    { tasks: [], done_total: 0, archived_total: 1, has_more: false, next_before: null },
+  );
+  const ids = all.conversations.map((c) => c.id);
+  assert.deepEqual(ids, [...all.conversations].sort((a, b) => b.last_at.localeCompare(a.last_at) || b.id.localeCompare(a.id)).map((c) => c.id));
+  assert.ok(!ids.includes(WORK_IDS.expenses), "the archived one is out of the list");
+  // Whatever its age: the list reaches from this minute to over a year back.
+  const age = (c) => (Date.parse(NOW) - Date.parse(c.last_at)) / DAY;
+  assert.ok(age(all.conversations[0]) < 1 && age(all.conversations[15]) > 365);
+  assert.ok(all.conversations.some((c) => age(c) > 7 && age(c) < 31) && all.conversations.some((c) => age(c) > 60 && age(c) < 365));
+
+  // `before` is the page of rows strictly older than the cursor.
+  const seen = [];
+  let page = workList(rows, query("limit=5"));
+  for (let i = 0; i < 4; i++) {
+    seen.push(...page.conversations.map((c) => c.id));
+    assert.equal(page.archived_total, 1, "every page carries it");
+    if (!page.has_more) break;
+    const last = page.conversations[page.conversations.length - 1];
+    assert.equal(page.next_before, last.last_at + "~" + last.id);
+    page = workList(rows, query("limit=5&before=" + encodeURIComponent(page.next_before)));
+  }
+  assert.deepEqual(seen, ids, "four pages of five, five, five and one");
+  assert.equal(page.conversations.length, 1);
+  assert.equal(page.next_before, null);
+  assert.deepEqual(workList(rows, query("before=2000-01-01T00:00:00Z~x")).conversations, []);
+  assert.equal(workList(rows, query("limit=0")).conversations.length, 1, "a page holds a row at least");
+  for (const bad of ["limit=x", "limit=201", "limit=-1"]) assert.deepEqual(workList(rows, query(bad)).slice(0, 2), [400, "Invalid limit"], bad);
+});
+
+test("a Work project is made, changed and removed; its sessions stay, in no project", () => {
+  const work = workFixtures(NOW);
+  const rows = rowsOf(work);
+  const made = createWorkProject(work, { name: "  Garden plans ", note: " Beds and a shed. " }, NOW, undefined, rows);
+  assert.deepEqual(made.project, {
+    id: "WP-004",
+    name: "Garden plans",
+    folder: "",
+    note: "Beds and a shed.",
+    created_at: NOW,
+    updated_at: NOW,
+    sessions: 0,
+    last_at: "",
+    memory_key: "work-project-wp-004",
+    memories: 0,
+  });
+  assert.deepEqual(workProjectsList(work, rows).projects.map((p) => p.id), ["WP-002", "WP-001", "WP-003", "WP-004"], "one without sessions comes last");
+
+  // What the hub refuses, each with what to do instead.
+  for (const [input, error, fix] of [
+    [{ name: "tax RETURN 2026" }, "A Work project is already called Tax return 2026 (WP-001)", "Pick another name or use that project."],
+    [{ name: "   " }, "Invalid name", "Send a JSON object with a valid name."],
+    [{ note: "no name" }, "Invalid name", "Send a JSON object with a valid name."],
+    [{ name: "Two\nlines" }, "A Work project's name is one line", "Write the rest in its note."],
+    [{ name: "x".repeat(81) }, "A Work project's name has at most 80 characters, not 81", "Write the rest in its note."],
+    [{ name: "Notes", note: "n".repeat(2001) }, "A Work project's note has at most 2000 characters, not 2001", "Keep what every session of the project should know."],
+    [{ name: "Notes", folder: 7 }, "Invalid folder", "Send a JSON object with a valid folder."],
+  ]) {
+    const r = createWorkProject(work, input, NOW, undefined, rows);
+    assert.deepEqual([r[0], r[1], r[3]], [400, error, fix], JSON.stringify(input).slice(0, 40));
+  }
+  assert.equal(createWorkProject(work, { name: "x".repeat(80) }, NOW, undefined, rows).project.id, "WP-005", "80 characters is a name");
+  // A folder is checked like a session's: the refusal is the folder's own.
+  const gone = [400, "That folder is not there", "/nope does not exist on the machine Hive runs on.", "Pick another folder."];
+  assert.equal(createWorkProject(work, { name: "Elsewhere", folder: "/nope" }, NOW, () => gone, rows), gone);
+  assert.equal(work.projects.length, 5, "a refused one is not made");
+
+  // Only what is given changes; an empty folder clears it.
+  const changed = updateWorkProject(work, "WP-004", { name: " Garden ", folder: "/home/owner/Documents/Garden" }, LATER, (f) => f, rows).project;
+  assert.deepEqual([changed.name, changed.folder, changed.note, changed.created_at, changed.updated_at], ["Garden", "/home/owner/Documents/Garden", "Beds and a shed.", NOW, LATER]);
+  assert.equal(work.memory["work-project-wp-004"].project, "Garden", "its memory file goes by the new name");
+  assert.equal(updateWorkProject(work, "WP-004", { folder: "" }, LATER, undefined, rows).project.folder, "");
+  assert.equal(updateWorkProject(work, "WP-004", { name: "GARDEN" }, LATER, undefined, rows).project.name, "GARDEN", "its own name in another case is free");
+  assert.deepEqual(updateWorkProject(work, "WP-004", { name: "flat hunt berlin" }, LATER, undefined, rows).slice(0, 2), [400, "A Work project is already called Flat hunt Berlin (WP-003)"]);
+  assert.deepEqual(updateWorkProject(work, "WP-009", { name: "x" }, LATER, undefined, rows).slice(0, 2), [404, "No such Work project"]);
+
+  // Removed: the project and what it remembered go, its sessions stay.
+  const before = workList(rows, query()).conversations.length;
+  assert.deepEqual(deleteWorkProject(work, "WP-002", rows), { ok: true, sessions: 3, memories: 3 });
+  assert.ok(!work.projects.some((p) => p.id === "WP-002") && !("work-project-wp-002" in work.memory));
+  for (const k of ["boardPack", "churn", "ledger"]) assert.equal(work.sessions[WORK_IDS[k]].conversation.work_project, "", k);
+  assert.equal(workList(rows, query()).conversations.length, before, "none of them left the list");
+  assert.deepEqual(deleteWorkProject(work, "WP-002", rows).slice(0, 2), [404, "No such Work project"]);
+  // An archived session is not in sight, so it is not counted - and is let go all the same.
+  archiveSession(work.sessions[WORK_IDS.letter], LATER);
+  assert.deepEqual(deleteWorkProject(work, "WP-003", rows), { ok: true, sessions: 1, memories: 0 });
+  assert.equal(work.sessions[WORK_IDS.letter].conversation.work_project, "");
+  // An id is not given twice, also after the newest project went.
+  deleteWorkProject(work, "WP-005", rows);
+  assert.equal(createWorkProject(work, { name: "Again" }, LATER, undefined, rows).project.id, "WP-006");
+});
+
+test("a session moves into a Work project and out of it, and a new one starts in one", () => {
+  const work = workFixtures(NOW);
+  const rows = rowsOf(work);
+  const count = (id) => workProjectsList(work, rows).projects.find((p) => p.id === id).sessions;
+  const lease = work.sessions[WORK_IDS.lease].conversation;
+  const moved = lease.last_at;
+  assert.equal(moveSession(work, lease, { work_project: " WP-003 " }, LATER).conversation, lease);
+  assert.deepEqual([lease.work_project, lease.updated_at, lease.last_at], ["WP-003", LATER, moved], "a move is not movement: it keeps its place in the list");
+  assert.equal(count("WP-003"), 3);
+  moveSession(work, work.sessions[WORK_IDS.ledger].conversation, { work_project: "WP-001" }, LATER);
+  assert.deepEqual([count("WP-002"), count("WP-001")], [2, 6], "from one project into another");
+  assert.equal(moveSession(work, lease, { work_project: "" }, LATER).conversation.work_project, "");
+  assert.equal(count("WP-003"), 2);
+
+  for (const [c, body, error] of [
+    [lease, {}, "Invalid work_project"],
+    [lease, { work_project: 3 }, "Invalid work_project"],
+    [lease, { work_project: "WP-077" }, "No such Work project"],
+    [{ id: "chat-code", project: "demo-app" }, { work_project: "WP-001" }, "Only a Work session belongs to a Work project"],
+    [{ id: "chat-sub", mode: "work", parent: "chat-top" }, { work_project: "WP-001" }, "A sub-session moves with the session that started it"],
+  ]) {
+    const r = moveSession(work, c, body, LATER);
+    assert.deepEqual([r[0], r[1]], [400, error]);
+    assert.ok(r[2] && r[3], "with why and what to do");
+  }
+  assert.equal(lease.work_project, "", "a refused move changes nothing");
+
+  // POST chat {mode:"work", work_project}: the project, none, or a refusal.
+  const tax = projectOfNewSession(work, "work", " WP-001 ");
+  assert.equal(tax.name, "Tax return 2026");
+  assert.equal(projectOfNewSession(work, "work", ""), null);
+  assert.equal(projectOfNewSession(work, "code", undefined), null);
+  assert.deepEqual(projectOfNewSession(work, "work", "WP-077").slice(0, 2), [400, "No such Work project"]);
+  assert.deepEqual(projectOfNewSession(work, "code", "WP-001").slice(0, 2), [400, "Only a work session belongs to a Work project"]);
+  // Without a folder of its own the session takes the project's.
+  const started = newWorkSession({ id: "chat-new", at: NOW, text: "Scan the December payslip", folder: tax.folder, body: {}, home: "/home/owner", project: tax });
+  assert.deepEqual([started.conversation.work_project, started.conversation.folder, started.files.own], ["WP-001", "/home/owner/Documents/Tax 2026", false]);
+  const alone = newWorkSession({ id: "chat-alone", at: NOW, text: "x", folder: "", body: {}, home: "/home/owner" });
+  assert.equal(alone.conversation.work_project, "", "a session on its own names no project");
+});
+
+test("a Work session is never closed: it is archived, and comes back", () => {
+  const work = workFixtures(NOW);
+  const rows = rowsOf(work);
+  const list = () => workList(rows, query());
+  const ledger = work.sessions[WORK_IDS.ledger];
+  assert.deepEqual(closeRefusal(ledger.conversation), [
+    409,
+    "A Work session stays open",
+    "Session " + WORK_IDS.ledger + " is desk work: it delivers no branch, so there is nothing to finish.",
+    "Archive it to put it away; a message brings it back.",
+  ]);
+  assert.equal(closeRefusal({ id: "chat-code", project: "demo-app" }), null, "a Code session closes as before");
+  assert.equal(closeRefusal({ id: "chat-sub", mode: "work", parent: "chat-top" }), null, "and so does a sub-session, when its part is done");
+  assert.equal(closeSession(ledger, LATER)[1], "A Work session stays open");
+  assert.equal(ledger.conversation.status, "idle", "refused: it stands as it stood");
+  const part = { conversation: { id: "chat-sub", mode: "work", parent: "chat-top", status: "idle" }, live: { status: "idle" } };
+  assert.deepEqual([closeSession(part, LATER).conversation.status, part.live.status], ["closed", "closed"]);
+
+  // Archived: out of the list and out of its project's count.
+  const moved = ledger.conversation.last_at;
+  assert.equal(archiveSession(ledger, LATER).conversation.status, "archived");
+  assert.deepEqual([ledger.live.status, ledger.conversation.last_at], ["archived", moved]);
+  assert.deepEqual([list().conversations.length, list().archived_total], [15, 2]);
+  assert.equal(workProjectsList(work, rows).projects.find((p) => p.id === "WP-002").sessions, 2);
+  // Back: idle, where it stood.
+  assert.equal(unarchiveSession(ledger, LATER).conversation.status, "idle");
+  assert.deepEqual([ledger.live.status, ledger.conversation.last_at, ledger.conversation.work_project], ["idle", moved, "WP-002"]);
+  assert.deepEqual([list().conversations.length, list().archived_total], [16, 1]);
+
+  // The fixtures' archived one comes back the same way.
+  const old = work.sessions[WORK_IDS.expenses];
+  assert.deepEqual([old.conversation.title, old.conversation.status, old.conversation.work_project], ["Old expense report for 2024", "archived", ""]);
+  assert.ok((Date.parse(NOW) - Date.parse(old.conversation.last_at)) / DAY >= 400);
+  unarchiveSession(old, LATER);
+  assert.deepEqual([list().conversations.length, list().archived_total], [17, 0]);
+  assert.equal(list().conversations[16].id, WORK_IDS.expenses, "it keeps its place in time: the oldest");
+
+  // One that is not archived is left as it is; a Code session has no way back.
+  const running = work.sessions[WORK_IDS.finance];
+  assert.equal(unarchiveSession(running, LATER).conversation.status, "running");
+  assert.equal(running.conversation.updated_at !== LATER, true);
+  const code = unarchiveSession({ conversation: { id: "chat-code", status: "archived" }, live: {} }, LATER);
+  assert.deepEqual([code[0], code[1]], [400, "Only a Work session comes back from the archive"]);
+
+  // A message to an archived session brings it back first.
+  archiveSession(old, LATER);
+  const n = old.messages.length;
+  assert.deepEqual(messageSession(old, "  ", LATER).slice(0, 2), [400, "Empty message"]);
+  assert.equal(old.conversation.status, "archived");
+  assert.equal(messageSession(old, " And by quarter? ", LATER).conversation.status, "idle");
+  assert.deepEqual(old.messages[n], { conversation_id: WORK_IDS.expenses, n: n + 1, at: LATER, role: "user", content: "And by quarter?", extra: {} });
+  assert.equal(list().conversations[0].id, WORK_IDS.expenses, "and it moved: the newest now");
+});
+
+test("Work remembers in one file every session reads and one per project", () => {
+  const work = workFixtures(NOW);
+  const rows = rowsOf(work);
+  const files = () => workMemoryFiles(work, rows);
+  assert.equal(WORK_MEMORY_KEY, "work-sessions");
+  assert.equal(workProjectMemoryKey(" WP-001 "), "work-project-wp-001");
+  // The shared one first, then the projects' as the projects are listed; each also when empty.
+  assert.deepEqual(
+    files().map((f) => [f.key, f.kind, f.project, f.work_project, f.exists, f.entries.length]),
+    [
+      ["work-sessions", "work", "", undefined, true, 5],
+      ["work-project-wp-002", "work-project", "Board pack Q3", "WP-002", true, 3],
+      ["work-project-wp-001", "work-project", "Tax return 2026", "WP-001", true, 4],
+      ["work-project-wp-003", "work-project", "Flat hunt Berlin", "WP-003", false, 0],
+    ],
+  );
+  const [shared, board, , flat] = files();
+  assert.deepEqual(Object.keys(shared), ["key", "kind", "project", "scope", "path", "exists", "size", "updated_at", "entries"]);
+  assert.deepEqual(Object.keys(board), ["key", "kind", "project", "work_project", "scope", "path", "exists", "size", "updated_at", "entries"]);
+  assert.deepEqual([shared.scope, shared.path, board.scope, board.path], ["project", "~/.hive/memory/work-sessions.md", "project", "~/.hive/memory/work-project-wp-002.md"]);
+  assert.deepEqual([flat.size, flat.updated_at, flat.entries], [0, "", []]);
+  for (const f of files()) {
+    assert.ok(f.entries.every((e) => /^\d{4}-\d\d-\d\d$/.test(e.day) && e.line === "[" + e.day + "] " + e.text), f.key);
+    assert.deepEqual(f.entries.map((e) => e.day), f.entries.map((e) => e.day).sort(), f.key + " lists the oldest first");
+    assert.ok(f.entries.every((e) => e.day <= NOW.slice(0, 10)), f.key + " is dated back from now");
+  }
+  // How the owner likes desk work done.
+  const said = shared.entries.map((e) => e.text).join("\n");
+  for (const about of [/comma for decimals/, /03\.11\.2026/, /Never overwrite a workbook/, /one page/, /date first/]) assert.match(said, about);
+
+  // What Hive kept by itself has a line in the session it came from, right
+  // after the agent's last reply.
+  const pack = work.sessions[WORK_IDS.boardPack].messages;
+  assert.deepEqual(pack.slice(-2).map((m) => m.role), ["assistant", "note"]);
+  assert.deepEqual(
+    [pack[pack.length - 1].content, pack[pack.length - 1].extra],
+    ["Remembered: " + BOARD_FACT, { remembered: { key: "work-project-wp-002", scope: "project", text: BOARD_FACT } }],
+  );
+  assert.equal(BOARD_FACT, "The board summary goes out as one page, numbers in EUR thousands.");
+  assert.ok(board.entries.some((e) => e.text === BOARD_FACT), "and the fact is in the project's file");
+  const scans = work.sessions[WORK_IDS.scans].messages;
+  assert.deepEqual(scans[scans.length - 1].extra, { remembered: { key: "work-sessions", scope: "work", text: SCANS_FACT } });
+  assert.ok(shared.entries.some((e) => e.text === SCANS_FACT));
+
+  // A project's count follows its file: a fact remembered, a fact forgotten.
+  const memories = (id) => workProjectsList(work, rows).projects.find((p) => p.id === id).memories;
+  flat.entries.push(memoryEntry("2026-12-08", "Two rooms and a balcony."));
+  assert.equal(memories("WP-003"), 1);
+  board.entries.splice(0, 1);
+  assert.equal(memories("WP-002"), 2);
+  // A new project gets an empty file, listed last; a removed one's goes.
+  createWorkProject(work, { name: "Garden" }, NOW, undefined, rows);
+  deleteWorkProject(work, "WP-001", rows);
+  assert.deepEqual(files().map((f) => [f.key, f.entries.length]), [["work-sessions", 5], ["work-project-wp-002", 2], ["work-project-wp-003", 1], ["work-project-wp-004", 0]]);
+  // A machine that has done no Work yet still lists the shared file.
+  assert.deepEqual(workMemoryFiles(noWork(), []).map((f) => [f.key, f.exists, f.entries.length]), [["work-sessions", false, 0]]);
+});
+
 // ----- through the running mock ---------------------------------------------
 
 async function withMock(fn, extra = {}) {
@@ -239,11 +565,12 @@ const get = async (url) => (await fetch(url)).json();
 test("GET chat?mode= lists one mode's sessions, and no mode lists them all", async () => {
   await withMock(async (api) => {
     const work = await get(api + "chat?mode=work");
-    // The finished one closed a day ago: inside the week the default list keeps.
-    assert.deepEqual(work.conversations.map((c) => c.id), [WORK_IDS.finance, WORK_IDS.invoices, WORK_IDS.boardPack, WORK_IDS.scans]);
+    // Every Work session that is not archived, whatever its age: none is closed.
+    assert.equal(work.conversations.length, 16);
+    assert.deepEqual(work.conversations.slice(0, 3).map((c) => c.id), [WORK_IDS.finance, WORK_IDS.invoices, WORK_IDS.boardPack]);
     assert.ok(work.conversations.every((c) => c.mode === "work" && c.project === ""));
     assert.deepEqual(work.tasks, [], "Work has no tasks");
-    assert.equal(work.done_total, 1, "done_total counts that mode");
+    assert.equal(work.done_total, 0, "nothing of Work is closed");
     assert.equal(work.conversations[0].live.status, "running", "a row carries its live state");
     assert.equal(work.conversations[1].live.pending.kind, "question");
 
@@ -489,6 +816,162 @@ test("MOCK_FRESH has no Work session and no Work tool, and keeps what the run ad
       assert.deepEqual((await get(api + "chat?mode=work")).conversations.map((x) => x.id), [c.id]);
       assert.deepEqual((await get(api + "chat?mode=code")).conversations, [], "and it is not a Code session");
       assert.deepEqual((await get(api + "work/files")).sessions.map((s) => s.id), [c.id]);
+    },
+    { MOCK_FRESH: "1" },
+  );
+});
+
+test("the Work projects, the list and a session's place in it, through the mock", async () => {
+  await withMock(async (api) => {
+    const post = async (path, body = {}) => {
+      const r = await fetch(api + path, json(body));
+      return [r.status, await r.json()];
+    };
+    const listed = async () => (await get(api + "work/projects")).projects.map((p) => [p.id, p.sessions, p.memories]);
+    assert.deepEqual(await listed(), [["WP-002", 3, 3], ["WP-001", 5, 4], ["WP-003", 2, 0]]);
+
+    // Every session names its Work project: "" for a Code session.
+    const work = await get(api + "chat?mode=work");
+    assert.deepEqual([work.conversations.length, work.archived_total, work.has_more, work.next_before], [16, 1, false, null]);
+    assert.equal(work.conversations.filter((c) => c.work_project === "WP-001").length, 5);
+    const code = await get(api + "chat?mode=code");
+    assert.ok(code.conversations.length > 0 && code.conversations.every((c) => c.work_project === ""));
+    assert.ok(!("archived_total" in code), "Code's list is as it was");
+    assert.equal((await get(api + "chat/" + WORK_IDS.receipts)).conversation.work_project, "WP-001");
+    assert.equal((await get(api + "chat/" + code.conversations[0].id)).conversation.work_project, "");
+
+    // A page at a time, and the archived page beside it.
+    const first = await get(api + "chat?mode=work&limit=6");
+    assert.deepEqual([first.conversations.length, first.has_more, first.archived_total], [6, true, 1]);
+    const second = await get(api + "chat?mode=work&limit=6&before=" + encodeURIComponent(first.next_before));
+    assert.deepEqual(second.conversations.map((c) => c.id), work.conversations.slice(6, 12).map((c) => c.id));
+    assert.equal((await fetch(api + "chat?mode=work&limit=x")).status, 400);
+    assert.deepEqual((await get(api + "chat?mode=work&archived=1")).conversations.map((c) => c.title), ["Old expense report for 2024"]);
+
+    // Never closed; archived and back, by hand or by a message.
+    const [refused, why] = await post("chat/" + WORK_IDS.ledger + "/close");
+    assert.deepEqual([refused, why.error, why.fix], [409, "A Work session stays open", "Archive it to put it away; a message brings it back."]);
+    assert.ok(why.why);
+    const [back, old] = await post("chat/" + WORK_IDS.expenses + "/unarchive");
+    assert.deepEqual([back, old.conversation.status, old.conversation.id], [200, "idle", WORK_IDS.expenses]);
+    assert.equal((await get(api + "chat?mode=work")).archived_total, 0);
+    assert.deepEqual((await post("chat/" + WORK_IDS.ledger + "/archive"))[1].conversation.status, "archived");
+    assert.deepEqual(await listed(), [["WP-002", 2, 3], ["WP-001", 5, 4], ["WP-003", 2, 0]], "an archived session is out of its project's count");
+    assert.equal((await get(api + "chat/" + WORK_IDS.ledger)).conversation.status, "archived");
+    const [sent, said] = await post("chat/" + WORK_IDS.ledger + "/message", { text: "And August?" });
+    assert.deepEqual([sent, said.conversation.status], [200, "idle"]);
+    const now = await get(api + "chat?mode=work");
+    assert.deepEqual([now.conversations.length, now.archived_total, now.conversations[0].id], [17, 0, WORK_IDS.ledger]);
+    assert.equal((await get(api + "chat/" + WORK_IDS.ledger)).messages.at(-1).content, "And August?");
+    // Only Work has these two.
+    const other = code.conversations[0].id;
+    assert.deepEqual([(await post("chat/" + other + "/unarchive"))[0], (await post("chat/" + other + "/project", { work_project: "WP-001" }))[0]], [400, 400]);
+    assert.deepEqual([(await post("chat/chat-nowhere/unarchive"))[0], (await post("chat/chat-nowhere/project", { work_project: "" }))[0]], [404, 404]);
+
+    // A project made and changed; its folder is checked like a session's.
+    const [made, garden] = await post("work/projects", { name: " Garden plans ", folder: "/home/owner/Documents/Reports", note: "Beds and a shed." });
+    assert.deepEqual([made, garden.project.id, garden.project.name, garden.project.folder, garden.project.sessions], [201, "WP-004", "Garden plans", "/home/owner/Documents/Reports", 0]);
+    const [taken, again] = await post("work/projects", { name: "TAX RETURN 2026" });
+    assert.deepEqual([taken, again.error, again.fix], [400, "A Work project is already called Tax return 2026 (WP-001)", "Pick another name or use that project."]);
+    assert.deepEqual([(await post("work/projects", { name: "X", folder: "/home/owner/nowhere" }))[1].error, (await post("work/projects", { name: "X", folder: "/home/owner/src/demo-app" }))[0]], ["That folder is not there", 400]);
+    const [ok, renamed] = await post("work/projects/WP-004", { name: "Garden", folder: "" });
+    assert.deepEqual([ok, renamed.project.name, renamed.project.folder, renamed.project.note], [200, "Garden", "", "Beds and a shed."]);
+    assert.deepEqual([(await post("work/projects/WP-009", { name: "x" }))[0], (await fetch(api + "work/projects/WP-009", { method: "DELETE" })).status], [404, 404]);
+
+    // A session starts in a project and takes its folder; one moves.
+    const [started, { conversation: c }] = await post("chat", { text: "Scan the December payslip", mode: "work", work_project: "WP-001" });
+    assert.deepEqual([started, c.work_project, c.folder], [201, "WP-001", "/home/owner/Documents/Tax 2026"]);
+    const [, picked] = await post("chat", { text: "x", mode: "work", work_project: "WP-001", folder: "/home/owner/Documents/Finance" });
+    assert.equal(picked.conversation.folder, "/home/owner/Documents/Finance", "a folder it names wins");
+    assert.equal((await post("chat", { text: "x", mode: "work", work_project: "WP-003" }))[1].conversation.folder, "", "a project without a folder gives none");
+    assert.deepEqual([(await post("chat", { text: "x", mode: "work", work_project: "WP-077" }))[1].error, (await post("chat", { text: "x", work_project: "WP-001" }))[1].error], ["No such Work project", "Only a work session belongs to a Work project"]);
+    assert.equal((await post("chat", { text: "x" }))[1].conversation.work_project, "");
+    const [movedTo, lease] = await post("chat/" + WORK_IDS.lease + "/project", { work_project: "WP-004" });
+    assert.deepEqual([movedTo, lease.conversation.work_project], [200, "WP-004"]);
+    assert.deepEqual([(await post("chat/" + WORK_IDS.lease + "/project", { work_project: "WP-077" }))[0], (await post("chat/" + WORK_IDS.lease + "/project"))[0]], [400, 400]);
+    // (By id: three of them moved within this second, so their order is the clock's.)
+    assert.deepEqual((await listed()).sort((a, b) => a[0].localeCompare(b[0])), [["WP-001", 7, 4], ["WP-002", 3, 3], ["WP-003", 3, 0], ["WP-004", 1, 0]]);
+
+    // Removed: what it remembered goes with it, its sessions stay.
+    const gone = await fetch(api + "work/projects/WP-002", { method: "DELETE" });
+    assert.deepEqual([gone.status, await gone.json()], [200, { ok: true, sessions: 3, memories: 3 }]);
+    assert.deepEqual((await listed()).map((p) => p[0]).sort(), ["WP-001", "WP-003", "WP-004"]);
+    const pack = await get(api + "chat/" + WORK_IDS.boardPack);
+    assert.deepEqual([pack.conversation.work_project, pack.conversation.status], ["", "idle"]);
+    assert.equal((await get(api + "chat?mode=work")).conversations.length, 20, "none left the list");
+
+    // The Files page keeps to the sessions with something to show.
+    const files = (await get(api + "work/files")).sessions;
+    assert.ok([WORK_IDS.finance, WORK_IDS.boardPack, WORK_IDS.invoices, WORK_IDS.scans, WORK_IDS.receipts, WORK_IDS.churn].every((id) => files.some((s) => s.id === id)));
+    assert.ok(![WORK_IDS.ledger, WORK_IDS.lease, WORK_IDS.expenses, WORK_IDS.phones].some((id) => files.some((s) => s.id === id)));
+  });
+});
+
+test("Work's memory files, what Hive kept by itself and the mode the console opens in, through the mock", async () => {
+  await withMock(async (api) => {
+    const keys = async () => (await get(api + "memory")).files.map((f) => f.key);
+    const memories = async () => Object.fromEntries((await get(api + "work/projects")).projects.map((p) => [p.id, p.memories]));
+    const m = await get(api + "memory");
+    // After the user's and the conversations' files, before the projects'.
+    assert.deepEqual(m.files.slice(0, 7).map((f) => [f.key, f.kind]), [
+      ["user", "user"],
+      ["conversations", "conversations"],
+      ["work-sessions", "work"],
+      ["work-project-wp-002", "work-project"],
+      ["work-project-wp-001", "work-project"],
+      ["work-project-wp-003", "work-project"],
+      ["demo-app", "project"],
+    ]);
+    assert.equal(m.total, m.files.reduce((n, f) => n + f.entries.length, 0), "the total counts the Work facts too");
+    assert.deepEqual(m.files.slice(2, 6).map((f) => [f.project, f.work_project ?? "", f.entries.length]), [["", "", 5], ["Board pack Q3", "WP-002", 3], ["Tax return 2026", "WP-001", 4], ["Flat hunt Berlin", "WP-003", 0]]);
+
+    // A fact remembered and one forgotten: the file and the project's count follow.
+    const wrote = await fetch(api + "memory", json({ key: "work-project-wp-003", scope: "project", text: "Two rooms and a balcony." }));
+    const { file, count } = await wrote.json();
+    assert.deepEqual([wrote.status, count, file.kind, file.work_project, file.exists, file.entries[0].text], [201, 1, "work-project", "WP-003", true, "Two rooms and a balcony."]);
+    assert.equal((await (await fetch(api + "memory", json({ key: "work-sessions", text: "Reports go out as PDF." }))).json()).count, 6);
+    const forgot = await fetch(api + "memory/forget", json({ key: "work-project-wp-001", text: "Home-office days come from" }));
+    assert.deepEqual([forgot.status, (await forgot.json()).count], [200, 3]);
+    assert.deepEqual(await memories(), { "WP-002": 3, "WP-001": 3, "WP-003": 1 });
+    assert.equal((await get(api + "memory")).total, m.total + 1);
+
+    // A new project's empty file is listed; a removed one's goes, and takes no more writes.
+    await fetch(api + "work/projects", json({ name: "Garden" }));
+    assert.deepEqual((await fetch(api + "work/projects/WP-002", { method: "DELETE" }).then((r) => r.json())).memories, 3);
+    assert.deepEqual((await keys()).slice(2, 6), ["work-sessions", "work-project-wp-001", "work-project-wp-003", "work-project-wp-004"]);
+    assert.equal((await fetch(api + "memory", json({ key: "work-project-wp-002", text: "x" }))).status, 404);
+
+    // What Hive kept by itself is a line in the session.
+    const note = (await get(api + "chat/" + WORK_IDS.boardPack)).messages.at(-1);
+    assert.deepEqual([note.role, note.content, note.extra.remembered.scope], ["note", "Remembered: " + BOARD_FACT, "project"]);
+    assert.deepEqual((await get(api + "chat/" + WORK_IDS.scans)).messages.at(-1).extra.remembered, { key: "work-sessions", scope: "work", text: SCANS_FACT });
+
+    // The two settings, and the mode on the org answer.
+    const settings = (await get(api + "settings")).settings;
+    const row = (name) => settings.find((s) => s.name === name);
+    assert.deepEqual([row("owner.mode").kind, row("owner.mode").choices, row("owner.mode").default, row("owner.mode").value], ["choice", ["last", "code", "work"], "last", "last"]);
+    assert.deepEqual([row("work.learn").kind, row("work.learn").choices, row("work.learn").default, row("work.learn").value], ["choice", ["on", "off"], "on", "on"]);
+    assert.equal(settings.findIndex((s) => s.name === "owner.mode") + 1, settings.findIndex((s) => s.name === "owner.name"), "beside the owner's name");
+    assert.equal((await get(api + "org")).owner_mode, "last");
+    assert.equal((await fetch(api + "settings", json({ name: "owner.mode", value: "work" }))).status, 200);
+    assert.equal((await get(api + "org")).owner_mode, "work");
+    assert.equal((await fetch(api + "settings", json({ name: "owner.mode", value: "desk" }))).status, 400);
+    assert.equal((await fetch(api + "settings", json({ name: "work.learn", value: "off" }))).status, 200);
+  });
+});
+
+test("MOCK_FRESH has no Work project and remembers nothing of Work yet", async () => {
+  await withMock(
+    async (api) => {
+      assert.deepEqual((await get(api + "work/projects")).projects, []);
+      const work = await get(api + "chat?mode=work");
+      assert.deepEqual([work.conversations, work.archived_total, work.has_more], [[], 0, false]);
+      const file = (await get(api + "memory")).files.find((f) => f.kind === "work");
+      assert.deepEqual([file.key, file.exists, file.entries], ["work-sessions", false, []]);
+      const made = await (await fetch(api + "work/projects", json({ name: "Tax return 2026" }))).json();
+      assert.equal(made.project.id, "WP-001", "the first one made");
+      const { conversation: c } = await (await fetch(api + "chat", json({ text: "Sort the receipts", mode: "work", work_project: "WP-001" }))).json();
+      assert.deepEqual((await get(api + "work/projects")).projects.map((p) => [p.id, p.sessions, p.last_at === c.last_at]), [["WP-001", 1, true]]);
     },
     { MOCK_FRESH: "1" },
   );

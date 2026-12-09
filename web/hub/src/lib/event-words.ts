@@ -131,6 +131,11 @@ export const VERB: Record<string, string> = {
   "settings.set": "changed a setting",
   "memory.remembered": "kept a memory for later runs",
   "memory.forgotten": "forgot a memory",
+  // hive-hub work.rs: the projects Work sessions are kept in.
+  "work_project.added": "made a Work project",
+  "work_project.updated": "changed a Work project",
+  "work_project.removed": "removed a Work project",
+  "work_project.moved": "moved a Work session to another project",
   "agent.cleanup": "cleaned up after a run",
   "agent.retire": "retired a worker after its run",
   "daemon.sweep": "ran the runner's cleanup",
@@ -508,6 +513,17 @@ export function eventVerb(e: Pick<StoreEvent, "action" | "subject" | "detail">):
   if (isMachine(a) && VERB[a] && e.subject) return VERB[a].replace(/a machine$/, "the machine " + e.subject);
   // The subject is the worker's name: "retired the worker cinder after its run".
   if (a === "agent.retire" && e.subject) return VERB[a].replace(/a worker/, "the worker " + e.subject);
+  // hive-hub work.rs: a Work project is named; a session's move says which way it went.
+  if (a === "work_project.added" || a === "work_project.updated" || a === "work_project.removed") {
+    const name = str(d?.name).trim();
+    return name ? VERB[a].replace(/a Work project$/, "the Work project \u201c" + name + "\u201d") : VERB[a];
+  }
+  if (a === "work_project.moved" && d) {
+    if (!str(d.work_project)) return "took a Work session out of its project";
+    if (!str(d.was)) return "put a Work session in a project";
+  }
+  // conversation.rs: a line a Work session kept by itself, not one somebody wrote down.
+  if (a === "memory.remembered" && str(d?.from) === "learn") return "kept what a Work session learned";
   if (a === "project.renamed" && str(d?.from) && str(d?.to)) return "renamed the project from \u201c" + str(d?.from) + "\u201d to \u201c" + str(d?.to) + "\u201d";
   if ((a.startsWith("mcp.") || a.startsWith("skill.")) && VERB[a]) {
     const name = str(d?.name).trim();
@@ -623,6 +639,16 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
   if (a === "tracker.synced") return trackerSyncDetail(o);
   // A changed tool connection or skill names what changed.
   if ((a === "mcp.updated" || a === "skill.updated") && names(o.changed).length) return "Changed: " + firstFive(names(o.changed));
+  if (a === "work_project.updated" && names(o.changed).length) return "Changed: " + firstFive(names(o.changed).map((c) => (c === "note" ? "what it is about" : c)));
+  // Removing a Work project never removes a session: say where they went, and what went with it.
+  if (a === "work_project.removed") {
+    const sessions = typeof o.sessions === "number" ? o.sessions : 0;
+    const memories = typeof o.memories === "number" ? o.memories : 0;
+    const parts = [];
+    if (sessions > 0) parts.push((sessions === 1 ? "Its session stays" : "Its " + sessions + " sessions stay") + ", in no project");
+    if (memories > 0) parts.push(memories + (memories === 1 ? " memory" : " memories") + " of the project removed");
+    return parts.join("; ");
+  }
   if (a === "project.forgotten" && typeof o.total === "number") return o.total + " stored row" + (o.total === 1 ? "" : "s") + " removed";
   if (a === "goal.amend" && o.applied === false && str(o.why)) return str(o.why);
   if (a === "manifest.synced" || a === "manifest.problems") {

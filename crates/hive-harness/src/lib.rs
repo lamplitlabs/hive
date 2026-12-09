@@ -19,6 +19,7 @@ pub mod history;
 pub mod hooks;
 pub mod instructions;
 pub mod killguard;
+pub mod learn;
 pub mod localenv;
 pub mod lockdown;
 pub mod memory;

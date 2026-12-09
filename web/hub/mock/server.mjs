@@ -31,6 +31,7 @@ import { skillsFor } from "./skills.mjs";
 import { advanceBackground, backgroundDetail, backgroundList, stopBackground } from "./background.mjs";
 import { backgroundFixtures } from "./background-fixtures.mjs";
 import { DOWNLOAD_REMOTE, FOLDER_REMOTE, MCP_MODES, RESTORE_REMOTE, WORK_TOOLS, fileBody, folderRefusal, notWork, putBackNote, mcpModeOf, mcpModeRefusal, modeOfSession, newWorkSession, openFile, restoreFile, sessionsOfMode, workCatalogTool, workFilesList, workFixtures, workServer } from "./work.mjs";
+import { archiveSession, closeSession, createWorkProject, deleteWorkProject, messageSession, moveSession, noWork, projectOfNewSession, showsInFiles, unarchiveSession, updateWorkProject, workList, workMemoryFiles, workProjectsList } from "./work.mjs";
 
 // MOCK_API names another folder of fixtures with the same layout: the console's
 // pictures are taken from a pinned copy of api/ (scripts/console-pictures.mjs).
@@ -293,7 +294,7 @@ async function init() {
     for (const t of WORK_TOOLS.slice(0, 2)) state.mcp.push(workServer(t, nextId("MCP", state.mcp), now()));
   // Work sessions are dated back from now, like the background ones, and
   // live in memory: a file put back stays put back for the run.
-  state.work = FRESH ? { sessions: {} } : workFixtures(now(), HOME);
+  state.work = FRESH ? noWork() : workFixtures(now(), HOME);
   state.skills = (await loadJson("skills.json")).skills;
   state.memory = await loadJson("memory.json");
   const org = await loadJson("org.json");
@@ -533,7 +534,10 @@ const TREE = {
   "/": ["home", "tmp", "usr"],
   "/home": ["owner"],
   "/home/owner": ["Documents", "Downloads", "private", "src"],
-  "/home/owner/Documents": ["Finance", "Reports"],
+  "/home/owner/Documents": ["Board", "Customers", "Finance", "Reports", "Tax 2026"],
+  "/home/owner/Documents/Board": [],
+  "/home/owner/Documents/Customers": [],
+  "/home/owner/Documents/Tax 2026": [],
   "/home/owner/Documents/Finance": ["archive", "charts"],
   "/home/owner/Documents/Finance/archive": [],
   "/home/owner/Documents/Finance/charts": [],
@@ -1507,7 +1511,7 @@ async function handle(req, res) {
   const url = new URL(req.url, "http://x");
   if (req.method === "OPTIONS")
     return send(res, 204, "", {
-      "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
+      "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
       "access-control-allow-headers": "content-type",
     });
   if (!url.pathname.startsWith("/api/v1/")) {
@@ -1779,6 +1783,15 @@ async function handle(req, res) {
     memo.uploads.push(kept);
     return send(res, 201, { attachment: { name: kept, size, path: (d.conversation?.cwd || "") + "/.hive/attachments/" + kept } });
   }
+  // A Work project removed (crates/hive-hub/src/work.rs): it goes with what
+  // it remembered; its sessions stay, in no project.
+  if (req.method === "DELETE" && segs[0] === "work" && segs[1] === "projects" && segs.length === 3) {
+    const was = state.work.projects.find((p) => p.id === segs[2]);
+    const r = deleteWorkProject(state.work, segs[2], workRows());
+    if (Array.isArray(r)) return fail(res, ...r);
+    emit("human", "work_project.removed", segs[2], { name: was.name, sessions: r.sessions, memories: r.memories, file_removed: true, from: "hub" });
+    return send(res, 200, r);
+  }
   if (req.method === "POST") {
     let body;
     try {
@@ -1791,6 +1804,45 @@ async function handle(req, res) {
         String(e.message),
         "send a JSON object",
       );
+    }
+    // Work projects: POST work/projects makes one, work/projects/<id>
+    // changes what is given of its name, folder and note.
+    if (segs[0] === "work" && segs[1] === "projects" && segs.length <= 3) {
+      const id = segs[2] ?? "";
+      const r = id ? updateWorkProject(state.work, id, body, now(), projectFolder, workRows()) : createWorkProject(state.work, body, now(), projectFolder, workRows());
+      if (Array.isArray(r)) return fail(res, ...r);
+      const changed = ["name", "folder", "note"].filter((k) => k in body);
+      emit("human", id ? "work_project.updated" : "work_project.added", r.project.id, { name: r.project.name, folder: r.project.folder, changed, from: "hub" });
+      return send(res, id ? 200 : 201, r);
+    }
+    // A session put away, brought back, moved into a Work project, or
+    // written to. A Work session is never closed; an archived one comes
+    // back with unarchive or with a message. (Work sessions and the two
+    // Work-only actions; a Code session's close and archive stay as they were.)
+    if (segs[0] === "chat" && segs.length === 3 && ["close", "archive", "unarchive", "project", "message"].includes(segs[2])) {
+      const id = segs[1];
+      const work = workDetail(id);
+      const d = work ?? (segs[2] === "unarchive" || segs[2] === "project" ? (state.chatNew[id] ?? (await chatFixture(id))) : null);
+      if (d) {
+        const at = now();
+        const was = d.conversation.work_project ?? "";
+        const r =
+          segs[2] === "close"
+            ? closeSession(d, at)
+            : segs[2] === "archive"
+              ? archiveSession(d, at)
+              : segs[2] === "unarchive"
+                ? unarchiveSession(d, at)
+                : segs[2] === "project"
+                  ? moveSession(state.work, d.conversation, body, at)
+                  : messageSession(d, body.text, at);
+        if (Array.isArray(r)) return fail(res, ...r);
+        if (segs[2] === "project" && was !== r.conversation.work_project)
+          emit("human", "work_project.moved", id, { work_project: r.conversation.work_project, was, sessions: 1, from: "hub" });
+        return send(res, 200, { conversation: chatRow({ ...r.conversation, live: d.live }) });
+      }
+      if (segs[2] === "unarchive" || segs[2] === "project")
+        return fail(res, 404, "No such conversation", "nothing under " + id + ".", "Pick a session from the list.");
     }
     // Memory (crates/hive-hub/src/memory_api.rs): remember appends a dated
     // bullet to one file, forget removes the one entry whose line contains
@@ -1829,9 +1881,13 @@ async function handle(req, res) {
       const mode = String(body.mode ?? "").trim();
       if (mode && mode !== "code" && mode !== "work")
         return fail(res, 400, "Invalid mode " + mode, "mode is code or work.", "Send mode:\"work\" for a Work session, or leave it out.");
+      // A Work session may start in a Work project: it reads the project's
+      // memory and works in its folder when it names none.
+      const inProject = projectOfNewSession(state.work, mode === "work" ? "work" : "code", body.work_project);
       if (mode === "work") {
         if (String(body.project ?? "").trim())
           return fail(res, 400, "A Work session has no project", "project and mode:\"work\" were both sent.", "Send the folder to work in, not a project.");
+        if (Array.isArray(inProject)) return fail(res, ...inProject);
         const folder = diskPath(String(body.folder ?? ""));
         const picked = String(body.folder ?? "").trim() !== "";
         if (picked) {
@@ -1841,10 +1897,11 @@ async function handle(req, res) {
           const refused = folderRefusal(folder, { exists: !about.error, registered: about.registered, inside: about.inside, home: HOME });
           if (refused) return fail(res, ...refused);
         }
-        const started = newWorkSession({ id, at, text, folder: picked ? folder : "", body, home: HOME });
+        const started = newWorkSession({ id, at, text, folder: picked ? folder : (inProject?.folder ?? ""), body, home: HOME, project: inProject });
         state.chatNew[id] = started;
         return send(res, 201, { conversation: started.conversation });
       }
+      if (Array.isArray(inProject)) return fail(res, ...inProject);
       if (String(body.folder ?? "").trim())
         return fail(res, 400, "Only a work session has a folder", "A code session works in its project's worktree, on a branch of its own.", "Leave the folder out, or start the session in Work.");
       const project = String(body.project ?? "").trim();
@@ -1853,6 +1910,7 @@ async function handle(req, res) {
         id,
         title: firstLine.length > 120 ? firstLine.slice(0, 119) + "\u2026" : firstLine,
         project,
+        work_project: "",
         cwd: project ? "/home/owner/.hive/work/chat/" + id + "/tree" : "/home/owner/.hive/work/chat/" + id + "/scratch",
         branch: project ? "hive/chat-" + id.slice(-6) : "",
         status: "idle",
@@ -5073,6 +5131,8 @@ async function handle(req, res) {
       proposals: state.proposals,
       questions: state.questions,
       totals: { ...org.totals, owner_questions: state.questions.length },
+      // What the console opens in from its start address (the owner.mode setting).
+      owner_mode: state.settings.settings.find((s) => s.name === "owner.mode")?.value || "last",
       generated_at: now(),
     });
   }
@@ -5294,9 +5354,13 @@ async function handle(req, res) {
   // Work mode: every Work session with what it made or changed.
   if (segs[0] === "work" && segs.length === 2 && segs[1] === "files") {
     const started = Object.values(state.chatNew).filter((x) => modeOfSession(x.conversation) === "work");
-    const seeded = Object.values(state.work.sessions).map((x) => ({ ...x, conversation: chatRow(x.conversation), live: liveNow(x.conversation.id, x.live) }));
-    return send(res, 200, workFilesList([...started, ...seeded]));
+    const seeded = Object.values(state.work.sessions)
+      .filter(showsInFiles)
+      .map((x) => ({ ...x, conversation: chatRow(x.conversation), live: liveNow(x.conversation.id, x.live) }));
+    return send(res, 200, workFilesList([...started.filter((x) => x.conversation.status !== "archived"), ...seeded]));
   }
+  // The Work projects, the one that moved last first.
+  if (segs[0] === "work" && segs[1] === "projects" && segs.length === 2) return send(res, 200, workProjectsList(state.work, workRows()));
   // A file of a Work session's folder, or its kept original, as a download.
   if (segs[0] === "chat" && segs.length === 3 && segs[2] === "file") {
     const d = workDetail(segs[1]);
@@ -5345,6 +5409,13 @@ async function handle(req, res) {
       ...Object.values(state.work.sessions).map((x) => chatRow({ ...x.conversation, live: x.live })),
       ...d.conversations.map(chatRow),
     ];
+    // Work has no "closed in the last week": every Work session that is not
+    // archived, a page at a time. The archived and closed pages stay chatList's.
+    const flagged = ["archived", "all", "closed"].some((k) => ["1", "true", "yes"].includes(q.get(k) || ""));
+    if (mode === "work" && !flagged) {
+      const r = workList(all, q);
+      return Array.isArray(r) ? fail(res, ...r) : send(res, 200, r);
+    }
     const paged = chatList(sessionsOfMode(all, mode), mode === "work" ? [] : (d.tasks ?? []), q, now());
     return send(res, paged.status, paged.body);
   }
@@ -5416,6 +5487,18 @@ function workDetail(id) {
   return d && d.files && modeOfSession(d.conversation) === "work" ? d : null;
 }
 
+// The row of every session this mock keeps in memory: what a Work project
+// counts, and what a write to one changes.
+const workRows = () => [...Object.values(state.chatNew), ...Object.values(state.work.sessions)].map((x) => x.conversation);
+
+// The folder a Work project names, as the hub keeps it, or why not.
+function projectFolder(raw) {
+  if (REMOTE) return [...FOLDER_REMOTE.slice(0, 3), "Open the console on 127.0.0.1 on that machine, or leave the folder out."];
+  const folder = diskPath(raw);
+  const about = folders(folder);
+  return folderRefusal(folder, { exists: !about.error, registered: about.registered, inside: about.inside, home: HOME }) ?? folder;
+}
+
 function workMissing(res, id) {
   return state.chatNew[id] || state.work.sessions[id]
     ? fail(res, ...notWork(id))
@@ -5428,7 +5511,8 @@ function chatRow(c) {
   if (!f) return f;
   const live = liveNow(f.id, f.live);
   const decided = state.chatDecided[f.id] ?? state.chatAnswered[f.id];
-  return { ...f, ...(decided ? { status: "idle" } : {}), ...(f.live ? { live } : {}) };
+  // Every session names its Work project: "" for a Code session and for a Work session on its own.
+  return { ...f, work_project: f.work_project ?? "", ...(decided ? { status: "idle" } : {}), ...(f.live ? { live } : {}) };
 }
 
 // A conversation row with the switches the owner flipped in this mock run
@@ -6351,8 +6435,16 @@ async function voiceRoute(req, res, segs, q) {
 // ----- Memory (what agents remembered) -----------------------------------
 // The fixture is the files as the hub lists them; writes change the in-memory
 // copy the way crates/hive-harness/src/memory.rs changes the Markdown.
+// Every memory file in the order the hub lists them: the user's, the one
+// conversations share, the one every Work session reads and one per Work
+// project (each listed also when empty), then the projects' and the rest.
+function memoryFiles() {
+  const head = state.memory.files.filter((f) => f.kind === "user" || f.kind === "conversations");
+  return [...head, ...workMemoryFiles(state.work, workRows()), ...state.memory.files.filter((f) => !head.includes(f))];
+}
+
 function memoryView() {
-  const files = state.memory.files;
+  const files = memoryFiles();
   return {
     ...state.memory,
     total: files.reduce((n, f) => n + f.entries.length, 0),
@@ -6376,9 +6468,11 @@ function memoryWrite(res, segs, body) {
   const scope = String(body.scope ?? "");
   const key = String(body.key ?? "").trim();
   const wantUser = scope === "user" || (!scope && (!key || key === "user"));
+  // A Work file takes a write like any other: the fact lands in the file
+  // the Work project counts as its `memories`.
   const file = wantUser
     ? state.memory.files.find((f) => f.kind === "user")
-    : state.memory.files.find((f) => f.key === key);
+    : memoryFiles().find((f) => f.key === key);
   if (!file)
     return fail(
       res,

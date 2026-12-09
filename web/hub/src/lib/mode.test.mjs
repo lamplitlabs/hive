@@ -13,7 +13,11 @@ import {
   pageAfterSwitch,
   pageInMode,
   parseMode,
+  parseStartMode,
   readMode,
+  startMode,
+  startModeWithin,
+  START_WAIT_MS,
   switchWords,
   writeMode,
 } from "./mode.ts";
@@ -37,6 +41,51 @@ test("the console starts in Code and only the one stored word puts it in Work", 
   assert.equal(parseMode(undefined), "code");
   assert.equal(parseMode(null), "code");
   assert.equal(parseMode("both"), "code");
+});
+
+test("the owner's start mode is 'last' unless it is one of the two mode words", () => {
+  assert.equal(parseStartMode("code"), "code");
+  assert.equal(parseStartMode("work"), "work");
+  assert.equal(parseStartMode("last"), "last");
+  assert.equal(parseStartMode(undefined), "last", "an older hub sends none");
+  assert.equal(parseStartMode(null), "last");
+  assert.equal(parseStartMode(""), "last");
+  assert.equal(parseStartMode("Work"), "last", "an unknown word does not move the console");
+  assert.equal(parseStartMode(1), "last");
+});
+
+test("the console opens in the owner's preferred mode, or where this browser was left", () => {
+  assert.equal(startMode("last", "code"), "code");
+  assert.equal(startMode("last", "work"), "work");
+  assert.equal(startMode("code", "work"), "code");
+  assert.equal(startMode("code", "code"), "code");
+  assert.equal(startMode("work", "code"), "work");
+  assert.equal(startMode("work", "work"), "work");
+  // What the start page does with an org answer, end to end.
+  assert.equal(startMode(parseStartMode(undefined), readMode(memory({ [MODE_KEY]: "work" }))), "work");
+  assert.equal(startMode(parseStartMode("code"), readMode(memory({ [MODE_KEY]: "work" }))), "code");
+  assert.equal(startMode(parseStartMode("work"), readMode(memory())), "work");
+});
+
+test("the start page waits a bounded time for the hub's answer and falls back to 'last'", async () => {
+  assert.equal(START_WAIT_MS, 1500);
+  assert.equal(await startModeWithin(Promise.resolve({ owner_mode: "work" })), "work");
+  assert.equal(await startModeWithin(Promise.resolve({ owner_mode: "code" })), "code");
+  assert.equal(await startModeWithin(Promise.resolve({ owner_mode: "last" })), "last");
+  assert.equal(await startModeWithin(Promise.resolve({})), "last", "an older hub sends no owner_mode");
+  assert.equal(await startModeWithin(Promise.resolve(null)), "last");
+  assert.equal(await startModeWithin(Promise.reject(new Error("hub down"))), "last", "a failed read forwards as before");
+  // A hub that never answers: the wait ends by itself.
+  const began = Date.now();
+  assert.equal(await startModeWithin(new Promise(() => {}), 20), "last");
+  assert.ok(Date.now() - began < 1000, "the wait is the one asked for");
+  // An answer that comes after the wait does not change what was decided.
+  let late;
+  const slow = new Promise((resolve) => (late = resolve));
+  const decided = startModeWithin(slow, 10);
+  assert.equal(await decided, "last");
+  late({ owner_mode: "work" });
+  assert.equal(await decided, "last");
 });
 
 test("choosing Work writes the key and choosing Code removes it", () => {
@@ -111,9 +160,12 @@ test("flipping the switch leaves a page the new mode does not have", () => {
   assert.equal(pageAfterSwitch("/project/", false, "work"), "/chat/");
   assert.equal(pageAfterSwitch("/records/", false, "work"), "/chat/");
   assert.equal(pageAfterSwitch("/automations/", false, "work"), "/chat/");
-  // Tools and Settings are in both.
+  // Tools, Memory and Settings are in both.
   assert.equal(pageAfterSwitch("/connections/", false, "work"), null);
   assert.equal(pageAfterSwitch("/connections/", false, "code"), null);
+  assert.equal(pageAfterSwitch("/memory/", false, "work"), null);
+  assert.equal(pageAfterSwitch("/memory/", false, "code"), null);
+  assert.equal(pageAfterSwitch("/memory", false, "work"), null);
   assert.equal(pageAfterSwitch("/settings/", false, "work"), null);
   assert.equal(pageAfterSwitch("/settings/harness/", false, "code"), null);
   // Files is Work's.
@@ -122,6 +174,7 @@ test("flipping the switch leaves a page the new mode does not have", () => {
   assert.equal(pageAfterSwitch("/tasks/", false, "code"), null);
   // A prefix is not a page: /filesystem is not /files.
   assert.equal(pageAfterSwitch("/chatter/", false, "work"), "/chat/");
+  assert.equal(pageAfterSwitch("/memoryless/", false, "work"), "/chat/");
 });
 
 test("a page is in a mode when that mode's sidebar leads to it", () => {
@@ -131,5 +184,8 @@ test("a page is in a mode when that mode's sidebar leads to it", () => {
   assert.equal(pageInMode("/tasks/", "code"), true);
   assert.equal(pageInMode("/connections/", "work"), true);
   assert.equal(pageInMode("/connections/", "code"), true);
+  assert.equal(pageInMode("/memory/", "work"), true);
+  assert.equal(pageInMode("/memory/", "code"), true);
+  assert.equal(pageInMode("/settings/", "work"), true);
   assert.equal(pageInMode("/", "work"), true);
 });

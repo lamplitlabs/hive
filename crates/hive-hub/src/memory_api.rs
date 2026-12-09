@@ -2,7 +2,8 @@
 //! files under `~/.hive/memory/` that [`hive_harness::memory`] reads into
 //! every run's system prompt. The owner sees each file as a list of dated
 //! entries (one per project, one for the user that every project reads, one
-//! shared by conversations without a project), can add a fact the way an
+//! shared by conversations without a project, one every Work session
+//! shares and one per Work project), can add a fact the way an
 //! agent's `memory remember` does, and can forget an entry that no longer
 //! holds. The files stay plain text the owner may also edit by hand.
 
@@ -50,8 +51,14 @@ impl Handler {
                 return;
             }
         };
+        // An older store without the table lists no Work project.
+        let work_projects = store.work_projects().unwrap_or_default();
         let on = store.setting("harness.memory", "on") != "off";
-        write_json(w, 200, memory_payload(&store.home, &projects, on));
+        write_json(
+            w,
+            200,
+            memory_payload(&store.home, &projects, &work_projects, on),
+        );
     }
 
     fn memory_remember(&self, w: &mut ResponseWriter, r: &Request) {
@@ -81,7 +88,7 @@ impl Handler {
                 write_json(
                     w,
                     201,
-                    json!({"file": file_json(&memory, scope, memory.key(), file_kind(memory.key()), ""), "count": change.count}),
+                    json!({"file": written_file_json(store, &memory, scope), "count": change.count}),
                 );
             }
             Err(e) => memory_failure(w, e),
@@ -115,7 +122,7 @@ impl Handler {
                 write_json(
                     w,
                     200,
-                    json!({"file": file_json(&memory, scope, memory.key(), file_kind(memory.key()), ""), "count": change.count}),
+                    json!({"file": written_file_json(store, &memory, scope), "count": change.count}),
                 );
             }
             Err(e) => memory_failure(w, e),
@@ -156,7 +163,7 @@ impl Handler {
                         400,
                         "Invalid scope".to_string(),
                         format!("{e}."),
-                        "Send scope \"user\" or \"project\" (with the project's key).".to_string(),
+                        "Send scope \"user\", \"work\" (what every Work session shares) or \"project\" (with the project's key).".to_string(),
                     );
                     return None;
                 }
@@ -165,6 +172,13 @@ impl Handler {
         if scope == Scope::User {
             return Some((Memory::new(&store.home, "user"), Scope::User));
         }
+        // `scope: "work"` is the file every Work session shares, whatever
+        // key came with it.
+        let key = if scope == Scope::Work {
+            hive_harness::conversation::WORK_MEMORY_KEY.to_string()
+        } else {
+            key
+        };
         if key.is_empty() {
             write_error(
                 w,
@@ -184,6 +198,12 @@ impl Handler {
         };
         let known = projects.iter().any(|p| memory_key(&p.slug) == key)
             || key == hive_harness::conversation::SHARED_MEMORY_KEY
+            || key == hive_harness::conversation::WORK_MEMORY_KEY
+            || store
+                .work_projects()
+                .unwrap_or_default()
+                .iter()
+                .any(|p| hive_store::work_project_memory_key(&p.project.id) == key)
             || Memory::new(&store.home, &key)
                 .path(Scope::Project)
                 .is_file();
@@ -208,23 +228,65 @@ fn memory_key(slug: &str) -> String {
     hive_harness::memory::slug(slug)
 }
 
-/// Which kind of file a key names: the user's, the conversations' shared
-/// one, or a project's.
+/// Which kind of file a key names: the user's, the one sessions without a
+/// project share, the one every Work session shares, or a project's (a
+/// Work project's file is told apart by the list, which knows the
+/// projects: [`written_file_json`]).
 fn file_kind(key: &str) -> &'static str {
     if key == "user" {
         "user"
     } else if key == hive_harness::conversation::SHARED_MEMORY_KEY {
         "conversations"
+    } else if key == hive_harness::conversation::WORK_MEMORY_KEY {
+        "work"
     } else {
         "project"
     }
 }
 
+/// The file a write just changed, as the list shows it: a Work project's
+/// file carries the project's name and id.
+fn written_file_json(store: &hive_store::Store, memory: &Memory, scope: Scope) -> Value {
+    let key = memory.key();
+    let work_project = store
+        .work_projects()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| hive_store::work_project_memory_key(&p.project.id) == key);
+    match work_project {
+        Some(p) if scope == Scope::Project => work_project_file_json(&store.home, &p.project),
+        _ => file_json(memory, scope, key, file_kind(key), ""),
+    }
+}
+
+/// The memory file of one Work project: kind `work-project`, `project`
+/// its name, `work_project` its id.
+fn work_project_file_json(home: &str, p: &hive_store::WorkProject) -> Value {
+    let key = hive_store::work_project_memory_key(&p.id);
+    let mut file = file_json(
+        &Memory::new(home, &key),
+        Scope::Project,
+        &key,
+        "work-project",
+        &p.name,
+    );
+    if let Value::Object(map) = &mut file {
+        map.insert("work_project".to_string(), json!(p.id));
+    }
+    file
+}
+
 /// Every memory file: the user's first, then the conversations' shared one,
-/// then one per registered project (even when empty, so the owner can add
+/// then the one every Work session shares and one per Work project, then
+/// one per registered project (each even when empty, so the owner can add
 /// to it), then any other file in the directory (a project since removed,
 /// a key from before the project was registered).
-pub(crate) fn memory_payload(home: &str, projects: &[hive_store::Project], on: bool) -> Value {
+pub(crate) fn memory_payload(
+    home: &str,
+    projects: &[hive_store::Project],
+    work_projects: &[hive_store::WorkProjectListed],
+    on: bool,
+) -> Value {
     let dir = Path::new(home).join(MEMORY_DIR);
     let mut files = Vec::new();
     let user = Memory::new(home, "user");
@@ -237,9 +299,25 @@ pub(crate) fn memory_payload(home: &str, projects: &[hive_store::Project], on: b
         "conversations",
         "",
     ));
+    let work = hive_harness::conversation::WORK_MEMORY_KEY;
+    files.push(file_json(
+        &Memory::new(home, work),
+        Scope::Project,
+        work,
+        "work",
+        "",
+    ));
     let mut seen: BTreeMap<String, ()> = BTreeMap::new();
     seen.insert(USER_FILE.trim_end_matches(".md").to_string(), ());
     seen.insert(shared.to_string(), ());
+    seen.insert(work.to_string(), ());
+    for p in work_projects {
+        let key = hive_store::work_project_memory_key(&p.project.id);
+        if seen.insert(key, ()).is_some() {
+            continue;
+        }
+        files.push(work_project_file_json(home, &p.project));
+    }
     for p in projects {
         let key = memory_key(&p.slug);
         if seen.insert(key.clone(), ()).is_some() {
@@ -425,12 +503,24 @@ mod tests {
         assert_eq!(v["limits"]["text"], MEMORY_TEXT_LIMIT);
         let files = v["files"].as_array().unwrap();
         let keys: Vec<&str> = files.iter().map(|f| f["key"].as_str().unwrap()).collect();
-        assert_eq!(keys, ["user", "conversations", "demo-app", "old-project"]);
+        assert_eq!(
+            keys,
+            [
+                "user",
+                "conversations",
+                "work-sessions",
+                "demo-app",
+                "old-project"
+            ]
+        );
         let kinds: Vec<&str> = files.iter().map(|f| f["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["user", "conversations", "project", "project"]);
+        assert_eq!(
+            kinds,
+            ["user", "conversations", "work", "project", "project"]
+        );
         assert_eq!(files[0]["exists"], false);
         assert_eq!(files[0]["entries"].as_array().unwrap().len(), 0);
-        let demo = &files[2];
+        let demo = &files[3];
         assert_eq!(demo["project"], "demo-app");
         assert_eq!(demo["exists"], true);
         assert!(
@@ -453,7 +543,7 @@ mod tests {
         );
         assert_eq!(entries[1]["day"], "");
         assert_eq!(entries[1]["text"], "hand written, no date");
-        assert_eq!(files[3]["project"], "");
+        assert_eq!(files[4]["project"], "");
 
         // Remember for the user: the file appears with today's date on the entry.
         let (code, v) = call(
@@ -516,6 +606,135 @@ mod tests {
             .collect();
         assert!(actions.contains(&"memory.remembered"), "{actions:?}");
         assert!(actions.contains(&"memory.forgotten"), "{actions:?}");
+    }
+
+    /// Work has shelves of its own: one file every Work session shares
+    /// and one per Work project, listed before the Code projects also when
+    /// empty, and written by key like any other.
+    #[test]
+    fn memory_route_lists_and_writes_the_work_shelves() {
+        let s = http::additions_store(false);
+        http::additions_project(&s, "demo-app");
+        let tax = s.work_project_create("Tax 2026", "", "").unwrap();
+        let house = s.work_project_create("House move", "", "").unwrap();
+        assert_eq!((tax.id.as_str(), house.id.as_str()), ("WP-001", "WP-002"));
+
+        let (code, v) = call(&s, "GET", "/api/v1/memory", "");
+        assert_eq!(code, 200, "{v:?}");
+        let files = v["files"].as_array().unwrap();
+        let rows: Vec<(&str, &str)> = files
+            .iter()
+            .map(|f| (f["key"].as_str().unwrap(), f["kind"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("user", "user"),
+                ("conversations", "conversations"),
+                ("work-sessions", "work"),
+                ("work-project-wp-002", "work-project"),
+                ("work-project-wp-001", "work-project"),
+                ("demo-app", "project"),
+            ],
+            "the Work projects come in the order the projects list has them"
+        );
+        let shelf = &files[2];
+        assert_eq!(shelf["exists"], false);
+        assert_eq!(shelf["entries"].as_array().unwrap().len(), 0);
+        assert!(
+            shelf["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("/memory/work-sessions.md")
+        );
+        let of_tax = &files[4];
+        assert_eq!(of_tax["project"], "Tax 2026");
+        assert_eq!(of_tax["work_project"], "WP-001");
+        assert_eq!(of_tax["exists"], false);
+        assert!(files[5].get("work_project").is_none(), "{:?}", files[5]);
+
+        // Both are valid targets before their files exist.
+        let (code, v) = call(
+            &s,
+            "POST",
+            "/api/v1/memory",
+            r#"{"key":"work-sessions","text":"wants totals in euros"}"#,
+        );
+        assert_eq!(code, 201, "{v:?}");
+        assert_eq!(v["file"]["kind"], "work");
+        let (code, v) = call(
+            &s,
+            "POST",
+            "/api/v1/memory",
+            r#"{"key":"work-project-wp-001","text":"the accountant is Ms Rao"}"#,
+        );
+        assert_eq!(code, 201, "{v:?}");
+        assert_eq!(v["file"]["kind"], "work-project");
+        assert_eq!(v["file"]["project"], "Tax 2026");
+        assert_eq!(v["file"]["work_project"], "WP-001");
+        assert_eq!(v["file"]["entries"][0]["text"], "the accountant is Ms Rao");
+        assert!(
+            Path::new(&s.home)
+                .join("memory/work-project-wp-001.md")
+                .is_file()
+        );
+        let (code, v) = call(
+            &s,
+            "POST",
+            "/api/v1/memory/forget",
+            r#"{"key":"work-project-wp-001","text":"accountant"}"#,
+        );
+        assert_eq!(code, 200, "{v:?}");
+        assert_eq!(v["count"], 0);
+        assert_eq!(v["file"]["kind"], "work-project");
+        // A Work project that is not there is no target.
+        let (code, v) = call(
+            &s,
+            "POST",
+            "/api/v1/memory",
+            r#"{"key":"work-project-wp-009","text":"x"}"#,
+        );
+        assert_eq!(code, 404, "{v:?}");
+
+        // A removed project takes its file with it: nothing of it is
+        // listed, and its key is no target any more.
+        call(
+            &s,
+            "POST",
+            "/api/v1/memory",
+            r#"{"key":"work-project-wp-002","text":"movers come on the 3rd"}"#,
+        );
+        let file = Path::new(&s.home).join("memory/work-project-wp-002.md");
+        assert!(file.is_file());
+        let (code, v) = call(&s, "DELETE", "/api/v1/work/projects/WP-002", "{}");
+        assert_eq!(code, 200, "{v:?}");
+        assert_eq!(v["memories"], 1);
+        assert!(!file.exists());
+        let (_, v) = call(&s, "GET", "/api/v1/memory", "");
+        let keys: Vec<&str> = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "user",
+                "conversations",
+                "work-sessions",
+                "work-project-wp-001",
+                "demo-app"
+            ]
+        );
+        let (code, v) = call(
+            &s,
+            "POST",
+            "/api/v1/memory",
+            r#"{"key":"work-project-wp-002","text":"x"}"#,
+        );
+        assert_eq!(code, 404, "{v:?}");
+        let _ = house;
     }
 
     #[test]

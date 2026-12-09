@@ -17,8 +17,8 @@ import { BrandLogo } from "@/components/hive/logo";
 import { Mono, ToneBadge } from "@/components/hive/who";
 import { EMPTY_CHOICE, SettingKey, SettingSaveDialog } from "@/components/settings/setting-row";
 import { connectedWords, ProviderGlyph, ProviderWizard } from "@/components/settings/provider-wizard";
-import { contextChip, modelFamily } from "@/components/settings/settings-state";
-import { errorText, writes, type HarnessModel, type HarnessModelsResponse, type HarnessPrompt, type HarnessProviderInfo, type HarnessStatus, type Runner, type Setting } from "@/lib/api";
+import { contextChip, HARNESS_TOGGLES, modelFamily, settingsNamed } from "@/components/settings/settings-state";
+import { errorText, writes, type HarnessModel, type HarnessModelsResponse, type HarnessPrompt, type HarnessProviderInfo, type HarnessStatus, type Runner, type Setting, type SettingsPayload } from "@/lib/api";
 import { fmtDate, num, rel } from "@/lib/format";
 import { logoFor } from "@/lib/logos";
 import { hrefs } from "@/lib/nav";
@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 // cap one run, and - folded away - the system prompt, the tool switches and
 // the transcript sizes. These controls save as soon as they change.
 
-export const HARNESS_SETTING_KEYS = ["provider", "harness.max_steps", "harness.task_max_steps", "harness.step_timeout", "harness.output_limit", "harness.max_cost", "harness.keep_observations", "harness.context_window", "harness.compact_at", "harness.trim_keep_recent", "harness.trim_over", "harness.reasoning", "harness.system_prompt", "harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.memory", "harness.tasks", "harness.teach", "harness.web_search", "harness.fetch_allow", "harness.allow_tools", "harness.deny_tools", "worker_model", "light_model", "measure_model", "ask.model", "worker_reasoning", "light_reasoning", "measure_reasoning"];
+export const HARNESS_SETTING_KEYS = ["provider", "harness.max_steps", "harness.task_max_steps", "harness.step_timeout", "harness.output_limit", "harness.max_cost", "harness.keep_observations", "harness.context_window", "harness.compact_at", "harness.trim_keep_recent", "harness.trim_over", "harness.reasoning", "harness.system_prompt", "harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.memory", "work.learn", "harness.tasks", "harness.teach", "harness.web_search", "harness.fetch_allow", "harness.allow_tools", "harness.deny_tools", "worker_model", "light_model", "measure_model", "ask.model", "worker_reasoning", "light_reasoning", "measure_reasoning"];
 const SAME_MODEL = "__same__";
 
 // How the chosen provider signs in: who stands behind its device code
@@ -649,7 +649,11 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
   const rows = d?.settings;
   const budgets = ["harness.max_steps", "harness.task_max_steps", "minutes_per_job", "harness.max_cost"].map((k) => setting(rows, k)).filter((s): s is Setting => !!s);
   const limits = ["harness.step_timeout", "harness.output_limit", "harness.keep_observations", "harness.context_window", "harness.compact_at", "harness.trim_keep_recent", "harness.trim_over"].map((k) => setting(rows, k)).filter((s): s is Setting => !!s);
-  const toggles = ["harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.memory", "harness.tasks", "harness.teach"].map((k) => setting(rows, k)).filter((s): s is Setting => !!s);
+  // work.learn (keep what Work sessions learn) is not a harness.* setting,
+  // so the harness list may not carry it: the whole catalogue does, and the
+  // Settings page reads that anyway.
+  const catalogue = useApi<SettingsPayload>("settings", { refresh: 30000 });
+  const toggles = settingsNamed(HARNESS_TOGGLES, rows, catalogue.data?.settings);
   const fetchAllow = setting(rows, "harness.fetch_allow");
   const webSearch = setting(rows, "harness.web_search");
   const allowTools = setting(rows, "harness.allow_tools");

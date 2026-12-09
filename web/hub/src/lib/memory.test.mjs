@@ -6,10 +6,18 @@ import {
   dayWords,
   fileHint,
   fileTitle,
+  isWorkKind,
+  keepsWorkMemory,
+  learnHelp,
+  learnLine,
+  learnOf,
   matchEntries,
   orderFiles,
   summaryLine,
   textRoom,
+  totalOf,
+  WORK_FILE_TITLE,
+  workSummaryLine,
 } from "./memory.ts";
 
 const entry = (day, text) => ({ day, text, line: day ? "[" + day + "] " + text : text });
@@ -99,4 +107,82 @@ test("a day reads as a date and a missing one as nothing", () => {
   assert.equal(dayWords("2026-01-02"), "Jan 2, 2026");
   assert.equal(dayWords(""), "");
   assert.equal(dayWords("not-a-day"), "");
+});
+
+// ----- Work mode ------------------------------------------------------------
+
+const workAll = file("work-sessions", "work", "", [entry("2026-12-01", "reports go in A4, one page")]);
+const taxes = file("work-project-wp-002", "work-project", "Taxes 2026", [entry("2026-12-02", "the accountant is Ms Rao"), entry("2026-12-03", "receipts live in Scans")], { work_project: "WP-002" });
+const move = file("work-project-wp-001", "work-project", "House move", [], { work_project: "WP-001" });
+
+test("Work's two kinds are named and explained in Work's words", () => {
+  assert.equal(WORK_FILE_TITLE, "Every Work session");
+  assert.equal(fileTitle(workAll), "Every Work session");
+  assert.equal(fileTitle(taxes), "Taxes 2026", "a Work project's file goes by the project's name");
+  assert.equal(fileTitle(move), "House move");
+  assert.equal(fileTitle(user), "You, in every project", "the user's file is titled as before");
+  assert.equal(fileHint(workAll), "What all your Work sessions know about you and how you like desk work done.");
+  assert.equal(fileHint(taxes), "What the sessions of this project share.");
+  assert.equal(isWorkKind("work"), true);
+  assert.equal(isWorkKind("work-project"), true);
+  assert.equal(isWorkKind("project"), false);
+  assert.equal(isWorkKind("user"), false);
+  assert.equal(isWorkKind("conversations"), false);
+});
+
+test("Code's order and Add box leave Work's two kinds out", () => {
+  const all = [orphan, quiet, demo, move, taxes, workAll, shared, user];
+  assert.deepEqual(orderFiles(all, false).map((f) => f.key), ["user", "conversations", "demo-app", "quiet-app", "old-project"]);
+  assert.deepEqual(addTargets(all).map((t) => t.value), ["user", "conversations", "demo-app", "quiet-app", "old-project"]);
+});
+
+test("the summary counts only the files it is given", () => {
+  const codeFiles = [user, shared, demo, quiet, orphan];
+  const workFiles = [workAll, taxes, move, user];
+  assert.equal(totalOf(codeFiles), 5);
+  assert.equal(totalOf(workFiles), 4);
+  assert.equal(totalOf([]), 0);
+  // The hub's total covers every file; Code's sentence counts Code's alone.
+  assert.equal(summaryLine({ on: true, total: 8, files: codeFiles, dir: "~/.hive/memory" }), "5 memories across 3 files, read into every run's prompt in ~/.hive/memory.");
+  assert.equal(workSummaryLine({ on: true, files: workFiles }), "4 memories, read by your Work sessions when they start.");
+  assert.equal(workSummaryLine({ on: true, files: [workAll, move] }), "1 memory, read by your Work sessions when they start.");
+  // The hub's other files (conversations, Code projects) are not handed in, so they are not counted.
+  assert.equal(workSummaryLine({ on: true, files: [workAll, taxes, move, user, shared, demo].filter((f) => isWorkKind(f.kind) || f.kind === "user") }), "4 memories, read by your Work sessions when they start.");
+  assert.equal(workSummaryLine({ on: true, files: [move, file("work-sessions", "work", "")] }), "Nothing remembered yet. What is kept here, your Work sessions read when they start.");
+  // With memory off the page's notice says so; the sentence says what is still there.
+  assert.equal(workSummaryLine({ on: false, files: workFiles }), "4 memories are still kept.");
+  assert.equal(workSummaryLine({ on: false, files: [workAll] }), "1 memory is still kept.");
+  assert.equal(workSummaryLine({ on: false, files: [] }), "Nothing is kept.");
+  // Work's sentence names no folder, no prompt and no "files" (Files is a page of its own in Work).
+  assert.doesNotMatch(workSummaryLine({ on: true, files: workFiles }), /prompt|\.hive|run's|file/);
+});
+
+test("the line under Work's summary says who adds to the files, and names work.learn only when it is known to be off", () => {
+  const on = "Hive adds to these by itself, as sessions learn things that will still matter in months. You can add or forget a fact yourself.";
+  assert.equal(learnLine(undefined), on, "unknown reads as the default and names no setting");
+  assert.equal(learnLine("on"), on);
+  assert.match(learnLine("off"), /^Hive is not adding to these by itself: Keep what Work sessions learn is off in Settings\. You can still add or forget a fact yourself\.$/);
+  assert.equal(learnLine("on", false), "", "with memory off the notice says it");
+  assert.equal(learnLine("off", false), "");
+  // A hub from before Work memory lists no Work file and learns nothing: the line is not claimed.
+  assert.equal(keepsWorkMemory([user, shared, workAll, move]), true);
+  assert.equal(keepsWorkMemory([file("work-sessions", "work", "")]), true, "listed also when empty");
+  assert.equal(keepsWorkMemory([user, shared, demo]), false);
+  assert.equal(keepsWorkMemory([]), false);
+  assert.equal(learnLine(undefined, keepsWorkMemory([user])), "");
+  assert.equal(learnOf([{ name: "work.learn", value: "off" }]), "off");
+  assert.equal(learnOf([{ name: "harness.memory", value: "on" }, { name: "work.learn", value: "on" }]), "on");
+  assert.equal(learnOf([{ name: "harness.memory", value: "on" }]), undefined, "an older hub has no such setting");
+  assert.equal(learnOf([{ name: "work.learn", value: "maybe" }]), undefined);
+  assert.equal(learnOf(undefined), undefined, "the settings are not loaded yet");
+  assert.equal(learnOf(null), undefined);
+});
+
+test("'How memory works' never says Hive keeps things while it does not, and points at the setting only when it is known", () => {
+  const how = "fter a reply, Hive asks whether the exchange taught something that will still matter in months and keeps it here as one line; the session shows what it remembered";
+  assert.deepEqual(learnHelp(undefined), { text: "A" + how + ".", pointer: "" }, "unknown: the default, no setting named");
+  assert.deepEqual(learnHelp("on"), { text: "A" + how + ".", pointer: "You can switch that off under" });
+  assert.deepEqual(learnHelp("off"), { text: "Hive can add to these by itself: a" + how + ". That is off now.", pointer: "Turn it on under" });
+  assert.deepEqual(learnHelp("on", false), { text: "While memory is on: a" + how + ".", pointer: "" }, "memory off: the notice leads to Settings");
+  assert.deepEqual(learnHelp("off", false), learnHelp(undefined, false));
 });

@@ -61,7 +61,7 @@ pub const HARNESS_RUNNER: &str = "hive";
 
 pub static DEFAULT_SETTINGS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     map! {
-    "amend_majority"=>"2/3","amend_quorum"=>"40","chat.idle_release_minutes"=>"15","chat.resume_after_provider_error_secs"=>"90","chat.sub_depth"=>"2","chat.sub_open"=>"8","claim_hours"=>"4","expiry_days"=>"14","jobs_per_day"=>"2","inbox.retire_days"=>"7","landing"=>"agents","minutes_per_job"=>"10","prune_after_days"=>"14","quorum"=>"2","records.auto_adopt"=>"0","stale_days"=>"30","stop"=>"0","voice.language"=>"auto","voice.model"=>"nemotron-3.5-asr-streaming-0.6b","worker_model"=>"","capacity"=>"auto",
+    "amend_majority"=>"2/3","amend_quorum"=>"40","chat.idle_release_minutes"=>"15","chat.resume_after_provider_error_secs"=>"90","chat.sub_depth"=>"2","chat.sub_open"=>"8","claim_hours"=>"4","expiry_days"=>"14","jobs_per_day"=>"2","inbox.retire_days"=>"7","landing"=>"agents","minutes_per_job"=>"10","prune_after_days"=>"14","quorum"=>"2","records.auto_adopt"=>"0","stale_days"=>"30","stop"=>"0","voice.language"=>"auto","voice.model"=>"nemotron-3.5-asr-streaming-0.6b","work.learn"=>"on","worker_model"=>"","capacity"=>"auto",
     }
 });
 pub static SETTING_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|| {
@@ -72,6 +72,7 @@ pub static SETTING_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::ne
         "chat.sub_depth"=>("count",Some(0),[],None,"levels deep a conversation may start sub-conversations: at 2 a conversation's sub-conversations may start their own and those may not; 0 sets no depth limit (each level is a session of its own, and a brief that tells its sub-conversation to delegate the same way runs on until a step or cost budget stops it)"),
         "chat.sub_open"=>("count",Some(0),[],None,"sub-conversations one conversation may have open (not finished or archived) at a time, each a live session sharing the parent's worktree; 0 sets no limit"),
         "voice.model"=>("choice",None,["nemotron-3.5-asr-streaming-0.6b","nemotron-speech-streaming-en-0.6b"],None,"the speech model the hub's microphone transcribes with, run on this machine through ONNX Runtime (no audio leaves it): nemotron-3.5-asr-streaming-0.6b understands 25+ languages and picks the one spoken (or takes voice.language); nemotron-speech-streaming-en-0.6b is English only and a little lighter. Either is about 2.5 GB, fetched once into HIVE_HOME/voice by the microphone's first use or `hive voice setup`"),
+        "work.learn"=>("choice",None,["on","off"],None,"on: after a reply in a Work session Hive asks the session's model whether the exchange taught something that will still matter in months - a lasting fact about you and how you like your work done, or about the Work project the session belongs to - and keeps at most two such lines in memory by itself (~/.hive/memory/work-sessions.md for you, the project's own file for a project), with a line in the session that says what it remembered; most replies teach nothing and add nothing; off: a Work session remembers only what its agent or you write down; harness.memory off switches this off too"),
         "voice.language"=>("text",None,[],None,"the language the multilingual speech model is told to expect: auto lets it pick from the audio; a tag such as en-US, de-DE, ja-JP or zh-CN fixes it, which is more accurate when you always speak one language. The English model ignores this"),
         "inbox.retire_days"=>("count",Some(0),[],None,"days before daemon maintenance may close an open owner question only when it is an older duplicate of a newer open question or its job was cancelled; 0 turns the owner-inbox retire sweep off"),
         "minutes_per_job"=>("count",Some(0),[],None,"wall-clock minutes one worker run may take before the runner stops it"),
@@ -374,7 +375,7 @@ pub static LEAD_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|
 pub const OWNER_PRESENT: &str = "present";
 pub const OWNER_AWAY: &str = "away";
 pub static OWNER_SETTINGS: LazyLock<BTreeMap<String, String>> = LazyLock::new(
-    || map! {"owner.computer_use"=>"off","owner.computer_use.allow"=>"","owner.name"=>"","owner.presence"=>"present",},
+    || map! {"owner.computer_use"=>"off","owner.computer_use.allow"=>"","owner.mode"=>"last","owner.name"=>"","owner.presence"=>"present",},
 );
 /// The most characters `owner.name` keeps: a display name, not a biography.
 pub const OWNER_NAME_MAX: usize = 64;
@@ -397,6 +398,7 @@ pub static OWNER_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(
     rules! {
         "owner.computer_use"=>("choice",None,["off","ask","on"],None,"whether an agent in one of your conversations may look at and work your screen with the computer tool (ADR-048): off, the default, offers no such tool to any agent; ask shows you every screenshot, click and keystroke for approval before it happens, whatever the conversation's Auto says; on lets actions inside the apps you allowed for the project run without a prompt. Either way the tool exists only in a conversation you are in, for a project listed in owner.computer_use.allow, every action is recorded as a computer.action event, and hive stop or your own mouse and keyboard halt it. The two macOS permissions it needs go to a helper program on this Mac, not to one conversation, and you set that up yourself, also while this is off (in the console under Settings, Computer use, Set up): Hive's rules stop an agent's mistakes, not an agent that sets out to break the helper from its own shell, and the permissions stay granted, also while this is off, until you remove Hive Computer Use in System Settings"),
         "owner.computer_use.allow"=>("text",None,[],None,"the apps the computer tool may see and touch, per project, as project=bundle-id|bundle-id entries separated by commas or new lines: my-project=com.apple.Safari|com.apple.Notes. A project that is not listed gets no computer tool even while owner.computer_use is on; a screenshot shows only the windows of the listed apps and blanks the rest, and a click or keystroke is refused while another app is in front. No wildcard, and terminals, editors with a terminal of their own, Finder, Automator, Shortcuts, System Settings, Keychain Access and password managers are refused whatever you write; leave out any other app that can run a command or that holds secrets. Empty, the default, allows nothing"),
+        "owner.mode"=>("choice",None,["last","code","work"],None,"what the console opens in from its start address: last opens it the way this browser was last left, in Code or in Work; code always opens the projects, their boards and the Code sessions; work always opens your Work sessions and their projects - desk work on your own files; code and work hold for every browser, and the switch at the top of the console still changes the view for one visit"),
         "owner.name"=>("text",None,[],None,"what the console calls you: the owner row of the sidebar uses it; one line of at most 64 characters, trimmed; empty means the console says you"),
         "owner.presence"=>("choice",None,["present","away"],None,"either way each project's lead decides the routine asks addressed to you (proposals, questions, findings, handoffs, suggestions) on your behalf with its best judgement, recorded as the lead's decision and never as yours - only hard stops wait for you: money (compute), destructive or irreversible acts, credentials, publication, Tier 2 decisions (ADRs), the constitution's protected sections and the kill switch; present: hive asks before it adds a tool, a skill or a lead seat (the seats lead.default_roles names are made without asking, present or away); away: hive adds the toolkit a project's shape asks for on its own (a drafted skill, a tool that needs no secret) and says so on the board, and lead seats are not asked about (the hub's Leads gallery shows them)"),
     }
@@ -2622,7 +2624,7 @@ mod go_settings_tests {
                 .unwrap_err()
                 .to_string()
                 .contains(
-                    "Owner settings: owner.computer_use, owner.computer_use.allow, owner.name, owner.presence"
+                    "Owner settings: owner.computer_use, owner.computer_use.allow, owner.mode, owner.name, owner.presence"
                 )
         );
         let names = extra_setting_names();
@@ -2666,7 +2668,7 @@ mod go_settings_tests {
                 .unwrap_err()
                 .to_string()
                 .contains(
-                    "Owner settings: owner.computer_use, owner.computer_use.allow, owner.name, owner.presence"
+                    "Owner settings: owner.computer_use, owner.computer_use.allow, owner.mode, owner.name, owner.presence"
                 )
         );
     }

@@ -195,7 +195,7 @@ over 7, 30 or 90 days.
 
 ## Settings
 
-![The Settings page: General, Appearance, Harness, Secrets and Computer use on the left with Advanced folded under them, and your name and whether you are here or away](images/console-settings.webp)
+![The Settings page: General, Appearance, Harness, Secrets and Computer use on the left with Advanced folded under them, and your name, whether you are here or away and what the console opens in](images/console-settings.webp)
 
 **Settings** is in your row at the foot of the sidebar. It shows one
 section at a time: **General**, **Appearance**, **Harness**,

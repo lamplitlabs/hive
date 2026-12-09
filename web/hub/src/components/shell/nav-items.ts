@@ -8,9 +8,11 @@
 // in no group: it sits with Sessions and Tasks while the machine is being
 // set up and at the foot of More afterwards.
 //
-// That is Code mode. In Work mode (lib/mode.ts) the sidebar is WORK_ITEMS
-// alone - Sessions, Files, Tools - with no projects and no More: one agent
-// works on a person's files, so there is no fleet to look at.
+// That is Code mode. In Work mode (lib/mode.ts) the sidebar is laid out the
+// way a chat program is: Files, Tools and Memory (WORK_SIDE_ITEMS), then the
+// Work projects and every session under them (components/work). Sessions has
+// no row of its own there - the list is the sessions - but keeps one on the
+// folded rail and on the phone's bar (WORK_ITEMS), where no list fits.
 
 import type { Mode } from "../../lib/mode";
 
@@ -97,6 +99,13 @@ export const WORK_ITEMS: NavItem[] = [
   { href: "/connections/", label: "Tools", hint: "What an agent may use on your files: Excel, reading documents, data files", icon: "connections", match: under("/connections") },
 ];
 
+// Work's Memory: the same page as Code's, showing what Work sessions read.
+export const WORK_MEMORY_ITEM: NavItem = { href: "/memory/", label: "Memory", hint: "What your Work sessions remember about you and your projects", icon: "memory", match: under("/memory") };
+// The rows of Work's sidebar above the projects and the sessions.
+export const WORK_SIDE_ITEMS: NavItem[] = [FILES_ITEM, WORK_ITEMS[2], WORK_MEMORY_ITEM];
+// What the phone's More sheet adds in Work: its bar holds Sessions, Files and Tools.
+const WORK_MORE: NavGroup[] = [{ label: null, items: [WORK_MEMORY_ITEM] }];
+
 // The first group's pages make the phone's bottom bar; the rest go under More.
 export const PRIMARY_ITEMS: NavItem[] = NAV_GROUPS[0].items;
 export const MORE_GROUPS: NavGroup[] = NAV_GROUPS.slice(1);
@@ -112,7 +121,7 @@ export function primaryItems(mode: Mode): NavItem[] {
 
 // The groups under More: none in Work.
 export function moreGroups(mode: Mode): NavGroup[] {
-  return mode === "work" ? [] : MORE_GROUPS;
+  return mode === "work" ? WORK_MORE : MORE_GROUPS;
 }
 
 // Every page a mode can name, the mode's own words first: the top bar and
@@ -121,7 +130,7 @@ export function moreGroups(mode: Mode): NavGroup[] {
 // (Files in Code, Tasks in Work) still has its name.
 export function pagesFor(mode: Mode): NavItem[] {
   const code = [...NAV_ITEMS, SETTINGS_ITEM, GET_STARTED_ITEM, FILES_ITEM];
-  return mode === "work" ? [...WORK_ITEMS, ...code] : code;
+  return mode === "work" ? [...WORK_ITEMS, WORK_MEMORY_ITEM, ...code] : code;
 }
 
 // The page that is lit in a mode's navigation.

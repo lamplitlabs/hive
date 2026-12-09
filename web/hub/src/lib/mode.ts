@@ -42,6 +42,47 @@ export function parseMode(value: unknown): Mode {
   return value === "work" ? "work" : DEFAULT_MODE;
 }
 
+// The owner's setting `owner.mode`: which mode the console opens in from its
+// start address. "last" is the mode this browser was left in; "code" and
+// "work" open in that mode whatever the browser remembers.
+export type StartMode = "last" | Mode;
+
+export const DEFAULT_START_MODE: StartMode = "last";
+
+// Anything but the two mode words reads as "last": an older hub sends no
+// owner_mode, and an unknown word must not move the console by itself.
+export function parseStartMode(value: unknown): StartMode {
+  return value === "code" || value === "work" ? value : DEFAULT_START_MODE;
+}
+
+// The mode the console opens in: the owner's preferred one, or with "last"
+// the one this browser has stored.
+export function startMode(owner: StartMode, stored: Mode): Mode {
+  return owner === "last" ? stored : owner;
+}
+
+// How long the start page waits for the hub to name the owner's start mode.
+export const START_WAIT_MS = 1500;
+
+// The owner's start mode from the hub's `org` answer, waiting at most `ms`.
+// A hub that is slow, down or older answers "last", so the start page never
+// hangs on it and never moves the console on a guess.
+export function startModeWithin(org: Promise<{ owner_mode?: unknown } | null | undefined>, ms: number = START_WAIT_MS): Promise<StartMode> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(DEFAULT_START_MODE), ms);
+    org.then(
+      (o) => {
+        clearTimeout(timer);
+        resolve(parseStartMode(o?.owner_mode));
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(DEFAULT_START_MODE);
+      },
+    );
+  });
+}
+
 export function readMode(storage: ModeStorage): Mode {
   return parseMode(storage.getItem(MODE_KEY));
 }
@@ -99,8 +140,9 @@ export function modeForKey(key: string, mode: Mode): Mode | null {
   }
 }
 
-// The pages Work has: Sessions, Files, Tools, and Settings (shared).
-const WORK_PAGES = ["/chat", "/files", "/connections", "/settings"];
+// The pages Work has: Sessions, Files, Tools, Memory (what Work sessions
+// read), and Settings (shared).
+const WORK_PAGES = ["/chat", "/files", "/connections", "/memory", "/settings"];
 // The one page only Work links to.
 const WORK_ONLY = ["/files"];
 
@@ -110,7 +152,7 @@ const under = (pathname: string, prefix: string) => pathname === prefix || pathn
 // on the page. An open session belongs to one mode, so flipping away from it
 // leads to the other mode's Sessions; a page the new mode does not have
 // (Tasks or a project in Work, Files in Code) leads there too. Sessions'
-// own list, Tools and Settings are in both and stay.
+// own list, Tools, Memory and Settings are in both and stay.
 export function pageAfterSwitch(pathname: string, sessionOpen: boolean, to: Mode): string | null {
   const home = "/chat/";
   const p = pathname.replace(/\/+$/, "") || "/";
@@ -120,7 +162,9 @@ export function pageAfterSwitch(pathname: string, sessionOpen: boolean, to: Mode
 }
 
 // Whether a page is one the sidebar links to in `mode`; the console does not
-// flip modes by itself for a page (only for a session), so this is for marks.
+// flip modes by itself for a page, so this is for marks. It flips for what
+// belongs to one mode: a session, and a link to one memory file of the
+// other mode (components/memory/memory-state.ts linkStep).
 export function pageInMode(pathname: string, mode: Mode): boolean {
   const p = pathname.replace(/\/+$/, "") || "/";
   if (p === "/") return true;

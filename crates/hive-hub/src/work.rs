@@ -46,6 +46,85 @@ fn on_this_machine(w: &mut ResponseWriter, r: &Request, what: &str) -> bool {
     false
 }
 
+/// Says there is no Work project `id`: 404 where the address names it, 400
+/// where a request's body does.
+pub(crate) fn no_work_project(w: &mut ResponseWriter, id: &str, code: i64) {
+    write_error(
+        w,
+        code,
+        "No such Work project".to_string(),
+        format!("There is no Work project {id}."),
+        "Pick one of the Work projects (GET /api/v1/work/projects lists them), or leave work_project out.".to_string(),
+    );
+}
+
+/// A refusal of the store's (`hive_store::work_projects`) as what / why /
+/// fix: its words are "what; what to do", the why is the rule they come
+/// from. 404 for a project that is not there, 400 for a value it refused.
+fn work_project_failure(w: &mut ResponseWriter, e: anyhow::Error) {
+    let text = e.to_string();
+    if text.contains("\n  why: ") {
+        addition_failure(w, e);
+        return;
+    }
+    let (what, fix) = match text.split_once("; ") {
+        Some((what, fix)) => {
+            let mut fix = fix.to_string();
+            if let Some(first) = fix.get(..1) {
+                fix = format!("{}{}.", first.to_uppercase(), &fix[1..]);
+            }
+            (what.to_string(), fix)
+        }
+        None => (
+            text.clone(),
+            "Correct the value and send it again.".to_string(),
+        ),
+    };
+    if what.starts_with("No Work project") {
+        write_error(
+            w,
+            404,
+            "No such Work project".to_string(),
+            format!("{what}."),
+            "Pick one of the Work projects (GET /api/v1/work/projects lists them).".to_string(),
+        );
+        return;
+    }
+    write_error(
+        w,
+        400,
+        what,
+        format!(
+            "A Work project has a name of one line, up to {} characters, that no other Work project has, and a note of up to {} characters.",
+            hive_store::WORK_PROJECT_NAME_MAX,
+            hive_store::WORK_PROJECT_NOTE_MAX
+        ),
+        fix,
+    );
+}
+
+/// A Work project as the console lists it: the row, its sessions in sight
+/// and when the newest of them moved, the key of its memory file and how
+/// many memories that holds.
+fn work_project_json(home: &str, p: &hive_store::WorkProjectListed) -> Value {
+    let key = hive_store::work_project_memory_key(&p.project.id);
+    let memories = hive_harness::memory::Memory::new(home, &key)
+        .entries(hive_harness::memory::Scope::Project)
+        .len();
+    json!({
+        "id": p.project.id,
+        "name": p.project.name,
+        "folder": p.project.folder,
+        "note": p.project.note,
+        "created_at": p.project.created_at,
+        "updated_at": p.project.updated_at,
+        "sessions": p.sessions,
+        "last_at": p.last_at,
+        "memory_key": key,
+        "memories": memories,
+    })
+}
+
 fn not_work(w: &mut ResponseWriter, id: &str) {
     write_error(
         w,
@@ -279,8 +358,13 @@ impl Handler {
 
     /// `GET /api/v1/work/files`: the work sessions, newest first, each
     /// with what it made or changed in its folder and the files it left in
-    /// its artifacts.
+    /// its artifacts. `work/projects[/ID]` are the Work projects
+    /// ([`Handler::work_projects`]).
     pub(crate) fn addition_work(&self, w: &mut ResponseWriter, r: &Request, parts: Vec<String>) {
+        if parts.get(1).is_some_and(|p| p == "projects") && parts.len() <= 3 {
+            self.work_projects(w, r, parts.get(2).map(String::as_str));
+            return;
+        }
         if parts.len() != 2 || parts[1] != "files" {
             addition_not_found(w);
             return;
@@ -325,6 +409,310 @@ impl Handler {
             })
             .collect();
         write_json(w, 200, json!({"sessions": sessions}));
+    }
+
+    /// The Work projects - what keeps the Work sessions of one piece of
+    /// desk work together, with one memory they share:
+    ///
+    /// - `GET work/projects`: every project, the one worked in last first.
+    /// - `POST work/projects {name, folder?, note?}`: a new one (201).
+    /// - `POST work/projects/ID {name?, folder?, note?}`: changes what is
+    ///   sent; an empty folder clears it.
+    /// - `DELETE work/projects/ID`: removes it and its memory file (what
+    ///   its sessions remembered about it). Its sessions stay, in no
+    ///   project.
+    ///
+    /// A folder is a place on this machine's disk, so only a console on
+    /// this machine may name one, and it must be a folder a Work session
+    /// may work in ([`hive_harness::work::validate_folder`]).
+    fn work_projects(&self, w: &mut ResponseWriter, r: &Request, id: Option<&str>) {
+        let methods = match id {
+            None => vec!["GET".to_string(), "POST".to_string()],
+            Some(_) => vec!["POST".to_string(), "DELETE".to_string()],
+        };
+        if !addition_method(w, r, methods)
+            || !self.addition_available(
+                w,
+                r,
+                vec!["conversations".to_string(), "work_projects".to_string()],
+            )
+        {
+            return;
+        }
+        let Some(store) = self.store.as_deref() else {
+            addition_not_found(w);
+            return;
+        };
+        if r.method == "GET" {
+            match store.work_projects() {
+                Ok(rows) => {
+                    let projects: Vec<Value> = rows
+                        .iter()
+                        .map(|p| work_project_json(&store.home, p))
+                        .collect();
+                    write_json(w, 200, json!({"projects": projects}));
+                }
+                Err(e) => addition_failure(w, e),
+            }
+            return;
+        }
+        if r.method == "DELETE" {
+            let id = id.unwrap_or_default();
+            let _lock = crate::additions::ADDITION_WRITES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(was) = self.work_project_row(w, store, id) else {
+                return;
+            };
+            // What the project's sessions remembered goes with it: the
+            // file is the project's alone, and left behind it would show
+            // on the Memory page under no name.
+            let memory = hive_harness::memory::Memory::new(
+                &store.home,
+                &hive_store::work_project_memory_key(id),
+            );
+            let scope = hive_harness::memory::Scope::Project;
+            let memories = memory.entries(scope).len();
+            let sessions = match store.work_project_delete(id) {
+                Ok(n) => n,
+                Err(e) => {
+                    work_project_failure(w, e);
+                    return;
+                }
+            };
+            let file = memory.path(scope);
+            let removed = match std::fs::remove_file(&file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            };
+            let _ = store.event(
+                hive_store::HUMAN_AGENT,
+                "work_project.removed",
+                id,
+                json!({"name": was.name, "sessions": sessions, "memories": memories, "file_removed": removed.is_ok(), "from": "hub"}),
+            );
+            match removed {
+                Ok(()) => write_json(
+                    w,
+                    200,
+                    json!({"ok": true, "sessions": sessions, "memories": memories}),
+                ),
+                Err(e) => write_error(
+                    w,
+                    500,
+                    "The project is removed, but not what it remembered".to_string(),
+                    format!("{} could not be deleted: {e}.", memory.shown_path(scope)),
+                    "Delete that file by hand; nothing reads it any more.".to_string(),
+                ),
+            }
+            return;
+        }
+        let (payload, ok) = crate::server::read_payload(w, r);
+        if !ok {
+            return;
+        }
+        let mut sent: [Option<String>; 3] = [None, None, None];
+        for (slot, key) in sent.iter_mut().zip(["name", "folder", "note"]) {
+            if !payload.contains_key(key) {
+                continue;
+            }
+            // A new project needs its name; everything else may be empty.
+            let (text, ok) = addition_string(w, &payload, key, key == "name");
+            if !ok {
+                return;
+            }
+            *slot = Some(text);
+        }
+        let [name, folder, note] = sent;
+        if id.is_none() && name.is_none() {
+            let _ = addition_string(w, &payload, "name", true);
+            return;
+        }
+        // The folder as the store keeps it: its real path, or empty for
+        // none. Checked before anything is written.
+        let folder = match folder.map(|f| f.trim().to_string()) {
+            Some(f) if !f.is_empty() => {
+                if !crate::folders::loopback_host(r) {
+                    write_error(
+                        w,
+                        403,
+                        "A folder is picked on the machine that runs Hive".to_string(),
+                        "The request names a folder on that machine's disk and did not come from a console on it.".to_string(),
+                        "Open the console on 127.0.0.1 on that machine, or leave the folder out.".to_string(),
+                    );
+                    return;
+                }
+                let checked = store.projects(false).and_then(|projects| {
+                    hive_harness::work::validate_folder(
+                        &f,
+                        &std::env::var("HOME").unwrap_or_default(),
+                        &store.home,
+                        &projects,
+                    )
+                });
+                match checked {
+                    Ok(path) => Some(path.display().to_string()),
+                    Err(e) => {
+                        addition_failure(w, e);
+                        return;
+                    }
+                }
+            }
+            other => other,
+        };
+        let _lock = crate::additions::ADDITION_WRITES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (written, code, action) = match id {
+            None => (
+                store.work_project_create(
+                    name.as_deref().unwrap_or_default(),
+                    folder.as_deref().unwrap_or_default(),
+                    note.as_deref().unwrap_or_default(),
+                ),
+                201,
+                "work_project.added",
+            ),
+            Some(id) => {
+                if self.work_project_row(w, store, id).is_none() {
+                    return;
+                }
+                (
+                    store.work_project_update(
+                        id,
+                        name.as_deref(),
+                        folder.as_deref(),
+                        note.as_deref(),
+                    ),
+                    200,
+                    "work_project.updated",
+                )
+            }
+        };
+        let project = match written {
+            Ok(p) => p,
+            Err(e) => {
+                work_project_failure(w, e);
+                return;
+            }
+        };
+        let changed: Vec<&str> = [
+            ("name", name.is_some()),
+            ("folder", folder.is_some()),
+            ("note", note.is_some()),
+        ]
+        .iter()
+        .filter(|(_, sent)| *sent)
+        .map(|(k, _)| *k)
+        .collect();
+        let _ = store.event(
+            hive_store::HUMAN_AGENT,
+            action,
+            &project.id,
+            json!({"name": project.name, "folder": project.folder, "changed": changed, "from": "hub"}),
+        );
+        match store.work_project_listed(&project.id) {
+            Ok(Some(listed)) => write_json(
+                w,
+                code,
+                json!({"project": work_project_json(&store.home, &listed)}),
+            ),
+            Ok(None) => no_work_project(w, &project.id, 404),
+            Err(e) => addition_failure(w, e),
+        }
+    }
+
+    /// The Work project `id`, or the 404 that says there is none.
+    fn work_project_row(
+        &self,
+        w: &mut ResponseWriter,
+        store: &hive_store::Store,
+        id: &str,
+    ) -> Option<hive_store::WorkProject> {
+        match store.work_project(id) {
+            Ok(Some(p)) => Some(p),
+            Ok(None) => {
+                no_work_project(w, id, 404);
+                None
+            }
+            Err(e) => {
+                addition_failure(w, e);
+                None
+            }
+        }
+    }
+
+    /// `POST chat/{id}/project {"work_project": "WP-001" or ""}`: moves a
+    /// Work session into a Work project, or out of every one, its
+    /// sub-sessions with it. From its next turn the session reads that
+    /// project's memory.
+    pub(crate) fn work_move(
+        &self,
+        w: &mut ResponseWriter,
+        r: &Request,
+        chats: &Manager,
+        row: &Conversation,
+        payload: &crate::server::JsonMap,
+    ) {
+        let (to, ok) = addition_string(w, payload, "work_project", false);
+        if !ok {
+            return;
+        }
+        if !payload.contains_key("work_project") {
+            write_error(
+                w,
+                400,
+                "Invalid work_project".to_string(),
+                "work_project is the id of a Work project, or empty for none.".to_string(),
+                "Send work_project: \"WP-001\", or \"\" to take the session out of its project."
+                    .to_string(),
+            );
+            return;
+        }
+        let to = to.trim();
+        match chats.set_work_project(&row.id, to) {
+            Ok(moved) => {
+                if moved > 0
+                    && let Some(store) = self.store.as_deref()
+                {
+                    let _ = store.event(
+                        hive_store::HUMAN_AGENT,
+                        "work_project.moved",
+                        &row.id,
+                        json!({"work_project": to, "was": row.work_project, "sessions": moved, "from": "hub"}),
+                    );
+                }
+                self.work_answer(w, r, chats, &row.id);
+            }
+            Err(e) => addition_failure(w, e),
+        }
+    }
+
+    /// `POST chat/{id}/unarchive`: an archived Work session stands idle
+    /// again; a message would have brought it back as well.
+    pub(crate) fn work_unarchive(
+        &self,
+        w: &mut ResponseWriter,
+        r: &Request,
+        chats: &Manager,
+        row: &Conversation,
+    ) {
+        match chats.unarchive(&row.id) {
+            Ok(()) => self.work_answer(w, r, chats, &row.id),
+            Err(e) => addition_failure(w, e),
+        }
+    }
+
+    /// `{"conversation": ...}` of the row as it stands now.
+    fn work_answer(&self, w: &mut ResponseWriter, r: &Request, chats: &Manager, id: &str) {
+        if let Some(row) = self.chat_row(w, id) {
+            write_json(
+                w,
+                200,
+                json!({"conversation": crate::chat::conversation_json_one(self.store.as_deref(), &row, chats, r.via_front)}),
+            );
+        }
     }
 
     /// The row of a work session, or the answer that says why not.
@@ -788,6 +1176,604 @@ mod tests {
             assert_eq!(code, 200);
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+
+    fn events_of(store: &hive_store::Store, action: &str) -> Vec<(String, Value)> {
+        let conn = store.conn().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT subject, detail FROM events WHERE action = ? ORDER BY seq")
+            .unwrap();
+        stmt.query_map([action], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .map(|row| {
+            let (subject, detail) = row.unwrap();
+            (
+                subject,
+                serde_json::from_str(&detail).unwrap_or(Value::Null),
+            )
+        })
+        .collect()
+    }
+
+    /// Work projects over HTTP: made, listed with their sessions and
+    /// memories, changed a field at a time, removed with their sessions
+    /// kept; a session starts in one, moves between them and out, and
+    /// comes back from the archive.
+    #[test]
+    fn work_projects_hold_sessions_that_move_between_them_over_http() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let top = tempfile::tempdir().unwrap();
+        let folder = owners_folder(&top);
+        let (h, _opened, _script) = fake_handler(
+            &ts,
+            json!([
+                {"content": "Sorted."},
+                {"content": "A code reply."},
+                {"content": "Sorted again."}
+            ]),
+        );
+        let (code, body, raw) = call(&h, "GET", "/api/v1/work/projects", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["projects"], json!([]));
+
+        // What a new project refuses, each with what, why and fix.
+        for (sent, error) in [
+            (json!({"note": "no name"}), "Invalid name"),
+            (json!({"name": "   "}), "Invalid name"),
+            (
+                json!({"name": "n".repeat(81)}),
+                "A Work project's name has at most 80 characters, not 81",
+            ),
+            (
+                json!({"name": "x", "folder": "/no/such/folder/anywhere"}),
+                "That folder is not there",
+            ),
+            (
+                json!({"name": "x", "folder": ts.home.clone()}),
+                "That folder is Hive's own",
+            ),
+        ] {
+            let (code, body, raw) = call(&h, "POST", "/api/v1/work/projects", sent);
+            assert_eq!(code, 400, "{raw}");
+            assert_eq!(body["error"], error, "{raw}");
+            assert!(!body["fix"].as_str().unwrap_or("").is_empty(), "{raw}");
+        }
+        // A folder is a place on this machine's disk.
+        let (code, body, raw) = crate::test_helpers_http::request(
+            h.clone(),
+            "POST",
+            "/api/v1/work/projects",
+            &json_body(json!({"name": "x", "folder": folder.display().to_string()})),
+            &[("Host", "192.168.1.5:8765")],
+        );
+        assert_eq!(code, 403, "{raw}");
+        assert_eq!(
+            body["error"],
+            "A folder is picked on the machine that runs Hive"
+        );
+        assert!(ts.work_projects().unwrap().is_empty(), "nothing was made");
+
+        // Made, with the exact shape the console reads.
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects",
+            json!({"name": "  Tax 2026 ", "folder": folder.display().to_string(), "note": " for the accountant "}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let made = &body["project"];
+        assert_eq!(made["id"], "WP-001");
+        assert_eq!(made["name"], "Tax 2026");
+        assert_eq!(made["folder"], folder.display().to_string());
+        assert_eq!(made["note"], "for the accountant");
+        assert_eq!(made["sessions"], 0);
+        assert_eq!(made["last_at"], "");
+        assert_eq!(made["memory_key"], "work-project-wp-001");
+        assert_eq!(made["memories"], 0);
+        assert!(!made["created_at"].as_str().unwrap().is_empty());
+        assert_eq!(made["created_at"], made["updated_at"]);
+        let mut keys: Vec<&String> = made.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "created_at",
+                "folder",
+                "id",
+                "last_at",
+                "memories",
+                "memory_key",
+                "name",
+                "note",
+                "sessions",
+                "updated_at"
+            ]
+        );
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects",
+            json!({"name": "tax 2026"}),
+        );
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(
+            body["error"],
+            "A Work project is already called Tax 2026 (WP-001)"
+        );
+        assert_eq!(body["fix"], "Pick another name or use that project.");
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects",
+            json!({"name": "House move"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        assert_eq!(body["project"]["id"], "WP-002");
+        assert_eq!(body["project"]["folder"], "");
+
+        // Changed a field at a time; an empty folder clears it.
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects/WP-002",
+            json!({"note": "boxes, movers, the lease"}),
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["project"]["name"], "House move");
+        assert_eq!(body["project"]["note"], "boxes, movers, the lease");
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects/WP-002",
+            json!({"name": "House move 2027", "folder": folder.display().to_string()}),
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["project"]["name"], "House move 2027");
+        assert_eq!(body["project"]["folder"], folder.display().to_string());
+        assert_eq!(body["project"]["note"], "boxes, movers, the lease");
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects/WP-002",
+            json!({"folder": ""}),
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["project"]["folder"], "");
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects/WP-002",
+            json!({"name": "TAX 2026"}),
+        );
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(
+            body["error"],
+            "A Work project is already called Tax 2026 (WP-001)"
+        );
+        for (method, path) in [
+            ("POST", "/api/v1/work/projects/WP-009"),
+            ("DELETE", "/api/v1/work/projects/WP-009"),
+        ] {
+            let (code, body, raw) = call(&h, method, path, json!({"name": "x"}));
+            assert_eq!(code, 404, "{method} {raw}");
+            assert_eq!(body["error"], "No such Work project", "{raw}");
+        }
+        let (code, _, _) = call(&h, "GET", "/api/v1/work/projects/WP-001", Value::Null);
+        assert_eq!(code, 405);
+        let (code, _, _) = call(&h, "DELETE", "/api/v1/work/projects", Value::Null);
+        assert_eq!(code, 405);
+
+        // A session starts in a project: it works in the project's folder
+        // when it names none, and every session's JSON names its project.
+        for (sent, error) in [
+            (
+                json!({"text": "x", "mode": "work", "work_project": "WP-009"}),
+                "No such Work project",
+            ),
+            (
+                json!({"text": "x", "work_project": "WP-001"}),
+                "Only a work session belongs to a Work project",
+            ),
+        ] {
+            let (code, body, raw) = call(&h, "POST", "/api/v1/chat", sent);
+            assert_eq!(code, 400, "{raw}");
+            assert_eq!(body["error"], error, "{raw}");
+            assert!(!body["fix"].as_str().unwrap_or("").is_empty(), "{raw}");
+        }
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"text": "sort the receipts", "mode": "work", "work_project": "WP-001"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let id = body["conversation"]["id"].as_str().unwrap().to_string();
+        assert_eq!(body["conversation"]["work_project"], "WP-001");
+        assert_eq!(body["conversation"]["folder"], folder.display().to_string());
+        let shown = wait_idle(&h, &id);
+        assert_eq!(shown["conversation"]["work_project"], "WP-001");
+        let (code, body, raw) = call(&h, "POST", "/api/v1/chat", json!({"text": "hello"}));
+        assert_eq!(code, 201, "{raw}");
+        let code_id = body["conversation"]["id"].as_str().unwrap().to_string();
+        assert_eq!(body["conversation"]["work_project"], "");
+        wait_idle(&h, &code_id);
+
+        // The list: the project worked in last first, with its sessions
+        // and its memories counted.
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/memory",
+            json!({"key": "work-project-wp-001", "text": "the accountant is Ms Rao"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let (code, body, raw) = call(&h, "GET", "/api/v1/work/projects", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        let listed = body["projects"].as_array().unwrap();
+        assert_eq!(listed.len(), 2, "{raw}");
+        assert_eq!(listed[0]["id"], "WP-001");
+        assert_eq!(listed[0]["sessions"], 1);
+        assert_eq!(listed[0]["memories"], 1);
+        assert_eq!(listed[0]["last_at"], shown["conversation"]["last_at"]);
+        assert_eq!(listed[1]["id"], "WP-002");
+        assert_eq!(listed[1]["sessions"], 0);
+        assert_eq!(listed[1]["last_at"], "");
+
+        // Moved to another project, out of every one, and back.
+        let moved = |to: Value| {
+            call(
+                &h,
+                "POST",
+                &format!("/api/v1/chat/{id}/project"),
+                json!({"work_project": to}),
+            )
+        };
+        let (code, body, raw) = moved(json!("WP-002"));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["conversation"]["work_project"], "WP-002");
+        assert_eq!(
+            body["conversation"]["folder"],
+            folder.display().to_string(),
+            "the session keeps its folder"
+        );
+        let (code, body, raw) = moved(json!(""));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["conversation"]["work_project"], "");
+        let (code, body, raw) = moved(json!("WP-009"));
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(body["error"], "No such Work project");
+        let (code, body, raw) = call(&h, "POST", &format!("/api/v1/chat/{id}/project"), json!({}));
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(body["error"], "Invalid work_project");
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{code_id}/project"),
+            json!({"work_project": "WP-002"}),
+        );
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(
+            body["error"],
+            "Only a Work session belongs to a Work project"
+        );
+        let (code, body, raw) = moved(json!("WP-002"));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["conversation"]["work_project"], "WP-002");
+
+        // A Work session is never finished: closing it is refused in
+        // words that say what to do instead.
+        let (code, body, raw) = call(&h, "POST", &format!("/api/v1/chat/{id}/close"), Value::Null);
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(body["error"], "A Work session stays open");
+        assert_eq!(
+            body["fix"],
+            "Archive it to put it away; a message brings it back."
+        );
+        assert_eq!(wait_idle(&h, &id)["conversation"]["status"], "idle");
+
+        // Put away and brought back: Work only.
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/archive"),
+            Value::Null,
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["conversation"]["status"], "archived");
+        let (_, body, _) = call(&h, "GET", "/api/v1/work/projects", Value::Null);
+        assert_eq!(
+            body["projects"][0]["sessions"], 0,
+            "an archived session is not counted"
+        );
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/unarchive"),
+            Value::Null,
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["conversation"]["status"], "idle");
+        assert_eq!(body["conversation"]["work_project"], "WP-002");
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/unarchive"),
+            Value::Null,
+        );
+        assert_eq!(
+            code, 200,
+            "one that is not archived is left as it is: {raw}"
+        );
+        assert_eq!(body["conversation"]["status"], "idle");
+        // A message brings an archived one back too, and its turn runs.
+        let (code, _, _) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/archive"),
+            Value::Null,
+        );
+        assert_eq!(code, 200);
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/message"),
+            json!({"text": "one more receipt came in"}),
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert_ne!(body["conversation"]["status"], "archived", "{raw}");
+        let shown = wait_idle(&h, &id);
+        assert_eq!(shown["conversation"]["status"], "idle");
+        assert_eq!(
+            shown["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["role"] == "assistant")
+                .count(),
+            2,
+            "the agent answered the message that brought it back: {shown:?}"
+        );
+        let (code, _, _) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{code_id}/archive"),
+            Value::Null,
+        );
+        assert_eq!(code, 200);
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{code_id}/unarchive"),
+            Value::Null,
+        );
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(
+            body["error"],
+            "Only a Work session comes back from the archive"
+        );
+
+        // Removed: its sessions stay, in no project; what it remembered
+        // goes with it, and its number is never given to another project.
+        let (code, body, raw) = call(&h, "DELETE", "/api/v1/work/projects/WP-002", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(
+            body,
+            json_map(json!({"ok": true, "sessions": 1, "memories": 0}))
+        );
+        let shown = wait_idle(&h, &id);
+        assert_eq!(shown["conversation"]["work_project"], "");
+        let kept = std::path::Path::new(&ts.home).join("memory/work-project-wp-001.md");
+        assert!(kept.is_file());
+        let (code, body, raw) = call(&h, "DELETE", "/api/v1/work/projects/WP-001", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(
+            body,
+            json_map(json!({"ok": true, "sessions": 0, "memories": 1}))
+        );
+        assert!(!kept.exists(), "the project's memory file went with it");
+        let (_, body, _) = call(&h, "GET", "/api/v1/work/projects", Value::Null);
+        assert_eq!(body["projects"], json!([]));
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/work/projects",
+            json!({"name": "Tax 2026"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        assert_eq!(
+            body["project"]["id"], "WP-003",
+            "a removed project's id is not handed out again"
+        );
+        assert_eq!(body["project"]["memories"], 0);
+        let (code, _, _) = call(&h, "DELETE", "/api/v1/work/projects/WP-003", Value::Null);
+        assert_eq!(code, 200);
+
+        // Each write left an event.
+        let added = events_of(&ts, "work_project.added");
+        assert_eq!(
+            added.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+            ["WP-001", "WP-002", "WP-003"]
+        );
+        assert_eq!(added[0].1["name"], "Tax 2026");
+        let updated = events_of(&ts, "work_project.updated");
+        assert_eq!(updated.len(), 3, "{updated:?}");
+        assert_eq!(updated[1].1["changed"], json!(["name", "folder"]));
+        let moves = events_of(&ts, "work_project.moved");
+        assert_eq!(
+            moves
+                .iter()
+                .map(|(s, d)| (
+                    s.as_str(),
+                    d["was"].as_str().unwrap(),
+                    d["work_project"].as_str().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (id.as_str(), "WP-001", "WP-002"),
+                (id.as_str(), "WP-002", ""),
+                (id.as_str(), "", "WP-002")
+            ]
+        );
+        let removed = events_of(&ts, "work_project.removed");
+        assert_eq!(removed.len(), 3, "{removed:?}");
+        assert_eq!(removed[0].1["sessions"], 1);
+        assert_eq!(removed[1].1["memories"], 1);
+
+        let (code, _, _) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/archive"),
+            Value::Null,
+        );
+        assert_eq!(code, 200);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    /// A Work session that stood closed before Work sessions stayed open
+    /// (its agent finished it, or the owner did) is open again when the
+    /// hub starts; its sub-session and a Code session stay as they were.
+    #[test]
+    fn a_work_session_closed_before_is_open_again_when_the_hub_starts() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        for (id, mode, parent) in [
+            ("chat-w", "work", ""),
+            ("chat-w-sub", "work", "chat-w"),
+            ("chat-c", "code", ""),
+        ] {
+            ts.chat_create(&Conversation {
+                id: id.into(),
+                status: "closed".into(),
+                note: "Finished: all sorted".into(),
+                mode: mode.into(),
+                parent: parent.into(),
+                ..Conversation::default()
+            })
+            .unwrap();
+        }
+        // The hub builds its manager on the first request.
+        let h = handler(&ts);
+        let (code, body, raw) = call(&h, "GET", "/api/v1/chat?mode=work", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        let status = |id: &str| -> (String, String) {
+            let row = body["conversations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == id)
+                .unwrap_or_else(|| panic!("{id} is not listed: {raw}"));
+            (
+                row["status"].as_str().unwrap().to_string(),
+                row["note"].as_str().unwrap().to_string(),
+            )
+        };
+        assert_eq!(status("chat-w"), ("idle".to_string(), String::new()));
+        assert_eq!(
+            status("chat-w-sub"),
+            ("closed".to_string(), "Finished: all sorted".to_string())
+        );
+        assert_eq!(ts.chat_get("chat-c").unwrap().unwrap().status, "closed");
+    }
+
+    fn json_map(v: Value) -> JsonMap {
+        v.as_object().cloned().unwrap().into_iter().collect()
+    }
+
+    /// `GET chat?mode=work` is every Work session that is not archived,
+    /// whatever its status or age, newest first and a page at a time; the
+    /// Code list and the archived page stay as they were.
+    #[test]
+    fn the_work_list_is_every_work_session_a_page_at_a_time() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (h, _opened, _script) = fake_handler(&ts, json!([]));
+        let row = |id: &str, mode: &str, status: &str, day: u32| {
+            ts.chat_create(&Conversation {
+                id: id.into(),
+                title: id.into(),
+                status: status.into(),
+                mode: mode.into(),
+                last_at: format!("2026-01-{day:02}T09:00:00Z"),
+                auto_approve: true,
+                ..Conversation::default()
+            })
+            .unwrap();
+        };
+        // Months old, in every status a Work session can stand in.
+        row("chat-w1", "work", "idle", 1);
+        row("chat-w2", "work", "closed", 2);
+        row("chat-w3", "work", "ended", 3);
+        row("chat-w4", "work", "idle", 4);
+        row("chat-w5", "work", "idle", 5);
+        row("chat-gone", "work", "archived", 6);
+        row("chat-code", "code", "idle", 7);
+        // Not counted as put away: a sub-session that went with its
+        // session, and a Code session.
+        ts.chat_create(&Conversation {
+            id: "chat-gone-sub".into(),
+            status: "archived".into(),
+            mode: "work".into(),
+            parent: "chat-gone".into(),
+            last_at: "2026-01-06T09:00:00Z".into(),
+            ..Conversation::default()
+        })
+        .unwrap();
+        row("chat-code-gone", "code", "archived", 8);
+        let list = |query: &str| {
+            let (code, body, raw) = call(&h, "GET", &format!("/api/v1/chat?{query}"), Value::Null);
+            assert_eq!(code, 200, "{raw}");
+            let ids: Vec<String> = body["conversations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].as_str().unwrap().to_string())
+                .collect();
+            (ids, body)
+        };
+
+        let (ids, body) = list("mode=work");
+        assert_eq!(ids, ["chat-w5", "chat-w4", "chat-w3", "chat-w2", "chat-w1"]);
+        assert_eq!(body["tasks"], json!([]));
+        assert_eq!(body["done_total"], 0);
+        assert_eq!(body["archived_total"], 1);
+        assert_eq!(body["has_more"], false);
+        assert_eq!(body["next_before"], Value::Null);
+        assert_eq!(body["conversations"][0]["work_project"], "");
+
+        let (ids, body) = list("mode=work&limit=2");
+        assert_eq!(ids, ["chat-w5", "chat-w4"]);
+        assert_eq!(body["has_more"], true);
+        assert_eq!(body["next_before"], "2026-01-04T09:00:00Z~chat-w4");
+        let (ids, body) = list("mode=work&limit=2&before=2026-01-04T09:00:00Z~chat-w4");
+        assert_eq!(ids, ["chat-w3", "chat-w2"]);
+        assert_eq!(body["has_more"], true);
+        assert_eq!(body["next_before"], "2026-01-02T09:00:00Z~chat-w2");
+        let (ids, body) = list("mode=work&before=2026-01-02T09:00:00Z~chat-w2");
+        assert_eq!(ids, ["chat-w1"]);
+        assert_eq!(body["archived_total"], 1, "every page carries it");
+        assert_eq!(body["has_more"], false);
+        assert_eq!(body["next_before"], Value::Null);
+        let (code, _, _) = call(&h, "GET", "/api/v1/chat?mode=work&limit=x", Value::Null);
+        assert_eq!(code, 400);
+
+        // The archived page and the Code list are as they were.
+        let (ids, body) = list("archived=1&mode=work");
+        assert_eq!(ids, ["chat-gone-sub", "chat-gone"]);
+        assert!(!body.contains_key("archived_total"), "{body:?}");
+        assert_eq!(body["has_more"], false);
+        let (ids, body) = list("mode=code");
+        assert_eq!(ids, ["chat-code"]);
+        assert!(!body.contains_key("has_more"), "{body:?}");
+        assert_eq!(body["done_total"], 0);
+        let (ids, _) = list("");
+        assert_eq!(
+            ids,
+            ["chat-code", "chat-w5", "chat-w4", "chat-w3", "chat-w1"],
+            "no mode is the default list: open sessions and the ones closed this week"
+        );
     }
 
     /// Through the team front the changed files are named and nothing of
