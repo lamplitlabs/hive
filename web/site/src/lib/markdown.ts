@@ -20,6 +20,7 @@ import type { Root as MdastRoot } from "mdast";
 import type { ImageSize } from "./image-size.ts";
 import { findDiagrams, isDiagram } from "./diagram.ts";
 import type { FoundDiagram } from "./diagram.ts";
+import { copyBlock, copyInline } from "./doc-copy.ts";
 import { diagramElement } from "./doc-diagram.ts";
 import { loneShot, shotElement, shotFigure } from "./doc-shot.ts";
 import { SITE } from "./site.ts";
@@ -410,6 +411,11 @@ export function renderMarkdown(source: string, ctx: LinkContext): Rendered {
             parent.children[index] = drawn;
             return SKIP;
           }
+        } else if (code && parent && index !== undefined) {
+          // Anything else can be copied with one click (doc-copy.ts): commands become rows with a button each, other code gets a button in its corner.
+          // This comes after the search index was cut, so no word of a button is ever found by the search.
+          parent.children[index] = copyBlock(node, text, lang, highlightNodes);
+          return SKIP;
         }
       } else if (node.tagName === "table" && parent && index !== undefined) {
         nameRows(node);
@@ -421,6 +427,7 @@ export function renderMarkdown(source: string, ctx: LinkContext): Rendered {
         node.properties.ariaLabel = "Done";
       }
     });
+    copyCommands(tree.children);
   };
 
   const file = unified()
@@ -483,20 +490,45 @@ function keepWords(table: Element): void {
   });
 }
 
-function isAnchorLink(node: Element): boolean {
-  const cls = node.properties.className;
-  return Array.isArray(cls) && cls.includes("anchor");
+/** Where a command set as code is left as it is: what a click there does already (a link, a fold's summary), a heading, and a block that has its own buttons. */
+const NO_COPY = new Set(["a", "button", "summary", "label", "pre", "figure", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+/** Every command set as code inside a sentence, a list or a table becomes the control that copies it (doc-copy.ts). */
+function copyCommands(nodes: readonly (HastRootContent | ElementContent)[]): void {
+  for (const node of nodes) {
+    if (node.type !== "element" || NO_COPY.has(node.tagName) || hasClass(node, "copy-block")) continue;
+    if (node.tagName === "code") copyInline(node, hastToString(node));
+    else copyCommands(node.children);
+  }
 }
 
-/** One code sample for a page written by hand: the same highlighter the docs get, the text left exactly as it is. */
-export function highlightCode(code: string, lang: string): string {
+function hasClass(node: Element, name: string): boolean {
+  const cls = node.properties.className;
+  return Array.isArray(cls) && cls.includes(name);
+}
+
+function isAnchorLink(node: Element): boolean {
+  return hasClass(node, "anchor");
+}
+
+/** The highlighter, made once: every command of a docs page is coloured by itself. */
+let highlighter: ReturnType<typeof makeHighlighter> | undefined;
+const makeHighlighter = () => unified().use(rehypeHighlight, { plainText: ["text", "txt", "plain"] }).freeze();
+
+/** One piece of code, coloured: the nodes that go inside its <code>. The text is left exactly as it is. */
+function highlightNodes(code: string, lang: string): ElementContent[] {
   const tree: HastRoot = {
     type: "root",
     children: [el("pre", {}, [el("code", { className: [`language-${lang}`] }, [{ type: "text", value: code }])])],
   };
-  const processor = unified().use(rehypeHighlight, { plainText: ["text", "txt", "plain"] }).use(rehypeStringify);
-  const done = processor.runSync(tree) as HastRoot;
+  highlighter ??= makeHighlighter();
+  const done = highlighter.runSync(tree) as HastRoot;
   const pre = done.children[0] as Element;
   const inner = pre.children[0] as Element;
-  return stringifyChildren(inner.children);
+  return inner.children;
+}
+
+/** One code sample for a page written by hand: the same highlighter the docs get, the text left exactly as it is. */
+export function highlightCode(code: string, lang: string): string {
+  return stringifyChildren(highlightNodes(code, lang));
 }

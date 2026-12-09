@@ -377,6 +377,11 @@ export function workFixtures(nowIso, home = "/home/owner") {
   }
 
   // Running, in the owner's Finance folder: a changed workbook that can be put back.
+  // The finance session's plan as the plan tool records it: `done` items
+  // ticked, item `doing` in progress.
+  const PLAN = ["Read the workbook", "Total the revenue by region", "Write the totals to a file of their own", "Move the old totals file out of the way", "Add a chart beside the totals"];
+  const plan = (done, doing) => "plan: " + done + "/" + PLAN.length + " done\n" + PLAN.map((t, i) => "- [" + (i < done ? "x" : i === doing ? "~" : " ") + "] " + t).join("\n");
+
   add({
     id: WORK_IDS.finance,
     title: "Total the Q3 revenue by region and add a chart",
@@ -392,14 +397,23 @@ export function workFixtures(nowIso, home = "/home/owner") {
       { at: ago(12), role: "user", content: "In Q3-sales.xlsx, total the revenue by region and add a chart. Keep the old totals file out of the way." },
       { at: ago(11.9), role: "note", content: keptNote("kept", "38 files", "4.6 MB"), extra: { originals: "kept" } },
     ],
+    // What a real Work session's steps look like: a plan it keeps ticking,
+    // commands with the agent's own words for them, and tool calls.
     steps: [
       { at: ago(2.1), kind: "assistant", content: "I'll read the workbook first to see how the sales rows are laid out.", duration_ms: 1800, prompt_tokens: 2140, completion_tokens: 38, model: "claude-sonnet-4.5" },
+      { at: ago(2.08), kind: "plan", content: plan(0, 0), command: plan(0, 0) },
+      { at: ago(2.05), kind: "command", title: "List the files in the Finance folder", content: "ls -la ~/Documents/Finance && find ~/Documents/Finance -maxdepth 2 -name '*.csv'", command: "ls -la ~/Documents/Finance && find ~/Documents/Finance -maxdepth 2 -name '*.csv'" },
+      { at: ago(2.04), kind: "observation", content: "total 312\n-rw-r--r--  1 owner  staff  148212 Q3-sales.xlsx\n-rw-r--r--  1 owner  staff    2210 old-totals.csv", exit_code: 0, duration_ms: 140 },
       { at: ago(2.0), kind: "mcp", content: 'mcp__excel__read_data_from_excel {"filepath":"Q3-sales.xlsx","sheet_name":"Sales"}', command: "mcp__excel__read_data_from_excel" },
       { at: ago(1.9), kind: "observation", content: "Sales: 1,284 rows, columns Date, Region, Product, Units, Revenue. Regions: North, South, East, West.", exit_code: 0, duration_ms: 640 },
+      { at: ago(1.85), kind: "plan", content: plan(1, 1), command: plan(1, 1) },
       { at: ago(1.6), kind: "mcp", content: 'mcp__excel__create_pivot_table {"filepath":"Q3-sales.xlsx","sheet_name":"Sales","rows":["Region"],"values":["Revenue"]}', command: "mcp__excel__create_pivot_table" },
       { at: ago(1.5), kind: "observation", content: "Summary sheet written: North 412,300; South 388,950; East 501,120; West 297,640.", exit_code: 0, duration_ms: 910 },
       { at: ago(1.1), kind: "mcp", content: 'mcp__excel__write_data_to_excel {"filepath":"Q3-by-region.xlsx","sheet_name":"By region"}', command: "mcp__excel__write_data_to_excel" },
       { at: ago(1.0), kind: "observation", content: "Q3-by-region.xlsx written (4 rows).", exit_code: 0, duration_ms: 520 },
+      { at: ago(0.95), kind: "command", title: "Move the old totals file into an archive folder", content: "mkdir -p ~/Documents/Finance/archive && mv ~/Documents/Finance/old-totals.csv ~/Documents/Finance/archive/", command: "mkdir -p ~/Documents/Finance/archive && mv ~/Documents/Finance/old-totals.csv ~/Documents/Finance/archive/" },
+      { at: ago(0.9), kind: "observation", content: "", exit_code: 0, duration_ms: 90 },
+      { at: ago(0.85), kind: "plan", content: plan(4, 4), command: plan(4, 4) },
       { at: ago(0.7), kind: "mcp", content: 'mcp__excel__create_chart {"filepath":"Q3-sales.xlsx","sheet_name":"Summary","chart_type":"bar"}', command: "mcp__excel__create_chart" },
     ],
     files: {

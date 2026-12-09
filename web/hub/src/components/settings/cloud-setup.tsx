@@ -4,14 +4,14 @@
 // backups go, drawn from the registry GET /api/v1/clouds sends - a new cloud
 // is a new descriptor in crates/hive-store/src/clouds, not a new form. All
 // state and rules live in lib/cloud-setup-state.ts; this file only renders.
-import { useMemo, useState } from "react";
-import { CheckIcon, CloudIcon, CopyIcon, DatabaseBackupIcon, KeyRoundIcon, Loader2Icon } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { CheckIcon, CloudIcon, DatabaseBackupIcon, KeyRoundIcon, Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { showApiError } from "@/components/hive/confirm";
+import { CopyIconButton } from "@/components/hive/copy";
 import { Notice } from "@/components/hive/panel";
 import { writes, type CloudField, type CloudsPayload } from "@/lib/api";
 import { authMode, backupTo, changes, cloudOf, initialDraft, missingFields, problems, readiness, signInCommand, visibleFields, type CloudDraft } from "@/lib/cloud-setup-state";
@@ -90,32 +90,16 @@ function FieldInput({ id, f, value, problem, onChange, disabled }: { id: string;
 }
 
 function Command({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const code = useRef<HTMLElement>(null);
   if (!text) return null;
   return (
     <div className="grid gap-1.5">
       <p className="text-sm font-medium">Sign in on this machine, as the user Hive runs as</p>
       <div className="flex items-start gap-2 rounded-lg bg-muted/50 p-2.5">
-        <code className="min-w-0 flex-1 font-mono text-xs leading-relaxed break-all">{text}</code>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={copied ? "Copied" : "Copy the command"}
-              onClick={() => {
-                void navigator.clipboard?.writeText(text).then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                });
-              }}
-            >
-              {copied ? <CheckIcon /> : <CopyIcon />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{copied ? "Copied" : "Copy the command"}</TooltipContent>
-        </Tooltip>
+        <code ref={code} className="min-w-0 flex-1 font-mono text-xs leading-relaxed break-all">
+          {text}
+        </code>
+        <CopyIconButton text={text} name="Copy the command" from={code} />
       </div>
       <p className={hint}>The secret is read from where it lives as the command runs; it is never shown here or saved by Hive.</p>
     </div>

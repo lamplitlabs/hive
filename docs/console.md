@@ -65,14 +65,29 @@ request in it. The list under that holds Work sessions only; Code's list
 holds Code's. The hard stops, the background sessions and the task board
 are Code's and do not show.
 
-**A Work session** reads like any session, with three differences. Its
-header says **Work session** and names the folder. The panel beside the
-transcript has a **Files** tab in the place of **Changes**: every file
-the session made, changed or removed in its folder, newest first, each
-marked **New**, **Changed** or **Removed**, with **Open** (the file's own
-program on the machine Hive runs on), **Show in folder**, **Download**
-and, for a file that was there before, **Put back**. And nothing is
-delivered: there is no branch, no review and no pull request.
+**A Work session** is the conversation and the files, in everyday words.
+Its header says **Work session** and names the folder. The transcript
+holds what you and the agent wrote; the steps of a finished answer fold
+under one line ("6 steps") that opens to a short line each ("Created
+chart · Q3-sales.xlsx"), with no tool name, no command and no timing, and
+while the agent works one line says what it is doing now. **Show files**
+opens one column beside the transcript: **Progress**, the agent's plan as
+a ticked list when it keeps one; then every file the session made,
+changed or removed in its folder, newest first, each marked **New**,
+**Changed** or **Removed**, with **Open** (the file's own program on the
+machine Hive runs on), **Show in folder**, **Download** and, for a file
+that was there before, **Put back**; then what the agent left for you to
+look at. No terminal and no web page opens by itself. With the column
+closed, the progress list stands above the line that says what the agent
+is doing. And nothing is delivered: there is no branch, no review and no
+pull request.
+
+**Show technical details**, in the session's **⋯** menu, shows a Work
+session the way a Code session reads: every command and tool call as its
+own row with its output, and the panel with its **Terminal**, **Browser**
+and **Plan** tabs and **Files** in the place of **Changes**. The choice
+stays in this browser for every Work session; **Hide technical details**
+in the same menu goes back.
 
 **Put back** asks first, then copies the file as it was when the session
 started back into the folder and notes it in the transcript. Hive keeps
@@ -694,6 +709,28 @@ under the line - with **Thought for 3s** rows between them for the time the
 model took, then more words, and last the text still being written. No cards,
 no avatars; what you wrote sits on the right in a quiet bubble, the time shows
 on hover, and a run longer than eight lines folds its earlier rows under one.
+
+Every command the console shows can be copied with one click, here and on
+every other page (a record, a brief, a post, the console's own help text):
+
+- A block of commands shows one row per command, each with its own copy
+  button, and **Copy all** above them. A comment after a command stays on
+  its row and is not copied, and a block of one command is a box with one
+  **Copy**. A script that cannot be cut by line (an `if`, a loop, a file that
+  starts with `#!`) and any other block of code keep their shape and get one
+  copy button in the corner.
+- A command inside a sentence is itself the button: click it, or reach the
+  small copy sign at its end with Tab. Dragging across it still selects its
+  text.
+- A command the agent ran has a copy button on its row in the steps, in the
+  **Terminal** tab and on the Runs page, to run it again yourself.
+
+What lands on the clipboard is the command alone: no `$` before it, no
+comment after it, no line break at its end, so a paste never runs before you
+have read it. The button shows a check for a moment. Where the browser gives
+a page no clipboard (the console opened over plain `http` from another
+machine) the console copies the old way, and when that is refused too it
+selects the command and says which keys copy it.
 
 The checklist the agent keeps with its `plan` tool (to do, doing, done) shows
 as a card in the transcript where it changed and, for the current plan, as the

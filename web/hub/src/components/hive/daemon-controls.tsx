@@ -6,7 +6,8 @@ import { CirclePauseIcon, Loader2Icon, PlayIcon, RefreshCwIcon } from "lucide-re
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "./confirm";
 import { daemonControlState, daemonHeadline } from "./daemon-control-state";
-import { CommandBox, TerminalAlternative } from "./evolve";
+import { CommandBox } from "./copy";
+import { TerminalAlternative } from "./evolve";
 import { Disclosure, ErrorNotice, Kv, Notice } from "./panel";
 import { ServiceControl } from "./service";
 import { Mono, When } from "./who";

@@ -1,7 +1,8 @@
 @import "tailwindcss";
-/* The docs' pictures and the docs' diagrams have a file each: the rules of one never meet the rules of the other. */
+/* The docs' pictures, the docs' diagrams and the docs' copy buttons have a file each: the rules of one never meet the rules of another. */
 @import "./docs-shots.css";
 @import "./docs-diagrams.css";
+@import "./docs-copy.css";
 
 /*
   hivefleet.dev - the public site of Hive, the open-source tool.

@@ -109,26 +109,35 @@ request in the box for you to edit.
 
 ## 4. Follow the work and see what changed
 
-The session opens on its own page. The transcript shows what the agent
-says and one line for each tool it calls. When Hive has copied the folder,
-the first line says so: "Kept the folder as it is now (38 files, 4.6 MB)".
+The session opens on its own page. The transcript shows what you and the
+agent wrote. When Hive has copied the folder, the first line says so:
+"Kept the folder as it is now (38 files, 4.6 MB)". While the agent works,
+one line under its words says what it is doing now. When an answer is
+done, its steps fold under one line ("6 steps"); open it to read them,
+one short line each, such as "Created chart · Q3-sales.xlsx".
 
-Press **Show work** to open the **Files** tab beside the transcript. It
-lists every file the session made, changed or removed, newest first, each
-marked **New**, **Changed** or **Removed**. On each row:
+Press **Show files** to open the column beside the transcript. At its top
+is **Progress**: the agent's plan as a ticked list, when the work has
+more than a step or two. Under it is every file the session made, changed
+or removed, newest first, each marked **New**, **Changed** or
+**Removed**. On each row:
 
 - **Open** opens the file in its own program on the machine Hive runs on.
 - **Show in folder** opens its folder with the file selected.
 - **Download** saves a copy through the browser.
 - **Put back** is in step 5.
 
-![A Work session: the request, the agent's calls to the Excel tool and its answer, and beside them the Files tab with four files marked New, Changed and Removed, two of them with a Put back button](images/console-work-session.webp)
+![A Work session: the request, the agent's answer and the line that says what it is doing now, and beside them its progress as a ticked list above four files marked New, Changed and Removed, two of them with a Put back button](images/console-work-session.webp)
 
-Answer and steer as in any session: type while the agent works and your
-words reach it before its next step
-([Work with an agent in a session](sessions.md), step 4). A Work session
-that is asked to change a project's code says that it belongs in Code and
-stops.
+Write to the agent while it works and your words reach it before its
+next step ([Work with an agent in a session](sessions.md), step 4). A
+Work session that is asked to change a project's code says that it
+belongs in Code and stops.
+
+To see every command and tool call the agent ran, and its terminal, open
+the **⋯** menu in the session's header and pick **Show technical
+details**. The choice stays in this browser; **Hide technical details**
+in the same menu goes back.
 
 ## 5. Put a file back
 

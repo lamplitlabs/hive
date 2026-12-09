@@ -6,7 +6,8 @@ import { BookOpenIcon, CheckIcon, FileTextIcon, Loader2Icon, SparklesIcon, XIcon
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
-import { amendCommand, CommandBox, seedName } from "@/components/hive/evolve";
+import { CommandBox } from "@/components/hive/copy";
+import { amendCommand, seedName } from "@/components/hive/evolve";
 import { ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "@/components/hive/item-card";
 import { Markdown } from "@/components/hive/markdown";
 import { Disclosure, Notice } from "@/components/hive/panel";

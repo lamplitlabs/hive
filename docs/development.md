@@ -436,6 +436,34 @@ docs/                          the reference, one file per part (the README's Do
 docs/design/                   design notes for work an ADR still gates (computer-use.md: the desktop-control tool ADR-048 decides, not built; decision-model.md: the decide role ADR-072 decides, its first slice built)
 ```
 
+## Commands in the docs
+
+A command a reader runs goes in a fenced block marked `sh` or `bash`
+(`powershell` for Windows), one command per line. The site and the console
+read such a block the same way (`web/hub/src/lib/copy.ts`, held word for word
+in `web/site/src/lib/copy.ts`; a test fails when the two differ) and show it
+as one row per command, each with its own copy button, and **Copy all** when
+there are several:
+
+- A comment after a command (`hive status   # the fleet`) is shown on its
+  row and never copied; a comment on a line of its own is a caption for the
+  commands under it. zsh, the terminal of a Mac, does not know `#` on a typed
+  line, so a pasted comment would answer "command not found: #".
+- A command that goes on over several lines - a backslash, a `|` or `&&` at
+  the end of a line, an open quote, a here-document - is one row and is
+  copied whole.
+- A block whose first line starts with `$ ` is a transcript: the lines behind
+  a prompt are the commands, the rest is shown as the answer and not copied.
+- A script (a file that starts with `#!`, an `if`, a loop, a function) is
+  not cut into rows. It keeps its shape and gets one button that copies it as
+  written, like any other block of code.
+
+A block marked `text` is never read as commands, so what a program prints
+goes there. Inside a sentence, a command set as code (`` `hive status` ``) is
+its own copy button when it is a program with something after it; a name
+alone, a path, a flag or a setting stays plain code. Not inside a link or a
+heading.
+
 ## Diagrams in the docs
 
 A page under `docs/` shows how a thing works before it lists the detail: a

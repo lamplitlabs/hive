@@ -8,6 +8,7 @@
 import Link from "next/link";
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -44,6 +45,7 @@ import {
   MoreHorizontalIcon,
   MousePointerClickIcon,
   PanelRightIcon,
+  SquareTerminalIcon,
   PaperclipIcon,
   PencilIcon,
   RefreshCwIcon,
@@ -82,6 +84,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Canvas,
+  PlanList,
   revealCanvas,
   useCanvas,
   type CanvasControl,
@@ -108,7 +111,7 @@ import {
   Notice,
   SkeletonRows,
 } from "@/components/hive/panel";
-import { Avatar, ProjectLink, When } from "@/components/hive/who";
+import { Avatar, Mono, ProjectLink, When } from "@/components/hive/who";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { StatusIcon } from "@/components/hive/status-badge";
 import {
@@ -118,7 +121,18 @@ import {
 } from "@/components/ui/tooltip";
 import { useFollowEnd } from "@/lib/follow-end";
 import { BackButton, Pane, PHONE_DOCK, Split } from "@/components/chat/split";
-import { useWorkPanel } from "@/components/chat/use-work-panel";
+import { useWorkDetails, useWorkPanel } from "@/components/chat/use-work-panel";
+import { WorkSide } from "@/components/chat/work-side";
+import {
+  DETAILS_HINT,
+  DETAILS_OFF,
+  DETAILS_ON,
+  plainKeysHint,
+  plainLive,
+  plainPlaceholder,
+  plainSend,
+  sideButton,
+} from "@/components/chat/work-steps";
 import { holdTitle } from "@/components/shell/hold-title";
 import { MicButton, useDictation } from "@/components/chat/mic";
 import { EffortPicker, ModelPicker, effortName } from "@/components/chat/pickers";
@@ -141,6 +155,7 @@ import {
 import { TaskView } from "@/components/chat/task-view";
 import {
   Activity,
+  PlainStepsContext,
   SessionIdContext,
   TypingDots,
   lastStepWords,
@@ -269,7 +284,7 @@ import {
   type Mood,
   type Tone,
 } from "@/components/chat/task-groups";
-import { makeTab } from "@/lib/canvas";
+import { latestPlanStep, makeTab } from "@/lib/canvas";
 import {
   pickLabel,
   pickPlace,
@@ -772,7 +787,7 @@ export function ChatPageClient() {
   const notices = unavailable ? (
     <Notice tone="warn">
       Conversations need a hub built with this feature. Update Hive (
-      <code>hive update</code>) and restart the hub.
+      <Mono>hive update</Mono>) and restart the hub.
     </Notice>
   ) : list.error && !list.data ? (
     <ErrorNotice error={list.error} what="session list" onRetry={() => void list.reload()} />
@@ -1942,6 +1957,10 @@ function ConversationBody({
   // A Work session has no branch and no project: Files stands where Changes
   // does, with what the agent made or changed in its folder.
   const workSession = modeOf(c) === "work";
+  // A Work session reads in plain words (work-steps.ts) unless this browser
+  // asked for the technical details: no tool calls, no terminal.
+  const [technical, setTechnical] = useWorkDetails();
+  const plain = workSession && !technical;
   const diff = useChatDiff(c.id, d.changes);
   const steps = useMemo(
     () => d.steps[d.sessionId] ?? [],
@@ -1964,6 +1983,7 @@ function ConversationBody({
           makeTab("project"),
         ],
     ensure: workSession ? [makeTab("files")] : d.changes ? [makeTab("changes")] : [],
+    auto: !plain,
   });
   // A finished session shows its report (Hive builds it as the session is
   // shown finished): it opens in the canvas on the way in and the moment the
@@ -2359,13 +2379,15 @@ function ConversationBody({
           aria-pressed={showWork}
           onClick={() => setShowWork(!showWork)}
           title={
-            workSession
-              ? showWork ? "Hide the files and the terminal" : "Show the files it changed and the terminal"
-              : showWork ? "Hide the changes, terminal and files" : "Show the changes, terminal and files"
+            plain
+              ? sideButton(showWork).title
+              : workSession
+                ? showWork ? "Hide the files and the terminal" : "Show the files it changed and the terminal"
+                : showWork ? "Hide the changes, terminal and files" : "Show the changes, terminal and files"
           }
         >
           <PanelRightIcon />
-          {showWork ? "Hide work" : "Show work"}
+          {plain ? sideButton(showWork).label : showWork ? "Hide work" : "Show work"}
           {!showWork && changeCount ? (
             <span className="tnum inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground">
               {changeCount}
@@ -2404,6 +2426,15 @@ function ConversationBody({
             {!archived ? (
               <DropdownMenuItem onSelect={() => setEditing(true)}>
                 <PencilIcon /> Rename
+              </DropdownMenuItem>
+            ) : null}
+            {workSession ? (
+              <DropdownMenuItem
+                onSelect={() => setTechnical(!technical)}
+                title={DETAILS_HINT}
+                data-testid="work-details"
+              >
+                <SquareTerminalIcon /> {technical ? DETAILS_OFF : DETAILS_ON}
               </DropdownMenuItem>
             ) : null}
             {!archived && !closed ? (
@@ -2557,10 +2588,12 @@ function ConversationBody({
           <div ref={followContent} className="min-w-0">
           <ShowPictureContext.Provider value={showPicture}>
           <SessionIdContext.Provider value={c.id}>
+          <PlainStepsContext.Provider value={plain}>
             <Transcript d={d} loadSession={loadSession} />
             {running || live.status === "waiting" ? (
               <LiveTurn d={d} waiting={waiting} />
             ) : null}
+          </PlainStepsContext.Provider>
           </SessionIdContext.Provider>
           {waiting && live.pending ? (
             // A question is read from its top: with a picture per choice
@@ -2593,7 +2626,7 @@ function ConversationBody({
                   title={STEERED_HINT}
                 >
                   <ZapIcon className="size-3 shrink-0 text-primary" aria-hidden />{" "}
-                  <span className="shrink-0">Steered:</span>{" "}
+                  <span className="shrink-0">{plain ? "Sent:" : "Steered:"}</span>{" "}
                   <span className="min-w-0 truncate text-foreground">{q}</span>
                   <span className="ml-auto hidden shrink-0 sm:inline">
                     {STEERED_HINT}
@@ -2613,7 +2646,7 @@ function ConversationBody({
                   className="flex min-w-0 items-center gap-2 rounded-lg border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground"
                 >
                   <LoaderCircleIcon className="size-3 shrink-0 animate-spin" />{" "}
-                  <span className="shrink-0">Queued:</span>{" "}
+                  <span className="shrink-0">{plain ? "Sends when it is done:" : "Queued:"}</span>{" "}
                   <span className="min-w-0 truncate text-foreground">{q}</span>
                 </li>
               ))}
@@ -2653,6 +2686,7 @@ function ConversationBody({
         live={live}
         disabled={archived}
         closed={closed}
+        plain={plain}
         tools={stop}
         options={tools}
         optionsChanged={optionsChanged}
@@ -2746,8 +2780,43 @@ function ConversationBody({
     />
   );
 
+  // Read in plain words, what stands beside the transcript is one column:
+  // how far the work is, the files, what the agent left to look at. Nothing
+  // to open and nothing that opens by itself; a picture or the report the
+  // transcript points at shows in its place until you go back.
+  const front = ctl.tabs.find((t) => t.id === ctl.active);
+  const side = plain ? (
+    <WorkSide
+      id={c.id}
+      label="Progress and files of this session"
+      files={
+        d.files ?? {
+          folder: c.folder || "",
+          own: !c.folder,
+          originals: "none",
+          truncated: false,
+          changed: [],
+        }
+      }
+      onChanged={setFiles}
+      artifacts={d.artifacts}
+      plan={latestPlanStep(steps)}
+      viewing={front?.kind === "artifact" ? front.key : ""}
+      onBack={() => front && ctl.close(front.id)}
+    >
+      {d.children.length ? (
+        <SubConversations d={d} busy={busy} setBusy={setBusy} pull={pull} />
+      ) : null}
+    </WorkSide>
+  ) : null;
+
   return (
-    <Pane main={section} wide={ctl.wide} panel={showWork ? canvas : undefined} />
+    <Pane
+      main={section}
+      // The column grows for a picture or a page shown in it, and only then.
+      wide={side ? front?.kind === "artifact" : ctl.wide}
+      panel={showWork ? (side ?? canvas) : undefined}
+    />
   );
 }
 
@@ -2815,6 +2884,7 @@ function Transcript({
 // until the poll brings its row (then MessageRow takes over). Same bubble
 // as a user row; the line under it says the hub has it.
 function SentRow({ s, id }: { s: SentMessage; id: string }) {
+  const plain = useContext(PlainStepsContext);
   const said = splitPicks(s.text);
   return (
     <li
@@ -2829,10 +2899,10 @@ function SentRow({ s, id }: { s: SentMessage; id: string }) {
         <AttachmentChips id={id} list={s.attachments} onUser={false} />
       </div>
       <p className="flex items-center gap-1 text-xs text-muted-foreground">
-        {s.steered ? (
+        {s.steered && !plain ? (
           <ZapIcon className="size-3 text-primary" aria-hidden />
         ) : null}
-        {sentLabel("sent", !!s.steered)}
+        {sentLabel("sent", !!s.steered && !plain)}
       </p>
     </li>
   );
@@ -2888,6 +2958,7 @@ function MessageRow({
   loadSession: (sid: string) => Promise<void>;
 }) {
   const role = m.role;
+  const plain = useContext(PlainStepsContext);
   const when = (
     <span className="text-xs text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100 motion-reduce:transition-none">
       <When d={m.at} />
@@ -2924,10 +2995,10 @@ function MessageRow({
         </div>
         {when}
         <p className="flex items-center gap-1 text-xs text-muted-foreground">
-          {steered ? (
+          {steered && !plain ? (
             <ZapIcon className="size-3 text-primary" aria-hidden />
           ) : null}
-          {sentLabel(status, steered)}
+          {sentLabel(status, steered && !plain)}
         </p>
       </li>
     );
@@ -3206,6 +3277,12 @@ function LiveTurn({ d, waiting }: { d: Loaded; waiting: boolean }) {
     return base;
   }, [all, live.turn_from, question]);
   const last = steps.length ? steps[steps.length - 1] : null;
+  // In plain words the running steps do not list here: this line says what
+  // is going on, and the plan stands above it as the progress while the
+  // column beside the transcript (where it lives otherwise) is closed.
+  const plain = useContext(PlainStepsContext);
+  const [sideOpen] = useWorkPanel();
+  const plan = plain && !sideOpen ? latestPlanStep(all ?? []) : null;
   const tail = streamTail(live.stream, steps);
   const stream = question ? beforeQuestion(tail, question) : tail;
   return (
@@ -3222,11 +3299,13 @@ function LiveTurn({ d, waiting }: { d: Loaded; waiting: boolean }) {
           )}
         </div>
       ) : null}
+      {plan ? <PlanList step={plan} title="Progress" /> : null}
       <div
         className={cn(
           "flex min-w-0 items-center gap-2.5 px-1.5 text-[13px]",
           waiting ? "text-you-ink" : "text-muted-foreground",
         )}
+        data-testid="live-line"
       >
         {waiting ? (
           <ShieldQuestionIcon className="size-3.5 shrink-0" />
@@ -3236,9 +3315,13 @@ function LiveTurn({ d, waiting }: { d: Loaded; waiting: boolean }) {
         <span className="min-w-0 truncate">
           {waiting
             ? "Paused - it needs you (below)"
-            : last && !stream.trim()
-              ? lastStepWords(last)
-              : "Working…"}
+            : plain
+              ? stream.trim()
+                ? "Writing…"
+                : plainLive(last)
+              : last && !stream.trim()
+                ? lastStepWords(last)
+                : "Working…"}
         </span>
         <TurnClock since={live.turn_started_at} />
       </div>
@@ -3505,6 +3588,7 @@ function Composer({
   live,
   disabled,
   closed = false,
+  plain = false,
   tools,
   options,
   optionsChanged = 0,
@@ -3518,6 +3602,8 @@ function Composer({
   live: ConversationLive;
   disabled: boolean;
   closed?: boolean;
+  /** A Work session read in plain words: the box says "write to the agent", not "steer" and "queue". */
+  plain?: boolean;
   /** Always in sight beside the box (Stop, while a turn runs). */
   tools?: ReactNode;
   /** The turn's settings (model, effort, auto-approve, lockdown), folded under Options. */
@@ -3769,7 +3855,7 @@ function Composer({
             disabled
               ? "This session is archived."
               : running
-                ? composePlaceholder(true)
+                ? plain ? plainPlaceholder(true) : composePlaceholder(true)
                 : closed
                   ? "Write to reopen this session…"
                   : picks.length
@@ -3855,7 +3941,7 @@ function Composer({
                   variant="outline"
                   onClick={() => void send("queue")}
                   disabled={!canSend}
-                  aria-label={QUEUE_LABEL}
+                  aria-label={plain ? plainSend("later").label : QUEUE_LABEL}
                   className="shrink-0"
                 >
                   {sending === "queue" ? (
@@ -3865,7 +3951,7 @@ function Composer({
                   )}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{QUEUE_TITLE}</TooltipContent>
+              <TooltipContent>{plain ? plainSend("later").title : QUEUE_TITLE}</TooltipContent>
             </Tooltip>
           ) : null}
           <Tooltip>
@@ -3874,12 +3960,12 @@ function Composer({
                 type="submit"
                 size="icon"
                 disabled={!canSend}
-                aria-label={running ? STEER_LABEL : SEND_LABEL}
+                aria-label={running ? (plain ? plainSend("now").label : STEER_LABEL) : SEND_LABEL}
                 className="shrink-0"
               >
                 {sending && sending !== "queue" ? (
                   <LoaderCircleIcon className="animate-spin" />
-                ) : running ? (
+                ) : running && !plain ? (
                   <ZapIcon />
                 ) : (
                   <ArrowUpIcon />
@@ -3887,9 +3973,9 @@ function Composer({
               </Button>
             </TooltipTrigger>
             <TooltipContent className="max-w-72">
-              {running ? STEER_TITLE : SEND_TITLE}
+              {running ? (plain ? plainSend("now").title : STEER_TITLE) : SEND_TITLE}
               <span className="mt-1 block text-background/70">
-                {composeKeysHint(running)} Drop or paste files to attach them.
+                {plain ? plainKeysHint(running) : composeKeysHint(running)} Drop or paste files to attach them.
               </span>
             </TooltipContent>
           </Tooltip>

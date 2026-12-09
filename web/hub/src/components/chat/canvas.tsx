@@ -75,6 +75,7 @@ import {
   keepSelection,
 } from "@/components/chat/job-evidence-state";
 import { exitWords, planItems } from "@/components/harness/harness";
+import { CopyIconButton } from "@/components/hive/copy";
 import { EmptyState, Notice, SkeletonRows } from "@/components/hive/panel";
 import { When } from "@/components/hive/who";
 import {
@@ -154,12 +155,15 @@ export function useCanvas({
   live = false,
   initial,
   ensure = [],
+  auto = true,
 }: {
   session: string;
   steps: HarnessStep[];
   live?: boolean;
   initial: CanvasTab[];
   ensure?: CanvasTab[];
+  /** Whether steps open tabs by themselves; off for a Work session read in plain words, where no terminal or page comes forward. */
+  auto?: boolean;
 }): CanvasControl {
   const [tabs, setTabs] = useState<CanvasTab[]>(initial);
   const [active, setActive] = useState<string>(initial[0]?.id ?? "");
@@ -176,7 +180,7 @@ export function useCanvas({
   if (session !== seenSession) {
     setSeenSession(session);
     setHandled(0);
-  } else {
+  } else if (auto) {
     const lastN = steps.reduce((m, s) => Math.max(m, s.n), 0);
     if (lastN > handled) {
       const { open, front } = autoOpen(steps, handled, consoleOrigin());
@@ -782,9 +786,16 @@ function Terminal({ entries }: { entries: TerminalEntry[] }) {
               >
                 {e.kind === "process" ? "%" : "$"}
               </span>
-              <span className="min-w-0 font-medium whitespace-pre-wrap text-zinc-50 anywhere">
+              <span className="min-w-0 flex-1 font-medium whitespace-pre-wrap text-zinc-50 anywhere">
                 {e.command}
               </span>
+              {/* Pulled in above and below, so a row keeps the height of its text. */}
+              <CopyIconButton
+                text={e.command}
+                name="Copy this command"
+                tone="dark"
+                className="-my-1 size-6 pointer-coarse:-my-2 pointer-coarse:size-9"
+              />
             </p>
             {e.output ? (
               <pre className="mt-0.5 min-w-0 whitespace-pre-wrap text-zinc-300 anywhere">
@@ -1134,9 +1145,12 @@ function PageTab({ steps, page }: { steps: HarnessStep[]; page: string }) {
 export function PlanList({
   step,
   compact = false,
+  title = "Plan",
 }: {
   step: HarnessStep;
   compact?: boolean;
+  /** The card's name: "Plan", or "Progress" beside a Work session. */
+  title?: string;
 }) {
   const items = planItems(step.content);
   if (!items.length) return null;
@@ -1153,7 +1167,7 @@ export function PlanList({
           className="size-3.5 shrink-0 text-primary"
           aria-hidden
         />
-        Plan
+        {title}
         <span className="tnum">
           {done}/{items.length} done
         </span>

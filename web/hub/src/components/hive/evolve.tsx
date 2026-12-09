@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { CheckIcon, CopyIcon, ListChecksIcon, SparklesIcon } from "lucide-react";
-import { toast } from "sonner";
+import { ListChecksIcon, SparklesIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "./item-card";
 import { AnswerPicker } from "./decide-buttons";
 import { questionAnswers } from "@/lib/owner-questions";
 import { HeldoutButton } from "./heldout";
+import { CommandBox, CopyButton } from "./copy";
 import { evolvePlanningView } from "./evolve-planning";
 import { RECORD_WORD, baselineRetry, gateStep, noneStep, type GateStep } from "./evolve-gate";
 import { Disclosure, Kv, Notice, Panel } from "./panel";
@@ -50,62 +50,6 @@ const levelWord = (level: string) => LEVELS[level]?.word ?? "Not known";
 const levelTitle = (level: string) => (LEVELS[level] ? "Self-improvement level " + level + " of A to D: " + LEVELS[level].now : "Hive could not work out how far self-improvement may go");
 const score = (n: number) => (Number.isFinite(n) ? n.toFixed(3).replace(/\.?0+$/, "") : "—");
 const INTRO = "Agents try small changes, measure them against test cases, and keep only what makes the project measurably better.";
-
-// ----- copy ------------------------------------------------------------------
-
-export async function copyText(text: string): Promise<void> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
-  // No clipboard API (an insecure origin): the old textarea trick.
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  const ok = document.execCommand("copy");
-  document.body.removeChild(ta);
-  if (!ok) throw new Error("the browser refused");
-}
-
-// The CLI writes a command and its note as `cmd  (note), or alt ...`; only
-// the command is worth copying.
-export function commandOnly(s: string): string {
-  return s.trim().split(/\s{2,}/)[0] ?? "";
-}
-
-// `exact` copies the text as it is (several lines, say) instead of its
-// first command; `done` is what the toast says when the text is not for a
-// terminal on this machine.
-export function CopyButton({ text, label = "Copy", size = "sm", variant = "default", className, exact, done = "Copied. Paste it in a terminal on this machine." }: { text: string; label?: string; size?: "xs" | "sm" | "default"; variant?: "default" | "outline" | "ghost"; className?: string; exact?: boolean; done?: string }) {
-  const [copied, setCopied] = useState(false);
-  const cmd = exact ? text : commandOnly(text);
-  const onClick = () => {
-    void copyText(cmd)
-      .then(() => {
-        setCopied(true);
-        toast.success(done);
-        setTimeout(() => setCopied(false), 1800);
-      })
-      .catch(() => toast.error("Couldn't copy. Select the command and copy it yourself."));
-  };
-  return (
-    <Button size={size} variant={variant} onClick={onClick} aria-label={label + ": " + cmd} title={cmd} className={className}>
-      {copied ? <CheckIcon /> : <CopyIcon />} {copied ? "Copied" : label}
-    </Button>
-  );
-}
-
-// A command the owner runs in a terminal. The hub never runs it for them -
-// that is the point: the console names the step, the human takes it.
-export function CommandBox({ command, copy, className }: { command: string; copy?: boolean; className?: string }) {
-  return (
-    <div className={cn("flex items-start gap-2 rounded-lg border bg-muted/60 p-2.5 pl-3", className)}>
-      <code className="min-w-0 flex-1 self-center whitespace-pre-wrap font-mono text-[13px] leading-5 text-foreground anywhere">{command}</code>
-      {copy ? <CopyButton text={command} size="xs" variant="outline" className="shrink-0" /> : null}
-    </div>
-  );
-}
 
 // The same step as a command, folded under the console's own button
 // (ADR-032): the terminal stays the owner's other way, never the first one.

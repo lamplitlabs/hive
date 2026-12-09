@@ -15,6 +15,7 @@ import { Notice } from "@/components/hive/panel";
 import { Mono, ToneBadge, When } from "@/components/hive/who";
 import { RowHead, SettingRow } from "@/components/settings/setting-row";
 import { ApiError, writes, type CredItem, type CredPayload, type CredProbe, type CredProvider, type CredReport, type CredSetResult, type CredVault, type Setting } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
 
@@ -40,12 +41,10 @@ function describe(reference: string, providers: CredProvider[]): { provider: str
 }
 
 function copy(text: string, what: string) {
-  const done = () => toast.success("Copied the " + what + ".");
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).then(done, () => toast.error("Couldn't copy. Select it and copy it yourself."));
-    return;
-  }
-  toast.error("Couldn't copy. Select it and copy it yourself.");
+  copyText(text).then(
+    () => toast.success("Copied the " + what + "."),
+    () => toast.error("Couldn't copy. Select it and copy it yourself."),
+  );
 }
 
 // ----- the row ---------------------------------------------------------------

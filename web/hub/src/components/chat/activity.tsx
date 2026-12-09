@@ -22,8 +22,11 @@ import {
   FileTextIcon,
   GlobeIcon,
   InfoIcon,
+  ListIcon,
   MousePointerClickIcon,
   SearchIcon,
+  StickyNoteIcon,
+  Table2Icon,
   TerminalIcon,
   WrenchIcon,
   type LucideIcon,
@@ -37,7 +40,14 @@ import {
   toolIcon,
   type ToolIconName,
 } from "@/components/chat/session-state";
+import {
+  plainCount,
+  plainRows,
+  type PlainIcon,
+  type PlainRow,
+} from "@/components/chat/work-steps";
 import { STEP_ICON, STEP_LABEL, exitWords } from "@/components/harness/harness";
+import { RanCommand } from "@/components/hive/copy";
 import { Markdown } from "@/components/hive/markdown";
 import { StatusIcon } from "@/components/hive/status-badge";
 import type { HarnessStep } from "@/lib/api";
@@ -61,6 +71,15 @@ import { cn } from "@/lib/utils";
 // file of that session's artifacts, and the rows sit too deep to be handed
 // the id one prop at a time.
 export const SessionIdContext = createContext("");
+
+// Whether the steps read in plain words. A Code session shows every tool
+// call as its own row, with its request, its output and how long it took.
+// A Work session is for a person and their files, not for the machinery
+// (work-steps.ts): a finished run folds to "6 steps" and opens to one short
+// line of everyday words each, a running one shows nothing here - the line
+// under the turn says what is going on - and the plan stands beside the
+// transcript as the session's progress, not in it.
+export const PlainStepsContext = createContext(false);
 
 // A row's two parts: what the agent did in plain words (for a command, the
 // description it gave the bash tool) and the exact request, dimmed after.
@@ -111,7 +130,13 @@ export function Activity({
   steps: HarnessStep[];
   live?: boolean;
 }) {
-  const beats = useMemo(() => beatsOf(steps), [steps]);
+  const plain = useContext(PlainStepsContext);
+  // In plain words the plan shows beside the transcript, so it does not cut
+  // a run of steps in two either: the steps around it fold as one.
+  const beats = useMemo(
+    () => beatsOf(plain ? steps.filter((s) => s.kind !== "plan") : steps),
+    [steps, plain],
+  );
   if (!beats.length) return null;
   return (
     <div className="grid min-w-0 gap-3">
@@ -131,6 +156,10 @@ export function Activity({
           );
         }
         if (b.kind === "plan") return <PlanList key={b.step.n} step={b.step} />;
+        if (plain)
+          return live && last ? null : (
+            <PlainRun key={"a" + b.items[0].step.n} items={b.items} />
+          );
         return (
           <ActionRun
             key={"a" + b.items[0].step.n}
@@ -140,6 +169,75 @@ export function Activity({
         );
       })}
     </div>
+  );
+}
+
+// ----- a Work session's steps ---------------------------------------------------
+
+const PLAIN_ICON: Record<PlainIcon, LucideIcon> = {
+  file: FileTextIcon,
+  pen: FilePenIcon,
+  search: SearchIcon,
+  globe: GlobeIcon,
+  table: Table2Icon,
+  step: CircleCheckIcon,
+  helper: BotIcon,
+  pointer: MousePointerClickIcon,
+  note: StickyNoteIcon,
+  alert: CircleAlertIcon,
+};
+
+// A finished run of steps the way a Work session shows it (work-steps.ts):
+// one pill, "6 steps", that opens to one short line each in everyday words
+// - no tool id, no command line, no timing and nothing more to unfold.
+function PlainRun({ items }: { items: ActionItem[] }) {
+  const rows = useMemo(() => plainRows(items), [items]);
+  if (!rows.length) return null;
+  return (
+    <details className="group/work min-w-0" data-testid="plain-steps">
+      <summary className="flex w-fit min-h-8 max-w-full cursor-pointer list-none items-center gap-2 rounded-full border border-border/70 bg-muted/40 px-3 text-[13px] leading-snug text-muted-foreground select-none hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <ListIcon className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">{plainCount(rows.length)}</span>
+        <ChevronRightIcon
+          className="size-3.5 shrink-0 transition-transform duration-150 group-open/work:rotate-90 motion-reduce:transition-none"
+          aria-hidden
+        />
+      </summary>
+      <ol
+        className="mt-1.5 grid min-w-0 border-l border-border/70 pl-2"
+        role="list"
+      >
+        {rows.map((r) => (
+          <PlainRowLine key={r.n} row={r} />
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+function PlainRowLine({ row: r }: { row: PlainRow }) {
+  const Icon = PLAIN_ICON[r.failed ? "alert" : r.icon];
+  return (
+    <li className="flex min-h-8 min-w-0 items-center gap-2.5 px-1.5 text-[13px] leading-snug">
+      <Icon
+        className={cn(
+          "size-4 shrink-0",
+          r.failed ? "text-warn" : "text-muted-foreground",
+        )}
+        aria-hidden
+      />
+      <span className="flex min-w-0 items-baseline gap-1.5">
+        <span className="min-w-0 truncate text-foreground/90">{r.words}</span>
+        {r.subject ? (
+          <span className="min-w-0 shrink truncate text-muted-foreground">
+            {r.subject}
+          </span>
+        ) : null}
+        {r.failed && r.icon !== "alert" ? (
+          <span className="shrink-0 text-xs text-warn">did not work</span>
+        ) : null}
+      </span>
+    </li>
   );
 }
 
@@ -476,10 +574,7 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
               ) : null}
             </>
           ) : s.kind === "command" ? (
-            <pre className="min-w-0 rounded-lg bg-zinc-950 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-zinc-100 anywhere dark:bg-black">
-              <span className="text-emerald-300 select-none">$ </span>
-              {s.command}
-            </pre>
+            <RanCommand command={s.command} />
           ) : (s.content || s.command) && !quiet ? (
             <pre className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
               {s.content || s.command}

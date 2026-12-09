@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { showApiError } from "@/components/hive/confirm";
 import { Disclosure, Notice } from "@/components/hive/panel";
 import { ChoiceCard, WizardBody, WizardDialog, WizardFooter, WizardHeader, type WizardStep } from "@/components/hive/stepper";
-import { CopyButton } from "@/components/hive/evolve";
+import { CopyButton } from "@/components/hive/copy";
 import { Mono } from "@/components/hive/who";
 import { hrefs } from "@/lib/nav";
 import { errorText, writes, type AddMachineInput, type Compute, type ComputeCaps, type ComputeRequest, type JoinCode, type MachineAdded, type Pairing, type ProjectsPayload } from "@/lib/api";

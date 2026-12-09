@@ -794,12 +794,17 @@ mod tests {
         let mut h = http::handler(&s);
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
+        // The pairing stays running until the test releases this gate, so the
+        // answers asserted "while running" hold however slow the machine is.
+        // Dropping the sender (a failed assertion) releases it too.
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
         h.pairer = Arc::new(move |s, m, actor| {
             seen.fetch_add(1, Ordering::SeqCst);
             assert_eq!(actor, hive_store::HUMAN_AGENT);
             assert_eq!(m.admin, "admin@10.0.0.5");
             assert_eq!(m.labels, "xcode");
-            std::thread::sleep(Duration::from_millis(150));
+            let _ = gate.lock().unwrap().recv();
             s.conn().unwrap().execute("INSERT INTO executors (name, address, workdir, workers, projects, status, created_at) VALUES ('mac-mini', 'hive@mac-mini', '/srv/hive', 1, '*', 'active', ?)", [s.now()]).unwrap();
             Ok(PairOutcome {
                 ok: true,
@@ -870,6 +875,12 @@ mod tests {
             "{}",
         );
         assert_eq!(status, 409, "dismiss while running: {result:?}");
+        assert_eq!(
+            h.pairings.lock().unwrap()["mac-mini"].status,
+            RUNNING,
+            "still running until released"
+        );
+        release.send(()).unwrap();
         let p = settle(&h, "mac-mini");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(p.status, "ok");

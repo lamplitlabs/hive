@@ -3,6 +3,7 @@ import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { ArrowLeftIcon, ArrowRightIcon, ChevronRightIcon, SquarePenIcon } from "lucide-react";
 import { Frame } from "@/components/chrome";
+import { CopyCommands } from "@/components/copy-commands";
 import { DocsShell, Toc } from "@/components/docs-shell";
 import { JsonLd } from "@/components/json-ld";
 import { GUIDES_DIR, GUIDES_GROUP, loadDocs } from "@/lib/docs";
@@ -97,6 +98,8 @@ export default async function DocPage(props: Params) {
           )}
 
           <div className="prose mt-8" dangerouslySetInnerHTML={{ __html: doc.html }} />
+          {/* Every command of the page copies with one click: the one script of the page's body. */}
+          <CopyCommands />
 
           <footer className="mt-14 border-t border-border pt-6">
             <a href={doc.editUrl} className="inline-flex items-center gap-2 text-sm font-medium text-link hover:underline" rel="noopener noreferrer">

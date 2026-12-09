@@ -16,6 +16,7 @@ import { Disclosure, Notice } from "@/components/hive/panel";
 import { BrandLogo } from "@/components/hive/logo";
 import { Mono } from "@/components/hive/who";
 import { errorText, harnessModelsPath, harnessProviderPath, writes, type HarnessDeviceFlow, type HarnessLogin, type HarnessModel, type HarnessModelsResponse, type HarnessProviderInfo, type HarnessStatus } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { num } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
 import { groupProviders, keyProblem, providerInfo, suggestLightModel, suggestModel, type ProviderInfo, type ProviderKind } from "@/lib/providers";
@@ -305,8 +306,7 @@ function BrowserSignIn({ provider, info, onSignedIn, before }: { provider: strin
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  navigator.clipboard
-                    .writeText(flow.user_code)
+                  copyText(flow.user_code)
                     .then(() => toast.success("Code copied."))
                     .catch(() => toast.error("Couldn't copy. Select the code and copy it yourself."))
                 }
