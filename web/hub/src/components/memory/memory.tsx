@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { BotIcon, BrainIcon, CheckIcon, FolderXIcon, Loader2Icon, MessageSquareIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon, UserIcon, XIcon, type LucideIcon } from "lucide-react";
+import { BotIcon, BrainIcon, BriefcaseBusinessIcon, CheckIcon, FolderIcon, FolderXIcon, Loader2Icon, MessageSquareIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon, UserIcon, XIcon, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,13 +19,16 @@ import { PageHeader } from "@/components/hive/page-header";
 import { Disclosure, EmptyState, ErrorNotice, Notice, SkeletonRows } from "@/components/hive/panel";
 import { SectionHeading } from "@/components/hive/section-heading";
 import { Mono } from "@/components/hive/who";
-import { query, writes, type MemoryEntry, type MemoryFile, type MemoryPayload } from "@/lib/api";
+import { query, writes, type MemoryEntry, type MemoryFile, type MemoryPayload, type SettingsPayload } from "@/lib/api";
 import { plural, rel } from "@/lib/format";
-import { dayWords, fileHint, fileTitle, textRoom } from "@/lib/memory";
+import { dayWords, fileHint, fileTitle, keepsWorkMemory, learnHelp, learnLine, learnOf, textRoom, workSummaryLine } from "@/lib/memory";
+import type { Mode } from "@/lib/mode";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi, useNow } from "@/lib/use-api";
+import { setConsoleMode, useMode } from "@/lib/use-mode";
+import { projectHref } from "@/lib/work-list";
 import { cn } from "@/lib/utils";
-import { MEMORY_REFRESH_MS, chosenFile, emptyWords, fileChoices, fileNote, shownEntries, sourceOf, sourceWords, undoNote, type EntrySource, type FileChoice } from "./memory-state";
+import { MEMORY_REFRESH_MS, choiceNote, chosenFile, composerWords, emptyWords, fileChoices, fileNote, keptNote, linkStep, modeOfFile, namedFile, nextParams, searchWords, shownEntries, shownFiles, sourceOf, sourceWords, undoNote, undoOffer, workHint, writeTarget, type EntrySource, type FileChoice, type LinkHeld } from "./memory-state";
 import { InlineText } from "@/components/hive/inline-text";
 
 // Memory (spec "Memory"): what the agents kept for later - a Markdown file
@@ -36,6 +39,13 @@ import { InlineText } from "@/components/hive/inline-text";
 // URL as ?file=), the chosen file's entries on the right, each with who
 // kept it and when. The owner remembers a fact from an inline composer at
 // the top of the pane, edits one in place, and forgets one with an Undo.
+//
+// The page follows the console's mode. Code lists the files above. Work
+// lists what a Work session reads - "Every Work session", each Work
+// project's file, then "You" - in Work's words, with one sentence on how
+// much is kept and one on who adds to it. A link to one file
+// (hrefs.memory({ key }), /memory/?key=<key>) opens the page on that file,
+// moving the console to the file's mode when it is the other one's.
 
 export const refreshMemory = () => invalidate((p) => p === "memory" || p.startsWith("memory?") || p.startsWith("events"));
 
@@ -48,8 +58,8 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 // no update and no undelete route: an edit forgets the old line and
 // remembers the new text; Undo after a forget remembers the text again
 // (dated today, since the file keeps no other record).
-const remember = (file: MemoryFile, text: string) => writes.rememberMemory({ key: file.key, scope: file.scope, text });
-const forget = (file: MemoryFile, entry: MemoryEntry) => writes.forgetMemory({ key: file.key, scope: file.scope, text: entry.line });
+const remember = (file: MemoryFile, text: string) => writes.rememberMemory({ ...writeTarget(file), text });
+const forget = (file: MemoryFile, entry: MemoryEntry) => writes.forgetMemory({ ...writeTarget(file), text: entry.line });
 
 export function MemoryPageClient() {
   const sp = useSearchParams();
@@ -61,6 +71,12 @@ export function MemoryPageClient() {
   // Every 60 s (TASK-207): the files change when a run remembers something,
   // and a write from this page refreshes at once through refreshMemory.
   const q = useApi<MemoryPayload>("memory", { refresh: MEMORY_REFRESH_MS });
+  const [mode] = useMode();
+  const work = mode === "work";
+  // Whether Hive keeps what Work sessions learn (work.learn), for the line
+  // under Work's summary; unknown until the settings load, and on an older hub.
+  const settings = useApi<SettingsPayload>(work ? "settings" : null, { refresh: MEMORY_REFRESH_MS });
+  const learn = learnOf(settings.data?.settings);
   const [composing, setComposing] = useState(false);
   // Lines the owner kept from this page in this session, so their rows wear
   // the owner's icon rather than an agent's (the file itself keeps no author).
@@ -68,28 +84,53 @@ export function MemoryPageClient() {
   const keepMine = (line: string) => setMine((cur) => new Set(cur).add(line));
 
   const files = useMemo(() => q.data?.files ?? [], [q.data]);
-  const choices = useMemo(() => fileChoices(files), [files]);
-  const file = useMemo(() => chosenFile(files, fileParam, legacyKey), [files, fileParam, legacyKey]);
+  const shown = useMemo(() => shownFiles(files, mode), [files, mode]);
+  const choices = useMemo(() => fileChoices(files, mode), [files, mode]);
+  const file = useMemo(() => chosenFile(files, fileParam, legacyKey, mode), [files, fileParam, legacyKey, mode]);
   const chosenParam = file ? (choices.find((c) => c.file.key === file.key)?.param ?? file.key) : "";
+  // Who adds to Work's files, in one line; nothing while memory is off (the
+  // notice says so) or on a hub that keeps no Work memory.
+  const learning = !!q.data?.on && keepsWorkMemory(files);
+  const adds = learnLine(learn, learning);
+  const help = learnHelp(learn, !!q.data?.on);
 
   const update = (next: { file?: string; q?: string }) => {
-    const params: Record<string, string> = {};
-    for (const [k, v] of sp.entries()) if (k !== "key") params[k] = v; // the older ?key= becomes ?file=
-    if (next.file !== undefined) params.file = next.file;
-    if (next.q !== undefined) params.q = next.q;
-    const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v));
-    router.replace(pathname + query(clean), { scroll: false });
+    // A link's ?key= becomes ?file=, and the file it opened stays in view.
+    router.replace(pathname + query(nextParams(Object.fromEntries(sp.entries()), next, chosenParam)), { scroll: false });
   };
   const choose = (param: string) => {
+    // A Select whose choices change under it (the mode flipped) reports "".
+    if (!choices.some((c) => c.param === param)) return;
     setComposing(false);
     update({ file: param });
   };
+
+  // A link to a file of the other mode (a "Remembered: ..." note in a Work
+  // session, followed while the console is in Code) moves the console to
+  // the file's mode, the way opening a session does. Once the page has
+  // honoured the link, the owner switching modes lets go of the file, so
+  // the page shows the new mode's files and a reload does not switch back.
+  const named = useMemo(() => namedFile(files, fileParam, legacyKey), [files, fileParam, legacyKey]);
+  const link = fileParam || legacyKey || "";
+  const held = useRef<LinkHeld | null>(null);
+  const letGo = useRef(() => {});
+  useEffect(() => {
+    letGo.current = () => update({ file: "" });
+  });
+  useEffect(() => {
+    if (!q.data) return;
+    const next = linkStep(named, mode, link, held.current);
+    held.current = next.held;
+    const to = named ? modeOfFile(named) : null;
+    if (next.step === "switch" && to) setConsoleMode(to);
+    if (next.step === "let-go") letGo.current();
+  }, [q.data, named, link, mode]);
 
   return (
     <div className="min-w-0">
       <PageHeader
         title="Memory"
-        subtitle="What your agents remember"
+        subtitle={work ? "What your Work sessions know" : "What your agents remember"}
         action={
           <Button onClick={() => setComposing(true)} disabled={!file}>
             <PlusIcon /> Remember something
@@ -105,16 +146,22 @@ export function MemoryPageClient() {
         <div className="grid min-w-0 gap-5">
           {!q.data.on ? (
             <Notice tone="warn">
-              Memory is off (<Mono>harness.memory</Mono>), so runs neither read nor write these files. Turn it on under{" "}
+              {work ? "Memory is off, so your Work sessions neither read these nor add to them." : <>Memory is off (<Mono>harness.memory</Mono>), so runs neither read nor write these files.</>} Turn it on under{" "}
               <Link href={hrefs.settings("harness")} className="underline underline-offset-4">
                 Settings, Harness
               </Link>
               .
             </Notice>
           ) : null}
+          {work ? (
+            <div className="grid max-w-3xl gap-1 text-sm leading-relaxed text-muted-foreground">
+              <p>{workSummaryLine({ on: q.data.on, files: shown })}</p>
+              {adds ? <p>{adds}</p> : null}
+            </div>
+          ) : null}
           <div className="grid min-w-0 gap-5 lg:grid-cols-12">
             <div className="min-w-0 lg:col-span-4">
-              <FilesPane choices={choices} chosen={chosenParam} onChoose={choose} />
+              <FilesPane key={mode} choices={choices} chosen={chosenParam} onChoose={choose} />
             </div>
             <div className="min-w-0 lg:col-span-8">
               {file ? (
@@ -122,6 +169,8 @@ export function MemoryPageClient() {
                   key={file.key}
                   data={q.data}
                   file={file}
+                  mode={mode}
+                  learning={learning && learn !== "off"}
                   search={search}
                   onSearch={(v) => update({ q: v })}
                   composing={composing}
@@ -131,22 +180,43 @@ export function MemoryPageClient() {
                 />
               ) : (
                 <EmptyState title="No memory files" icon={<BrainIcon className="size-[18px]" />}>
-                  Nothing is remembered yet and no project is registered to remember for.
+                  {work ? "Nothing is remembered yet." : "Nothing is remembered yet and no project is registered to remember for."}
                 </EmptyState>
               )}
             </div>
           </div>
-          <Disclosure summary="How memory works" contentClassName="grid max-w-3xl gap-2 text-sm leading-relaxed text-muted-foreground anywhere">
-            <p>
-              Each file is plain Markdown; every line that starts with <Mono>- </Mono> is one memory, and the <Mono>[date]</Mono> in front is the day it was kept. You may edit the files by hand too.
-            </p>
-            <p>
-              A run on a project reads that project&apos;s file and yours into its system prompt (up to 16 KB of each), and may call its <Mono>memory</Mono> tool to remember, forget or list. A chat not attached to a project shares the sessions file. The <Mono>harness.memory</Mono> setting turns all of it off.
-            </p>
-            <p>
-              In a terminal: <Mono>/memory</Mono> inside <Mono>hive chat</Mono> lists, adds and forgets the same way.
-            </p>
-          </Disclosure>
+          {work ? (
+            <Disclosure summary="How memory works" contentClassName="grid max-w-3xl gap-2 text-sm leading-relaxed text-muted-foreground anywhere">
+              <p>A Work session reads these when it starts: what every Work session knows, what the sessions of its project share when it is in one, and what is kept about you.</p>
+              {keepsWorkMemory(files) ? (
+                <p>
+                  {help.text}
+                  {help.pointer ? (
+                    <>
+                      {" " + help.pointer + " "}
+                      <Link href={hrefs.settings("harness")} className="underline underline-offset-4">
+                        Settings, Harness
+                      </Link>
+                      : Keep what Work sessions learn.
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
+              <p>A fact you add is one line. Change or forget any of them here; a session reads the change from its next start.</p>
+            </Disclosure>
+          ) : (
+            <Disclosure summary="How memory works" contentClassName="grid max-w-3xl gap-2 text-sm leading-relaxed text-muted-foreground anywhere">
+              <p>
+                Each file is plain Markdown; every line that starts with <Mono>- </Mono> is one memory, and the <Mono>[date]</Mono> in front is the day it was kept. You may edit the files by hand too.
+              </p>
+              <p>
+                A run on a project reads that project&apos;s file and yours into its system prompt (up to 16 KB of each), and may call its <Mono>memory</Mono> tool to remember, forget or list. A chat not attached to a project shares the sessions file. The <Mono>harness.memory</Mono> setting turns all of it off.
+              </p>
+              <p>
+                In a terminal: <Mono>/memory</Mono> inside <Mono>hive chat</Mono> lists, adds and forgets the same way.
+              </p>
+            </Disclosure>
+          )}
         </div>
       )}
     </div>
@@ -156,7 +226,8 @@ export function MemoryPageClient() {
 // ----- the left pane --------------------------------------------------------
 
 // The files: You, the sessions without a project, then each project with
-// its avatar and how many entries it holds. The chosen one wears the teal
+// its avatar and how many entries it holds; in Work, "Every Work session",
+// each Work project, then You. The chosen one wears the teal
 // left bar, like the nav. On a phone the list folds into a Select.
 function FilesPane({ choices, chosen, onChoose }: { choices: FileChoice[]; chosen: string; onChoose: (param: string) => void }) {
   return (
@@ -194,7 +265,7 @@ function FilesPane({ choices, chosen, onChoose }: { choices: FileChoice[]; chose
                 </Badge>
               }
             >
-              {c.icon === "orphan" ? "No project goes by this key any more" : c.icon === "project" && c.count === 0 ? "Nothing yet" : null}
+              {choiceNote(c) || null}
             </ListRow>
           ))}
         </ListRows>
@@ -203,9 +274,20 @@ function FilesPane({ choices, chosen, onChoose }: { choices: FileChoice[]; chose
   );
 }
 
+// A Code project wears its avatar; the rest an icon: the owner, the shared
+// sessions file, the file every Work session reads (Work's own mark, as on
+// the mode switch), a Work project's folder, a file whose project is gone.
+const FILE_ICON: Record<Exclude<FileChoice["icon"], "project">, LucideIcon> = {
+  user: UserIcon,
+  sessions: MessageSquareIcon,
+  work: BriefcaseBusinessIcon,
+  "work-project": FolderIcon,
+  orphan: FolderXIcon,
+};
+
 function FileIcon({ c }: { c: FileChoice }) {
   if (c.icon === "project") return <ProjectAvatar slug={c.file.project} name={c.title} size={20} />;
-  const Icon = c.icon === "user" ? UserIcon : c.icon === "sessions" ? MessageSquareIcon : FolderXIcon;
+  const Icon = FILE_ICON[c.icon];
   return (
     <span className="inline-flex size-5 items-center justify-center text-muted-foreground">
       <Icon className="size-4" strokeWidth={1.75} aria-hidden />
@@ -218,6 +300,8 @@ function FileIcon({ c }: { c: FileChoice }) {
 function EntriesPane({
   data,
   file,
+  mode,
+  learning,
   search,
   onSearch,
   composing,
@@ -227,6 +311,9 @@ function EntriesPane({
 }: {
   data: MemoryPayload;
   file: MemoryFile;
+  mode: Mode;
+  // Whether Hive adds to Work's files by itself right now.
+  learning: boolean;
   search: string;
   onSearch: (q: string) => void;
   composing: boolean;
@@ -238,21 +325,29 @@ function EntriesPane({
   const entries = useMemo(() => shownEntries(file, search), [file, search]);
   const [editing, setEditing] = useState<string | null>(null);
   const title = file.kind === "user" ? "You" : fileTitle(file);
-  const FileHeadIcon = file.kind === "user" ? UserIcon : file.kind === "conversations" ? MessageSquareIcon : undefined;
+  const FileHeadIcon = file.kind === "user" ? UserIcon : file.kind === "conversations" ? MessageSquareIcon : file.kind === "work" ? BriefcaseBusinessIcon : file.kind === "work-project" ? FolderIcon : undefined;
   return (
     <section className="grid min-w-0 gap-3" aria-label={title}>
       <SectionHeading
         icon={FileHeadIcon}
         count={file.entries.length}
-        note={fileNote(file)}
+        note={fileNote(file, mode) || undefined}
         action={
-          file.project ? (
+          file.kind === "project" && file.project ? (
             <Link href={hrefs.project(file.project)} className="text-sm">
               Open the project
             </Link>
           ) : file.kind === "user" ? (
             <Link href={hrefs.settings("harness")} className="text-sm" title="Settings, Harness: turn memory on or off">
               Memory setting
+            </Link>
+          ) : file.kind === "work-project" && file.work_project ? (
+            <Link href={projectHref(file.work_project)} className="text-sm">
+              Open the project
+            </Link>
+          ) : file.kind === "work" ? (
+            <Link href={hrefs.settings("harness")} className="text-sm" title="Settings, Harness: keep what Work sessions learn, or turn memory off">
+              Memory settings
             </Link>
           ) : null
         }
@@ -266,12 +361,12 @@ function EntriesPane({
           title
         )}
       </SectionHeading>
-      <p className="-mt-2 text-[13px] leading-5 text-muted-foreground">{fileHint(file)}</p>
-      {composing ? <Composer data={data} file={file} onDone={onComposed} keepMine={keepMine} /> : null}
+      <p className="-mt-2 text-[13px] leading-5 text-muted-foreground">{workHint(file, mode) || fileHint(file)}</p>
+      {composing ? <Composer data={data} file={file} mode={mode} onDone={onComposed} keepMine={keepMine} /> : null}
       {file.entries.length > 5 || search ? (
         <span className="relative min-w-0 sm:max-w-sm">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input type="search" aria-label={"Search " + title} placeholder="Search this file…" value={search} onChange={(e) => onSearch(e.target.value)} className="h-9 pl-8" />
+          <Input type="search" aria-label={"Search " + title} placeholder={searchWords(mode)} value={search} onChange={(e) => onSearch(e.target.value)} className="h-9 pl-8" />
         </span>
       ) : null}
       {file.entries.length === 0 ? (
@@ -280,7 +375,7 @@ function EntriesPane({
           icon={<BrainIcon className="size-[18px]" />}
           compact
         >
-          {emptyWords(file)}
+          {emptyWords(file, mode, learning)}
         </EmptyState>
       ) : entries.length === 0 ? (
         <EmptyState
@@ -298,7 +393,7 @@ function EntriesPane({
       ) : (
         <ListRows ariaLabel={"Memories of " + title}>
           {entries.map((e) => (
-            <EntryRow key={e.line} file={file} entry={e} now={now} source={sourceOf(e, file, mine)} editing={editing === e.line} onEdit={(on) => setEditing(on ? e.line : null)} keepMine={keepMine} />
+            <EntryRow key={e.line} file={file} mode={mode} entry={e} now={now} source={sourceOf(e, file, mine)} editing={editing === e.line} onEdit={(on) => setEditing(on ? e.line : null)} keepMine={keepMine} />
           ))}
         </ListRows>
       )}
@@ -314,6 +409,7 @@ function EntriesPane({
 // in the toast.
 function EntryRow({
   file,
+  mode,
   entry,
   now,
   source,
@@ -322,6 +418,7 @@ function EntryRow({
   keepMine,
 }: {
   file: MemoryFile;
+  mode: Mode;
   entry: MemoryEntry;
   now: number;
   source: EntrySource;
@@ -340,7 +437,7 @@ function EntryRow({
       refreshMemory();
       const text = entry.text;
       toast.success("Forgotten", {
-        description: undoNote(entry, todayIso()).replace("Back in the file", "Undo puts it back in the file"),
+        description: undoOffer(entry, todayIso(), mode),
         action: {
           label: "Undo",
           onClick: () => {
@@ -348,7 +445,7 @@ function EntryRow({
               .then(() => {
                 keepMine("[" + todayIso() + "] " + text);
                 refreshMemory();
-                toast.success("Remembered again.", { description: undoNote(entry, todayIso()) });
+                toast.success("Remembered again.", { description: undoNote(entry, todayIso(), mode) });
               })
               .catch((e) => showApiError(e, "The memory didn't come back"));
           },
@@ -495,7 +592,7 @@ function EntryEditor({ file, entry, onDone, keepMine, onBusy }: { file: MemoryFi
 // Remember something: a textarea at the top of the chosen file's pane, with
 // the hub's limit shown as it is typed. Saving is the same write an agent's
 // `memory remember` makes.
-function Composer({ data, file, onDone, keepMine }: { data: MemoryPayload; file: MemoryFile; onDone: () => void; keepMine: (line: string) => void }) {
+function Composer({ data, file, mode, onDone, keepMine }: { data: MemoryPayload; file: MemoryFile; mode: Mode; onDone: () => void; keepMine: (line: string) => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -504,7 +601,8 @@ function Composer({ data, file, onDone, keepMine }: { data: MemoryPayload; file:
   }, []);
   const room = textRoom(text, data.limits.text);
   const ready = !!text.trim() && !room.over && !busy;
-  const title = file.kind === "user" ? "you" : fileTitle(file);
+  const words = composerWords(file, mode);
+  const title = words.title;
   const submit = async () => {
     if (!ready) return;
     setBusy(true);
@@ -512,7 +610,7 @@ function Composer({ data, file, onDone, keepMine }: { data: MemoryPayload; file:
     try {
       const r = await remember(file, clean);
       keepMine("[" + todayIso() + "] " + clean);
-      toast.success("Remembered for " + title + ".", { description: plural(r.count, "memory").replace("memorys", "memories") + " in " + r.file.path + "; runs read it from their next start." });
+      toast.success("Remembered for " + title + ".", { description: keptNote(r.count, r.file.path, mode) });
       setText("");
       refreshMemory();
       onDone();
@@ -534,14 +632,14 @@ function Composer({ data, file, onDone, keepMine }: { data: MemoryPayload; file:
         onChange={(e) => setText(e.target.value)}
         rows={3}
         disabled={busy}
-        placeholder="One short fact agents should know next time: a convention the files do not state, a gotcha, how you like things done."
+        placeholder={words.placeholder}
         onKeyDown={(e) => {
           if (e.key === "Escape") onDone();
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && ready) void submit();
         }}
       />
       <p className={cn("text-xs", room.over ? "text-status-failed" : "text-muted-foreground")}>
-        {room.over ? plural(-room.left, "character") + " over the limit of " + data.limits.text + ". A memory is one fact, not an essay." : "Under " + data.limits.text + " characters, one line. Not for secrets, or what the repository's files already say."}
+        {room.over ? plural(-room.left, "character") + " over the limit of " + data.limits.text + ". A memory is one fact, not an essay." : "Under " + data.limits.text + " characters, one line. " + words.avoid}
         <span className="pointer-coarse:hidden"> Press ⌘↩ to keep it.</span>
       </p>
       <div className="flex items-center gap-2">

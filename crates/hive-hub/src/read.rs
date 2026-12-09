@@ -366,6 +366,18 @@ impl Handler {
         }
     }
 
+    /// The owner's settings `org` answers with, as one string for its cache
+    /// key: who the owner is, whether they are here and what the console
+    /// opens in.
+    fn owner_mark(&self) -> String {
+        let Some(store) = self.store.as_deref() else {
+            return String::new();
+        };
+        ["owner.presence", "owner.name", "owner.mode"]
+            .map(|name| store.setting(name, ""))
+            .join("\u{0}")
+    }
+
     pub(crate) fn each(&self) -> Result<Vec<ProjectView>> {
         let store = self
             .store
@@ -485,7 +497,16 @@ impl Handler {
             self.org_cache_ttl
                 .min(crate::view_cache::ORG_ROUTE_BYTES_TTL)
         };
-        let mark = org_mark(&views);
+        let mut mark = org_mark(&views);
+        if route == "org" {
+            // `org` carries the owner's own settings. A snapshot's watermark
+            // covers the settings table, but on a machine with no project
+            // and no commons yet there is no snapshot, and a changed
+            // owner.mode would be served as it was for the whole TTL: the
+            // console would open in the old mode for a minute.
+            mark.push(':');
+            mark.push_str(&self.owner_mark());
+        }
         let json_headers = |w: &mut ResponseWriter| {
             w.header_mut().insert(
                 hyper::header::CONTENT_TYPE,
@@ -888,7 +909,7 @@ impl Handler {
             .sum();
         let ballot_proposals: i64 = ballot.iter().map(|r| num(r, "proposals")).sum();
         object(
-            "generated_at registry can_decide commons_dir projects commons stamp notices totals active_claims proposals questions owner_presence owner_name host",
+            "generated_at registry can_decide commons_dir projects commons stamp notices totals active_claims proposals questions owner_presence owner_name owner_mode host",
             vec![
                 json!(store_now(self)),
                 json!(
@@ -956,6 +977,14 @@ impl Handler {
                         .as_ref()
                         .map(|s| s.setting("owner.name", ""))
                         .unwrap_or_default()
+                ),
+                // What the console opens in from its start address: `last`
+                // (as this browser was left), `code` or `work`.
+                json!(
+                    self.store
+                        .as_ref()
+                        .map(|s| s.setting("owner.mode", "last"))
+                        .unwrap_or_else(|| "last".to_string())
                 ),
                 json!(host_name()),
             ],
@@ -1347,9 +1376,66 @@ mod tests {
         let org = h.org(json!([]));
         assert_eq!(org["owner_name"], "Manish");
         assert_eq!(org["owner_presence"], hive_store::OWNER_PRESENT);
+        assert_eq!(org["owner_mode"], "last");
+        s.set_setting("human:dashboard", "owner.mode", "work")
+            .unwrap();
+        assert_eq!(h.org(json!([]))["owner_mode"], "work");
+        assert!(
+            s.set_setting("human:dashboard", "owner.mode", "play")
+                .unwrap_err()
+                .to_string()
+                .contains("owner.mode takes one of last, code, work")
+        );
         assert_eq!(trim_host_name("Manishs-Mac.local"), "Manishs-Mac");
         assert_eq!(trim_host_name(" box.example.net\n"), "box.example.net");
         assert_eq!(trim_host_name(""), "");
+    }
+
+    /// A machine with no project on disk has no snapshot whose watermark
+    /// covers the settings, so `org` kept its bytes for the whole TTL: the
+    /// owner picked Work to open in and the console still opened in Code.
+    #[test]
+    fn org_says_the_start_mode_the_owner_just_picked_on_a_machine_with_no_project() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        let h = http::handler(&s);
+        assert!(!h.org_cache_ttl.is_zero(), "the test needs the real cache");
+        let srv = http::server(h);
+        let client = crate::test_helpers::client();
+        let org = || {
+            let resp = client
+                .get(format!("{}/api/v1/org", srv.url))
+                .send()
+                .expect("GET org");
+            let cache = resp
+                .headers()
+                .get("x-org-cache")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body: Value = serde_json::from_str(&resp.text().expect("org text")).expect("org");
+            (cache, body)
+        };
+        let (_, first) = org();
+        assert_eq!(first["owner_mode"], "last");
+        assert_eq!(
+            first["projects"].as_array().map(Vec::len),
+            Some(0),
+            "the store has no project"
+        );
+        let (cache, _) = org();
+        assert_eq!(cache, "hit", "an unchanged org is served from its cache");
+        s.set_setting("human:dashboard", "owner.mode", "work")
+            .unwrap();
+        let (cache, now) = org();
+        assert_eq!(now["owner_mode"], "work", "served {cache}");
+        s.set_setting("human:dashboard", "owner.name", "Manish")
+            .unwrap();
+        assert_eq!(org().1["owner_name"], "Manish");
+        s.set_setting("human:dashboard", "owner.presence", hive_store::OWNER_AWAY)
+            .unwrap();
+        assert_eq!(org().1["owner_presence"], hive_store::OWNER_AWAY);
+        assert_eq!(org().0, "hit", "and it is cached again afterwards");
     }
 
     fn lifecycle_repo() -> String {

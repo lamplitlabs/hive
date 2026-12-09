@@ -41,6 +41,7 @@ pub mod trackers_ddl;
 pub mod variants;
 pub mod vault;
 pub mod vault_ddl;
+pub mod work_projects;
 
 pub use archive::*;
 pub use chat::*;
@@ -77,6 +78,7 @@ pub use trackers_ddl::TRACKERS_DDL;
 pub use variants::*;
 pub use vault::{VAULT_KEY_FILE, VAULT_MAX_VALUE, VaultEntry, VaultHolder, brain_holder};
 pub use vault_ddl::VAULT_DDL;
+pub use work_projects::*;
 
 #[cfg(test)]
 mod needs_sql_tests;

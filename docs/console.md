@@ -42,8 +42,16 @@ Work** and **Switch to Code**.
   your software projects, on branches, and the work arrives as pull
   requests.
 - **Work** is desk work on your own files: a spreadsheet, a document, a
-  folder of scans. Its sidebar has three pages, **Sessions**, **Files**
-  and **Tools**, and **Settings** in the owner's row.
+  folder of scans. Its sidebar reads like a chat program's: **New
+  session**, the pages **Files**, **Tools** and **Memory**, then your
+  **Projects** and every session you ever started, and **Settings** in
+  the owner's row.
+
+Which mode the console opens in from its start address is the setting
+**Open the console in** (`owner.mode`, under Settings): **Where I left
+off** (`last`, the default: each browser remembers its own), **Code** or
+**Work**. With Code or Work set, every browser opens there; the switch
+still flips it for the visit.
 
 Flipping the switch keeps you on a page both modes have (Sessions' own
 list, Tools, Settings) and leads to Sessions from one the new mode does
@@ -61,9 +69,53 @@ gets an empty folder of its own under the Hive home. The chip beside it
 names the Work tools the session will have, and **Options** holds the
 model, the reasoning effort, **Approve tools automatically** and
 **Lockdown (sandbox)**. Under the box are four starters that put a whole
-request in it. The list under that holds Work sessions only; Code's list
-holds Code's. The hard stops, the background sessions and the task board
-are Code's and do not show.
+request in it. The hard stops, the background sessions and the task
+board are Code's and do not show.
+
+**The list of Work sessions** is in the sidebar, the way a chat program
+keeps its conversations (on a phone, and with the sidebar folded, it is
+the Sessions page under the box). **Projects** come first, each a folder
+that opens to its sessions; under them are the sessions in no project,
+under **Today**, **Yesterday**, **Last 7 days**, **Last 30 days** and
+then each month. A row shows a spinner while its agent works and a dot
+when it waits for you. Every session is listed, however old: the newest
+load first and **Show older** brings the rest. Code's list holds Code's
+sessions only.
+
+**A Work session never closes.** There is no Finish in its menu, its
+agent cannot finish it, and Hive does not close it after a time. Open one
+from months ago and write: the agent carries on with everything said in
+it, and a line over the box says how long it has been ("You left this 6
+months ago. It is still open…"). **Archive** in the **⋯** menu puts a
+session away without deleting anything; **Archived (N)** at the foot of
+the list shows those, and **Bring back** returns one to the list as it
+was.
+
+**A Work project** keeps the sessions of one piece of desk work together:
+a tax return, a quarter's board pack. **+** beside **Projects** makes
+one: a name, a few words on what it is about, and optionally the folder
+its sessions work in. Every session of a project reads those words, what
+the project remembers, and a short account of what the project's other
+sessions did, so a new session starts where the last one stopped. The
+project's page (press its name) holds the box that starts a session in
+it, what it remembers, and its sessions. **Move to project** in a
+session's **⋯** menu puts a session in a project or takes it out; the
+session keeps everything said in it. Removing a project keeps its
+sessions, in no project, and removes what the project remembered. A Work
+project is not a Code project: it has no repository, no branch and no
+lead.
+
+**Memory in Work** builds up by itself, slowly. After a reply Hive asks
+the session's model whether the exchange taught something that will still
+matter in months: how you like your work done, or a lasting fact about
+the project. Most replies teach nothing. When one does, at most two short
+lines are kept, and the session says so in a line that starts
+**Remembered** and links to where it was kept: the project's memory, read
+by every session of that project, or the memory every Work session reads.
+The **Memory** page lists both kinds; there you read, correct, add and
+remove what is kept. The setting **Keep what Work sessions learn**
+(`work.learn`) switches the automatic part off; a session's agent and you
+can still write memories down.
 
 **A Work session** is the conversation and the files, in everyday words.
 Its header says **Work session** and names the folder. The transcript
@@ -123,7 +175,20 @@ or `work`) and, for Work, `folder`; a project with `mode: work` and a
 folder without it are refused, and so is a folder named by a console
 that is not on the machine itself. `GET /api/v1/chat?mode=work|code`
 lists one mode's sessions (`tasks` is empty for Work and `done_total`
-counts that mode). A Work session's answer carries `files`: `folder`,
+counts that mode). For Work the answer holds every session that is not
+archived, newest first, a page at a time: `has_more` and `next_before`
+lead to the next page (`&before=<next_before>`), and `archived_total`
+counts the archived ones, which `&archived=1` lists and
+`POST /api/v1/chat/<id>/unarchive` brings back.
+`GET /api/v1/work/projects` lists the Work projects (`id`, `name`,
+`folder`, `note`, `sessions`, `last_at`, `memory_key`, `memories`);
+`POST /api/v1/work/projects {name, folder?, note?}` makes one,
+`POST /api/v1/work/projects/<id>` changes what is sent and `DELETE`
+removes it with its memory file and answers how many sessions it had and
+how many memories went with it. `POST /api/v1/chat` takes `work_project`
+for a Work session, each session carries its `work_project` (empty for
+none), and `POST /api/v1/chat/<id>/project {work_project}` moves one.
+A Work session's answer carries `files`: `folder`,
 `own`, `originals` (`kept`, `too big` or `none`), `truncated`, `missing`
 and `changed` (`path`, `state`, `size`, `at`, `original`).
 `GET /api/v1/chat/<id>/file?path=REL[&original=1]` downloads one file of

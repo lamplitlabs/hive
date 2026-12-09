@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FILES_ITEM, GET_STARTED_ITEM, MORE_GROUPS, NAV_GROUPS, NAV_ITEMS, PRIMARY_ITEMS, SETTINGS_ITEM, WORK_ITEMS, activeIn, activeItem, machineName, moreGroups, pagesFor, primaryItems, shortcutWords } from "./nav-items.ts";
+import { FILES_ITEM, GET_STARTED_ITEM, MORE_GROUPS, NAV_GROUPS, NAV_ITEMS, PRIMARY_ITEMS, SETTINGS_ITEM, WORK_ITEMS, WORK_MEMORY_ITEM, WORK_SIDE_ITEMS, activeIn, activeItem, machineName, moreGroups, pagesFor, primaryItems, shortcutWords } from "./nav-items.ts";
 import { GO } from "../../lib/shortcuts.ts";
 
 test("four groups in the spec's order: no label, Knowledge, Projects is rendered live, System", () => {
@@ -75,14 +75,23 @@ test("the phone bar takes the first group and More the rest", () => {
   assert.deepEqual(MORE_GROUPS.map((g) => g.label), ["Knowledge", "System"]);
 });
 
-test("Work's sidebar is Sessions, Files and Tools, with nothing under More", () => {
+test("Work's rail and phone bar are Sessions, Files and Tools; Memory sits beside them", () => {
   assert.deepEqual(WORK_ITEMS.map((i) => i.label), ["Sessions", "Files", "Tools"]);
   assert.deepEqual(WORK_ITEMS.map((i) => i.href), ["/chat/", "/files/", "/connections/"]);
   assert.deepEqual(WORK_ITEMS.map((i) => i.icon), ["sessions", "files", "connections"]);
   assert.ok(!WORK_ITEMS.some((i) => i.label === "Automations"), "Work automations are a later task");
   assert.deepEqual(primaryItems("work"), WORK_ITEMS);
   assert.deepEqual(primaryItems("code"), PRIMARY_ITEMS);
-  assert.deepEqual(moreGroups("work"), []);
+  // The open sidebar lists the sessions themselves, so it has no Sessions
+  // row: Files, Tools and Memory stand over the projects and the sessions.
+  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.label), ["Files", "Tools", "Memory"]);
+  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.href), ["/files/", "/connections/", "/memory/"]);
+  assert.ok(WORK_MEMORY_ITEM.match("/memory/") && WORK_MEMORY_ITEM.match("/memory/?key=work-sessions"));
+  assert.ok(!WORK_ITEMS.some((i) => i.match("/memory/")), "no bar page claims Memory");
+  // The phone's bar has no room for a fourth page: Memory is under More.
+  assert.deepEqual(moreGroups("work").map((g) => g.items.map((i) => i.label)), [["Memory"]]);
+  assert.equal(activeIn("work", "/memory/")?.hint, WORK_MEMORY_ITEM.hint, "Memory reads as Work's in Work");
+  assert.notEqual(activeIn("code", "/memory/")?.hint, WORK_MEMORY_ITEM.hint, "and as Code's in Code");
   assert.deepEqual(moreGroups("code"), MORE_GROUPS);
   for (const i of WORK_ITEMS) {
     assert.ok(i.hint.length > 10, i.label + " says what it is for");

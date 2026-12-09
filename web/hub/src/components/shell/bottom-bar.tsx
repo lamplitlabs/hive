@@ -154,8 +154,8 @@ export function BottomBar() {
                 }}
               />
             )}
-            {moreGroups(mode).map((g) => (
-              <section key={g.label} aria-label={g.label ?? undefined}>
+            {moreGroups(mode).map((g, i) => (
+              <section key={g.label ?? "group-" + i} aria-label={g.label ?? undefined}>
                 {g.label ? <p className="mb-1 px-1 text-xs font-medium text-muted-foreground">{g.label}</p> : null}
                 <ul className="grid grid-cols-2 gap-1">
                   {g.items.map((item) => {

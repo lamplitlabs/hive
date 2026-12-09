@@ -14,6 +14,7 @@ import { Mono, ToneBadge, When } from "@/components/hive/who";
 import { cn } from "@/lib/utils";
 import { writes, type Runner, type Setting } from "@/lib/api";
 import { settingHelp, settingLabel } from "@/lib/setting-labels";
+import { choiceWords } from "@/components/settings/settings-state";
 import { useApi } from "@/lib/use-api";
 
 // Radix refuses an empty item value: a choice setting that takes "" (the
@@ -71,7 +72,7 @@ export function RowMeta({ s, className }: { s: Setting; className?: string }) {
       )}
       {!atDefault && !s.secret ? (
         <span>
-          Default: <span className="font-mono text-xs text-foreground/75">{s.default || "empty"}</span>
+          Default: <span className="font-mono text-xs text-foreground/75">{choiceWords(s.name)?.[s.default] ?? (s.default || "empty")}</span>
         </span>
       ) : null}
       <SettingKey name={s.name} />
@@ -245,7 +246,7 @@ export function SettingRow({ s, canEdit, labels, title, warn, note }: { s: Setti
   const label = title ?? settingLabel(s.name);
   const named = typeof label === "string" ? label : settingLabel(s.name);
   const h = hint(s);
-  const show = (v: string) => labels?.choices?.[v] ?? (v || "empty");
+  const show = (v: string) => labels?.choices?.[v] ?? choiceWords(s.name)?.[v] ?? (v || "empty");
   // A value that stops work today (jobs_per_day at or under today's count)
   // says so under the editor - for the draft while the owner types, for the
   // saved value otherwise - and again in the confirm dialog.

@@ -1610,6 +1610,22 @@
       "value": "demo-app=com.apple.Safari|com.apple.Notes, demo-lib=com.apple.Safari|com.apple.iWork.Pages|com.bohemiancoding.sketch3"
     },
     {
+      "choices": [
+        "last",
+        "code",
+        "work"
+      ],
+      "default": "last",
+      "description": "what the console opens in from its start address: last opens it the way this browser was last left, in Code or in Work; code always opens the projects, their boards and the Code sessions; work always opens your Work sessions and their projects - desk work on your own files; code and work hold for every browser, and the switch at the top of the console still changes the view for one visit",
+      "kind": "choice",
+      "min": null,
+      "name": "owner.mode",
+      "secret": false,
+      "updated_at": "2026-09-01T09:07:00Z",
+      "updated_by": "init",
+      "value": "last"
+    },
+    {
       "choices": null,
       "default": "",
       "description": "what the console calls you: the greeting on Home and the owner row of the sidebar use it; one line of at most 64 characters, trimmed; empty means the console says you",
@@ -1686,6 +1702,21 @@
       "updated_at": "2026-10-20T07:00:00Z",
       "updated_by": "init",
       "value": "nemotron-3.5-asr-streaming-0.6b"
+    },
+    {
+      "choices": [
+        "on",
+        "off"
+      ],
+      "default": "on",
+      "description": "on: after a reply in a Work session Hive asks the session's model whether the exchange taught something that will still matter in months - a lasting fact about you and how you like your work done, or about the Work project the session belongs to - and keeps at most two such lines in memory by itself (~/.hive/memory/work-sessions.md for you, the project's own file for a project), with a line in the session that says what it remembered; most replies teach nothing and add nothing; off: a Work session remembers only what its agent or you write down; harness.memory off switches this off too",
+      "kind": "choice",
+      "min": null,
+      "name": "work.learn",
+      "secret": false,
+      "updated_at": "2026-09-01T09:07:00Z",
+      "updated_by": "init",
+      "value": "on"
     },
     {
       "choices": null,

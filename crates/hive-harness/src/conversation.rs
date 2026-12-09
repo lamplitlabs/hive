@@ -28,6 +28,7 @@ use crate::harness::{
     Agent, Approval, ApprovalRequest, ChatReply, ChatRequest, EXIT_ENDED, KeepResult, Sink,
     SteerSlot, Step, StreamSink, Trajectory, Turn, Ui, trim_dangling_tool_calls,
 };
+use crate::learn;
 use crate::repair::repair_tool_arguments;
 use crate::retitle;
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -64,7 +65,28 @@ pub const SHARED_MEMORY_KEY: &str = "conversations";
 /// out, the next one reads. It is kept apart from the code sessions'
 /// memory, whose facts are about projects. Not plain `work`: a project
 /// can be called that, and its memory is a file of the same folder.
-pub const WORK_MEMORY_KEY: &str = "work-sessions";
+pub const WORK_MEMORY_KEY: &str = crate::memory::WORK_KEY;
+
+/// What `close` says for a top-level Work session: it never stands
+/// finished, because the owner comes back to it weeks or months later.
+const WORK_STAYS_OPEN: &str = "A Work session stays open";
+
+/// How much of a Work session's transcript is carried into a new harness
+/// session when the saved one is gone ([`transcript_messages`]): the
+/// newest messages within about this many characters.
+const TRANSCRIPT_CARRY_CHARS: usize = 120_000;
+
+/// How many of a Work project's other sessions the brief of one names.
+const PROJECT_SIBLINGS: usize = 12;
+
+/// The setting that lets a Work session keep by itself what an exchange
+/// taught ([`crate::learn`]): on unless the owner switched it off.
+pub const LEARN_SETTING: &str = "work.learn";
+
+/// How the transcript line of a fact Hive kept by itself begins; the fact
+/// follows, and the row's extra names the memory file
+/// (`{"remembered": {"key", "scope", "text"}}`).
+pub const REMEMBERED_HEAD: &str = "Remembered:";
 /// How long a parked question or approval waits between checks of the
 /// cancel flag.
 const PARK_TICK: Duration = Duration::from_millis(250);
@@ -155,7 +177,12 @@ fn stopped_to_restart(messages: &[hive_store::ConversationMessage]) -> Option<Ve
     let at = messages
         .iter()
         .rposition(|m| m.role == "note" && m.content.starts_with(STOPPED_TO_RESTART_HEAD))?;
-    let rest = &messages[at + 1..];
+    // A fact Hive kept beside the last turn may be noted after the stop
+    // (its thread ends when it ends); it is no part of what waited.
+    let rest: Vec<&hive_store::ConversationMessage> = messages[at + 1..]
+        .iter()
+        .filter(|m| !(m.role == "note" && m.extra.get("remembered").is_some()))
+        .collect();
     let unsent = |m: &hive_store::ConversationMessage| {
         m.role == "note" && m.extra.get("unsent").and_then(Value::as_bool) == Some(true)
     };
@@ -1379,6 +1406,10 @@ struct Started {
     /// Whether the session runs in lockdown; a row that flips it restarts
     /// the session on the next turn, like a model change.
     lockdown: bool,
+    /// The Work project the session read its memory and brief for; a
+    /// session moved to another one (or out of every one) restarts on the
+    /// next turn with that project's memory and brief.
+    work_project: String,
     last_cost: f64,
     ended: bool,
 }
@@ -2096,7 +2127,7 @@ impl Runtime {
         }
         let row_note = row.note.clone();
         let work = row.is_work();
-        let (agent, session_id, ran_in, first) = match self.ensure_started(&row) {
+        let (agent, session_id, ran_in, first) = match self.ensure_started(&row, &text) {
             Ok(v) => v,
             Err(e) => {
                 let why = format!("could not start the agent: {e:#}");
@@ -2279,6 +2310,9 @@ impl Runtime {
                 self.add_message("assistant", &reply, &extra);
                 if !cancel.is_cancelled() {
                     self.retitle(&text, &reply);
+                    // Beside the turn, which ends now: what the exchange
+                    // taught that is worth keeping for months.
+                    self.learn_beside();
                 }
                 report = Some((REPORT_REPLIED, reply));
             }
@@ -2600,13 +2634,138 @@ impl Runtime {
         }
     }
 
+    /// Starts the question what the last exchange taught on a thread of
+    /// its own ([`Runtime::learn`]), for a Work session the owner talks
+    /// to (not a sub-session: its exchange is with another agent) whose
+    /// memory is on and with [`LEARN_SETTING`] not off. The model, the
+    /// provider and the memory are the session's as it stands now.
+    fn learn_beside(self: &Arc<Self>) {
+        let Ok(Some(row)) = self.store.chat_get(&self.id) else {
+            return;
+        };
+        if !work_stays_open(&row) || self.store.setting(LEARN_SETTING, "on") == "off" {
+            return;
+        }
+        let (provider, model, memory) = {
+            let guard = self.started.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(s) = guard.as_ref() else { return };
+            let memory = s
+                .agent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .memory()
+                .cloned();
+            // No memory: harness.memory is off, and nothing is kept.
+            let Some(memory) = memory else { return };
+            (s.prepared.provider.clone(), s.model.clone(), memory)
+        };
+        let me = Arc::clone(self);
+        let work_project = row.work_project;
+        let _ = std::thread::Builder::new()
+            .name("hive-chat-learn".into())
+            .spawn(move || me.learn(provider, &model, &memory, &work_project));
+    }
+
+    /// Asks the session's model whether the last exchange taught
+    /// something that will still matter in months ([`crate::learn`]) and
+    /// keeps what it names: a fact about the owner on the shelf every
+    /// Work session reads, a fact about the Work project on that
+    /// project's. Each fact really added gets a line in the transcript
+    /// (`Remembered: ...`, with the file's key in its extra, so the
+    /// console can show and undo it) and an event. Best effort: a failed
+    /// or misshapen answer keeps nothing, and nothing here touches the
+    /// turn.
+    fn learn(
+        &self,
+        provider: Arc<dyn hive_provider::Provider>,
+        model: &str,
+        memory: &crate::memory::Memory,
+        work_project: &str,
+    ) {
+        let Ok(messages) = self.store.chat_messages(&self.id, 0) else {
+            return;
+        };
+        let exchange: Vec<(&'static str, &str)> = messages
+            .iter()
+            .filter_map(|m| match m.role.as_str() {
+                "user" | "answer" => Some(("owner", m.content.as_str())),
+                "assistant" | "question" => Some(("agent", m.content.as_str())),
+                _ => None,
+            })
+            .collect();
+        let lines: Vec<learn::Line<'_>> = exchange
+            .iter()
+            .map(|(who, text)| learn::Line { who, text })
+            .collect();
+        let known: Vec<(&'static str, Vec<String>)> = memory
+            .scopes()
+            .into_iter()
+            .map(|scope| {
+                let about = match scope {
+                    crate::memory::Scope::Project => "About this project",
+                    crate::memory::Scope::Work => {
+                        "About the person and how they like their work done"
+                    }
+                    crate::memory::Scope::User => "About the person, from all their sessions",
+                };
+                (about, memory.entries(scope))
+            })
+            .collect();
+        let shelves: Vec<learn::Shelf<'_>> = known
+            .iter()
+            .map(|(about, entries)| learn::Shelf { about, entries })
+            .collect();
+        let project = if work_project.is_empty() {
+            None
+        } else {
+            self.store
+                .work_project(work_project)
+                .ok()
+                .flatten()
+                .map(|p| p.name)
+        };
+        let req = learn::learn_request(model, project.as_deref(), &lines, &shelves);
+        let answer = match provider.chat(&CancelToken::new(), req) {
+            Ok(r) => r.message.map(|m| m.content).unwrap_or_default(),
+            // Remembering is a nicety: the turn already replied.
+            Err(_) => return,
+        };
+        let kept = learn::keep(memory, &learn::facts_from_answer(&answer));
+        if kept.is_empty() {
+            return;
+        }
+        for k in &kept {
+            self.add_message(
+                "note",
+                &format!("{REMEMBERED_HEAD} {}", k.text),
+                &json!({"remembered": {"key": k.key, "scope": k.scope.as_str(), "text": k.text}}),
+            );
+            let _ = self.store.event(
+                &self.id,
+                "memory.remembered",
+                &k.key,
+                json!({"scope": k.scope.as_str(), "file": k.file, "count": k.count, "from": "learn"}),
+            );
+        }
+        let mut st = self.shared.lock();
+        self.shared.bump(&mut st);
+    }
+
     /// The agent for the row's current workspace: the one running, or a
     /// new session with the messages so far carried over.
     /// Returns the agent, its harness session, the folder it works in and
     /// whether this is the session's first turn (the brief goes with it).
+    ///
+    /// `taking` is the message the turn starts on. A Work session whose
+    /// saved harness session is gone (the daemon sweeps the file after
+    /// `daemon.transcript_keep_days`, and its owner comes back after
+    /// months) is carried over from its transcript instead
+    /// ([`transcript_messages`]), which already holds `taking` as its
+    /// newest row.
     fn ensure_started(
         self: &Arc<Self>,
         row: &Row,
+        taking: &str,
     ) -> Result<(Arc<Mutex<Agent>>, String, String, bool)> {
         let mut guard = self.started.lock().unwrap_or_else(|e| e.into_inner());
         let row = self.ensure_workspace(row)?;
@@ -2619,6 +2778,7 @@ impl Runtime {
             && same_model(s)
             && s.reasoning == row.reasoning
             && s.lockdown == row.lockdown
+            && s.work_project == row.work_project
         {
             return Ok((s.agent.clone(), s.session_id.clone(), s.cwd.clone(), false));
         }
@@ -2634,6 +2794,20 @@ impl Runtime {
             }
             None if !row.session_id.is_empty() => read_trajectory(&self.home, &row.session_id),
             None => None,
+        };
+        // Nothing saved to resume from: a Work session picks up from what
+        // was said in it, however long ago that was.
+        let from_transcript: Option<Vec<hive_provider::Message>> = if row.is_work()
+            && !row.session_id.is_empty()
+            && resume.as_ref().is_none_or(|t| t.messages.is_empty())
+        {
+            self.store
+                .chat_messages(&row.id, 0)
+                .ok()
+                .map(|rows| transcript_messages(&rows, taking, &row.id, TRANSCRIPT_CARRY_CHARS))
+                .filter(|msgs| !msgs.is_empty())
+        } else {
+            None
         };
         let mut ctx = Context {
             store: Some(self.store.clone()),
@@ -2706,6 +2880,10 @@ impl Runtime {
             false,
             PrepareOpts {
                 project: row.project.clone(),
+                // A Work session reads its Work project's shelf, the one
+                // every Work session shares and the user's
+                // ([`crate::memory::Memory::for_work`]).
+                work_project: row.work_project.clone(),
                 memory: if row.is_work() {
                     WORK_MEMORY_KEY.to_string()
                 } else if row.project.is_empty() {
@@ -2727,7 +2905,14 @@ impl Runtime {
         let agent = prepared.shared.clone();
         {
             let mut a = agent.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(traj) = resume
+            if let Some(msgs) = from_transcript {
+                a.note_at_start(format!(
+                    "the conversation was carried over from its transcript ({} messages): the saved session it ran in is no longer on this machine, so what the agent did step by step is not with it; `hive session show {}` prints the whole transcript",
+                    msgs.len(),
+                    row.id
+                ));
+                a.resume_messages(msgs)?;
+            } else if let Some(traj) = resume
                 && !traj.messages.is_empty()
             {
                 a.resume_messages(traj.messages)?;
@@ -2739,7 +2924,9 @@ impl Runtime {
                 manager: self.manager.clone(),
                 runtime: Arc::downgrade(self),
             })));
-            a.offer_finish(true);
+            // A top-level Work session never finishes: there is no tool to
+            // close it with. Its sub-sessions finish their part as ever.
+            a.offer_finish(!work_stays_open(&row));
             a.offer_chat(true);
             // A Work session reaches files through the folder its owner
             // picked for it, not through this.
@@ -2780,6 +2967,7 @@ impl Runtime {
             model,
             reasoning: row.reasoning.clone(),
             lockdown: row.lockdown,
+            work_project: row.work_project.clone(),
             last_cost: 0.0,
             ended: false,
         });
@@ -2953,12 +3141,17 @@ impl Runtime {
                     })
                     .collect()
             };
-            return crate::work::brief(
+            let mut brief = crate::work::brief(
                 row,
                 &artifacts_dir(&self.home, &row.id),
                 &crate::work::originals_state(&originals_dir(&self.home, &keeper)),
                 &tools,
             );
+            if let Some(section) = work_project_section(&self.store, row) {
+                brief.push('\n');
+                brief.push_str(&section);
+            }
+            return brief;
         }
         let projects = self.store.projects(true).unwrap_or_default();
         brief_text_with(
@@ -3621,12 +3814,56 @@ impl Manager {
         text: &str,
         by: &str,
     ) -> Result<Row> {
+        self.create_work_in(
+            "",
+            title,
+            folder,
+            model,
+            reasoning,
+            auto_approve,
+            lockdown,
+            text,
+            by,
+        )
+    }
+
+    /// [`Manager::create_work`] for a session of the Work project
+    /// `work_project` (`WP-001`; empty for none): the session shares the
+    /// project's memory and is told of its other sessions, and with no
+    /// `folder` named it works in the project's folder when that has one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_work_in(
+        &self,
+        work_project: &str,
+        title: &str,
+        folder: &str,
+        model: &str,
+        reasoning: &str,
+        auto_approve: bool,
+        lockdown: bool,
+        text: &str,
+        by: &str,
+    ) -> Result<Row> {
         let text = text.trim();
         if text.is_empty() {
             bail!("the first message is empty");
         }
         let model = model_id(model)?;
         let reasoning = reasoning_effort(reasoning)?;
+        let work_project = work_project.trim();
+        let project = if work_project.is_empty() {
+            None
+        } else {
+            Some(
+                self.store
+                    .work_project(work_project)?
+                    .ok_or_else(|| no_work_project(work_project))?,
+            )
+        };
+        let folder = match &project {
+            Some(p) if folder.trim().is_empty() => p.folder.as_str(),
+            _ => folder,
+        };
         let folder = if folder.trim().is_empty() {
             String::new()
         } else {
@@ -3655,6 +3892,7 @@ impl Manager {
             created_by: by.to_string(),
             mode: "work".into(),
             folder,
+            work_project: project.map(|p| p.id).unwrap_or_default(),
             ..Row::default()
         })?;
         self.send(&row.id, text)?;
@@ -3715,6 +3953,7 @@ impl Manager {
             parent: p.id.clone(),
             mode: p.mode.clone(),
             folder: p.folder.clone(),
+            work_project: p.work_project.clone(),
             ..Row::default()
         })?;
         // The parent's note of the new sub-session is not dropped without a
@@ -4017,9 +4256,15 @@ impl Manager {
         if text.is_empty() && attachments.is_empty() && images.is_empty() {
             bail!("the message is empty");
         }
-        let row = self.row(id)?;
+        let mut row = self.row(id)?;
         if row.status == "archived" {
-            bail!("session {id} is archived");
+            // A Work session is put away, not ended: writing to it brings
+            // it back. A Code session stays away with its branch.
+            if !row.is_work() {
+                bail!("session {id} is archived");
+            }
+            self.unarchive(id)?;
+            row = self.row(id)?;
         }
         let mut stored: Vec<Value> = Vec::with_capacity(images.len());
         let mut shown: Vec<ImageContent> = Vec::with_capacity(images.len());
@@ -4179,7 +4424,9 @@ impl Manager {
     /// already in memory: the hub capped them at [`ATTACHMENT_LIMIT`].
     pub fn save_attachment(&self, id: &str, name: &str, data: &[u8]) -> Result<Attachment> {
         let row = self.row(id)?;
-        if row.status == "archived" {
+        // A file for an archived Work session is the start of the message
+        // that brings it back ([`Manager::owner_message`]).
+        if row.status == "archived" && !row.is_work() {
             bail!("session {id} is archived");
         }
         if data.is_empty() {
@@ -4462,6 +4709,55 @@ impl Manager {
         Ok(())
     }
 
+    /// Moves a Work session into the Work project `work_project` (empty:
+    /// out of every project), its sub-sessions with it. The session keeps
+    /// its folder and its transcript; from its next turn it reads the new
+    /// project's memory and is told of that project's other sessions (the
+    /// harness session restarts with the conversation carried over, like
+    /// for a model change). A sub-session moves with the session that
+    /// started it, never alone. Returns how many sessions moved.
+    pub fn set_work_project(&self, id: &str, work_project: &str) -> Result<usize> {
+        let row = self.row(id)?;
+        if !row.is_work() {
+            return Err(refusal(
+                "Only a Work session belongs to a Work project",
+                &format!("Session {id} works on a project's code, on a branch of that project."),
+                "Move a session of Work, or start a new Work session in the project.",
+            ));
+        }
+        if !row.parent.is_empty() {
+            return Err(refusal(
+                "A sub-session moves with the session that started it",
+                &format!("Session {id} is a sub-session of {}.", row.parent),
+                &format!("Move session {} instead.", row.parent),
+            ));
+        }
+        let work_project = work_project.trim();
+        if !work_project.is_empty() && self.store.work_project(work_project)?.is_none() {
+            return Err(no_work_project(work_project));
+        }
+        self.store.chat_set_work_project(id, work_project)
+    }
+
+    /// Brings an archived Work session back: it stands idle again, as it
+    /// was left, and its next message carries on from its transcript. A
+    /// session that is not archived is left as it is. Work only: a Code
+    /// session is put away with its branch and stays away.
+    pub fn unarchive(&self, id: &str) -> Result<()> {
+        let row = self.row(id)?;
+        if !row.is_work() {
+            return Err(refusal(
+                "Only a Work session comes back from the archive",
+                &format!("Session {id} works on a project's code; its branch keeps what it did."),
+                "Start a new session in the project, or read this one with `hive session show`.",
+            ));
+        }
+        if row.status != "archived" {
+            return Ok(());
+        }
+        self.store.chat_set_status(id, "idle", "")
+    }
+
     pub fn set_title(&self, id: &str, title: &str) -> Result<()> {
         if title.trim().is_empty() {
             bail!("the title is empty");
@@ -4492,8 +4788,19 @@ impl Manager {
     /// stops, what waited behind it is noted as unsent, and the row stands
     /// closed until a new message reopens it. The session and the branch
     /// stay as they are.
+    ///
+    /// Not a top-level Work session: that one stays open for good (the
+    /// owner comes back to it after weeks or months), and is put away by
+    /// archiving it.
     pub fn close(&self, id: &str) -> Result<()> {
         let row = self.row(id)?;
+        if work_stays_open(&row) {
+            return Err(refusal(
+                WORK_STAYS_OPEN,
+                "A Work session is never finished: you can come back to it weeks or months later and it picks up where it left off.",
+                "Archive it to put it away; a message brings it back.",
+            ));
+        }
         if row.status == "archived" {
             bail!("session {id} is archived");
         }
@@ -4540,7 +4847,7 @@ impl Manager {
         if row.status == "archived" {
             bail!("conversation {id} is archived");
         }
-        if row.status == "closed" {
+        if row.status == "closed" || work_stays_open(&row) {
             return Ok(false);
         }
         let at_work = self.children_at_work(id);
@@ -5328,6 +5635,202 @@ fn restart_hint(store: &Store, id: &str, row_note: &str) -> Option<String> {
         "\nCheck what is already there (git status, the files, the artifacts folder) before redoing any of it.",
     );
     Some(hint)
+}
+
+/// An error that says what was refused, why, and what to do instead, in
+/// the three lines the hub reads back as a 400 with its own words.
+fn refusal(what: &str, why: &str, fix: &str) -> anyhow::Error {
+    anyhow!("{what}\n  why: {why}\n  fix: {fix}")
+}
+
+/// True for a session that never stands finished: a Work session at the
+/// top level. Its owner comes back to it after weeks or months, so nothing
+/// closes it - not its agent, not the owner, not Hive; it is put away by
+/// archiving it and a message brings it back. A sub-session of one
+/// finishes its part like any other.
+fn work_stays_open(row: &Row) -> bool {
+    row.is_work() && row.parent.is_empty()
+}
+
+/// One transcript row as the model reads it when a session is carried
+/// over from its transcript: who said it and the words. A question the
+/// agent asked and the owner's answer are folded into the text of their
+/// sides; notes and approvals are Hive's own lines and are left out.
+fn transcript_line(m: &hive_store::ConversationMessage) -> Option<(hive_provider::Role, String)> {
+    use hive_provider::Role;
+    let content = m.content.trim();
+    match m.role.as_str() {
+        "user" => {
+            let mut text = content.to_string();
+            let names = |key: &str| -> Vec<String> {
+                m.extra
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|f| f.get("name").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let mut attached = names("attachments");
+            attached.extend(names("images"));
+            if !attached.is_empty() {
+                text.push_str(&format!(
+                    "\n(The owner attached then: {}.)",
+                    attached.join(", ")
+                ));
+            }
+            (!text.is_empty()).then_some((Role::User, text))
+        }
+        "assistant" => (!content.is_empty()).then(|| (Role::Assistant, content.to_string())),
+        "question" => {
+            let choices: Vec<&str> = m
+                .extra
+                .get("choices")
+                .and_then(Value::as_array)
+                .map(|list| list.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let mut text = format!("I asked the owner: {content}");
+            if !choices.is_empty() {
+                text.push_str(&format!("\nThe choices I gave: {}", choices.join(" | ")));
+            }
+            Some((Role::Assistant, text))
+        }
+        "answer" => Some((Role::User, format!("My answer to your question: {content}"))),
+        _ => None,
+    }
+}
+
+/// The messages a Work session starts a new harness session with when the
+/// saved one is gone: its transcript `rows` as the model's conversation.
+/// The owner's rows are user messages and the agent's replies assistant
+/// ones, a question and its answer folded into the text
+/// ([`transcript_line`]), notes left out. `taking` is the message the new
+/// session's first turn starts on: it is the newest row already, and is
+/// left out so the agent does not read it twice. The newest lines within
+/// about `cap` characters are kept; when older ones are dropped the list
+/// opens with a user line that says how many and how to read them all
+/// (`hive session show ID`). Neighbours of one role are joined, so the
+/// roles alternate, and the first message is a user one.
+pub fn transcript_messages(
+    rows: &[hive_store::ConversationMessage],
+    taking: &str,
+    id: &str,
+    cap: usize,
+) -> Vec<hive_provider::Message> {
+    use hive_provider::{Message, Role};
+    let mut lines: Vec<(Role, String)> = rows.iter().filter_map(transcript_line).collect();
+    // The turn's own message: the newest line, when it is the owner's and
+    // the turn's text starts with it (attachments are listed after it).
+    let taking = taking.trim();
+    if let Some(i) = rows.iter().rposition(|m| transcript_line(m).is_some())
+        && rows[i].role == "user"
+        && !rows[i].content.trim().is_empty()
+        && taking.starts_with(rows[i].content.trim())
+    {
+        lines.pop();
+    }
+    // The newest within the cap; one line longer than all of it is cut.
+    let mut kept: Vec<(Role, String)> = Vec::new();
+    let mut used = 0usize;
+    for (role, text) in lines.iter().rev() {
+        let n = text.chars().count();
+        if kept.is_empty() && n > cap {
+            let head: String = text.chars().take(cap).collect();
+            kept.push((role.clone(), format!("{head}\n[... cut here ...]")));
+            break;
+        }
+        if used + n > cap {
+            break;
+        }
+        used += n;
+        kept.push((role.clone(), text.clone()));
+    }
+    kept.reverse();
+    let left_out = lines.len() - kept.len();
+    if left_out > 0 {
+        kept.insert(
+            0,
+            (
+                Role::User,
+                format!(
+                    "(This session goes back further than what follows: {left_out} earlier message{} {} left out here. `hive session show {id}` prints the whole transcript.)",
+                    if left_out == 1 { "" } else { "s" },
+                    if left_out == 1 { "is" } else { "are" },
+                ),
+            ),
+        );
+    } else if kept
+        .first()
+        .is_some_and(|(role, _)| !matches!(role, Role::User))
+    {
+        kept.insert(
+            0,
+            (
+                Role::User,
+                "(What follows is this session so far, from its transcript.)".to_string(),
+            ),
+        );
+    }
+    let mut out: Vec<Message> = Vec::new();
+    for (role, text) in kept {
+        match out.last_mut() {
+            Some(last) if last.role == role => {
+                last.content.push_str("\n\n");
+                last.content.push_str(&text);
+            }
+            _ => out.push(Message {
+                content: text,
+                ..Message::new(role)
+            }),
+        }
+    }
+    out
+}
+
+/// What the brief of a Work session says about the Work project it
+/// belongs to ([`crate::work::project_section`]): the project, the
+/// owner's note on it and its other sessions, newest first. None for a
+/// session in no project, or whose project is gone.
+fn work_project_section(store: &Store, row: &Row) -> Option<String> {
+    if row.work_project.is_empty() {
+        return None;
+    }
+    let project = store.work_project(&row.work_project).ok().flatten()?;
+    let others: Vec<crate::work::Sibling> = store
+        .work_project_sessions(&project.id, PROJECT_SIBLINGS as i64 + 2)
+        .unwrap_or_default()
+        .into_iter()
+        // Not the session itself, nor the one that started it: that one
+        // it knows.
+        .filter(|c| c.id != row.id && c.id != row.parent)
+        .take(PROJECT_SIBLINGS)
+        .map(|c| {
+            let (asked, replied) = store.chat_gist(&c.id).unwrap_or_default();
+            crate::work::Sibling {
+                moved: hive_store::chat_moved(&c).to_string(),
+                id: c.id,
+                title: c.title,
+                asked,
+                replied,
+            }
+        })
+        .collect();
+    Some(crate::work::project_section(
+        &project,
+        &others,
+        &store.now(),
+    ))
+}
+
+fn no_work_project(id: &str) -> anyhow::Error {
+    refusal(
+        "No such Work project",
+        &format!("There is no Work project {id}."),
+        "Pick one of the Work projects, or leave the project out.",
+    )
 }
 
 fn title_from(text: &str) -> String {
@@ -12684,6 +13187,870 @@ done
         let code = m.create("", "", true, "look", "owner").expect("create").id;
         assert!(!offered(&m, &code), "nor a session off macOS");
         m.archive(&code).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    fn said(n: i64, role: &str, content: &str, extra: Value) -> hive_store::ConversationMessage {
+        hive_store::ConversationMessage {
+            conversation_id: "chat-w1".into(),
+            n,
+            at: "2026-03-01T10:00:00Z".into(),
+            role: role.into(),
+            content: content.into(),
+            extra,
+        }
+    }
+
+    fn shape(msgs: &[hive_provider::Message]) -> Vec<(&'static str, &str)> {
+        msgs.iter()
+            .map(|m| {
+                let who = match m.role {
+                    hive_provider::Role::User => "user",
+                    hive_provider::Role::Assistant => "assistant",
+                    _ => "other",
+                };
+                (who, m.content.as_str())
+            })
+            .collect()
+    }
+
+    /// A transcript becomes the model's conversation: the owner's rows and
+    /// the agent's replies, a question and its answer folded into the
+    /// text, Hive's own lines left out, neighbours of one role joined so
+    /// the roles alternate, and the message the turn starts on not twice.
+    #[test]
+    fn a_transcript_reads_as_a_conversation_whose_roles_alternate() {
+        let rows = [
+            said(
+                1,
+                "user",
+                "Total the revenue.",
+                json!({"attachments": [{"name": "q3.csv", "size": 20, "path": "/x/q3.csv"}], "images": [{"name": "chart.png"}]}),
+            ),
+            said(
+                2,
+                "question",
+                "Which year?",
+                json!({"choices": ["2025", "2026"], "recommended": "2025", "pending": 1}),
+            ),
+            said(3, "answer", "2026", Value::Null),
+            said(4, "assistant", "The total is 40.", json!({"session": "s1"})),
+            said(
+                5,
+                "note",
+                "Remembered: They want totals in euros.",
+                json!({"remembered": {"key": "work-sessions"}}),
+            ),
+            said(6, "approval", "allowed", Value::Null),
+            said(7, "user", "And the costs?", Value::Null),
+            said(8, "user", "Also the margin.", json!({"steered": true})),
+            said(9, "assistant", "Costs 10, margin 30.", Value::Null),
+            said(
+                10,
+                "note",
+                "Wake from soak.sh: done",
+                json!({"wake": {"from": "soak.sh"}}),
+            ),
+            said(11, "user", "thanks, now chart it", Value::Null),
+        ];
+        let msgs = transcript_messages(&rows, "thanks, now chart it", "chat-w1", 120_000);
+        assert_eq!(
+            shape(&msgs),
+            [
+                (
+                    "user",
+                    "Total the revenue.\n(The owner attached then: q3.csv, chart.png.)"
+                ),
+                (
+                    "assistant",
+                    "I asked the owner: Which year?\nThe choices I gave: 2025 | 2026"
+                ),
+                ("user", "My answer to your question: 2026"),
+                ("assistant", "The total is 40."),
+                ("user", "And the costs?\n\nAlso the margin."),
+                ("assistant", "Costs 10, margin 30."),
+            ]
+        );
+        for pair in msgs.windows(2) {
+            assert_ne!(pair[0].role, pair[1].role, "the roles alternate");
+        }
+        assert!(msgs.iter().all(|m| m.tool_calls.is_empty()));
+
+        // The turn's message is left out also when files came with it (the
+        // agent's text then lists them after the owner's words), and kept
+        // when the turn starts on something else (Hive carrying on).
+        let with_files =
+            "thanks, now chart it\n\nAttached by the owner - files on this machine: /x/a.png";
+        assert_eq!(
+            transcript_messages(&rows, with_files, "chat-w1", 120_000).len(),
+            6
+        );
+        let carried = transcript_messages(&rows, "Carry on with the turn.", "chat-w1", 120_000);
+        assert_eq!(carried.len(), 7);
+        assert_eq!(
+            shape(&carried)[6],
+            ("user", "thanks, now chart it"),
+            "the owner's last words are still to be done"
+        );
+
+        // A transcript that opens on the agent's side (its first row was
+        // never kept) still starts with a user message.
+        let msgs = transcript_messages(&rows[3..9], "x", "chat-w1", 120_000);
+        assert_eq!(
+            shape(&msgs)[..2],
+            [
+                (
+                    "user",
+                    "(What follows is this session so far, from its transcript.)"
+                ),
+                ("assistant", "The total is 40."),
+            ]
+        );
+        // Nothing said yet: nothing to carry.
+        assert!(transcript_messages(&rows[4..6], "x", "chat-w1", 120_000).is_empty());
+        assert!(transcript_messages(&[], "x", "chat-w1", 120_000).is_empty());
+    }
+
+    /// The newest messages within the cap are carried; what is older is
+    /// counted in a first line that says where the whole transcript is.
+    #[test]
+    fn a_long_transcript_carries_its_newest_part_and_says_what_it_left_out() {
+        let text = |n: i64| format!("{n:03}{}", "x".repeat(97));
+        let rows: Vec<hive_store::ConversationMessage> = (1..=30)
+            .map(|n| {
+                said(
+                    n,
+                    if n % 2 == 1 { "user" } else { "assistant" },
+                    &text(n),
+                    Value::Null,
+                )
+            })
+            .collect();
+        // Row 30 is the agent's last reply; 450 characters hold four rows
+        // of 100: 27 (user) to 30.
+        let msgs = transcript_messages(&rows, "the next request", "chat-w1", 450);
+        let left_out = "(This session goes back further than what follows: 26 earlier messages are left out here. `hive session show chat-w1` prints the whole transcript.)";
+        assert_eq!(
+            shape(&msgs),
+            [
+                ("user", format!("{left_out}\n\n{}", text(27)).as_str()),
+                ("assistant", text(28).as_str()),
+                ("user", text(29).as_str()),
+                ("assistant", text(30).as_str()),
+            ],
+            "the line about what was left out joins the owner's message after it"
+        );
+        // Three rows: the kept part opens on the agent's side, so the line
+        // stands as the first user message of its own.
+        let msgs = transcript_messages(&rows, "the next request", "chat-w1", 350);
+        assert_eq!(msgs.len(), 4);
+        assert!(
+            msgs[0].content.starts_with(
+                "(This session goes back further than what follows: 27 earlier messages are left out here."
+            ),
+            "{}",
+            msgs[0].content
+        );
+        assert_eq!(shape(&msgs)[1], ("assistant", text(28).as_str()));
+        for pair in msgs.windows(2) {
+            assert_ne!(pair[0].role, pair[1].role);
+        }
+        // Everything fits: nothing is said about leaving out.
+        let all = transcript_messages(&rows, "the next request", "chat-w1", 120_000);
+        assert_eq!(all.len(), 30);
+        assert_eq!(all[0].content, text(1));
+        // One message is left out; and a last message longer than the
+        // whole cap is cut, not dropped.
+        let two = transcript_messages(&rows[..3], "x", "chat-w1", 200);
+        assert!(
+            two[0]
+                .content
+                .starts_with("(This session goes back further than what follows: 1 earlier message is left out here."),
+            "{}",
+            two[0].content
+        );
+        let cut = transcript_messages(&rows[..2], "x", "chat-w1", 40);
+        assert_eq!(cut.len(), 2);
+        assert_eq!(
+            cut[1].content,
+            format!("{}\n[... cut here ...]", &text(2)[..40])
+        );
+    }
+
+    #[test]
+    fn only_a_top_level_work_session_stays_open() {
+        let work = Row {
+            mode: "work".into(),
+            ..Row::default()
+        };
+        assert!(work_stays_open(&work));
+        assert!(!work_stays_open(&Row {
+            parent: "chat-w1".into(),
+            ..work.clone()
+        }));
+        assert!(!work_stays_open(&Row {
+            mode: "code".into(),
+            ..Row::default()
+        }));
+    }
+
+    /// A Work session is never finished: its agent has no finish tool,
+    /// the owner's close is refused in words that say what to do instead,
+    /// and a message to an archived one brings it back. A Code session is
+    /// as it was.
+    #[test]
+    fn a_work_session_never_closes_and_a_message_brings_an_archived_one_back() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "finish", "args": {"summary": "The receipts are sorted."}},
+                {"content": "Sorted. Nothing is open."},
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let id = m
+            .create_work("", "", "", "", true, false, "sort the receipts", "owner")
+            .expect("create")
+            .id;
+        let row = wait_idle(&m, &id);
+        assert_eq!(row.status, "idle", "it does not stand finished: {row:?}");
+        assert_eq!(replies_of(&s, &id), ["Sorted. Nothing is open."]);
+        let traj = read_trajectory(&m.home, &row.session_id).expect("trajectory");
+        let sent = serde_json::to_string(&traj.messages).unwrap();
+        assert!(
+            sent.contains("unknown tool finish"),
+            "the finish tool is not offered to a Work session: {sent}"
+        );
+        assert!(
+            !s.chat_messages(&id, 0)
+                .unwrap()
+                .iter()
+                .any(|x| x.extra.get("closed").is_some()),
+            "no finish line in the transcript"
+        );
+        let brief = traj
+            .messages
+            .iter()
+            .find(|x| x.role == hive_provider::Role::User)
+            .map(|x| x.content.clone())
+            .unwrap();
+        assert!(brief.contains("This session stays open"), "{brief}");
+
+        // The owner cannot close it either; the words say what to do.
+        let e = m.close(&id).unwrap_err().to_string();
+        assert!(e.starts_with("A Work session stays open"), "{e}");
+        assert!(
+            e.contains("Archive it to put it away; a message brings it back."),
+            "{e}"
+        );
+        assert_eq!(m.row(&id).unwrap().status, "idle");
+        // Nor does Hive (a merged pull request has no meaning here).
+        assert!(!m.finish_from(&id, "pull request #7 merged").unwrap());
+        assert_eq!(m.row(&id).unwrap().status, "idle");
+
+        // Put away, then written to: it is back, and the turn runs.
+        m.archive(&id).expect("archive");
+        assert_eq!(m.row(&id).unwrap().status, "archived");
+        m.send(&id, "one more receipt came in").expect("send");
+        let row = wait_idle(&m, &id);
+        assert_eq!(row.status, "idle");
+        let msgs = s.chat_messages(&id, 0).unwrap();
+        assert_eq!(
+            msgs.iter()
+                .filter(|x| matches!(x.role.as_str(), "user" | "assistant"))
+                .map(|x| x.role.as_str())
+                .collect::<Vec<_>>(),
+            ["user", "assistant", "user", "assistant"],
+            "{msgs:?}"
+        );
+        // And by hand: archived comes back idle, anything else stays.
+        m.archive(&id).expect("archive");
+        m.unarchive(&id).expect("unarchive");
+        assert_eq!(m.row(&id).unwrap().status, "idle");
+        m.unarchive(&id).expect("already back");
+        assert_eq!(m.row(&id).unwrap().status, "idle");
+
+        // A Code session: closes as ever, stays archived once archived.
+        let code = m.create("", "", true, "hello", "owner").expect("code").id;
+        let row = wait_status(&m, &code, &["closed"]);
+        assert_eq!(
+            row.status, "closed",
+            "a Code session's agent finishes it: {row:?}"
+        );
+        m.archive(&code).expect("archive");
+        let e = m.send(&code, "again").unwrap_err().to_string();
+        assert!(e.contains("is archived"), "{e}");
+        let e = m.unarchive(&code).unwrap_err().to_string();
+        assert!(
+            e.starts_with("Only a Work session comes back from the archive"),
+            "{e}"
+        );
+        assert_eq!(m.row(&code).unwrap().status, "archived");
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The owner comes back to a Work session after months: the saved
+    /// harness session was swept long ago, and the next message is
+    /// answered with the earlier exchange in front of the model, rebuilt
+    /// from the transcript.
+    #[test]
+    fn a_work_session_whose_saved_session_is_gone_carries_on_from_its_transcript() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([{"content": "Sorted into 12 folders, one per month."}]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let id = m
+            .create_work(
+                "",
+                "",
+                "",
+                "",
+                true,
+                false,
+                "sort the receipts by month",
+                "owner",
+            )
+            .expect("create")
+            .id;
+        let row = wait_idle(&m, &id);
+        let first_session = row.session_id.clone();
+        // The hub lets the idle agent go; the daemon's sweep then removes
+        // the session's file (daemon.transcript_keep_days).
+        let rt = m.running(&id).expect("runtime");
+        for _ in 0..400 {
+            if !rt.shared.lock().worker {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(m.release_idle(Duration::ZERO), vec![id.clone()]);
+        let saved = home
+            .path()
+            .join("harness")
+            .join(format!("{first_session}.json"));
+        assert!(saved.is_file(), "the session was saved when it was let go");
+        std::fs::remove_file(&saved).unwrap();
+
+        m.send(&id, "which folder has the most?").expect("send");
+        let row = wait_idle(&m, &id);
+        assert_ne!(row.session_id, first_session, "a new session was opened");
+        assert_eq!(row.status, "idle");
+        let sent = sent_to_model(home.path(), &row.session_id);
+        let said: Vec<(&hive_provider::Role, &str)> = sent
+            .iter()
+            .skip(1)
+            .map(|x| (&x.role, x.content.as_str()))
+            .collect();
+        assert_eq!(
+            said[0],
+            (&hive_provider::Role::User, "sort the receipts by month"),
+            "{said:?}"
+        );
+        assert_eq!(
+            said[1],
+            (
+                &hive_provider::Role::Assistant,
+                "Sorted into 12 folders, one per month."
+            ),
+            "{said:?}"
+        );
+        assert!(
+            said[2]
+                .1
+                .starts_with("Note: resumed an earlier session: 2 messages carried over"),
+            "{said:?}"
+        );
+        // The new message came once, with the brief, after what was
+        // carried over.
+        let asked: Vec<&str> = said
+            .iter()
+            .filter(|(_, text)| text.contains("which folder has the most?"))
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(asked.len(), 1, "{said:?}");
+        assert!(
+            asked[0].starts_with("You are working with the owner of Hive in a work session"),
+            "{}",
+            asked[0]
+        );
+        let notes: Vec<String> = s
+            .harness_steps(&row.session_id, -1)
+            .unwrap()
+            .into_iter()
+            .filter(|st| st.kind == "note")
+            .map(|st| st.content)
+            .collect();
+        assert!(
+            notes.iter().any(|n| n.starts_with(
+                "the conversation was carried over from its transcript (2 messages): the saved session it ran in is no longer on this machine"
+            ) && n.contains(&format!("`hive session show {id}`"))),
+            "{notes:?}"
+        );
+        assert_eq!(
+            replies_of(&s, &id).len(),
+            2,
+            "the turn ran and replied: {:?}",
+            s.chat_messages(&id, 0).unwrap()
+        );
+
+        // A Code session whose file is gone starts fresh, as it always did.
+        let code = m
+            .create("", "", true, "say hello", "owner")
+            .expect("code")
+            .id;
+        let row = wait_idle(&m, &code);
+        let rt = m.running(&code).expect("runtime");
+        for _ in 0..400 {
+            if !rt.shared.lock().worker {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        m.release_idle(Duration::ZERO);
+        let _ = std::fs::remove_file(
+            home.path()
+                .join("harness")
+                .join(format!("{}.json", row.session_id)),
+        );
+        m.send(&code, "and again").expect("send");
+        let row = wait_idle(&m, &code);
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert!(
+            !sent.iter().any(|x| x.content.contains("say hello")),
+            "nothing is rebuilt for a Code session: {sent:?}"
+        );
+        m.archive(&id).expect("archive");
+        m.archive(&code).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The sessions of a Work project share one memory and know of each
+    /// other: a session reads the project's file, then the one every Work
+    /// session shares, then the user's; its memory tool writes the
+    /// project's by default; its brief names the project and its other
+    /// sessions; a sub-session belongs to the same project; and a session
+    /// moved out of the project starts over without the project's memory.
+    #[test]
+    fn the_sessions_of_a_work_project_share_its_memory_and_know_of_each_other() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let memory = home.path().join("memory");
+        std::fs::create_dir_all(&memory).unwrap();
+        for (file, fact) in [
+            ("work-project-wp-001.md", "FACT-OF-THE-TAX-PROJECT"),
+            ("work-project-wp-002.md", "FACT-OF-ANOTHER-PROJECT"),
+            ("work-sessions.md", "FACT-OF-EVERY-WORK-SESSION"),
+            ("user.md", "FACT-OF-THE-USER"),
+            ("conversations.md", "FACT-OF-CODE-SESSIONS"),
+        ] {
+            std::fs::write(memory.join(file), format!("- [2026-01-02] {fact}\n")).unwrap();
+        }
+        let tax = s
+            .work_project_create("Tax 2026", "", "The return for 2026; Ms Rao files it.")
+            .unwrap();
+        s.work_project_create("House move", "", "").unwrap();
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "memory", "args": {"action": "remember", "text": "The ledger is ledger.xlsx."}},
+                {"tool": "memory", "args": {"action": "remember", "scope": "work", "text": "They want totals in euros."}},
+                {"content": "Noted both. The ledger is in place."},
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let e = m
+            .create_work_in("WP-009", "", "", "", "", true, false, "x", "owner")
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("No such Work project"), "{e}");
+
+        let first = m
+            .create_work_in(
+                &tax.id,
+                "",
+                "",
+                "",
+                "",
+                true,
+                false,
+                "set up the ledger for the return",
+                "owner",
+            )
+            .expect("create");
+        assert_eq!(first.work_project, "WP-001");
+        let first = wait_idle(&m, &first.id);
+        let sent = sent_to_model(home.path(), &first.session_id);
+        let system = &sent[0].content;
+        let at = |fact: &str| {
+            system
+                .find(fact)
+                .unwrap_or_else(|| panic!("{fact} is not in the prompt: {system}"))
+        };
+        assert!(
+            at("FACT-OF-THE-TAX-PROJECT") < at("FACT-OF-EVERY-WORK-SESSION")
+                && at("FACT-OF-EVERY-WORK-SESSION") < at("FACT-OF-THE-USER"),
+            "the project's shelf, then every Work session's, then the user's: {system}"
+        );
+        assert!(
+            !system.contains("FACT-OF-ANOTHER-PROJECT")
+                && !system.contains("FACT-OF-CODE-SESSIONS"),
+            "{system}"
+        );
+        let brief_of = |session: &str| -> String {
+            sent_to_model(home.path(), session)
+                .iter()
+                .filter(|x| {
+                    x.role == hive_provider::Role::User && x.content.starts_with("You are working")
+                })
+                .map(|x| x.content.clone())
+                .next_back()
+                .expect("a brief")
+        };
+        let brief = brief_of(&first.session_id);
+        assert!(
+            brief.contains("Work project: this session belongs to the owner's Work project \"Tax 2026\" (WP-001)"),
+            "{brief}"
+        );
+        assert!(
+            brief
+                .contains("What the owner says it is about: The return for 2026; Ms Rao files it."),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("It has no other session yet: this one is its first."),
+            "{brief}"
+        );
+        // The memory tool: the project's file by default, the shared Work
+        // file with scope work.
+        let read = |file: &str| std::fs::read_to_string(memory.join(file)).unwrap_or_default();
+        assert!(
+            read("work-project-wp-001.md").contains("The ledger is ledger.xlsx."),
+            "{}",
+            read("work-project-wp-001.md")
+        );
+        assert!(
+            read("work-sessions.md").contains("They want totals in euros."),
+            "{}",
+            read("work-sessions.md")
+        );
+        assert!(!read("work-sessions.md").contains("ledger.xlsx"));
+        let observed = serde_json::to_string(&sent).unwrap();
+        assert!(
+            observed.contains("remembered for this Work project (2 memories in"),
+            "{observed}"
+        );
+        assert!(
+            observed.contains("remembered for every Work session (2 memories in"),
+            "{observed}"
+        );
+
+        // A second session of the project is told of the first.
+        let second = m
+            .create_work_in(
+                &tax.id,
+                "",
+                "",
+                "",
+                "",
+                true,
+                false,
+                "add the January receipts",
+                "owner",
+            )
+            .expect("create");
+        let second = wait_idle(&m, &second.id);
+        let brief = brief_of(&second.session_id);
+        assert!(
+            brief.contains("The other sessions of this project, newest first:\n"),
+            "{brief}"
+        );
+        let line = brief
+            .lines()
+            .find(|l| l.starts_with(&format!("- {} ", first.id)))
+            .unwrap_or_else(|| panic!("the first session is not named: {brief}"));
+        assert!(line.contains("last worked on today."), "{line}");
+        assert!(
+            line.contains("It began with the owner asking: set up the ledger for the return"),
+            "{line}"
+        );
+        assert!(
+            line.contains("| Its last reply: Noted both. The ledger is in place."),
+            "{line}"
+        );
+        assert!(
+            !brief.contains(&format!("- {} ", second.id)),
+            "a session is not told of itself: {brief}"
+        );
+        assert!(
+            brief.contains("`hive session show ID` prints one in full."),
+            "{brief}"
+        );
+
+        // A sub-session belongs to the project of the session it is of.
+        let child = m
+            .create_child(&second.id, "", "check the totals")
+            .expect("child");
+        assert_eq!(child.work_project, "WP-001");
+        wait_idle(&m, &child.id);
+        // Its reply comes back to the session that started it, which
+        // takes a turn on it.
+        for _ in 0..400 {
+            let reported = s
+                .chat_messages(&second.id, 0)
+                .unwrap()
+                .iter()
+                .any(|x| x.extra["report"]["child"] == child.id.as_str());
+            if reported {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        thread::sleep(Duration::from_millis(100));
+        wait_idle(&m, &second.id);
+
+        // Moved out of the project (its sub-session with it): the next
+        // turn runs in a new session without the project's memory or its
+        // part of the brief, and "project" now means the shared Work file.
+        let before = wait_idle(&m, &second.id).session_id;
+        let e = m.set_work_project(&child.id, "").unwrap_err().to_string();
+        assert!(
+            e.starts_with("A sub-session moves with the session that started it"),
+            "{e}"
+        );
+        assert_eq!(m.set_work_project(&second.id, "").expect("move"), 2);
+        assert_eq!(m.row(&child.id).unwrap().work_project, "");
+        assert_eq!(m.set_work_project(&second.id, "").expect("again"), 0);
+        m.send(&second.id, "and February").expect("send");
+        let moved = wait_idle(&m, &second.id);
+        assert_ne!(moved.session_id, before, "the session started over");
+        let sent = sent_to_model(home.path(), &moved.session_id);
+        let system = &sent[0].content;
+        assert!(!system.contains("FACT-OF-THE-TAX-PROJECT"), "{system}");
+        assert!(system.contains("FACT-OF-EVERY-WORK-SESSION"), "{system}");
+        assert!(
+            sent.iter()
+                .any(|x| x.content.contains("add the January receipts")),
+            "the conversation came along: {sent:?}"
+        );
+        let brief = brief_of(&moved.session_id);
+        assert!(!brief.contains("Work project:"), "{brief}");
+        assert!(
+            read("work-sessions.md").contains("The ledger is ledger.xlsx."),
+            "without a project the default shelf is the shared one: {}",
+            read("work-sessions.md")
+        );
+        // Moved into the other project: its memory, from the next turn.
+        assert_eq!(m.set_work_project(&second.id, "WP-002").expect("move"), 2);
+        m.send(&second.id, "and March").expect("send");
+        let moved = wait_idle(&m, &second.id);
+        let system = sent_to_model(home.path(), &moved.session_id)[0]
+            .content
+            .clone();
+        assert!(system.contains("FACT-OF-ANOTHER-PROJECT"), "{system}");
+        assert!(
+            brief_of(&moved.session_id).contains("Work project \"House move\" (WP-002)"),
+            "{}",
+            brief_of(&moved.session_id)
+        );
+        // A Code session belongs to no Work project.
+        let code = m.create("", "", true, "hello", "owner").expect("code").id;
+        let e = m.set_work_project(&code, "WP-001").unwrap_err().to_string();
+        assert!(
+            e.starts_with("Only a Work session belongs to a Work project"),
+            "{e}"
+        );
+        wait_idle(&m, &code);
+        for id in [&first.id, &second.id, &child.id, &code] {
+            m.archive(id).expect("archive");
+        }
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// After a reply in a Work session Hive asks the session's model what
+    /// the exchange taught, keeps what it names on the right shelf, and
+    /// says so in the transcript; the same fact twice is kept once, and
+    /// nothing is kept with `work.learn` or the memory off, or in a Code
+    /// session.
+    #[test]
+    fn a_work_session_keeps_what_an_exchange_taught_and_says_so() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = home.path().join("script.json");
+        let teach = |learn: &str| {
+            std::fs::write(
+                &script,
+                json!({
+                    "replies": [{"content": "The total is 40 euros."}, {"content": "Still 40."}],
+                    "learn": learn,
+                })
+                .to_string(),
+            )
+            .expect("script");
+        };
+        teach(
+            "you: They want totals in euros, two decimals.\nproject: The ledger is ledger.xlsx, sheet 2026.",
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let tax = s.work_project_create("Tax 2026", "", "").unwrap();
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let remembered = |id: &str| -> Vec<hive_store::ConversationMessage> {
+            s.chat_messages(id, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|x| x.role == "note" && x.extra.get("remembered").is_some())
+                .collect()
+        };
+        let read = |file: &str| {
+            std::fs::read_to_string(home.path().join("memory").join(file)).unwrap_or_default()
+        };
+        let id = m
+            .create_work_in(
+                &tax.id,
+                "",
+                "",
+                "",
+                "",
+                true,
+                false,
+                "total the ledger, in euros as always",
+                "owner",
+            )
+            .expect("create")
+            .id;
+        wait_idle(&m, &id);
+        for _ in 0..400 {
+            if remembered(&id).len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let notes = remembered(&id);
+        assert_eq!(
+            notes
+                .iter()
+                .map(|x| (x.content.as_str(), x.extra["remembered"].clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Remembered: They want totals in euros, two decimals.",
+                    json!({"key": "work-sessions", "scope": "work", "text": "They want totals in euros, two decimals."})
+                ),
+                (
+                    "Remembered: The ledger is ledger.xlsx, sheet 2026.",
+                    json!({"key": "work-project-wp-001", "scope": "project", "text": "The ledger is ledger.xlsx, sheet 2026."})
+                ),
+            ]
+        );
+        assert!(
+            read("work-sessions.md").contains("] They want totals in euros, two decimals.\n"),
+            "{}",
+            read("work-sessions.md")
+        );
+        assert!(
+            read("work-project-wp-001.md").contains("] The ledger is ledger.xlsx, sheet 2026.\n"),
+            "{}",
+            read("work-project-wp-001.md")
+        );
+        let events: i64 = s
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE action = 'memory.remembered' AND actor = ? AND detail LIKE '%learn%'",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(events, 2);
+        // The reply came first; what was remembered is said after it.
+        let rows = s.chat_messages(&id, 0).unwrap();
+        let reply_at = rows.iter().position(|x| x.role == "assistant").unwrap();
+        assert!(
+            rows.iter()
+                .position(|x| x.extra.get("remembered").is_some())
+                .unwrap()
+                > reply_at
+        );
+
+        // The same answer again: nothing new, nothing said.
+        m.send(&id, "and once more").expect("send");
+        wait_idle(&m, &id);
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(remembered(&id).len(), 2);
+        assert_eq!(read("work-sessions.md").matches("- [").count(), 1);
+
+        // Switched off, by its own setting or with the memory: nothing.
+        teach("you: They sign as M. Kumar.");
+        s.set_setting("human", LEARN_SETTING, "off").unwrap();
+        let off = m
+            .create_work("", "", "", "", true, false, "draft the letter", "owner")
+            .expect("create")
+            .id;
+        wait_idle(&m, &off);
+        s.set_setting("human", LEARN_SETTING, "on").unwrap();
+        s.set_setting("human", "harness.memory", "off").unwrap();
+        let no_memory = m
+            .create_work("", "", "", "", true, false, "draft the letter", "owner")
+            .expect("create")
+            .id;
+        wait_idle(&m, &no_memory);
+        s.set_setting("human", "harness.memory", "on").unwrap();
+        // A Code session never asks.
+        let code = m.create("", "", true, "hello", "owner").expect("code").id;
+        wait_idle(&m, &code);
+        thread::sleep(Duration::from_millis(300));
+        for other in [&off, &no_memory, &code] {
+            assert!(remembered(other).is_empty(), "{other}");
+        }
+        assert!(!read("work-sessions.md").contains("M. Kumar"));
+
+        // On again, in a session of no project: a fact about the person
+        // goes to the shelf every Work session shares.
+        let loose = m
+            .create_work("", "", "", "", true, false, "draft the letter", "owner")
+            .expect("create")
+            .id;
+        wait_idle(&m, &loose);
+        for _ in 0..400 {
+            if !remembered(&loose).is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let notes = remembered(&loose);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(
+            notes[0].extra["remembered"],
+            json!({"key": "work-sessions", "scope": "work", "text": "They sign as M. Kumar."})
+        );
+        assert!(read("work-sessions.md").contains("They sign as M. Kumar."));
+        for id in [&id, &off, &no_memory, &code, &loose] {
+            m.archive(id).expect("archive");
+        }
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }

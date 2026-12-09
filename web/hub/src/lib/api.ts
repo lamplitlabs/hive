@@ -910,6 +910,10 @@ export interface Org {
   owner_presence?: "present" | "away";
   /** The owner's display name (setting owner.name); "" when unset. */
   owner_name?: string;
+  /** The mode the console opens in from its start address (setting
+   * owner.mode): "last" is the one this browser was left in. Absent from
+   * hubs older than the setting. */
+  owner_mode?: "last" | "code" | "work";
   /** This machine's host name without a trailing .local; "" when unknown. */
   host?: string;
   commons_dir: string;
@@ -2189,9 +2193,38 @@ export interface Conversation {
   // The folder the owner picked for a Work session; "" when none was picked
   // (the session then works in a folder of its own) and for a Code session.
   folder?: string;
+  // The Work project the session belongs to (`WorkProject.id`); "" for a
+  // Work session on its own and for every Code session.
+  work_project?: string;
 }
 
 export type SessionMode = "code" | "work";
+
+// A Work project (`GET work/projects`): sessions the owner keeps together.
+// They share one memory file and each new one is told what the others did.
+// Not a Code project: there is no repository, no branch and no lead.
+export interface WorkProject {
+  id: string; // WP-001
+  name: string;
+  // The folder new sessions of the project work in; "" when none was picked.
+  folder: string;
+  // The owner's words on what the project is about; every session reads them.
+  note: string;
+  created_at: string;
+  updated_at: string;
+  // Top-level sessions that are not archived, and when the newest last moved.
+  sessions: number;
+  last_at: string;
+  // The project's memory file (`MemoryFile.key`) and how many facts it holds.
+  memory_key: string;
+  memories: number;
+}
+
+export interface WorkProjectInput {
+  name?: string;
+  folder?: string;
+  note?: string;
+}
 
 // What a Work session made or changed in its folder (GET chat/{id} `files`,
 // and per session in GET work/files). A Work session has no branch, no pull
@@ -2395,6 +2428,9 @@ export interface ChatListResponse {
   done_total?: number;
   has_more?: boolean;
   next_before?: string | null;
+  // Work (`mode=work`): the list is every session that is not archived,
+  // whatever its age, paged by `before`; this counts the archived ones.
+  archived_total?: number;
 }
 
 // One task as the Chat page lists it: the owner's thread with the lead
@@ -2545,6 +2581,9 @@ export interface ChatCreateInput {
   // own. Absent or "code" is a Code session, as before.
   mode?: SessionMode;
   folder?: string;
+  // A Work session of this Work project (`WorkProject.id`): it reads the
+  // project's memory and takes its folder when none is named.
+  work_project?: string;
   auto_approve?: boolean;
   // Start in lockdown (sandbox) mode: the agent works with every outside
   // thing blocked.
@@ -4561,12 +4600,16 @@ export interface MemoryEntry {
   line: string; // the whole bullet as the file has it (what forget matches)
 }
 
-export type MemoryFileKind = "user" | "conversations" | "project";
+// "work" is what every Work session reads (work-sessions.md) and
+// "work-project" one Work project's file; hubs older than Work memory send
+// neither.
+export type MemoryFileKind = "user" | "conversations" | "project" | "work" | "work-project";
 
 export interface MemoryFile {
   key: string; // the file's name without .md; what writes name
   kind: MemoryFileKind;
-  project: string; // the registered project's slug; "" for the user's, the shared, or an orphan file
+  project: string; // the registered project's slug, or a Work project's name; "" for the user's, the shared, or an orphan file
+  work_project?: string; // the Work project's id (kind "work-project")
   scope: "user" | "project";
   path: string; // ~/.hive/memory/<key>.md
   exists: boolean;
@@ -5280,6 +5323,23 @@ export const writes = {
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/restart", {}),
   chatArchive: (id: string) =>
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/archive", {}),
+  // Work: an archived session comes back as it was left; a session moves
+  // into a Work project, or out of one with "".
+  chatUnarchive: (id: string) =>
+    post<{ conversation: Conversation }>("chat/" + enc(id) + "/unarchive", {}),
+  chatSetWorkProject: (id: string, workProject: string) =>
+    post<{ conversation: Conversation }>("chat/" + enc(id) + "/project", { work_project: workProject }),
+  // Work projects: removing one keeps its sessions (they stand alone again);
+  // what the project remembered goes with it (`memories` facts).
+  createWorkProject: (input: WorkProjectInput & { name: string }) =>
+    post<{ project: WorkProject }>("work/projects", input),
+  updateWorkProject: (id: string, input: WorkProjectInput) =>
+    post<{ project: WorkProject }>("work/projects/" + enc(id), input),
+  removeWorkProject: (id: string) =>
+    api<{ ok: boolean; sessions: number; memories?: number }>("work/projects/" + enc(id), {
+      method: "DELETE",
+      credentials: "same-origin",
+    }),
   chatAuto: (id: string, on: boolean) =>
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/auto", { on }),
   chatLockdown: (id: string, on: boolean) =>

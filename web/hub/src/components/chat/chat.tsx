@@ -138,6 +138,11 @@ import { MicButton, useDictation } from "@/components/chat/mic";
 import { EffortPicker, ModelPicker, effortName } from "@/components/chat/pickers";
 import { NewSessionTip } from "@/components/chat/session-tip";
 import { WorkBox } from "@/components/chat/work-box";
+import { BringBack, MoveToProject, RememberedIcon, RememberedNote, SessionProjectLink } from "@/components/work/session-project";
+import { WorkPageList } from "@/components/work/work-list";
+import { WorkProjectPage } from "@/components/work/work-project-page";
+import { WORK_SESSIONS_STAY, movedShort, relAgo } from "@/lib/work-list";
+import { pickUpLine, rememberedOf } from "@/lib/work-memory";
 import { WorkFilesPanel } from "@/components/chat/work-files";
 import { modeOf, type Mode } from "@/lib/mode";
 import { setConsoleMode, useMode } from "@/lib/use-mode";
@@ -309,6 +314,12 @@ import { cn } from "@/lib/utils";
 
 // ----- words ----------------------------------------------------------------
 
+// A Work session the owner started stays open for good: nothing finishes
+// it, and it can only be put away (archived) and brought back.
+function staysOpen(c: Conversation): boolean {
+  return modeOf(c) === "work" && !c.parent;
+}
+
 // One sentence per state, the same on the list, the header and the tab title.
 // `subs` are the session's sub-sessions where the caller has them: with the
 // turn over, one still at work (or a command the agent left running) is the
@@ -363,7 +374,7 @@ function moodOf(
   // it (task-groups.ts groupOf puts both in the In review section).
   if (pr) return pr;
   if (c.waiting_to_land && !c.pr) return WAITING_FOR_PR;
-  if (status === "closed")
+  if (status === "closed" && !staysOpen(c))
     return { word: "Done", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
   if (status === "ended")
     return {
@@ -709,13 +720,18 @@ export function ChatPageClient() {
   // A background session - a job the fleet runs on its own - opens the same
   // way, under ?job=.
   const job = id || task ? "" : sp.get("job") || "";
+  // Work: a project's own page, under ?project=, and the sessions the owner
+  // put away, under ?archived=1.
+  const workProject = id || task || job ? "" : sp.get("project") || "";
+  const archivedAsked = sp.get("archived") === "1";
   // Code or Work: the list, the new-session box and the words are the
   // console's mode's. An open session shows as what it is, whichever mode
   // the console is in (ConversationView flips the console to match it).
   const [mode] = useMode();
   const work = mode === "work";
   const [archivedIn, setArchivedIn] = useState<Mode | null>(null);
-  const showArchived = archivedIn === mode;
+  // Work's sidebar links to the sessions put away ("Archived (2)", ?archived=1).
+  const showArchived = archivedIn === mode || (work && archivedAsked);
   // TASK-206: the poll is the default list - every open session and the
   // ones closed in the last week. "Show older" and "Show archived" fetch
   // pages and ADD them to it; the list never swaps for another one.
@@ -726,6 +742,12 @@ export function ChatPageClient() {
     if (!showArchived && !archived.pages.loaded) void archived.more();
     setArchivedIn(showArchived ? null : mode);
   };
+  // Asked for by the address: fetch the first page of them once.
+  const wantArchived = work && archivedAsked && !archived.pages.loaded;
+  const moreArchived = archived.more;
+  useEffect(() => {
+    if (wantArchived) void moreArchived();
+  }, [wantArchived, moreArchived]);
   const projects = useApi<ProjectsPayload>("projects", { refresh: 60000 });
 
   const open = useCallback(
@@ -843,6 +865,16 @@ export function ChatPageClient() {
       </div>
     );
 
+  // Work: a project's own page - what it is about, what it remembers, a box
+  // that starts a session in it, and its sessions.
+  if (work && workProject)
+    return (
+      <>
+        {notices}
+        <WorkProjectPage id={workProject} onOpen={(c) => open(c.id)} />
+      </>
+    );
+
   // The console opens here ("/" forwards to /chat/, TASK-129): one column,
   // read top to bottom. What is broken (and, on a new machine, the setup
   // steps), the new-session box, then the sessions themselves - what waits
@@ -866,6 +898,18 @@ export function ChatPageClient() {
           busyElsewhere={rows.filter(atWork).length}
         />
       )}
+      {work ? (
+        // Work lists every session there is, the way a chat program does:
+        // in the sidebar on a wide window, here where there is none. The
+        // sections below (waiting, in progress, done) are Code's.
+        <WorkLanding
+          archived={showArchived ? archived.pages.conversations : null}
+          archivedBusy={archived.busy}
+          archivedMore={archived.pages.hasMore}
+          onArchivedMore={() => void archived.more()}
+          onBack={() => void list.reload()}
+        />
+      ) : (
       <SessionInbox
         rows={rows}
         tasks={tasks}
@@ -884,9 +928,77 @@ export function ChatPageClient() {
         decisions={work ? null : <HardStops />}
         background={work ? null : <BackgroundSessions onOpen={openJob} />}
       />
+      )}
       {/* The explainer is for a new owner: it goes once there is a session. */}
       {list.data && !rows.length && !tasks.length ? <NewSessionTip work={work} /> : null}
     </div>
+  );
+}
+
+// Work's landing under the new-session box. The sidebar lists every session
+// on a wide window, so the page shows the list only where there is no
+// sidebar (a phone, a narrow window) and otherwise one line that says where
+// the sessions are. The sessions the owner put away show here when asked
+// for, each with the way back.
+function WorkLanding({
+  archived,
+  archivedBusy,
+  archivedMore,
+  onArchivedMore,
+  onBack,
+}: {
+  /** The archived sessions held, or null while they are not asked for. */
+  archived: Conversation[] | null;
+  archivedBusy: boolean;
+  archivedMore: boolean;
+  onArchivedMore: () => void;
+  onBack: () => void;
+}) {
+  const now = useNow(60000);
+  const put = archived?.filter((c) => !c.parent) ?? null;
+  return (
+    <>
+      {/* The sidebar folded to its rail has no room for the list: the page shows it then too. */}
+      <WorkPageList className="lg:hidden collapsed:grid" />
+      <p className="hidden px-1 text-[13px] text-muted-foreground lg:block collapsed:hidden" data-testid="work-where">
+        {WORK_SESSIONS_STAY}
+      </p>
+      {put ? (
+        <section aria-labelledby="work-archived" className="grid min-w-0 gap-2" data-testid="work-archived">
+          <h2 id="work-archived" className="px-1 text-[13px] font-medium text-muted-foreground">
+            Archived
+          </h2>
+          {put.length ? (
+            <ul className="grid min-w-0 divide-y divide-border overflow-hidden rounded-xl border bg-card shadow-card" role="list">
+              {put.map((c) => (
+                <li key={c.id} className="flex min-w-0 items-center gap-3 px-4 py-2.5">
+                  <Link href={hrefs.conversations(c.id)} className="grid min-w-0 flex-1 gap-0.5 underline-offset-4 hover:underline">
+                    <span className="truncate text-[15px] font-medium leading-5 text-foreground" title={c.title}>
+                      {c.title || "Untitled"}
+                    </span>
+                    <span className="truncate text-[13px] leading-5 text-muted-foreground">
+                      {folderWords(c)} · last touched {movedShort(c.last_at || c.created_at, now)}
+                      {relAgo(c.last_at || c.created_at, now)}
+                    </span>
+                  </Link>
+                  <BringBack id={c.id} onDone={onBack} />
+                </li>
+              ))}
+            </ul>
+          ) : archivedBusy ? (
+            <SkeletonRows n={2} />
+          ) : (
+            <p className="rounded-xl border border-dashed px-4 py-4 text-sm text-muted-foreground">Nothing is archived.</p>
+          )}
+          {archivedMore ? (
+            <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={onArchivedMore} disabled={archivedBusy}>
+              {archivedBusy ? <LoaderCircleIcon className="animate-spin" aria-hidden /> : null}
+              Show more
+            </Button>
+          ) : null}
+        </section>
+      ) : null}
+    </>
   );
 }
 
@@ -1944,8 +2056,9 @@ function ConversationBody({
   // Lockdown (sandbox) mode: the live word follows a flip at once.
   const sealed = lockdownOf(c, live);
   // Finished by the agent or the owner; the composer stays open since a
-  // message reopens it.
-  const closed = live.status === "closed";
+  // message reopens it. A Work session of the owner's is never finished: one
+  // an older hub closed reads as open, like every other.
+  const closed = live.status === "closed" && !staysOpen(c);
   const closedBy = closed
     ? [...d.messages]
         .reverse()
@@ -1959,6 +2072,9 @@ function ConversationBody({
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(c.title);
   const [showWork, setShowWork] = useWorkPanel();
+  // A Work session left for weeks or months says so, and that it is still
+  // open: the agent has everything said in it.
+  const pickUp = pickUpLine(c.last_at || c.created_at, useNow(60000));
   const models = useApi<HarnessModelsResponse>("harness/models", {
     refresh: 60000,
   });
@@ -2335,6 +2451,7 @@ function ConversationBody({
               {running ? <TurnClock since={live.turn_started_at} /> : null}
             </span>
             <span aria-hidden className={cn(workSession && "max-sm:hidden")}>·</span>
+            {workSession ? <SessionProjectLink c={c} /> : null}
             {workSession ? (
               // A Work session is named by its mark and the folder it works in.
               <span
@@ -2452,7 +2569,9 @@ function ConversationBody({
                 <SquareTerminalIcon /> {technical ? DETAILS_OFF : DETAILS_ON}
               </DropdownMenuItem>
             ) : null}
-            {!archived && !closed ? (
+            {workSession && !archived && !c.parent ? <MoveToProject c={c} onMoved={apply} /> : null}
+            {/* A Work session stays open: there is nothing to finish, only to put away. */}
+            {!archived && !closed && !staysOpen(c) ? (
               <DropdownMenuItem
                 onSelect={() =>
                   void act(
@@ -2495,7 +2614,7 @@ function ConversationBody({
                       "archive",
                       () => writes.chatArchive(c.id),
                       workSession
-                        ? "Archived. Its files stay where they are."
+                        ? "Archived. Its files stay where they are, and Bring back returns it."
                         : "Archived. The branch stays until you land or delete it.",
                     )
                   }
@@ -2510,11 +2629,23 @@ function ConversationBody({
       {error ? (
         <Notice tone="warn">{"Live updates paused: " + error}</Notice>
       ) : null}
-      {archived ? (
+      {archived && workSession ? (
+        <Notice tone="info">
+          <span className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <span>You archived this session. Everything said in it and its files are kept; bring it back to carry on where you left it.</span>
+            <BringBack id={c.id} onDone={apply} />
+          </span>
+        </Notice>
+      ) : archived ? (
         <Notice tone="info">
           This session is archived. Its branch and files stay where they
           were; start a new conversation to carry on.
         </Notice>
+      ) : null}
+      {workSession && !archived && !running && !waiting && pickUp ? (
+        <p className="px-1 text-[13px] text-muted-foreground" data-testid="work-pick-up">
+          {pickUp}
+        </p>
       ) : null}
       {closed && !archived ? (
         <Notice tone="info">
@@ -2872,13 +3003,18 @@ function Transcript({
   // row for it comes back with the answer.
   const last = d.messages[d.messages.length - 1];
   const pending = d.live.pending;
-  const rows =
+  const shown =
     last &&
     pending?.kind === "question" &&
     last.role === "question" &&
     last.content === pending.question
       ? d.messages.slice(0, -1)
       : d.messages;
+  // A Work session stays open, so the "finished this session" line an older
+  // hub wrote into one is left out: it would say something that is not so.
+  const rows = staysOpen(d.conversation)
+    ? shown.filter((m) => !(m.role === "note" && typeof m.extra?.closed === "string"))
+    : shown;
   return (
     <ol className="mx-auto grid w-full max-w-3xl min-w-0 gap-6" role="list">
       {rows.map((m, i) => (
@@ -3219,11 +3355,14 @@ function MessageRow({
   // owner put back).
   const moved = m.extra?.project ? String(m.extra.project) : "";
   const workNote = workNoteKind(m.extra);
+  const remembered = rememberedOf(m.extra);
   return (
     <li className="enter grid min-w-0 gap-3">
       <TurnSteps m={m} d={d} loadSession={loadSession} />
       <div className="flex min-w-0 items-start gap-2.5 px-1.5 text-[13px] leading-relaxed text-muted-foreground">
-        {moved ? (
+        {remembered ? (
+          <RememberedIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+        ) : moved ? (
           <FolderGitIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
         ) : workNote === "kept" ? (
           <ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0 text-ok" />
@@ -3232,6 +3371,11 @@ function MessageRow({
         ) : (
           <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
         )}
+        {remembered ? (
+          <span className="min-w-0">
+            <span className="font-medium text-foreground">Remembered</span> <RememberedNote extra={m.extra} content={m.content} />
+          </span>
+        ) : (
         <span className="min-w-0 whitespace-pre-wrap anywhere">
           {m.content}
           {moved ? (
@@ -3246,6 +3390,7 @@ function MessageRow({
             </>
           ) : null}
         </span>
+        )}
       </div>
     </li>
   );

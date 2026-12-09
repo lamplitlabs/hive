@@ -2061,6 +2061,7 @@ impl Session<'_> {
             "add" | "remember" => {
                 let (scope, text) = match rest.split_once(char::is_whitespace) {
                     Some(("user", more)) => (Scope::User, more.trim()),
+                    Some(("work", more)) => (Scope::Work, more.trim()),
                     Some(("project", more)) => (Scope::Project, more.trim()),
                     _ => (Scope::Project, rest),
                 };

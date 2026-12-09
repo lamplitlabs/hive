@@ -29,6 +29,12 @@ pub const DEFAULT: &str = "copilot";
 /// tell it apart (the fake answers it aside from its script).
 pub const TITLE_INITIATOR: &str = "title";
 
+/// The [`Request::initiator`] of a side call that asks whether a Work
+/// session's last exchange taught something worth remembering for months:
+/// like [`TITLE_INITIATOR`] it is Hive's own doing beside the agent's
+/// turn, and the fake answers it aside from its script.
+pub const LEARN_INITIATOR: &str = "learn";
+
 /// Device login poll answer: the login is not ready yet.
 pub const DEVICE_PENDING: &str = "pending";
 /// Device login poll answer: the login completed.

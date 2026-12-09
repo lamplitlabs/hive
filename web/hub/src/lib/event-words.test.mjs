@@ -513,3 +513,34 @@ test("a review's proof reads as one line, as the verdict command prints it", () 
   assert.equal(proofSaid(undefined), "");
   assert.equal(eventDetailText({ action: "review.proof", detail: { number: 7, verdict: "merge", proof: [item(1, "met"), item(2, "later")] } }), "1 of 2 checks met, 1 to see after the merge");
 });
+
+// hive-hub work.rs writes these four; conversation.rs writes memory.remembered
+// with from: learn when a Work session keeps a line by itself.
+test("a Work project's events name the project and say what became of its sessions", () => {
+  const verb = (action, detail, subject = "WP-001") => eventVerb({ action, subject, detail });
+  assert.equal(verb("work_project.added", { name: "Tax return 2026", folder: "", changed: ["name", "note"], from: "hub" }), "made the Work project \u201cTax return 2026\u201d");
+  assert.equal(verb("work_project.updated", { name: "Tax return 2026", changed: ["note"] }), "changed the Work project \u201cTax return 2026\u201d");
+  assert.equal(verb("work_project.removed", { name: "Tax return 2026", sessions: 3, memories: 4 }), "removed the Work project \u201cTax return 2026\u201d");
+  for (const action of ["work_project.added", "work_project.updated", "work_project.removed", "work_project.moved"]) {
+    for (const detail of [null, {}]) {
+      const said = verb(action, detail);
+      assert.ok(VERB[action], action + " has a VERB entry");
+      assert.notEqual(said, action.replace(/[._-]+/g, " "), action + " is not its raw words");
+      assert.doesNotMatch(said, /work_project|WP-/, action + " shows no id: " + said);
+    }
+  }
+  assert.equal(verb("work_project.moved", { work_project: "WP-002", was: "WP-001", sessions: 1 }, "chat-1"), "moved a Work session to another project");
+  assert.equal(verb("work_project.moved", { work_project: "WP-002", was: "", sessions: 1 }, "chat-1"), "put a Work session in a project");
+  assert.equal(verb("work_project.moved", { work_project: "", was: "WP-001", sessions: 1 }, "chat-1"), "took a Work session out of its project");
+
+  assert.equal(eventDetailText({ action: "work_project.updated", detail: { name: "x", changed: ["name", "note"] } }), "Changed: name, what it is about");
+  assert.equal(eventDetailText({ action: "work_project.added", detail: { name: "x", changed: ["name"] } }), "");
+  assert.equal(eventDetailText({ action: "work_project.removed", detail: { name: "x", sessions: 3, memories: 4 } }), "Its 3 sessions stay, in no project; 4 memories of the project removed");
+  assert.equal(eventDetailText({ action: "work_project.removed", detail: { name: "x", sessions: 1, memories: 1 } }), "Its session stays, in no project; 1 memory of the project removed");
+  assert.equal(eventDetailText({ action: "work_project.removed", detail: { name: "x", sessions: 0, memories: 0 } }), "");
+});
+
+test("a line a Work session kept by itself is told apart from one somebody wrote down", () => {
+  assert.equal(eventVerb({ action: "memory.remembered", subject: "work", detail: { scope: "work", count: 1, from: "learn" } }), "kept what a Work session learned");
+  assert.equal(eventVerb({ action: "memory.remembered", subject: "work", detail: { scope: "work", from: "hub" } }), "kept a memory for later runs");
+});

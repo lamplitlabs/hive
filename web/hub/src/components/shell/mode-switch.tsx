@@ -22,7 +22,8 @@ export function useSwitchMode(): [Mode, (next: Mode) => void] {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
-  const sessionOpen = !!(params.get("id") || params.get("task") || params.get("job"));
+  // A Work project's page (?project=) is one mode's too, like an open session.
+  const sessionOpen = !!(params.get("id") || params.get("task") || params.get("job") || params.get("project"));
   const flip = useCallback(
     (next: Mode) => {
       if (next === mode) return;

@@ -86,6 +86,7 @@ const LABELS: Record<string, string> = {
   "goal.recheck_days": "Re-draft the goal every (days)",
   "goal.review_days": "Lead reads the goal every (days)",
   "owner.name": "Your name",
+  "owner.mode": "Open the console in",
   "owner.presence": "Here or away",
   "owner.computer_use": "Computer use",
   "owner.computer_use.allow": "Apps agents may use",
@@ -252,6 +253,7 @@ const LABELS: Record<string, string> = {
   "harness.output_limit": "Output kept per command (characters)",
   "voice.model": "Speech model the microphone transcribes with",
   "voice.language": "Language spoken into the microphone (auto = detect)",
+  "work.learn": "Keep what Work sessions learn",
 };
 
 const PREFIX = /^(compute\.(azure|aws|gcp|multipass)|compute|evolve|daemon|lead|owner|landing|push|git\.github_app|git|harness|provider|lane|baseline|board|inbox|plan|schedule|heartbeat|records|verify|dependencies|pipeline|review|voice)\./;
@@ -323,6 +325,8 @@ const HELP: Record<string, string> = {
   "plan.loop_per_day": "How many runs per day, for one project, may change Hive's own self-improvement code (research, voting, planning, experiments). This limit is never lifted, so the loop spends its time on real defects. 0 turns it off.",
   "board.stale_days": "How long a suggestion about files that no longer exist stays open.",
   "owner.name": "Used in the sidebar and on your posts. Leave it empty to be called 'you'.",
+  "owner.mode":
+    "What you see when you open the console at its start address. Where I left off: the mode this browser was last in, Code or Work. Code: always your projects and their Code sessions. Work: always your Work sessions, on every browser. The switch at the top still changes the view for one visit.",
   "owner.presence": "Each project's lead agent decides routine proposals and questions for you either way; only money, destructive acts, credentials, publication and protected decisions wait for you. When you are here, Hive asks before it adds a tool, a skill or a lead (the leads every project gets are seated without asking). When you are away, Hive adds the tools and skills a project needs on its own and tells you on the board, and no one asks you about lead seats.",
   "owner.computer_use": "Whether an agent in one of your sessions may see and control apps on this Mac with the mouse and keyboard. Off by default; with Ask, every action waits for your OK.",
   "owner.computer_use.allow": "The apps an agent may see and control, picked for each project. A project with no apps gets no computer use, and terminals, System Settings and password managers can never be picked.",
@@ -469,6 +473,8 @@ const HELP: Record<string, string> = {
     "The speech model behind the microphone button in sessions. It runs on this machine through ONNX Runtime, so no audio leaves it. The multilingual model understands 25+ languages and picks the one spoken; the English one is a little lighter. Either is about 2.5 GB, fetched once on the microphone's first use.",
   "voice.language":
     "What the multilingual model should expect to hear: auto detects it, or a tag like en-US, de-DE or ja-JP pins it. The English-only model ignores this.",
+  "work.learn":
+    "After a reply in a Work session, Hive asks the session's model whether the exchange taught something that will still matter in months: a lasting fact about you and how you like your work done, or about the Work project the session is in. It keeps at most two such lines, and the session shows what it remembered. Most replies add nothing. Off: a Work session remembers only what you or its agent write down.",
 };
 
 export function settingLabel(name: string): string {

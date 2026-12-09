@@ -21,7 +21,7 @@ use crate::hooks::{
     HOOK_BLOCK_EXIT, HOOK_OUTPUT_LIMIT, HOOK_PAYLOAD_LIMIT, Hook, HookEvent, HookSet, cut_bytes,
     hook_command, run_payload, tool_payload,
 };
-use crate::memory::{MEMORY_TOOL, Memory, MemoryAction, memory_paragraph, memory_tool};
+use crate::memory::{MEMORY_TOOL, Memory, MemoryAction, memory_paragraph};
 use crate::permissions::{self, Rule, Rules};
 use crate::picture::{self, PictureFile};
 use crate::repair::{RepairedCall, invalid_arguments_result, repair_call, repair_tool_arguments};
@@ -2093,8 +2093,11 @@ impl Agent {
         if self.offers_background() {
             out.push(process_tool());
         }
-        if self.offers_memory() {
-            out.push(memory_tool());
+        if self.offers_memory()
+            && let Some(memory) = &self.memory
+        {
+            // A Work session's tool names its own shelves.
+            out.push(memory.tool());
         }
         if self.offers_tasks() {
             out.push(task_tool(self.tasks.as_ref().map_or("", TaskDesk::project)));
@@ -4494,21 +4497,34 @@ impl Agent {
         });
         let start = Instant::now();
         let outcome = match &action {
+            // A Work session hears which of its shelves took the fact, in
+            // its own words; every other run hears what it always did.
             MemoryAction::Remember { scope, text } => memory.remember(*scope, text).map(|c| {
-                format!(
-                    "remembered for the {} ({} in {}); it reaches the prompt of later runs here",
-                    c.scope.as_str(),
-                    plural(c.count, "memory", "memories"),
-                    memory.shown_path(c.scope)
-                )
+                let kept = plural(c.count, "memory", "memories");
+                let file = memory.shown_path(c.scope);
+                if memory.is_work() {
+                    format!(
+                        "remembered for {} ({kept} in {file}); later sessions read it when they start",
+                        memory.whom(c.scope)
+                    )
+                } else {
+                    format!(
+                        "remembered for the {} ({kept} in {file}); it reaches the prompt of later runs here",
+                        c.scope.as_str()
+                    )
+                }
             }),
             MemoryAction::Forget { scope, text } => memory.forget(*scope, text).map(|c| {
-                format!(
-                    "forgotten from the {} ({} left in {})",
-                    c.scope.as_str(),
-                    plural(c.count, "memory", "memories"),
-                    memory.shown_path(c.scope)
-                )
+                let left = plural(c.count, "memory", "memories");
+                let file = memory.shown_path(c.scope);
+                if memory.is_work() {
+                    format!(
+                        "forgotten from what is kept for {} ({left} left in {file})",
+                        memory.whom(c.scope)
+                    )
+                } else {
+                    format!("forgotten from the {} ({left} left in {file})", c.scope.as_str())
+                }
             }),
             MemoryAction::List => Ok(memory.list()),
         };

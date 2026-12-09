@@ -38,6 +38,7 @@ import {
   type Conversation,
   type HarnessModelsResponse,
   type McpServersPayload,
+  type WorkProject,
 } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
@@ -107,12 +108,22 @@ function useWorkFolder(): [string, (folder: string) => void] {
 export function WorkBox({
   onCreated,
   busyElsewhere,
+  project,
 }: {
   onCreated: (c: Conversation) => void;
   busyElsewhere: number;
+  // The Work project the session starts in (its own page): the session
+  // reads the project's memory and works in the project's folder unless
+  // another one is picked here.
+  project?: WorkProject;
 }) {
   const [text, setText] = useState("");
-  const [folder, setFolder] = useWorkFolder();
+  // In a project the folder starts as the project's and a change holds for
+  // this box only; on its own the box remembers the last folder picked.
+  const [lastFolder, setLastFolder] = useWorkFolder();
+  const [picked, setPicked] = useState<string | null>(null);
+  const folder = project ? (picked ?? project.folder) : lastFolder;
+  const setFolder = project ? setPicked : setLastFolder;
   const [browsing, setBrowsing] = useState(false);
   const [model, setModel] = useState("");
   const [reasoning, setReasoning] = useState("");
@@ -139,12 +150,13 @@ export function WorkBox({
         text: t,
         mode: "work",
         ...(folder ? { folder } : {}),
+        ...(project ? { work_project: project.id } : {}),
         auto_approve: auto,
         lockdown,
         model,
         reasoning,
       });
-      invalidate((p) => p.startsWith("chat") || p.startsWith("work/files"));
+      invalidate((p) => p.startsWith("chat") || p.startsWith("work/"));
       onCreated(r.conversation);
     } catch (e) {
       // The hub says what is wrong with a folder (it is not there, it is a
@@ -175,7 +187,7 @@ export function WorkBox({
               void start();
             }
           }}
-          placeholder={WORK_PLACEHOLDER}
+          placeholder={project ? "What do you need done in " + project.name + "?" : WORK_PLACEHOLDER}
           className="min-h-32 resize-none rounded-2xl border-0 bg-transparent px-5 pt-4 pb-2 text-base shadow-none hover:border-0 focus-visible:ring-0 md:text-base dark:bg-transparent"
           autoFocus
           aria-label="What do you need done"

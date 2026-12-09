@@ -61,6 +61,11 @@ pub struct Conversation {
     /// it; empty when the conversation works in a folder of its own.
     #[serde(default)]
     pub folder: String,
+    /// The Work project (`work_projects.id`, WP-001) a `work` conversation
+    /// belongs to: its sessions share one memory and know of each other.
+    /// Empty for a session in no project and for every `code` one.
+    #[serde(default)]
+    pub work_project: String,
 }
 
 /// The kinds of work a conversation can be; the first is the default.
@@ -103,7 +108,7 @@ pub struct ConversationMessage {
     pub extra: Value,
 }
 
-const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown, mode, folder";
+const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown, mode, folder, work_project";
 const MESSAGE_COLS: &str = "conversation_id, n, at, role, content, extra";
 /// When a conversation last moved: its newest message, else its last change.
 const CHAT_MOVED: &str = "COALESCE(NULLIF(last_at, ''), updated_at)";
@@ -145,6 +150,7 @@ fn scan_chat(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         lockdown: lockdown != 0,
         mode: r.get(21)?,
         folder: r.get(22)?,
+        work_project: r.get(23)?,
     })
 }
 
@@ -253,10 +259,24 @@ impl Store {
                 c.project
             )));
         }
+        if !c.work_project.is_empty() {
+            if mode != "work" {
+                return Err(input_err(
+                    "only a work session belongs to a Work project; a code session has its project's worktree"
+                        .to_string(),
+                ));
+            }
+            if self.work_project(&c.work_project)?.is_none() {
+                return Err(input_err(format!(
+                    "No Work project {}; `GET /api/v1/work/projects` lists them",
+                    c.work_project
+                )));
+            }
+        }
         let now = self.now();
         let tx = self.begin()?;
         tx.execute(
-            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 c.id,
                 c.title,
@@ -280,7 +300,8 @@ impl Store {
                 c.title_owner as i64,
                 c.lockdown as i64,
                 mode,
-                c.folder
+                c.folder,
+                c.work_project
             ],
         )?;
         tx.commit()?;
@@ -421,6 +442,108 @@ impl Store {
         Ok(stmt
             .query_map(params![limit.max(1)], scan_chat)?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One page of the Work sessions that are not archived, whatever their
+    /// status or age (a Work session stays open for good, so there is no
+    /// "closed a week ago" to cut the list at): newest movement first,
+    /// strictly before the cursor `(at, id)` when one is given, an empty id
+    /// meaning everything that moved before `at`. Returns up to `limit + 1`
+    /// rows so the caller can tell there is more.
+    pub fn chat_list_work_page(
+        &self,
+        before: Option<(&str, &str)>,
+        limit: i64,
+    ) -> Result<Vec<Conversation>> {
+        let conn = self.conn()?;
+        let (at, id) = before.unwrap_or(("", ""));
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHAT_COLS} FROM conversations WHERE mode = 'work' AND status != 'archived' \
+             AND (?1 = '' OR {CHAT_MOVED} < ?1 OR ({CHAT_MOVED} = ?1 AND id < ?2)) \
+             ORDER BY {CHAT_MOVED} DESC, id DESC LIMIT ?3"
+        ))?;
+        Ok(stmt
+            .query_map(params![at, id, limit.max(1) + 1], scan_chat)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The sessions of one Work project the owner sees (top level, not
+    /// archived), newest movement first; at most `limit`.
+    pub fn chat_in_work_project(
+        &self,
+        work_project: &str,
+        limit: i64,
+    ) -> Result<Vec<Conversation>> {
+        if work_project.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHAT_COLS} FROM conversations WHERE work_project = ? AND parent = '' \
+             AND status != 'archived' ORDER BY {CHAT_MOVED} DESC, id DESC LIMIT ?"
+        ))?;
+        Ok(stmt
+            .query_map(params![work_project, limit.max(1)], scan_chat)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many Work sessions the owner put away: the archived ones at the
+    /// top level (a sub-session goes with the session that started it).
+    pub fn chat_count_work_archived(&self) -> Result<i64> {
+        let conn = self.conn()?;
+        Ok(conn.query_row(
+            "SELECT count(*) FROM conversations WHERE mode = 'work' AND parent = '' AND status = 'archived'",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Opens every top-level Work session that stands closed: a Work
+    /// session never closes (the owner comes back to it weeks or months
+    /// later), so the ones closed before that rule go idle again, their
+    /// closing note dropped. Returns how many were reopened; `updated_at`
+    /// stays, so nothing moves in the list.
+    pub fn chat_reopen_work(&self) -> Result<usize> {
+        let conn = self.conn()?;
+        Ok(conn.execute(
+            "UPDATE conversations SET status = 'idle', note = '' \
+             WHERE mode = 'work' AND parent = '' AND status = 'closed'",
+            [],
+        )?)
+    }
+
+    /// Moves a Work session into the Work project `work_project` (empty:
+    /// out of every project), its sub-sessions with it at every depth.
+    /// Returns how many rows moved, the session itself included.
+    pub fn chat_set_work_project(&self, id: &str, work_project: &str) -> Result<usize> {
+        let work_project = work_project.trim();
+        let row = self
+            .chat_get(id)?
+            .ok_or_else(|| input_err(format!("no conversation {id}")))?;
+        if !row.is_work() {
+            return Err(input_err(format!(
+                "session {id} works on a project's code; only a Work session belongs to a Work project"
+            )));
+        }
+        if !work_project.is_empty() && self.work_project(work_project)?.is_none() {
+            return Err(input_err(format!(
+                "No Work project {work_project}; `GET /api/v1/work/projects` lists them"
+            )));
+        }
+        let now = self.now();
+        let tx = self.begin()?;
+        let moved = tx.execute(
+            "WITH RECURSIVE family(id) AS (\
+               SELECT ?1 \
+               UNION \
+               SELECT c.id FROM conversations c JOIN family f ON c.parent = f.id\
+             ) \
+             UPDATE conversations SET work_project = ?2, updated_at = ?3 \
+             WHERE id IN (SELECT id FROM family) AND mode = 'work' AND work_project != ?2",
+            params![id, work_project, now],
+        )?;
+        tx.commit()?;
+        Ok(moved)
     }
 
     /// The sub-conversations of `parent`, oldest first; archived ones
@@ -650,6 +773,27 @@ impl Store {
         Ok(stmt
             .query_map(params![id, after], scan_message)?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How a conversation began and where it stands, in its own words:
+    /// the owner's first message and the agent's newest reply, each empty
+    /// when there is none.
+    pub fn chat_gist(&self, id: &str) -> Result<(String, String)> {
+        let conn = self.conn()?;
+        let one = |role: &str, order: &str| -> Result<String> {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT content FROM conversation_messages \
+                         WHERE conversation_id = ?1 AND role = ?2 ORDER BY n {order} LIMIT 1"
+                    ),
+                    params![id, role],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_default())
+        };
+        Ok((one("user", "ASC")?, one("assistant", "DESC")?))
     }
 
     /// Removes a conversation and its messages.
@@ -1105,7 +1249,7 @@ mod tests {
             .expect("message");
         // Give the table the shape a store made before `closed` has: no
         // `closed` in the CHECK, no `reasoning`, `parent`, `title_owner`,
-        // `lockdown`, `mode` or `folder` column.
+        // `lockdown`, `mode`, `folder` or `work_project` column.
         let narrow = crate::chat_ddl::CHAT_DDL[0]
             .replace("'closed',", "")
             .replace(
@@ -1113,7 +1257,7 @@ mod tests {
                 "",
             )
             .replace(
-                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree\n  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files\n  folder TEXT NOT NULL DEFAULT ''      -- work: the folder the owner picked; '' = a folder of the session's own\n",
+                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree\n  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files\n  folder TEXT NOT NULL DEFAULT '',     -- work: the folder the owner picked; '' = a folder of the session's own\n  work_project TEXT NOT NULL DEFAULT '' -- work: the Work project (work_projects.id) the session belongs to; '' = none\n",
                 "  note TEXT NOT NULL DEFAULT ''\n",
             )
             .replacen(
@@ -1127,6 +1271,7 @@ mod tests {
         assert!(!narrow.contains("lockdown"), "{narrow}");
         assert!(!narrow.contains(" mode TEXT"), "{narrow}");
         assert!(!narrow.contains(" folder TEXT"), "{narrow}");
+        assert!(!narrow.contains("work_project"), "{narrow}");
         {
             let conn = s.conn().unwrap();
             conn.pragma_update(None, "foreign_keys", 0).unwrap();
@@ -1157,6 +1302,8 @@ mod tests {
             assert!(crate::store::has_column(&conn, "conversations", "lockdown").unwrap());
             assert!(crate::store::has_column(&conn, "conversations", "mode").unwrap());
             assert!(crate::store::has_column(&conn, "conversations", "folder").unwrap());
+            assert!(crate::store::has_column(&conn, "conversations", "work_project").unwrap());
+            assert!(crate::store::table_present(&conn, "work_projects").unwrap());
             assert!(!crate::store::table_present(&conn, "conversations_widened").unwrap());
             let fk: i64 = conn
                 .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {

@@ -35,6 +35,42 @@ export function groupIcon(id: string): GroupIcon {
   return GROUP_ICON[id] ?? "SlidersHorizontal";
 }
 
+// The words of a choice setting's values, where the catalogue's own words
+// ("last", "code", "work") are not what a person would pick from. The page
+// may pass its own (SETTING_LABELS); these stand in when it passes none.
+const CHOICE_WORDS: Record<string, Record<string, string>> = {
+  // Which mode the console opens in from its start address (lib/mode.ts
+  // startMode): the one this browser was left in, or always one of the two.
+  "owner.mode": { last: "Where I left off", code: "Code", work: "Work" },
+};
+
+export function choiceWords(name: string): Record<string, string> | undefined {
+  return CHOICE_WORDS[name];
+}
+
+// The on/off switches of the Harness card, in the order it shows them:
+// what an agent may use while it works. `work.learn` (Hive keeps what Work
+// sessions learn) sits right after the memory switch it depends on.
+export const HARNESS_TOGGLES = ["harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.memory", "work.learn", "harness.tasks", "harness.teach"];
+
+// The settings among `names` that one of the lists carries, in the order of
+// `names`; an earlier list wins. The Harness card reads its own list first
+// (GET harness) and the whole catalogue (GET settings) for a setting the
+// harness list does not carry, so a row shows whichever of the two has it.
+export function settingsNamed<T extends { name: string }>(names: string[], ...lists: (T[] | null | undefined)[]): T[] {
+  const out: T[] = [];
+  for (const name of names) {
+    for (const list of lists) {
+      const s = list?.find((x) => x.name === name);
+      if (s) {
+        out.push(s);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 // The family badge of a model picker: the word people know the model by.
 export type ModelFamily = "Opus" | "Sonnet" | "Haiku" | "GPT" | "Gemini" | "Llama" | "Other";
 

@@ -280,8 +280,13 @@ export const SHOTS = [
     clip: (page) => region(page, ["main aside:has(#at-a-glance)"], { pad: 0, top: 48, bottom: 900 }),
   },
   // work-mode.md: Work's pages. The first keeps the sidebar open, for the Code | Work
-  // switch and Work's three pages under it; the others are cut to the page's column.
-  { name: "work-sessions", path: "/chat/", mode: "work", sidebar: "open", ready: '[data-testid="work-text"]', clip: (page) => region(page, ["body"], { pad: 0, top: 0, bottom: 640 }) },
+  // switch, Work's pages and the projects and sessions under them; the others are cut
+  // to the page's column.
+  { name: "work-sessions", path: "/chat/", mode: "work", sidebar: "open", ready: '[data-testid="work-side-session"]', clip: (page) => region(page, ["body"], { pad: 0, top: 0, bottom: 760 }) },
+  // A Work project's page, the sidebar open on its folder: what it is about, what it remembers, its sessions.
+  { name: "work-project", path: "/chat/?project=WP-001", mode: "work", sidebar: "open", ready: '[data-testid="work-page-session"]', clip: (page) => region(page, ["body"], { pad: 0, top: 0, bottom: 760 }) },
+  // What Work remembers: the memory every Work session reads and each project's own.
+  { name: "work-memory", path: "/memory/", mode: "work", ready: "main h1", clip: column() },
   // A Work session with its progress and its files beside it: what it made, changed and removed, and Put back.
   {
     name: "work-session",
