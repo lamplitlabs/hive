@@ -1,5 +1,7 @@
 //! Hive: the built-in agent harness: bash-tool loop, limits, deny rules, trajectories, sessions.
 
+pub mod access;
+pub mod access_command;
 pub mod agents;
 pub mod agents_command;
 pub mod artifacts;
@@ -50,6 +52,7 @@ pub use trim::*;
 pub fn register() {
     commands::register();
     chat_command::register();
+    access_command::register();
     report_command::register();
     *hive_board::AGENT_SPEC_CHECK
         .write()

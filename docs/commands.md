@@ -782,6 +782,22 @@ Usage: hive seed apply|status [--json] | export [--out PATH] [--json]
 
 ## Human - the maintainer's calls
 
+### access
+
+What a session's owner allowed its agent: run a 1Password program as itself, see the grant, end it.
+
+```text
+hive access  what a session's owner allowed its agent: run a 1Password program as itself, see the grant, end it
+
+Usage: hive access run -- PROGRAM [ARGS...]
+       hive access status [--id ID] [--json]
+       hive access end [--id ID]
+
+Flags:
+  -id string
+        status, end: the session (default: $HIVE_CONVERSATION, set in the shells a session's agent starts)
+```
+
 ### ask
 
 Ask a quick question about a project; the answer comes from the store, with its sources.

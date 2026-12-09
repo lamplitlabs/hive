@@ -244,6 +244,9 @@ import {
   markPosition,
   mustAskNote,
 } from "@/components/chat/computer-words";
+import { AccessCard } from "@/components/chat/access-card";
+import { readFromTop } from "@/lib/scroll";
+import { accessRow } from "@/components/chat/access-state";
 import { ReportLink } from "@/components/chat/job-evidence";
 import {
   hasReportPage,
@@ -309,7 +312,10 @@ function moodOf(c: Conversation, live?: ConversationLive | null): Mood {
   // whatever its agent is doing: the reviewer handed the pull request over
   // and nothing moves until the owner decides.
   if (pr && c.pr && PR_NEEDS_OWNER.has(c.pr.state)) return pr;
-  if (status === "waiting" && pending?.kind === "approval")
+  if (
+    status === "waiting" &&
+    (pending?.kind === "approval" || pending?.kind === "access")
+  )
     return {
       word: "Needs a yes",
       tone: "wait",
@@ -2576,10 +2582,12 @@ function ConversationBody({
           {waiting && live.pending ? (
             // A question is read from its top: with a picture per choice
             // it can be taller than this box, which then opens at the
-            // question and not at the last choice.
+            // question and not at the last choice. An access card too: on
+            // a phone its two answers are taller than the box, and what
+            // the agent asks for is its first line.
             <div
               key={live.pending.id}
-              ref={live.pending.kind === "question" ? followCard : undefined}
+              ref={readFromTop(live.pending.kind) ? followCard : undefined}
               className="min-w-0"
             >
               <PendingCard
@@ -3018,6 +3026,30 @@ function MessageRow({
     );
   }
   if (role === "approval") {
+    // An answered access card reads in words: what was handed over or
+    // opened, or the owner's "not now" with its reason, which is the
+    // owner's own sentence and so wraps rather than being cut short.
+    const access = accessRow(m.content, m.extra);
+    if (access)
+      return (
+        <li
+          className="enter flex min-w-0 items-start gap-2.5 px-1.5 text-[13px] text-muted-foreground"
+          data-access-row
+        >
+          {access.ok ? (
+            <ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0 text-ok" />
+          ) : (
+            <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-bad" />
+          )}
+          <span className="min-w-0 anywhere">
+            <span className="font-medium text-foreground">
+              {access.strong}
+            </span>
+            {access.rest}
+            {access.reason ? <span> - {access.reason}</span> : null}
+          </span>
+        </li>
+      );
     const decision = String(m.extra?.decision ?? "");
     const ok = decision === "allow" || decision === "always";
     return (
@@ -3332,6 +3364,19 @@ function PendingCard({
   if (pending.kind === "question")
     return (
       <QuestionCard id={id} pending={pending} busy={busy} act={act} />
+    );
+  // A folder macOS keeps from the agent, or 1Password: a card of its own,
+  // new for each card of each session, so nothing typed or said on one
+  // shows on the next.
+  if (pending.kind === "access")
+    return (
+      <AccessCard
+        key={id + ":" + pending.id}
+        id={id}
+        pending={pending}
+        busy={busy}
+        act={act}
+      />
     );
   // The computer tool (ADR-048): the action in plain words as the heading,
   // and the newest screenshot with a ring where a click or scroll would

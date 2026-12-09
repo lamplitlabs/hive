@@ -21,6 +21,7 @@ import { createMeasuresMock, emptyMeasures } from "./measures.mjs";
 import { createAutomationsMock } from "./automations.mjs";
 import { createTrackersMock } from "./trackers.mjs";
 import { REMOTE_REFUSAL, checkAllow, createComputerMock, remotePending } from "./computer.mjs";
+import { ACCESS_FILE_LIMIT, accessDecided, answerAccess, keptName, remoteAccess } from "./access.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { archivePage, archiveView } from "./evolution.mjs";
 import { chatList, pageMessages, pageThread, windowActivity } from "./feeds.mjs";
@@ -102,6 +103,10 @@ const state = {
   // The approval cards answered in this mock run (POST chat/<id>/approve),
   // by conversation id: the card that was answered and how.
   chatDecided: {},
+  // What this mock run remembers of a session's access card (POST
+  // chat/<id>/access and /upload), by conversation id: whether "Open macOS
+  // settings" was pressed, and the names of the files uploaded.
+  chatAccess: {},
   // The questions answered in this mock run (POST chat/<id>/answer), by
   // conversation id: the question that was answered and the pick.
   chatAnswered: {},
@@ -1751,6 +1756,29 @@ async function handle(req, res) {
     Object.assign(updateApply, { state: "installing", at: now(), actor: "human", from: base.running, latest: base.latest, error: "", restart: "", restartsAt: 0, endsAt: Date.now() + Number(process.env.MOCK_UPDATE_MS || 4000) });
     return send(res, 202, status());
   }
+  // A file uploaded into a session (crates/hive-hub/src/chat.rs chat_upload):
+  // the bytes are the body and the name is in the query. The mock keeps the
+  // name and drops the bytes; it answers with the name it kept the file
+  // under, numbered when that name was taken, as the hub does.
+  if (req.method === "POST" && segs[0] === "chat" && segs.length === 3 && segs[2] === "upload") {
+    const d = await chatFixture(segs[1]);
+    if (d === null)
+      return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
+    const name = (q.get("name") || "").trim();
+    if (!name)
+      return fail(res, 400, "Missing name", "The upload needs the file's name in the query string.", "Send POST /api/v1/chat/ID/upload?name=FILE with the bytes as the body.");
+    let size = 0;
+    for await (const c of req) size += c.length;
+    if (!size || size > ACCESS_FILE_LIMIT)
+      return fail(res, 413, "File too large or empty", "The body is " + size + " bytes; attachments go from 1 to " + ACCESS_FILE_LIMIT + " bytes.", "Attach a smaller file, or put it in the project and name its path.");
+    // MOCK_UPLOAD=fail: the disk refuses the copy, so a card can show it.
+    if (process.env.MOCK_UPLOAD === "fail")
+      return fail(res, 500, "The file was not kept", "The session's folder could not be written.", "Free some space on the disk and try again.");
+    const memo = (state.chatAccess[segs[1]] ??= { opened: false, uploads: [] });
+    const kept = keptName(memo.uploads, name);
+    memo.uploads.push(kept);
+    return send(res, 201, { attachment: { name: kept, size, path: (d.conversation?.cwd || "") + "/.hive/attachments/" + kept } });
+  }
   if (req.method === "POST") {
     let body;
     try {
@@ -1948,6 +1976,21 @@ async function handle(req, res) {
         return fail(res, 400, "Nothing to allow always", "This request has no rule to keep for the session.", "Allow it once, or deny it.");
       state.chatDecided[segs[1]] = { id: pending.id, tool: pending.tool, summary: pending.summary, decision: body.decision, reason: String(body.reason ?? "").trim(), at: now() };
       return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
+    }
+    // An access card answered (mock/access.mjs has the rules): { id,
+    // decision, files?, reason? }. "open" and a "check" that finds the place
+    // still refused leave the card where it is and say `opened` or
+    // `granted`; every other answer ends the turn here, as an approval does.
+    if (segs[0] === "chat" && segs.length === 3 && segs[2] === "access") {
+      const d = await chatFixture(segs[1]);
+      if (d === null)
+        return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
+      const pending = liveNow(segs[1], d.live)?.pending;
+      const memo = (state.chatAccess[segs[1]] ??= { opened: false, uploads: [] });
+      const r = answerAccess(pending, body, memo, { blocked: process.env.MOCK_ACCESS === "blocked", unopened: process.env.MOCK_ACCESS === "unopened" });
+      if (r.refuse) return fail(res, r.refuse.status, r.refuse.error, r.refuse.why, r.refuse.fix);
+      if (r.answered) state.chatDecided[segs[1]] = accessDecided(pending, r.answered, now());
+      return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) }, ...(r.keep ?? r.also ?? {}) });
     }
     // A question answered (crates/hive-hub/src/chat.rs): { text }, the pick
     // as the agent wrote the choice. Like an approval, the mock ends the
@@ -5331,7 +5374,7 @@ async function handle(req, res) {
                 at: decided.at,
                 role: "approval",
                 content: decided.summary,
-                extra: { tool: decided.tool, decision: decided.decision, ...(decided.reason ? { reason: decided.reason } : {}) },
+                extra: decided.row ?? { tool: decided.tool, decision: decided.decision, ...(decided.reason ? { reason: decided.reason } : {}) },
               },
             ]
           : answered && Array.isArray(d.messages)
@@ -5358,7 +5401,7 @@ function liveNow(id, live) {
   const answered = state.chatAnswered[id];
   if ((decided && out.pending?.id === decided.id) || (answered && out.pending?.id === answered.id))
     out = { ...out, status: "idle", pending: null, version: (out.version || 0) + 1 };
-  if (REMOTE && out.pending) out = { ...out, pending: remotePending(out.pending) };
+  if (REMOTE && out.pending) out = { ...out, pending: remoteAccess(remotePending(out.pending)) };
   return out;
 }
 

@@ -737,6 +737,14 @@ impl Handler {
         let Some(row) = self.chat_row(w, id) else {
             return;
         };
+        // Before the lock below: a press on an access card can ask macOS
+        // (a few seconds at worst), and every other write of the console
+        // must not wait behind that. The session's own lock makes the
+        // answer one step.
+        if action == "access" {
+            self.chat_access(w, r, chats, id, &payload);
+            return;
+        }
         let _lock = ADDITION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let result = match action {
             "message" | "steer" => {
@@ -888,6 +896,115 @@ impl Handler {
                 }
             }
             Err(e) => addition_failure(w, e),
+        }
+    }
+
+    /// `POST /api/v1/chat/ID/access` `{id, decision, files?, reason?}`: the
+    /// owner's press on the card an agent's access ask shows
+    /// (`hive_harness::access`). `files`, `allow` and `deny` answer the
+    /// card; `open` opens System Settings and `check` tries the path
+    /// again, and the card waits on unless it reads now. The answer
+    /// carries `opened` or `granted` when the press was one of those two.
+    ///
+    /// Answered on the Mac that runs Hive only: what is opened is that
+    /// Mac's folders and its 1Password.
+    fn chat_access(
+        &self,
+        w: &mut ResponseWriter,
+        r: &Request,
+        chats: &Manager,
+        id: &str,
+        payload: &JsonMap,
+    ) {
+        if r.via_front {
+            write_error(
+                w,
+                403,
+                "This is answered on the Mac that runs Hive".to_string(),
+                "It opens that Mac's files or its 1Password to an agent, so the team front does not answer it."
+                    .to_string(),
+                "Open the console on 127.0.0.1 on that Mac.".to_string(),
+            );
+            return;
+        }
+        let (decision, ok) = addition_string(w, payload, "decision", true);
+        if !ok {
+            return;
+        }
+        let (reason, ok) = addition_string(w, payload, "reason", false);
+        if !ok {
+            return;
+        }
+        let Some(card) = payload
+            .get("id")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+        else {
+            write_error(
+                w,
+                400,
+                "Invalid id".to_string(),
+                "id is the number of the access card the answer is for.".to_string(),
+                "Send the id of the card that is waiting.".to_string(),
+            );
+            return;
+        };
+        let files: Vec<String> = match payload.get("files") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(list)) if list.iter().all(Value::is_string) => list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            Some(_) => {
+                write_error(
+                    w,
+                    400,
+                    "Invalid files".to_string(),
+                    "files is a list of the names the uploads were kept under.".to_string(),
+                    "Upload each file with POST /api/v1/chat/ID/upload, then send the names it answered."
+                        .to_string(),
+                );
+                return;
+            }
+        };
+        match chats.access(id, card, decision.trim(), &files, &reason) {
+            Ok(outcome) => {
+                let Some(row) = self.chat_row(w, id) else {
+                    return;
+                };
+                let mut body = json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats, r.via_front)});
+                if let Some(granted) = outcome.granted {
+                    body["granted"] = Value::Bool(granted);
+                }
+                if let Some(opened) = outcome.opened {
+                    body["opened"] = Value::Bool(opened);
+                }
+                write_json(w, 200, body);
+            }
+            Err(e) => {
+                use hive_harness::conversation::{NO_ACCESS_CARD, STALE_ACCESS_CARD};
+                let said = e.to_string();
+                if said == NO_ACCESS_CARD {
+                    write_error(
+                        w,
+                        409,
+                        "No access card waits in this session".to_string(),
+                        "The agent is not asking for access now: the card was answered, or its turn was stopped."
+                            .to_string(),
+                        "Refresh the page.".to_string(),
+                    );
+                } else if said.starts_with(STALE_ACCESS_CARD) {
+                    write_error(
+                        w,
+                        409,
+                        "That card was already answered".to_string(),
+                        "Another card waits in this session now.".to_string(),
+                        "Refresh the page, read the card that shows, then answer it.".to_string(),
+                    );
+                } else {
+                    addition_failure(w, e);
+                }
+            }
         }
     }
 
@@ -1043,6 +1160,18 @@ fn live_json(live: &hive_harness::conversation::Live, via_front: bool) -> Value 
         card.insert("detail".to_string(), Value::String(String::new()));
         card.remove("image");
         card.remove("mark");
+        card.insert("local_only".to_string(), Value::Bool(true));
+    }
+    // An access card is answered on the Mac that runs Hive: the files to
+    // hand over and the switch to flip are that Mac's. Nothing is taken
+    // off the card: the session's steps name the same path.
+    if via_front
+        && matches!(
+            live.pending,
+            Some(hive_harness::conversation::Pending::Access { .. })
+        )
+        && let Some(Value::Object(card)) = v.get_mut("pending")
+    {
         card.insert("local_only".to_string(), Value::Bool(true));
     }
     v
@@ -1439,6 +1568,243 @@ mod tests {
         let manager = Manager::new(&store.home, store.clone()).with_provider("fake", "fake-1");
         *h.chats.lock().unwrap() = Some(Arc::new(manager));
         (h, guard)
+    }
+
+    /// A hub whose sessions run a scripted model and ask a stand-in for
+    /// macOS: `blocked` are the paths it keeps from Hive, `opened` the
+    /// panes of System Settings that were opened. No test opens the
+    /// owner's System Settings.
+    fn access_handler(
+        store: &hive_store::Store,
+        script: Value,
+        blocked: Arc<Mutex<Vec<std::path::PathBuf>>>,
+        opened: Arc<Mutex<Vec<String>>>,
+    ) -> (Handler, hive_testutil::SetenvGuard) {
+        hive_provider_fake::register();
+        let path = std::path::Path::new(&store.home).join("script.json");
+        std::fs::write(&path, json!({"replies": script}).to_string()).expect("script");
+        let guard = hive_testutil::setenv("HIVE_HARNESS_FAKE_SCRIPT", path.display().to_string());
+        let h = handler(store);
+        let tools = hive_harness::access::AccessTools {
+            offered: true,
+            home: "/Users/owner".to_string(),
+            program: "hive".to_string(),
+            probe: Arc::new(move |p: &std::path::Path| {
+                if blocked.lock().unwrap().iter().any(|b| b == p) {
+                    hive_harness::access::Probe::Blocked
+                } else {
+                    hive_harness::access::Probe::Readable
+                }
+            }),
+            open: Arc::new(move |url: &str| {
+                opened.lock().unwrap().push(url.to_string());
+                Ok(())
+            }),
+        };
+        let manager = Manager::new(&store.home, store.clone())
+            .with_provider("fake", "fake-1")
+            .with_access(tools);
+        *h.chats.lock().unwrap() = Some(Arc::new(manager));
+        (h, guard)
+    }
+
+    /// The card an agent's access ask shows, answered over HTTP the way
+    /// the console does: what does not fit is refused and the card waits,
+    /// opening and checking keep it, handing files over answers it.
+    #[test]
+    fn an_access_card_is_answered_over_http_press_by_press() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let blocked = Arc::new(Mutex::new(vec![std::path::PathBuf::from(
+            "/Users/owner/Downloads",
+        )]));
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let (h, _script) = access_handler(
+            &ts,
+            json!([
+                {"tool": "access", "args": {"what": "folder", "path": "~/Downloads", "why": "To find the invoice."}},
+                {"tool": "access", "args": {"what": "folder", "path": "~/Downloads", "why": "Once more."}},
+                {"content": "Checked it."}
+            ]),
+            blocked.clone(),
+            opened.clone(),
+        );
+        let (code, body, _) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"text": "check the invoice", "auto_approve": true}),
+        );
+        assert_eq!(code, 201);
+        let id = body["conversation"]["id"].as_str().unwrap().to_string();
+        let shown = wait_status(&h, &id, &["waiting"]);
+        let card = shown["live"]["pending"].clone();
+        assert_eq!(
+            card,
+            json!({
+                "kind": "access", "id": card["id"], "what": "folder", "path": "~/Downloads",
+                "label": "Downloads", "why": "To find the invoice.", "opens": "folder",
+                "program": "hive"
+            })
+        );
+        let n = card["id"].as_u64().unwrap();
+        let access = |body: Value| call(&h, "POST", &format!("/api/v1/chat/{id}/access"), body);
+        let waits = || {
+            let (_, body, _) = call(&h, "GET", &format!("/api/v1/chat/{id}"), Value::Null);
+            body["live"]["pending"].clone()
+        };
+
+        // Refused, and the card waits on.
+        let (code, body, _) = access(json!({"decision": "deny"}));
+        assert_eq!((code, body["error"].as_str()), (400, Some("Invalid id")));
+        let (code, body, _) = access(json!({"id": n, "decision": "files", "files": "a.pdf"}));
+        assert_eq!((code, body["error"].as_str()), (400, Some("Invalid files")));
+        let (code, body, _) = access(json!({"id": n, "decision": "files", "files": [1]}));
+        assert_eq!((code, body["error"].as_str()), (400, Some("Invalid files")));
+        let (code, body, raw) = access(json!({"id": n + 1, "decision": "deny"}));
+        assert_eq!(code, 409, "{raw}");
+        assert_eq!(body["error"], "That card was already answered");
+        let (code, body, raw) = access(json!({"id": n, "decision": "allow"}));
+        assert_eq!(code, 400, "{raw}");
+        assert_eq!(body["error"], "Invalid decision: \"allow\"");
+        assert_eq!(
+            body["why"],
+            "a folder card takes files, open, check or deny."
+        );
+        let (code, body, raw) =
+            access(json!({"id": n, "decision": "files", "files": ["nope.pdf"]}));
+        assert_eq!(code, 400, "{raw}");
+        assert!(
+            body["error"].as_str().unwrap().contains("no file named"),
+            "{raw}"
+        );
+        // An approval's route does not answer it either.
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/approve"),
+            json!({"decision": "allow"}),
+        );
+        assert_eq!(code, 409, "{raw}");
+        assert_eq!(waits(), card);
+        assert!(opened.lock().unwrap().is_empty());
+
+        // Open System Settings, check while the switch is still off: the
+        // card stays, and the answer says what happened.
+        let (code, body, raw) = access(json!({"id": n, "decision": "open"}));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["opened"], true);
+        assert_eq!(body.get("granted"), None);
+        assert_eq!(body["conversation"]["id"], id.as_str());
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec!["x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"]
+        );
+        let (code, body, raw) = access(json!({"id": n, "decision": "check"}));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["granted"], false);
+        assert_eq!(body.get("opened"), None);
+        assert_eq!(body["conversation"]["live"]["pending"], card);
+
+        // Hand a file over: uploaded first, then named.
+        let srv = crate::test_helpers_http::server(h.clone());
+        let saved: Value = crate::test_helpers::client()
+            .post(format!(
+                "{}/api/v1/chat/{id}/upload?name=invoice.pdf",
+                srv.url
+            ))
+            .body(b"%PDF-1.7".to_vec())
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        let name = saved["attachment"]["name"].as_str().unwrap().to_string();
+        let (code, body, raw) = access(json!({"id": n, "decision": "files", "files": [name]}));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body.get("granted"), None);
+        assert_eq!(body.get("opened"), None);
+
+        // The second ask: the owner flips the switch, and check answers it.
+        let second = loop {
+            let card = waits();
+            if card["id"].as_u64().is_some_and(|m| m != n) {
+                break card;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let m = second["id"].as_u64().unwrap();
+        let (code, body, _) = access(json!({"id": n, "decision": "deny"}));
+        assert_eq!(
+            (code, body["error"].as_str()),
+            (409, Some("That card was already answered"))
+        );
+        blocked.lock().unwrap().clear();
+        let (code, body, raw) = access(json!({"id": m.to_string(), "decision": "check"}));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["granted"], true);
+
+        let shown = wait_status(&h, &id, &["idle"]);
+        let rows: Vec<&Value> = shown["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "approval")
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0]["content"], "~/Downloads");
+        assert_eq!(
+            rows[0]["extra"],
+            json!({"tool": "access", "what": "folder", "decision": "allow", "how": "files", "files": 1, "reason": ""})
+        );
+        assert_eq!(rows[1]["extra"]["how"], "folder");
+
+        // Nothing waits now, and a session that is not there is not found.
+        let (code, body, _) = access(json!({"id": m, "decision": "deny"}));
+        assert_eq!(code, 409);
+        assert_eq!(body["error"], "No access card waits in this session");
+        let (code, _, _) = call(
+            &h,
+            "POST",
+            "/api/v1/chat/chat-none/access",
+            json!({"id": 1, "decision": "deny"}),
+        );
+        assert_eq!(code, 404);
+    }
+
+    /// Through the team front an access card is whole (the session's steps
+    /// name the same path) and marked as answered on the owner's Mac; at
+    /// that Mac it carries no such mark.
+    #[test]
+    fn the_front_sees_an_access_card_marked_as_the_macs_to_answer() {
+        let live = hive_harness::conversation::Live {
+            status: "waiting".into(),
+            pending: Some(hive_harness::conversation::Pending::Access {
+                id: 4,
+                what: hive_harness::access::What::Folder,
+                path: "~/Downloads".into(),
+                label: "Downloads".into(),
+                why: "To find the invoice.".into(),
+                opens: Some(hive_harness::access::Opens::Folder),
+                program: "hive".into(),
+                full: std::path::PathBuf::from("/Users/owner/Downloads"),
+            }),
+            ..hive_harness::conversation::Live::default()
+        };
+        let at_the_mac = live_json(&live, false);
+        assert_eq!(at_the_mac["pending"].get("local_only"), None);
+        assert_eq!(at_the_mac["pending"]["path"], "~/Downloads");
+        let remote = live_json(&live, true);
+        assert_eq!(remote["pending"]["local_only"], true);
+        assert_eq!(remote["pending"]["kind"], "access");
+        assert_eq!(remote["pending"]["label"], "Downloads");
+        assert_eq!(remote["pending"]["why"], "To find the invoice.");
+        // The path in full is never sent, to either.
+        for v in [&at_the_mac, &remote] {
+            assert!(!v.to_string().contains("/Users/owner"), "{v}");
+            assert_eq!(v["pending"].get("full"), None);
+        }
+        // It is not one of the cards an approval's route guards.
+        assert!(!owners_card(&live.pending));
     }
 
     fn call(h: &Handler, method: &str, path: &str, body: Value) -> (u16, JsonMap, String) {

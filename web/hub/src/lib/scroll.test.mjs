@@ -159,3 +159,11 @@ test("a waiting card taller than the box is shown from its top; one that fits le
   // and at the end it follows again.
   assert.equal(followAfterCardScroll(276, at(900)), true);
 });
+
+test("a question and an ask for access are read from their top; an approval is not", async () => {
+  const { readFromTop } = await import("./scroll.ts");
+  assert.equal(readFromTop("question"), true);
+  assert.equal(readFromTop("access"), true, "on a phone its two answers are taller than the box");
+  assert.equal(readFromTop("approval"), false);
+  assert.equal(readFromTop(undefined), false);
+});

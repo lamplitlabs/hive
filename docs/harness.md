@@ -65,6 +65,7 @@ as its working directory, and the deny rules match the text of the command
 | `web_search` | a web search, numbered results with title, address and snippet (**Web search**, below) |
 | `subagent` | a bounded helper run on a self-contained sub-task, its report back as the observation (**Helpers**, below) |
 | `chat` | in a hub session only: `start` a sub-session with a title and a brief, `send` it a message (into its running turn, before its next step), `read` its state, last steps and last messages, `stop` it with its background processes (**Sub-sessions** under **Sessions** in [The owner's path](console.md#the-console-for-the-owner)) |
+| `access` | in a hub session on macOS only (not a Work session): asks the owner for what macOS keeps from everything Hive starts. `what: folder` with the `path` that answered `Operation not permitted` (absolute or `~/...`), or `what: 1password`; `why` is the line the owner reads on the card. It waits for the owner - **Auto** does not answer it - and a no is final ([security.md](security.md#what-macos-keeps-from-an-agent)) |
 
 A reply may carry **several calls**, and every one gets its own
 observation, so a model reads three files in one turn instead of three.

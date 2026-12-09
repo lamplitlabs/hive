@@ -2060,7 +2060,48 @@ export interface ChatPendingApproval {
   // the card shows the summary and no buttons.
   local_only?: boolean;
 }
-export type ChatPending = ChatPendingQuestion | ChatPendingApproval;
+// The agent asks for a place macOS keeps from it, or for 1Password
+// (components/chat/access-card.tsx draws it, access-state.ts has its words).
+// Never answered by the session's Auto switch.
+export interface ChatPendingAccess {
+  kind: "access";
+  id: number;
+  what: "folder" | "1password";
+  /** Folder asks only: the path as the owner reads it, home shown as `~`. */
+  path?: string;
+  /** What the owner knows it as: Downloads, Desktop, a file's or folder's name, "1Password". */
+  label: string;
+  /** The agent's reason, one line. */
+  why: string;
+  /**
+   * Folder asks only. `folder`: the folder's own switch in macOS opens it
+   * (Desktop, Documents, Downloads). `disk`: Full Disk Access does.
+   */
+  opens?: "folder" | "disk";
+  /**
+   * Folder asks only: the program that switch is for, as System Settings
+   * lists it (`hive`, or a terminal's name when Hive was started from one).
+   */
+  program?: string;
+  /** Seen through the team's address: no buttons, answered on the Mac that runs Hive. */
+  local_only?: boolean;
+}
+export type ChatAccessDecision = "files" | "open" | "check" | "allow" | "deny";
+export interface ChatAccessAnswer {
+  conversation: Conversation;
+  /** After `check`: whether the place can be read now. False leaves the card. */
+  granted?: boolean;
+  /**
+   * After `open`: whether System Settings opened at the switch. False when
+   * it could not be started; the card then says where the switch is. The
+   * card stays either way.
+   */
+  opened?: boolean;
+}
+export type ChatPending =
+  | ChatPendingQuestion
+  | ChatPendingApproval
+  | ChatPendingAccess;
 
 export interface ConversationLive {
   status: ConversationStatus | string;
@@ -5190,6 +5231,22 @@ export const writes = {
       "chat/" + enc(id) + "/approve",
       reason ? { id: pending, decision, reason } : { id: pending, decision },
     ),
+  // An access card answered. `pending` is the card's id, as for chatApprove.
+  // `files` names what chatUpload just kept (decision "files"); `reason` is
+  // read by the agent (decision "deny"). "open" and "check" can leave the
+  // card where it is: the answer says `opened` or `granted`.
+  chatAccess: (
+    id: string,
+    pending: number,
+    decision: ChatAccessDecision,
+    extra: { files?: string[]; reason?: string } = {},
+  ) =>
+    post<ChatAccessAnswer>("chat/" + enc(id) + "/access", {
+      id: pending,
+      decision,
+      ...(extra.files?.length ? { files: extra.files } : {}),
+      ...(extra.reason ? { reason: extra.reason } : {}),
+    }),
   chatCancel: (id: string) =>
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/cancel", {}),
   chatClose: (id: string) =>

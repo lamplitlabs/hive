@@ -735,6 +735,52 @@ refuse a path outside the folder. Pick the folder the work needs, not one
 above it, and use Lockdown for a folder whose files came from someone
 else.
 
+### What macOS keeps from an agent
+
+macOS ties a privacy decision to the program it holds responsible for a
+process, and for everything an agent's shell starts that is the program
+that runs Hive. Measured on macOS 27 on 2026-12-09 from an agent's shell in
+a session, with Hive running as its own service: macOS's log names `hive`
+as the program it judged, `ls ~/Downloads` answers
+`Operation not permitted`, and 1Password's command line finds no account,
+because the 1Password app's own files are kept the same way. macOS does not
+ask again once a no is on file; only your switch in System Settings opens
+the place.
+
+A session's agent asks for either through the `access` tool, and you answer
+on a card in the session ([console.md](console.md#sessions)):
+
+- **A folder.** You hand over the files you pick - the console uploads them
+  into the session and the agent gets copies; Hive reads nothing else of
+  the folder - or you switch the folder on for `hive` in System Settings,
+  which opens it in place and to **every** session until you switch it off
+  there, or you say no. A path that reads already, is not there, or is kept
+  by something other than that switch gets no card.
+- **1Password.** Your yes lets that one session run `hive access run --
+  PROGRAM ARGS`, which starts a program so that macOS judges the program
+  itself and not `hive`. It starts only a program whose signature macOS's
+  `codesign` finds to be 1Password's (team `2BUA8C4S2C` under Apple's root),
+  and only in a session with your yes; `hive access status` shows it and
+  `hive access end` takes it back. The yes ends when the session is
+  finished, archived or put in Lockdown. It is not for one item: once
+  1Password itself has said yes, `op` reads any item its account holds.
+
+The card is answered on the Mac that runs Hive: the route refuses a request
+that came through the team's address, and **Auto** never answers it. A Work
+session has no `access` tool; it reaches files through the folder you
+picked for it.
+
+What this is and is not: it is how an agent that does as it is told asks,
+and how you see and decide. It is not a wall. Outside Lockdown an agent's
+shell runs as your user, so a program there can start another program
+disclaimed without Hive, can write the store row that records your yes, and
+can answer the card itself through the console on 127.0.0.1, which has no
+login.
+What stands between such a program and a 1Password item is whatever
+1Password itself asks you (its own unlock and its own prompt for the
+command line); what stands between it and Downloads is macOS's switch,
+which you alone turn.
+
 ## What is not built
 
 - **A hosted service.** Nobody runs a brain for you, and none is planned
