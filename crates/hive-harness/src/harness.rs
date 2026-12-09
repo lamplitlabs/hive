@@ -308,6 +308,10 @@ pub use crate::instructions::{
 pub const DEFAULT_DENY: &[&str] = &[
     r"(?i)(^|[;&|]\s*)git\s+push\b",
     r"(?i)(^|[;&|]\s*)git\s+remote\s+(add|set-url|remove)\b",
+    // A tag is a release mark the owner publishes: creating one (a name, or
+    // -a/-s/-u/-m/-f/-F) or deleting one (-d) is refused; listing (`git tag`,
+    // `-l`, `--list`, `-n`, `--contains`, `--sort`) still runs.
+    r"(?i)(^|[;&|]\s*)git\s+tag\s+([^-\s;&|)<>]|-[a-z]*[adfsumF]|--(annotate|delete|force|sign|local-user|message|file|create-reflog)\b)",
     r"(?i)(^|[;&|]\s*)gh\s+",
     // Credential paths: the hive home's private directory under any spelling
     // (`~/.hive/private`, `/Users/x/.hive/private`, `$HIVE_HOME/private`,
@@ -8110,8 +8114,9 @@ pub fn deny_description(pattern: &str) -> String {
     match pattern {
         p if p == DEFAULT_DENY[0] => "git push is disabled".into(),
         p if p == DEFAULT_DENY[1] => "git remote add/set-url/remove is disabled".into(),
-        p if p == DEFAULT_DENY[2] => "gh commands are disabled".into(),
-        p if p == DEFAULT_DENY[3] => "credential and private paths are disabled".into(),
+        p if p == DEFAULT_DENY[2] => "git tag create/delete is disabled".into(),
+        p if p == DEFAULT_DENY[3] => "gh commands are disabled".into(),
+        p if p == DEFAULT_DENY[4] => "credential and private paths are disabled".into(),
         _ => pattern.to_string(),
     }
 }
@@ -11298,8 +11303,48 @@ mod tests {
     }
 
     #[test]
+    fn tag_rule_refuses_making_and_deleting_a_tag_but_not_listing() {
+        let rule = Regex::new(DEFAULT_DENY[2]).unwrap();
+        assert_eq!(
+            deny_description(DEFAULT_DENY[2]),
+            "git tag create/delete is disabled"
+        );
+        for denied in [
+            "git tag v4",
+            "git tag v4 HEAD~1",
+            "git tag -a v4 -m 'release'",
+            "git tag -s v4",
+            "git tag -f v4",
+            "git tag -d v4",
+            "git tag --delete v4",
+            "git tag --annotate v4",
+            "git tag -am 'release' v4",
+            "cd clone && git tag v4 && git log -1",
+            "GIT tag v4",
+        ] {
+            assert!(rule.is_match(denied), "should refuse: {denied}");
+        }
+        for allowed in [
+            "git tag",
+            "git tag -l",
+            "git tag -l 'v*'",
+            "git tag --list",
+            "git tag -n",
+            "git tag --contains HEAD",
+            "git tag --sort=-creatordate",
+            "git tag | head",
+            "git tag && git log -1",
+            "cd /private/tmp/mh/clone && git tag -l && git log --oneline -3",
+            "git log --tags",
+            "git describe --tags",
+        ] {
+            assert!(!rule.is_match(allowed), "should allow: {allowed}");
+        }
+    }
+
+    #[test]
     fn credential_rule_covers_every_hive_home_but_not_the_macos_private_root() {
-        let rule = Regex::new(DEFAULT_DENY[3]).unwrap();
+        let rule = Regex::new(DEFAULT_DENY[4]).unwrap();
         for denied in [
             "cat ~/.hive/private/providers/github",
             "ls ~/.hive/private",
