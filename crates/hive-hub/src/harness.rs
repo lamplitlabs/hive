@@ -486,8 +486,12 @@ impl Handler {
         let title_map = titles.as_object().cloned().unwrap_or_default();
         let mut out_rows = Vec::new();
         for mut session in sessions.clone() {
+            // A submission is free text (German, emoji, a quoted
+            // transcript): cut it where a character ends, or a multi-byte
+            // character across byte 2000 panics the request.
             if session.submission.len() > 2000 {
-                session.submission.truncate(2000);
+                let cut = session.submission.floor_char_boundary(2000);
+                session.submission.truncate(cut);
             }
             out_rows.push(HarnessSessionRow {
                 job_title: title_map
@@ -1902,6 +1906,33 @@ mod tests {
         );
         assert_eq!(status, 404, "{raw}");
         assert_eq!(result["error"], "not found");
+    }
+
+    /// A submission whose 2000th byte falls inside a multi-byte character
+    /// (a German summary, an emoji) is cut before that character, not a
+    /// panic that drops the whole session list.
+    #[test]
+    fn addition_harness_sessions_cuts_a_submission_between_characters() {
+        let _serial = crate::test_helpers::serial();
+        let s = harness_store();
+        let submission = format!("{}ü{}", "x".repeat(1999), "ä".repeat(200));
+        s.begin_harness_session(hive_store::HarnessSession {
+            id: "HS-umlaut".into(),
+            project: "demo".into(),
+            submission: submission.clone(),
+            ..hive_store::HarnessSession::default()
+        })
+        .unwrap();
+        let (status, result, raw) = crate::test_helpers_http::request(
+            crate::test_helpers_http::handler(&s),
+            "GET",
+            "/api/v1/harness/sessions?project=demo",
+            "",
+            &[],
+        );
+        assert_eq!(status, 200, "{raw}");
+        let shown = result["sessions"][0]["submission"].as_str().unwrap();
+        assert_eq!(shown, "x".repeat(1999), "cut before the ü");
     }
 
     #[test]
