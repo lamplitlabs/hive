@@ -90,8 +90,13 @@ pub const RESTART_NOTE: &str = "Hive restarted during the last turn";
 const CUT_RUNNING_LINE: &str = "Hive restarted while the agent was working on this, so the turn stopped here. What it did until then is above and the workspace keeps those changes; send a message to carry on - \"continue\" is enough.";
 /// What the transcript says where a restart cut a turn parked on the owner.
 const CUT_WAITING_LINE: &str = "Hive restarted while the agent waited for you, so the turn stopped here. Send your answer as a message and it carries on.";
-/// What the transcript says where a shutdown stopped the turn itself.
-const STOPPED_TO_RESTART_LINE: &str = "Hive stopped this turn to restart. What it did until then is above and the workspace keeps those changes; send a message to carry on - \"continue\" is enough.";
+/// What the transcript says where a shutdown stopped the turn itself. The
+/// hub carries such a turn on by itself when it is back
+/// ([`Manager::carry_on_restarted`]), so it does not ask the owner to type.
+const STOPPED_TO_RESTART_LINE: &str = "Hive stopped this turn to restart. What it did until then is above and the workspace keeps those changes; when Hive is back it carries the turn on by itself, and if it cannot, a message from you does.";
+/// How every wording of [`STOPPED_TO_RESTART_LINE`] begins: a hub updated
+/// to a new wording still knows the note the hub before it wrote.
+const STOPPED_TO_RESTART_HEAD: &str = "Hive stopped this turn to restart.";
 /// The note the hub leaves when it carries a turn it stopped to restart
 /// on by itself ([`Manager::carry_on_restarted`]).
 pub const CARRIED_ON_LINE: &str =
@@ -148,7 +153,7 @@ fn kept_open_line(why: &str, at_work: &[(Row, &str)]) -> String {
 fn stopped_to_restart(messages: &[hive_store::ConversationMessage]) -> Option<Vec<Queued>> {
     let at = messages
         .iter()
-        .rposition(|m| m.role == "note" && m.content == STOPPED_TO_RESTART_LINE)?;
+        .rposition(|m| m.role == "note" && m.content.starts_with(STOPPED_TO_RESTART_HEAD))?;
     let rest = &messages[at + 1..];
     let unsent = |m: &hive_store::ConversationMessage| {
         m.role == "note" && m.extra.get("unsent").and_then(Value::as_bool) == Some(true)
@@ -10775,6 +10780,18 @@ done
             stopped_to_restart(std::slice::from_ref(&stop)).map(|w| w.len()),
             Some(0)
         );
+        // The note an older hub wrote before the update still carries on.
+        let older = msg(
+            1,
+            "note",
+            "Hive stopped this turn to restart. What it did until then is above and the workspace keeps those changes; send a message to carry on.",
+            json!({}),
+        );
+        assert_eq!(
+            stopped_to_restart(std::slice::from_ref(&older)).map(|w| w.len()),
+            Some(0)
+        );
+        assert!(!STOPPED_TO_RESTART_LINE.contains("continue"));
         // The parent's steering that waited: passed on as the agent would have read it.
         let row = msg(2, "note", "continue", json!({"from": "chat-p"}));
         let unsent = msg(
