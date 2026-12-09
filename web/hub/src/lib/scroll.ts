@@ -99,6 +99,14 @@ export function followAfterScroll(
 // much of the box stays free above the card, clear of the fade at its edge.
 export const PIN_MARGIN = 24;
 
+// The waiting cards that are read from their top: a question, and an ask for
+// access, whose two answers stack taller than a phone's box while what the
+// agent asks for is the card's first line. An approval is short and is
+// answered at its foot, so it leaves the box at its end.
+export function readFromTop(kind: string | undefined): boolean {
+  return kind === "question" || kind === "access";
+}
+
 // Where a followed box is pinned: at its end - or, when the newest thing is
 // such a card (`cardTop` is its offset inside the box's content) and the
 // card does not fit, at the card's top. A card that fits leaves the end.

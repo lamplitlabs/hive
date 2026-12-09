@@ -344,7 +344,7 @@ fn parse_caller(output: &str) -> Option<Caller> {
 /// An app's name for a program inside one (`Terminal` for
 /// `/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal`),
 /// else the program's file name.
-fn program_name(program: &str) -> String {
+pub fn program_name(program: &str) -> String {
     let path = Path::new(program);
     let app = path.ancestors().find(|p| {
         p.extension().is_some_and(|e| e == "app")

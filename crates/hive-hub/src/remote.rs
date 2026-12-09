@@ -862,6 +862,52 @@ mod tests {
         assert_eq!(resp.status().as_u16(), 403);
     }
 
+    /// An access card opens the owner's Mac (its files, its 1Password) to
+    /// an agent: through the front its route answers 403, also to the
+    /// owner's own passkey, before it looks at what was sent.
+    #[test]
+    fn an_access_card_does_not_answer_the_front() {
+        let _serial = crate::test_helpers::serial();
+        let (s, srv) = open_hub("owner");
+        let id = "chat-20261130T000000-abcdef";
+        s.chat_create(&hive_store::Conversation {
+            id: id.into(),
+            title: "invoice".into(),
+            status: "waiting".into(),
+            created_by: "owner".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let path = format!("/api/v1/chat/{id}/access");
+        for (count, body) in [
+            r#"{"id":1,"decision":"allow"}"#,
+            r#"{"id":1,"decision":"open"}"#,
+            r#"{"decision":"nonsense"}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let n = nonce(&srv);
+            let (status, answer) = write(
+                &srv,
+                &path,
+                body,
+                Some((&ALICE, "alice-key", &n, count as u32 + 1)),
+            );
+            assert_eq!(status, 403, "{body}: {answer}");
+            assert!(
+                answer.to_string().contains("the Mac that runs Hive"),
+                "{body}: {answer}"
+            );
+        }
+        assert!(
+            !s.meta(&hive_harness::access::onepassword_key(id))
+                .unwrap()
+                .1,
+            "a request through the front allowed 1Password"
+        );
+    }
+
     #[test]
     fn the_front_is_closed_until_the_owner_sets_allow_remote() {
         let _serial = crate::test_helpers::serial();

@@ -104,6 +104,21 @@ test("conversations: a question or an approval waits, a finished turn or close i
   assert.equal(items[3].body, "Title d: Shipped the fix");
   assert.equal(items[3].href, "/chat/?id=d");
   assert.equal(items[3].chat, "d");
+  // A card that asks for a folder or for 1Password names it and the reason.
+  const asks = notifyItems({
+    chat: {
+      tasks: [],
+      conversations: [
+        conv("k", { status: "waiting", live: { status: "waiting", pending: { kind: "access", id: 5, what: "folder", path: "~/Downloads", label: "Downloads", why: "To find the invoice.", opens: "folder" }, queued: [] } }),
+        conv("l", { status: "waiting", live: { status: "waiting", pending: { kind: "access", id: 6, what: "1password", label: "1Password", why: "" }, queued: [] } }),
+      ],
+    },
+  });
+  assert.deepEqual(asks.map((i) => i.id), ["chat-ask:k:access:5", "chat-ask:l:access:6"]);
+  assert.equal(asks[0].title, "An agent asks for access");
+  assert.equal(asks[0].body, "Title k: Downloads: To find the invoice.");
+  assert.equal(asks[0].group, "waits");
+  assert.equal(asks[1].body, "Title l: 1Password");
 });
 
 test("the first look at a source takes its backlog in silently; the next look tells what is new, once", () => {

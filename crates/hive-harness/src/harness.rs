@@ -845,6 +845,9 @@ pub struct Agent {
     /// Whether the `chat` tool is offered: the [`Ui`] can start
     /// sub-conversations (the hub's).
     chat_tool: bool,
+    /// Whether the `access` tool is offered: the [`Ui`] can show the owner
+    /// a card and take their answer (the hub's, on macOS).
+    access_tool: bool,
     /// Where the text of a reply goes as it streams in, when the provider
     /// streams; the Assistant step still carries the whole text.
     stream: Option<Box<dyn StreamSink>>,
@@ -944,6 +947,15 @@ pub trait Ui: Send {
     fn chat(&mut self, _request: &ChatRequest) -> Option<ChatReply> {
         None
     }
+    /// The model asks the owner for access macOS keeps from it (`access`
+    /// tool): a folder, or 1Password. `Ok` is what it got and how to use
+    /// it, `Err` why it got nothing; None where nobody can be asked.
+    fn access(
+        &mut self,
+        _request: &crate::access::AccessRequest,
+    ) -> Option<crate::access::AccessReply> {
+        None
+    }
     /// The model hands a background process over (`process notify`): the
     /// conversation keeps it running past the end of this turn and wakes
     /// the agent with a note when it ends. `Ok` is what the model reads
@@ -1038,6 +1050,9 @@ pub const FINISH_TOOL: &str = "finish";
 /// The name of the tool a hub conversation offers for starting, steering
 /// and reading its sub-conversations ([`Ui::chat`]).
 pub const CHAT_TOOL: &str = "chat";
+/// The name of the tool a hub conversation offers for asking the owner for
+/// a folder macOS keeps from the agent, or for 1Password ([`Ui::access`]).
+pub const ACCESS_TOOL: &str = "access";
 
 /// The status an interactive session ends with.
 pub const EXIT_ENDED: &str = "ended";
@@ -1249,6 +1264,23 @@ pub fn chat_tool() -> Tool {
                 "id": {"type": "string", "description": "send, read, stop: the sub-session's id, as `start` returned it"}
             },
             "required": ["action"]
+        }),
+    }
+}
+
+/// The `access` tool ([`crate::access`]).
+pub fn access_tool() -> Tool {
+    Tool {
+        name: ACCESS_TOOL.into(),
+        description: "Ask the owner for access that macOS keeps from you, instead of telling them to copy things over by hand. macOS judges Hive for everything your shell opens, so some places answer `Operation not permitted` whatever you run. what folder: a file or folder that was refused that way; give its path (absolute, or starting with ~/). The owner then hands over the files they pick (you get copies and their paths; the rest of the folder stays closed), or opens the folder to Hive in macOS (you can then read it in place), or says no. what 1password: 1Password's command line finds no account or cannot reach the app, because macOS keeps the 1Password app's files from programs Hive starts. Once the owner allows it for this session, start 1Password's own programs as `hive access run -- op ...` in bash: they then run as themselves, and 1Password may ask the owner on screen before it opens. Give why: one line, read by the owner on the card, saying what you need it for. Call it after a refusal happened, not ahead of one. It waits for the owner; the session's Auto switch does not answer it. A no is final: do not reach for the same thing another way.".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "what": {"type": "string", "enum": ["folder", "1password"], "description": "folder: a file or folder macOS refused; 1password: 1Password's own programs"},
+                "path": {"type": "string", "description": "folder: the file or folder that was refused, absolute or starting with ~/"},
+                "why": {"type": "string", "description": "What you need it for, in one line the owner reads on the card"}
+            },
+            "required": ["what", "why"]
         }),
     }
 }
@@ -1562,6 +1594,7 @@ pub fn new_shared(
         ui: None,
         finish_tool: false,
         chat_tool: false,
+        access_tool: false,
         stream: None,
         state: LoopState::default(),
         ended: false,
@@ -1824,6 +1857,12 @@ impl Agent {
         self.chat_tool = on;
     }
 
+    /// Offers the `access` tool: the [`Ui`] asks the owner for a folder
+    /// macOS keeps from the agent, or for 1Password ([`crate::access`]).
+    pub fn offer_access(&mut self, on: bool) {
+        self.access_tool = on;
+    }
+
     /// Sends the text of each reply to `f` as it streams in from a
     /// provider that streams; the Assistant step still carries it whole.
     /// When the stream breaks part way the reply is asked for again (up
@@ -2024,6 +2063,13 @@ impl Agent {
         self.chat_tool && self.offers_question()
     }
 
+    /// Not in a lockdown: there the agent works with everything outside
+    /// its worktree closed, and asking the owner to open some of it is the
+    /// opposite of what they switched on.
+    fn offers_access(&self) -> bool {
+        self.access_tool && self.offers_question() && !self.locked_down()
+    }
+
     /// Whether `bash` takes `background: true` and `process` is offered:
     /// the environment must be able to keep a process running, and a
     /// read-only run runs its commands to completion only (a change a
@@ -2074,6 +2120,9 @@ impl Agent {
         }
         if self.offers_chat() {
             out.push(chat_tool());
+        }
+        if self.offers_access() {
+            out.push(access_tool());
         }
         if !self.locked_down() {
             out.extend(self.mcp.advertised());
@@ -2127,6 +2176,9 @@ impl Agent {
         }
         if self.offers_chat() {
             out.push(CHAT_TOOL.to_string());
+        }
+        if self.offers_access() {
+            out.push(ACCESS_TOOL.to_string());
         }
         if self.locked_down() {
             // No MCP in a lockdown: the servers are processes and sockets
@@ -3700,6 +3752,7 @@ impl Agent {
             QUESTION_TOOL if self.offers_question() => self.run_question_tool(&call.arguments),
             FINISH_TOOL if self.offers_finish() => self.run_finish_tool(&call.arguments),
             CHAT_TOOL if self.offers_chat() => self.run_chat_tool(&call.arguments),
+            ACCESS_TOOL if self.offers_access() => self.run_access_tool(&call.arguments),
             MCP_SEARCH_TOOL if self.mcp.deferred() => {
                 let query = serde_json::from_str::<Value>(&call.arguments)
                     .ok()
@@ -3958,6 +4011,78 @@ impl Agent {
             },
         };
         self.emit_observation(&format!("{CHAT_TOOL} tool"), &obs);
+        ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
+    /// The `access` tool: the arguments are checked here, the asking and
+    /// the waiting are the [`Ui`]'s.
+    fn run_access_tool(&mut self, arguments: &str) -> ToolOutcome {
+        let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+        let field = |name: &str| -> String {
+            args.get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let Some(what) = crate::access::What::parse(&field("what")) else {
+            return self.tool_error(
+                "access: `what` must be folder or 1password (a JSON object with a string what)"
+                    .to_string(),
+            );
+        };
+        let path = field("path");
+        if what == crate::access::What::Folder && path.is_empty() {
+            return self.tool_error(
+                "access: a folder ask needs `path`, the file or folder that was refused"
+                    .to_string(),
+            );
+        }
+        let why = one_line(&field("why"), 300);
+        if why.is_empty() {
+            return self.tool_error(
+                "access: `why` is needed, one line the owner reads on the card".to_string(),
+            );
+        }
+        let request = crate::access::AccessRequest { what, path, why };
+        self.result.steps += 1;
+        self.emit(Step {
+            kind: StepKind::Note,
+            content: match what {
+                crate::access::What::Folder => {
+                    format!("access folder {}: {}", request.path, request.why)
+                }
+                crate::access::What::OnePassword => format!("access 1password: {}", request.why),
+            },
+            command: ACCESS_TOOL.to_string(),
+            ..Step::default()
+        });
+        let start = Instant::now();
+        let answer = self.ui.as_ref().and_then(|ui| {
+            ui.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .access(&request)
+        });
+        let obs = match answer {
+            Some(Ok(output)) => Observation {
+                output,
+                duration: start.elapsed(),
+                ..Observation::default()
+            },
+            Some(Err(why)) => Observation {
+                output: why,
+                exit_code: 1,
+                duration: start.elapsed(),
+                ..Observation::default()
+            },
+            None => Observation {
+                output: "Nobody can be asked for access here. Say what you could not reach and why, and go on with the rest.".to_string(),
+                exit_code: 1,
+                duration: start.elapsed(),
+                ..Observation::default()
+            },
+        };
+        self.emit_observation(&format!("{ACCESS_TOOL} tool"), &obs);
         ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
     }
 
@@ -14695,9 +14820,25 @@ mod tests {
         /// them back the way a terminal chat does.
         kept: Vec<Managed>,
         keeps: bool,
+        /// What each `access` ask is answered with, in order (None: nobody
+        /// can be asked), and the asks that came.
+        access_replies: Vec<Option<crate::access::AccessReply>>,
+        access_asked: Vec<crate::access::AccessRequest>,
     }
 
     impl Ui for Arc<Mutex<ScriptUi>> {
+        fn access(
+            &mut self,
+            request: &crate::access::AccessRequest,
+        ) -> Option<crate::access::AccessReply> {
+            let mut ui = self.lock().unwrap();
+            ui.access_asked.push(request.clone());
+            if ui.access_replies.is_empty() {
+                None
+            } else {
+                ui.access_replies.remove(0)
+            }
+        }
         fn keep(&mut self, proc: Managed) -> KeepResult {
             let mut ui = self.lock().unwrap();
             if !ui.keeps {
@@ -17049,6 +17190,158 @@ mod tests {
         assert!(
             h.turn(&cancel, "more").is_err(),
             "a job agent takes no turns"
+        );
+    }
+
+    /// The `access` tool is offered where a session's Ui can show the
+    /// owner a card; a call that is not well formed never reaches the
+    /// owner, and what the Ui answers is what the model reads.
+    #[test]
+    fn the_access_tool_checks_its_arguments_and_passes_the_ask_to_the_owner() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[
+                ("a1", ACCESS_TOOL, json!({"what": "disk", "why": "x"})),
+                ("a2", ACCESS_TOOL, json!({"what": "folder", "why": "x"})),
+                (
+                    "a3",
+                    ACCESS_TOOL,
+                    json!({"what": "folder", "path": "~/Downloads"}),
+                ),
+            ])),
+            resp(calls(&[(
+                "a4",
+                ACCESS_TOOL,
+                json!({"what": "folder", "path": " ~/Downloads/a.pdf ", "why": "To check\nthe invoice."}),
+            )])),
+            resp(calls(&[(
+                "a5",
+                ACCESS_TOOL,
+                json!({"what": "1password", "path": "ignored", "why": "To sign in."}),
+            )])),
+            resp(calls(&[(
+                "a6",
+                ACCESS_TOOL,
+                json!({"what": "1password", "why": "Again."}),
+            )])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            access_replies: vec![
+                Some(Ok("The owner handed over 1 file.".to_string())),
+                Some(Err("access: the owner said no to 1Password.".to_string())),
+            ],
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p.clone(), Some(ui.clone()), steps.clone());
+        assert!(
+            !h.tool_names().iter().any(|n| n == ACCESS_TOOL),
+            "not offered until the session says its Ui can ask"
+        );
+        h.offer_access(true);
+        assert!(h.tool_names().iter().any(|n| n == ACCESS_TOOL));
+        assert!(h.tools().iter().any(|t| t.name == ACCESS_TOOL));
+
+        let cancel = CancelToken::new();
+        let turn = h.turn(&cancel, "check the invoice").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            replies["a1"].contains("folder or 1password"),
+            "{}",
+            replies["a1"]
+        );
+        assert!(replies["a2"].contains("needs `path`"), "{}", replies["a2"]);
+        assert!(
+            replies["a3"].contains("`why` is needed"),
+            "{}",
+            replies["a3"]
+        );
+        assert!(
+            replies["a4"].contains("The owner handed over 1 file."),
+            "{}",
+            replies["a4"]
+        );
+        assert!(
+            replies["a5"].contains("the owner said no to 1Password"),
+            "{}",
+            replies["a5"]
+        );
+        assert!(
+            replies["a6"].contains("Nobody can be asked for access here"),
+            "{}",
+            replies["a6"]
+        );
+
+        // Only the three well-formed asks reached the owner, tidied.
+        let asked = ui.lock().unwrap().access_asked.clone();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert_eq!(
+            asked[0],
+            crate::access::AccessRequest {
+                what: crate::access::What::Folder,
+                path: "~/Downloads/a.pdf".to_string(),
+                why: "To check the invoice.".to_string(),
+            }
+        );
+        assert_eq!(asked[1].what, crate::access::What::OnePassword);
+        assert_eq!(asked[1].why, "To sign in.");
+
+        // The transcript says what was asked for, and a no is not a clean
+        // exit.
+        let steps = steps.lock().unwrap().clone();
+        assert!(
+            steps.iter().any(|s| s.kind == StepKind::Note
+                && s.command == ACCESS_TOOL
+                && s.content == "access folder ~/Downloads/a.pdf: To check the invoice."),
+            "{steps:?}"
+        );
+        let denied = steps
+            .iter()
+            .find(|s| s.kind == StepKind::Observation && s.content.contains("said no"))
+            .expect("the no is an observation");
+        assert_eq!(denied.exit_code, Some(1));
+    }
+
+    /// In a lockdown the agent works with everything outside its worktree
+    /// closed: it is not offered a way to ask for some of it, and a call
+    /// it makes anyway is an unknown tool, not a card.
+    #[test]
+    fn the_access_tool_is_withdrawn_in_a_lockdown() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[(
+                "a1",
+                ACCESS_TOOL,
+                json!({"what": "folder", "path": "~/Downloads", "why": "x"}),
+            )])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            access_replies: vec![Some(Ok("opened".to_string()))],
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p.clone(), Some(ui.clone()), steps);
+        h.offer_access(true);
+        h.cfg.lockdown = Some(crate::lockdown::Lockdown::new(dir.path(), "", ""));
+        assert!(!h.tool_names().iter().any(|n| n == ACCESS_TOOL));
+        assert!(!h.tools().iter().any(|t| t.name == ACCESS_TOOL));
+
+        let cancel = CancelToken::new();
+        h.turn(&cancel, "read my downloads").unwrap();
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            replies["a1"].contains("unknown tool access"),
+            "{}",
+            replies["a1"]
+        );
+        assert!(
+            ui.lock().unwrap().access_asked.is_empty(),
+            "nothing reached the owner"
         );
     }
 

@@ -20,6 +20,7 @@
 //! how to pick one (`hive chat attach SLUG`), queue tasks for the fleet, or
 //! answer outright. Files for the owner's eyes go in `$HIVE_ARTIFACTS`,
 //! which the hub serves beside the conversation.
+use crate::access::{AccessReply, AccessRequest, AccessTools, Opens, Probe, What};
 use crate::background::{Managed, ProcView, Running, fmt_dur};
 use crate::commands::{PrepareOpts, Prepared, add_agent_flags, prepare_agent_with};
 use crate::computer::ComputerDesk;
@@ -360,16 +361,79 @@ pub enum Pending {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         must_ask: bool,
     },
+    /// The agent asks for access macOS keeps from it ([`crate::access`]):
+    /// a file or folder, or 1Password. Only the owner answers it: the
+    /// session's Auto switch does not, and neither does the session that
+    /// started this one.
+    Access {
+        id: u64,
+        what: What,
+        /// The file or folder as the owner reads it (`~/Downloads`); empty
+        /// for 1Password.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        path: String,
+        /// What the owner knows it as: `Downloads`, a file's name,
+        /// `1Password`.
+        label: String,
+        /// What the agent needs it for, in its words.
+        why: String,
+        /// Which switch of macOS opens the path; None for 1Password.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opens: Option<Opens>,
+        /// The program that switch is for, as System Settings lists it:
+        /// `hive`, or a terminal's name when the hub was started from one.
+        /// Empty for 1Password.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        program: String,
+        /// The path in full, for trying it again; never sent.
+        #[serde(skip)]
+        full: PathBuf,
+    },
 }
 
 impl Pending {
     /// The number of this question or card, new for each one of a session.
     pub fn id(&self) -> u64 {
         match self {
-            Pending::Question { id, .. } | Pending::Approval { id, .. } => *id,
+            Pending::Question { id, .. }
+            | Pending::Approval { id, .. }
+            | Pending::Access { id, .. } => *id,
         }
     }
 }
+
+/// How the owner answered an access card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccessAnswer {
+    /// The files the owner picked, as copies in the session.
+    Files(Vec<Attachment>),
+    /// The owner opened the place to Hive in macOS, and it reads now.
+    Folder,
+    /// The owner allowed 1Password's programs in this session.
+    Session,
+    /// The owner said no; the reason is theirs and the agent reads it.
+    Deny(String),
+    /// The path stopped being there while the card waited.
+    Gone(String),
+}
+
+/// What a press on an access card did ([`Manager::access`]). A press that
+/// leaves the card waiting says what happened instead: `opened` after
+/// System Settings was opened, `granted: false` when macOS still refuses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccessOutcome {
+    pub granted: Option<bool>,
+    pub opened: Option<bool>,
+}
+
+/// What the route answers when no access card waits.
+pub const NO_ACCESS_CARD: &str = "the agent is not waiting for access";
+/// How the refusal starts when the answer names a card that is not the
+/// one waiting.
+pub const STALE_ACCESS_CARD: &str = "that card was already answered; another one waits now";
+
+/// What the agent reads once 1Password is allowed in its session.
+const ONEPASSWORD_HOW: &str = "The owner allowed 1Password in this session, until it is finished. Start 1Password's own programs through `hive access run --` in bash, for example `hive access run -- op whoami`: they then run as themselves, which is what macOS needs. 1Password may ask the owner on screen before it opens, so a call can wait on them: give it time and do not repeat it in a loop. Plain `op` still finds no account. Read only what the owner's request needs, and keep secrets out of what you print.";
 
 /// The conversation as the hub shows it between polls.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -596,6 +660,7 @@ impl Finished {
 enum Answer {
     Text(String),
     Approval(Approval),
+    Access(AccessAnswer),
 }
 
 struct LiveState {
@@ -884,6 +949,198 @@ impl WebUi {
         st.next_id += 1;
         id
     }
+
+    /// Whether the owner allowed 1Password's programs in this session.
+    fn onepassword_allowed(&self) -> bool {
+        self.store
+            .meta(&crate::access::onepassword_key(&self.id))
+            .is_ok_and(|(value, found)| found && !value.is_empty())
+    }
+
+    /// Tells the session that started this one (if any) that its agent
+    /// waits on the owner: that session cannot answer, but it can say so.
+    fn report_access(&self, text: &str) {
+        let Some(m) = self.manager() else { return };
+        let Ok(Some(row)) = self.store.chat_get(&self.id) else {
+            return;
+        };
+        if !row.parent.is_empty() {
+            m.deliver_report(&row, REPORT_ACCESS, text);
+        }
+    }
+
+    /// The `access` tool ([`crate::access`]): shows the owner a card when
+    /// there is something for them to decide, waits for the answer, and
+    /// says what the agent got. A path that reads already, is not there,
+    /// or is kept by something other than macOS's privacy switch gets no
+    /// card: the owner has nothing to switch.
+    fn ask_access(&self, tools: &AccessTools, req: &AccessRequest) -> AccessReply {
+        if !tools.offered {
+            return Err(
+                "access: only macOS keeps a folder or an app behind a switch of the owner's; there is nothing to ask for here."
+                    .to_string(),
+            );
+        }
+        let (what, path, label, opens, full) = match req.what {
+            What::Folder => {
+                let full = crate::access::resolve(&req.path, &tools.home)?;
+                let shown = crate::access::shown(&full, &tools.home);
+                match (tools.probe)(&full) {
+                    Probe::Blocked => {}
+                    Probe::Readable => {
+                        return Ok(format!(
+                            "Nothing keeps {shown} from you: it reads now. Read it with your tools."
+                        ));
+                    }
+                    Probe::Missing => {
+                        return Err(format!(
+                            "access: there is no {shown}. If you do not know the file's name, ask for the folder that holds it."
+                        ));
+                    }
+                    Probe::Slow => {
+                        return Err(format!(
+                            "access: macOS did not answer about {shown} within 5 seconds. It may be asking the owner on screen right now, which is its own question: read {shown} again with your tools in a minute, and ask here if it is refused then."
+                        ));
+                    }
+                    Probe::Other(why) => {
+                        return Err(format!(
+                            "access: {shown} cannot be read, and it is not a switch of the owner's in macOS that keeps it: {why}"
+                        ));
+                    }
+                }
+                (
+                    What::Folder,
+                    shown,
+                    crate::access::label(&full, &tools.home),
+                    Some(crate::access::opens(&full, &tools.home)),
+                    full,
+                )
+            }
+            What::OnePassword => {
+                if self.onepassword_allowed() {
+                    return Ok(ONEPASSWORD_HOW.to_string());
+                }
+                (
+                    What::OnePassword,
+                    String::new(),
+                    "1Password".to_string(),
+                    None,
+                    PathBuf::new(),
+                )
+            }
+        };
+        // What the transcript and the owner call it.
+        let named = if path.is_empty() {
+            label.clone()
+        } else {
+            path.clone()
+        };
+        let pending = Pending::Access {
+            id: self.next_id(),
+            what,
+            path,
+            label,
+            why: req.why.clone(),
+            opens,
+            program: if what == What::Folder {
+                tools.program.clone()
+            } else {
+                String::new()
+            },
+            full,
+        };
+        self.report_access(&format!(
+            "It asks the owner for access to {named}: {}",
+            req.why
+        ));
+        let answer = self.park(
+            pending,
+            format!("waiting for your answer: access to {named}"),
+        );
+        let (decision, how, files, reason, reply) = match answer {
+            Some(Answer::Access(AccessAnswer::Files(files))) => {
+                let mut text = format!(
+                    "The owner handed over {} from {named}, as {} in this session. The rest of the folder stays closed to you; ask again for another file.\n",
+                    count_words(files.len(), "file"),
+                    if files.len() == 1 { "a copy" } else { "copies" },
+                );
+                for f in &files {
+                    text.push_str(&format!("- {} ({})\n", f.path, size_words(f.size)));
+                }
+                ("allow", "files", files.len(), String::new(), Ok(text))
+            }
+            Some(Answer::Access(AccessAnswer::Folder)) => (
+                "allow",
+                "folder",
+                0,
+                String::new(),
+                Ok(format!(
+                    "The owner opened {named} to Hive in macOS: it reads now, in place. Read it with your tools."
+                )),
+            ),
+            Some(Answer::Access(AccessAnswer::Session)) => (
+                "allow",
+                "session",
+                0,
+                String::new(),
+                Ok(ONEPASSWORD_HOW.to_string()),
+            ),
+            Some(Answer::Access(AccessAnswer::Deny(why))) => {
+                let said = if why.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nThe owner's reason: {why}")
+                };
+                (
+                    "deny",
+                    "",
+                    0,
+                    why,
+                    Err(format!(
+                        "access: the owner said no to {named}. That is final: do not reach for it another way. Go on with what does not need it, and say what you left undone.{said}"
+                    )),
+                )
+            }
+            Some(Answer::Access(AccessAnswer::Gone(why))) => (
+                "deny",
+                "gone",
+                0,
+                why.clone(),
+                Err(format!("access: {named} cannot be read any more: {why}")),
+            ),
+            Some(Answer::Text(_)) | Some(Answer::Approval(_)) | None => {
+                let why = "the turn was stopped before an answer".to_string();
+                (
+                    "deny",
+                    "stopped",
+                    0,
+                    why.clone(),
+                    Err(format!("access: {why}; nothing was opened.")),
+                )
+            }
+        };
+        let mut extra = json!({
+            "tool": crate::harness::ACCESS_TOOL,
+            "what": what.word(),
+            "decision": decision,
+            "how": how,
+            "reason": reason,
+        });
+        if how == "files" {
+            extra["files"] = json!(files);
+        }
+        self.add_message("approval", &named, &extra);
+        reply
+    }
+}
+
+/// `1 file`, `3 files`.
+fn count_words(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
 }
 
 impl Ui for WebUi {
@@ -950,7 +1207,7 @@ impl Ui for WebUi {
         );
         let decision = match self.park(pending, note) {
             Some(Answer::Approval(a)) => a,
-            Some(Answer::Text(_)) | None => {
+            Some(Answer::Text(_)) | Some(Answer::Access(_)) | None => {
                 Approval::Deny("the owner stopped this turn before deciding".to_string())
             }
         };
@@ -988,8 +1245,14 @@ impl Ui for WebUi {
             format!("waiting for your answer: {}", one_line(question)),
         ) {
             Some(Answer::Text(t)) => Some(t),
-            Some(Answer::Approval(_)) | None => None,
+            Some(Answer::Approval(_)) | Some(Answer::Access(_)) | None => None,
         }
+    }
+
+    fn access(&mut self, req: &AccessRequest) -> Option<AccessReply> {
+        let m = self.manager()?;
+        let tools = m.access_tools.clone();
+        Some(self.ask_access(&tools, req))
     }
 
     fn chat(&mut self, req: &ChatRequest) -> Option<ChatReply> {
@@ -2478,6 +2741,15 @@ impl Runtime {
             })));
             a.offer_finish(true);
             a.offer_chat(true);
+            // A Work session reaches files through the folder its owner
+            // picked for it, not through this.
+            a.offer_access(
+                !row.is_work()
+                    && self
+                        .manager
+                        .upgrade()
+                        .is_some_and(|m| m.access_tools.offered),
+            );
             if !row.project.is_empty() {
                 a.set_computer(self.computer_desk(&row, &prepared));
             }
@@ -2743,6 +3015,62 @@ impl Runtime {
         Ok(())
     }
 
+    /// The access card that waits, when `card` is its number: what it asks
+    /// for, the path in full, and the switch that opens it.
+    fn access_card(&self, card: u64) -> Result<(What, PathBuf, Option<Opens>)> {
+        let st = self.shared.lock();
+        let Some(Pending::Access {
+            id,
+            what,
+            opens,
+            full,
+            ..
+        }) = &st.pending
+        else {
+            bail!(NO_ACCESS_CARD);
+        };
+        if *id != card {
+            bail!(
+                "{STALE_ACCESS_CARD}\n  why: the answer names card {card} and card {id} is the one waiting.\n  fix: read the card that shows now, then answer it."
+            );
+        }
+        Ok((*what, full.clone(), *opens))
+    }
+
+    /// Answers the access card `card`. The owner's yes to 1Password is
+    /// written down first, under the same lock: an agent that reads "you
+    /// may" finds it so.
+    fn answer_access(&self, card: u64, answer: AccessAnswer) -> Result<()> {
+        let mut st = self.shared.lock();
+        let Some(Pending::Access { id, what, .. }) = &st.pending else {
+            bail!(NO_ACCESS_CARD);
+        };
+        let (id, what) = (*id, *what);
+        if id != card {
+            bail!(
+                "{STALE_ACCESS_CARD}\n  why: the answer names card {card} and card {id} is the one waiting.\n  fix: read the card that shows now, then answer it."
+            );
+        }
+        let fits = match &answer {
+            AccessAnswer::Files(_) | AccessAnswer::Folder | AccessAnswer::Gone(_) => {
+                what == What::Folder
+            }
+            AccessAnswer::Session => what == What::OnePassword,
+            AccessAnswer::Deny(_) => true,
+        };
+        if !fits {
+            bail!("Invalid decision: it does not fit what this card asks for");
+        }
+        if answer == AccessAnswer::Session {
+            self.store
+                .set_meta(&crate::access::onepassword_key(&self.id), &self.store.now())?;
+        }
+        st.answer = Some((id, Answer::Access(answer)));
+        st.pending = None;
+        self.shared.bump(&mut st);
+        Ok(())
+    }
+
     fn set_auto(&self, on: bool) {
         let mut st = self.shared.lock();
         st.auto = on;
@@ -2885,6 +3213,10 @@ impl Runtime {
 
     /// Writes a finish to the store: its transcript line, then the row.
     fn record_finished(&self, f: &Finished) {
+        // The owner's yes to 1Password was for the work that just ended.
+        let _ = self
+            .store
+            .set_meta(&crate::access::onepassword_key(&self.id), "");
         self.add_message("note", &f.line(), &json!({"closed": f.by()}));
         let note = self.noted_save_failure(f.note());
         self.set_status_or_warn("closed", &note);
@@ -3036,6 +3368,9 @@ pub struct ManagerInner {
     /// A stand-in for the computer-use helper (tests); None starts the
     /// real one.
     desktop: Option<DesktopOpener>,
+    /// How a path is tried and System Settings opened for an access ask
+    /// ([`crate::access`]); tests put stand-ins here.
+    access_tools: AccessTools,
     runtimes: Mutex<BTreeMap<String, Arc<Runtime>>>,
     /// The last answers of [`Manager::work_files`], by folder.
     work_files: Mutex<BTreeMap<String, (Instant, crate::work::Files)>>,
@@ -3075,6 +3410,7 @@ pub const REPORT_FINISHED: &str = "finished";
 pub const REPORT_REPLIED: &str = "replied";
 pub const REPORT_ASKS: &str = "asks";
 pub const REPORT_BLOCKED: &str = "blocked";
+pub const REPORT_ACCESS: &str = "access";
 pub const REPORT_STOPPED: &str = "stopped";
 pub const REPORT_ENDED: &str = "ended";
 
@@ -3087,6 +3423,9 @@ fn report_phrase(kind: &str) -> &'static str {
             "it asks a question and waits for the answer (the owner can answer it on its page; you can with the chat tool, action send)"
         }
         REPORT_BLOCKED => "it is blocked",
+        REPORT_ACCESS => {
+            "it asks the owner for access macOS keeps from it and waits (only the owner can answer, on its page; you cannot, so tell the owner it waits on them)"
+        }
         REPORT_STOPPED => "its turn stopped",
         REPORT_ENDED => "its agent ended the turn without a reply",
         _ => "it reports",
@@ -3102,10 +3441,20 @@ impl Manager {
                 provider: String::new(),
                 model: String::new(),
                 desktop: None,
+                access_tools: AccessTools::real(),
                 runtimes: Mutex::new(BTreeMap::new()),
                 work_files: Mutex::new(BTreeMap::new()),
             }),
         }
+    }
+
+    /// Gives every conversation stand-ins for trying a path and opening
+    /// System Settings (tests). Call it before the first conversation runs.
+    pub fn with_access(mut self, tools: AccessTools) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("with_access is called before any conversation runs")
+            .access_tools = tools;
+        self
     }
 
     /// Gives every conversation a stand-in for the computer-use helper
@@ -3474,6 +3823,7 @@ impl Manager {
             self.store
                 .chat_add_message(id, "note", &f.line(), &json!({"closed": f.by()}))?;
             self.store.chat_set_status(id, "closed", &f.note())?;
+            let _ = self.end_onepassword(id);
         }
         Ok(match was.as_deref() {
             Some("running") | Some("waiting") => format!(
@@ -3903,6 +4253,141 @@ impl Manager {
         rt.answer(text.to_string())
     }
 
+    /// The owner's press on the access card `card` of session `id`
+    /// ([`crate::access`]):
+    ///
+    /// - `files`: the uploads named in `files` are what the agent gets, as
+    ///   copies in the session; the card is answered.
+    /// - `open`: System Settings opens at the switch; the card waits on.
+    /// - `check`: the path is tried again. It reads: the card is answered.
+    ///   macOS still refuses: the card waits on, `granted` is false.
+    /// - `allow` (1Password): this session may start 1Password's programs
+    ///   as themselves; the card is answered.
+    /// - `deny`: the agent reads the no and `reason`; the card is answered.
+    pub fn access(
+        &self,
+        id: &str,
+        card: u64,
+        decision: &str,
+        files: &[String],
+        reason: &str,
+    ) -> Result<AccessOutcome> {
+        self.row(id)?;
+        let rt = self.running(id).ok_or_else(|| anyhow!(NO_ACCESS_CARD))?;
+        let (what, full, opens) = rt.access_card(card)?;
+        let answered = AccessOutcome::default();
+        match (what, decision) {
+            (What::Folder, "files") => {
+                let files = self.handed_over(id, files)?;
+                rt.answer_access(card, AccessAnswer::Files(files))?;
+                Ok(answered)
+            }
+            (What::Folder, "open") => {
+                // When System Settings cannot be opened the card tells the
+                // owner where the switch is; the reason goes to the hub's
+                // log.
+                let opened = (self.access_tools.open)(opens.unwrap_or(Opens::Disk).pane());
+                if let Err(why) = &opened {
+                    eprintln!("conversation {id}: System Settings did not open: {why}");
+                }
+                Ok(AccessOutcome {
+                    opened: Some(opened.is_ok()),
+                    ..answered
+                })
+            }
+            (What::Folder, "check") => match (self.access_tools.probe)(&full) {
+                Probe::Readable => {
+                    rt.answer_access(card, AccessAnswer::Folder)?;
+                    Ok(AccessOutcome {
+                        granted: Some(true),
+                        ..answered
+                    })
+                }
+                // Slow: macOS is asking the owner itself; the card waits.
+                Probe::Blocked | Probe::Slow => Ok(AccessOutcome {
+                    granted: Some(false),
+                    ..answered
+                }),
+                gone => {
+                    let why = match gone {
+                        Probe::Other(why) => why,
+                        _ => "it is not there any more".to_string(),
+                    };
+                    rt.answer_access(card, AccessAnswer::Gone(why))?;
+                    Ok(AccessOutcome {
+                        granted: Some(false),
+                        ..answered
+                    })
+                }
+            },
+            (What::OnePassword, "allow") => {
+                rt.answer_access(card, AccessAnswer::Session)?;
+                Ok(answered)
+            }
+            (_, "deny") => {
+                // The owner's whole reason, on one line: the agent reads it.
+                rt.answer_access(
+                    card,
+                    AccessAnswer::Deny(crate::harness::one_line(reason, 300)),
+                )?;
+                Ok(answered)
+            }
+            (What::Folder, other) => bail!(
+                "Invalid decision: {other:?}\n  why: a folder card takes files, open, check or deny.\n  fix: send one of those."
+            ),
+            (What::OnePassword, other) => bail!(
+                "Invalid decision: {other:?}\n  why: a 1Password card takes allow or deny.\n  fix: send one of those."
+            ),
+        }
+    }
+
+    /// The uploads the owner handed over on an access card, by name.
+    fn handed_over(&self, id: &str, names: &[String]) -> Result<Vec<Attachment>> {
+        if names.is_empty() || names.len() > ATTACHMENTS_PER_MESSAGE {
+            bail!(
+                "Invalid files: {} named\n  why: one card hands over 1 to {ATTACHMENTS_PER_MESSAGE} files.\n  fix: pick fewer files, or open the folder instead.",
+                names.len()
+            );
+        }
+        let mut out: Vec<Attachment> = Vec::new();
+        for name in names {
+            let path = self.attachment_path(id, name).ok_or_else(|| {
+                anyhow!(
+                    "Invalid files: no file named {name:?} in this session\n  why: a file is handed over after it was uploaded.\n  fix: upload it first, then name it."
+                )
+            })?;
+            if out.iter().any(|f| f.name == *name) {
+                continue;
+            }
+            out.push(Attachment {
+                name: name.clone(),
+                size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                path: path.display().to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Whether the owner allowed 1Password's programs in session `id`.
+    pub fn onepassword_allowed(&self, id: &str) -> bool {
+        self.store
+            .meta(&crate::access::onepassword_key(id))
+            .is_ok_and(|(value, found)| found && !value.is_empty())
+    }
+
+    /// Ends the owner's yes to 1Password in session `id`; true when there
+    /// was one. It ends when the session is finished (by its agent, the
+    /// owner, Hive, or the session that started it), locked down or
+    /// archived, and when the owner runs `hive access end`.
+    pub fn end_onepassword(&self, id: &str) -> Result<bool> {
+        let was = self.onepassword_allowed(id);
+        if was {
+            self.store
+                .set_meta(&crate::access::onepassword_key(id), "")?;
+        }
+        Ok(was)
+    }
+
     /// The owner's decision on the call the agent wants to make:
     /// `allow`, `always` or `deny` (with a reason to pass on).
     pub fn approve(&self, id: &str, decision: &str, reason: &str) -> Result<()> {
@@ -3961,6 +4446,11 @@ impl Manager {
             bail!("session {id} is archived");
         }
         self.store.chat_set_lockdown(id, on)?;
+        if on {
+            // A lockdown closes everything outside the worktree: the
+            // owner's yes to 1Password goes with it.
+            let _ = self.end_onepassword(id);
+        }
         if let Some(rt) = self.running(id) {
             rt.set_lockdown(on);
         }
@@ -3993,6 +4483,8 @@ impl Manager {
         }
         // The session's temp folder goes with it; its artifacts stay.
         let _ = std::fs::remove_dir_all(tmp_dir(&self.home, id));
+        // So does the owner's yes to 1Password in it.
+        let _ = self.end_onepassword(id);
         self.store.chat_set_status(id, "archived", "")
     }
 
@@ -4021,6 +4513,7 @@ impl Manager {
             )?;
             self.store
                 .chat_set_status(id, "closed", &Finished::Owner.note())?;
+            let _ = self.end_onepassword(id);
             self.deliver_report(&row, REPORT_FINISHED, "The owner finished it.");
         }
         Ok(())
@@ -4074,6 +4567,7 @@ impl Manager {
             self.store
                 .chat_add_message(id, "note", &f.line(), &json!({"closed": f.by()}))?;
             self.store.chat_set_status(id, "closed", &f.note())?;
+            let _ = self.end_onepassword(id);
             self.deliver_report(&row, REPORT_FINISHED, &f.report());
         }
         Ok(true)
@@ -11216,6 +11710,873 @@ done
             m.close(&id).is_err(),
             "an archived conversation is not closed"
         );
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    // ----- access asks (crate::access) --------------------------------------
+
+    /// Stand-ins for macOS: which paths it keeps from Hive, and the panes
+    /// of System Settings that were opened. No test can make macOS guard a
+    /// folder, and none may open the owner's System Settings.
+    struct FakeMac {
+        blocked: Mutex<BTreeSet<PathBuf>>,
+        missing: Mutex<BTreeSet<PathBuf>>,
+        /// Paths macOS does not answer about in time.
+        slow: Mutex<BTreeSet<PathBuf>>,
+        opened: Mutex<Vec<String>>,
+        /// What opening a pane answers; Some is the failure's words.
+        open_fails: Mutex<Option<String>>,
+    }
+
+    const FAKE_HOME: &str = "/Users/owner";
+
+    impl FakeMac {
+        fn new(blocked: &[&str]) -> Arc<Self> {
+            Arc::new(Self {
+                blocked: Mutex::new(blocked.iter().map(PathBuf::from).collect()),
+                missing: Mutex::new(BTreeSet::new()),
+                slow: Mutex::new(BTreeSet::new()),
+                opened: Mutex::new(Vec::new()),
+                open_fails: Mutex::new(None),
+            })
+        }
+
+        fn tools(self: &Arc<Self>) -> AccessTools {
+            let (probe, open) = (self.clone(), self.clone());
+            AccessTools {
+                offered: true,
+                home: FAKE_HOME.to_string(),
+                // As when the owner started the hub from a terminal.
+                program: "Terminal".to_string(),
+                probe: Arc::new(move |path: &Path| {
+                    if probe.slow.lock().unwrap().contains(path) {
+                        Probe::Slow
+                    } else if probe.missing.lock().unwrap().contains(path) {
+                        Probe::Missing
+                    } else if probe.blocked.lock().unwrap().contains(path) {
+                        Probe::Blocked
+                    } else {
+                        Probe::Readable
+                    }
+                }),
+                open: Arc::new(move |url: &str| {
+                    if let Some(why) = open.open_fails.lock().unwrap().clone() {
+                        return Err(why);
+                    }
+                    open.opened.lock().unwrap().push(url.to_string());
+                    Ok(())
+                }),
+            }
+        }
+
+        /// The owner flips the switch in System Settings.
+        fn switch_on(&self, path: &str) {
+            self.blocked.lock().unwrap().remove(Path::new(path));
+        }
+    }
+
+    /// What the agent read back from its `access` calls, in order.
+    fn access_results(s: &Store, m: &Manager, id: &str) -> Vec<(Option<i64>, String)> {
+        let session = m.row(id).expect("row").session_id;
+        s.harness_steps(&session, -1)
+            .unwrap()
+            .into_iter()
+            .filter(|st| st.kind == "observation" && st.command == "access tool")
+            .map(|st| (st.exit_code, st.content))
+            .collect()
+    }
+
+    fn access_rows(s: &Store, id: &str) -> Vec<(String, Value)> {
+        s.chat_messages(id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == "approval" && m.extra["tool"] == "access")
+            .map(|m| (m.content, m.extra))
+            .collect()
+    }
+
+    fn access_manager(home: &Path, s: &Store, mac: &Arc<FakeMac>, replies: Value) -> Manager {
+        let script = script(home, replies);
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        Manager::new(&home.display().to_string(), s.clone())
+            .with_provider("fake", "fake-1")
+            .with_access(mac.tools())
+    }
+
+    /// The owner hands over the files they picked: the agent gets copies
+    /// in the session and their paths, and nothing of the folder is opened.
+    #[test]
+    fn an_access_ask_shows_a_card_and_the_picked_files_reach_the_agent() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let mac = FakeMac::new(&["/Users/owner/Downloads"]);
+        let m = access_manager(
+            home.path(),
+            &s,
+            &mac,
+            json!([
+                {"tool": "access", "args": {"what": "folder", "path": "~/Downloads", "why": "To find the invoice you downloaded."}},
+                {"content": "Checked it."}
+            ]),
+        );
+        // Auto is on: it answers approvals, never this.
+        let id = m
+            .create("", "", true, "check the invoice", "owner")
+            .expect("create")
+            .id;
+        let card = wait_pending(&m, &id);
+        let Pending::Access {
+            id: card_id,
+            what,
+            path,
+            label,
+            why,
+            opens,
+            ..
+        } = &card
+        else {
+            panic!("{card:?}");
+        };
+        assert_eq!(*what, What::Folder);
+        assert_eq!(path, "~/Downloads");
+        assert_eq!(label, "Downloads");
+        assert_eq!(why, "To find the invoice you downloaded.");
+        assert_eq!(*opens, Some(Opens::Folder));
+        // As the console gets it: no path in full, nothing but what it shows.
+        assert_eq!(
+            serde_json::to_value(&card).unwrap(),
+            json!({
+                "kind": "access", "id": card_id, "what": "folder", "path": "~/Downloads",
+                "label": "Downloads", "why": "To find the invoice you downloaded.", "opens": "folder",
+                "program": "Terminal"
+            })
+        );
+        let row = m.row(&id).unwrap();
+        assert_eq!(row.status, "waiting");
+        assert_eq!(row.note, "waiting for your answer: access to ~/Downloads");
+
+        // Switching Auto on again, an approval's answer, a question's
+        // answer: none of them answers this card.
+        m.set_auto_approve(&id, true).unwrap();
+        assert!(m.approve(&id, "allow", "").is_err());
+        assert!(m.answer(&id, "yes").is_err());
+        assert_eq!(wait_pending(&m, &id), card);
+
+        // What does not fit the card, or names nothing uploaded, is refused
+        // and the card waits on.
+        let wrong = m
+            .access(&id, *card_id + 1, "deny", &[], "")
+            .unwrap_err()
+            .to_string();
+        assert!(wrong.starts_with(STALE_ACCESS_CARD), "{wrong}");
+        let e = m
+            .access(&id, *card_id, "allow", &[], "")
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("Invalid decision: \"allow\""), "{e}");
+        let e = m
+            .access(&id, *card_id, "files", &[], "")
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("Invalid files: 0 named"), "{e}");
+        let e = m
+            .access(&id, *card_id, "files", &["nope.pdf".to_string()], "")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no file named \"nope.pdf\""), "{e}");
+        let e = m
+            .access(
+                &id,
+                *card_id,
+                "files",
+                &["../../etc/passwd".to_string()],
+                "",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("Invalid files"), "{e}");
+        assert_eq!(wait_pending(&m, &id), card);
+        assert!(mac.opened.lock().unwrap().is_empty());
+
+        let a = m
+            .save_attachment(&id, "invoice.pdf", b"%PDF-1.7 invoice")
+            .unwrap();
+        let b = m.save_attachment(&id, "receipt.txt", b"paid").unwrap();
+        let names = vec![a.name.clone(), b.name.clone(), a.name.clone()];
+        let done = m.access(&id, *card_id, "files", &names, "").unwrap();
+        assert_eq!(done, AccessOutcome::default());
+        wait_idle(&m, &id);
+
+        let results = access_results(&s, &m, &id);
+        assert_eq!(results.len(), 1, "{results:?}");
+        let (code, text) = &results[0];
+        assert_eq!(*code, Some(0));
+        assert!(
+            text.starts_with(
+                "The owner handed over 2 files from ~/Downloads, as copies in this session."
+            ),
+            "{text}"
+        );
+        assert!(text.contains(&format!("- {} (16 B)", a.path)), "{text}");
+        assert!(text.contains(&format!("- {} (4 B)", b.path)), "{text}");
+        assert!(
+            text.contains("The rest of the folder stays closed to you"),
+            "{text}"
+        );
+        assert_eq!(
+            access_rows(&s, &id),
+            vec![(
+                "~/Downloads".to_string(),
+                json!({"tool": "access", "what": "folder", "decision": "allow", "how": "files", "files": 2, "reason": ""})
+            )]
+        );
+        // The folder itself was never opened, and the card is gone.
+        assert!(
+            mac.blocked
+                .lock()
+                .unwrap()
+                .contains(Path::new("/Users/owner/Downloads"))
+        );
+        assert_eq!(
+            m.access(&id, *card_id, "deny", &[], "")
+                .unwrap_err()
+                .to_string(),
+            NO_ACCESS_CARD
+        );
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The owner opens the folder in macOS instead: System Settings opens
+    /// at the switch, the card waits while macOS still refuses, and it is
+    /// answered when the path reads.
+    #[test]
+    fn opening_the_folder_keeps_the_card_until_macos_lets_hive_read_it() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let blocked = "/Users/owner/Library/Group Containers/X.example/data.db";
+        let mac = FakeMac::new(&["/Users/owner/Downloads/2026/a.pdf", blocked]);
+        let m = access_manager(
+            home.path(),
+            &s,
+            &mac,
+            json!([
+                {"tool": "access", "args": {"what": "folder", "path": "~/Downloads/2026/a.pdf", "why": "To read it."}},
+                {"tool": "access", "args": {"what": "folder", "path": blocked, "why": "To read the app's data."}},
+                {"content": "Read both."}
+            ]),
+        );
+        let id = m
+            .create("", "", false, "read them", "owner")
+            .expect("create")
+            .id;
+        let card = wait_pending(&m, &id);
+        let Pending::Access {
+            id: first,
+            label,
+            opens,
+            ..
+        } = &card
+        else {
+            panic!("{card:?}");
+        };
+        assert_eq!((label.as_str(), *opens), ("Downloads", Some(Opens::Folder)));
+
+        // The switch is not on yet: the card waits, and says so.
+        let still = m.access(&id, *first, "check", &[], "").unwrap();
+        assert_eq!(
+            still,
+            AccessOutcome {
+                granted: Some(false),
+                opened: None
+            }
+        );
+        assert_eq!(wait_pending(&m, &id), card);
+
+        // System Settings could not be opened: the answer says so (the
+        // card then tells the owner where the switch is), and it waits.
+        *mac.open_fails.lock().unwrap() = Some("LSOpenURLsWithRole() failed".to_string());
+        let unopened = m.access(&id, *first, "open", &[], "").unwrap();
+        assert_eq!(
+            unopened,
+            AccessOutcome {
+                granted: None,
+                opened: Some(false),
+            }
+        );
+        assert_eq!(wait_pending(&m, &id), card);
+        *mac.open_fails.lock().unwrap() = None;
+
+        let opened = m.access(&id, *first, "open", &[], "").unwrap();
+        assert_eq!(
+            opened,
+            AccessOutcome {
+                granted: None,
+                opened: Some(true)
+            }
+        );
+        assert_eq!(
+            wait_pending(&m, &id),
+            card,
+            "opening the pane answers nothing"
+        );
+        mac.switch_on("/Users/owner/Downloads/2026/a.pdf");
+        let granted = m.access(&id, *first, "check", &[], "").unwrap();
+        assert_eq!(
+            granted,
+            AccessOutcome {
+                granted: Some(true),
+                opened: None
+            }
+        );
+
+        // The second ask: another app's files, which only Full Disk Access
+        // opens. The path stops being there while the card waits.
+        let second = loop {
+            match wait_pending(&m, &id) {
+                Pending::Access { id, .. } if id == *first => {
+                    thread::sleep(Duration::from_millis(25))
+                }
+                other => break other,
+            }
+        };
+        let Pending::Access {
+            id: second_id,
+            label,
+            opens,
+            path,
+            ..
+        } = &second
+        else {
+            panic!("{second:?}");
+        };
+        // A file outside the three folders with a switch of their own is
+        // known by its own name, and only Full Disk Access opens it.
+        assert_eq!(label, "data.db");
+        assert_eq!(*opens, Some(Opens::Disk));
+        assert_eq!(path, "~/Library/Group Containers/X.example/data.db");
+        m.access(&id, *second_id, "open", &[], "").unwrap();
+        mac.missing.lock().unwrap().insert(PathBuf::from(blocked));
+        let gone = m.access(&id, *second_id, "check", &[], "").unwrap();
+        assert_eq!(gone.granted, Some(false));
+        wait_idle(&m, &id);
+
+        assert_eq!(
+            *mac.opened.lock().unwrap(),
+            vec![
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+                    .to_string(),
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+                    .to_string(),
+            ]
+        );
+        let results = access_results(&s, &m, &id);
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert_eq!(results[0].0, Some(0));
+        assert!(
+            results[0].1.starts_with(
+                "The owner opened ~/Downloads/2026/a.pdf to Hive in macOS: it reads now, in place."
+            ),
+            "{}",
+            results[0].1
+        );
+        assert_eq!(results[1].0, Some(1));
+        assert!(
+            results[1]
+                .1
+                .contains("cannot be read any more: it is not there any more"),
+            "{}",
+            results[1].1
+        );
+        let rows = access_rows(&s, &id);
+        assert_eq!(rows[0].1["how"], "folder");
+        assert_eq!(rows[0].1["decision"], "allow");
+        // Nobody said no: the row says the place went away.
+        assert_eq!(rows[1].1["decision"], "deny");
+        assert_eq!(rows[1].1["how"], "gone");
+        assert_eq!(rows[1].1["reason"], "it is not there any more");
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A path that reads, is not there, or is not absolute gets no card:
+    /// there is nothing for the owner to switch. A no is told as final.
+    #[test]
+    fn only_a_path_macos_blocks_gets_a_card_and_a_no_reaches_the_agent() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let mac = FakeMac::new(&["/Users/owner/Desktop"]);
+        mac.missing
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from("/Users/owner/Downloads/none.pdf"));
+        let m = access_manager(
+            home.path(),
+            &s,
+            &mac,
+            json!([
+                {"tool": "access", "args": {"what": "folder", "path": "~/Documents", "why": "a"}},
+                {"tool": "access", "args": {"what": "folder", "path": "~/Downloads/none.pdf", "why": "b"}},
+                {"tool": "access", "args": {"what": "folder", "path": "Downloads", "why": "c"}},
+                {"tool": "access", "args": {"what": "folder", "path": "~/Desktop", "why": "To see the screenshot."}},
+                {"content": "Left it."}
+            ]),
+        );
+        let id = m
+            .create("", "", true, "look around", "owner")
+            .expect("create")
+            .id;
+        // The first three never wait; the fourth is the first card.
+        let card = wait_pending(&m, &id);
+        let Pending::Access {
+            id: card_id, path, ..
+        } = &card
+        else {
+            panic!("{card:?}");
+        };
+        assert_eq!(path, "~/Desktop");
+        m.access(&id, *card_id, "deny", &[], "  that is\nprivate ")
+            .unwrap();
+        wait_idle(&m, &id);
+
+        let results = access_results(&s, &m, &id);
+        assert_eq!(results.len(), 4, "{results:?}");
+        assert_eq!(results[0].0, Some(0));
+        assert!(
+            results[0]
+                .1
+                .starts_with("Nothing keeps ~/Documents from you"),
+            "{}",
+            results[0].1
+        );
+        assert_eq!(results[1].0, Some(1));
+        assert!(
+            results[1]
+                .1
+                .starts_with("access: there is no ~/Downloads/none.pdf."),
+            "{}",
+            results[1].1
+        );
+        assert_eq!(results[2].0, Some(1));
+        assert!(
+            results[2].1.contains("must be absolute or start with ~/"),
+            "{}",
+            results[2].1
+        );
+        assert_eq!(results[3].0, Some(1));
+        assert!(
+            results[3].1.starts_with("access: the owner said no to ~/Desktop. That is final: do not reach for it another way."),
+            "{}",
+            results[3].1
+        );
+        // The owner's whole reason, not only its first line.
+        assert!(
+            results[3]
+                .1
+                .ends_with("\nThe owner's reason: that is private"),
+            "{}",
+            results[3].1
+        );
+        // One card, one row: what got no card left none.
+        assert_eq!(
+            access_rows(&s, &id),
+            vec![(
+                "~/Desktop".to_string(),
+                json!({"tool": "access", "what": "folder", "decision": "deny", "how": "", "reason": "that is private"})
+            )]
+        );
+        assert!(mac.opened.lock().unwrap().is_empty());
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// With no decision on file macOS asks the owner itself and holds the
+    /// read: Hive puts no card on top of that question, and a card that
+    /// already waits goes on waiting.
+    #[test]
+    fn a_path_macos_is_still_asking_about_gets_no_card_and_keeps_one_waiting() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let mac = FakeMac::new(&["/Users/owner/Downloads"]);
+        mac.slow
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from("/Users/owner/Documents"));
+        let m = access_manager(
+            home.path(),
+            &s,
+            &mac,
+            json!([
+                {"tool": "access", "args": {"what": "folder", "path": "~/Documents", "why": "a"}},
+                {"tool": "access", "args": {"what": "folder", "path": "~/Downloads", "why": "b"}},
+                {"content": "Done."}
+            ]),
+        );
+        let id = m.create("", "", true, "look", "owner").expect("create").id;
+        // The first ask never waits: the card that shows is the second's.
+        let card = wait_pending(&m, &id);
+        let Pending::Access {
+            id: card_id, path, ..
+        } = &card
+        else {
+            panic!("{card:?}");
+        };
+        assert_eq!(path, "~/Downloads");
+
+        // macOS goes quiet on it too (its own question is up): the card
+        // waits, and the answer says it is not open yet.
+        mac.slow
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from("/Users/owner/Downloads"));
+        let still = m.access(&id, *card_id, "check", &[], "").unwrap();
+        assert_eq!(still.granted, Some(false));
+        assert_eq!(wait_pending(&m, &id), card);
+        m.access(&id, *card_id, "deny", &[], "").unwrap();
+        wait_idle(&m, &id);
+
+        let results = access_results(&s, &m, &id);
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert_eq!(results[0].0, Some(1));
+        assert!(
+            results[0]
+                .1
+                .starts_with("access: macOS did not answer about ~/Documents within 5 seconds."),
+            "{}",
+            results[0].1
+        );
+        assert_eq!(access_rows(&s, &id).len(), 1, "one card, one row");
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The owner's yes to 1Password is this session's: written down when
+    /// they press Allow, not asked for twice, not another session's, and
+    /// gone when the session is archived.
+    #[test]
+    fn a_yes_to_1password_holds_for_its_session_until_it_is_archived() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let mac = FakeMac::new(&[]);
+        let m = access_manager(
+            home.path(),
+            &s,
+            &mac,
+            json!([
+                {"tool": "access", "args": {"what": "1password", "why": "To sign in to the registry."}},
+                {"tool": "access", "args": {"what": "1password", "why": "Once more."}},
+                {"content": "Signed in."}
+            ]),
+        );
+        let id = m
+            .create("", "", true, "sign in", "owner")
+            .expect("create")
+            .id;
+        let card = wait_pending(&m, &id);
+        assert_eq!(
+            serde_json::to_value(&card).unwrap(),
+            json!({"kind": "access", "id": card.id(), "what": "1password", "label": "1Password", "why": "To sign in to the registry."})
+        );
+        assert!(!m.onepassword_allowed(&id));
+        // A folder's answers do not fit it.
+        for decision in ["files", "open", "check"] {
+            let e = m
+                .access(&id, card.id(), decision, &[], "")
+                .unwrap_err()
+                .to_string();
+            assert!(e.starts_with("Invalid decision"), "{decision}: {e}");
+        }
+        assert!(!m.onepassword_allowed(&id));
+        assert_eq!(wait_pending(&m, &id), card);
+
+        m.access(&id, card.id(), "allow", &[], "").unwrap();
+        assert!(m.onepassword_allowed(&id), "written down with the press");
+        // The second ask finds the yes and shows no card.
+        wait_idle(&m, &id);
+        let results = access_results(&s, &m, &id);
+        assert_eq!(results.len(), 2, "{results:?}");
+        for (code, text) in &results {
+            assert_eq!(*code, Some(0));
+            assert!(
+                text.starts_with(
+                    "The owner allowed 1Password in this session, until it is finished."
+                ),
+                "{text}"
+            );
+            assert!(text.contains("`hive access run -- op whoami`"), "{text}");
+        }
+        assert_eq!(
+            access_rows(&s, &id),
+            vec![(
+                "1Password".to_string(),
+                json!({"tool": "access", "what": "1password", "decision": "allow", "how": "session", "reason": ""})
+            )]
+        );
+
+        // Another session has no yes of its own.
+        let other = m
+            .create("", "", true, "sign in too", "owner")
+            .expect("create")
+            .id;
+        let asked = wait_pending(&m, &other);
+        assert!(
+            matches!(
+                asked,
+                Pending::Access {
+                    what: What::OnePassword,
+                    ..
+                }
+            ),
+            "{asked:?}"
+        );
+        assert!(!m.onepassword_allowed(&other));
+        m.access(&other, asked.id(), "deny", &[], "").unwrap();
+        // Its second ask shows a card again: a no is not remembered as one.
+        let again = loop {
+            match wait_pending(&m, &other) {
+                p if p.id() == asked.id() => thread::sleep(Duration::from_millis(25)),
+                p => break p,
+            }
+        };
+        m.access(&other, again.id(), "deny", &[], "no").unwrap();
+        wait_idle(&m, &other);
+        assert!(!m.onepassword_allowed(&other));
+        let no = access_results(&s, &m, &other);
+        assert!(
+            no[0]
+                .1
+                .starts_with("access: the owner said no to 1Password. That is final"),
+            "{}",
+            no[0].1
+        );
+
+        // The yes ends when the owner finishes the session...
+        m.close(&id).expect("close");
+        assert!(!m.onepassword_allowed(&id), "it outlived the session's end");
+        assert!(!m.end_onepassword(&id).unwrap(), "nothing left to end");
+        // ...when the session is locked down...
+        s.set_meta(
+            &crate::access::onepassword_key(&other),
+            "2026-10-19T10:00:00Z",
+        )
+        .unwrap();
+        assert!(m.onepassword_allowed(&other));
+        m.set_lockdown(&other, true).expect("lockdown");
+        assert!(!m.onepassword_allowed(&other), "it outlived a lockdown");
+        // ...and when it is archived.
+        s.set_meta(
+            &crate::access::onepassword_key(&other),
+            "2026-10-19T10:00:00Z",
+        )
+        .unwrap();
+        m.archive(&other).expect("archive");
+        assert!(!m.onepassword_allowed(&other), "it outlived the archive");
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A sub-session's access card is the owner's to answer: the session
+    /// that started it is told it waits, and its message does not answer.
+    #[test]
+    fn a_parent_session_is_told_of_an_access_ask_and_cannot_answer_it() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let mac = FakeMac::new(&["/Users/owner/Downloads"]);
+        let script = depth_script(
+            home.path(),
+            json!([
+                [
+                    {"content": "Planned."},
+                    {"content": "Told the owner it waits."},
+                    {"content": "Read the report."}
+                ],
+                [
+                    {"tool": "access", "args": {"what": "folder", "path": "~/Downloads", "why": "To read the export."}},
+                    {"content": "Could not read it."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1")
+            .with_access(mac.tools());
+        let pid = m.create("", "", true, "plan", "owner").expect("create").id;
+        wait_idle(&m, &pid);
+        let cid = m
+            .create_child(&pid, "Export", "Read the export.")
+            .expect("child")
+            .id;
+        let card = wait_pending(&m, &cid);
+        assert!(matches!(card, Pending::Access { .. }), "{card:?}");
+
+        // The parent hears of it, in words that say who answers.
+        let mut report = None;
+        for _ in 0..400 {
+            report = s
+                .chat_messages(&pid, 0)
+                .unwrap()
+                .into_iter()
+                .find(|x| x.extra["report"]["kind"] == REPORT_ACCESS);
+            if report.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let report = report.expect("the parent was told");
+        assert_eq!(report.extra["report"]["child"], cid.as_str());
+        assert_eq!(
+            report.content,
+            "It asks the owner for access to ~/Downloads: To read the export."
+        );
+        assert!(report_phrase(REPORT_ACCESS).contains("only the owner can answer"));
+
+        // The parent's message is a message, not the answer.
+        m.send_from_parent(&cid, &pid, "yes, go ahead")
+            .expect("send");
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            wait_pending(&m, &cid),
+            card,
+            "the parent answered the owner's card"
+        );
+        assert!(
+            mac.blocked
+                .lock()
+                .unwrap()
+                .contains(Path::new("/Users/owner/Downloads"))
+        );
+
+        m.access(&cid, card.id(), "deny", &[], "").unwrap();
+        wait_status(&m, &cid, &["idle", "closed"]);
+        let results = access_results(&s, &m, &cid);
+        assert!(
+            results[0]
+                .1
+                .starts_with("access: the owner said no to ~/Downloads."),
+            "{}",
+            results[0].1
+        );
+        m.archive(&cid).expect("archive");
+        m.archive(&pid).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// Stopping the turn while the card waits opens nothing and says so.
+    #[test]
+    fn a_stopped_turn_leaves_an_access_card_unanswered_and_nothing_open() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let mac = FakeMac::new(&[]);
+        let m = access_manager(
+            home.path(),
+            &s,
+            &mac,
+            json!([
+                {"tool": "access", "args": {"what": "1password", "why": "To sign in."}},
+                {"content": "Never said."}
+            ]),
+        );
+        let id = m
+            .create("", "", true, "sign in", "owner")
+            .expect("create")
+            .id;
+        let card = wait_pending(&m, &id);
+        m.cancel(&id).expect("cancel");
+        wait_idle(&m, &id);
+        assert!(!m.onepassword_allowed(&id));
+        assert!(m.live(&m.row(&id).unwrap()).pending.is_none());
+        assert_eq!(
+            m.access(&id, card.id(), "allow", &[], "")
+                .unwrap_err()
+                .to_string(),
+            NO_ACCESS_CARD
+        );
+        assert!(!m.onepassword_allowed(&id), "a late press granted it");
+        let rows = access_rows(&s, &id);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].1["decision"], "deny");
+        assert_eq!(rows[0].1["how"], "stopped");
+        assert_eq!(rows[0].1["reason"], "the turn was stopped before an answer");
+        m.archive(&id).expect("archive");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The tool is a Code session's on macOS: a Work session reaches files
+    /// through the folder its owner picked, and elsewhere there is no
+    /// switch of the owner's to ask about.
+    #[test]
+    fn the_access_tool_is_offered_to_code_sessions_where_macos_guards_files() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let offered = |m: &Manager, id: &str| -> bool {
+            let row = wait_idle(m, id);
+            let traj = read_trajectory(&m.home, &row.session_id).expect("trajectory");
+            let said = serde_json::to_string(&traj.messages).unwrap();
+            !said.contains("unknown tool access")
+        };
+        let replies = json!([
+            {"tool": "access", "args": {"what": "folder", "path": "~/Documents", "why": "x"}},
+            {"content": "Done."},
+            {"tool": "access", "args": {"what": "folder", "path": "~/Documents", "why": "x"}},
+            {"content": "Done."}
+        ]);
+
+        let mac = FakeMac::new(&[]);
+        let m = access_manager(home.path(), &s, &mac, replies.clone());
+        let code = m.create("", "", true, "look", "owner").expect("create").id;
+        assert!(offered(&m, &code), "a Code session on macOS has it");
+        // A folder of the owner's, outside Hive's own home.
+        let documents = tempfile::tempdir().unwrap();
+        let folder = documents.path().to_path_buf();
+        let work = m
+            .create_work(
+                "",
+                &folder.display().to_string(),
+                "",
+                "",
+                true,
+                false,
+                "look",
+                "owner",
+            )
+            .expect("work")
+            .id;
+        assert!(!offered(&m, &work), "a Work session does not");
+        m.archive(&code).expect("archive");
+        m.archive(&work).expect("archive");
+
+        let mut elsewhere = mac.tools();
+        elsewhere.offered = false;
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1")
+            .with_access(elsewhere);
+        let code = m.create("", "", true, "look", "owner").expect("create").id;
+        assert!(!offered(&m, &code), "nor a session off macOS");
+        m.archive(&code).expect("archive");
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }

@@ -131,15 +131,28 @@ function chatItems(c: Conversation): NotifyItem[] {
   const base = { source: "chat" as const, href: notifyHref.chat(c.id), chat: c.id };
   const pending = live?.pending;
   if (pending) {
-    const approval = pending.kind === "approval";
+    // Three kinds of card: a question, an approval, and an ask for a place
+    // macOS keeps from the agent (or for 1Password), named with its reason.
+    const heading =
+      pending.kind === "approval"
+        ? "An agent asks for your approval"
+        : pending.kind === "access"
+          ? "An agent asks for access"
+          : "An agent asks you";
+    const words =
+      pending.kind === "approval"
+        ? pending.summary || pending.tool
+        : pending.kind === "access"
+          ? [pending.label, pending.why].filter(Boolean).join(": ")
+          : pending.question;
     return [
       {
         ...base,
         id: "chat-ask:" + c.id + ":" + pending.kind + ":" + pending.id,
         kind: "chat-ask",
         group: "waits",
-        title: approval ? "An agent asks for your approval" : "An agent asks you",
-        body: title + ": " + clip(approval ? pending.summary || pending.tool : pending.question, 160),
+        title: heading,
+        body: title + ": " + clip(words, 160),
       },
     ];
   }

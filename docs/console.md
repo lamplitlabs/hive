@@ -747,6 +747,40 @@ choices and a recommended one, so there is no box to type in; a message you
 send from the composer still reaches the agent), **Allow once**, **Always
 allow** or **Deny** with a reason the agent reads; nothing else blocks.
 
+On a Mac a third card can wait: **the agent asks for access**. macOS keeps
+your Downloads, Desktop and Documents folders, other disks and the
+1Password app from every program Hive starts, so an agent that needs a file
+from there used to tell you to copy it over by hand. Now it asks, with the
+place and one line on what it needs it for, and the card has the answers:
+
+- **Hand over the files** - *Choose files…* opens your file picker. The
+  files you pick (up to 12, 8 MB each) go into the session as copies and
+  the agent is told their paths; nothing else in the folder is read.
+- **Open the whole folder** - *Open macOS settings* opens System Settings at
+  the switch (Files and Folders for the three folders of your home, Full
+  Disk Access for anything else) and the card names the row to switch on:
+  the program macOS says it judges, which is `hive` when Hive runs as its
+  own service. Back in the console, *I switched it on* tries the folder
+  again; while macOS still refuses, the card stays and says so. The switch
+  is macOS's and opens the folder to every session, not to this one, until
+  you switch it off there.
+- **Allow in this session** (the 1Password card) - the session may start
+  1Password's own programs as themselves (`hive access run -- op ...`),
+  until the session is finished, archived or put in Lockdown. 1Password may
+  then ask you itself, on screen; when it asks and for how long its yes
+  holds are its settings, not Hive's.
+- **Not now**, with a reason the agent reads. A no is final: the agent is
+  told not to reach for the same thing another way.
+
+**Auto** does not answer this card, and it is answered on the Mac that runs
+Hive only: with the console open at your team's address the card shows the
+ask and no button. The transcript keeps the answer as one line - *Handed
+over 2 files from ~/Downloads*, *Opened ~/Downloads to Hive*, *Allowed
+1Password in this session*, *Not now: ~/Downloads* - and *Not answered* when
+the turn was stopped or the place went away before you pressed anything.
+What the card is worth, and what it is not, is in
+[security.md](security.md#what-macos-keeps-from-an-agent).
+
 When what you asked for is a look - a new screen, a redesign, a layout with
 more than one good answer - the agent shows before it builds. It draws two to
 four takes that really differ, in the project's own styles, saves a picture of
