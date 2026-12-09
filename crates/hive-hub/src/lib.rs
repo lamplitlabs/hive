@@ -73,6 +73,7 @@ pub mod leads_api;
 pub mod lifecycle;
 pub mod machines;
 pub mod mcp;
+pub mod mcp_registry;
 pub mod measures;
 pub mod memory_api;
 pub mod phases;

@@ -27,6 +27,7 @@ pub fn register() {
         hive_provider_openai::register();
         hive_provider_anthropic::register();
         hive_provider_gemini::register();
+        crate::toolkit::share_catalog();
         crate::compute::init();
         crate::aws::init();
         crate::azure::init();

@@ -268,10 +268,10 @@ hive manifest sync --project P [--json]            (apply the default branch now
 
 ### mcp
 
-MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read.
+MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read, search, registry.
 
 ```text
-hive mcp  MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read
+hive mcp  MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read, search, registry
 
 Usage: hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--mode code|work|both] [--note TEXT]
 hive mcp list [--project P] [--json]
@@ -285,12 +285,18 @@ hive mcp tools N [--json]
 hive mcp call N TOOL [--args JSON | stdin] [--json]   (exit 1 when the tool reports an error)
 hive mcp resources N [--json]
 hive mcp read N URI [--json]
+hive mcp search WORDS... [--limit N] [--json]   (looks in Hive's copy of the MCP registry, on this machine)
+hive mcp registry show NAME [--no-probe] [--json]   (one entry of the copy, and the hive mcp add line for it)
+hive mcp registry status [--json] | update [--json]   (the copy this machine holds; fetch a newer one now)
+hive mcp registry build --out DIR [--previous DIR] [--source URL] [--full] [--force] [--json]   (the nightly job's: read the registry, write an index)
 
 The secret is a hive_cred reference, never the value: op://VAULT/ITEM/FIELD, keychain://SERVICE/ACCOUNT or file:///ABSOLUTE/PATH. For basic auth it resolves to user:password. Env values may be references too.
 
 auth oauth (http, sse) takes no secret: hive mcp login N finds the server's authorization server, registers Hive as a client when the server allows it, signs in through your browser (OAuth 2.1, PKCE) and keeps the tokens in ~/.hive/secrets/mcp-oauth/, refreshing them itself. A provider that registers no clients (GitHub) signs in through a public client Hive carries - the GitHub CLI's app, the one github-models uses - with the device flow: Hive shows a code to type on github.com, where the page asks you to authorize GitHub CLI; nothing to register. --client-id and --client-secret are for a client you registered with the provider by hand instead; --redirect-port fixes the loopback port such a client was registered with. When the provider offers the device flow (RFC 8628) your client needs no secret and no port (--flow device, the default for such a client). The hub's Connections page runs the same sign-in from the browser.
 
 A server is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A project's own server replaces a shared one with the same name.
+
+search and registry: the MCP registry (registry.modelcontextprotocol.io) is the public list of MCP servers; anyone can publish there, and Hive has tried none of them. Hive does not ask the registry on your behalf - the registry asks apps not to. It keeps its own copy (the setting mcp.registry names where it comes from, off switches it off), fetched at most once a day, and searches it here, so the words you search for are sent nowhere. search lists the matches, a server whose publisher is named so first; each line names the publisher the registry verified (a domain, or a GitHub account). registry show NAME prints one entry with the hive mcp add line for it; for a web address it asks that server how it signs in (--no-probe does not). Nothing is added until you run that line. registry build is what the nightly job runs.
 
 --mode says which kind of work may use the server: code (the default) is a project's agents, the fleet's jobs and code sessions; work is desk work on your files (spreadsheets, documents, slides, mail) in work sessions, and belongs to no project; both is either. list shows a work server with `work` under PROJECT and one for both with `* +work`.
 
@@ -313,14 +319,26 @@ Flags:
         stdio: K=V for the command's environment; V may be a hive_cred reference; repeat for more (update: --env '' clears them)
   -flow code
         login: code (a browser redirect) or `device` (a code typed on the provider's page; needs --client-id or a built-in client) (default: device when the client is yours or built in and the server offers it, else code)
+  -force
+        registry build: write the index although it is small or shrank
+  -full
+        registry build: read the registry whole whatever the earlier index says
+  -limit matches
+        search: how many matches to list, up to 20 (default 10)
   -mode string
         which work may use the server: code (default; a project's agents), work (desk work on your files, in work sessions) or both (add, update)
   -name string
         the server's name, a slug (add, update)
   -no-browser
         login: print the sign-in address, do not open a browser
+  -no-probe
+        registry show: do not ask the entry's server how it signs in
   -note string
         what the server is for; agents read it (add, update)
+  -out folder
+        registry build: the folder the manifest and the data are written into
+  -previous folder
+        registry build: a folder holding an earlier index; only what changed since is read
   -project string
         the one project that may use the server (add, update; default: every project, whatever HIVE_PROJECT says)
   -redirect-port port
@@ -329,6 +347,8 @@ Flags:
         login: the scopes to ask for, space-separated (default: what the server suggests)
   -secret reference
         a hive_cred reference to the secret (every auth but none)
+  -source address
+        registry build: the registry's address (default https://registry.modelcontextprotocol.io)
   -transport string
         stdio, http or sse (add, update)
   -url string

@@ -1097,6 +1097,68 @@ look tries again ten minutes later. Hive never stores a token: the
 setting refuses a URL that carries a credential, and gh keeps its own
 login.
 
+## The MCP registry index
+
+The console's **Add a tool** search and `hive mcp search`
+([`hive mcp`](board.md#connecting-the-outside-world-hive-mcp)) look in a
+copy of the official MCP Registry (registry.modelcontextprotocol.io),
+never in the registry itself. The registry asks for that: "The MCP
+Registry is not intended to be directly consumed by host applications."
+([its about page](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/about.mdx)).
+A copy also keeps the search on your machine: what you type is sent
+nowhere. The setting `mcp.registry` names the copy's address.
+
+**Where it is published.** On one GitHub prerelease of `lamplitlabs/hive`,
+tagged `mcp-index`, as two files: `mcp-index.json`, the manifest (when the
+index was built, how many servers it lists, and the name, size and SHA-256
+of the data file), and the data, `mcp-index-<12 hex digits>.jsonl.gz`,
+named after the start of its own SHA-256. Hive reads the manifest at
+`https://github.com/lamplitlabs/hive/releases/download/mcp-index/mcp-index.json`
+at most once a day, and only when someone searches; it fetches the data
+file from the same folder and checks it against the manifest. The release
+is never taken for a version of Hive: `scripts/install.sh`, `hive update`
+and the Mac app read `releases/latest`, which never answers with a
+prerelease, and `release.yml` builds only on a `vX.Y.Z` tag.
+
+**The nightly job.** `.github/workflows/mcp-index.yml` runs
+`scripts/mcp-index.sh` at 05:17 UTC, in `lamplitlabs/hive` only:
+
+1. It installs the released `hive`, or builds one from the checkout when
+   that is older than the index, and downloads the index published last.
+2. `hive mcp registry build` reads what changed in the registry since, one
+   request at a time. Once a week, and with no earlier index, it reads
+   everything, a hundred servers a request. How long that takes on
+   GitHub's machines is not measured yet: from one Mac on 2026-12-09 the
+   first 40,000 servers took 400 requests and under six minutes, and more
+   remained. The job may run for 60 minutes.
+3. The script checks the data against the manifest (name, size, SHA-256).
+   A mismatch publishes nothing.
+4. It uploads the data first and the manifest second, so a manifest never
+   names a file that is not there. Unchanged data is not uploaded again.
+5. It deletes older data files and keeps yesterday's, for a Hive that
+   still holds yesterday's manifest.
+
+**When the registry is down, or answers under 1,000 servers or under half
+of yesterday's,** `hive` writes no index: the registry is in preview and
+warns of data resets. The run ends red and yesterday's index stays.
+
+**By hand.** `gh workflow run mcp-index.yml` runs the job now (`-f
+full=true` reads everything, `-f force=true` publishes a smaller index);
+`gh workflow disable mcp-index.yml` switches it off. To check the index:
+
+```sh
+at=https://github.com/lamplitlabs/hive/releases/download/mcp-index
+curl -fsSLO "$at/mcp-index.json"
+file=$(sed -n 's/.*"file": *"\([^"]*\)".*/\1/p' mcp-index.json)
+sum=$(sed -n 's/.*"sha256": *"\([^"]*\)".*/\1/p' mcp-index.json)
+curl -fsSLO "$at/$file"
+echo "$sum  $file" | shasum -a 256 -c    # on Linux: sha256sum -c
+```
+
+**A fork or a private mirror.** The job runs nowhere else, so its Hives
+read the public index. Point `mcp.registry` at a manifest you publish
+yourself (`hive settings set mcp.registry URL`), or set it to `off`.
+
 ## What a release must carry
 
 For each target it ships, one archive named

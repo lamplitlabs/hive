@@ -1,0 +1,3256 @@
+{
+  "copy": {
+    "built_at": "2026-12-09T05:04:11Z",
+    "checked_at": "2026-12-09T08:00:00Z",
+    "count": 66412,
+    "note": "",
+    "stale": false
+  },
+  "entries": [
+    {
+      "about": "MCP server integrating with Stripe - tools for customers, products, payments, and more.",
+      "docs": "https://github.com/stripe/agent-toolkit",
+      "listed": "stripe",
+      "name": "com.stripe/mcp",
+      "note": "From the MCP registry: com.stripe/mcp, published by stripe.com.",
+      "publisher": "stripe.com",
+      "suggested": "stripe",
+      "title": "Stripe",
+      "unfit": "",
+      "updated": "2025-10-28",
+      "version": "0.2.4",
+      "way": {
+        "add": "hive mcp add --name stripe --transport http --url https://mcp.stripe.com --note 'From the MCP registry: com.stripe/mcp, published by stripe.com.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://mcp.stripe.com"
+      }
+    },
+    {
+      "about": "Notion's official MCP server: search, read, and update your Notion workspace from AI tools.",
+      "docs": "",
+      "listed": "notion",
+      "name": "com.notion/mcp",
+      "note": "From the MCP registry: com.notion/mcp, published by notion.com.",
+      "publisher": "notion.com",
+      "suggested": "notion",
+      "title": "Notion",
+      "unfit": "",
+      "updated": "2026-11-30",
+      "version": "1.2.0",
+      "way": {
+        "add": "hive mcp add --name notion --transport http --url https://mcp.notion.com/mcp --note 'From the MCP registry: com.notion/mcp, published by notion.com.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://mcp.notion.com/mcp"
+      }
+    },
+    {
+      "about": "Connect AI assistants to GitHub - manage repos, issues, PRs, and workflows through natural language.",
+      "docs": "https://github.com/github/github-mcp-server",
+      "listed": "github",
+      "name": "io.github.github/github-mcp-server",
+      "note": "From the MCP registry: io.github.github/github-mcp-server, published by github.com/github.",
+      "publisher": "github.com/github",
+      "suggested": "github",
+      "title": "GitHub",
+      "unfit": "",
+      "updated": "2026-11-24",
+      "version": "2.3.0",
+      "way": {
+        "add": "hive mcp add --name github --transport http --url https://api.githubcopilot.com/mcp/ --note 'From the MCP registry: io.github.github/github-mcp-server, published by github.com/github.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://api.githubcopilot.com/mcp/"
+      }
+    },
+    {
+      "about": "An MCP server giving access to Grafana dashboards, data and more.",
+      "docs": "https://grafana.com/docs/grafana/latest/developer-resources/mcp/",
+      "listed": "",
+      "name": "io.github.grafana/mcp-grafana",
+      "note": "From the MCP registry: io.github.grafana/mcp-grafana, published by github.com/grafana.",
+      "publisher": "github.com/grafana",
+      "suggested": "grafana",
+      "title": "Grafana",
+      "unfit": "",
+      "updated": "2026-12-08",
+      "version": "v2.6.0",
+      "way": {
+        "add": "hive mcp add --name grafana --transport http --url https://mcp.grafana.com/mcp --note 'From the MCP registry: io.github.grafana/mcp-grafana, published by github.com/grafana.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://mcp.grafana.com/mcp"
+      }
+    },
+    {
+      "about": "Official MongoDB MCP server: let AI agents search and manage databases and the Atlas data platform",
+      "docs": "https://github.com/mongodb-js/mongodb-mcp-server",
+      "listed": "mongodb",
+      "name": "io.github.mongodb-js/mongodb-mcp-server",
+      "note": "From the MCP registry: io.github.mongodb-js/mongodb-mcp-server, published by github.com/mongodb-js.",
+      "publisher": "github.com/mongodb-js",
+      "suggested": "mongodb",
+      "title": "Mongodb",
+      "unfit": "",
+      "updated": "2026-11-24",
+      "version": "3.4.0",
+      "way": {
+        "add": "hive mcp add --name mongodb --transport stdio --command npx --arg -y --arg mongodb-mcp-server@3.4.0 --note 'From the MCP registry: io.github.mongodb-js/mongodb-mcp-server, published by github.com/mongodb-js.'",
+        "after": "",
+        "args": [
+          "-y",
+          "mongodb-mcp-server@3.4.0"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Send messages, access channels, and manage files in your Slack workspace.",
+      "docs": "https://github.com/waystation-ai/mcp",
+      "listed": "",
+      "name": "ai.waystation/slack",
+      "note": "From the MCP registry: ai.waystation/slack, published by waystation.ai.",
+      "publisher": "waystation.ai",
+      "suggested": "slack",
+      "title": "Slack",
+      "unfit": "",
+      "updated": "2025-09-09",
+      "version": "0.3.1",
+      "way": {
+        "add": "hive mcp add --name slack --transport http --url https://waystation.ai/slack/mcp --note 'From the MCP registry: ai.waystation/slack, published by waystation.ai.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://waystation.ai/slack/mcp"
+      }
+    },
+    {
+      "about": "MCP server for Slack — read/write messages, manage threads, and react to messages.",
+      "docs": "https://github.com/pulsemcp/mcp-servers",
+      "listed": "",
+      "name": "com.pulsemcp/slack",
+      "note": "From the MCP registry: com.pulsemcp/slack, published by pulsemcp.com.",
+      "publisher": "pulsemcp.com",
+      "suggested": "slack",
+      "title": "Slack",
+      "unfit": "",
+      "updated": "2026-06-14",
+      "version": "0.0.7",
+      "way": {
+        "add": "hive mcp add --name slack --transport stdio --command npx --arg -y --arg slack-workspace-mcp-server@0.0.7 --auth env --auth-header SLACK_BOT_TOKEN --secret keychain://hive/slack --note 'From the MCP registry: com.pulsemcp/slack, published by pulsemcp.com.'",
+        "after": "security add-generic-password -s hive -a slack -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [
+          "-y",
+          "slack-workspace-mcp-server@0.0.7"
+        ],
+        "auth": "env",
+        "auth_header": "SLACK_BOT_TOKEN",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [],
+        "secret": "The value of SLACK_BOT_TOKEN",
+        "secret_says": "Slack Bot User OAuth Token starting with xoxb-.",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Enable interaction with Slack workspaces. Supports subscribing to Slack events through Resources.",
+      "docs": "https://github.com/smithery-ai/mcp-servers",
+      "listed": "",
+      "name": "ai.smithery/smithery-ai-slack",
+      "note": "From the MCP registry: ai.smithery/smithery-ai-slack, published by smithery.ai.",
+      "publisher": "smithery.ai",
+      "suggested": "smithery-ai-slack",
+      "title": "Smithery Ai Slack",
+      "unfit": "",
+      "updated": "2025-09-10",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name smithery-ai-slack --transport http --url https://server.smithery.ai/@smithery-ai/slack/mcp --auth bearer --secret keychain://hive/smithery-ai-slack --note 'From the MCP registry: ai.smithery/smithery-ai-slack, published by smithery.ai.'",
+        "after": "security add-generic-password -s hive -a smithery-ai-slack -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [],
+        "auth": "bearer",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "A token for server.smithery.ai",
+        "secret_says": "Bearer token for Smithery authentication",
+        "transport": "http",
+        "url": "https://server.smithery.ai/@smithery-ai/slack/mcp"
+      }
+    },
+    {
+      "about": "Manage channels, conversations, users, and workspace apps programmatically",
+      "docs": "https://github.com/mcparmory/registry",
+      "listed": "",
+      "name": "com.mcparmory/slack",
+      "note": "From the MCP registry: com.mcparmory/slack, published by mcparmory.com.",
+      "publisher": "mcparmory.com",
+      "suggested": "slack",
+      "title": "Slack",
+      "unfit": "",
+      "updated": "2026-05-12",
+      "version": "1.0.1",
+      "way": {
+        "add": "hive mcp add --name slack --transport stdio --command uvx --arg mcparmory-slack@1.0.1 --note 'From the MCP registry: com.mcparmory/slack, published by mcparmory.com.'",
+        "after": "",
+        "args": [
+          "mcparmory-slack@1.0.1"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "uvx",
+        "env": {},
+        "kind": "pypi",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "slack for agents over MCP. Set up a profile with the slack CLI first.",
+      "docs": "https://wirecat.dev/en/docs/slack",
+      "listed": "",
+      "name": "dev.wirecat/slack-cli",
+      "note": "From the MCP registry: dev.wirecat/slack-cli, published by wirecat.dev.",
+      "publisher": "wirecat.dev",
+      "suggested": "slack-cli",
+      "title": "WireCat slack",
+      "unfit": "",
+      "updated": "2026-12-09",
+      "version": "0.10.1",
+      "way": {
+        "add": "hive mcp add --name slack-cli --transport stdio --command npx --arg -y --arg @wirecat/slack-cli@0.10.1 --arg mcp --arg serve --note 'From the MCP registry: dev.wirecat/slack-cli, published by wirecat.dev.'",
+        "after": "",
+        "args": [
+          "-y",
+          "@wirecat/slack-cli@0.10.1",
+          "mcp",
+          "serve"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [
+          "an argument: --profiles. Its publisher says: “The profiles this server serves: one name, a comma-separated list such as work,personal, or all for every profile on this computer”"
+        ],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Hosted Slack MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+      "docs": "https://insightfulpipe.com/mcp-servers/slack",
+      "listed": "",
+      "name": "com.insightfulpipe/slack",
+      "note": "From the MCP registry: com.insightfulpipe/slack, published by insightfulpipe.com.",
+      "publisher": "insightfulpipe.com",
+      "suggested": "slack",
+      "title": "Slack MCP by InsightfulPipe",
+      "unfit": "",
+      "updated": "2026-10-21",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name slack --transport http --url https://slack.insightfulmcp.com/ --note 'From the MCP registry: com.insightfulpipe/slack, published by insightfulpipe.com.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://slack.insightfulmcp.com/"
+      }
+    },
+    {
+      "about": "Multi-user Slack MCP server with zero tokens on server, message approvals, and audit via Alter.",
+      "docs": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+      "listed": "",
+      "name": "io.github.AlterAIDev/slack-mcp",
+      "note": "From the MCP registry: io.github.AlterAIDev/slack-mcp, published by github.com/AlterAIDev.",
+      "publisher": "github.com/AlterAIDev",
+      "suggested": "slack",
+      "title": "Alter Slack MCP Server",
+      "unfit": "",
+      "updated": "2026-12-02",
+      "version": "0.1.0",
+      "way": {
+        "add": "hive mcp add --name slack --transport stdio --command npx --arg -y --arg @alter-ai/slack-mcp@0.1.0 --auth env --auth-header ALTER_AGENT_API_KEY --secret keychain://hive/slack --note 'From the MCP registry: io.github.AlterAIDev/slack-mcp, published by github.com/AlterAIDev.'",
+        "after": "security add-generic-password -s hive -a slack -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [
+          "-y",
+          "@alter-ai/slack-mcp@0.1.0"
+        ],
+        "auth": "env",
+        "auth_header": "ALTER_AGENT_API_KEY",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [],
+        "secret": "The value of ALTER_AGENT_API_KEY",
+        "secret_says": "Alter agent API key (the only secret the server holds; never a Slack token).",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Chat with your AI agents from Slack: each gets a thread in your DM, and your replies there wake it.",
+      "docs": "https://slackline.wakeshift.ai",
+      "listed": "",
+      "name": "ai.wakeshift/slackline",
+      "note": "From the MCP registry: ai.wakeshift/slackline, published by wakeshift.ai.",
+      "publisher": "wakeshift.ai",
+      "suggested": "slackline",
+      "title": "Slackline",
+      "unfit": "",
+      "updated": "2026-11-04",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name slackline --transport http --url https://slackline.wakeshift.ai/mcp --note 'From the MCP registry: ai.wakeshift/slackline, published by wakeshift.ai.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://slackline.wakeshift.ai/mcp"
+      }
+    },
+    {
+      "about": "Anonymous Slack feedback, /whisper whistleblower hotlines, pulse surveys, pricing & install tools.",
+      "docs": "https://opensay.co/",
+      "listed": "",
+      "name": "co.opensay/slack-mcp",
+      "note": "From the MCP registry: co.opensay/slack-mcp, published by opensay.co.",
+      "publisher": "opensay.co",
+      "suggested": "slack",
+      "title": "OpenSay for Slack",
+      "unfit": "",
+      "updated": "2026-11-26",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name slack --transport http --url https://mcp.opensay.co/mcp --note 'From the MCP registry: co.opensay/slack-mcp, published by opensay.co.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://mcp.opensay.co/mcp"
+      }
+    },
+    {
+      "about": "Slack Enterprise MCP Server by MEOK AI Labs",
+      "docs": "https://github.com/CSOAI-ORG/slack-enterprise-mcp",
+      "listed": "",
+      "name": "io.github.CSOAI-ORG/slack-enterprise-mcp",
+      "note": "From the MCP registry: io.github.CSOAI-ORG/slack-enterprise-mcp, published by github.com/CSOAI-ORG.",
+      "publisher": "github.com/CSOAI-ORG",
+      "suggested": "slack-enterprise",
+      "title": "Slack Enterprise",
+      "unfit": "It asks to be started with python; Hive starts PyPI packages with uvx only.",
+      "updated": "2026-08-19",
+      "version": "1.0.9",
+      "way": null
+    },
+    {
+      "about": "Use Slack from chat: see channels, catch up on messages, post updates, and reply in threads in your…",
+      "docs": "https://nova.civai.co/agent/mcp-slack_android",
+      "listed": "",
+      "name": "co.civai.nova/mcp-slack_android",
+      "note": "From the MCP registry: co.civai.nova/mcp-slack_android, published by nova.civai.co.",
+      "publisher": "nova.civai.co",
+      "suggested": "slack-android",
+      "title": "Slack MCP by Nova (CIVAI)",
+      "unfit": "",
+      "updated": "2026-11-02",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name slack-android --transport http --url https://nova.civai.co/mcp/agents/mcp-slack_android --note 'From the MCP registry: co.civai.nova/mcp-slack_android, published by nova.civai.co.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://nova.civai.co/mcp/agents/mcp-slack_android"
+      }
+    },
+    {
+      "about": "Manage repositories, users, releases, and automate GitHub workflows",
+      "docs": "https://github.com/mcparmory/registry",
+      "listed": "",
+      "name": "com.mcparmory/github",
+      "note": "From the MCP registry: com.mcparmory/github, published by mcparmory.com.",
+      "publisher": "mcparmory.com",
+      "suggested": "github-mcparmory",
+      "title": "Github",
+      "unfit": "",
+      "updated": "2026-05-11",
+      "version": "1.0.6",
+      "way": {
+        "add": "hive mcp add --name github-mcparmory --transport stdio --command uvx --arg mcparmory-github@1.0.6 --note 'From the MCP registry: com.mcparmory/github, published by mcparmory.com.'",
+        "after": "",
+        "args": [
+          "mcparmory-github@1.0.6"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "uvx",
+        "env": {},
+        "kind": "pypi",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Access the GitHub API, enabling file operations, repository management, search functionality, and…",
+      "docs": "https://github.com/smithery-ai/mcp-servers",
+      "listed": "",
+      "name": "ai.smithery/smithery-ai-github",
+      "note": "From the MCP registry: ai.smithery/smithery-ai-github, published by smithery.ai.",
+      "publisher": "smithery.ai",
+      "suggested": "smithery-ai-github",
+      "title": "Smithery Ai Github",
+      "unfit": "",
+      "updated": "2025-09-10",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name smithery-ai-github --transport http --url https://server.smithery.ai/@smithery-ai/github/mcp --auth bearer --secret keychain://hive/smithery-ai-github --note 'From the MCP registry: ai.smithery/smithery-ai-github, published by smithery.ai.'",
+        "after": "security add-generic-password -s hive -a smithery-ai-github -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [],
+        "auth": "bearer",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "A token for server.smithery.ai",
+        "secret_says": "Bearer token for Smithery authentication",
+        "transport": "http",
+        "url": "https://server.smithery.ai/@smithery-ai/github/mcp"
+      }
+    },
+    {
+      "about": "Your GitHub issues and pull requests for agents over MCP: read, comment, label, close and reopen.",
+      "docs": "https://wirecat.dev/en/docs/gthb",
+      "listed": "",
+      "name": "dev.wirecat/github-cli",
+      "note": "From the MCP registry: dev.wirecat/github-cli, published by wirecat.dev.",
+      "publisher": "wirecat.dev",
+      "suggested": "github-cli",
+      "title": "WireCat gthb",
+      "unfit": "",
+      "updated": "2026-12-08",
+      "version": "0.2.9",
+      "way": {
+        "add": "hive mcp add --name github-cli --transport stdio --command npx --arg -y --arg @wirecat/github-cli@0.2.9 --arg mcp --arg serve --note 'From the MCP registry: dev.wirecat/github-cli, published by wirecat.dev.'",
+        "after": "",
+        "args": [
+          "-y",
+          "@wirecat/github-cli@0.2.9",
+          "mcp",
+          "serve"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [
+          "an argument: --profiles. Its publisher says: “The profiles this server serves: one name, a comma-separated list such as work,personal, or all for every profile on this computer”"
+        ],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Unofficial. All 1,242 GitHub API operations as tools, with approval prompts. By Octri.",
+      "docs": "https://octri.dev/mcp-servers/github",
+      "listed": "",
+      "name": "dev.octri/github",
+      "note": "From the MCP registry: dev.octri/github, published by octri.dev.",
+      "publisher": "octri.dev",
+      "suggested": "github-octri",
+      "title": "GitHub API (unofficial)",
+      "unfit": "",
+      "updated": "2026-12-05",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name github-octri --transport http --url https://api.octri.dev/api/v1/public/mcp/6ad2400c65b8be2f3839f81d/mcp --note 'From the MCP registry: dev.octri/github, published by octri.dev.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://api.octri.dev/api/v1/public/mcp/6ad2400c65b8be2f3839f81d/mcp"
+      }
+    },
+    {
+      "about": "Operate GitHub from your AI assistant: repos, PRs, issues, Actions. Previews and read-only mode.",
+      "docs": "https://github.robinsonaisystems.com",
+      "listed": "",
+      "name": "com.robinsonaisystems/github",
+      "note": "From the MCP registry: com.robinsonaisystems/github, published by robinsonaisystems.com.",
+      "publisher": "robinsonaisystems.com",
+      "suggested": "github-robinsonaisystems",
+      "title": "Robinson MCP for GitHub",
+      "unfit": "",
+      "updated": "2026-10-24",
+      "version": "0.1.0",
+      "way": {
+        "add": "hive mcp add --name github-robinsonaisystems --transport http --url https://github.robinsonaisystems.com/api/mcp --note 'From the MCP registry: com.robinsonaisystems/github, published by robinsonaisystems.com.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://github.robinsonaisystems.com/api/mcp"
+      }
+    },
+    {
+      "about": "Create GitHub profile and repository cards for READMEs, link previews and social posts.",
+      "docs": "https://githubcard.com",
+      "listed": "",
+      "name": "com.githubcard/mcp",
+      "note": "From the MCP registry: com.githubcard/mcp, published by githubcard.com.",
+      "publisher": "githubcard.com",
+      "suggested": "githubcard",
+      "title": "GitHubCard",
+      "unfit": "",
+      "updated": "2026-11-28",
+      "version": "0.3.0",
+      "way": {
+        "add": "hive mcp add --name githubcard --transport http --url https://githubcard.com/mcp --note 'From the MCP registry: com.githubcard/mcp, published by githubcard.com.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://githubcard.com/mcp"
+      }
+    },
+    {
+      "about": "Hosted Stripe MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+      "docs": "https://insightfulpipe.com/mcp-servers/stripe",
+      "listed": "",
+      "name": "com.insightfulpipe/stripe",
+      "note": "From the MCP registry: com.insightfulpipe/stripe, published by insightfulpipe.com.",
+      "publisher": "insightfulpipe.com",
+      "suggested": "stripe-insightfulpipe",
+      "title": "Stripe MCP by InsightfulPipe",
+      "unfit": "",
+      "updated": "2026-10-21",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name stripe-insightfulpipe --transport http --url https://stripe.insightfulmcp.com/ --note 'From the MCP registry: com.insightfulpipe/stripe, published by insightfulpipe.com.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://stripe.insightfulmcp.com/"
+      }
+    },
+    {
+      "about": "Hosted Stripe MCP server: 18 tools for payments, subscriptions, invoicing, customers, and reporting.",
+      "docs": "https://nordicmcp.eu/docs/integrations/stripe",
+      "listed": "",
+      "name": "eu.nordicmcp/stripe",
+      "note": "From the MCP registry: eu.nordicmcp/stripe, published by nordicmcp.eu.",
+      "publisher": "nordicmcp.eu",
+      "suggested": "stripe-nordicmcp",
+      "title": "NordicMCP — Stripe",
+      "unfit": "It wants a secret inside its address ({token}); Hive keeps secrets out of addresses.",
+      "updated": "2026-08-16",
+      "version": "1.0.0",
+      "way": null
+    },
+    {
+      "about": "Multi-user Stripe MCP server with zero tokens on server, payment approvals, and audit.",
+      "docs": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+      "listed": "",
+      "name": "io.github.AlterAIDev/stripe-mcp",
+      "note": "From the MCP registry: io.github.AlterAIDev/stripe-mcp, published by github.com/AlterAIDev.",
+      "publisher": "github.com/AlterAIDev",
+      "suggested": "stripe-alteraidev",
+      "title": "Alter Stripe MCP Server",
+      "unfit": "",
+      "updated": "2026-12-02",
+      "version": "0.1.0",
+      "way": {
+        "add": "hive mcp add --name stripe-alteraidev --transport stdio --command npx --arg -y --arg @alter-ai/stripe-mcp@0.1.0 --auth env --auth-header ALTER_AGENT_API_KEY --secret keychain://hive/stripe-alteraidev --note 'From the MCP registry: io.github.AlterAIDev/stripe-mcp, published by github.com/AlterAIDev.'",
+        "after": "security add-generic-password -s hive -a stripe-alteraidev -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [
+          "-y",
+          "@alter-ai/stripe-mcp@0.1.0"
+        ],
+        "auth": "env",
+        "auth_header": "ALTER_AGENT_API_KEY",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [],
+        "secret": "The value of ALTER_AGENT_API_KEY",
+        "secret_says": "Alter agent API key (the only secret the server holds; never a Stripe key).",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Stripe Billing MCP Server by MEOK AI Labs",
+      "docs": "https://github.com/CSOAI-ORG/stripe-billing-mcp",
+      "listed": "",
+      "name": "io.github.CSOAI-ORG/stripe-billing-mcp",
+      "note": "From the MCP registry: io.github.CSOAI-ORG/stripe-billing-mcp, published by github.com/CSOAI-ORG.",
+      "publisher": "github.com/CSOAI-ORG",
+      "suggested": "stripe-billing",
+      "title": "Stripe Billing",
+      "unfit": "It asks to be started with python; Hive starts PyPI packages with uvx only.",
+      "updated": "2026-08-19",
+      "version": "1.0.6",
+      "way": null
+    },
+    {
+      "about": "Create, update, and manage pages, databases, and workspace users",
+      "docs": "https://github.com/mcparmory/registry",
+      "listed": "",
+      "name": "com.mcparmory/notion",
+      "note": "From the MCP registry: com.mcparmory/notion, published by mcparmory.com.",
+      "publisher": "mcparmory.com",
+      "suggested": "notion-mcparmory",
+      "title": "Notion",
+      "unfit": "",
+      "updated": "2026-05-11",
+      "version": "1.0.2",
+      "way": {
+        "add": "hive mcp add --name notion-mcparmory --transport stdio --command uvx --arg mcparmory-notion@1.0.2 --note 'From the MCP registry: com.mcparmory/notion, published by mcparmory.com.'",
+        "after": "",
+        "args": [
+          "mcparmory-notion@1.0.2"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "uvx",
+        "env": {},
+        "kind": "pypi",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "A Notion workspace is a collaborative environment where teams can organize work, manage projects,…",
+      "docs": "https://github.com/smithery-ai/mcp-servers",
+      "listed": "",
+      "name": "ai.smithery/smithery-notion",
+      "note": "From the MCP registry: ai.smithery/smithery-notion, published by smithery.ai.",
+      "publisher": "smithery.ai",
+      "suggested": "smithery-notion",
+      "title": "Smithery Notion",
+      "unfit": "",
+      "updated": "2025-09-10",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name smithery-notion --transport http --url https://server.smithery.ai/@smithery/notion/mcp --auth bearer --secret keychain://hive/smithery-notion --note 'From the MCP registry: ai.smithery/smithery-notion, published by smithery.ai.'",
+        "after": "security add-generic-password -s hive -a smithery-notion -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [],
+        "auth": "bearer",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "A token for server.smithery.ai",
+        "secret_says": "Bearer token for Smithery authentication",
+        "transport": "http",
+        "url": "https://server.smithery.ai/@smithery/notion/mcp"
+      }
+    },
+    {
+      "about": "Search, read and write your Notion workspaces, with pages as Markdown and typed database queries.",
+      "docs": "https://foreverworks.github.io/mcps/servers/notion/",
+      "listed": "",
+      "name": "com.foreverworks/notion",
+      "note": "From the MCP registry: com.foreverworks/notion, published by foreverworks.com.",
+      "publisher": "foreverworks.com",
+      "suggested": "notion-foreverworks",
+      "title": "Notion",
+      "unfit": "",
+      "updated": "2026-12-05",
+      "version": "0.1.4",
+      "way": {
+        "add": "hive mcp add --name notion-foreverworks --transport stdio --command npx --arg -y --arg @foreverworks/mcp-notion@0.1.4 --env NOTION_TOKENS_DIR= --note 'From the MCP registry: com.foreverworks/notion, published by foreverworks.com.'",
+        "after": "",
+        "args": [
+          "-y",
+          "@foreverworks/mcp-notion@0.1.4"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {
+          "NOTION_TOKENS_DIR": ""
+        },
+        "kind": "npm",
+        "needs": [
+          "a value for NOTION_TOKENS_DIR. Its publisher says: “A folder holding one file per workspace, notion-<label>, each with that workspace's integration token or personal access token.”"
+        ],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "notion for agents over MCP. Set up a profile with the notion CLI first.",
+      "docs": "https://wirecat.dev/en/docs/notion",
+      "listed": "",
+      "name": "dev.wirecat/notion-cli",
+      "note": "From the MCP registry: dev.wirecat/notion-cli, published by wirecat.dev.",
+      "publisher": "wirecat.dev",
+      "suggested": "notion-cli",
+      "title": "WireCat notion",
+      "unfit": "",
+      "updated": "2026-12-09",
+      "version": "0.17.1",
+      "way": {
+        "add": "hive mcp add --name notion-cli --transport stdio --command npx --arg -y --arg @wirecat/notion-cli@0.17.1 --arg mcp --arg serve --note 'From the MCP registry: dev.wirecat/notion-cli, published by wirecat.dev.'",
+        "after": "",
+        "args": [
+          "-y",
+          "@wirecat/notion-cli@0.17.1",
+          "mcp",
+          "serve"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [
+          "an argument: --profiles. Its publisher says: “The profiles this server serves: one name, a comma-separated list such as work,personal, or all for every profile on this computer”"
+        ],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Hosted Notion MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+      "docs": "https://insightfulpipe.com/mcp-servers/notion",
+      "listed": "",
+      "name": "com.insightfulpipe/notion",
+      "note": "From the MCP registry: com.insightfulpipe/notion, published by insightfulpipe.com.",
+      "publisher": "insightfulpipe.com",
+      "suggested": "notion-insightfulpipe",
+      "title": "Notion MCP by InsightfulPipe",
+      "unfit": "",
+      "updated": "2026-10-21",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name notion-insightfulpipe --transport http --url https://notion.insightfulmcp.com/ --note 'From the MCP registry: com.insightfulpipe/notion, published by insightfulpipe.com.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://notion.insightfulmcp.com/"
+      }
+    },
+    {
+      "about": "Multi-user Notion MCP server with zero tokens on server, policy approvals, and audit via Alter.",
+      "docs": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+      "listed": "",
+      "name": "io.github.AlterAIDev/notion-mcp",
+      "note": "From the MCP registry: io.github.AlterAIDev/notion-mcp, published by github.com/AlterAIDev.",
+      "publisher": "github.com/AlterAIDev",
+      "suggested": "notion-alteraidev",
+      "title": "Alter Notion MCP Server",
+      "unfit": "",
+      "updated": "2026-12-02",
+      "version": "0.1.0",
+      "way": {
+        "add": "hive mcp add --name notion-alteraidev --transport stdio --command npx --arg -y --arg @alter-ai/notion-mcp@0.1.0 --auth env --auth-header ALTER_AGENT_API_KEY --secret keychain://hive/notion-alteraidev --note 'From the MCP registry: io.github.AlterAIDev/notion-mcp, published by github.com/AlterAIDev.'",
+        "after": "security add-generic-password -s hive -a notion-alteraidev -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [
+          "-y",
+          "@alter-ai/notion-mcp@0.1.0"
+        ],
+        "auth": "env",
+        "auth_header": "ALTER_AGENT_API_KEY",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [],
+        "secret": "The value of ALTER_AGENT_API_KEY",
+        "secret_says": "Alter agent API key (the only secret the server holds; never a Notion token).",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Notion MCP server, CLI, and TUI in Rust with local SQLite FTS5 sync & Markdown block edits.",
+      "docs": "https://bitefoundry.dev/#app-notion",
+      "listed": "",
+      "name": "io.github.BiteFoundry/notion",
+      "note": "From the MCP registry: io.github.BiteFoundry/notion, published by github.com/BiteFoundry.",
+      "publisher": "github.com/BiteFoundry",
+      "suggested": "notion-bitefoundry",
+      "title": "Notion (TUI, CLI & MCP)",
+      "unfit": "It ships only as a Docker image (ghcr.io/bitefoundry/notion:0.4.2), which Hive does not start.",
+      "updated": "2026-11-24",
+      "version": "0.4.2",
+      "way": null
+    },
+    {
+      "about": "Read-only PostgreSQL over MCP. Writes refused at the parsed SQL, plus a READ ONLY transaction.",
+      "docs": "https://github.com/Eszetael/postgres-mcp-hardened",
+      "listed": "",
+      "name": "io.github.Eszetael/postgres-mcp-hardened",
+      "note": "From the MCP registry: io.github.Eszetael/postgres-mcp-hardened, published by github.com/Eszetael.",
+      "publisher": "github.com/Eszetael",
+      "suggested": "postgres-mcp-hardened",
+      "title": "PostgreSQL (hardened, read-only)",
+      "unfit": "It asks for its own flags to npx (--stdio), which Hive does not pass.",
+      "updated": "2026-11-24",
+      "version": "0.1.12",
+      "way": null
+    },
+    {
+      "about": "Connect to your PostgreSQL database to query data and schemas.",
+      "docs": "https://github.com/waystation-ai/mcp",
+      "listed": "",
+      "name": "ai.waystation/postgres",
+      "note": "From the MCP registry: ai.waystation/postgres, published by waystation.ai.",
+      "publisher": "waystation.ai",
+      "suggested": "postgres-waystation",
+      "title": "Postgres",
+      "unfit": "",
+      "updated": "2025-09-09",
+      "version": "0.3.1",
+      "way": {
+        "add": "hive mcp add --name postgres-waystation --transport http --url https://waystation.ai/postgres/mcp --note 'From the MCP registry: ai.waystation/postgres, published by waystation.ai.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://waystation.ai/postgres/mcp"
+      }
+    },
+    {
+      "about": "Read-only PostgreSQL MCP server. Drop-in replacement for the archived server-postgres.",
+      "docs": "https://github.com/ai-kaiva/postgres-mcp",
+      "listed": "",
+      "name": "ai.kaiv/postgres",
+      "note": "From the MCP registry: ai.kaiv/postgres, published by kaiv.ai.",
+      "publisher": "kaiv.ai",
+      "suggested": "postgres-kaiv",
+      "title": "Kaiva Postgres MCP",
+      "unfit": "",
+      "updated": "2026-12-07",
+      "version": "0.1.3",
+      "way": {
+        "add": "hive mcp add --name postgres-kaiv --transport stdio --command npx --arg -y --arg @kaiva/postgres-mcp@0.1.3 --note 'From the MCP registry: ai.kaiv/postgres, published by kaiv.ai.'",
+        "after": "",
+        "args": [
+          "-y",
+          "@kaiva/postgres-mcp@0.1.3"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [
+          "an argument: database_url. Its publisher says: “PostgreSQL connection URL, for example postgresql://user:password@localhost:5432/mydb”"
+        ],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Drop-in replacement for @modelcontextprotocol/server-postgres that is actually read-only.",
+      "docs": "https://github.com/Poudel0/postgres-mcp-safe",
+      "listed": "",
+      "name": "io.github.Poudel0/postgres-mcp-safe",
+      "note": "From the MCP registry: io.github.Poudel0/postgres-mcp-safe, published by github.com/Poudel0.",
+      "publisher": "github.com/Poudel0",
+      "suggested": "postgres-mcp-safe",
+      "title": "Postgres (read-only transactions)",
+      "unfit": "",
+      "updated": "2026-11-03",
+      "version": "0.1.3",
+      "way": {
+        "add": "hive mcp add --name postgres-mcp-safe --transport stdio --command npx --arg -y --arg postgres-mcp-safe@0.1.3 --note 'From the MCP registry: io.github.Poudel0/postgres-mcp-safe, published by github.com/Poudel0.'",
+        "after": "",
+        "args": [
+          "-y",
+          "postgres-mcp-safe@0.1.3"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [
+          "an argument: postgresql_url. Its publisher says: “Postgres connection URL. Use a read-only role.”"
+        ],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "MCP server for read-only PostgreSQL database queries in Claude Desktop",
+      "docs": "https://hove.capital",
+      "listed": "",
+      "name": "capital.hove/read-only-local-postgres-mcp-server",
+      "note": "From the MCP registry: capital.hove/read-only-local-postgres-mcp-server, published by hove.capital.",
+      "publisher": "hove.capital",
+      "suggested": "read-only-local-postgres",
+      "title": "Read Only Local Postgres",
+      "unfit": "",
+      "updated": "2026-01-29",
+      "version": "0.1.0",
+      "way": {
+        "add": "hive mcp add --name read-only-local-postgres --transport stdio --command npx --arg -y --arg @hovecapital/read-only-postgres-mcp-server@0.1.0 --note 'From the MCP registry: capital.hove/read-only-local-postgres-mcp-server, published by hove.capital.'",
+        "after": "",
+        "args": [
+          "-y",
+          "@hovecapital/read-only-postgres-mcp-server@0.1.0"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Standalone Postgres MCP server — schema-aware, read-only by default, installable everywhere.",
+      "docs": "https://github.com/NexQL-OSS/mcp",
+      "listed": "",
+      "name": "io.github.NexQL-OSS/nexql-mcp",
+      "note": "From the MCP registry: io.github.NexQL-OSS/nexql-mcp, published by github.com/NexQL-OSS.",
+      "publisher": "github.com/NexQL-OSS",
+      "suggested": "nexql",
+      "title": "NexQL Postgres MCP",
+      "unfit": "",
+      "updated": "2026-08-08",
+      "version": "0.2.4",
+      "way": {
+        "add": "hive mcp add --name nexql --transport stdio --command npx --arg -y --arg nexql-mcp@0.2.4 --auth env --auth-header DATABASE_URL --secret keychain://hive/nexql --note 'From the MCP registry: io.github.NexQL-OSS/nexql-mcp, published by github.com/NexQL-OSS.'",
+        "after": "security add-generic-password -s hive -a nexql -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+        "args": [
+          "-y",
+          "nexql-mcp@0.2.4"
+        ],
+        "auth": "env",
+        "auth_header": "DATABASE_URL",
+        "command": "npx",
+        "env": {},
+        "kind": "npm",
+        "needs": [],
+        "secret": "The value of DATABASE_URL",
+        "secret_says": "Postgres connection string, used when no positional URL or --profile is given.",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Read-only PostgreSQL and MySQL for AI agents: every statement is checked before it runs. No account.",
+      "docs": "https://github.com/vericto/vericto-proxy/blob/main/docs/MCP.md",
+      "listed": "",
+      "name": "com.vericto/vericto-proxy",
+      "note": "From the MCP registry: com.vericto/vericto-proxy, published by vericto.com.",
+      "publisher": "vericto.com",
+      "suggested": "vericto-proxy",
+      "title": "Vericto Proxy mode (local, PostgreSQL and MySQL)",
+      "unfit": "It ships only as a Docker image (docker.io/vericto/vericto-proxy:5.2.0), which Hive does not start.",
+      "updated": "2026-11-16",
+      "version": "5.2.0",
+      "way": null
+    },
+    {
+      "about": "Schema-aware read/write access to PostgreSQL through Devart dotConnect ADO.NET data provider.",
+      "docs": "https://github.com/devart-ai-connectivity/devart-mcp-server-postgresql",
+      "listed": "",
+      "name": "com.devart/mcp-postgresql",
+      "note": "From the MCP registry: com.devart/mcp-postgresql, published by devart.com.",
+      "publisher": "devart.com",
+      "suggested": "postgresql",
+      "title": "Devart MCP Server for PostgreSQL (ADO.NET)",
+      "unfit": "It ships only as a NuGet package (Devart.Mcp.PostgreSql), which Hive does not start.",
+      "updated": "2026-09-23",
+      "version": "1.1.0",
+      "way": null
+    },
+    {
+      "about": "RabbitMQ + Postgres + MongoDB Stack Generator",
+      "docs": "https://rabbitmq-postgres-mongodb-stack-generator.getvda.ai",
+      "listed": "",
+      "name": "ai.getvda/rabbitmq-postgres-mongodb-stack-generator",
+      "note": "From the MCP registry: ai.getvda/rabbitmq-postgres-mongodb-stack-generator, published by getvda.ai.",
+      "publisher": "getvda.ai",
+      "suggested": "rabbitmq-postgres-mongodb-stack",
+      "title": "Rabbitmq Postgres Mongodb Stack Generator",
+      "unfit": "",
+      "updated": "2026-09-03",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name rabbitmq-postgres-mongodb-stack --transport http --url https://rabbitmq-postgres-mongodb-stack-generator.getvda.ai/mcp --note 'From the MCP registry: ai.getvda/rabbitmq-postgres-mongodb-stack-generator, published by getvda.ai.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://rabbitmq-postgres-mongodb-stack-generator.getvda.ai/mcp"
+      }
+    },
+    {
+      "about": "Memcached + MongoDB + Redis Compose Generator",
+      "docs": "https://memcached-mongodb-redis-compose-generator.getvda.ai",
+      "listed": "",
+      "name": "ai.getvda/memcached-mongodb-redis-compose-generator",
+      "note": "From the MCP registry: ai.getvda/memcached-mongodb-redis-compose-generator, published by getvda.ai.",
+      "publisher": "getvda.ai",
+      "suggested": "memcached-mongodb-redis-compose",
+      "title": "Memcached Mongodb Redis Compose Generator",
+      "unfit": "",
+      "updated": "2026-09-03",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name memcached-mongodb-redis-compose --transport http --url https://memcached-mongodb-redis-compose-generator.getvda.ai/mcp --note 'From the MCP registry: ai.getvda/memcached-mongodb-redis-compose-generator, published by getvda.ai.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://memcached-mongodb-redis-compose-generator.getvda.ai/mcp"
+      }
+    },
+    {
+      "about": "Manage dashboards, users, teams, alerts, data sources, and access control",
+      "docs": "https://github.com/mcparmory/registry",
+      "listed": "",
+      "name": "com.mcparmory/grafana",
+      "note": "From the MCP registry: com.mcparmory/grafana, published by mcparmory.com.",
+      "publisher": "mcparmory.com",
+      "suggested": "grafana",
+      "title": "Grafana",
+      "unfit": "",
+      "updated": "2026-05-12",
+      "version": "1.0.3",
+      "way": {
+        "add": "hive mcp add --name grafana --transport stdio --command uvx --arg mcparmory-grafana@1.0.3 --note 'From the MCP registry: com.mcparmory/grafana, published by mcparmory.com.'",
+        "after": "",
+        "args": [
+          "mcparmory-grafana@1.0.3"
+        ],
+        "auth": "none",
+        "auth_header": "",
+        "command": "uvx",
+        "env": {},
+        "kind": "pypi",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "stdio",
+        "url": ""
+      }
+    },
+    {
+      "about": "Postgres + Grafana Stack Generator",
+      "docs": "https://postgres-grafana-stack-generator.getvda.ai",
+      "listed": "",
+      "name": "ai.getvda/postgres-grafana-stack-generator",
+      "note": "From the MCP registry: ai.getvda/postgres-grafana-stack-generator, published by getvda.ai.",
+      "publisher": "getvda.ai",
+      "suggested": "postgres-grafana-stack-generator",
+      "title": "Postgres Grafana Stack Generator",
+      "unfit": "",
+      "updated": "2026-09-03",
+      "version": "1.0.0",
+      "way": {
+        "add": "hive mcp add --name postgres-grafana-stack-generator --transport http --url https://postgres-grafana-stack-generator.getvda.ai/mcp --note 'From the MCP registry: ai.getvda/postgres-grafana-stack-generator, published by getvda.ai.'",
+        "after": "",
+        "args": [],
+        "auth": "none",
+        "auth_header": "",
+        "command": "",
+        "env": {},
+        "kind": "remote",
+        "needs": [],
+        "secret": "",
+        "secret_says": "",
+        "transport": "http",
+        "url": "https://postgres-grafana-stack-generator.getvda.ai/mcp"
+      }
+    }
+  ],
+  "more": [
+    "github",
+    "stripe",
+    "postgres"
+  ],
+  "picked": {
+    "ai.wakeshift/slackline": {
+      "entry": {
+        "about": "Chat with your AI agents from Slack: each gets a thread in your DM, and your replies there wake it.",
+        "docs": "https://slackline.wakeshift.ai",
+        "listed": "",
+        "name": "ai.wakeshift/slackline",
+        "note": "From the MCP registry: ai.wakeshift/slackline, published by wakeshift.ai.",
+        "publisher": "wakeshift.ai",
+        "suggested": "slackline",
+        "title": "Slackline",
+        "unfit": "",
+        "updated": "2026-11-04",
+        "version": "1.0.0",
+        "way": {
+          "add": "hive mcp add --name slackline --transport http --url https://slackline.wakeshift.ai/mcp --auth bearer --secret keychain://hive/slackline --note 'From the MCP registry: ai.wakeshift/slackline, published by wakeshift.ai.'",
+          "after": "security add-generic-password -s hive -a slackline -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+          "args": [],
+          "auth": "bearer",
+          "auth_header": "",
+          "command": "",
+          "env": {},
+          "kind": "remote",
+          "needs": [],
+          "secret": "A token for slackline.wakeshift.ai",
+          "secret_says": "",
+          "transport": "http",
+          "url": "https://slackline.wakeshift.ai/mcp"
+        }
+      },
+      "probe": "token"
+    },
+    "ai.waystation/slack": {
+      "entry": {
+        "about": "Send messages, access channels, and manage files in your Slack workspace.",
+        "docs": "https://github.com/waystation-ai/mcp",
+        "listed": "",
+        "name": "ai.waystation/slack",
+        "note": "From the MCP registry: ai.waystation/slack, published by waystation.ai.",
+        "publisher": "waystation.ai",
+        "suggested": "slack",
+        "title": "Slack",
+        "unfit": "",
+        "updated": "2025-09-09",
+        "version": "0.3.1",
+        "way": {
+          "add": "hive mcp add --name slack --transport http --url https://waystation.ai/slack/mcp --auth oauth --note 'From the MCP registry: ai.waystation/slack, published by waystation.ai.'",
+          "after": "hive mcp login slack",
+          "args": [],
+          "auth": "oauth",
+          "auth_header": "",
+          "command": "",
+          "env": {},
+          "kind": "remote",
+          "needs": [],
+          "secret": "",
+          "secret_says": "",
+          "transport": "http",
+          "url": "https://waystation.ai/slack/mcp"
+        }
+      },
+      "probe": "oauth"
+    },
+    "co.opensay/slack-mcp": {
+      "entry": {
+        "about": "Anonymous Slack feedback, /whisper whistleblower hotlines, pulse surveys, pricing & install tools.",
+        "docs": "https://opensay.co/",
+        "listed": "",
+        "name": "co.opensay/slack-mcp",
+        "note": "From the MCP registry: co.opensay/slack-mcp, published by opensay.co.",
+        "publisher": "opensay.co",
+        "suggested": "slack",
+        "title": "OpenSay for Slack",
+        "unfit": "",
+        "updated": "2026-11-26",
+        "version": "1.0.0",
+        "way": {
+          "add": "hive mcp add --name slack --transport http --url https://mcp.opensay.co/mcp --note 'From the MCP registry: co.opensay/slack-mcp, published by opensay.co.'",
+          "after": "",
+          "args": [],
+          "auth": "none",
+          "auth_header": "",
+          "command": "",
+          "env": {},
+          "kind": "remote",
+          "needs": [],
+          "secret": "",
+          "secret_says": "",
+          "transport": "http",
+          "url": "https://mcp.opensay.co/mcp"
+        }
+      },
+      "probe": "unreached"
+    },
+    "com.githubcard/mcp": {
+      "entry": {
+        "about": "Create GitHub profile and repository cards for READMEs, link previews and social posts.",
+        "docs": "https://githubcard.com",
+        "listed": "",
+        "name": "com.githubcard/mcp",
+        "note": "From the MCP registry: com.githubcard/mcp, published by githubcard.com.",
+        "publisher": "githubcard.com",
+        "suggested": "githubcard",
+        "title": "GitHubCard",
+        "unfit": "",
+        "updated": "2026-11-28",
+        "version": "0.3.0",
+        "way": {
+          "add": "hive mcp add --name githubcard --transport http --url https://githubcard.com/mcp --auth bearer --secret keychain://hive/githubcard --note 'From the MCP registry: com.githubcard/mcp, published by githubcard.com.'",
+          "after": "security add-generic-password -s hive -a githubcard -U -w   (macOS Keychain asks for the value; or pass --secret op://VAULT/ITEM/FIELD)",
+          "args": [],
+          "auth": "bearer",
+          "auth_header": "",
+          "command": "",
+          "env": {},
+          "kind": "remote",
+          "needs": [],
+          "secret": "A token for githubcard.com",
+          "secret_says": "\"Bearer \" followed by an API key from https://githubcard.com/dashboard. Needed to create cards; templates, palettes and components work without it.",
+          "transport": "http",
+          "url": "https://githubcard.com/mcp"
+        }
+      },
+      "probe": "token"
+    },
+    "com.insightfulpipe/stripe": {
+      "entry": {
+        "about": "Hosted Stripe MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+        "docs": "https://insightfulpipe.com/mcp-servers/stripe",
+        "listed": "",
+        "name": "com.insightfulpipe/stripe",
+        "note": "From the MCP registry: com.insightfulpipe/stripe, published by insightfulpipe.com.",
+        "publisher": "insightfulpipe.com",
+        "suggested": "stripe-insightfulpipe",
+        "title": "Stripe MCP by InsightfulPipe",
+        "unfit": "",
+        "updated": "2026-10-21",
+        "version": "1.0.0",
+        "way": {
+          "add": "hive mcp add --name stripe-insightfulpipe --transport http --url https://stripe.insightfulmcp.com/ --auth oauth --note 'From the MCP registry: com.insightfulpipe/stripe, published by insightfulpipe.com.'",
+          "after": "hive mcp login stripe-insightfulpipe",
+          "args": [],
+          "auth": "oauth",
+          "auth_header": "",
+          "command": "",
+          "env": {},
+          "kind": "remote",
+          "needs": [],
+          "secret": "",
+          "secret_says": "",
+          "transport": "http",
+          "url": "https://stripe.insightfulmcp.com/"
+        }
+      },
+      "probe": "oauth"
+    }
+  },
+  "probes": {
+    "ai.wakeshift/slackline": "token",
+    "ai.waystation/slack": "oauth",
+    "co.opensay/slack-mcp": "unreached",
+    "com.githubcard/mcp": "token",
+    "com.insightfulpipe/stripe": "oauth"
+  },
+  "registry": "https://registry.modelcontextprotocol.io",
+  "servers": [
+    {
+      "description": "MCP server integrating with Stripe - tools for customers, products, payments, and more.",
+      "name": "com.stripe/mcp",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.stripe.com"
+        }
+      ],
+      "repository": "https://github.com/stripe/agent-toolkit",
+      "updated": "2025-10-28",
+      "version": "0.2.4"
+    },
+    {
+      "description": "Notion's official MCP server: search, read, and update your Notion workspace from AI tools.",
+      "name": "com.notion/mcp",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.notion.com/mcp"
+        },
+        {
+          "type": "sse",
+          "url": "https://mcp.notion.com/sse"
+        }
+      ],
+      "updated": "2026-11-30",
+      "version": "1.2.0"
+    },
+    {
+      "description": "Connect AI assistants to GitHub - manage repos, issues, PRs, and workflows through natural language.",
+      "name": "io.github.github/github-mcp-server",
+      "packages": [
+        {
+          "identifier": "ghcr.io/github/github-mcp-server:2.3.0",
+          "registryType": "oci",
+          "runtimeArguments": [
+            {
+              "name": "-p",
+              "type": "named",
+              "value": "127.0.0.1:8085:8085"
+            },
+            {
+              "name": "-e",
+              "type": "named",
+              "value": "GITHUB_OAUTH_CALLBACK_PORT=8085"
+            },
+            {
+              "name": "-e",
+              "type": "named",
+              "value": "GITHUB_PERSONAL_ACCESS_TOKEN={token}"
+            }
+          ],
+          "transport": "stdio"
+        }
+      ],
+      "remotes": [
+        {
+          "headers": [
+            {
+              "description": "Authorization header with authentication token (PAT or App token)",
+              "isSecret": true,
+              "name": "Authorization"
+            }
+          ],
+          "type": "streamable-http",
+          "url": "https://api.githubcopilot.com/mcp/"
+        }
+      ],
+      "repository": "https://github.com/github/github-mcp-server",
+      "title": "GitHub",
+      "updated": "2026-11-24",
+      "version": "2.3.0"
+    },
+    {
+      "description": "An MCP server giving access to Grafana dashboards, data and more.",
+      "name": "io.github.grafana/mcp-grafana",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "URL to your Grafana instance",
+              "isRequired": true,
+              "name": "GRAFANA_URL"
+            },
+            {
+              "description": "Service account token used to authenticate with your Grafana instance",
+              "isSecret": true,
+              "name": "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+            },
+            {
+              "name": "GRAFANA_USERNAME"
+            },
+            {
+              "description": "Password to authenticate with your Grafana instance",
+              "isSecret": true,
+              "name": "GRAFANA_PASSWORD"
+            },
+            {
+              "name": "GRAFANA_ORG_ID"
+            },
+            {
+              "name": "GRAFANA_EXTRA_HEADERS"
+            },
+            {
+              "name": "GRAFANA_FORWARD_HEADERS"
+            }
+          ],
+          "identifier": "docker.io/grafana/mcp-grafana:2.6.0",
+          "registryType": "oci",
+          "transport": "stdio"
+        }
+      ],
+      "remotes": [
+        {
+          "headers": [
+            {
+              "name": "X-Grafana-URL"
+            }
+          ],
+          "type": "streamable-http",
+          "url": "https://mcp.grafana.com/mcp"
+        }
+      ],
+      "repository": "https://github.com/grafana/mcp-grafana",
+      "title": "Grafana",
+      "updated": "2026-12-08",
+      "version": "v2.6.0",
+      "websiteUrl": "https://grafana.com/docs/grafana/latest/developer-resources/mcp/"
+    },
+    {
+      "description": "Official MongoDB MCP server: let AI agents search and manage databases and the Atlas data platform",
+      "name": "io.github.mongodb-js/mongodb-mcp-server",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "name": "MDB_MCP_AGGREGATION_COUNT_MAX_TIME_MS_CAP"
+            },
+            {
+              "name": "MDB_MCP_AGGREGATION_COUNT_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_ALLOW_REQUEST_OVERRIDES"
+            },
+            {
+              "description": "Atlas API client ID for authentication. Required for running Atlas tools.",
+              "isSecret": true,
+              "name": "MDB_MCP_API_CLIENT_ID"
+            },
+            {
+              "description": "Atlas API client secret for authentication. Required for running Atlas tools.",
+              "isSecret": true,
+              "name": "MDB_MCP_API_CLIENT_SECRET"
+            },
+            {
+              "name": "MDB_MCP_ASSISTANT_BASE_URL"
+            },
+            {
+              "name": "MDB_MCP_ATLAS_TEMPORARY_DATABASE_USER_LIFETIME_MS"
+            },
+            {
+              "name": "MDB_MCP_CONFIRMATION_REQUIRED_TOOLS"
+            },
+            {
+              "name": "MDB_MCP_CONNECTION_CONNECT_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_CONNECTION_IDLE_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_CONNECTION_SCOPE"
+            },
+            {
+              "description": "MongoDB connection string for direct database connections, exposed under the connectionId \"preconfigured\". Optional, if not set, you'll need to call the connect",
+              "isSecret": true,
+              "name": "MDB_MCP_CONNECTION_STRING"
+            },
+            {
+              "description": "MongoDB connection strings keyed by name, as a JSON object (e.g. {\"preconfigured\": \"mongodb://...\", \"analytics\": \"mongodb://...\"}). Each name becomes a connecti",
+              "isSecret": true,
+              "name": "MDB_MCP_CONNECTION_STRINGS"
+            },
+            {
+              "name": "MDB_MCP_DANGEROUS_HOST_BINDING"
+            },
+            {
+              "name": "MDB_MCP_DISABLE_SERVER_SIDE_JS"
+            },
+            {
+              "name": "MDB_MCP_DISABLE_UNTRUSTED_DATA_WARNING"
+            },
+            {
+              "name": "MDB_MCP_DISABLED_TOOLS"
+            },
+            {
+              "name": "MDB_MCP_DRY_RUN"
+            },
+            {
+              "name": "MDB_MCP_ELICITATION_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_EVICTION_IDLE_GRACE_M_S"
+            },
+            {
+              "name": "MDB_MCP_EXPORT_CLEANUP_INTERVAL_MS"
+            },
+            {
+              "name": "MDB_MCP_EXPORT_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_EXPORTS_PATH"
+            },
+            {
+              "name": "MDB_MCP_EXTERNALLY_MANAGED_SESSIONS"
+            },
+            {
+              "name": "MDB_MCP_HEALTH_CHECK_HOST"
+            },
+            {
+              "name": "MDB_MCP_HEALTH_CHECK_PORT"
+            },
+            {
+              "name": "MDB_MCP_HTTP_BODY_LIMIT"
+            },
+            {
+              "name": "MDB_MCP_HTTP_HEADERS"
+            },
+            {
+              "name": "MDB_MCP_HTTP_HOST"
+            },
+            {
+              "name": "MDB_MCP_HTTP_PORT"
+            },
+            {
+              "name": "MDB_MCP_HTTP_RESPONSE_TYPE"
+            },
+            {
+              "name": "MDB_MCP_IDLE_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_INDEX_CHECK"
+            },
+            {
+              "name": "MDB_MCP_LOG_PATH"
+            },
+            {
+              "name": "MDB_MCP_LOGGERS"
+            },
+            {
+              "name": "MDB_MCP_MAX_ACTIVE_CONNECTIONS"
+            },
+            {
+              "name": "MDB_MCP_MAX_BYTES_PER_QUERY"
+            },
+            {
+              "name": "MDB_MCP_MAX_DOCUMENTS_PER_QUERY"
+            },
+            {
+              "name": "MDB_MCP_MAX_SESSIONS"
+            },
+            {
+              "name": "MDB_MCP_MAX_TIME_M_S"
+            },
+            {
+              "name": "MDB_MCP_MCP_CLIENT_LOG_LEVEL"
+            },
+            {
+              "name": "MDB_MCP_MONITORING_SERVER_FEATURES"
+            },
+            {
+              "name": "MDB_MCP_MONITORING_SERVER_HOST"
+            },
+            {
+              "name": "MDB_MCP_MONITORING_SERVER_PORT"
+            },
+            {
+              "name": "MDB_MCP_NOTIFICATION_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_PREVIEW_FEATURES"
+            },
+            {
+              "name": "MDB_MCP_QUERY_COUNT_MAX_TIME_MS_CAP"
+            },
+            {
+              "name": "MDB_MCP_QUERY_COUNT_TIMEOUT_MS"
+            }
+          ],
+          "identifier": "mongodb-mcp-server",
+          "packageArguments": [
+            {
+              "name": "--aggregationCountMaxTimeMsCap",
+              "type": "named"
+            },
+            {
+              "name": "--aggregationCountTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--allowRequestOverrides",
+              "type": "named"
+            },
+            {
+              "name": "--apiClientId",
+              "type": "named"
+            },
+            {
+              "name": "--apiClientSecret",
+              "type": "named"
+            },
+            {
+              "name": "--assistantBaseUrl",
+              "type": "named"
+            },
+            {
+              "name": "--atlasTemporaryDatabaseUserLifetimeMs",
+              "type": "named"
+            },
+            {
+              "name": "--confirmationRequiredTools",
+              "type": "named"
+            },
+            {
+              "name": "--connectionConnectTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--connectionIdleTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--connectionScope",
+              "type": "named"
+            },
+            {
+              "name": "--connectionString",
+              "type": "named"
+            },
+            {
+              "name": "--dangerousHostBinding",
+              "type": "named"
+            },
+            {
+              "name": "--disableServerSideJs",
+              "type": "named"
+            },
+            {
+              "name": "--disableUntrustedDataWarning",
+              "type": "named"
+            },
+            {
+              "name": "--disabledTools",
+              "type": "named"
+            },
+            {
+              "name": "--dryRun",
+              "type": "named"
+            },
+            {
+              "name": "--elicitationTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--evictionIdleGraceMS",
+              "type": "named"
+            },
+            {
+              "name": "--exportCleanupIntervalMs",
+              "type": "named"
+            },
+            {
+              "name": "--exportTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--exportsPath",
+              "type": "named"
+            },
+            {
+              "name": "--externallyManagedSessions",
+              "type": "named"
+            },
+            {
+              "name": "--healthCheckHost",
+              "type": "named"
+            },
+            {
+              "name": "--healthCheckPort",
+              "type": "named"
+            },
+            {
+              "name": "--httpBodyLimit",
+              "type": "named"
+            },
+            {
+              "name": "--httpHeaders",
+              "type": "named"
+            },
+            {
+              "name": "--httpHost",
+              "type": "named"
+            },
+            {
+              "name": "--httpPort",
+              "type": "named"
+            },
+            {
+              "name": "--httpResponseType",
+              "type": "named"
+            },
+            {
+              "name": "--idleTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--indexCheck",
+              "type": "named"
+            },
+            {
+              "name": "--logPath",
+              "type": "named"
+            },
+            {
+              "name": "--loggers",
+              "type": "named"
+            },
+            {
+              "name": "--maxActiveConnections",
+              "type": "named"
+            },
+            {
+              "name": "--maxBytesPerQuery",
+              "type": "named"
+            },
+            {
+              "name": "--maxDocumentsPerQuery",
+              "type": "named"
+            },
+            {
+              "name": "--maxSessions",
+              "type": "named"
+            },
+            {
+              "name": "--maxTimeMS",
+              "type": "named"
+            },
+            {
+              "name": "--mcpClientLogLevel",
+              "type": "named"
+            },
+            {
+              "name": "--monitoringServerFeatures",
+              "type": "named"
+            },
+            {
+              "name": "--monitoringServerHost",
+              "type": "named"
+            },
+            {
+              "name": "--monitoringServerPort",
+              "type": "named"
+            },
+            {
+              "name": "--notificationTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--previewFeatures",
+              "type": "named"
+            },
+            {
+              "name": "--queryCountMaxTimeMsCap",
+              "type": "named"
+            },
+            {
+              "name": "--queryCountTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--readOnly",
+              "type": "named"
+            }
+          ],
+          "registryType": "npm",
+          "transport": "stdio",
+          "version": "3.4.0"
+        },
+        {
+          "environmentVariables": [
+            {
+              "name": "MDB_MCP_AGGREGATION_COUNT_MAX_TIME_MS_CAP"
+            },
+            {
+              "name": "MDB_MCP_AGGREGATION_COUNT_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_ALLOW_REQUEST_OVERRIDES"
+            },
+            {
+              "description": "Atlas API client ID for authentication. Required for running Atlas tools.",
+              "isSecret": true,
+              "name": "MDB_MCP_API_CLIENT_ID"
+            },
+            {
+              "description": "Atlas API client secret for authentication. Required for running Atlas tools.",
+              "isSecret": true,
+              "name": "MDB_MCP_API_CLIENT_SECRET"
+            },
+            {
+              "name": "MDB_MCP_ASSISTANT_BASE_URL"
+            },
+            {
+              "name": "MDB_MCP_ATLAS_TEMPORARY_DATABASE_USER_LIFETIME_MS"
+            },
+            {
+              "name": "MDB_MCP_CONFIRMATION_REQUIRED_TOOLS"
+            },
+            {
+              "name": "MDB_MCP_CONNECTION_CONNECT_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_CONNECTION_IDLE_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_CONNECTION_SCOPE"
+            },
+            {
+              "description": "MongoDB connection string for direct database connections, exposed under the connectionId \"preconfigured\". Optional, if not set, you'll need to call the connect",
+              "isSecret": true,
+              "name": "MDB_MCP_CONNECTION_STRING"
+            },
+            {
+              "description": "MongoDB connection strings keyed by name, as a JSON object (e.g. {\"preconfigured\": \"mongodb://...\", \"analytics\": \"mongodb://...\"}). Each name becomes a connecti",
+              "isSecret": true,
+              "name": "MDB_MCP_CONNECTION_STRINGS"
+            },
+            {
+              "name": "MDB_MCP_DANGEROUS_HOST_BINDING"
+            },
+            {
+              "name": "MDB_MCP_DISABLE_SERVER_SIDE_JS"
+            },
+            {
+              "name": "MDB_MCP_DISABLE_UNTRUSTED_DATA_WARNING"
+            },
+            {
+              "name": "MDB_MCP_DISABLED_TOOLS"
+            },
+            {
+              "name": "MDB_MCP_DRY_RUN"
+            },
+            {
+              "name": "MDB_MCP_ELICITATION_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_EVICTION_IDLE_GRACE_M_S"
+            },
+            {
+              "name": "MDB_MCP_EXPORT_CLEANUP_INTERVAL_MS"
+            },
+            {
+              "name": "MDB_MCP_EXPORT_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_EXPORTS_PATH"
+            },
+            {
+              "name": "MDB_MCP_EXTERNALLY_MANAGED_SESSIONS"
+            },
+            {
+              "name": "MDB_MCP_HEALTH_CHECK_HOST"
+            },
+            {
+              "name": "MDB_MCP_HEALTH_CHECK_PORT"
+            },
+            {
+              "name": "MDB_MCP_HTTP_BODY_LIMIT"
+            },
+            {
+              "name": "MDB_MCP_HTTP_HEADERS"
+            },
+            {
+              "name": "MDB_MCP_HTTP_HOST"
+            },
+            {
+              "name": "MDB_MCP_HTTP_PORT"
+            },
+            {
+              "name": "MDB_MCP_HTTP_RESPONSE_TYPE"
+            },
+            {
+              "name": "MDB_MCP_IDLE_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_INDEX_CHECK"
+            },
+            {
+              "name": "MDB_MCP_LOG_PATH"
+            },
+            {
+              "name": "MDB_MCP_LOGGERS"
+            },
+            {
+              "name": "MDB_MCP_MAX_ACTIVE_CONNECTIONS"
+            },
+            {
+              "name": "MDB_MCP_MAX_BYTES_PER_QUERY"
+            },
+            {
+              "name": "MDB_MCP_MAX_DOCUMENTS_PER_QUERY"
+            },
+            {
+              "name": "MDB_MCP_MAX_SESSIONS"
+            },
+            {
+              "name": "MDB_MCP_MAX_TIME_M_S"
+            },
+            {
+              "name": "MDB_MCP_MCP_CLIENT_LOG_LEVEL"
+            },
+            {
+              "name": "MDB_MCP_MONITORING_SERVER_FEATURES"
+            },
+            {
+              "name": "MDB_MCP_MONITORING_SERVER_HOST"
+            },
+            {
+              "name": "MDB_MCP_MONITORING_SERVER_PORT"
+            },
+            {
+              "name": "MDB_MCP_NOTIFICATION_TIMEOUT_MS"
+            },
+            {
+              "name": "MDB_MCP_PREVIEW_FEATURES"
+            },
+            {
+              "name": "MDB_MCP_QUERY_COUNT_MAX_TIME_MS_CAP"
+            },
+            {
+              "name": "MDB_MCP_QUERY_COUNT_TIMEOUT_MS"
+            }
+          ],
+          "identifier": "docker.io/mongodb/mongodb-mcp-server:3.4.0",
+          "packageArguments": [
+            {
+              "name": "--aggregationCountMaxTimeMsCap",
+              "type": "named"
+            },
+            {
+              "name": "--aggregationCountTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--allowRequestOverrides",
+              "type": "named"
+            },
+            {
+              "name": "--apiClientId",
+              "type": "named"
+            },
+            {
+              "name": "--apiClientSecret",
+              "type": "named"
+            },
+            {
+              "name": "--assistantBaseUrl",
+              "type": "named"
+            },
+            {
+              "name": "--atlasTemporaryDatabaseUserLifetimeMs",
+              "type": "named"
+            },
+            {
+              "name": "--confirmationRequiredTools",
+              "type": "named"
+            },
+            {
+              "name": "--connectionConnectTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--connectionIdleTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--connectionScope",
+              "type": "named"
+            },
+            {
+              "name": "--connectionString",
+              "type": "named"
+            },
+            {
+              "name": "--dangerousHostBinding",
+              "type": "named"
+            },
+            {
+              "name": "--disableServerSideJs",
+              "type": "named"
+            },
+            {
+              "name": "--disableUntrustedDataWarning",
+              "type": "named"
+            },
+            {
+              "name": "--disabledTools",
+              "type": "named"
+            },
+            {
+              "name": "--dryRun",
+              "type": "named"
+            },
+            {
+              "name": "--elicitationTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--evictionIdleGraceMS",
+              "type": "named"
+            },
+            {
+              "name": "--exportCleanupIntervalMs",
+              "type": "named"
+            },
+            {
+              "name": "--exportTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--exportsPath",
+              "type": "named"
+            },
+            {
+              "name": "--externallyManagedSessions",
+              "type": "named"
+            },
+            {
+              "name": "--healthCheckHost",
+              "type": "named"
+            },
+            {
+              "name": "--healthCheckPort",
+              "type": "named"
+            },
+            {
+              "name": "--httpBodyLimit",
+              "type": "named"
+            },
+            {
+              "name": "--httpHeaders",
+              "type": "named"
+            },
+            {
+              "name": "--httpHost",
+              "type": "named"
+            },
+            {
+              "name": "--httpPort",
+              "type": "named"
+            },
+            {
+              "name": "--httpResponseType",
+              "type": "named"
+            },
+            {
+              "name": "--idleTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--indexCheck",
+              "type": "named"
+            },
+            {
+              "name": "--logPath",
+              "type": "named"
+            },
+            {
+              "name": "--loggers",
+              "type": "named"
+            },
+            {
+              "name": "--maxActiveConnections",
+              "type": "named"
+            },
+            {
+              "name": "--maxBytesPerQuery",
+              "type": "named"
+            },
+            {
+              "name": "--maxDocumentsPerQuery",
+              "type": "named"
+            },
+            {
+              "name": "--maxSessions",
+              "type": "named"
+            },
+            {
+              "name": "--maxTimeMS",
+              "type": "named"
+            },
+            {
+              "name": "--mcpClientLogLevel",
+              "type": "named"
+            },
+            {
+              "name": "--monitoringServerFeatures",
+              "type": "named"
+            },
+            {
+              "name": "--monitoringServerHost",
+              "type": "named"
+            },
+            {
+              "name": "--monitoringServerPort",
+              "type": "named"
+            },
+            {
+              "name": "--notificationTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--previewFeatures",
+              "type": "named"
+            },
+            {
+              "name": "--queryCountMaxTimeMsCap",
+              "type": "named"
+            },
+            {
+              "name": "--queryCountTimeoutMs",
+              "type": "named"
+            },
+            {
+              "name": "--readOnly",
+              "type": "named"
+            }
+          ],
+          "registryType": "oci",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/mongodb-js/mongodb-mcp-server",
+      "updated": "2026-11-24",
+      "version": "3.4.0"
+    },
+    {
+      "description": "Send messages, access channels, and manage files in your Slack workspace.",
+      "name": "ai.waystation/slack",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://waystation.ai/slack/mcp"
+        },
+        {
+          "type": "sse",
+          "url": "https://waystation.ai/slack/mcp/sse"
+        }
+      ],
+      "repository": "https://github.com/waystation-ai/mcp",
+      "updated": "2025-09-09",
+      "version": "0.3.1"
+    },
+    {
+      "description": "MCP server for Slack — read/write messages, manage threads, and react to messages.",
+      "name": "com.pulsemcp/slack",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Slack Bot User OAuth Token starting with xoxb-.",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "SLACK_BOT_TOKEN"
+            },
+            {
+              "name": "ENABLED_TOOLGROUPS"
+            }
+          ],
+          "identifier": "slack-workspace-mcp-server",
+          "registryBaseUrl": "https://registry.npmjs.org",
+          "registryType": "npm",
+          "runtimeArguments": [
+            {
+              "type": "positional",
+              "value": "-y"
+            }
+          ],
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.0.7"
+        }
+      ],
+      "repository": "https://github.com/pulsemcp/mcp-servers",
+      "updated": "2026-06-14",
+      "version": "0.0.7"
+    },
+    {
+      "description": "Enable interaction with Slack workspaces. Supports subscribing to Slack events through Resources.",
+      "name": "ai.smithery/smithery-ai-slack",
+      "remotes": [
+        {
+          "headers": [
+            {
+              "description": "Bearer token for Smithery authentication",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "Authorization",
+              "value": "Bearer {smithery_api_key}"
+            }
+          ],
+          "type": "streamable-http",
+          "url": "https://server.smithery.ai/@smithery-ai/slack/mcp"
+        }
+      ],
+      "repository": "https://github.com/smithery-ai/mcp-servers",
+      "updated": "2025-09-10",
+      "version": "1.0.0"
+    },
+    {
+      "description": "Manage channels, conversations, users, and workspace apps programmatically",
+      "name": "com.mcparmory/slack",
+      "packages": [
+        {
+          "identifier": "mcparmory-slack",
+          "registryType": "pypi",
+          "runtimeHint": "uvx",
+          "transport": "stdio",
+          "version": "1.0.1"
+        },
+        {
+          "identifier": "ghcr.io/mcparmory/slack:1.0.1",
+          "registryType": "oci",
+          "runtimeHint": "docker",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/mcparmory/registry",
+      "updated": "2026-05-12",
+      "version": "1.0.1"
+    },
+    {
+      "description": "slack for agents over MCP. Set up a profile with the slack CLI first.",
+      "name": "dev.wirecat/slack-cli",
+      "packages": [
+        {
+          "identifier": "@wirecat/slack-cli",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "value": "mcp"
+            },
+            {
+              "type": "positional",
+              "value": "serve"
+            },
+            {
+              "description": "The profiles this server serves: one name, a comma-separated list such as work,personal, or all for every profile on this computer",
+              "isRequired": true,
+              "name": "--profiles",
+              "type": "named"
+            }
+          ],
+          "registryType": "npm",
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.10.1"
+        }
+      ],
+      "repository": "https://github.com/WireCatLabs/slack-cli",
+      "title": "WireCat slack",
+      "updated": "2026-12-09",
+      "version": "0.10.1",
+      "websiteUrl": "https://wirecat.dev/en/docs/slack"
+    },
+    {
+      "description": "Hosted Slack MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+      "name": "com.insightfulpipe/slack",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://slack.insightfulmcp.com/"
+        }
+      ],
+      "repository": "https://github.com/Insightful-Pipe/slack-mcp-server",
+      "title": "Slack MCP by InsightfulPipe",
+      "updated": "2026-10-21",
+      "version": "1.0.0",
+      "websiteUrl": "https://insightfulpipe.com/mcp-servers/slack"
+    },
+    {
+      "description": "Multi-user Slack MCP server with zero tokens on server, message approvals, and audit via Alter.",
+      "name": "io.github.AlterAIDev/slack-mcp",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Alter agent API key (the only secret the server holds; never a Slack token).",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "ALTER_AGENT_API_KEY"
+            },
+            {
+              "name": "ALTER_ACCOUNT"
+            }
+          ],
+          "identifier": "@alter-ai/slack-mcp",
+          "registryType": "npm",
+          "transport": "stdio",
+          "version": "0.1.0"
+        }
+      ],
+      "repository": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+      "title": "Alter Slack MCP Server",
+      "updated": "2026-12-02",
+      "version": "0.1.0"
+    },
+    {
+      "description": "Chat with your AI agents from Slack: each gets a thread in your DM, and your replies there wake it.",
+      "name": "ai.wakeshift/slackline",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://slackline.wakeshift.ai/mcp"
+        }
+      ],
+      "repository": "https://github.com/wakeshift/apps",
+      "title": "Slackline",
+      "updated": "2026-11-04",
+      "version": "1.0.0",
+      "websiteUrl": "https://slackline.wakeshift.ai"
+    },
+    {
+      "description": "Anonymous Slack feedback, /whisper whistleblower hotlines, pulse surveys, pricing & install tools.",
+      "name": "co.opensay/slack-mcp",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://mcp.opensay.co/mcp"
+        }
+      ],
+      "title": "OpenSay for Slack",
+      "updated": "2026-11-26",
+      "version": "1.0.0",
+      "websiteUrl": "https://opensay.co/"
+    },
+    {
+      "description": "Slack Enterprise MCP Server by MEOK AI Labs",
+      "name": "io.github.CSOAI-ORG/slack-enterprise-mcp",
+      "packages": [
+        {
+          "identifier": "slack-enterprise-mcp",
+          "registryType": "pypi",
+          "runtimeHint": "python",
+          "transport": "stdio",
+          "version": "1.0.9"
+        }
+      ],
+      "repository": "https://github.com/CSOAI-ORG/slack-enterprise-mcp",
+      "updated": "2026-08-19",
+      "version": "1.0.9"
+    },
+    {
+      "description": "Use Slack from chat: see channels, catch up on messages, post updates, and reply in threads in your…",
+      "name": "co.civai.nova/mcp-slack_android",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://nova.civai.co/mcp/agents/mcp-slack_android"
+        }
+      ],
+      "title": "Slack MCP by Nova (CIVAI)",
+      "updated": "2026-11-02",
+      "version": "1.0.0",
+      "websiteUrl": "https://nova.civai.co/agent/mcp-slack_android"
+    },
+    {
+      "description": "Manage repositories, users, releases, and automate GitHub workflows",
+      "name": "com.mcparmory/github",
+      "packages": [
+        {
+          "identifier": "mcparmory-github",
+          "registryType": "pypi",
+          "runtimeHint": "uvx",
+          "transport": "stdio",
+          "version": "1.0.6"
+        },
+        {
+          "identifier": "ghcr.io/mcparmory/github:1.0.6",
+          "registryType": "oci",
+          "runtimeHint": "docker",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/mcparmory/registry",
+      "updated": "2026-05-11",
+      "version": "1.0.6"
+    },
+    {
+      "description": "Access the GitHub API, enabling file operations, repository management, search functionality, and…",
+      "name": "ai.smithery/smithery-ai-github",
+      "remotes": [
+        {
+          "headers": [
+            {
+              "description": "Bearer token for Smithery authentication",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "Authorization",
+              "value": "Bearer {smithery_api_key}"
+            }
+          ],
+          "type": "streamable-http",
+          "url": "https://server.smithery.ai/@smithery-ai/github/mcp"
+        }
+      ],
+      "repository": "https://github.com/smithery-ai/mcp-servers",
+      "updated": "2025-09-10",
+      "version": "1.0.0"
+    },
+    {
+      "description": "Your GitHub issues and pull requests for agents over MCP: read, comment, label, close and reopen.",
+      "name": "dev.wirecat/github-cli",
+      "packages": [
+        {
+          "identifier": "@wirecat/github-cli",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "value": "mcp"
+            },
+            {
+              "type": "positional",
+              "value": "serve"
+            },
+            {
+              "description": "The profiles this server serves: one name, a comma-separated list such as work,personal, or all for every profile on this computer",
+              "isRequired": true,
+              "name": "--profiles",
+              "type": "named"
+            }
+          ],
+          "registryType": "npm",
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.2.9"
+        }
+      ],
+      "repository": "https://github.com/WireCatLabs/github-cli",
+      "title": "WireCat gthb",
+      "updated": "2026-12-08",
+      "version": "0.2.9",
+      "websiteUrl": "https://wirecat.dev/en/docs/gthb"
+    },
+    {
+      "description": "Unofficial. All 1,242 GitHub API operations as tools, with approval prompts. By Octri.",
+      "name": "dev.octri/github",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://api.octri.dev/api/v1/public/mcp/6ad2400c65b8be2f3839f81d/mcp"
+        }
+      ],
+      "title": "GitHub API (unofficial)",
+      "updated": "2026-12-05",
+      "version": "1.0.0",
+      "websiteUrl": "https://octri.dev/mcp-servers/github"
+    },
+    {
+      "description": "Operate GitHub from your AI assistant: repos, PRs, issues, Actions. Previews and read-only mode.",
+      "name": "com.robinsonaisystems/github",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://github.robinsonaisystems.com/api/mcp"
+        }
+      ],
+      "title": "Robinson MCP for GitHub",
+      "updated": "2026-10-24",
+      "version": "0.1.0",
+      "websiteUrl": "https://github.robinsonaisystems.com"
+    },
+    {
+      "description": "Create GitHub profile and repository cards for READMEs, link previews and social posts.",
+      "name": "com.githubcard/mcp",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "API key from https://githubcard.com/dashboard. Needed to create cards.",
+              "isSecret": true,
+              "name": "GHCARD_API_KEY"
+            }
+          ],
+          "identifier": "@ghcardhq/ghcard",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "value": "mcp"
+            }
+          ],
+          "registryType": "npm",
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.3.0"
+        }
+      ],
+      "remotes": [
+        {
+          "headers": [
+            {
+              "description": "\"Bearer \" followed by an API key from https://githubcard.com/dashboard. Needed to create cards; templates, palettes and components work without it.",
+              "isSecret": true,
+              "name": "Authorization"
+            }
+          ],
+          "type": "streamable-http",
+          "url": "https://githubcard.com/mcp"
+        }
+      ],
+      "repository": "https://github.com/ghcardhq/githubcard-mcp",
+      "title": "GitHubCard",
+      "updated": "2026-11-28",
+      "version": "0.3.0",
+      "websiteUrl": "https://githubcard.com"
+    },
+    {
+      "description": "Hosted Stripe MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+      "name": "com.insightfulpipe/stripe",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://stripe.insightfulmcp.com/"
+        }
+      ],
+      "repository": "https://github.com/Insightful-Pipe/stripe-mcp-server",
+      "title": "Stripe MCP by InsightfulPipe",
+      "updated": "2026-10-21",
+      "version": "1.0.0",
+      "websiteUrl": "https://insightfulpipe.com/mcp-servers/stripe"
+    },
+    {
+      "description": "Hosted Stripe MCP server: 18 tools for payments, subscriptions, invoicing, customers, and reporting.",
+      "name": "eu.nordicmcp/stripe",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://nordicmcp.eu/mcp/stripe/{token}",
+          "variables": [
+            {
+              "description": "Your NordicMCP API token (36-char UUID) for the Stripe integration — create one at https://nordicmcp.eu after adding your Stripe key",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "token"
+            }
+          ]
+        }
+      ],
+      "repository": "https://github.com/pefman/nordicmcp.eu",
+      "title": "NordicMCP — Stripe",
+      "updated": "2026-08-16",
+      "version": "1.0.0",
+      "websiteUrl": "https://nordicmcp.eu/docs/integrations/stripe"
+    },
+    {
+      "description": "Multi-user Stripe MCP server with zero tokens on server, payment approvals, and audit.",
+      "name": "io.github.AlterAIDev/stripe-mcp",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Alter agent API key (the only secret the server holds; never a Stripe key).",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "ALTER_AGENT_API_KEY"
+            },
+            {
+              "name": "ALTER_ACCOUNT"
+            }
+          ],
+          "identifier": "@alter-ai/stripe-mcp",
+          "registryType": "npm",
+          "transport": "stdio",
+          "version": "0.1.0"
+        }
+      ],
+      "repository": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+      "title": "Alter Stripe MCP Server",
+      "updated": "2026-12-02",
+      "version": "0.1.0"
+    },
+    {
+      "description": "Stripe Billing MCP Server by MEOK AI Labs",
+      "name": "io.github.CSOAI-ORG/stripe-billing-mcp",
+      "packages": [
+        {
+          "identifier": "stripe-billing-mcp",
+          "registryType": "pypi",
+          "runtimeHint": "python",
+          "transport": "stdio",
+          "version": "1.0.7"
+        }
+      ],
+      "repository": "https://github.com/CSOAI-ORG/stripe-billing-mcp",
+      "updated": "2026-08-19",
+      "version": "1.0.6"
+    },
+    {
+      "description": "Create, update, and manage pages, databases, and workspace users",
+      "name": "com.mcparmory/notion",
+      "packages": [
+        {
+          "identifier": "mcparmory-notion",
+          "registryType": "pypi",
+          "runtimeHint": "uvx",
+          "transport": "stdio",
+          "version": "1.0.2"
+        },
+        {
+          "identifier": "ghcr.io/mcparmory/notion:1.0.2",
+          "registryType": "oci",
+          "runtimeHint": "docker",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/mcparmory/registry",
+      "updated": "2026-05-11",
+      "version": "1.0.2"
+    },
+    {
+      "description": "A Notion workspace is a collaborative environment where teams can organize work, manage projects,…",
+      "name": "ai.smithery/smithery-notion",
+      "remotes": [
+        {
+          "headers": [
+            {
+              "description": "Bearer token for Smithery authentication",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "Authorization",
+              "value": "Bearer {smithery_api_key}"
+            }
+          ],
+          "type": "streamable-http",
+          "url": "https://server.smithery.ai/@smithery/notion/mcp"
+        }
+      ],
+      "repository": "https://github.com/smithery-ai/mcp-servers",
+      "updated": "2025-09-10",
+      "version": "1.0.0"
+    },
+    {
+      "description": "Search, read and write your Notion workspaces, with pages as Markdown and typed database queries.",
+      "name": "com.foreverworks/notion",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "A folder holding one file per workspace, notion-<label>, each with that workspace's integration token or personal access token.",
+              "isRequired": true,
+              "name": "NOTION_TOKENS_DIR"
+            }
+          ],
+          "identifier": "@foreverworks/mcp-notion",
+          "registryBaseUrl": "https://registry.npmjs.org",
+          "registryType": "npm",
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.1.4"
+        }
+      ],
+      "repository": "https://github.com/foreverworks/mcps",
+      "title": "Notion",
+      "updated": "2026-12-05",
+      "version": "0.1.4",
+      "websiteUrl": "https://foreverworks.github.io/mcps/servers/notion/"
+    },
+    {
+      "description": "notion for agents over MCP. Set up a profile with the notion CLI first.",
+      "name": "dev.wirecat/notion-cli",
+      "packages": [
+        {
+          "identifier": "@wirecat/notion-cli",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "value": "mcp"
+            },
+            {
+              "type": "positional",
+              "value": "serve"
+            },
+            {
+              "description": "The profiles this server serves: one name, a comma-separated list such as work,personal, or all for every profile on this computer",
+              "isRequired": true,
+              "name": "--profiles",
+              "type": "named"
+            }
+          ],
+          "registryType": "npm",
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.17.1"
+        }
+      ],
+      "repository": "https://github.com/WireCatLabs/notion-cli",
+      "title": "WireCat notion",
+      "updated": "2026-12-09",
+      "version": "0.17.1",
+      "websiteUrl": "https://wirecat.dev/en/docs/notion"
+    },
+    {
+      "description": "Hosted Notion MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+      "name": "com.insightfulpipe/notion",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://notion.insightfulmcp.com/"
+        }
+      ],
+      "repository": "https://github.com/Insightful-Pipe/notion-mcp-server",
+      "title": "Notion MCP by InsightfulPipe",
+      "updated": "2026-10-21",
+      "version": "1.0.0",
+      "websiteUrl": "https://insightfulpipe.com/mcp-servers/notion"
+    },
+    {
+      "description": "Multi-user Notion MCP server with zero tokens on server, policy approvals, and audit via Alter.",
+      "name": "io.github.AlterAIDev/notion-mcp",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Alter agent API key (the only secret the server holds; never a Notion token).",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "ALTER_AGENT_API_KEY"
+            },
+            {
+              "name": "ALTER_ACCOUNT"
+            }
+          ],
+          "identifier": "@alter-ai/notion-mcp",
+          "registryType": "npm",
+          "transport": "stdio",
+          "version": "0.1.0"
+        }
+      ],
+      "repository": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+      "title": "Alter Notion MCP Server",
+      "updated": "2026-12-02",
+      "version": "0.1.0"
+    },
+    {
+      "description": "Notion MCP server, CLI, and TUI in Rust with local SQLite FTS5 sync & Markdown block edits.",
+      "name": "io.github.BiteFoundry/notion",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Notion internal integration token (ntn_... or secret_...).",
+              "isSecret": true,
+              "name": "NOTION_TOKEN"
+            }
+          ],
+          "identifier": "ghcr.io/bitefoundry/notion:0.4.2",
+          "registryType": "oci",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/BiteFoundry/notion",
+      "title": "Notion (TUI, CLI & MCP)",
+      "updated": "2026-11-24",
+      "version": "0.4.2",
+      "websiteUrl": "https://bitefoundry.dev/#app-notion"
+    },
+    {
+      "description": "Read-only PostgreSQL over MCP. Writes refused at the parsed SQL, plus a READ ONLY transaction.",
+      "name": "io.github.Eszetael/postgres-mcp-hardened",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Connection string for the role the server connects as. Use a role that cannot write — the server refuses writes twice, but a read-only role is the layer that do",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "DATABASE_URL"
+            },
+            {
+              "name": "MCP_STATEMENT_TIMEOUT"
+            },
+            {
+              "name": "MCP_ALLOW_TABLES"
+            },
+            {
+              "name": "MCP_AUDIT_LOG"
+            }
+          ],
+          "identifier": "postgres-mcp-hardened",
+          "registryType": "npm",
+          "runtimeArguments": [
+            {
+              "isRequired": true,
+              "type": "positional",
+              "value": "--stdio"
+            }
+          ],
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.1.12"
+        },
+        {
+          "environmentVariables": [
+            {
+              "description": "Connection string for a role that cannot write.",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "DATABASE_URL"
+            },
+            {
+              "name": "MCP_ADDR"
+            }
+          ],
+          "identifier": "ghcr.io/eszetael/postgres-mcp-hardened:0.1.12",
+          "registryType": "oci",
+          "transport": "streamable-http"
+        }
+      ],
+      "repository": "https://github.com/Eszetael/postgres-mcp-hardened",
+      "title": "PostgreSQL (hardened, read-only)",
+      "updated": "2026-11-24",
+      "version": "0.1.12",
+      "websiteUrl": "https://github.com/Eszetael/postgres-mcp-hardened"
+    },
+    {
+      "description": "Connect to your PostgreSQL database to query data and schemas.",
+      "name": "ai.waystation/postgres",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://waystation.ai/postgres/mcp"
+        },
+        {
+          "type": "sse",
+          "url": "https://waystation.ai/postgres/mcp/sse"
+        }
+      ],
+      "repository": "https://github.com/waystation-ai/mcp",
+      "updated": "2025-09-09",
+      "version": "0.3.1"
+    },
+    {
+      "description": "Read-only PostgreSQL MCP server. Drop-in replacement for the archived server-postgres.",
+      "name": "ai.kaiv/postgres",
+      "packages": [
+        {
+          "identifier": "@kaiva/postgres-mcp",
+          "packageArguments": [
+            {
+              "description": "PostgreSQL connection URL, for example postgresql://user:password@localhost:5432/mydb",
+              "isRequired": true,
+              "isSecret": true,
+              "type": "positional",
+              "valueHint": "database_url"
+            }
+          ],
+          "registryBaseUrl": "https://registry.npmjs.org",
+          "registryType": "npm",
+          "transport": "stdio",
+          "version": "0.1.3"
+        }
+      ],
+      "repository": "https://github.com/ai-kaiva/postgres-mcp",
+      "title": "Kaiva Postgres MCP",
+      "updated": "2026-12-07",
+      "version": "0.1.3"
+    },
+    {
+      "description": "Drop-in replacement for @modelcontextprotocol/server-postgres that is actually read-only.",
+      "name": "io.github.Poudel0/postgres-mcp-safe",
+      "packages": [
+        {
+          "identifier": "postgres-mcp-safe",
+          "packageArguments": [
+            {
+              "description": "Postgres connection URL. Use a read-only role.",
+              "isRequired": true,
+              "type": "positional",
+              "valueHint": "postgresql_url"
+            }
+          ],
+          "registryType": "npm",
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.1.3"
+        },
+        {
+          "identifier": "ghcr.io/poudel0/postgres-mcp-safe:0.1.3",
+          "packageArguments": [
+            {
+              "description": "Postgres connection URL. Use a read-only role.",
+              "isRequired": true,
+              "type": "positional",
+              "valueHint": "postgresql_url"
+            }
+          ],
+          "registryType": "oci",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/Poudel0/postgres-mcp-safe",
+      "title": "Postgres (read-only transactions)",
+      "updated": "2026-11-03",
+      "version": "0.1.3"
+    },
+    {
+      "description": "MCP server for read-only PostgreSQL database queries in Claude Desktop",
+      "name": "capital.hove/read-only-local-postgres-mcp-server",
+      "packages": [
+        {
+          "identifier": "@hovecapital/read-only-postgres-mcp-server",
+          "registryBaseUrl": "https://registry.npmjs.org",
+          "registryType": "npm",
+          "transport": "stdio",
+          "version": "0.1.0"
+        }
+      ],
+      "repository": "https://github.com/hovecapital/read-only-local-postgres-mcp-server",
+      "updated": "2026-01-29",
+      "version": "0.1.0",
+      "websiteUrl": "https://hove.capital"
+    },
+    {
+      "description": "Standalone Postgres MCP server — schema-aware, read-only by default, installable everywhere.",
+      "name": "io.github.NexQL-OSS/nexql-mcp",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Postgres connection string, used when no positional URL or --profile is given.",
+              "isSecret": true,
+              "name": "DATABASE_URL"
+            },
+            {
+              "name": "NEXQL_MCP_CONFIG"
+            }
+          ],
+          "identifier": "nexql-mcp",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "valueHint": "connection_string"
+            }
+          ],
+          "registryBaseUrl": "https://registry.npmjs.org",
+          "registryType": "npm",
+          "runtimeHint": "npx",
+          "transport": "stdio",
+          "version": "0.2.4"
+        },
+        {
+          "environmentVariables": [
+            {
+              "description": "Postgres connection string, used when no positional URL or --profile is given.",
+              "isSecret": true,
+              "name": "DATABASE_URL"
+            },
+            {
+              "name": "NEXQL_MCP_CONFIG"
+            }
+          ],
+          "identifier": "nexql-mcp",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "valueHint": "connection_string"
+            }
+          ],
+          "registryBaseUrl": "https://crates.io",
+          "registryType": "cargo",
+          "transport": "stdio",
+          "version": "0.2.4"
+        }
+      ],
+      "repository": "https://github.com/NexQL-OSS/mcp",
+      "title": "NexQL Postgres MCP",
+      "updated": "2026-08-08",
+      "version": "0.2.4",
+      "websiteUrl": "https://github.com/NexQL-OSS/mcp"
+    },
+    {
+      "description": "Read-only PostgreSQL and MySQL for AI agents: every statement is checked before it runs. No account.",
+      "name": "com.vericto/vericto-proxy",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "Optional. A runtime key (rules:read, telemetry:write, sql:read) links the server to your workspace's rules. Leave unset for local mode on the built-in rules.",
+              "isSecret": true,
+              "name": "VERICTO_API_KEY"
+            },
+            {
+              "name": "VERICTO_DATABASE_ID"
+            }
+          ],
+          "identifier": "docker.io/vericto/vericto-proxy:5.2.0@sha256:0fa68edbf196818ed43cca4c2c381e1913c39c9cc84fa63f7321b7358d4dded1",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "value": "/usr/local/bin/vericto-proxy"
+            },
+            {
+              "type": "positional",
+              "value": "mcp"
+            },
+            {
+              "type": "positional",
+              "value": "--database-url-file"
+            },
+            {
+              "type": "positional",
+              "value": "/run/secrets/db.url"
+            }
+          ],
+          "registryType": "oci",
+          "runtimeArguments": [
+            {
+              "description": "Your uid:gid (the output of `id -u`:`id -g`), so the container can read your 0600 URL file",
+              "isRequired": true,
+              "name": "--user",
+              "type": "named",
+              "value": "{uid_gid}"
+            },
+            {
+              "description": "Mount the file that holds the postgres:// URL of a read-only role, read-only",
+              "isRequired": true,
+              "name": "-v",
+              "type": "named",
+              "value": "{db_url_file}:/run/secrets/db.url:ro"
+            }
+          ],
+          "runtimeHint": "docker",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/vericto/vericto-proxy",
+      "title": "Vericto Proxy mode (local, PostgreSQL and MySQL)",
+      "updated": "2026-11-16",
+      "version": "5.2.0",
+      "websiteUrl": "https://github.com/vericto/vericto-proxy/blob/main/docs/MCP.md"
+    },
+    {
+      "description": "Schema-aware read/write access to PostgreSQL through Devart dotConnect ADO.NET data provider.",
+      "name": "com.devart/mcp-postgresql",
+      "packages": [
+        {
+          "environmentVariables": [
+            {
+              "description": "A dotConnect for PostgreSQL connection string.",
+              "isRequired": true,
+              "isSecret": true,
+              "name": "DEVART_MCP_POSTGRESQL_CONNECTION",
+              "value": "Server={server};Port={port};Database={database};User Id={user};Password={password};Unicode=True;License Key={license_key};"
+            }
+          ],
+          "identifier": "Devart.Mcp.PostgreSql",
+          "packageArguments": [
+            {
+              "type": "positional",
+              "value": "run"
+            }
+          ],
+          "registryBaseUrl": "https://api.nuget.org/v3/index.json",
+          "registryType": "nuget",
+          "transport": "stdio",
+          "version": "1.1.0"
+        }
+      ],
+      "repository": "https://github.com/devart-ai-connectivity/devart-mcp-server-postgresql",
+      "title": "Devart MCP Server for PostgreSQL (ADO.NET)",
+      "updated": "2026-09-23",
+      "version": "1.1.0"
+    },
+    {
+      "description": "RabbitMQ + Postgres + MongoDB Stack Generator",
+      "name": "ai.getvda/rabbitmq-postgres-mongodb-stack-generator",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://rabbitmq-postgres-mongodb-stack-generator.getvda.ai/mcp"
+        }
+      ],
+      "updated": "2026-09-03",
+      "version": "1.0.0",
+      "websiteUrl": "https://rabbitmq-postgres-mongodb-stack-generator.getvda.ai"
+    },
+    {
+      "description": "Memcached + MongoDB + Redis Compose Generator",
+      "name": "ai.getvda/memcached-mongodb-redis-compose-generator",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://memcached-mongodb-redis-compose-generator.getvda.ai/mcp"
+        }
+      ],
+      "updated": "2026-09-03",
+      "version": "1.0.0",
+      "websiteUrl": "https://memcached-mongodb-redis-compose-generator.getvda.ai"
+    },
+    {
+      "description": "Manage dashboards, users, teams, alerts, data sources, and access control",
+      "name": "com.mcparmory/grafana",
+      "packages": [
+        {
+          "identifier": "mcparmory-grafana",
+          "registryType": "pypi",
+          "runtimeHint": "uvx",
+          "transport": "stdio",
+          "version": "1.0.3"
+        },
+        {
+          "identifier": "ghcr.io/mcparmory/grafana:1.0.3",
+          "registryType": "oci",
+          "runtimeHint": "docker",
+          "transport": "stdio"
+        }
+      ],
+      "repository": "https://github.com/mcparmory/registry",
+      "updated": "2026-05-12",
+      "version": "1.0.3"
+    },
+    {
+      "description": "Postgres + Grafana Stack Generator",
+      "name": "ai.getvda/postgres-grafana-stack-generator",
+      "remotes": [
+        {
+          "type": "streamable-http",
+          "url": "https://postgres-grafana-stack-generator.getvda.ai/mcp"
+        }
+      ],
+      "updated": "2026-09-03",
+      "version": "1.0.0",
+      "websiteUrl": "https://postgres-grafana-stack-generator.getvda.ai"
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+# Build Hive's index of the official MCP Registry and publish it, nightly.
+#
+# The index is what the console's "Add a tool" search and `hive mcp search`
+# read. Hive does not ask the registry itself, because the registry asks
+# apps not to: "The MCP Registry is not intended to be directly consumed by
+# host applications."
+# (https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/about.mdx)
+# So the registry is read here, once a night, one request at a time, and
+# every Hive downloads the result at most once a day and searches it on its
+# own machine. What somebody types into the search then never leaves that
+# machine.
+#
+# Everything the job does is in scripts/mcp-index.sh, which
+# scripts/tests/mcp-index-test.sh tests without GitHub and without the
+# registry. In short: it downloads the index published last, has
+# `hive mcp registry build` read what changed since (once a week, and when
+# there is no earlier index, the whole registry, a hundred servers a
+# request: the first 40,000 took 400 requests and under six minutes from
+# one Mac on 2026-12-09, and more remained; how long the whole of it takes
+# here is not measured yet), checks the result against its own manifest,
+# and uploads two files to the prerelease tagged `mcp-index`:
+#
+#   mcp-index.json                       the manifest, which Hive reads first
+#   mcp-index-<12 hex digits>.jsonl.gz   the data, named after its SHA-256
+#
+# That release is a prerelease and never the latest one, so
+# `releases/latest`, scripts/install.sh and `hive update` never see it, and
+# its tag is not vX.Y.Z, so release.yml never builds on it.
+#
+# When the registry is down, or answers far fewer servers than last night,
+# hive writes no index: the run ends red and the index that is published
+# stays as it is. The registry is in preview and warns of data resets; a
+# broken answer must not replace a good index.
+#
+# By hand:        gh workflow run mcp-index.yml
+#   everything:   gh workflow run mcp-index.yml -f full=true
+#   a smaller index that is the right one, which hive refuses otherwise:
+#                 gh workflow run mcp-index.yml -f force=true
+# Switch it off:  gh workflow disable mcp-index.yml
+#   and on again: gh workflow enable mcp-index.yml
+# Switched off, the published index stays where it is and only grows old.
+#
+# docs/release.md, "The MCP registry index", says the same at more length.
+name: mcp-index
+
+on:
+  schedule:
+    # Not on the hour, when GitHub's schedule is busiest, and not at
+    # cut-release.yml's 03:00 UTC.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Read the whole registry, not only what changed since the last index"
+        type: boolean
+        default: false
+      force:
+        description: "Publish the index although it is small or shrank (look at the registry first)"
+        type: boolean
+        default: false
+
+# Reading is enough for everything but the upload; the one job asks to write.
+permissions:
+  contents: read
+
+# One run at a time: two would read the registry twice and publish over each
+# other. A run that is under way is never cancelled, it may be uploading.
+concurrency:
+  group: mcp-index
+  cancel-in-progress: false
+
+jobs:
+  index:
+    name: build and publish the index
+    # Only here. A fork inherits this file with its schedule, and every fork
+    # reading the registry each night is what the registry asks not to be
+    # done to it. A fork needs no index of its own either: its Hives read
+    # this one. A fork or a mirror that does want its own changes this line
+    # and points its Hives at it with the setting `mcp.registry`; the script
+    # publishes to the repository it runs in.
+    if: github.repository == 'lamplitlabs/hive'
+    runs-on: ubuntu-24.04
+    # Room for a build of hive from the checkout and a read of the whole
+    # registry after it. The uploads are the last thing the script does, so
+    # a run that is stopped before them has published nothing.
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The hive people have: the index is built by the program that reads it.
+      - name: Install the released hive
+        run: |
+          if ! sh scripts/install.sh; then
+            echo "::warning::The released hive could not be installed; hive is built from this checkout if there is no other."
+          fi
+      # The token goes to the two steps that publish and to no other: not to
+      # the build of hive below, and the script starts hive without it.
+      - name: Build the index and publish it
+        id: index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: ${{ inputs.full }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -u
+          set -- --repo "$GITHUB_REPOSITORY"
+          if [ "$FULL" = true ]; then
+            set -- "$@" --full
+          fi
+          if [ "$FORCE" = true ]; then
+            set -- "$@" --force
+          fi
+          code=0
+          sh scripts/mcp-index.sh "$@" || code=$?
+          if [ "$code" -eq 3 ]; then
+            echo "::notice::The released hive cannot build the index, so hive is built from this checkout."
+            echo "from_source=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$code" -ne 0 ]; then
+            echo "::error::scripts/mcp-index.sh failed (exit $code). Its last lines say what was published and what was not."
+          fi
+          exit "$code"
+      # The script ends with status 3, having asked nobody anything, when the
+      # released hive is older than `hive mcp registry build`: until the
+      # first release that carries it, and whenever main is ahead of the
+      # last release in a way the index needs. Then, and only then, hive is
+      # built here. The console is not needed for this, so it is left out.
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.index.outputs.from_source == '1'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.index.outputs.from_source == '1'
+      - name: Build hive from this checkout
+        if: steps.index.outputs.from_source == '1'
+        env:
+          HIVE_HUB_SKIP_BUILD: "1"
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: always
+        run: cargo build --release --locked -p hive
+      - name: Build the index with that hive and publish it
+        if: steps.index.outputs.from_source == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: ${{ inputs.full }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -eu
+          set -- --repo "$GITHUB_REPOSITORY" --hive target/release/hive
+          if [ "$FULL" = true ]; then
+            set -- "$@" --full
+          fi
+          if [ "$FORCE" = true ]; then
+            set -- "$@" --force
+          fi
+          sh scripts/mcp-index.sh "$@"

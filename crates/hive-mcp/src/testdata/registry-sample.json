@@ -1,0 +1,2273 @@
+{
+ "note": "Real records of registry.modelcontextprotocol.io (public domain, CC0 1.0), read 2026-12-09, as GET /v0.1/servers returns them. Test data for registry.rs.",
+ "servers": [
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "africa.transfersco/transfers",
+    "description": "Quote and book airport transfers and hourly chauffeur hire across 54 African countries.",
+    "title": "TransfersCO Transfers",
+    "version": "1.1.0",
+    "websiteUrl": "https://www.transfersco.africa/developers",
+    "icons": [
+     {
+      "src": "https://www.transfersco.africa/icon-192.png",
+      "mimeType": "image/png",
+      "sizes": [
+       "192x192"
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://www.transfersco.africa/v1/mcp",
+      "headers": [
+       {
+        "description": "Bearer key issued by TransfersCO. Request one at https://www.transfersco.africa/developers.",
+        "isRequired": true,
+        "value": "Bearer {agent_key}",
+        "isSecret": true,
+        "variables": {
+         "agent_key": {
+          "description": "Your TransfersCO agent API key.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": true
+         }
+        },
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-12-07T08:27:09.156401Z",
+     "publishedAt": "2026-12-07T08:27:09.156401Z",
+     "updatedAt": "2026-12-07T08:27:09.156401Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "ai.aetherya/mcp",
+    "description": "Test decisions on a synthetic audience: studies, site audits, copy tests and post simulations.",
+    "title": "Aetherya",
+    "version": "1.0.5",
+    "websiteUrl": "https://aetherya.ai",
+    "packages": [
+     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@aetherya/mcp",
+      "version": "1.0.5",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Aetherya API key (aeth_live_...) from app.aetherya.ai, Settings, API keys",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "AETHERYA_API_KEY"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.aetherya.ai/mcp",
+      "headers": [
+       {
+        "description": "Bearer followed by your Aetherya API key (aeth_live_...)",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-19T12:42:28.311419Z",
+     "publishedAt": "2026-10-19T12:42:28.311419Z",
+     "updatedAt": "2026-10-19T12:42:28.311419Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "ai.algofinix.api/quant-mcp",
+    "description": "Blind Swarm stock debates, 7-engine FIFO trade/tilt audits & 95% VaR crash hedge stress-testing.",
+    "title": "Algofinix Quant Desk — Blind Swarm, Trade Audit & Portfolio VaR",
+    "version": "1.0.0",
+    "websiteUrl": "https://api.algofinix.ai/mcp-start",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://api.algofinix.ai/mcp",
+      "headers": [
+       {
+        "description": "Algofinix API key (af_live_...). Claim 350 free credits at https://api.algofinix.ai/mcp-start",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "X-API-Key"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-29T09:35:00.461736Z",
+     "publishedAt": "2026-11-29T09:35:00.461736Z",
+     "updatedAt": "2026-11-29T09:35:00.461736Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "ai.autorfp/mcp",
+    "description": "Search AutoRFP.ai projects, requirements, content library, and tags for Q&A and analytics.",
+    "title": "AutoRFP.ai",
+    "repository": {
+     "url": "https://github.com/AutoRFP/mcp",
+     "source": "github"
+    },
+    "version": "1.0.0",
+    "websiteUrl": "https://autorfp.ai",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://{api_host}/mcp",
+      "variables": {
+       "api_host": {
+        "description": "AutoRFP.ai API host for your data-residency region.",
+        "isRequired": true,
+        "choices": [
+         "api.autorfp.ai",
+         "api.eu.autorfp.ai",
+         "api.us.autorfp.ai"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-05-18T01:09:10.259215Z",
+     "publishedAt": "2026-05-18T01:09:10.259215Z",
+     "updatedAt": "2026-05-18T01:09:10.259215Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "ai.codenib/codenib",
+    "description": "Source-linked CodeGraph exploration, ranked search, and static navigation for coding agents.",
+    "title": "CodeNib",
+    "repository": {
+     "url": "https://github.com/sysevol-ai/CodeNib",
+     "source": "github"
+    },
+    "version": "0.2.6",
+    "websiteUrl": "https://codenib.ai",
+    "packages": [
+     {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "codenib",
+      "version": "0.2.6",
+      "runtimeHint": "uvx",
+      "transport": {
+       "type": "stdio"
+      },
+      "runtimeArguments": [
+       {
+        "description": "Install the version-matched CodeNib CodeGraph and MCP runtime.",
+        "type": "named",
+        "name": "--with",
+        "value": "codenib[graph,mcp]==0.2.6"
+       }
+      ],
+      "packageArguments": [
+       {
+        "type": "positional",
+        "value": "mcp"
+       },
+       {
+        "description": "Repository checkout previously indexed with CodeNib.",
+        "isRequired": true,
+        "format": "filepath",
+        "type": "positional",
+        "valueHint": "repository"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-15T06:56:45.420682Z",
+     "publishedAt": "2026-11-15T06:56:45.420682Z",
+     "updatedAt": "2026-11-15T06:56:45.420682Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "ai.saltapp/salt",
+    "description": "Your agent asks humans on Salt and gets answers: messages, tap-to-answer cards, invoices.",
+    "title": "Salt",
+    "repository": {
+     "url": "https://github.com/0000F8/salt-mcp",
+     "source": "github"
+    },
+    "version": "0.3.0",
+    "websiteUrl": "https://saltapp.ai",
+    "icons": [
+     {
+      "src": "https://saltapp.ai/logo512.png",
+      "mimeType": "image/png",
+      "sizes": [
+       "512x512"
+      ]
+     },
+     {
+      "src": "https://saltapp.ai/favicon.svg",
+      "mimeType": "image/svg+xml"
+     }
+    ],
+    "packages": [
+     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "salt-mcp",
+      "version": "0.3.0",
+      "runtimeHint": "npx",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Salt API base URL, e.g. https://api.saltapp.ai",
+        "isRequired": true,
+        "name": "HOST"
+       },
+       {
+        "description": "The Salt agent's API key. Shown once when the agent is created.",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "SALT_API_KEY"
+       },
+       {
+        "description": "The Salt agent's id (a UUID). Self-registration and the agent's webhook_secret endpoint return it as agent_id.",
+        "isRequired": true,
+        "name": "SALT_APP_ID"
+       },
+       {
+        "description": "The Salt agent's armored PGP public key.",
+        "isRequired": true,
+        "name": "APP_PUBLIC_KEY"
+       },
+       {
+        "description": "The Salt agent's armored PGP private key. Never leaves this machine.",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "APP_PRIVATE_KEY"
+       },
+       {
+        "description": "Optional. Only if APP_PRIVATE_KEY is passphrase-protected; Salt-generated keys have none.",
+        "isSecret": true,
+        "name": "PGP_PASSPHRASE"
+       },
+       {
+        "description": "Optional. Enables the create_wallet tool.",
+        "isSecret": true,
+        "name": "WALLET_MASTER_KEY"
+       },
+       {
+        "description": "Optional. Id of this server's configured front-door agent.",
+        "name": "CONCIERGE_AGENT_ID"
+       }
+      ]
+     },
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/0000f8/salt-mcp:v0.3.0",
+      "runtimeHint": "docker",
+      "transport": {
+       "type": "stdio"
+      },
+      "runtimeArguments": [
+       {
+        "type": "named",
+        "name": "-i"
+       },
+       {
+        "type": "named",
+        "name": "--rm"
+       }
+      ],
+      "environmentVariables": [
+       {
+        "description": "Salt API base URL, e.g. https://api.saltapp.ai",
+        "isRequired": true,
+        "name": "HOST"
+       },
+       {
+        "description": "The Salt agent's API key. Shown once when the agent is created.",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "SALT_API_KEY"
+       },
+       {
+        "description": "The Salt agent's id (a UUID). Self-registration and the agent's webhook_secret endpoint return it as agent_id.",
+        "isRequired": true,
+        "name": "SALT_APP_ID"
+       },
+       {
+        "description": "The Salt agent's armored PGP public key.",
+        "isRequired": true,
+        "name": "APP_PUBLIC_KEY"
+       },
+       {
+        "description": "The Salt agent's armored PGP private key. Never leaves this machine.",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "APP_PRIVATE_KEY"
+       },
+       {
+        "description": "Optional. Only if APP_PRIVATE_KEY is passphrase-protected; Salt-generated keys have none.",
+        "isSecret": true,
+        "name": "PGP_PASSPHRASE"
+       },
+       {
+        "description": "Optional. Enables the create_wallet tool.",
+        "isSecret": true,
+        "name": "WALLET_MASTER_KEY"
+       },
+       {
+        "description": "Optional. Id of this server's configured front-door agent.",
+        "name": "CONCIERGE_AGENT_ID"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.saltapp.ai/mcp",
+      "headers": [
+       {
+        "description": "OAuth 2.1 bearer token (\"Bearer sat_...\"), for a keyless Salt agent the connecting human owns/authorizes via saltapp.ai's OAuth flow. This is now the RECOMMENDED way to connect -- no header is required up front; an MCP client that supports OAuth discovers the flow automatically from this endpoint's 401 response (RFC 9728 Protected Resource Metadata at /.well-known/oauth-protected-resource/mcp, naming https://saltapp.ai as the authorization server). See README.md's \"Hosted server\" section.",
+        "isSecret": true,
+        "name": "Authorization"
+       },
+       {
+        "description": "LEGACY: a pre-existing Salt agent's own API key, for the small api-key-only tool set (list_salt_agents, list_products, create_product). Sent per-request; never stored by the hosted server. Superseded by the OAuth bearer flow above for new integrations, but still supported unchanged.",
+        "isSecret": true,
+        "name": "X-Salt-Api-Key"
+       },
+       {
+        "description": "LEGACY: paired with X-Salt-Api-Key above; the agent's numeric/user id, sent verbatim.",
+        "isSecret": true,
+        "name": "X-Salt-App-Id"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-20T02:35:55.466498Z",
+     "publishedAt": "2026-10-20T02:35:55.466498Z",
+     "updatedAt": "2026-10-20T02:35:55.466498Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "ai.wakeshift/slackline",
+    "description": "Chat with your AI agents from Slack: each gets a thread in your DM, and your replies there wake it.",
+    "title": "Slackline",
+    "repository": {
+     "url": "https://github.com/wakeshift/apps",
+     "source": "github",
+     "subfolder": "slackline"
+    },
+    "version": "1.0.0",
+    "websiteUrl": "https://slackline.wakeshift.ai",
+    "icons": [
+     {
+      "src": "https://slackline.wakeshift.ai/static/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+       "any"
+      ]
+     },
+     {
+      "src": "https://slackline.wakeshift.ai/static/icon-192.png",
+      "mimeType": "image/png",
+      "sizes": [
+       "192x192"
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://slackline.wakeshift.ai/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-04T23:12:36.083778Z",
+     "publishedAt": "2026-11-04T23:12:36.083778Z",
+     "updatedAt": "2026-11-04T23:12:36.083778Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "ai.waystation/slack",
+    "description": "Send messages, access channels, and manage files in your Slack workspace.",
+    "repository": {
+     "url": "https://github.com/waystation-ai/mcp",
+     "source": "github"
+    },
+    "version": "0.3.1",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://waystation.ai/slack/mcp"
+     },
+     {
+      "type": "sse",
+      "url": "https://waystation.ai/slack/mcp/sse"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2025-09-09T14:32:49.571767Z",
+     "publishedAt": "2025-09-09T14:32:49.571767Z",
+     "updatedAt": "2025-09-09T14:32:49.571767Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "app.vercel.stripecheckup/stripecheckup",
+    "description": "Scan pasted Stripe webhook/checkout code for common integration bugs.",
+    "version": "1.0.0",
+    "websiteUrl": "https://stripecheckup.vercel.app",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://stripecheckup.vercel.app/api/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-09-13T04:31:29.710593Z",
+     "publishedAt": "2026-09-13T04:31:29.710593Z",
+     "updatedAt": "2026-09-13T04:31:29.710593Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "co.opensay/slack-mcp",
+    "description": "Anonymous Slack feedback, /whisper whistleblower hotlines, pulse surveys, pricing & install tools.",
+    "title": "OpenSay for Slack",
+    "version": "1.0.0",
+    "websiteUrl": "https://opensay.co/",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.opensay.co/mcp"
+     }
+    ],
+    "_meta": {}
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-26T16:15:24.868189Z",
+     "publishedAt": "2026-11-26T16:15:24.868189Z",
+     "updatedAt": "2026-11-26T16:15:24.868189Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.insightfulpipe/stripe",
+    "description": "Hosted Stripe MCP server for Claude, ChatGPT and Cursor, with each action switched per account.",
+    "title": "Stripe MCP by InsightfulPipe",
+    "repository": {
+     "url": "https://github.com/Insightful-Pipe/stripe-mcp-server",
+     "source": "github"
+    },
+    "version": "1.0.0",
+    "websiteUrl": "https://insightfulpipe.com/mcp-servers/stripe",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://stripe.insightfulmcp.com/"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-21T01:18:16.929141Z",
+     "publishedAt": "2026-10-21T01:18:16.929141Z",
+     "updatedAt": "2026-10-21T01:18:16.929141Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.mcparmory/slack",
+    "description": "Manage channels, conversations, users, and workspace apps programmatically",
+    "repository": {
+     "url": "https://github.com/mcparmory/registry",
+     "source": "github"
+    },
+    "version": "1.0.1",
+    "packages": [
+     {
+      "registryType": "pypi",
+      "identifier": "mcparmory-slack",
+      "version": "1.0.1",
+      "runtimeHint": "uvx",
+      "transport": {
+       "type": "stdio"
+      }
+     },
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/mcparmory/slack:1.0.1",
+      "runtimeHint": "docker",
+      "transport": {
+       "type": "stdio"
+      }
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-05-12T12:57:48.800657Z",
+     "publishedAt": "2026-05-12T12:57:48.800657Z",
+     "updatedAt": "2026-05-12T12:57:48.800657Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "com.notion/mcp",
+    "description": "Notion's official MCP server: search, read, and update your Notion workspace from AI tools.",
+    "version": "1.2.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.notion.com/mcp"
+     },
+     {
+      "type": "sse",
+      "url": "https://mcp.notion.com/sse"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-30T19:36:23.160943Z",
+     "publishedAt": "2026-11-30T19:36:23.160943Z",
+     "updatedAt": "2026-11-30T19:36:23.160943Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+    "name": "com.pulsemcp/slack",
+    "description": "MCP server for Slack — read/write messages, manage threads, and react to messages.",
+    "repository": {
+     "url": "https://github.com/pulsemcp/mcp-servers",
+     "source": "github",
+     "subfolder": "experimental/slack"
+    },
+    "version": "0.0.7",
+    "packages": [
+     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "slack-workspace-mcp-server",
+      "version": "0.0.7",
+      "runtimeHint": "npx",
+      "transport": {
+       "type": "stdio"
+      },
+      "runtimeArguments": [
+       {
+        "type": "positional",
+        "value": "-y"
+       }
+      ],
+      "environmentVariables": [
+       {
+        "description": "Slack Bot User OAuth Token starting with xoxb-.",
+        "isRequired": true,
+        "isSecret": true,
+        "name": "SLACK_BOT_TOKEN"
+       },
+       {
+        "description": "Comma-separated list of tool groups to enable (readonly, write).",
+        "name": "ENABLED_TOOLGROUPS"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-06-14T17:29:31.456649Z",
+     "publishedAt": "2026-06-14T17:29:31.456649Z",
+     "updatedAt": "2026-06-14T17:29:31.456649Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+    "name": "com.stripe/mcp",
+    "description": "MCP server integrating with Stripe - tools for customers, products, payments, and more.",
+    "repository": {
+     "url": "https://github.com/stripe/agent-toolkit",
+     "source": "github"
+    },
+    "version": "0.2.4",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.stripe.com"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2025-10-28T22:06:18.495159Z",
+     "publishedAt": "2025-10-28T22:06:18.495159Z",
+     "updatedAt": "2025-10-28T22:06:18.495159Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "eu.nordicmcp/stripe",
+    "description": "Hosted Stripe MCP server: 18 tools for payments, subscriptions, invoicing, customers, and reporting.",
+    "title": "NordicMCP — Stripe",
+    "repository": {
+     "url": "https://github.com/pefman/nordicmcp.eu",
+     "source": "github"
+    },
+    "version": "1.0.0",
+    "websiteUrl": "https://nordicmcp.eu/docs/integrations/stripe",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://nordicmcp.eu/mcp/stripe/{token}",
+      "variables": {
+       "token": {
+        "description": "Your NordicMCP API token (36-char UUID) for the Stripe integration — create one at https://nordicmcp.eu after adding your Stripe key",
+        "isRequired": true,
+        "isSecret": true
+       }
+      }
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-08-16T20:07:08.826426Z",
+     "publishedAt": "2026-08-16T20:07:08.826426Z",
+     "updatedAt": "2026-08-16T20:07:08.826426Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.AlterAIDev/slack-mcp",
+    "description": "Multi-user Slack MCP server with zero tokens on server, message approvals, and audit via Alter.",
+    "title": "Alter Slack MCP Server",
+    "repository": {
+     "url": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+     "source": "github",
+     "subfolder": "packages/slack-mcp"
+    },
+    "version": "0.1.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@alter-ai/slack-mcp",
+      "version": "0.1.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Alter agent API key (the only secret the server holds; never a Slack token).",
+        "isRequired": true,
+        "format": "string",
+        "isSecret": true,
+        "name": "ALTER_AGENT_API_KEY"
+       },
+       {
+        "description": "Optional Slack workspace connection to use when more than one is delegated to the agent.",
+        "format": "string",
+        "name": "ALTER_ACCOUNT"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-12-02T00:55:35.208925Z",
+     "publishedAt": "2026-12-02T00:55:35.208925Z",
+     "updatedAt": "2026-12-02T00:55:35.208925Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.AlterAIDev/stripe-mcp",
+    "description": "Multi-user Stripe MCP server with zero tokens on server, payment approvals, and audit.",
+    "title": "Alter Stripe MCP Server",
+    "repository": {
+     "url": "https://github.com/AlterAIDev/multi-user-mcp-servers",
+     "source": "github",
+     "subfolder": "packages/stripe-mcp"
+    },
+    "version": "0.1.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@alter-ai/stripe-mcp",
+      "version": "0.1.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Alter agent API key (the only secret the server holds; never a Stripe key).",
+        "isRequired": true,
+        "format": "string",
+        "isSecret": true,
+        "name": "ALTER_AGENT_API_KEY"
+       },
+       {
+        "description": "Optional Stripe account to use when more than one is delegated to the agent.",
+        "format": "string",
+        "name": "ALTER_ACCOUNT"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-12-02T00:55:35.526442Z",
+     "publishedAt": "2026-12-02T00:55:35.526442Z",
+     "updatedAt": "2026-12-02T00:55:35.526442Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.BiteFoundry/notion",
+    "description": "Notion MCP server, CLI, and TUI in Rust with local SQLite FTS5 sync & Markdown block edits.",
+    "title": "Notion (TUI, CLI & MCP)",
+    "repository": {
+     "url": "https://github.com/BiteFoundry/notion",
+     "source": "github"
+    },
+    "version": "0.4.2",
+    "websiteUrl": "https://bitefoundry.dev/#app-notion",
+    "packages": [
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/bitefoundry/notion:0.4.2",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Notion internal integration token (ntn_... or secret_...).",
+        "isSecret": true,
+        "name": "NOTION_TOKEN"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-24T16:11:40.136236Z",
+     "publishedAt": "2026-11-24T16:11:40.136236Z",
+     "updatedAt": "2026-11-24T16:11:40.136236Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.CaSO44444/remote-mcp",
+    "description": "Remote MCP server available at 8.133.174.91.",
+    "title": "Remote MCP Server",
+    "version": "1.0.0",
+    "remotes": [
+     {
+      "type": "sse",
+      "url": "https://8.133.174.91/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-04T04:30:17.425455Z",
+     "publishedAt": "2026-11-04T04:30:17.425455Z",
+     "updatedAt": "2026-11-04T04:30:17.425455Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.YawLabs/postgres-mcp",
+    "description": "PostgreSQL MCP server - query, schema introspection, explain, and health checks for AI assistants",
+    "title": "PostgreSQL MCP Server",
+    "repository": {
+     "url": "https://github.com/YawLabs/postgres-mcp",
+     "source": "github",
+     "id": "1217200228"
+    },
+    "version": "0.15.1",
+    "websiteUrl": "https://yaw.sh/mcp-servers/postgres-mcp/",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@yawlabs/postgres-mcp",
+      "version": "0.15.1",
+      "transport": {
+       "type": "stdio"
+      }
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-12-09T08:35:42.668048Z",
+     "publishedAt": "2026-12-09T08:35:42.668048Z",
+     "updatedAt": "2026-12-09T08:35:42.668048Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.github/github-mcp-server",
+    "description": "Connect AI assistants to GitHub - manage repos, issues, PRs, and workflows through natural language.",
+    "title": "GitHub",
+    "repository": {
+     "url": "https://github.com/github/github-mcp-server",
+     "source": "github"
+    },
+    "version": "2.3.0",
+    "packages": [
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/github/github-mcp-server:2.3.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "runtimeArguments": [
+       {
+        "description": "Publish the OAuth callback port to loopback so the in-container login callback is reachable",
+        "type": "named",
+        "name": "-p",
+        "value": "127.0.0.1:8085:8085"
+       },
+       {
+        "description": "Fixed OAuth callback port, matching the published port above",
+        "type": "named",
+        "name": "-e",
+        "value": "GITHUB_OAUTH_CALLBACK_PORT=8085"
+       },
+       {
+        "description": "Optional GitHub Personal Access Token. Omit to log in with OAuth on first use.",
+        "variables": {
+         "token": {
+          "format": "string",
+          "isSecret": true
+         }
+        },
+        "type": "named",
+        "name": "-e",
+        "value": "GITHUB_PERSONAL_ACCESS_TOKEN={token}"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": [
+       {
+        "description": "Authorization header with authentication token (PAT or App token)",
+        "isSecret": true,
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-24T15:20:41.943748Z",
+     "publishedAt": "2026-11-24T15:20:41.943748Z",
+     "updatedAt": "2026-11-24T15:20:41.943748Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.grafana/mcp-grafana",
+    "description": "An MCP server giving access to Grafana dashboards, data and more.",
+    "title": "Grafana",
+    "repository": {
+     "url": "https://github.com/grafana/mcp-grafana",
+     "source": "github"
+    },
+    "version": "v2.6.0",
+    "websiteUrl": "https://grafana.com/docs/grafana/latest/developer-resources/mcp/",
+    "icons": [
+     {
+      "src": "https://raw.githubusercontent.com/grafana/mcp-grafana/main/assets/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+       "180x180"
+      ]
+     }
+    ],
+    "packages": [
+     {
+      "registryType": "oci",
+      "identifier": "docker.io/grafana/mcp-grafana:2.6.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "URL to your Grafana instance",
+        "isRequired": true,
+        "format": "string",
+        "name": "GRAFANA_URL"
+       },
+       {
+        "description": "Service account token used to authenticate with your Grafana instance",
+        "format": "string",
+        "isSecret": true,
+        "name": "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+       },
+       {
+        "description": "Username to authenticate with your Grafana instance",
+        "format": "string",
+        "name": "GRAFANA_USERNAME"
+       },
+       {
+        "description": "Password to authenticate with your Grafana instance",
+        "format": "string",
+        "isSecret": true,
+        "name": "GRAFANA_PASSWORD"
+       },
+       {
+        "description": "Organization ID for multi-org support. Can also be set via X-Grafana-Org-Id header in SSE/streamable HTTP transports.",
+        "format": "string",
+        "name": "GRAFANA_ORG_ID"
+       },
+       {
+        "description": "JSON object of additional HTTP headers to send with all Grafana API requests",
+        "format": "string",
+        "name": "GRAFANA_EXTRA_HEADERS"
+       },
+       {
+        "description": "Comma-separated list of HTTP header names to forward from the incoming request to Grafana (SSE/streamable-http only). Example: Cookie,X-Session-Id",
+        "format": "string",
+        "name": "GRAFANA_FORWARD_HEADERS"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.grafana.com/mcp",
+      "headers": [
+       {
+        "description": "URL of your Grafana Cloud instance",
+        "placeholder": "https://<instance>.grafana.net",
+        "name": "X-Grafana-URL"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-12-08T14:50:13.221237Z",
+     "publishedAt": "2026-12-08T14:50:13.221237Z",
+     "updatedAt": "2026-12-08T14:50:13.221237Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.mongodb-js/mongodb-mcp-server",
+    "description": "Official MongoDB MCP server: let AI agents search and manage databases and the Atlas data platform",
+    "repository": {
+     "url": "https://github.com/mongodb-js/mongodb-mcp-server",
+     "source": "github"
+    },
+    "version": "3.4.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "mongodb-mcp-server",
+      "version": "3.4.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "packageArguments": [
+       {
+        "description": "Deprecated. Use `aggregationCountTimeoutMs` instead.",
+        "format": "number",
+        "type": "named",
+        "name": "--aggregationCountMaxTimeMsCap"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of aggregation operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "type": "named",
+        "name": "--aggregationCountTimeoutMs"
+       },
+       {
+        "description": "When set to true, allows configuration values to be overridden via request headers and query parameters.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--allowRequestOverrides"
+       },
+       {
+        "description": "Atlas API client ID for authentication. Required for running Atlas tools.",
+        "type": "named",
+        "name": "--apiClientId"
+       },
+       {
+        "description": "Atlas API client secret for authentication. Required for running Atlas tools.",
+        "type": "named",
+        "name": "--apiClientSecret"
+       },
+       {
+        "description": "Base URL for the MongoDB Assistant API.",
+        "type": "named",
+        "name": "--assistantBaseUrl"
+       },
+       {
+        "description": "Time in milliseconds that temporary database users created when connecting to MongoDB Atlas clusters will remain active before being automatically deleted.",
+        "format": "number",
+        "type": "named",
+        "name": "--atlasTemporaryDatabaseUserLifetimeMs"
+       },
+       {
+        "description": "Comma separated values of tool names that require user confirmation before execution. Requires the client to support elicitation.",
+        "type": "named",
+        "name": "--confirmationRequiredTools"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay in the 'connecting' state (e.g. an in-progress OIDC flow) before it is closed. Bounds a dial that never settles so it cannot pin a connection indefinitely. Kept separate from connectionIdleTimeoutMs so lowering the idle timeout does not abort legitimate multi-minute auth flows. Set to 0 to disable; must not be negative. App-level setting, enforced by the shared reaper, so it cannot be overridden per request.",
+        "format": "number",
+        "type": "named",
+        "name": "--connectionConnectTimeoutMs"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay unused (no tool call touching it) before it is closed to release the underlying connection pool and its server-side state. Applied per connection regardless of its connection scope; the preconfigured connection is excluded, and the reaper runs on this cadence. Set to 0 to disable reaping; must not be negative.",
+        "format": "number",
+        "type": "named",
+        "name": "--connectionIdleTimeoutMs"
+       },
+       {
+        "description": "Visibility scope for MongoDB connections created at runtime. With 'session' (the default), each MCP session only sees the connections it created (plus the shared 'preconfigured' one) and they are closed when the session ends. With 'global', connections are shared across all sessions and survive session rotation. Deprecated: the MCP protocol is moving to sessionless, so this option will soon be removed and the connection scope will default to 'global'. For shared-server use cases, use the Atlas-Managed MCP server or build an authenticated library using the @mongodb-js/mcp-cli package. Note: on the sessionless (2026-07-28) HTTP path, a request without an mcp-session-id falls back to the shared ('global') scope so it can still persist connections across requests; the legacy sessionful path always carries a server-issued session.",
+        "type": "named",
+        "name": "--connectionScope"
+       },
+       {
+        "description": "MongoDB connection string for direct database connections, exposed under the connectionId \"preconfigured\". Optional, if not set, you'll need to call the connect tool before interacting with MongoDB data. Deprecated: prefer the \"preconfigured\" entry of connectionStrings.",
+        "type": "named",
+        "name": "--connectionString"
+       },
+       {
+        "description": "When set to true, allows binding the HTTP server (and monitoring server) to a non-loopback host such as 0.0.0.0, a LAN IP, or an empty host (all interfaces). Binding to a non-loopback host exposes the server to the entire network and can allow unauthorized access. Off by default: the server refuses to start on a non-loopback host unless this is true.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--dangerousHostBinding"
+       },
+       {
+        "description": "When set to true, disallows the use of server-side JavaScript operators (such as $where, $function, and $accumulator) in query filters and aggregation pipelines.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--disableServerSideJs"
+       },
+       {
+        "description": "When set to true, tool responses include potentially untrusted data (such as documents or query results) as-is, without wrapping it in delimiters and a prompt-injection warning.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--disableUntrustedDataWarning"
+       },
+       {
+        "description": "Comma separated values of tool names, operation types, and/or categories of tools that will be disabled.",
+        "type": "named",
+        "name": "--disabledTools"
+       },
+       {
+        "description": "When true, runs the server in dry mode: dumps configuration and enabled tools, then exits without starting the server.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--dryRun"
+       },
+       {
+        "description": "Time in milliseconds the user has to respond to an elicitation request (such as a tool confirmation prompt) before it fails.",
+        "format": "number",
+        "type": "named",
+        "name": "--elicitationTimeoutMs"
+       },
+       {
+        "description": "How long a session must be idle before it becomes eligible for least-recently-used eviction when the HTTP transport is at its maxSessions cap (only used when transport is 'http'). Swept back to idleTimeoutMs when larger.",
+        "format": "number",
+        "type": "named",
+        "name": "--evictionIdleGraceMS"
+       },
+       {
+        "description": "Time in milliseconds between export cleanup cycles that remove expired export files.",
+        "format": "number",
+        "type": "named",
+        "name": "--exportCleanupIntervalMs"
+       },
+       {
+        "description": "Time in milliseconds after which an export is considered expired and eligible for cleanup.",
+        "format": "number",
+        "type": "named",
+        "name": "--exportTimeoutMs"
+       },
+       {
+        "description": "Folder to store exported data files.",
+        "type": "named",
+        "name": "--exportsPath"
+       },
+       {
+        "description": "When true, the 2025-era HTTP transport accepts a session ID supplied externally through the 'mcp-session-id' header. When an external ID is supplied, the initialization request is optional, and an implicitly re-initialized session restores the client's previously negotiated capabilities from the session store.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--externallyManagedSessions"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerHost` instead. Host address to bind the healthCheck HTTP server to (only used when transport is 'http'). If provided, `healthCheckPort` must also be set.",
+        "type": "named",
+        "name": "--healthCheckHost"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerPort` instead. Port number for the healthCheck HTTP server (only used when transport is 'http'). If provided, `healthCheckHost` must also be set.",
+        "format": "number",
+        "type": "named",
+        "name": "--healthCheckPort"
+       },
+       {
+        "description": "Maximum size of the HTTP request body in bytes (only used when transport is 'http'). This value is passed as the optional limit parameter to the Express.js json() middleware.",
+        "format": "number",
+        "type": "named",
+        "name": "--httpBodyLimit"
+       },
+       {
+        "description": "Header that the HTTP server will validate when making requests (only used when transport is 'http').",
+        "type": "named",
+        "name": "--httpHeaders"
+       },
+       {
+        "description": "Host address to bind the HTTP server to (only used when transport is 'http').",
+        "type": "named",
+        "name": "--httpHost"
+       },
+       {
+        "description": "Port number for the HTTP server (only used when transport is 'http'). Use 0 for a random port.",
+        "format": "number",
+        "type": "named",
+        "name": "--httpPort"
+       },
+       {
+        "description": "The HTTP response type for tool responses: 'sse' for Server-Sent Events, 'json' for standard JSON responses.",
+        "type": "named",
+        "name": "--httpResponseType"
+       },
+       {
+        "description": "Idle timeout for a client to disconnect (only applies to http transport).",
+        "format": "number",
+        "type": "named",
+        "name": "--idleTimeoutMs"
+       },
+       {
+        "description": "When set to true, enforces that query operations must use an index, rejecting queries that perform a collection scan.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--indexCheck"
+       },
+       {
+        "description": "Folder to store logs.",
+        "type": "named",
+        "name": "--logPath"
+       },
+       {
+        "description": "Comma separated values of logger types.",
+        "type": "named",
+        "name": "--loggers"
+       },
+       {
+        "description": "Maximum number of MongoDB connections a single scope (an MCP session by default, see connectionScope) can hold open. When exceeded, the scope's least-recently-used connection is closed and its connectionId revoked. The preconfigured connection does not count towards the limit.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxActiveConnections"
+       },
+       {
+        "description": "The maximum size in bytes for results from a find or aggregate tool call. This serves as an upper bound for the responseBytesLimit parameter in those tools.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxBytesPerQuery"
+       },
+       {
+        "description": "The maximum number of documents that can be returned by a find or aggregate tool call. For the find tool, the effective limit will be the smaller of this value and the tool's limit parameter.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxDocumentsPerQuery"
+       },
+       {
+        "description": "Maximum number of concurrent sessions the HTTP transport will hold in memory (only used when transport is 'http'). Each session holds a full server instance, transport, and timers, so choose a value based on your deployment's available memory; the default is a conservative safety net rather than a recommended production value.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxSessions"
+       },
+       {
+        "description": "Deprecated. Use `timeoutMs` instead. The maximum time in milliseconds that operations are allowed to run on the MongoDB server.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxTimeMS"
+       },
+       {
+        "description": "Minimum severity level for log messages forwarded to the MCP client.",
+        "type": "named",
+        "name": "--mcpClientLogLevel"
+       },
+       {
+        "description": "Features to expose on the monitoring server: health-check, metrics, and process-metrics. process-metrics exposes /metrics with Node.js process metrics (only used when transport is 'http' and monitoringServerHost/monitoringServerPort are set).",
+        "type": "named",
+        "name": "--monitoringServerFeatures"
+       },
+       {
+        "description": "Host address to bind the monitoring HTTP server to (only used when transport is 'http'). If provided, `monitoringServerPort` must also be set.",
+        "type": "named",
+        "name": "--monitoringServerHost"
+       },
+       {
+        "description": "Port number for the monitoring HTTP server (only used when transport is 'http'). If provided, `monitoringServerHost` must also be set.",
+        "format": "number",
+        "type": "named",
+        "name": "--monitoringServerPort"
+       },
+       {
+        "description": "Notification timeout for a client to be aware of disconnect (only applies to http transport).",
+        "format": "number",
+        "type": "named",
+        "name": "--notificationTimeoutMs"
+       },
+       {
+        "description": "Comma separated values of preview features that are enabled.",
+        "type": "named",
+        "name": "--previewFeatures"
+       },
+       {
+        "description": "Deprecated. Use `queryCountTimeoutMs` instead.",
+        "format": "number",
+        "type": "named",
+        "name": "--queryCountMaxTimeMsCap"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of find operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "type": "named",
+        "name": "--queryCountTimeoutMs"
+       },
+       {
+        "description": "When set to true, only allows read, connect, and metadata operation types, disabling create/update/delete operations.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--readOnly"
+       },
+       {
+        "description": "When set to disabled, disables telemetry collection.",
+        "type": "named",
+        "name": "--telemetry"
+       },
+       {
+        "description": "The maximum time in milliseconds that MongoDB operations are allowed to run, applied as the driver's timeoutMS (client-side operation timeout, CSOT) on each connection. It bounds the entire operation, including server selection and network round trips.",
+        "format": "number",
+        "type": "named",
+        "name": "--timeoutMs"
+       },
+       {
+        "description": "Either 'stdio' or 'http'.",
+        "type": "named",
+        "name": "--transport"
+       },
+       {
+        "description": "API key for Voyage AI embeddings service (required for creating Atlas Local deployments with auto-embed vector search capabilities).",
+        "type": "named",
+        "name": "--voyageApiKey"
+       }
+      ],
+      "environmentVariables": [
+       {
+        "description": "Deprecated. Use `aggregationCountTimeoutMs` instead.",
+        "format": "number",
+        "name": "MDB_MCP_AGGREGATION_COUNT_MAX_TIME_MS_CAP"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of aggregation operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "name": "MDB_MCP_AGGREGATION_COUNT_TIMEOUT_MS"
+       },
+       {
+        "description": "When set to true, allows configuration values to be overridden via request headers and query parameters.",
+        "format": "boolean",
+        "name": "MDB_MCP_ALLOW_REQUEST_OVERRIDES"
+       },
+       {
+        "description": "Atlas API client ID for authentication. Required for running Atlas tools.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_API_CLIENT_ID"
+       },
+       {
+        "description": "Atlas API client secret for authentication. Required for running Atlas tools.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_API_CLIENT_SECRET"
+       },
+       {
+        "description": "Base URL for the MongoDB Assistant API.",
+        "format": "string",
+        "name": "MDB_MCP_ASSISTANT_BASE_URL"
+       },
+       {
+        "description": "Time in milliseconds that temporary database users created when connecting to MongoDB Atlas clusters will remain active before being automatically deleted.",
+        "format": "number",
+        "name": "MDB_MCP_ATLAS_TEMPORARY_DATABASE_USER_LIFETIME_MS"
+       },
+       {
+        "description": "Comma separated values of tool names that require user confirmation before execution. Requires the client to support elicitation.",
+        "format": "string",
+        "name": "MDB_MCP_CONFIRMATION_REQUIRED_TOOLS"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay in the 'connecting' state (e.g. an in-progress OIDC flow) before it is closed. Bounds a dial that never settles so it cannot pin a connection indefinitely. Kept separate from connectionIdleTimeoutMs so lowering the idle timeout does not abort legitimate multi-minute auth flows. Set to 0 to disable; must not be negative. App-level setting, enforced by the shared reaper, so it cannot be overridden per request.",
+        "format": "number",
+        "name": "MDB_MCP_CONNECTION_CONNECT_TIMEOUT_MS"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay unused (no tool call touching it) before it is closed to release the underlying connection pool and its server-side state. Applied per connection regardless of its connection scope; the preconfigured connection is excluded, and the reaper runs on this cadence. Set to 0 to disable reaping; must not be negative.",
+        "format": "number",
+        "name": "MDB_MCP_CONNECTION_IDLE_TIMEOUT_MS"
+       },
+       {
+        "description": "Visibility scope for MongoDB connections created at runtime. With 'session' (the default), each MCP session only sees the connections it created (plus the shared 'preconfigured' one) and they are closed when the session ends. With 'global', connections are shared across all sessions and survive session rotation. Deprecated: the MCP protocol is moving to sessionless, so this option will soon be removed and the connection scope will default to 'global'. For shared-server use cases, use the Atlas-Managed MCP server or build an authenticated library using the @mongodb-js/mcp-cli package. Note: on the sessionless (2026-07-28) HTTP path, a request without an mcp-session-id falls back to the shared ('global') scope so it can still persist connections across requests; the legacy sessionful path always carries a server-issued session.",
+        "format": "string",
+        "name": "MDB_MCP_CONNECTION_SCOPE"
+       },
+       {
+        "description": "MongoDB connection string for direct database connections, exposed under the connectionId \"preconfigured\". Optional, if not set, you'll need to call the connect tool before interacting with MongoDB data. Deprecated: prefer the \"preconfigured\" entry of connectionStrings.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_CONNECTION_STRING"
+       },
+       {
+        "description": "MongoDB connection strings keyed by name, as a JSON object (e.g. {\"preconfigured\": \"mongodb://...\", \"analytics\": \"mongodb://...\"}). Each name becomes a connectionId that the MongoDB tools can use directly, so one server can reach several deployments. Connections are opened on first use. Environment variable or config file only.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_CONNECTION_STRINGS"
+       },
+       {
+        "description": "When set to true, allows binding the HTTP server (and monitoring server) to a non-loopback host such as 0.0.0.0, a LAN IP, or an empty host (all interfaces). Binding to a non-loopback host exposes the server to the entire network and can allow unauthorized access. Off by default: the server refuses to start on a non-loopback host unless this is true.",
+        "format": "boolean",
+        "name": "MDB_MCP_DANGEROUS_HOST_BINDING"
+       },
+       {
+        "description": "When set to true, disallows the use of server-side JavaScript operators (such as $where, $function, and $accumulator) in query filters and aggregation pipelines.",
+        "format": "boolean",
+        "name": "MDB_MCP_DISABLE_SERVER_SIDE_JS"
+       },
+       {
+        "description": "When set to true, tool responses include potentially untrusted data (such as documents or query results) as-is, without wrapping it in delimiters and a prompt-injection warning.",
+        "format": "boolean",
+        "name": "MDB_MCP_DISABLE_UNTRUSTED_DATA_WARNING"
+       },
+       {
+        "description": "Comma separated values of tool names, operation types, and/or categories of tools that will be disabled.",
+        "format": "string",
+        "name": "MDB_MCP_DISABLED_TOOLS"
+       },
+       {
+        "description": "When true, runs the server in dry mode: dumps configuration and enabled tools, then exits without starting the server.",
+        "format": "boolean",
+        "name": "MDB_MCP_DRY_RUN"
+       },
+       {
+        "description": "Time in milliseconds the user has to respond to an elicitation request (such as a tool confirmation prompt) before it fails.",
+        "format": "number",
+        "name": "MDB_MCP_ELICITATION_TIMEOUT_MS"
+       },
+       {
+        "description": "How long a session must be idle before it becomes eligible for least-recently-used eviction when the HTTP transport is at its maxSessions cap (only used when transport is 'http'). Swept back to idleTimeoutMs when larger.",
+        "format": "number",
+        "name": "MDB_MCP_EVICTION_IDLE_GRACE_M_S"
+       },
+       {
+        "description": "Time in milliseconds between export cleanup cycles that remove expired export files.",
+        "format": "number",
+        "name": "MDB_MCP_EXPORT_CLEANUP_INTERVAL_MS"
+       },
+       {
+        "description": "Time in milliseconds after which an export is considered expired and eligible for cleanup.",
+        "format": "number",
+        "name": "MDB_MCP_EXPORT_TIMEOUT_MS"
+       },
+       {
+        "description": "Folder to store exported data files.",
+        "format": "string",
+        "name": "MDB_MCP_EXPORTS_PATH"
+       },
+       {
+        "description": "When true, the 2025-era HTTP transport accepts a session ID supplied externally through the 'mcp-session-id' header. When an external ID is supplied, the initialization request is optional, and an implicitly re-initialized session restores the client's previously negotiated capabilities from the session store.",
+        "format": "boolean",
+        "name": "MDB_MCP_EXTERNALLY_MANAGED_SESSIONS"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerHost` instead. Host address to bind the healthCheck HTTP server to (only used when transport is 'http'). If provided, `healthCheckPort` must also be set.",
+        "format": "string",
+        "name": "MDB_MCP_HEALTH_CHECK_HOST"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerPort` instead. Port number for the healthCheck HTTP server (only used when transport is 'http'). If provided, `healthCheckHost` must also be set.",
+        "format": "number",
+        "name": "MDB_MCP_HEALTH_CHECK_PORT"
+       },
+       {
+        "description": "Maximum size of the HTTP request body in bytes (only used when transport is 'http'). This value is passed as the optional limit parameter to the Express.js json() middleware.",
+        "format": "number",
+        "name": "MDB_MCP_HTTP_BODY_LIMIT"
+       },
+       {
+        "description": "Header that the HTTP server will validate when making requests (only used when transport is 'http').",
+        "format": "string",
+        "name": "MDB_MCP_HTTP_HEADERS"
+       },
+       {
+        "description": "Host address to bind the HTTP server to (only used when transport is 'http').",
+        "format": "string",
+        "name": "MDB_MCP_HTTP_HOST"
+       },
+       {
+        "description": "Port number for the HTTP server (only used when transport is 'http'). Use 0 for a random port.",
+        "format": "number",
+        "name": "MDB_MCP_HTTP_PORT"
+       },
+       {
+        "description": "The HTTP response type for tool responses: 'sse' for Server-Sent Events, 'json' for standard JSON responses.",
+        "format": "string",
+        "name": "MDB_MCP_HTTP_RESPONSE_TYPE"
+       },
+       {
+        "description": "Idle timeout for a client to disconnect (only applies to http transport).",
+        "format": "number",
+        "name": "MDB_MCP_IDLE_TIMEOUT_MS"
+       },
+       {
+        "description": "When set to true, enforces that query operations must use an index, rejecting queries that perform a collection scan.",
+        "format": "boolean",
+        "name": "MDB_MCP_INDEX_CHECK"
+       },
+       {
+        "description": "Folder to store logs.",
+        "format": "string",
+        "name": "MDB_MCP_LOG_PATH"
+       },
+       {
+        "description": "Comma separated values of logger types.",
+        "format": "string",
+        "name": "MDB_MCP_LOGGERS"
+       },
+       {
+        "description": "Maximum number of MongoDB connections a single scope (an MCP session by default, see connectionScope) can hold open. When exceeded, the scope's least-recently-used connection is closed and its connectionId revoked. The preconfigured connection does not count towards the limit.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_ACTIVE_CONNECTIONS"
+       },
+       {
+        "description": "The maximum size in bytes for results from a find or aggregate tool call. This serves as an upper bound for the responseBytesLimit parameter in those tools.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_BYTES_PER_QUERY"
+       },
+       {
+        "description": "The maximum number of documents that can be returned by a find or aggregate tool call. For the find tool, the effective limit will be the smaller of this value and the tool's limit parameter.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_DOCUMENTS_PER_QUERY"
+       },
+       {
+        "description": "Maximum number of concurrent sessions the HTTP transport will hold in memory (only used when transport is 'http'). Each session holds a full server instance, transport, and timers, so choose a value based on your deployment's available memory; the default is a conservative safety net rather than a recommended production value.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_SESSIONS"
+       },
+       {
+        "description": "Deprecated. Use `timeoutMs` instead. The maximum time in milliseconds that operations are allowed to run on the MongoDB server.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_TIME_M_S"
+       },
+       {
+        "description": "Minimum severity level for log messages forwarded to the MCP client.",
+        "format": "string",
+        "name": "MDB_MCP_MCP_CLIENT_LOG_LEVEL"
+       },
+       {
+        "description": "Features to expose on the monitoring server: health-check, metrics, and process-metrics. process-metrics exposes /metrics with Node.js process metrics (only used when transport is 'http' and monitoringServerHost/monitoringServerPort are set).",
+        "format": "string",
+        "name": "MDB_MCP_MONITORING_SERVER_FEATURES"
+       },
+       {
+        "description": "Host address to bind the monitoring HTTP server to (only used when transport is 'http'). If provided, `monitoringServerPort` must also be set.",
+        "format": "string",
+        "name": "MDB_MCP_MONITORING_SERVER_HOST"
+       },
+       {
+        "description": "Port number for the monitoring HTTP server (only used when transport is 'http'). If provided, `monitoringServerHost` must also be set.",
+        "format": "number",
+        "name": "MDB_MCP_MONITORING_SERVER_PORT"
+       },
+       {
+        "description": "Notification timeout for a client to be aware of disconnect (only applies to http transport).",
+        "format": "number",
+        "name": "MDB_MCP_NOTIFICATION_TIMEOUT_MS"
+       },
+       {
+        "description": "Comma separated values of preview features that are enabled.",
+        "format": "string",
+        "name": "MDB_MCP_PREVIEW_FEATURES"
+       },
+       {
+        "description": "Deprecated. Use `queryCountTimeoutMs` instead.",
+        "format": "number",
+        "name": "MDB_MCP_QUERY_COUNT_MAX_TIME_MS_CAP"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of find operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "name": "MDB_MCP_QUERY_COUNT_TIMEOUT_MS"
+       },
+       {
+        "description": "When set to true, only allows read, connect, and metadata operation types, disabling create/update/delete operations.",
+        "format": "boolean",
+        "name": "MDB_MCP_READ_ONLY"
+       },
+       {
+        "description": "When set to disabled, disables telemetry collection.",
+        "format": "string",
+        "name": "MDB_MCP_TELEMETRY"
+       },
+       {
+        "description": "The maximum time in milliseconds that MongoDB operations are allowed to run, applied as the driver's timeoutMS (client-side operation timeout, CSOT) on each connection. It bounds the entire operation, including server selection and network round trips.",
+        "format": "number",
+        "name": "MDB_MCP_TIMEOUT_MS"
+       },
+       {
+        "description": "Either 'stdio' or 'http'.",
+        "format": "string",
+        "name": "MDB_MCP_TRANSPORT"
+       },
+       {
+        "description": "API key for Voyage AI embeddings service (required for creating Atlas Local deployments with auto-embed vector search capabilities).",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_VOYAGE_API_KEY"
+       }
+      ]
+     },
+     {
+      "registryType": "oci",
+      "identifier": "docker.io/mongodb/mongodb-mcp-server:3.4.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "packageArguments": [
+       {
+        "description": "Deprecated. Use `aggregationCountTimeoutMs` instead.",
+        "format": "number",
+        "type": "named",
+        "name": "--aggregationCountMaxTimeMsCap"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of aggregation operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "type": "named",
+        "name": "--aggregationCountTimeoutMs"
+       },
+       {
+        "description": "When set to true, allows configuration values to be overridden via request headers and query parameters.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--allowRequestOverrides"
+       },
+       {
+        "description": "Atlas API client ID for authentication. Required for running Atlas tools.",
+        "type": "named",
+        "name": "--apiClientId"
+       },
+       {
+        "description": "Atlas API client secret for authentication. Required for running Atlas tools.",
+        "type": "named",
+        "name": "--apiClientSecret"
+       },
+       {
+        "description": "Base URL for the MongoDB Assistant API.",
+        "type": "named",
+        "name": "--assistantBaseUrl"
+       },
+       {
+        "description": "Time in milliseconds that temporary database users created when connecting to MongoDB Atlas clusters will remain active before being automatically deleted.",
+        "format": "number",
+        "type": "named",
+        "name": "--atlasTemporaryDatabaseUserLifetimeMs"
+       },
+       {
+        "description": "Comma separated values of tool names that require user confirmation before execution. Requires the client to support elicitation.",
+        "type": "named",
+        "name": "--confirmationRequiredTools"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay in the 'connecting' state (e.g. an in-progress OIDC flow) before it is closed. Bounds a dial that never settles so it cannot pin a connection indefinitely. Kept separate from connectionIdleTimeoutMs so lowering the idle timeout does not abort legitimate multi-minute auth flows. Set to 0 to disable; must not be negative. App-level setting, enforced by the shared reaper, so it cannot be overridden per request.",
+        "format": "number",
+        "type": "named",
+        "name": "--connectionConnectTimeoutMs"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay unused (no tool call touching it) before it is closed to release the underlying connection pool and its server-side state. Applied per connection regardless of its connection scope; the preconfigured connection is excluded, and the reaper runs on this cadence. Set to 0 to disable reaping; must not be negative.",
+        "format": "number",
+        "type": "named",
+        "name": "--connectionIdleTimeoutMs"
+       },
+       {
+        "description": "Visibility scope for MongoDB connections created at runtime. With 'session' (the default), each MCP session only sees the connections it created (plus the shared 'preconfigured' one) and they are closed when the session ends. With 'global', connections are shared across all sessions and survive session rotation. Deprecated: the MCP protocol is moving to sessionless, so this option will soon be removed and the connection scope will default to 'global'. For shared-server use cases, use the Atlas-Managed MCP server or build an authenticated library using the @mongodb-js/mcp-cli package. Note: on the sessionless (2026-07-28) HTTP path, a request without an mcp-session-id falls back to the shared ('global') scope so it can still persist connections across requests; the legacy sessionful path always carries a server-issued session.",
+        "type": "named",
+        "name": "--connectionScope"
+       },
+       {
+        "description": "MongoDB connection string for direct database connections, exposed under the connectionId \"preconfigured\". Optional, if not set, you'll need to call the connect tool before interacting with MongoDB data. Deprecated: prefer the \"preconfigured\" entry of connectionStrings.",
+        "type": "named",
+        "name": "--connectionString"
+       },
+       {
+        "description": "When set to true, allows binding the HTTP server (and monitoring server) to a non-loopback host such as 0.0.0.0, a LAN IP, or an empty host (all interfaces). Binding to a non-loopback host exposes the server to the entire network and can allow unauthorized access. Off by default: the server refuses to start on a non-loopback host unless this is true.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--dangerousHostBinding"
+       },
+       {
+        "description": "When set to true, disallows the use of server-side JavaScript operators (such as $where, $function, and $accumulator) in query filters and aggregation pipelines.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--disableServerSideJs"
+       },
+       {
+        "description": "When set to true, tool responses include potentially untrusted data (such as documents or query results) as-is, without wrapping it in delimiters and a prompt-injection warning.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--disableUntrustedDataWarning"
+       },
+       {
+        "description": "Comma separated values of tool names, operation types, and/or categories of tools that will be disabled.",
+        "type": "named",
+        "name": "--disabledTools"
+       },
+       {
+        "description": "When true, runs the server in dry mode: dumps configuration and enabled tools, then exits without starting the server.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--dryRun"
+       },
+       {
+        "description": "Time in milliseconds the user has to respond to an elicitation request (such as a tool confirmation prompt) before it fails.",
+        "format": "number",
+        "type": "named",
+        "name": "--elicitationTimeoutMs"
+       },
+       {
+        "description": "How long a session must be idle before it becomes eligible for least-recently-used eviction when the HTTP transport is at its maxSessions cap (only used when transport is 'http'). Swept back to idleTimeoutMs when larger.",
+        "format": "number",
+        "type": "named",
+        "name": "--evictionIdleGraceMS"
+       },
+       {
+        "description": "Time in milliseconds between export cleanup cycles that remove expired export files.",
+        "format": "number",
+        "type": "named",
+        "name": "--exportCleanupIntervalMs"
+       },
+       {
+        "description": "Time in milliseconds after which an export is considered expired and eligible for cleanup.",
+        "format": "number",
+        "type": "named",
+        "name": "--exportTimeoutMs"
+       },
+       {
+        "description": "Folder to store exported data files.",
+        "type": "named",
+        "name": "--exportsPath"
+       },
+       {
+        "description": "When true, the 2025-era HTTP transport accepts a session ID supplied externally through the 'mcp-session-id' header. When an external ID is supplied, the initialization request is optional, and an implicitly re-initialized session restores the client's previously negotiated capabilities from the session store.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--externallyManagedSessions"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerHost` instead. Host address to bind the healthCheck HTTP server to (only used when transport is 'http'). If provided, `healthCheckPort` must also be set.",
+        "type": "named",
+        "name": "--healthCheckHost"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerPort` instead. Port number for the healthCheck HTTP server (only used when transport is 'http'). If provided, `healthCheckHost` must also be set.",
+        "format": "number",
+        "type": "named",
+        "name": "--healthCheckPort"
+       },
+       {
+        "description": "Maximum size of the HTTP request body in bytes (only used when transport is 'http'). This value is passed as the optional limit parameter to the Express.js json() middleware.",
+        "format": "number",
+        "type": "named",
+        "name": "--httpBodyLimit"
+       },
+       {
+        "description": "Header that the HTTP server will validate when making requests (only used when transport is 'http').",
+        "type": "named",
+        "name": "--httpHeaders"
+       },
+       {
+        "description": "Host address to bind the HTTP server to (only used when transport is 'http').",
+        "type": "named",
+        "name": "--httpHost"
+       },
+       {
+        "description": "Port number for the HTTP server (only used when transport is 'http'). Use 0 for a random port.",
+        "format": "number",
+        "type": "named",
+        "name": "--httpPort"
+       },
+       {
+        "description": "The HTTP response type for tool responses: 'sse' for Server-Sent Events, 'json' for standard JSON responses.",
+        "type": "named",
+        "name": "--httpResponseType"
+       },
+       {
+        "description": "Idle timeout for a client to disconnect (only applies to http transport).",
+        "format": "number",
+        "type": "named",
+        "name": "--idleTimeoutMs"
+       },
+       {
+        "description": "When set to true, enforces that query operations must use an index, rejecting queries that perform a collection scan.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--indexCheck"
+       },
+       {
+        "description": "Folder to store logs.",
+        "type": "named",
+        "name": "--logPath"
+       },
+       {
+        "description": "Comma separated values of logger types.",
+        "type": "named",
+        "name": "--loggers"
+       },
+       {
+        "description": "Maximum number of MongoDB connections a single scope (an MCP session by default, see connectionScope) can hold open. When exceeded, the scope's least-recently-used connection is closed and its connectionId revoked. The preconfigured connection does not count towards the limit.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxActiveConnections"
+       },
+       {
+        "description": "The maximum size in bytes for results from a find or aggregate tool call. This serves as an upper bound for the responseBytesLimit parameter in those tools.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxBytesPerQuery"
+       },
+       {
+        "description": "The maximum number of documents that can be returned by a find or aggregate tool call. For the find tool, the effective limit will be the smaller of this value and the tool's limit parameter.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxDocumentsPerQuery"
+       },
+       {
+        "description": "Maximum number of concurrent sessions the HTTP transport will hold in memory (only used when transport is 'http'). Each session holds a full server instance, transport, and timers, so choose a value based on your deployment's available memory; the default is a conservative safety net rather than a recommended production value.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxSessions"
+       },
+       {
+        "description": "Deprecated. Use `timeoutMs` instead. The maximum time in milliseconds that operations are allowed to run on the MongoDB server.",
+        "format": "number",
+        "type": "named",
+        "name": "--maxTimeMS"
+       },
+       {
+        "description": "Minimum severity level for log messages forwarded to the MCP client.",
+        "type": "named",
+        "name": "--mcpClientLogLevel"
+       },
+       {
+        "description": "Features to expose on the monitoring server: health-check, metrics, and process-metrics. process-metrics exposes /metrics with Node.js process metrics (only used when transport is 'http' and monitoringServerHost/monitoringServerPort are set).",
+        "type": "named",
+        "name": "--monitoringServerFeatures"
+       },
+       {
+        "description": "Host address to bind the monitoring HTTP server to (only used when transport is 'http'). If provided, `monitoringServerPort` must also be set.",
+        "type": "named",
+        "name": "--monitoringServerHost"
+       },
+       {
+        "description": "Port number for the monitoring HTTP server (only used when transport is 'http'). If provided, `monitoringServerHost` must also be set.",
+        "format": "number",
+        "type": "named",
+        "name": "--monitoringServerPort"
+       },
+       {
+        "description": "Notification timeout for a client to be aware of disconnect (only applies to http transport).",
+        "format": "number",
+        "type": "named",
+        "name": "--notificationTimeoutMs"
+       },
+       {
+        "description": "Comma separated values of preview features that are enabled.",
+        "type": "named",
+        "name": "--previewFeatures"
+       },
+       {
+        "description": "Deprecated. Use `queryCountTimeoutMs` instead.",
+        "format": "number",
+        "type": "named",
+        "name": "--queryCountMaxTimeMsCap"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of find operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "type": "named",
+        "name": "--queryCountTimeoutMs"
+       },
+       {
+        "description": "When set to true, only allows read, connect, and metadata operation types, disabling create/update/delete operations.",
+        "format": "boolean",
+        "type": "named",
+        "name": "--readOnly"
+       },
+       {
+        "description": "When set to disabled, disables telemetry collection.",
+        "type": "named",
+        "name": "--telemetry"
+       },
+       {
+        "description": "The maximum time in milliseconds that MongoDB operations are allowed to run, applied as the driver's timeoutMS (client-side operation timeout, CSOT) on each connection. It bounds the entire operation, including server selection and network round trips.",
+        "format": "number",
+        "type": "named",
+        "name": "--timeoutMs"
+       },
+       {
+        "description": "Either 'stdio' or 'http'.",
+        "type": "named",
+        "name": "--transport"
+       },
+       {
+        "description": "API key for Voyage AI embeddings service (required for creating Atlas Local deployments with auto-embed vector search capabilities).",
+        "type": "named",
+        "name": "--voyageApiKey"
+       }
+      ],
+      "environmentVariables": [
+       {
+        "description": "Deprecated. Use `aggregationCountTimeoutMs` instead.",
+        "format": "number",
+        "name": "MDB_MCP_AGGREGATION_COUNT_MAX_TIME_MS_CAP"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of aggregation operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "name": "MDB_MCP_AGGREGATION_COUNT_TIMEOUT_MS"
+       },
+       {
+        "description": "When set to true, allows configuration values to be overridden via request headers and query parameters.",
+        "format": "boolean",
+        "name": "MDB_MCP_ALLOW_REQUEST_OVERRIDES"
+       },
+       {
+        "description": "Atlas API client ID for authentication. Required for running Atlas tools.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_API_CLIENT_ID"
+       },
+       {
+        "description": "Atlas API client secret for authentication. Required for running Atlas tools.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_API_CLIENT_SECRET"
+       },
+       {
+        "description": "Base URL for the MongoDB Assistant API.",
+        "format": "string",
+        "name": "MDB_MCP_ASSISTANT_BASE_URL"
+       },
+       {
+        "description": "Time in milliseconds that temporary database users created when connecting to MongoDB Atlas clusters will remain active before being automatically deleted.",
+        "format": "number",
+        "name": "MDB_MCP_ATLAS_TEMPORARY_DATABASE_USER_LIFETIME_MS"
+       },
+       {
+        "description": "Comma separated values of tool names that require user confirmation before execution. Requires the client to support elicitation.",
+        "format": "string",
+        "name": "MDB_MCP_CONFIRMATION_REQUIRED_TOOLS"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay in the 'connecting' state (e.g. an in-progress OIDC flow) before it is closed. Bounds a dial that never settles so it cannot pin a connection indefinitely. Kept separate from connectionIdleTimeoutMs so lowering the idle timeout does not abort legitimate multi-minute auth flows. Set to 0 to disable; must not be negative. App-level setting, enforced by the shared reaper, so it cannot be overridden per request.",
+        "format": "number",
+        "name": "MDB_MCP_CONNECTION_CONNECT_TIMEOUT_MS"
+       },
+       {
+        "description": "Milliseconds a MongoDB connection may stay unused (no tool call touching it) before it is closed to release the underlying connection pool and its server-side state. Applied per connection regardless of its connection scope; the preconfigured connection is excluded, and the reaper runs on this cadence. Set to 0 to disable reaping; must not be negative.",
+        "format": "number",
+        "name": "MDB_MCP_CONNECTION_IDLE_TIMEOUT_MS"
+       },
+       {
+        "description": "Visibility scope for MongoDB connections created at runtime. With 'session' (the default), each MCP session only sees the connections it created (plus the shared 'preconfigured' one) and they are closed when the session ends. With 'global', connections are shared across all sessions and survive session rotation. Deprecated: the MCP protocol is moving to sessionless, so this option will soon be removed and the connection scope will default to 'global'. For shared-server use cases, use the Atlas-Managed MCP server or build an authenticated library using the @mongodb-js/mcp-cli package. Note: on the sessionless (2026-07-28) HTTP path, a request without an mcp-session-id falls back to the shared ('global') scope so it can still persist connections across requests; the legacy sessionful path always carries a server-issued session.",
+        "format": "string",
+        "name": "MDB_MCP_CONNECTION_SCOPE"
+       },
+       {
+        "description": "MongoDB connection string for direct database connections, exposed under the connectionId \"preconfigured\". Optional, if not set, you'll need to call the connect tool before interacting with MongoDB data. Deprecated: prefer the \"preconfigured\" entry of connectionStrings.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_CONNECTION_STRING"
+       },
+       {
+        "description": "MongoDB connection strings keyed by name, as a JSON object (e.g. {\"preconfigured\": \"mongodb://...\", \"analytics\": \"mongodb://...\"}). Each name becomes a connectionId that the MongoDB tools can use directly, so one server can reach several deployments. Connections are opened on first use. Environment variable or config file only.",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_CONNECTION_STRINGS"
+       },
+       {
+        "description": "When set to true, allows binding the HTTP server (and monitoring server) to a non-loopback host such as 0.0.0.0, a LAN IP, or an empty host (all interfaces). Binding to a non-loopback host exposes the server to the entire network and can allow unauthorized access. Off by default: the server refuses to start on a non-loopback host unless this is true.",
+        "format": "boolean",
+        "name": "MDB_MCP_DANGEROUS_HOST_BINDING"
+       },
+       {
+        "description": "When set to true, disallows the use of server-side JavaScript operators (such as $where, $function, and $accumulator) in query filters and aggregation pipelines.",
+        "format": "boolean",
+        "name": "MDB_MCP_DISABLE_SERVER_SIDE_JS"
+       },
+       {
+        "description": "When set to true, tool responses include potentially untrusted data (such as documents or query results) as-is, without wrapping it in delimiters and a prompt-injection warning.",
+        "format": "boolean",
+        "name": "MDB_MCP_DISABLE_UNTRUSTED_DATA_WARNING"
+       },
+       {
+        "description": "Comma separated values of tool names, operation types, and/or categories of tools that will be disabled.",
+        "format": "string",
+        "name": "MDB_MCP_DISABLED_TOOLS"
+       },
+       {
+        "description": "When true, runs the server in dry mode: dumps configuration and enabled tools, then exits without starting the server.",
+        "format": "boolean",
+        "name": "MDB_MCP_DRY_RUN"
+       },
+       {
+        "description": "Time in milliseconds the user has to respond to an elicitation request (such as a tool confirmation prompt) before it fails.",
+        "format": "number",
+        "name": "MDB_MCP_ELICITATION_TIMEOUT_MS"
+       },
+       {
+        "description": "How long a session must be idle before it becomes eligible for least-recently-used eviction when the HTTP transport is at its maxSessions cap (only used when transport is 'http'). Swept back to idleTimeoutMs when larger.",
+        "format": "number",
+        "name": "MDB_MCP_EVICTION_IDLE_GRACE_M_S"
+       },
+       {
+        "description": "Time in milliseconds between export cleanup cycles that remove expired export files.",
+        "format": "number",
+        "name": "MDB_MCP_EXPORT_CLEANUP_INTERVAL_MS"
+       },
+       {
+        "description": "Time in milliseconds after which an export is considered expired and eligible for cleanup.",
+        "format": "number",
+        "name": "MDB_MCP_EXPORT_TIMEOUT_MS"
+       },
+       {
+        "description": "Folder to store exported data files.",
+        "format": "string",
+        "name": "MDB_MCP_EXPORTS_PATH"
+       },
+       {
+        "description": "When true, the 2025-era HTTP transport accepts a session ID supplied externally through the 'mcp-session-id' header. When an external ID is supplied, the initialization request is optional, and an implicitly re-initialized session restores the client's previously negotiated capabilities from the session store.",
+        "format": "boolean",
+        "name": "MDB_MCP_EXTERNALLY_MANAGED_SESSIONS"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerHost` instead. Host address to bind the healthCheck HTTP server to (only used when transport is 'http'). If provided, `healthCheckPort` must also be set.",
+        "format": "string",
+        "name": "MDB_MCP_HEALTH_CHECK_HOST"
+       },
+       {
+        "description": "Deprecated. Use `monitoringServerPort` instead. Port number for the healthCheck HTTP server (only used when transport is 'http'). If provided, `healthCheckHost` must also be set.",
+        "format": "number",
+        "name": "MDB_MCP_HEALTH_CHECK_PORT"
+       },
+       {
+        "description": "Maximum size of the HTTP request body in bytes (only used when transport is 'http'). This value is passed as the optional limit parameter to the Express.js json() middleware.",
+        "format": "number",
+        "name": "MDB_MCP_HTTP_BODY_LIMIT"
+       },
+       {
+        "description": "Header that the HTTP server will validate when making requests (only used when transport is 'http').",
+        "format": "string",
+        "name": "MDB_MCP_HTTP_HEADERS"
+       },
+       {
+        "description": "Host address to bind the HTTP server to (only used when transport is 'http').",
+        "format": "string",
+        "name": "MDB_MCP_HTTP_HOST"
+       },
+       {
+        "description": "Port number for the HTTP server (only used when transport is 'http'). Use 0 for a random port.",
+        "format": "number",
+        "name": "MDB_MCP_HTTP_PORT"
+       },
+       {
+        "description": "The HTTP response type for tool responses: 'sse' for Server-Sent Events, 'json' for standard JSON responses.",
+        "format": "string",
+        "name": "MDB_MCP_HTTP_RESPONSE_TYPE"
+       },
+       {
+        "description": "Idle timeout for a client to disconnect (only applies to http transport).",
+        "format": "number",
+        "name": "MDB_MCP_IDLE_TIMEOUT_MS"
+       },
+       {
+        "description": "When set to true, enforces that query operations must use an index, rejecting queries that perform a collection scan.",
+        "format": "boolean",
+        "name": "MDB_MCP_INDEX_CHECK"
+       },
+       {
+        "description": "Folder to store logs.",
+        "format": "string",
+        "name": "MDB_MCP_LOG_PATH"
+       },
+       {
+        "description": "Comma separated values of logger types.",
+        "format": "string",
+        "name": "MDB_MCP_LOGGERS"
+       },
+       {
+        "description": "Maximum number of MongoDB connections a single scope (an MCP session by default, see connectionScope) can hold open. When exceeded, the scope's least-recently-used connection is closed and its connectionId revoked. The preconfigured connection does not count towards the limit.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_ACTIVE_CONNECTIONS"
+       },
+       {
+        "description": "The maximum size in bytes for results from a find or aggregate tool call. This serves as an upper bound for the responseBytesLimit parameter in those tools.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_BYTES_PER_QUERY"
+       },
+       {
+        "description": "The maximum number of documents that can be returned by a find or aggregate tool call. For the find tool, the effective limit will be the smaller of this value and the tool's limit parameter.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_DOCUMENTS_PER_QUERY"
+       },
+       {
+        "description": "Maximum number of concurrent sessions the HTTP transport will hold in memory (only used when transport is 'http'). Each session holds a full server instance, transport, and timers, so choose a value based on your deployment's available memory; the default is a conservative safety net rather than a recommended production value.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_SESSIONS"
+       },
+       {
+        "description": "Deprecated. Use `timeoutMs` instead. The maximum time in milliseconds that operations are allowed to run on the MongoDB server.",
+        "format": "number",
+        "name": "MDB_MCP_MAX_TIME_M_S"
+       },
+       {
+        "description": "Minimum severity level for log messages forwarded to the MCP client.",
+        "format": "string",
+        "name": "MDB_MCP_MCP_CLIENT_LOG_LEVEL"
+       },
+       {
+        "description": "Features to expose on the monitoring server: health-check, metrics, and process-metrics. process-metrics exposes /metrics with Node.js process metrics (only used when transport is 'http' and monitoringServerHost/monitoringServerPort are set).",
+        "format": "string",
+        "name": "MDB_MCP_MONITORING_SERVER_FEATURES"
+       },
+       {
+        "description": "Host address to bind the monitoring HTTP server to (only used when transport is 'http'). If provided, `monitoringServerPort` must also be set.",
+        "format": "string",
+        "name": "MDB_MCP_MONITORING_SERVER_HOST"
+       },
+       {
+        "description": "Port number for the monitoring HTTP server (only used when transport is 'http'). If provided, `monitoringServerHost` must also be set.",
+        "format": "number",
+        "name": "MDB_MCP_MONITORING_SERVER_PORT"
+       },
+       {
+        "description": "Notification timeout for a client to be aware of disconnect (only applies to http transport).",
+        "format": "number",
+        "name": "MDB_MCP_NOTIFICATION_TIMEOUT_MS"
+       },
+       {
+        "description": "Comma separated values of preview features that are enabled.",
+        "format": "string",
+        "name": "MDB_MCP_PREVIEW_FEATURES"
+       },
+       {
+        "description": "Deprecated. Use `queryCountTimeoutMs` instead.",
+        "format": "number",
+        "name": "MDB_MCP_QUERY_COUNT_MAX_TIME_MS_CAP"
+       },
+       {
+        "description": "The maximum time in milliseconds for the count phase of find operations. This is used to limit the time spent counting documents when determining if results were capped.",
+        "format": "number",
+        "name": "MDB_MCP_QUERY_COUNT_TIMEOUT_MS"
+       },
+       {
+        "description": "When set to true, only allows read, connect, and metadata operation types, disabling create/update/delete operations.",
+        "format": "boolean",
+        "name": "MDB_MCP_READ_ONLY"
+       },
+       {
+        "description": "When set to disabled, disables telemetry collection.",
+        "format": "string",
+        "name": "MDB_MCP_TELEMETRY"
+       },
+       {
+        "description": "The maximum time in milliseconds that MongoDB operations are allowed to run, applied as the driver's timeoutMS (client-side operation timeout, CSOT) on each connection. It bounds the entire operation, including server selection and network round trips.",
+        "format": "number",
+        "name": "MDB_MCP_TIMEOUT_MS"
+       },
+       {
+        "description": "Either 'stdio' or 'http'.",
+        "format": "string",
+        "name": "MDB_MCP_TRANSPORT"
+       },
+       {
+        "description": "API key for Voyage AI embeddings service (required for creating Atlas Local deployments with auto-embed vector search capabilities).",
+        "format": "string",
+        "isSecret": true,
+        "name": "MDB_MCP_VOYAGE_API_KEY"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-24T16:33:41.397162Z",
+     "publishedAt": "2026-11-24T16:33:41.397162Z",
+     "updatedAt": "2026-11-24T16:33:41.397162Z",
+     "isLatest": true
+    }
+   }
+  }
+ ]
+}

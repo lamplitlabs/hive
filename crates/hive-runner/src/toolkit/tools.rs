@@ -10,6 +10,23 @@
 //! through `hive mcp connect|tools|call` before it was listed (a workbook
 //! made, written, charted and read back; a PDF, a .docx and a .pptx read;
 //! totals over a CSV), so a pick here starts.
+//!
+//! The twenty-nine code picks from `mslearn` on were added on 2026-12-09,
+//! each tried the same way first: one with no sign-in connected and listed
+//! its tools, one that signs in found its authorization server, registered
+//! hive there and printed the sign-in address (the sign-in itself is the
+//! owner's), one that takes a secret started and listed its tools with a
+//! made-up one. A server that registers no clients, wants an argument only
+//! the owner knows, is deprecated by its maker, or does what agents already
+//! do under hive's own rules (a shell, a fetch of any page) was left out.
+//! Where the maker offers a read-only start (`azure`, `angular`, `neon`),
+//! the pick uses it. Eight of them have a signal, and only where a
+//! dependency names the product itself: an away owner gets a no-secret or
+//! sign-in pick with a signal added unasked.
+//!
+//! `prisma` is the hosted server since the same day (the Prisma CLI's own
+//! server went with Prisma 8); it works a Prisma workspace as its admin, so
+//! no checkout asks for it.
 
 use super::shape::Shape;
 use serde::Serialize;
@@ -144,7 +161,7 @@ pub const TOOLS: &[ToolPick] = &[
         url: "",
         auth: "env",
         auth_header: "DATABASE_URI",
-        secret: "database URL, postgresql://user:password@host/db",
+        secret: "the database URL, postgresql://user:password@host/db",
         shared: false,
         mode: "code",
         signal: |s| {
@@ -179,22 +196,20 @@ pub const TOOLS: &[ToolPick] = &[
     ToolPick {
         name: "prisma",
         title: "Prisma",
-        about: "Migrations, schema changes and Prisma Postgres, from the project's own schema file.",
-        docs: "https://www.prisma.io/docs/postgres/integrations/mcp-server",
-        transport: "stdio",
-        command: "npx",
-        args: &["-y", "prisma", "mcp"],
-        url: "",
-        auth: "none",
+        about: "Prisma Postgres databases, Prisma Compute apps and Object Storage in the Prisma workspace you sign into, as its admin: agents can run SQL, restore backups and delete databases.",
+        docs: "https://www.prisma.io/docs/ai/tools/mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.prisma.io/mcp",
+        auth: "oauth",
         auth_header: "",
         secret: "",
         shared: false,
         mode: "code",
-        signal: |s| {
-            (s.has("prisma/schema.prisma") || s.dep_any(&["prisma", "@prisma/client"])).then(|| {
-                "It uses Prisma and no tool lets agents work its schema and migrations".to_string()
-            })
-        },
+        // No signal: a checkout that uses the Prisma ORM says nothing about a
+        // Prisma workspace, and this server works that workspace as its admin.
+        signal: none,
     },
     ToolPick {
         name: "supabase",
@@ -219,7 +234,7 @@ pub const TOOLS: &[ToolPick] = &[
     ToolPick {
         name: "firebase",
         title: "Firebase",
-        about: "Firestore, Auth, Hosting and the rest of the Firebase project, through the Firebase CLI's own server.",
+        about: "Firestore, Auth, Hosting and the rest of a Firebase project, as the account the Firebase CLI is signed into on this computer: agents can deploy and create projects.",
         docs: "https://firebase.google.com/docs/cli/mcp-server",
         transport: "stdio",
         command: "npx",
@@ -395,7 +410,7 @@ pub const TOOLS: &[ToolPick] = &[
     ToolPick {
         name: "kubernetes",
         title: "Kubernetes",
-        about: "Pods, deployments, logs and events of the cluster kubectl already points at.",
+        about: "Acts on the cluster kubectl already points at, with kubectl's own access: agents can apply, delete and run commands in pods, and read logs and events.",
         docs: "https://github.com/Flux159/mcp-server-kubernetes",
         transport: "stdio",
         command: "npx",
@@ -538,6 +553,515 @@ pub const TOOLS: &[ToolPick] = &[
         mode: "code",
         signal: none,
     },
+    // ----- added on 2026-12-09, each tried first (see the module comment) ---
+    ToolPick {
+        name: "mslearn",
+        title: "Microsoft Learn docs",
+        about: "Microsoft's own documentation and code samples for Azure, .NET, Microsoft 365 and the rest, searched and read as pages; it needs no account.",
+        docs: "https://learn.microsoft.com/en-us/training/support/mcp",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://learn.microsoft.com/api/mcp",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "openai-docs",
+        title: "OpenAI docs",
+        about: "OpenAI's developer documentation and API reference, searched and read as pages; it never touches your account.",
+        docs: "https://developers.openai.com/learn/docs-mcp",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://developers.openai.com/mcp",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "deepwiki",
+        title: "DeepWiki",
+        about: "Generated documentation of any public GitHub repository, and answers to questions about its code.",
+        docs: "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.deepwiki.com/mcp",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "drawio",
+        title: "draw.io diagrams",
+        about: "Turns Mermaid, PlantUML or CSV into an editable draw.io diagram with a link to open it, and finds shapes in the draw.io library.",
+        docs: "https://github.com/jgraph/drawio-mcp",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.draw.io/mcp",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "svelte",
+        title: "Svelte docs",
+        about: "The Svelte 5 and SvelteKit documentation, and a checker that names what to fix in a component; the component an agent checks is sent to svelte.dev.",
+        docs: "https://svelte.dev/docs/ai/remote-setup",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.svelte.dev/mcp",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            (s.has("package.json") && s.dep_any(&["svelte", "@sveltejs/kit"])).then(|| {
+                "It is built with Svelte and no tool gives agents the Svelte docs".to_string()
+            })
+        },
+    },
+    ToolPick {
+        name: "astro-docs",
+        title: "Astro docs",
+        about: "Search over the official Astro documentation.",
+        docs: "https://docs.astro.build/en/guides/build-with-ai/",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.docs.astro.build/mcp",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            (s.has("package.json") && s.dep("astro"))
+                .then(|| "It is an Astro site and no tool gives agents the Astro docs".to_string())
+        },
+    },
+    ToolPick {
+        name: "nuxt",
+        title: "Nuxt docs",
+        about: "The Nuxt documentation, deployment guides, modules directory and release notes from nuxt.com; it can also turn code an agent sends it into a play.nuxt.com share link.",
+        docs: "https://nuxt.com/docs/4.x/guide/ai/mcp",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://nuxt.com/mcp",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            (s.has("package.json") && s.dep("nuxt"))
+                .then(|| "It is a Nuxt app and no tool gives agents the Nuxt docs".to_string())
+        },
+    },
+    ToolPick {
+        name: "angular",
+        title: "Angular CLI",
+        about: "Angular's documentation, examples and best practices, through the Angular CLI's own server.",
+        docs: "https://angular.dev/ai/mcp",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "@angular/cli", "mcp", "--read-only"],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            s.dep("@angular/core").then(|| {
+                "It is an Angular app and no tool gives agents Angular's docs and examples"
+                    .to_string()
+            })
+        },
+    },
+    ToolPick {
+        name: "next-devtools",
+        title: "Next.js DevTools",
+        about: "Runtime errors, routes and logs of any Next.js dev server (16 or later) running on this computer, the Next.js docs, and a browser it can drive.",
+        docs: "https://github.com/vercel/next-devtools-mcp",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "next-devtools-mcp@latest"],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "shadcn",
+        title: "shadcn/ui",
+        about: "Components, blocks and examples from shadcn/ui and other registries, with the command that adds each to the project.",
+        docs: "https://ui.shadcn.com/docs/mcp",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "shadcn@latest", "mcp"],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "xcodebuild",
+        title: "Xcode builds (MobileBuildMCP)",
+        about: "Builds, runs and tests an Xcode project on this Mac's simulators (it starts them and opens Simulator), and reads build settings, screenshots and test coverage; needs Xcode here.",
+        docs: "https://github.com/getsentry/MobileBuildMCP",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "mobilebuildmcp@latest", "mcp"],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "expo",
+        title: "Expo",
+        about: "Your Expo account, as you: agents can start EAS builds and billed cloud simulators, submit builds to the app stores and answer store reviews in public (Expo wants a paid plan); also the Expo docs.",
+        docs: "https://docs.expo.dev/mcp/",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.expo.dev/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "azure",
+        title: "Azure",
+        about: "Reads Azure as the account az login is signed into on this computer: resource groups, storage, databases, logs and Key Vault secrets.",
+        docs: "https://github.com/microsoft/mcp/tree/main/servers/Azure.Mcp.Server",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "@azure/mcp@latest", "server", "start", "--read-only"],
+        url: "",
+        auth: "none",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "netlify",
+        title: "Netlify",
+        about: "Projects and deploys on Netlify, as you.",
+        docs: "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/#mcp-server-support",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.netlify.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "neon",
+        title: "Neon",
+        about: "Reads Neon Postgres as you, at Neon's read-only address: projects, branches, schemas and SELECT queries; Neon says it refuses writes there.",
+        docs: "https://neon.com/docs/ai/neon-mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.neon.tech/mcp?readonly=true",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            s.dep("@neondatabase/serverless")
+                .then(|| "It talks to Neon (@neondatabase/serverless) and no tool reaches the Neon project".to_string())
+        },
+    },
+    ToolPick {
+        name: "planetscale",
+        title: "PlanetScale",
+        about: "Databases, branches, schema and query insights on PlanetScale, with the access you grant at sign-in.",
+        docs: "https://planetscale.com/docs/mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.pscale.dev/mcp/planetscale",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "mongodb",
+        title: "MongoDB",
+        about: "Reads the databases, collections, schemas and indexes of a MongoDB deployment and runs read-only queries and aggregations.",
+        docs: "https://www.mongodb.com/docs/mcp-server/get-started/",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "mongodb-mcp-server@latest", "--readOnly"],
+        url: "",
+        auth: "env",
+        auth_header: "MDB_MCP_CONNECTION_STRING",
+        secret: "the connection string, mongodb://user:password@host/db",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            const DEPS: &[&str] = &[
+                "mongodb",
+                "pymongo",
+                "go.mongodb.org/mongo-driver",
+                "go.mongodb.org/mongo-driver/v2",
+            ];
+            DEPS.iter()
+                .copied()
+                .find(|d| s.dep(d))
+                .or_else(|| (s.has("package.json") && s.dep("mongoose")).then_some("mongoose"))
+                .map(|d| {
+                    format!(
+                        "It talks to MongoDB ({d}) and no tool lets agents read its collections"
+                    )
+                })
+        },
+    },
+    ToolPick {
+        name: "pinecone",
+        title: "Pinecone",
+        about: "Indexes in Pinecone: create, list and describe them, search and upsert records, and search the Pinecone docs.",
+        docs: "https://docs.pinecone.io/guides/agents/mcp-server",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "@pinecone-database/mcp"],
+        url: "",
+        auth: "env",
+        auth_header: "PINECONE_API_KEY",
+        secret: "a Pinecone API key",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "clerk",
+        title: "Clerk",
+        about: "Every Clerk application in the workspace you sign into, as you: agents can manage users, change instance settings and domains, and create production instances; also Clerk SDK snippets.",
+        docs: "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.clerk.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            s.dep_prefix("@clerk/").then(|| {
+                "It signs people in with Clerk and no tool reaches the Clerk application"
+                    .to_string()
+            })
+        },
+    },
+    ToolPick {
+        name: "posthog",
+        title: "PostHog",
+        about: "Insights, feature flags and experiments in PostHog, as you: agents can change them, and a changed flag reaches real users.",
+        docs: "https://posthog.com/docs/model-context-protocol",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.posthog.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: |s| {
+            s.dep_any(&["posthog-js", "posthog-node"]).then(|| {
+                "It reports to PostHog and no tool lets agents read its insights and flags"
+                    .to_string()
+            })
+        },
+    },
+    ToolPick {
+        name: "buildkite",
+        title: "Buildkite",
+        about: "Pipelines, builds, jobs and their logs on Buildkite, as you.",
+        docs: "https://buildkite.com/docs/apis/mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.buildkite.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "resend",
+        title: "Resend",
+        about: "Sends email and broadcasts from your Resend account and manages its contacts, domains, templates, webhooks and API keys, through well over a hundred tools; a sending-access key keeps it to sending.",
+        docs: "https://resend.com/docs/mcp-server",
+        transport: "stdio",
+        command: "npx",
+        args: &["-y", "resend-mcp"],
+        url: "",
+        auth: "env",
+        auth_header: "RESEND_API_KEY",
+        secret: "a Resend API key (full access for every tool, or sending access to only send)",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "sanity",
+        title: "Sanity",
+        about: "Content, schemas and releases of a Sanity project: GROQ queries and document changes, as you.",
+        docs: "https://www.sanity.io/docs/ai/mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.sanity.io",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "webflow",
+        title: "Webflow",
+        about: "Sites, pages and CMS content in Webflow, on the sites you authorize at sign-in; the canvas tools need Webflow's Designer open with its Bridge App.",
+        docs: "https://developers.webflow.com/mcp/reference/getting-started",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.webflow.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "wix",
+        title: "Wix",
+        about: "The Wix documentation, and API calls on the sites of the Wix account you sign into.",
+        docs: "https://dev.wix.com/docs/sdk/articles/use-the-wix-mcp/about-the-wix-mcp",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.wix.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: false,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "clickup",
+        title: "ClickUp",
+        about: "Tasks, lists and docs in ClickUp, as you.",
+        docs: "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.clickup.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "airtable",
+        title: "Airtable",
+        about: "Bases, tables and records in Airtable, as you.",
+        docs: "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.airtable.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "todoist",
+        title: "Todoist",
+        about: "Tasks and projects in Todoist, as you.",
+        docs: "https://developer.todoist.com/api/v1/#tag/Todoist-MCP",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://ai.todoist.net/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
+    ToolPick {
+        name: "shortcut",
+        title: "Shortcut",
+        about: "Stories and the rest of the work in the Shortcut workspace you sign into, as you; the sign-in asks for write and admin access.",
+        docs: "https://mcp.shortcut.com/mcp",
+        transport: "http",
+        command: "",
+        args: &[],
+        url: "https://mcp.shortcut.com/mcp",
+        auth: "oauth",
+        auth_header: "",
+        secret: "",
+        shared: true,
+        mode: "code",
+        signal: none,
+    },
     // ----- desk work (work sessions) -----------------------------------
     ToolPick {
         name: "excel",
@@ -608,7 +1132,9 @@ pub fn add_command(t: &ToolPick, project: &str) -> (String, String) {
             cmd.push_str(&format!(" --arg {}", crate::util::shell_quote(a)));
         }
     } else {
-        cmd.push_str(&format!(" --url {}", t.url));
+        // Quoted like an argument: an address with a query (`?readonly=true`)
+        // is a pattern to zsh, which refuses the line when nothing matches.
+        cmd.push_str(&format!(" --url {}", crate::util::shell_quote(t.url)));
     }
     if t.auth != "none" {
         cmd.push_str(&format!(" --auth {}", t.auth));
@@ -748,5 +1274,165 @@ mod tests {
             "hive mcp add --name playwright --transport stdio --command npx --arg -y --arg @playwright/mcp@latest"
         );
         assert!(after.is_empty());
+        let (cmd, after) = add_command(pick("mongodb").unwrap(), "blog");
+        assert_eq!(
+            cmd,
+            "hive mcp add --name mongodb --transport stdio --command npx --arg -y --arg mongodb-mcp-server@latest --arg --readOnly --auth env --auth-header MDB_MCP_CONNECTION_STRING --secret keychain://hive/mongodb --project blog"
+        );
+        assert!(after.starts_with("security add-generic-password -s hive -a mongodb"));
+        let (cmd, after) = add_command(pick("neon").unwrap(), "blog");
+        assert_eq!(
+            cmd,
+            "hive mcp add --name neon --transport http --url 'https://mcp.neon.tech/mcp?readonly=true' --auth oauth --project blog"
+        );
+        assert_eq!(after, "hive mcp login neon");
+        let (cmd, after) = add_command(pick("mslearn").unwrap(), "blog");
+        assert_eq!(
+            cmd,
+            "hive mcp add --name mslearn --transport http --url https://learn.microsoft.com/api/mcp"
+        );
+        assert!(after.is_empty());
+    }
+
+    fn shape(files: &[&str], deps: &[&str]) -> Shape {
+        Shape {
+            files: files.iter().map(|f| f.to_string()).collect(),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+            ..Shape::default()
+        }
+    }
+
+    fn why(name: &str, s: &Shape) -> Option<String> {
+        (pick(name).unwrap().signal)(s)
+    }
+
+    /// The picks added on 2026-12-09 that a checkout can ask for.
+    const SIGNALLED: &[&str] = &[
+        "svelte",
+        "astro-docs",
+        "nuxt",
+        "angular",
+        "neon",
+        "mongodb",
+        "clerk",
+        "posthog",
+    ];
+
+    #[test]
+    fn a_new_pick_is_suggested_only_by_a_package_that_names_its_product() {
+        for (name, dep, word) in [
+            ("svelte", "svelte", "Svelte"),
+            ("svelte", "@sveltejs/kit", "Svelte"),
+            ("astro-docs", "astro", "Astro"),
+            ("nuxt", "nuxt", "Nuxt"),
+            ("angular", "@angular/core", "Angular"),
+            ("neon", "@neondatabase/serverless", "Neon"),
+            ("mongodb", "mongodb", "(mongodb)"),
+            ("mongodb", "mongoose", "(mongoose)"),
+            ("clerk", "@clerk/nextjs", "Clerk"),
+            ("posthog", "posthog-js", "PostHog"),
+            ("posthog", "posthog-node", "PostHog"),
+        ] {
+            let said = why(name, &shape(&["package.json"], &[dep]))
+                .unwrap_or_else(|| panic!("{name} says nothing about {dep}"));
+            assert!(said.contains(word), "{name}: {said}");
+        }
+        assert!(why("mongodb", &shape(&["pyproject.toml"], &["pymongo"])).is_some());
+        // A short name is a crate or a Python package too: with no
+        // package.json beside it, it does not name the framework.
+        for (name, dep) in [
+            ("svelte", "svelte"),
+            ("astro-docs", "astro"),
+            ("nuxt", "nuxt"),
+            ("mongodb", "mongoose"),
+        ] {
+            assert!(
+                why(name, &shape(&["Cargo.toml"], &[dep])).is_none(),
+                "{name} from a bare {dep}"
+            );
+        }
+        // A neighbour's package is not the product.
+        let near = shape(
+            &["package.json"],
+            &["pg", "react", "next", "posthog", "@angular/cli", "mongo"],
+        );
+        for name in SIGNALLED {
+            assert!(why(name, &near).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_other_new_picks_are_never_suggested() {
+        // Everything a busy JavaScript project might depend on, the makers'
+        // own SDKs among it: a pick with no signal still says nothing, so
+        // hive never adds it by itself.
+        let busy = shape(
+            &[
+                "package.json",
+                "vercel.json",
+                "Dockerfile",
+                ".github/workflows",
+            ],
+            &[
+                "next",
+                "react",
+                "openai",
+                "expo",
+                "@azure/identity",
+                "netlify-cli",
+                "@planetscale/database",
+                "@pinecone-database/pinecone",
+                "resend",
+                "@sanity/client",
+                "webflow-api",
+                "@wix/sdk",
+                "airtable",
+                "shadcn",
+            ],
+        );
+        let from = TOOLS.iter().position(|t| t.name == "mslearn").unwrap();
+        let added: Vec<&ToolPick> = TOOLS[from..].iter().filter(|t| t.mode == "code").collect();
+        assert!(added.len() >= 29, "{} picks from mslearn on", added.len());
+        // A pick added later with a signal of its own is named in SIGNALLED
+        // on purpose, or this fails for it.
+        for t in added.iter().filter(|t| !SIGNALLED.contains(&t.name)) {
+            assert!((t.signal)(&busy).is_none(), "{}", t.name);
+            assert!((t.signal)(&Shape::default()).is_none(), "{}", t.name);
+        }
+        for name in SIGNALLED {
+            assert!(why(name, &Shape::default()).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn prisma_is_the_hosted_server_and_no_checkout_asks_for_it() {
+        let t = pick("prisma").unwrap();
+        assert_eq!(
+            (t.transport, t.url, t.auth),
+            ("http", "https://mcp.prisma.io/mcp", "oauth")
+        );
+        assert!(t.command.is_empty() && t.args.is_empty() && !t.shared);
+        // It works the owner's Prisma workspace as its admin: a schema file
+        // or the ORM as a dependency is no reason to add it unasked.
+        let uses_prisma = shape(
+            &["package.json", "prisma/schema.prisma", "prisma/migrations"],
+            &["prisma", "@prisma/client"],
+        );
+        assert!(why("prisma", &uses_prisma).is_none());
+        let (cmd, after) = add_command(t, "blog");
+        assert_eq!(
+            cmd,
+            "hive mcp add --name prisma --transport http --url https://mcp.prisma.io/mcp --auth oauth --project blog"
+        );
+        assert_eq!(after, "hive mcp login prisma");
+    }
+
+    #[test]
+    fn the_picks_with_a_read_only_start_use_it() {
+        assert_eq!(pick("azure").unwrap().args.last(), Some(&"--read-only"));
+        assert_eq!(pick("angular").unwrap().args.last(), Some(&"--read-only"));
+        assert!(pick("neon").unwrap().url.ends_with("?readonly=true"));
+        assert!(pick("mongodb").unwrap().args.contains(&"--readOnly"));
+        assert!(pick("circleci").is_none(), "deprecated by its maker");
     }
 }

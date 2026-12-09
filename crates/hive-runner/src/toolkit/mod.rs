@@ -156,6 +156,28 @@ fn skill_suggestion(k: &skills::SkillPick, shape: &Shape, why: String) -> SkillS
     }
 }
 
+/// Hands the ready-made tools to the MCP registry search (`hive-mcp`
+/// cannot name this crate), so a registry entry that is the same server as
+/// one of them says so and the owner is pointed at Hive's own entry. Cheap and
+/// done once; `register` calls it, and so does whatever searches without
+/// having registered (the hub's handler in a test).
+pub fn share_catalog() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        hive_mcp::registry::install_catalog(
+            tools::TOOLS
+                .iter()
+                .map(|t| hive_mcp::registry::Listed {
+                    name: t.name.to_string(),
+                    url: t.url.to_string(),
+                    command: t.command.to_string(),
+                    args: t.args.iter().map(|a| (*a).to_string()).collect(),
+                })
+                .collect(),
+        );
+    });
+}
+
 /// The tools and skills a shape asks for and does not have, in catalog
 /// order.
 pub fn suggest_for(shape: &Shape) -> (Vec<ToolSuggestion>, Vec<SkillSuggestion>) {
@@ -1145,16 +1167,12 @@ mod tests {
 
         let (tools, skills) = suggestions(&s, "proj");
         let tool_names = names(&tools, |t| &t.name);
+        // The checkout has a prisma schema, and `prisma` is not among them:
+        // that pick is Prisma's hosted server, which works the owner's
+        // Prisma workspace, so no checkout asks for it.
         assert_eq!(
             tool_names,
-            [
-                "github",
-                "playwright",
-                "context7",
-                "postgres",
-                "prisma",
-                "sentry"
-            ],
+            ["github", "playwright", "context7", "postgres", "sentry"],
             "{tool_names:?}"
         );
         let skill_names = names(&skills, |k| &k.name);
@@ -1230,7 +1248,7 @@ mod tests {
         let (tools, skills) = suggestions(&s, "proj");
         assert_eq!(
             names(&tools, |t| &t.name),
-            ["playwright", "context7", "postgres", "prisma"]
+            ["playwright", "context7", "postgres"]
         );
         assert_eq!(
             names(&skills, |k| &k.name),

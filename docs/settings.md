@@ -323,6 +323,12 @@ Each section below is one family: the settings that share the part of their name
 | --- | --- | --- |
 | `manifest.load` | `on` | on: the daemon reads each project's own Hive files, .hive/automations/\<name\>.yaml and .hive/hive.yaml on the default branch, and the SKILL.md folders beside them (.hive/skills, .claude/skills, .github/skills, .agents/skills) whenever a commit changes them: the schedules the files name are added, updated, paused and ended in the store (hive schedule list shows them with their origin), the skills join the hive skill registry under the project that keeps them and are offered to the agents of every project (a project's own skill of the same name wins there), and what a file gets wrong is a problem on the project board, never a stopped schedule; off: the files are left to the native harness, which still offers the skill folders to the model |
 
+## mcp
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `mcp.registry` | `https://github.com/lamplitlabs/hive/releases/download/mcp-index/mcp-index.json` | where Hive gets its own copy of the MCP registry (registry.modelcontextprotocol.io, the public list of MCP servers), which the console's Add a tool search and hive mcp search look in: the https address of the copy's manifest, mcp-index.json. The default is the copy a nightly job on Hive's repository publishes. Hive fetches it at most once a day, and only when someone searches; the search itself runs on this machine, so what is typed is sent nowhere. The registry asks apps not to read it directly, which is why Hive keeps a copy. off: no copy is fetched and the search offers Hive's own ready-made tools only; on: Hive's own copy again. Only you can set it; a value an agent set is ignored (the address decides which servers the search offers) |
+
 ## models
 
 | Setting | Default | What it does |

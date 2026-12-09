@@ -78,6 +78,7 @@ impl Handler {
             "automations" => self.addition_automations(w, r, parts),
             "hygiene" => self.addition_hygiene(w, r, parts),
             "mcp" => self.addition_mcp(w, r, parts),
+            "mcp-registry" => self.addition_mcp_registry(w, r, parts),
             "trackers" => self.addition_trackers(w, r, parts),
             "memory" => self.addition_memory(w, r, parts),
             "secrets" => self.addition_secrets(w, r, parts),
