@@ -154,12 +154,15 @@ export function useCanvas({
   live = false,
   initial,
   ensure = [],
+  auto = true,
 }: {
   session: string;
   steps: HarnessStep[];
   live?: boolean;
   initial: CanvasTab[];
   ensure?: CanvasTab[];
+  /** Whether steps open tabs by themselves; off for a Work session read in plain words, where no terminal or page comes forward. */
+  auto?: boolean;
 }): CanvasControl {
   const [tabs, setTabs] = useState<CanvasTab[]>(initial);
   const [active, setActive] = useState<string>(initial[0]?.id ?? "");
@@ -176,7 +179,7 @@ export function useCanvas({
   if (session !== seenSession) {
     setSeenSession(session);
     setHandled(0);
-  } else {
+  } else if (auto) {
     const lastN = steps.reduce((m, s) => Math.max(m, s.n), 0);
     if (lastN > handled) {
       const { open, front } = autoOpen(steps, handled, consoleOrigin());
@@ -1134,9 +1137,12 @@ function PageTab({ steps, page }: { steps: HarnessStep[]; page: string }) {
 export function PlanList({
   step,
   compact = false,
+  title = "Plan",
 }: {
   step: HarnessStep;
   compact?: boolean;
+  /** The card's name: "Plan", or "Progress" beside a Work session. */
+  title?: string;
 }) {
   const items = planItems(step.content);
   if (!items.length) return null;
@@ -1153,7 +1159,7 @@ export function PlanList({
           className="size-3.5 shrink-0 text-primary"
           aria-hidden
         />
-        Plan
+        {title}
         <span className="tnum">
           {done}/{items.length} done
         </span>
