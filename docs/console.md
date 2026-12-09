@@ -854,10 +854,11 @@ whatever branches its steps still name: a finished task gets no new pull
 request ([Work for a closed task](landing.md#work-for-a-closed-task)). Each
 row's chip says where it stands in the same words everywhere:
 *Working*, *Asked you*, *Needs a yes*, *Idle*, *Opening a pull request*,
-*Waiting for review*, *Being reviewed*, *Needs your review*, *Changes
-requested*, *Merging*, *Approved, merging soon*, *Review failed*, *Merge
-conflict* (the work does not merge cleanly and only you can move it),
-*Starting*, *Planned*, *Done*, *Cancelled*. A task the project's team works
+*Waiting for review*, *Being reviewed*, *Needs your review*, *Updating the
+pull request*, *Changes requested*, *Merging*, *Approved, merging soon*,
+*Review failed*, *Merge conflict* (the work does not merge cleanly and only
+you can move it), *Starting*, *Planned*, *Done*, *Cancelled*. A task the
+project's team works
 on is a row like any session, its chip in the Tasks board's words (*In
 progress*, spinning while a step's agent runs, where a session says
 *Working*), its line saying how many steps the lead cut (*2 steps with the
@@ -865,14 +866,33 @@ team*); the steps themselves - the agent on each, its state and when it
 last moved - are on the task's **Steps** tab, and a session's sub-sessions
 on its **Sub-sessions** tab.
 
+A session's pull request asks you only while nobody is moving its branch.
+The reviewer's hand-over is about the commit it read, and so is the
+**Merge** button. Write to the session again and its agent is at work on
+that same branch: the row leaves **Needs you** for **Your sessions** and
+reads *Working* (or *Asked you*, when the agent has a question of its own),
+without the **Merge** row. When the turn is over and it committed, the row
+reads *Updating the pull request*: the branch holds commits the pull request
+has not got, Hive pushes them once the last one is ten minutes old
+([Landing](landing.md)), and the reviewer reads the new commit afresh - the
+row is *Waiting for review*, then *Being reviewed*, and comes back under
+**Needs you** only if that review hands it to you again. A turn that
+committed nothing leaves the pull request as it was, so *Needs your review*
+and the **Merge** row are back the moment it ends; so they are when the
+push of the new commits is held. A sub-session works on its session's
+branch: while one is at work the session reads as working, and the pull
+request is never asked for on a sub-session's own row.
+
 A session whose turn is over is not idle while something it started still
 runs. A command its agent left running in the background, or a sub-session
 still at work, keeps the spinner on its row and on its header, and the word
 counts what runs - *2 commands running*, *1 sub-session working*, *2
 commands, 1 sub-session* - where it would say *Idle* or *Done*; such a
 session stays under **Your sessions**, not folded into **Done**. What waits
-on you comes first: a question, a pull request that needs you and a stop by
-a restart keep their own words. On the session's page a card above the
+on you comes first: a question, a pull request that needs you (also over a
+command left running; a sub-session still at work on its branch holds it
+back, as above) and a stop by a restart keep their own words. On the
+session's page a card above the
 message box lists what runs: each command by the sentence the agent gave it,
 the command itself, how long it has run and what becomes of it - *The agent
 carries on when it ends* for one it handed over with `process notify`, *Ends

@@ -519,6 +519,41 @@ pub fn hold_state(detail: &str) -> &'static str {
     }
 }
 
+/// The `work` a hold of a branch proposed as it is names (`land.pr-held`
+/// detail `work`): the branch and the first twelve characters of its head.
+/// One spelling for the runner's delivery, which writes it, and the hub,
+/// which reads it ([`branch_push_held`]).
+pub fn branch_work_key(branch: &str, sha: &str) -> String {
+    format!("{branch} {}", sha.get(..12).unwrap_or(sha))
+}
+
+/// Whether the push of `branch` at `sha` is held: the newest delivery event
+/// about the branch (`land.pr`, `land.pr-held`, `land.merged`,
+/// `land.pr-closed`, by their detail `head`) is a hold for exactly this
+/// work. The runner then leaves the branch alone until it moves - or, for a
+/// fault on the way to the forge, until a pause is over - so its pull
+/// request is not about to be brought up to date: the Sessions page keeps
+/// what the review said of the commit the pull request has, rather than
+/// "Updating the pull request" for a push that is not coming.
+pub fn branch_push_held(
+    conn: &rusqlite::Connection,
+    project: &str,
+    branch: &str,
+    sha: &str,
+) -> Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT action, detail FROM events WHERE subject = ? \
+         AND action IN ('land.pr', 'land.merged', 'land.pr-closed', 'land.pr-held') \
+         AND json_valid(detail) AND json_extract(detail, '$.head') = ? ORDER BY seq DESC LIMIT 1",
+    )?;
+    let mut rows = stmt.query_map(rusqlite::params![project, branch], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    Ok(rows.next().transpose()?.is_some_and(|(action, detail)| {
+        action == "land.pr-held" && field(&detail, "work") == branch_work_key(branch, sha)
+    }))
+}
+
 /// A detail field as text: strings as they are, numbers rendered (a pull
 /// request `number` is numeric), anything else empty.
 pub(crate) fn field(detail: &str, key: &str) -> String {

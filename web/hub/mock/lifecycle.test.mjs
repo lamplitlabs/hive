@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { register } from "node:module";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { jobWaitingForPr, ownerTurn } from "../src/components/chat/task-groups.ts";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
+
+// task-groups.ts imports session-state extensionless, the way Next resolves
+// it; the hub's test loader resolves it here.
+register("../src/components/project/tsx-test-loader.mjs", import.meta.url);
+
+const { jobWaitingForPr, ownerTurn } = await import("../src/components/chat/task-groups.ts");
 
 const task = (over) => ({ id: "TASK-1", project: "demo", status: "open", lead: "", created_at: "2026-11-26T10:00:00Z", ...over });
 

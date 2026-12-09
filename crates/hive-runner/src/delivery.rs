@@ -1044,7 +1044,7 @@ fn is_ancestor(root: &str, old: &str, new: &str) -> bool {
 }
 
 fn work_key(branch: &str, sha: &str) -> String {
-    format!("{branch} {}", crate::recipe::short(sha, 12))
+    hive_tasks::branch_work_key(branch, sha)
 }
 
 /// The hold key of a task's work: every job branch with its sha now, a

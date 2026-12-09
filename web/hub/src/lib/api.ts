@@ -2305,6 +2305,11 @@ export interface PrState {
   // Tasks held until this pull request's fix is on it ("waits for the fix
   // of #N"); their count is how many wait on it.
   held?: string[];
+  // On a session's pull request (GET chat, chat/{id}): the session's branch
+  // holds commits the pull request has not got. The daemon pushes them once
+  // the last is ten minutes old and the review starts afresh, so a state
+  // that asks the owner asks nobody until then. Absent from older hubs.
+  behind?: boolean;
 }
 
 export interface ConversationMessage {

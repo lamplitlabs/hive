@@ -272,7 +272,7 @@ impl Handler {
         };
         let waiting = chats.waiting_to_land(&rows);
         let reviewing = chats.reviewing(&rows);
-        let mut prs = ProjectPrs::new(store);
+        let mut prs = ProjectPrs::new(store, chats);
         let items: Vec<Value> = rows
             .iter()
             .map(|row| {
@@ -376,7 +376,7 @@ impl Handler {
         };
         let waiting = chats.waiting_to_land(&rows);
         let reviewing = chats.reviewing(&rows);
-        let mut prs = ProjectPrs::new(store);
+        let mut prs = ProjectPrs::new(store, chats);
         let items: Vec<Value> = rows
             .iter()
             .map(|row| {
@@ -617,7 +617,7 @@ impl Handler {
         family.push(row.clone());
         let waiting = chats.waiting_to_land(&family);
         let reviewing = chats.reviewing(&family);
-        let mut prs = ProjectPrs::new(store);
+        let mut prs = ProjectPrs::new(store, chats);
         let children: Vec<Value> = children
             .iter()
             .map(|c| {
@@ -1129,8 +1129,9 @@ impl Handler {
 /// request (commits the project's default branch lacks;
 /// `Manager::waiting_to_land`), `reviewing` (a landing of the older flow is
 /// merging its branch) and `pr`: where the pull request opened from its
-/// branch stands (`ProjectPrs::of`), null without one. The page groups by
-/// `pr` first and falls back to `waiting_to_land`.
+/// branch stands (`ProjectPrs::of`), null without one, with `behind` when
+/// the branch holds commits it has not got. The page groups by `pr` first
+/// and falls back to `waiting_to_land`.
 /// Whether the approval that waits needs the owner's own answer (a
 /// `computer` action under "ask first").
 fn owners_card(pending: &Option<hive_harness::conversation::Pending>) -> bool {
@@ -1233,7 +1234,7 @@ fn conversation_json_one(
         waiting.contains(&row.id),
         reviewing.contains(&row.id),
         store
-            .map(|s| ProjectPrs::new(s).of(row))
+            .map(|s| ProjectPrs::new(s, chats).of(row))
             .unwrap_or(Value::Null),
         via_front,
     )
@@ -1244,14 +1245,21 @@ fn conversation_json_one(
 /// list of two hundred conversations would otherwise run it per row.
 struct ProjectPrs<'a> {
     store: &'a hive_store::Store,
+    chats: &'a Manager,
     by_project: BTreeMap<String, Vec<hive_tasks::PrState>>,
+    /// Whether a branch is ahead of its pull request's head, asked of git
+    /// once per project, branch and head: a session and its sub-sessions
+    /// share one branch.
+    behind: BTreeMap<(String, String, String), bool>,
 }
 
 impl<'a> ProjectPrs<'a> {
-    fn new(store: &'a hive_store::Store) -> Self {
+    fn new(store: &'a hive_store::Store, chats: &'a Manager) -> Self {
         Self {
             store,
+            chats,
             by_project: BTreeMap::new(),
+            behind: BTreeMap::new(),
         }
     }
 
@@ -1259,6 +1267,17 @@ impl<'a> ProjectPrs<'a> {
     /// the conversation itself (`kind: proposed`) or from its branch. A
     /// list must not fail because the events could not be read, so an
     /// error reads as no pull request.
+    ///
+    /// With it comes `behind`: whether the conversation's branch holds
+    /// commits the pull request has not got (`Manager::ahead_of_pr`) that
+    /// the daemon is about to push. The owner wrote again and the agent
+    /// committed: the daemon pushes those commits and the pull request is
+    /// reviewed afresh, so what a review said of the older head - "needs
+    /// your review" - asks nobody until then, and the Sessions page words
+    /// the row by it. False for a pull request that is merged or closed,
+    /// and while the push of the branch's head is held
+    /// (`hive_tasks::branch_push_held`; also when that cannot be read):
+    /// nothing is coming, so the review of the commit it has stands.
     fn of(&mut self, row: &Conversation) -> Value {
         if row.project.is_empty() {
             return Value::Null;
@@ -1269,11 +1288,40 @@ impl<'a> ProjectPrs<'a> {
             .or_insert_with(|| {
                 hive_tasks::pr_states_for(self.store, &row.project).unwrap_or_default()
             });
-        prs.iter()
+        let Some(pr) = prs
+            .iter()
             .find(|p| p.conversation == row.id || (!row.branch.is_empty() && p.head == row.branch))
-            .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
-            .unwrap_or(Value::Null)
+            .cloned()
+        else {
+            return Value::Null;
+        };
+        let (chats, store) = (self.chats, self.store);
+        let behind = !pr.settled()
+            && *self
+                .behind
+                .entry((row.project.clone(), row.branch.clone(), pr.sha.clone()))
+                .or_insert_with(|| {
+                    chats
+                        .ahead_of_pr(row, &pr.sha)
+                        .is_some_and(|tip| !push_held(store, row, &tip))
+                });
+        let mut v = serde_json::to_value(&pr).unwrap_or(Value::Null);
+        if let Value::Object(map) = &mut v {
+            map.insert("behind".to_string(), Value::Bool(behind));
+        }
+        v
     }
+}
+
+/// Whether the push of the conversation's branch at `tip` is held
+/// (`hive_tasks::branch_push_held`). A store that cannot be read counts as
+/// held: the row then keeps what the review said, the answer it gave before
+/// anyone looked at the branch.
+fn push_held(store: &hive_store::Store, row: &Conversation, tip: &str) -> bool {
+    let Ok(conn) = store.conn() else {
+        return true;
+    };
+    hive_tasks::branch_push_held(&conn, &row.project, &row.branch, tip).unwrap_or(true)
 }
 
 fn payload_bool(
@@ -3180,13 +3228,25 @@ mod tests {
         // The daemon proposes the branch as a pull request and the reviewer
         // hands it to the owner: the page reads both from `pr`, found by
         // the conversation's id or its branch.
+        let worktree = shown["conversation"]["cwd"].as_str().unwrap().to_string();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&worktree)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let pushed = git(&["rev-parse", "HEAD"]);
         hive_bus::emit(
             &ts.store,
             "daemon",
             "land.pr",
             "demo",
             format!(
-                r#"{{"project":"demo","kind":"proposed","conversation":"{id}","number":4,"url":"https://github.com/o/r/pull/4","head":"hive/chat-{id}","base":"main","title":"Chat: add a line","opened":true}}"#
+                r#"{{"project":"demo","kind":"proposed","conversation":"{id}","number":4,"url":"https://github.com/o/r/pull/4","head":"hive/chat-{id}","base":"main","title":"Chat: add a line","opened":true,"to":"{pushed}"}}"#
             ),
         )
         .unwrap();
@@ -3210,6 +3270,10 @@ mod tests {
         assert_eq!(listed["pr"]["state"], "needs_owner");
         assert_eq!(listed["pr"]["reasons"][0], "no tests");
         assert_eq!(listed["pr"]["can_merge"], true);
+        assert_eq!(
+            listed["pr"]["behind"], false,
+            "the branch stands at the commit handed over: {raw}"
+        );
         let (code, shown, raw) = call(&h, "GET", &format!("/api/v1/chat/{id}"), Value::Null);
         assert_eq!(code, 200, "{raw}");
         assert_eq!(
@@ -3220,6 +3284,78 @@ mod tests {
             shown["conversation"]["pr"]["note"],
             "the change has no test"
         );
+        assert_eq!(shown["conversation"]["pr"]["behind"], false, "{raw}");
+        // The owner asks for more and the agent commits it: the branch is
+        // past the commit the reviewer handed over, so the pull request is
+        // behind it until the daemon pushes - in the list and on the page.
+        std::fs::write(std::path::Path::new(&worktree).join("MORE.md"), "more\n").unwrap();
+        git(&["add", "MORE.md"]);
+        git(&[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=a",
+            "commit",
+            "-q",
+            "-m",
+            "what the owner asked for next",
+        ]);
+        let (code, list, raw) = call(&h, "GET", "/api/v1/chat", Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        let listed = list["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id.as_str())
+            .expect("listed");
+        assert_eq!(listed["pr"]["state"], "needs_owner", "{raw}");
+        assert_eq!(listed["pr"]["behind"], true, "{raw}");
+        let (code, shown, raw) = call(&h, "GET", &format!("/api/v1/chat/{id}"), Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(shown["conversation"]["pr"]["behind"], true, "{raw}");
+        // The push of that commit is held (the forge refused it): nothing
+        // is on its way, so what the review said of the commit the pull
+        // request has stands.
+        let again = git(&["rev-parse", "HEAD"]);
+        hive_bus::emit(
+            &ts.store,
+            "daemon",
+            "land.pr-held",
+            "demo",
+            format!(
+                r#"{{"project":"demo","conversation":"{id}","head":"hive/chat-{id}","work":"{}","note":"the push was refused"}}"#,
+                hive_tasks::branch_work_key(&format!("hive/chat-{id}"), &again)
+            ),
+        )
+        .unwrap();
+        let (code, shown, raw) = call(&h, "GET", &format!("/api/v1/chat/{id}"), Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(shown["conversation"]["pr"]["state"], "needs_owner", "{raw}");
+        assert_eq!(shown["conversation"]["pr"]["behind"], false, "{raw}");
+        // The daemon pushes the new commit after all: the pull request is
+        // level again and waits for its review afresh.
+        hive_bus::emit(
+            &ts.store,
+            "daemon",
+            "land.pr",
+            "demo",
+            format!(
+                r#"{{"project":"demo","kind":"proposed","conversation":"{id}","number":4,"url":"https://github.com/o/r/pull/4","head":"hive/chat-{id}","base":"main","from":"{pushed}","to":"{again}"}}"#
+            ),
+        )
+        .unwrap();
+        let (code, shown, raw) = call(&h, "GET", &format!("/api/v1/chat/{id}"), Value::Null);
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(shown["conversation"]["pr"]["state"], "pr_open", "{raw}");
+        assert_eq!(shown["conversation"]["pr"]["behind"], false, "{raw}");
+        hive_bus::emit(
+            &ts.store,
+            "daemon",
+            "review.owner",
+            "demo",
+            r#"{"project":"demo","number":4,"url":"https://github.com/o/r/pull/4","reasons":["no tests"],"note":"the change has no test"}"#,
+        )
+        .unwrap();
         let (code, diff, _) = call(&h, "GET", &format!("/api/v1/chat/{id}/diff"), Value::Null);
         assert_eq!(code, 200);
         assert!(diff["diff"].as_str().unwrap().contains("+more"));

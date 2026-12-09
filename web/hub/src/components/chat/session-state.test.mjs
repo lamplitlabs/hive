@@ -20,7 +20,9 @@ import {
   dismissTip,
   fileIcon,
   groupToolCalls,
+  prAsks,
   sessionState,
+  subSession,
   tipDismissed,
   toolDuration,
   toolGroupLabel,
@@ -37,7 +39,7 @@ test("a session's state: the live status wins, a waiting pull request asks", () 
   assert.equal(sessionState(conv({ status: "waiting" })), "asks");
   assert.equal(sessionState(conv({ status: "running", live: { status: "waiting" } })), "asks");
   assert.equal(sessionState(conv({ status: "idle", pr: { state: "needs_owner" } })), "asks");
-  assert.equal(sessionState(conv({ status: "running", pr: { state: "review_failed" } })), "asks");
+  assert.equal(sessionState(conv({ status: "closed", pr: { state: "review_failed" } })), "asks");
   assert.equal(sessionState(conv({ status: "running", pr: { state: "open" } })), "working");
   assert.equal(sessionState(conv({ status: "closed" })), "done");
   assert.equal(sessionState(conv({ status: "archived" })), "done");
@@ -233,6 +235,71 @@ test("a session counts as at work for its own turn or a command it left running,
     conv({ status: "running", live: { status: "running", background: [] } }),
   ];
   assert.equal(rows.filter(atWork).length, 1);
+});
+
+// The owner wrote again in a session whose pull request the reviewer had
+// handed over: the row stayed on "Needs your review" through the whole turn
+// and after it, though the agent was reworking the very branch (2026-12-09).
+test("a pull request handed to you asks only while nobody is moving its branch", () => {
+  for (const state of ["needs_owner", "review_failed", "held_for_owner"]) {
+    const pr = { state };
+    // At rest on the commit the review read: your turn.
+    for (const status of ["idle", "closed", "ended", "archived"]) {
+      assert.equal(prAsks(conv({ status, pr })), true, state + " " + status);
+      assert.equal(sessionState(conv({ status, pr })), "asks", state + " " + status);
+    }
+    // You wrote again: the agent is at work on that branch, or asks you something itself.
+    assert.equal(prAsks(conv({ status: "idle", live: { status: "running" }, pr })), false, state);
+    assert.equal(sessionState(conv({ status: "idle", live: { status: "running" }, pr })), "working", state);
+    assert.equal(prAsks(conv({ status: "waiting", pr })), false, state);
+    assert.equal(sessionState(conv({ status: "waiting", pr })), "asks", "its own question, not the pull request's: " + state);
+    // The turn is over and the branch holds commits the pull request has not got.
+    const behind = { state, behind: true };
+    assert.equal(prAsks(conv({ status: "idle", pr: behind })), false, state);
+    assert.equal(sessionState(conv({ status: "idle", pr: behind })), "open", state);
+    assert.equal(sessionState(conv({ status: "closed", pr: behind })), "done", state);
+    assert.equal(sessionState(conv({ status: "idle", note: RESTART_NOTE, pr: behind })), "stopped", state);
+    // It changed nothing: the ask is back at once.
+    assert.equal(sessionState(conv({ status: "idle", pr: { state, behind: false } })), "asks", state);
+  }
+  // A state that is not your turn is never an ask, whatever the branch holds.
+  for (const state of ["pr_open", "in_review", "merge_asked", "merge_waiting", "changes_requested", "merged", "closed"]) {
+    assert.equal(prAsks(conv({ status: "idle", pr: { state } })), false, state);
+    assert.equal(prAsks(conv({ status: "idle", pr: { state, behind: true } })), false, state);
+  }
+  assert.equal(prAsks(conv({ status: "idle" })), false);
+});
+
+test("a sub-session at work on the branch holds the ask back; a sub-session never carries its parent's", () => {
+  const pr = { state: "needs_owner" };
+  const parent = conv({ id: "p", status: "idle", pr });
+  // The hub gives a sub-session its parent's pull request: they share the branch.
+  const sub = (over = {}) => conv({ id: "k", parent: "p", pr, ...over });
+  assert.equal(subSession(sub()), true);
+  assert.equal(subSession(parent), false);
+  assert.equal(subSession(conv({ id: "x", parent: "x" })), false, "a row that names itself is no sub-session");
+  const working = sub({ status: "running" });
+  const finished = sub({ id: "k2", status: "closed" });
+  const quiet = sub({ id: "k3", status: "idle" });
+  assert.equal(prAsks(parent, [working, finished]), false);
+  assert.equal(sessionState(parent, [working, finished]), "working");
+  assert.equal(carriesOn(parent, [working, finished]), true);
+  assert.deepEqual(carried(parent, [working, finished, quiet]).subs.map((k) => k.id), ["k"]);
+  assert.equal(prAsks(parent, [finished, quiet]), true, "nobody at it: your turn again");
+  assert.equal(sessionState(parent, [finished, quiet]), "asks");
+  assert.equal(carriesOn(parent, [finished, quiet]), false);
+  // The pull request is the parent's to answer for: a sub-session reads by its own turn.
+  for (const k of [working, finished, quiet]) assert.equal(prAsks(k), false, k.id);
+  assert.equal(sessionState(working), "working");
+  assert.equal(sessionState(finished), "done");
+  assert.equal(sessionState(quiet), "open");
+  // A finished sub-session of a session whose pull request waits on you read
+  // "didn't finish (waits for your answer)" on its parent's page.
+  assert.deepEqual(unfinished([working, finished, quiet]).map((k) => k.id), ["k"]);
+  // A command the agent left running does not move the branch: the ask stands over it.
+  const left = conv({ status: "idle", pr, live: { status: "idle", background: [command()] } });
+  assert.equal(prAsks(left), true);
+  assert.equal(carriesOn(left), false);
 });
 
 test("what waits on you comes before what still runs, and archived is put away", () => {

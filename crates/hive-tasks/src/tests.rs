@@ -7891,3 +7891,49 @@ fn a_refused_request_is_rented_anyway_or_kept_off_by_the_owner() {
     assert_eq!(s.setting("compute.max_hours_per_day", ""), "10");
     assert!(refused_today(&s).unwrap().is_empty());
 }
+
+#[test]
+fn a_branch_push_is_held_while_its_newest_delivery_event_is_a_hold_for_that_head() {
+    let s = new_store();
+    let conn = s.conn().unwrap();
+    let branch = "hive/chat-abc123";
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        branch_work_key(branch, sha),
+        "hive/chat-abc123 0123456789ab"
+    );
+    assert_eq!(branch_work_key(branch, "0123"), "hive/chat-abc123 0123");
+    let held = |sha: &str| branch_push_held(&conn, "demo", branch, sha).unwrap();
+    assert!(!held(sha), "nothing recorded");
+    let emit = |action: &str, detail: String| {
+        hive_bus::emit(&s, "daemon", action, "demo", detail).unwrap();
+    };
+    emit(
+        "land.pr",
+        format!(r#"{{"project":"demo","head":"{branch}","number":4,"to":"aaa"}}"#),
+    );
+    assert!(!held(sha), "a pull request, no hold");
+    // The push of the new head was refused: held for exactly this work.
+    emit(
+        "land.pr-held",
+        format!(
+            r#"{{"project":"demo","head":"{branch}","work":"{}","note":"the push was refused"}}"#,
+            branch_work_key(branch, sha)
+        ),
+    );
+    assert!(held(sha));
+    // The branch moved on: the hold was for the older head.
+    assert!(!held("fedcba9876543210fedcba9876543210fedcba98"));
+    // Another branch's hold, another project's, and a detail that is not
+    // JSON say nothing about this one.
+    assert!(!branch_push_held(&conn, "demo", "hive/chat-other", sha).unwrap());
+    assert!(!branch_push_held(&conn, "elsewhere", branch, sha).unwrap());
+    emit("land.pr-held", "not json".to_string());
+    assert!(held(sha));
+    // Pushed after all: the newest event is the pull request again.
+    emit(
+        "land.pr",
+        format!(r#"{{"project":"demo","head":"{branch}","number":4,"to":"{sha}"}}"#),
+    );
+    assert!(!held(sha));
+}

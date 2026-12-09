@@ -6,6 +6,8 @@
 
 import type { ChatTask, ChatTaskSession } from "@/lib/api";
 import type { PipMood } from "@/components/hive/mascots";
+import type { SessionLike } from "./session-state";
+import { prAsks, subSession } from "./session-state";
 
 export type Tone = "run" | "wait" | "ok" | "neutral" | "bad";
 
@@ -64,6 +66,13 @@ export const NEEDS_REVIEW: Mood = { word: "Needs your review", tone: "wait", pip
 // still on it, a conversation whose branch holds commits main lacks. The
 // daemon opens the pull request on its next pass, so nobody is asked.
 export const WAITING_FOR_PR: Mood = { word: "Opening a pull request", tone: "neutral", pip: "waiting", dot: "bg-muted-foreground/40" };
+
+// A session's pull request was handed to the owner and its branch has moved
+// on since: it holds commits the pull request has not got (`pr.behind`, the
+// hub's answer). The daemon pushes them once the last one is ten minutes old
+// and the reviewer reads the new head afresh, so what was said of the older
+// one asks nobody.
+export const PR_UPDATING: Mood = { word: "Updating the pull request", tone: "neutral", pip: "waiting", dot: "bg-muted-foreground/40" };
 
 // The pull request could not be opened and the runner will not try again
 // until the work changes: the owner decides (resolve the conflict, or say
@@ -273,40 +282,61 @@ export function taskTitleOf(text: string): string {
 // ----- sub-conversations ----------------------------------------------------
 
 // The list's sections: a conversation needs your review while its pull
-// request waits on the owner, is working while its agent runs or waits on
-// you, in review while its pull request is open or its branch holds commits
-// the default branch lacks and nobody is at it, open while it is idle
-// between turns, finished once the agent or the owner closed it (a message
-// reopens it), and archived when it was put away - put away is the owner's
-// word, so an archived conversation stays archived whatever its branch holds.
+// request waits on the owner and nobody is moving its branch, is working
+// while its agent runs or waits on you, in review while its pull request is
+// open or its branch holds commits the default branch lacks and nobody is at
+// it, open while it is idle between turns, finished once the agent or the
+// owner closed it (a message reopens it), and archived when it was put away
+// - put away is the owner's word, so an archived conversation stays archived
+// whatever its branch holds.
 export type ListGroup = "needs_review" | "working" | "review" | "open" | "finished" | "archived";
 
 export const GROUP_ORDER: ListGroup[] = ["needs_review", "working", "review", "open", "finished", "archived"];
 
-export interface Grouped {
+// `live.background`: the commands its agent left running; `pr`: the pull
+// request opened for the conversation or from its branch (GET /chat), with
+// `behind` when the branch holds commits it has not got (session-state.ts).
+export interface Grouped extends SessionLike {
   id: string;
-  status: string;
-  parent?: string;
   created_at?: string;
-  // `background`: the commands its agent left running (session-state.ts).
-  live?: { status: string; background?: unknown[] | null } | null;
   // The hub's answer (GET /chat): commits on the branch that main lacks.
   waiting_to_land?: boolean;
-  // The pull request opened for the conversation or from its branch (GET /chat).
-  pr?: { state: string } | null;
 }
 
-export function groupOf(c: Grouped): ListGroup {
+// The word a session's pull request gives its row, or null when its own
+// state says more. A pull request handed to the owner asks only while nobody
+// is moving its branch (session-state.ts prAsks, the one rule for the word,
+// the section and the Merge row). When the ask does not stand: a
+// sub-session's pull request is its parent's, whose row carries the ask; a
+// branch that moved on reads PR_UPDATING; and with an agent at work on the
+// branch the row says that.
+export function sessionPrMood(c: Grouped, subs: Grouped[] = []): Mood | null {
+  const state = c.pr?.state;
+  if (!state) return null;
+  if (!PR_NEEDS_OWNER.has(state) || prAsks(c, subs)) return prMood(state);
+  return !subSession(c) && c.pr?.behind ? PR_UPDATING : null;
+}
+
+// `subs` are the conversation's sub-conversations where the caller has them.
+export function groupOf(c: Grouped, subs: Grouped[] = []): ListGroup {
   const status = c.live?.status || c.status;
-  const pr = prGroupOf(c.pr?.state);
-  if (pr === "needs_review") return pr;
+  if (prAsks(c, subs)) return "needs_review";
   if (status === "running" || status === "waiting") return "working";
   if (status === "archived") return "archived";
   // Its turn is over and a command it started still runs: not finished,
   // whatever its row says, so it stays out of the folded Done section.
   const left = c.live?.background;
   if (Array.isArray(left) && left.length) return "working";
-  if (pr) return pr;
+  const state = c.pr?.state;
+  if (state && PR_NEEDS_OWNER.has(state)) {
+    // Handed to the owner, and the ask does not stand: the branch moved on
+    // and the pull request is brought up to date, or a sub-conversation is
+    // at work on it. A sub-conversation's own section is its status's.
+    if (!subSession(c)) return c.pr?.behind ? "review" : "working";
+  } else {
+    const pr = prGroupOf(state);
+    if (pr) return pr;
+  }
   if (c.waiting_to_land && !c.pr) return "review";
   if (status === "closed") return "finished";
   return "open";
@@ -342,7 +372,7 @@ export function families<T extends Grouped>(rows: T[]): Family<T>[] {
 // A family's section is its most pressing member's: a finished parent with
 // a sub-conversation still working is listed under Working.
 export function familyGroup<T extends Grouped>(f: Family<T>): ListGroup {
-  let at = GROUP_ORDER.indexOf(groupOf(f.c));
+  let at = GROUP_ORDER.indexOf(groupOf(f.c, f.children));
   for (const child of f.children) at = Math.min(at, GROUP_ORDER.indexOf(groupOf(child)));
   return GROUP_ORDER[at];
 }
