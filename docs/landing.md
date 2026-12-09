@@ -1241,8 +1241,8 @@ each maintenance pass (at most every thirty minutes) climbs a reclaim ladder
 (`crates/hive-runner/src/reclaim.rs`) and stops at the first rung that puts
 the free space back over the floor. Rung one removes what the runner's own
 tools left in the OS temp directory (`TMPDIR`, and `/tmp` when that is a
-different place): Rust `tempfile` directories (`.tmpXXXXXX`) and
-`hive-*`/`check-site-*`/`distill-ui-*` folders that nothing has written to for
+different place): folders holding Hive's `.hive-temp` marker (whatever their
+name; another program's `.tmpXXXXXX` or `hive-*` folder stays) that nothing has written to for
 two hours and no live process has its working directory or executable
 under - on 2026-10-12 one laptop carried 105,774 of them, 19.7 GB, the test
 homes of `cargo test` runs the step deadline had killed before their

@@ -144,6 +144,7 @@ pub(crate) fn new_store() -> TestStore {
     test_main_setup();
     let dir = tempfile::tempdir().expect("temp home");
     let home = dir.path().to_path_buf();
+    crate::reclaim::mark_temp_dir(&home).expect("mark temp home");
     let mut env = vec![hive_testutil::setenv("HIVE_HOME", &home)];
     for name in ["HIVE_JOB", "HIVE_AGENT", "HIVE_SESSION", "HIVE_PROJECT"] {
         env.push(hive_testutil::setenv(name, ""));
@@ -363,6 +364,7 @@ pub(crate) fn template_store() -> &'static TemplateStoreInfo {
             .prefix("hive-template-store-")
             .tempdir()
             .expect("template store home");
+        crate::reclaim::mark_temp_dir(home.path()).expect("mark template store home");
         let dir = home.path().join("proj");
         copy_dir(Path::new(&template_repo()), &dir).expect("copy template repo");
         hive_store::Store::create(home.path().join(hive_store::STORE_NAME))

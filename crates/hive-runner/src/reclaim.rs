@@ -5,8 +5,8 @@
 //!
 //! 1. The OS temp dir: what a killed `cargo test` of a project on Hive
 //!    leaves there (`tempfile` homes, the test template store), the daemon's
-//!    own check scratch - anything of ours nothing wrote to for `TEMP_GRACE`
-//!    with no process still working under it.
+//!    own check scratch - any folder carrying our `TEMP_MARKER` that nothing
+//!    wrote to for `TEMP_GRACE` with no process still working under it.
 //! 2. The sweep in pressure mode (`SweepOpts::pressure`): finished jobs'
 //!    clones at once, run logs and transcripts over a day old, build caches
 //!    idle an hour, the store's free pages.
@@ -19,7 +19,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::util::Row;
@@ -29,10 +28,12 @@ pub(crate) const RECLAIM_EVERY: Duration = Duration::from_secs(30 * 60);
 /// A temp dir nothing wrote to for this long, with no process working under
 /// it, is a leftover rather than somebody's scratch.
 pub(crate) const TEMP_GRACE: Duration = Duration::from_secs(2 * 3600);
-/// Names under the OS temp dir that are Hive's own: the test helpers'
-/// (`hive-template-store-*`, `hive-verify-memo-*`) and the daemon's checks
-/// (`check-site-*`, `distill-ui-*`).
-pub(crate) const TEMP_PREFIXES: [&str; 3] = ["hive-", "check-site-", "distill-ui-"];
+/// The file that makes a folder under the OS temp dir Hive's own: whoever
+/// makes scratch there for Hive (a test home, a check's scratch) writes it
+/// at the folder's top level (`mark_temp_dir`). The ladder claims a folder
+/// by this mark alone, never by its name: another program's `.tmpXXXXXX`
+/// or `hive-*` folder carries no mark and stays.
+pub(crate) const TEMP_MARKER: &str = ".hive-temp";
 /// How many entries one temp dir is walked for before its size and its
 /// newest write are taken as read.
 const TEMP_WALK_CAP: usize = 5_000;
@@ -45,12 +46,6 @@ const LARGEST_SCAN_CAP: usize = 500;
 pub(crate) const LARGEST_REPORTED: usize = 5;
 /// The `meta` key the last ladder's outcome is kept under.
 pub(crate) const RECLAIM_META_KEY: &str = "reclaim";
-
-/// The name Rust's `tempfile::tempdir()` gives a directory: what a killed
-/// test binary leaves behind, in the thousands after a `cargo test` the
-/// step deadline ended.
-static TEMPFILE_RE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^\.tmp[A-Za-z0-9]{6}$").expect("tempfile regex"));
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TempSweep {
@@ -99,16 +94,30 @@ fn walk(path: &Path, w: &mut Walked) {
     }
 }
 
-/// Whether `name` is a directory Hive may remove from a temp dir once stale.
-pub(crate) fn temp_dir_is_ours(name: &str) -> bool {
-    TEMP_PREFIXES.iter().any(|p| name.starts_with(p)) || TEMPFILE_RE.is_match(name)
+/// Whether the folder at `dir` is one Hive may remove from a temp dir once
+/// stale: it holds `TEMP_MARKER` as a plain file (a symlink of that name
+/// does not count).
+pub(crate) fn temp_dir_is_ours(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(TEMP_MARKER)).is_ok_and(|m| m.is_file())
+}
+
+/// Marks `dir` as Hive's own scratch, so the ladder may remove it once
+/// nothing has written to it for `TEMP_GRACE` and no process works under it.
+/// The test helpers mark the store homes they make, the leftovers a killed
+/// `cargo test` leaves by the thousand.
+#[cfg(test)]
+pub(crate) fn mark_temp_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::write(
+        dir.join(TEMP_MARKER),
+        b"Hive scratch: removed once stale (crates/hive-runner/src/reclaim.rs)\n",
+    )
 }
 
 /// Removes the leftover directories of ours directly under `root` (see the
-/// module doc): a directory whose name is ours, older than `stale`, with no
-/// file under it written within `stale`, and no process of this user whose
-/// working directory or executable lies under it. Never follows symlinks
-/// and never touches plain files or names that are not ours.
+/// module doc): a directory that holds `TEMP_MARKER`, with no file under it
+/// written within `stale`, and no process of this user whose working
+/// directory or executable lies under it. Never follows symlinks, never
+/// touches plain files, and never goes by a name.
 pub(crate) fn sweep_temp_dir(root: &Path, stale: Duration, dry_run: bool) -> TempSweep {
     let mut rep = TempSweep::default();
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -117,16 +126,15 @@ pub(crate) fn sweep_temp_dir(root: &Path, stale: Duration, dry_run: bool) -> Tem
     let now = std::time::SystemTime::now();
     let mut procs: Option<Vec<hive_cli::procs::ProcInfo>> = None;
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !temp_dir_is_ours(&name) {
-            continue;
-        }
         // `file_type` comes from the directory listing and never follows a
-        // link: a symlink named like ours is left where it is.
+        // link: a symlink to a marked folder is left where it is.
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         let path = entry.path();
+        if !temp_dir_is_ours(&path) {
+            continue;
+        }
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
@@ -830,47 +838,64 @@ mod tests {
         TestRoots { root, _swap: swap }
     }
 
+    /// A folder of Hive's own: `fill`, then the marker.
+    fn marked(dir: &Path, name: &str, bytes: usize) -> PathBuf {
+        let d = fill(dir, name, bytes);
+        mark_temp_dir(&d).unwrap();
+        d
+    }
+
     #[test]
-    fn temp_dir_names_that_are_ours() {
-        for ours in [
-            ".tmpAb3xY9",
-            "hive-template-store-Qz1",
-            "hive-verify-memo-x",
-            "check-site-abc",
-            "distill-ui-xyz",
-        ] {
-            assert!(temp_dir_is_ours(ours), "{ours}");
+    fn temp_dirs_are_ours_by_their_marker_never_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [".tmpAb3xY9", "hive-template-store-Qz1", "keep-me"] {
+            assert!(!temp_dir_is_ours(&fill(root.path(), name, 1)), "{name}");
+            assert!(temp_dir_is_ours(&marked(root.path(), name, 1)), "{name}");
         }
-        for theirs in [
-            "tmpabcdef",
-            ".tmpabc",
-            ".tmpAb3xY9z",
-            "com.apple.launchd.x",
-            "0d3pS0",
-            "keep-me",
-            "tmp.AbCdEfGhIj",
-        ] {
-            assert!(!temp_dir_is_ours(theirs), "{theirs}");
+        // A marker that is a folder or a symlink is not one.
+        let odd = fill(root.path(), "odd", 1);
+        std::fs::create_dir(odd.join(TEMP_MARKER)).unwrap();
+        assert!(!temp_dir_is_ours(&odd));
+        #[cfg(unix)]
+        {
+            let linked = fill(root.path(), "linked", 1);
+            let real = marked(root.path(), "real", 1);
+            std::os::unix::fs::symlink(real.join(TEMP_MARKER), linked.join(TEMP_MARKER)).unwrap();
+            assert!(!temp_dir_is_ours(&linked));
         }
+        assert!(!temp_dir_is_ours(&root.path().join("missing")));
     }
 
     #[test]
     fn sweep_temp_dir_removes_stale_leftovers_of_ours_only() {
         let root = tempfile::tempdir().unwrap();
-        let old_home = fill(root.path(), ".tmpAb3xY9", 2048);
-        let old_store = fill(root.path(), "hive-template-store-q1", 2048);
-        let old_site = fill(root.path(), "check-site-abc", 2048);
-        let old_ui = fill(root.path(), "distill-ui-xyz", 2048);
+        let old_home = marked(root.path(), ".tmpAb3xY9", 2048);
+        let old_store = marked(root.path(), "hive-template-store-q1", 2048);
+        let old_site = marked(root.path(), "check-site-abc", 2048);
+        let old_any = marked(root.path(), "any-name-at-all", 2048);
+        // Other programs' folders, named the way the old matchers claimed:
+        // no marker, so they stay however old they are.
+        let their_tempfile = fill(root.path(), ".tmpTh31rs", 2048);
+        let their_hive = fill(root.path(), "hive-someone-else", 2048);
         let other = fill(root.path(), "keep-me", 2048);
         let python = fill(root.path(), "tmpk3j2h1g0", 2048);
-        let fresh = fill(root.path(), ".tmpFr3sh1", 2048);
+        let fresh = marked(root.path(), ".tmpFr3sh1", 2048);
         let fresh_file = root.path().join(".tmpF1le99");
         std::fs::write(&fresh_file, b"x").unwrap();
-        for d in [&old_home, &old_store, &old_site, &old_ui, &other, &python] {
+        for d in [
+            &old_home,
+            &old_store,
+            &old_site,
+            &old_any,
+            &their_tempfile,
+            &their_hive,
+            &other,
+            &python,
+        ] {
             aged(d, TEMP_GRACE * 2);
         }
         // A recent write deep inside an old dir keeps it: somebody is using it.
-        let used = fill(root.path(), ".tmpUs3d00", 2048);
+        let used = marked(root.path(), ".tmpUs3d00", 2048);
         aged(&used, TEMP_GRACE * 2);
         std::fs::write(used.join("sub.txt"), b"now").unwrap();
 
@@ -883,10 +908,10 @@ mod tests {
         assert_eq!(got.dirs, 4, "{got:?}");
         assert_eq!(got.held, 2, "{got:?}");
         assert!(got.errors.is_empty(), "{got:?}");
-        for gone in [&old_home, &old_store, &old_site, &old_ui] {
+        for gone in [&old_home, &old_store, &old_site, &old_any] {
             assert!(!gone.exists(), "{}", gone.display());
         }
-        for kept in [&other, &python, &fresh, &used] {
+        for kept in [&their_tempfile, &their_hive, &other, &python, &fresh, &used] {
             assert!(kept.exists(), "{}", kept.display());
         }
         assert!(fresh_file.exists(), "plain files stay");
@@ -899,7 +924,7 @@ mod tests {
     #[test]
     fn sweep_temp_dir_holds_a_dir_a_process_works_in() {
         let root = tempfile::tempdir().unwrap();
-        let busy = fill(root.path(), ".tmpBusy01", 16);
+        let busy = marked(root.path(), ".tmpBusy01", 16);
         aged(&busy, TEMP_GRACE * 2);
         let mut child = std::process::Command::new("sleep")
             .arg("30")
@@ -1039,7 +1064,7 @@ mod tests {
         let roots = use_test_roots();
         let s = new_store();
         // A leftover of ours in the temp root goes on rung 1.
-        let leaked = fill(roots.path(), ".tmpLeak01", 2048);
+        let leaked = marked(roots.path(), ".tmpLeak01", 2048);
         aged(&leaked, TEMP_GRACE * 2);
         crate::test_helpers::new_bare_repo(&s);
         let id = crate::test_helpers_sweep::sweep_job(&s, "done", "");
@@ -1185,7 +1210,7 @@ mod tests {
         let s = new_store();
         s.set_setting(hive_store::HUMAN_AGENT, "daemon.min_free_mb", "0")
             .unwrap();
-        let leaked = fill(roots.path(), ".tmpLeak02", 2048);
+        let leaked = marked(roots.path(), ".tmpLeak02", 2048);
         aged(&leaked, TEMP_GRACE * 2);
         let out =
             crate::test_helpers_provider::invoke_ok(&s, "sweep", "", &["--reclaim", "--dry-run"]);
