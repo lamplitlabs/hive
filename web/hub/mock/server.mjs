@@ -1845,7 +1845,7 @@ async function handle(req, res) {
       };
       state.chatNew[id] = {
         conversation,
-        live: { status: "idle", note: "", stream: "", pending: null, queued: [], turn_from: 0, turn_started_at: "", auto_approve: conversation.auto_approve, lockdown: conversation.lockdown, version: 1, session_id: "" },
+        live: { status: "idle", note: "", stream: "", pending: null, queued: [], steered: [], background: [], turn_from: 0, turn_started_at: "", auto_approve: conversation.auto_approve, lockdown: conversation.lockdown, version: 1, session_id: "" },
         session_id: "",
         messages: [{ conversation_id: id, n: 1, at, role: "user", content: text, extra: {} }],
         since: 0,

@@ -100,6 +100,12 @@ test("work done without a pull request yet waits for one: a step by its branch, 
   assert.equal(groupOf({ id: "c", status: "ended", waiting_to_land: true }), "review");
   assert.equal(groupOf({ id: "c", status: "closed", waiting_to_land: false }), "finished");
   assert.equal(groupOf({ id: "c", status: "closed" }), "finished");
+  // Its turn is over and a command it started still runs: not finished, not put away.
+  const left = { status: "closed", background: [{ id: "bg-1" }] };
+  assert.equal(groupOf({ id: "c", status: "closed", live: left }), "working");
+  assert.equal(groupOf({ id: "c", status: "idle", live: { status: "idle", background: [{ id: "bg-1" }] } }), "working");
+  assert.equal(groupOf({ id: "c", status: "closed", live: { status: "closed", background: [] } }), "finished");
+  assert.equal(groupOf({ id: "c", status: "archived", live: { status: "archived", background: [{ id: "bg-1" }] } }), "archived");
   assert.equal(groupOf({ id: "c", status: "idle", waiting_to_land: true, live: { status: "running" } }), "working");
   assert.equal(groupOf({ id: "c", status: "waiting", waiting_to_land: true }), "working");
   assert.equal(groupOf({ id: "c", status: "archived", waiting_to_land: true }), "archived");
