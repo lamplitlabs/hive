@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { MCP_PRESETS, WORK_PRESETS_NEED, WORK_PRESETS_NEED_LINK, formFromPreset, presetAccess, presetFromSuggestion, presetsFor, toolChoices } from "./mcp-presets.ts";
 
@@ -32,6 +33,100 @@ test("the presets have unique names and everything a server needs to start", () 
     // A secret is described exactly when the server signs in with one.
     assert.equal(p.secret !== "", p.auth !== "none" && p.auth !== "oauth", p.name);
   }
+});
+
+// The toolkit's catalogue as its Rust source states it: one object per
+// `ToolPick { ... }` of `pub const TOOLS`, with every field a preset has.
+// rustfmt may put a long value on the line after its field, so white space
+// of any kind may follow the colon.
+function toolkitCatalogue() {
+  const source = readFileSync(new URL("../../../../crates/hive-runner/src/toolkit/tools.rs", import.meta.url), "utf8");
+  const from = source.indexOf("pub const TOOLS: &[ToolPick] = &[");
+  assert.ok(from > 0, "tools.rs still declares TOOLS");
+  const list = source.slice(from, source.indexOf("\n];", from));
+  const text = (entry, field) => {
+    const m = entry.match(new RegExp(`\\n        ${field}:\\s*"((?:[^"\\\\]|\\\\.)*)",`));
+    assert.ok(m, `a pick states its ${field}: ${entry.slice(0, 60)}`);
+    return JSON.parse(`"${m[1]}"`);
+  };
+  return list.split("ToolPick {").slice(1).map((entry) => {
+    const args = entry.match(/\n        args:\s*&\[([\s\S]*?)\],/);
+    const shared = entry.match(/\n        shared:\s*(true|false),/);
+    assert.ok(args && shared, `a pick states its args and shared: ${entry.slice(0, 60)}`);
+    return {
+      name: text(entry, "name"),
+      title: text(entry, "title"),
+      about: text(entry, "about"),
+      docs: text(entry, "docs"),
+      transport: text(entry, "transport"),
+      command: text(entry, "command"),
+      args: [...args[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`)),
+      url: text(entry, "url"),
+      auth: text(entry, "auth"),
+      auth_header: text(entry, "auth_header"),
+      secret: text(entry, "secret"),
+      shared: shared[1] === "true",
+      mode: text(entry, "mode"),
+    };
+  });
+}
+
+// In the toolkit's catalogue and not offered here, each for a reason; a pick
+// that leaves this list goes into MCP_PRESETS at its place in the catalogue.
+const TOOLKIT_ONLY = {
+  // It is started with Docker, which the Mac of the 2026-12-09 trials lacks.
+  terraform: "not tried: it needs Docker",
+};
+
+test("the presets say and start what the toolkit's catalogue does, in its order", () => {
+  const catalogue = toolkitCatalogue();
+  assert.ok(catalogue.length >= 54, `the catalogue was read whole: ${catalogue.length} picks`);
+  for (const name of Object.keys(TOOLKIT_ONLY)) {
+    assert.ok(catalogue.some((t) => t.name === name), `${name} is still in the catalogue`);
+    assert.ok(!MCP_PRESETS.some((p) => p.name === name), `${name} is left out here: ${TOOLKIT_ONLY[name]}`);
+  }
+  const offered = catalogue.filter((t) => !(t.name in TOOLKIT_ONLY));
+  assert.deepEqual(MCP_PRESETS.map((p) => p.name), offered.map((t) => t.name));
+  // Every field of a preset: the words the owner reads (title, about, docs,
+  // secret) as much as what starts the server.
+  const stated = ({ name, title, about, docs, transport, command, args, url, auth, auth_header, secret, shared, mode }) => ({ name, title, about, docs, transport, command, args, url, auth, auth_header, secret, shared, mode });
+  for (const [i, t] of offered.entries()) assert.deepEqual(stated(MCP_PRESETS[i]), t, t.name);
+});
+
+test("the catalogue reader takes a value rustfmt moved to the next line", () => {
+  // Not a line of tools.rs today; the pattern must not depend on that.
+  const moved = '\n        about:\n            "A long sentence.",\n';
+  const m = moved.match(new RegExp(`\\n        about:\\s*"((?:[^"\\\\]|\\\\.)*)",`));
+  assert.equal(m && m[1], "A long sentence.");
+});
+
+test("prisma is the hosted server that signs in, and circleci is gone", () => {
+  const prisma = MCP_PRESETS.find((p) => p.name === "prisma");
+  assert.deepEqual([prisma.transport, prisma.url, prisma.auth, prisma.command, prisma.args, prisma.shared], ["http", "https://mcp.prisma.io/mcp", "oauth", "", [], false]);
+  assert.equal(presetAccess(prisma), "Signs in once");
+  assert.ok(!MCP_PRESETS.some((p) => p.name === "circleci"), "deprecated by its maker");
+});
+
+test("a pick whose maker offers a read-only start uses it", () => {
+  const by = (name) => MCP_PRESETS.find((p) => p.name === name);
+  assert.equal(by("azure").args.at(-1), "--read-only");
+  assert.equal(by("angular").args.at(-1), "--read-only");
+  assert.equal(by("neon").url, "https://mcp.neon.tech/mcp?readonly=true");
+  assert.ok(by("mongodb").args.includes("--readOnly"));
+  // The form keeps the address whole, query and all.
+  assert.equal(formFromPreset(by("neon"), "demo-app").url, "https://mcp.neon.tech/mcp?readonly=true");
+});
+
+test("a preset names a variable exactly when its secret goes into one", () => {
+  for (const p of MCP_PRESETS) assert.equal(p.auth_header !== "", p.auth === "env" || p.auth === "header", p.name);
+  const mongodb = MCP_PRESETS.find((p) => p.name === "mongodb");
+  assert.equal(mongodb.auth_header, "MDB_MCP_CONNECTION_STRING");
+  assert.match(mongodb.secret, /^the connection string, mongodb:\/\//);
+  assert.deepEqual(mongodb.args, ["-y", "mongodb-mcp-server@latest", "--readOnly"]);
+  assert.equal(presetAccess(mongodb), "Needs a secret");
+  assert.equal(presetAccess(MCP_PRESETS.find((p) => p.name === "neon")), "Signs in once");
+  assert.equal(presetAccess(MCP_PRESETS.find((p) => p.name === "mslearn")), "No sign-in");
+  assert.equal(presetAccess(MCP_PRESETS.find((p) => p.name === "shadcn")), "Runs here, no sign-in");
 });
 
 test("presetFromSuggestion keeps the suggestion's details, why and project", () => {

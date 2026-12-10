@@ -1531,6 +1531,97 @@ export interface SkillSuggestion {
   add: string;
 }
 
+// The MCP registry (registry.modelcontextprotocol.io) for the Add a tool
+// wizard. The hub does not ask the registry: it keeps its own copy on this
+// computer (a compact index a nightly job publishes; the hub fetches it at
+// most once a day from github.com) and searches that, so what is typed
+// stays here. GET mcp-registry says what copy there is (local facts, no
+// network); GET mcp-registry?q=WORDS (2 characters or more; every word
+// must match) lists the matches, the maker's own server first - the first
+// search on a computer downloads the copy; GET mcp-registry/entry?name=NAME
+// reads one entry again and, for a web address, asks that server itself
+// whether it wants a sign-in. All are reads: nothing in Hive changes.
+// (Beside mcp, not under it: a saved tool may itself be named "registry".)
+// Anyone can publish there, so an entry is what its publisher says, not
+// something Hive tried.
+export type McpRegistryKind = "remote" | "npm" | "pypi";
+// What the server answered when the hub asked it: it wants a sign-in, it
+// wants a token, it answered without one, it did not answer; "" = not
+// asked (a program, or the entry names its header).
+export type McpRegistryProbe = "oauth" | "token" | "open" | "unreached" | "";
+
+// How Hive would start or reach an entry. `needs` lists what only the owner
+// can fill in (a part of the address, a path, a second secret); empty means
+// the form is complete but for at most one secret.
+export interface McpRegistryWay {
+  kind: McpRegistryKind;
+  transport: McpTransport;
+  command: string;
+  args: string[];
+  url: string;
+  auth: McpAuth;
+  auth_header: string;
+  secret: string; // what the secret is, in Hive's own words ("The value of X_API_KEY"); "" when none
+  secret_says: string; // what the publisher says the secret is; "" when it says nothing. Shown as theirs, never saved.
+  env: Record<string, string>;
+  needs: string[];
+  add: string; // the same thing as a `hive mcp add` line
+  after: string; // what follows the add ("hive mcp login stripe"), or ""
+}
+
+export interface McpRegistryEntry {
+  name: string; // the registry's own: reverse domain of the publisher, slash, server
+  title: string;
+  about: string;
+  version: string;
+  publisher: string; // stripe.com, github.com/SomeUser: who the registry verified the name belongs to
+  docs: string;
+  updated: string;
+  suggested: string; // the name Hive would save the tool under
+  // Hive's own words for the saved tool ("From the MCP registry: NAME,
+  // published by WHO."). The form's note is this, never `about`: a tool's
+  // note goes into every agent's brief, and `about` is text anyone can
+  // publish. `about`, `way.secret` and `way.needs` are shown to the owner
+  // only, as plain text; `docs` is a link only when it starts with https://.
+  note: string;
+  // The ready-made tool of Hive's own list that is this same server (same
+  // web address or package), or "": picking the result picks that tool,
+  // Hive's own entry.
+  listed: string;
+  way: McpRegistryWay | null; // null: Hive cannot start it (a Docker image, ...)
+  unfit: string; // why not, when way is null
+}
+
+// Hive's copy of the registry on this computer.
+export interface McpRegistryCopy {
+  count: number; // how many servers it lists
+  built_at: string; // when the nightly job built it
+  checked_at: string; // when the hub last looked for a newer one
+  stale: boolean; // a newer copy could not be fetched; the old one is used
+  note: string; // why, in words, when stale
+}
+
+// GET mcp-registry: what the hub knows without asking anyone.
+export interface McpRegistryStatus {
+  off: boolean; // the owner switched the lookup off (the setting mcp.registry)
+  registry: string; // where the copy's data comes from
+  copy: McpRegistryCopy | null; // null: no copy here yet, the first search downloads it
+}
+
+export interface McpRegistryAnswer {
+  query: string;
+  registry: string;
+  off: boolean; // the owner switched the lookup off (the setting mcp.registry)
+  copy: McpRegistryCopy | null; // the copy that was searched
+  results: McpRegistryEntry[];
+  more: boolean; // the copy had more matches than are shown
+}
+
+export interface McpRegistryPicked {
+  entry: McpRegistryEntry;
+  probe: McpRegistryProbe;
+}
+
 export interface ToolkitCatalogTool {
   name: string;
   title: string;

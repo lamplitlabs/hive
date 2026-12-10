@@ -935,15 +935,22 @@ remote, its UI framework, its tags and its verify command - and names the
 and **skills** ([below](#shared-skills-hive-skill)) it asks for and does
 not have yet, each with why, and the shell line that adds it.
 
-The tool catalog is twenty-two well-known MCP servers, each with its client,
+The tool catalog is fifty-one well-known MCP servers, each with its client,
 transport and the way it authenticates: `github` and `gitlab` (from the
 remote; sign in once), `playwright` (a real browser, from a Playwright
 dependency or config), `context7` (current docs for the packages a project
 depends on), `postgres` (from `pg`, `sqlx`, `psycopg`, a compose service…;
-needs the database URL), `prisma`, `supabase`, `firebase`, `stripe`,
+needs the database URL), `supabase`, `firebase`, `stripe`,
 `sentry`, `vercel`, `cloudflare`, `aws-knowledge`, `terraform`, `kubernetes`,
-`huggingface`, `shopify`, and - with no signal, for the hub's "more" list -
-`chrome-devtools`, `linear`, `notion`, `figma`, `atlassian`. The skill
+`huggingface`, `shopify`, `svelte`, `astro-docs`, `nuxt`, `angular`, `neon`,
+`mongodb` (needs the connection string), `clerk`, `posthog` (these eight from
+a package that names the product itself, such as `@clerk/nextjs` or
+`mongoose`), and - with no signal, for the hub's "more" list - `prisma`,
+`chrome-devtools`, `linear`, `notion`, `figma`, `atlassian`, `mslearn`,
+`openai-docs`, `deepwiki`, `drawio`, `next-devtools`, `shadcn`, `xcodebuild`,
+`expo`, `azure`, `netlify`, `planetscale`, `pinecone`, `buildkite`, `resend`,
+`sanity`, `webflow`, `wix`, `clickup`, `airtable`, `todoist`, `shortcut`.
+Three more, for desk work, are in [Work mode](how-to/work-mode.md). The skill
 catalog is eight recipes **drafted from the shape** - `dev-setup` (the install
 command of the package manager in use, the verify command, the compose
 services), `ui-check` (how to serve and screenshot the UI framework found),
@@ -1066,6 +1073,8 @@ hive mcp disable github            # workers stop seeing it; the row stays
 hive mcp tools github              # the tools with their descriptions
 hive mcp call github list_issues --args '{"owner":"acme","repo":"app","state":"open"}'
 hive mcp resources github && hive mcp read github repo://acme/app/README.md
+hive mcp search stripe             # servers in the MCP registry that match, the publisher of that name first
+hive mcp registry show com.stripe/mcp   # one entry, and the hive mcp add line for it
 ```
 
 **OAuth 2.1 servers.** Hosted servers increasingly take no static token: they
@@ -1138,6 +1147,79 @@ a command that does not start shows its output. `call` prints the tool's
 text content and exits 1 when the tool reports an error, so an agent's shell
 sees it as a failed command. Every command takes `--json`.
 
+### Finding a server: the MCP registry
+
+Hive's own list ([the toolkit](#the-toolkit-hive-toolkit)) holds a few dozen
+well-known servers. For everything else there is the
+official **MCP registry** (registry.modelcontextprotocol.io), the public list
+of MCP servers: tens of thousands of them, published by whoever made them.
+`hive mcp search WORDS` and the **Add a tool** search in the console look in
+it.
+
+Hive does not ask the registry while you type. The registry's own page says
+it "is not intended to be directly consumed by host applications", so Hive
+keeps **a copy**: a job on Hive's repository reads the registry every night
+and publishes a compact index of it ([how](release.md#the-mcp-registry-index)),
+and each Hive downloads that index - a few MB, from github.com - the first
+time someone searches, then looks for a newer one at most once a day. It is
+kept under `<home>/cache/mcp-registry` and checked against the SHA-256 its
+manifest names before it is used. The search itself runs on your machine, so
+**the words you type are sent nowhere**. Without a connection Hive searches
+the copy it has and says how old it is.
+
+```bash
+hive mcp search stripe                    # up to 10 matches; --limit N for up to 20
+hive mcp search postgres backup           # every word must match
+hive mcp registry show com.stripe/mcp     # the entry, how it is reached, the line that adds it
+hive mcp registry status                  # the copy on this machine: how many servers, built when, from where
+hive mcp registry update                  # look for a newer copy now
+hive settings set mcp.registry off        # no copy, no registry search (on: Hive's own copy again)
+```
+
+What to know before adding one:
+
+- **Anyone can publish there, and Hive has tried none of them.** An entry is
+  what its publisher says about itself. What the registry does verify is who
+  owns the name: `com.stripe/mcp` belongs to whoever controls stripe.com,
+  `io.github.acme/thing` to the GitHub account `acme`. Every result names
+  that **publisher**, and a search puts the server whose publisher is named
+  like your word first - `stripe` finds Stripe's own server above the
+  hundred others that mention Stripe. A name under a host where anyone gets
+  a subdomain (`*.workers.dev`, `*.vercel.app` and the like) counts as the
+  tenant's, not the host's.
+- **Hive starts a server in two ways only**, and builds the command itself:
+  a web address (`http`), or one npm or PyPI package at the exact version
+  the entry names, through `npx -y PACKAGE@VERSION` or `uvx
+  PACKAGE@VERSION`. A web address runs nothing of the publisher's on your
+  machine; a package is the publisher's program, running here as you. An
+  entry that wants something else - a Docker image, its own flags to the
+  runner, a private or plain-http address, a variable that changes how
+  programs load (`NODE_OPTIONS`, `LD_PRELOAD`, a proxy) - is listed as **not
+  startable** with the reason, and ranks below the ones Hive can start.
+- **A secret never travels in the entry.** One secret the entry asks for
+  becomes the tool's sign-in (`--auth env|header|bearer|query` with a
+  `--secret` reference you choose); further values are named for you to fill
+  in, each with what its publisher says it is, quoted as the publisher's.
+  A secret written into an address is refused or moved into the sign-in.
+- **A name of Hive's own list stays with that tool.** Another publisher's
+  server about Stripe is suggested as `stripe-PUBLISHER`, never as `stripe`:
+  agents see a tool by its name.
+- **A server Hive lists itself says so** (`in Hive's list as stripe`): add
+  that one (`hive toolkit add tool stripe`): how it is reached and signed
+  in to is Hive's own entry, not the registry's text.
+- **Nothing is added by searching.** `registry show` prints the `hive mcp
+  add` line; the tool exists once you run it. For a web address it first
+  asks that server, without a token, whether it wants a sign-in (`--auth
+  oauth`, then `hive mcp login NAME`) or a token; `--no-probe` skips the
+  question. The note saved with the tool is Hive's own sentence ("From the
+  MCP registry: NAME, published by PUBLISHER."), never the entry's text, so
+  nothing a publisher wrote reaches an agent's brief.
+
+The setting `mcp.registry` holds the address of the copy's manifest. Only
+you can change it - a value an agent set is ignored, since the address
+decides which servers the search offers - and it takes the https address of
+a mirror you publish yourself, `off`, or `on` for Hive's own copy.
+
 What agents see: a worker's brief gains a section "MCP servers you can call
 (N)" when its project, or the whole fleet, has enabled servers - each with
 its transport, your note and the last check (the tool names when the check
@@ -1153,7 +1235,11 @@ asks it to request the data through a `FINDING:` line to its lead.
 The hub has the same registry under **Connections**: a card for each
 server with its scope and status, which opens to its transport, its address
 and its last check; **Add connection**, which
-opens **Add a tool**: pick a well-known tool or start blank, then the
+opens **Add a tool**: pick a well-known tool, search for one - the search
+looks through Hive's own list first and, from two characters on, through its
+copy of [the MCP registry](#finding-a-server-the-mcp-registry), shown under
+a line that says nobody tried these, each with its publisher and whether it
+is a web address or a program that runs here - or start blank; then the
 transport choice, every auth type and its one-line explanation, the secret
 reference with the accepted shapes and a pointer to the credentials settings
 (or, for `oauth`, a note that the card's **Sign in** follows after saving),
@@ -1177,7 +1263,14 @@ redirect_port, flow}` and answers `pending` with the URL or the code and
 `client_id`, `built_in`, `client_label` for who signs in, or `needs_client`
 with the issuer and its documentation; `GET` reports `none`, `pending`, `ok`
 or `failed`) and `/api/v1/mcp/{id}/logout`. Every `oauth`
-server object carries `sign_in: {signed_in, note}`. Agents can register
+server object carries `sign_in: {signed_in, note}`. The registry search has
+three reads beside them: `GET /api/v1/mcp-registry` (`{off, registry,
+copy}`: the copy on this machine, from its own files), `GET
+/api/v1/mcp-registry?q=WORDS` (`{query, registry, off, copy, results,
+more}`; the first one downloads the copy, and without one it answers 502
+with the reason) and `GET /api/v1/mcp-registry/entry?name=NAME` (`{entry,
+probe}`: the entry again with what its server said about signing in -
+`oauth`, `token`, `open`, `unreached`, or empty when it was not asked). Agents can register
 servers too (`created_by` says who); whoever adds one, the row never carries
 more than the reference, and a stdio command runs as the same user the
 agent's shell already has. Events: `mcp.added`, `mcp.updated`, `mcp.checked`,

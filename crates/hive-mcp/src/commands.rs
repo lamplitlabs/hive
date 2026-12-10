@@ -1,11 +1,12 @@
 use crate::client::{self, Client, ToolInfo};
+use crate::registry;
 use anyhow::{Result, anyhow};
 use hive_cli::{Command, Context, FlagSet};
 use hive_store::{McpServer, McpServerInput, McpServerPatch, Skill, SkillInput, SkillPatch, Store};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::sync::{Mutex, Once};
 use std::time::Duration;
 
@@ -120,7 +121,7 @@ struct SkillsOut<'a> {
 
 pub fn register() {
     REGISTER.call_once(|| {
-        hive_cli::register(Command { name:"mcp".into(), group:"agents".into(), summary:"MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read".into(), usage:"hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--mode code|work|both] [--note TEXT]\nhive mcp list [--project P] [--json]\nhive mcp show N|MCP-NNN [--json]\nhive mcp update N|MCP-NNN [--name N] [--transport T] [--command CMD] [--arg A]... [--url U] [--auth A] [--auth-header NAME] [--secret REF] [--env K=V]... [--note TEXT] [--project P] [--mode code|work|both]\nhive mcp enable|disable N|MCP-NNN\nhive mcp login N [--client-id ID [--client-secret REF]] [--flow code|device] [--scope S] [--redirect-port N] [--no-browser] [--json]   (auth oauth: sign in once, in a browser or with a code)\nhive mcp logout N [--json]               (auth oauth: revoke and forget the tokens)\nhive mcp connect N [--json]              (initialize + tools/list; records the check)\nhive mcp tools N [--json]\nhive mcp call N TOOL [--args JSON | stdin] [--json]   (exit 1 when the tool reports an error)\nhive mcp resources N [--json]\nhive mcp read N URI [--json]\n\nThe secret is a hive_cred reference, never the value: op://VAULT/ITEM/FIELD, keychain://SERVICE/ACCOUNT or file:///ABSOLUTE/PATH. For basic auth it resolves to user:password. Env values may be references too.\n\nauth oauth (http, sse) takes no secret: hive mcp login N finds the server's authorization server, registers Hive as a client when the server allows it, signs in through your browser (OAuth 2.1, PKCE) and keeps the tokens in ~/.hive/secrets/mcp-oauth/, refreshing them itself. A provider that registers no clients (GitHub) signs in through a public client Hive carries - the GitHub CLI's app, the one github-models uses - with the device flow: Hive shows a code to type on github.com, where the page asks you to authorize GitHub CLI; nothing to register. --client-id and --client-secret are for a client you registered with the provider by hand instead; --redirect-port fixes the loopback port such a client was registered with. When the provider offers the device flow (RFC 8628) your client needs no secret and no port (--flow device, the default for such a client). The hub's Connections page runs the same sign-in from the browser.\n\nA server is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A project's own server replaces a shared one with the same name.\n\n--mode says which kind of work may use the server: code (the default) is a project's agents, the fleet's jobs and code sessions; work is desk work on your files (spreadsheets, documents, slides, mail) in work sessions, and belongs to no project; both is either. list shows a work server with `work` under PROJECT and one for both with `* +work`.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_mcp, flags:Some(mcp_flags) });
+        hive_cli::register(Command { name:"mcp".into(), group:"agents".into(), summary:"MCP servers agents can call: add, list, show, update, enable, disable, login, logout, connect, tools, call, resources, read, search, registry".into(), usage:"hive mcp add --name N --transport stdio|http|sse (--command CMD [--arg A]... | --url U) [--auth none|bearer|basic|header|query|env|oauth] [--auth-header NAME] [--secret REF] [--env K=V]... [--project P] [--mode code|work|both] [--note TEXT]\nhive mcp list [--project P] [--json]\nhive mcp show N|MCP-NNN [--json]\nhive mcp update N|MCP-NNN [--name N] [--transport T] [--command CMD] [--arg A]... [--url U] [--auth A] [--auth-header NAME] [--secret REF] [--env K=V]... [--note TEXT] [--project P] [--mode code|work|both]\nhive mcp enable|disable N|MCP-NNN\nhive mcp login N [--client-id ID [--client-secret REF]] [--flow code|device] [--scope S] [--redirect-port N] [--no-browser] [--json]   (auth oauth: sign in once, in a browser or with a code)\nhive mcp logout N [--json]               (auth oauth: revoke and forget the tokens)\nhive mcp connect N [--json]              (initialize + tools/list; records the check)\nhive mcp tools N [--json]\nhive mcp call N TOOL [--args JSON | stdin] [--json]   (exit 1 when the tool reports an error)\nhive mcp resources N [--json]\nhive mcp read N URI [--json]\nhive mcp search WORDS... [--limit N] [--json]   (looks in Hive's copy of the MCP registry, on this machine)\nhive mcp registry show NAME [--no-probe] [--json]   (one entry of the copy, and the hive mcp add line for it)\nhive mcp registry status [--json] | update [--json]   (the copy this machine holds; fetch a newer one now)\nhive mcp registry build --out DIR [--previous DIR] [--source URL] [--full] [--force] [--json]   (the nightly job's: read the registry, write an index)\n\nThe secret is a hive_cred reference, never the value: op://VAULT/ITEM/FIELD, keychain://SERVICE/ACCOUNT or file:///ABSOLUTE/PATH. For basic auth it resolves to user:password. Env values may be references too.\n\nauth oauth (http, sse) takes no secret: hive mcp login N finds the server's authorization server, registers Hive as a client when the server allows it, signs in through your browser (OAuth 2.1, PKCE) and keeps the tokens in ~/.hive/secrets/mcp-oauth/, refreshing them itself. A provider that registers no clients (GitHub) signs in through a public client Hive carries - the GitHub CLI's app, the one github-models uses - with the device flow: Hive shows a code to type on github.com, where the page asks you to authorize GitHub CLI; nothing to register. --client-id and --client-secret are for a client you registered with the provider by hand instead; --redirect-port fixes the loopback port such a client was registered with. When the provider offers the device flow (RFC 8628) your client needs no secret and no port (--flow device, the default for such a client). The hub's Connections page runs the same sign-in from the browser.\n\nA server is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A project's own server replaces a shared one with the same name.\n\nsearch and registry: the MCP registry (registry.modelcontextprotocol.io) is the public list of MCP servers; anyone can publish there, and Hive has tried none of them. Hive does not ask the registry on your behalf - the registry asks apps not to. It keeps its own copy (the setting mcp.registry names where it comes from, off switches it off), fetched at most once a day, and searches it here, so the words you search for are sent nowhere. search lists the matches, a server whose publisher is named so first; each line names the publisher the registry verified (a domain, or a GitHub account). registry show NAME prints one entry with the hive mcp add line for it; for a web address it asks that server how it signs in (--no-probe does not). Nothing is added until you run that line. registry build is what the nightly job runs.\n\n--mode says which kind of work may use the server: code (the default) is a project's agents, the fleet's jobs and code sessions; work is desk work on your files (spreadsheets, documents, slides, mail) in work sessions, and belongs to no project; both is either. list shows a work server with `work` under PROJECT and one for both with `* +work`.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_mcp, flags:Some(mcp_flags) });
         hive_cli::register(Command { name:"skill".into(), group:"agents".into(), summary:"skills shared between agents - a setup, a debugging recipe, a check: add, list, show, file, update, enable, disable".into(), usage:"hive skill add --name N --description D (--file F | --body TEXT | stdin) [--project P]\nhive skill list [--project P] [--json]\nhive skill show N|SKILL-NNN [--json]      (prints the body)\nhive skill file N|SKILL-NNN PATH [--json] (prints a file a repository keeps beside the skill)\nhive skill update N|SKILL-NNN [--name N] [--description D] [--file F | --body TEXT | stdin] [--project P]\nhive skill enable|disable N|SKILL-NNN\n\nA skill is for every project unless --project P names the one project that may use it; the project of your shell (HIVE_PROJECT) does not narrow it. A skill a project's repository keeps (a SKILL.md folder on its default branch) is offered to every project too: list shows it with * and the keeping project under BY, and in another project show prints it under a note - use it as a method, with your own project's paths, commands and settings. A name is unique as one project sees it (its own skills plus the shared ones), so two projects may each keep a `release`; a project's own skill of a name takes the place of another project's there, and by name show and update look from your shell's project first and ask for the id when several projects use it.".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_skill, flags:Some(skill_flags) });
     });
 }
@@ -198,6 +199,37 @@ fn mcp_flags(fs: &mut FlagSet) {
         "flow",
         "",
         "login: `code` (a browser redirect) or `device` (a code typed on the provider's page; needs --client-id or a built-in client) (default: device when the client is yours or built in and the server offers it, else code)",
+    );
+    fs.int_var("limit", 10, "search: how many `matches` to list, up to 20");
+    fs.bool_var(
+        "no-probe",
+        false,
+        "registry show: do not ask the entry's server how it signs in",
+    );
+    fs.string_var(
+        "out",
+        "",
+        "registry build: the `folder` the manifest and the data are written into",
+    );
+    fs.string_var(
+        "previous",
+        "",
+        "registry build: a `folder` holding an earlier index; only what changed since is read",
+    );
+    fs.string_var(
+        "source",
+        "",
+        "registry build: the registry's `address` (default https://registry.modelcontextprotocol.io)",
+    );
+    fs.bool_var(
+        "full",
+        false,
+        "registry build: read the registry whole whatever the earlier index says",
+    );
+    fs.bool_var(
+        "force",
+        false,
+        "registry build: write the index although it is small or shrank",
     );
 }
 
@@ -1033,7 +1065,416 @@ pub fn run_mcp(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             }
             printf(c, format_args!("{}\n", result.text))
         }
+        "search" => registry_search(c, fs, rest),
+        "registry" => registry_command(c, fs, rest),
         other => Err(usage("mcp", other)),
+    }
+}
+
+#[derive(Serialize)]
+struct SearchOut<'a> {
+    query: &'a str,
+    registry: &'a str,
+    off: bool,
+    copy: Option<&'a registry::CopyInfo>,
+    results: &'a [registry::Entry],
+    more: bool,
+}
+
+#[derive(Serialize)]
+struct PickedOut<'a> {
+    entry: &'a registry::Entry,
+    probe: &'a str,
+}
+
+#[derive(Serialize)]
+struct RegistryStatusOut<'a> {
+    off: bool,
+    registry: &'a str,
+    /// Where the copy comes from; empty when the search is off.
+    from: &'a str,
+    copy: Option<&'a registry::CopyInfo>,
+}
+
+fn registry_off() -> anyhow::Error {
+    hive_cli::errorf(
+        1,
+        "The MCP registry search is switched off",
+        &format!("the setting {} is off", registry::SETTING),
+        &format!(
+            "hive settings set {} on   (Hive's own copy again; only you can set it)",
+            registry::SETTING
+        ),
+    )
+    .into()
+}
+
+/// The copy this machine searches: fetched when it holds none or its last
+/// look is a day old.
+fn registry_copy(c: &Context, force: bool) -> Result<registry::CopyInfo> {
+    let s = store(c)?;
+    let Some(address) = s.mcp_registry() else {
+        return Err(registry_off());
+    };
+    registry::ensure(&s.home, &address, &s.now(), force)
+}
+
+/// What a copy is, in one line.
+fn copy_words(info: &registry::CopyInfo) -> String {
+    let mut line = format!(
+        "{} servers, built {}",
+        info.count,
+        info.built_at.get(..10).unwrap_or(&info.built_at)
+    );
+    if info.stale {
+        line.push_str(&format!(
+            "; a newer copy could not be fetched ({})",
+            info.note
+        ));
+    }
+    line
+}
+
+/// How an entry is reached, in a few words, for a list.
+fn way_words(e: &registry::Entry) -> String {
+    if !e.listed.is_empty() {
+        return format!("in Hive's list as {}", e.listed);
+    }
+    match &e.way {
+        None => "not startable".to_string(),
+        Some(w) if w.kind == "remote" => "web address".to_string(),
+        Some(w) => format!("runs here ({})", w.command),
+    }
+}
+
+fn registry_search(c: &mut Context, fs: &FlagSet, rest: &[String]) -> Result<()> {
+    let query = rest.join(" ");
+    let query = query.trim();
+    if !registry::query_ok(query) {
+        return Err(hive_cli::errorf(
+            2,
+            "Missing search words",
+            &format!("a search needs at least {} characters", registry::MIN_QUERY),
+            "hive mcp search stripe",
+        )
+        .into());
+    }
+    let limit = usize::try_from(fs.get_int("limit"))
+        .unwrap_or(10)
+        .clamp(1, registry::MAX_RESULTS);
+    if store(c)?.mcp_registry().is_none() {
+        if c.json {
+            return hive_cli::write_json(
+                &mut c.out,
+                &SearchOut {
+                    query,
+                    registry: registry::SOURCE,
+                    off: true,
+                    copy: None,
+                    results: &[],
+                    more: false,
+                },
+            );
+        }
+        return Err(registry_off());
+    }
+    let info = registry_copy(c, false)?;
+    let home = store(c)?.home.clone();
+    let found = registry::search(&home, query, limit)?;
+    if c.json {
+        return hive_cli::write_json(
+            &mut c.out,
+            &SearchOut {
+                query,
+                registry: registry::SOURCE,
+                off: false,
+                copy: Some(&info),
+                results: &found.results,
+                more: found.more,
+            },
+        );
+    }
+    if found.results.is_empty() {
+        return printf(
+            c,
+            format_args!(
+                "No server in Hive's copy of the MCP registry matches {query:?} ({}).\n",
+                copy_words(&info)
+            ),
+        );
+    }
+    let rows = found
+        .results
+        .iter()
+        .map(|e| {
+            vec![
+                e.name.clone(),
+                e.publisher.clone(),
+                way_words(e),
+                e.about.chars().take(70).collect(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    hive_cli::table(
+        &mut c.out,
+        c.color,
+        Some(&["NAME", "PUBLISHER", "HOW", "WHAT ITS PUBLISHER SAYS"]),
+        &rows,
+    )?;
+    printf(
+        c,
+        format_args!(
+            "\n{}From Hive's copy of the MCP registry on this machine ({}). Anyone can publish there and Hive has tried none of these; the publisher is who the registry verified the name belongs to.\nhive mcp registry show NAME prints one entry and the line that adds it.\n",
+            if found.more {
+                "More match than are shown; more of the name narrows it. "
+            } else {
+                ""
+            },
+            copy_words(&info)
+        ),
+    )
+}
+
+fn print_entry(c: &mut Context, e: &registry::Entry, probe: &str) -> Result<()> {
+    printf(c, format_args!("{}  {}\n", e.name, e.title))?;
+    printf(
+        c,
+        format_args!(
+            "  publisher:  {} (who the MCP registry verified the name belongs to)\n",
+            e.publisher
+        ),
+    )?;
+    if !e.version.is_empty() {
+        printf(
+            c,
+            format_args!("  version:    {}, changed {}\n", e.version, e.updated),
+        )?;
+    }
+    if !e.about.is_empty() {
+        printf(c, format_args!("  it says:    {}\n", e.about))?;
+    }
+    if !e.docs.is_empty() {
+        printf(c, format_args!("  docs:       {}\n", e.docs))?;
+    }
+    if !e.listed.is_empty() {
+        return printf(
+            c,
+            format_args!(
+                "  in Hive's own list as {0}: hive toolkit add tool {0}\n",
+                e.listed
+            ),
+        );
+    }
+    let Some(w) = &e.way else {
+        return printf(c, format_args!("  not startable: {}\n", e.unfit));
+    };
+    if w.kind == "remote" {
+        printf(
+            c,
+            format_args!(
+                "  reached at: {} (a web address; nothing of its publisher's runs here)\n",
+                w.url
+            ),
+        )?;
+        let said = match probe {
+            "oauth" => "its server asks you to sign in once",
+            "token" => "its server asks for a token",
+            "open" => "its server answered without a sign-in",
+            "unreached" => "its server did not answer; the line below is as the entry lists it",
+            _ => "",
+        };
+        if !said.is_empty() {
+            printf(c, format_args!("  sign-in:    {said}\n"))?;
+        }
+    } else {
+        printf(
+            c,
+            format_args!(
+                "  runs here:  {} {}   (a program of its publisher's, fetched from {} and started on this machine)\n",
+                w.command,
+                w.args.join(" "),
+                if w.kind == "npm" { "npm" } else { "PyPI" }
+            ),
+        )?;
+    }
+    if !w.secret.is_empty() {
+        printf(c, format_args!("  secret:     {}\n", w.secret))?;
+    }
+    for need in &w.needs {
+        printf(c, format_args!("  you fill in: {need}\n"))?;
+    }
+    printf(
+        c,
+        format_args!("\nHive has not tried it. To add it:\n  {}\n", w.add),
+    )?;
+    if !w.after.is_empty() {
+        printf(c, format_args!("then:\n  {}\n", w.after))?;
+    }
+    Ok(())
+}
+
+fn registry_command(c: &mut Context, fs: &FlagSet, rest: &[String]) -> Result<()> {
+    let unknown = |what: String| -> anyhow::Error {
+        hive_cli::errorf(
+            2,
+            &what,
+            "hive mcp registry takes show NAME, status, update or build",
+            "hive help mcp",
+        )
+        .into()
+    };
+    let Some(sub) = rest.first() else {
+        return Err(unknown("hive mcp registry needs a subcommand".into()));
+    };
+    match sub.as_str() {
+        "show" => {
+            need(
+                "mcp",
+                rest,
+                2,
+                "the entry's name, as hive mcp search lists it",
+            )?;
+            registry_copy(c, false)?;
+            let home = store(c)?.home.clone();
+            let Some((entry, probe)) = registry::pick(&home, &rest[1], !fs.get_bool("no-probe"))?
+            else {
+                return Err(hive_cli::errorf(
+                    1,
+                    &format!("No entry {:?}", registry::clean(&rest[1], 120)),
+                    "Hive's copy of the MCP registry lists no server under that name",
+                    "hive mcp search WORDS lists the names",
+                )
+                .into());
+            };
+            if c.json {
+                return hive_cli::write_json(
+                    &mut c.out,
+                    &PickedOut {
+                        entry: &entry,
+                        probe: &probe,
+                    },
+                );
+            }
+            print_entry(c, &entry, &probe)
+        }
+        "status" | "update" => {
+            let s = store(c)?;
+            let from = s.mcp_registry();
+            let home = s.home.clone();
+            let info = match (&from, sub.as_str()) {
+                (Some(_), "update") => Some(registry_copy(c, true)?),
+                (None, "update") => return Err(registry_off()),
+                _ => registry::status(&home),
+            };
+            if c.json {
+                return hive_cli::write_json(
+                    &mut c.out,
+                    &RegistryStatusOut {
+                        off: from.is_none(),
+                        registry: registry::SOURCE,
+                        from: from.as_deref().unwrap_or(""),
+                        copy: info.as_ref(),
+                    },
+                );
+            }
+            match (&from, &info) {
+                (None, _) => printf(
+                    c,
+                    format_args!(
+                        "The MCP registry search is off (the setting {} is off).\n",
+                        registry::SETTING
+                    ),
+                ),
+                (Some(from), None) => printf(
+                    c,
+                    format_args!(
+                        "This machine holds no copy of the MCP registry yet; the first search fetches it from {from}.\n"
+                    ),
+                ),
+                (Some(from), Some(info)) => printf(
+                    c,
+                    format_args!(
+                        "Hive's copy of the MCP registry: {}.\n  from:         {from}\n  last looked:  {}\n  kept in:      {}\n",
+                        copy_words(info),
+                        info.checked_at,
+                        registry::cache_dir(&home).display()
+                    ),
+                ),
+            }
+        }
+        "build" => {
+            let out = fs.get_string("out");
+            if out.is_empty() {
+                return Err(hive_cli::errorf(
+                    2,
+                    "Missing --out",
+                    "the build needs a folder to write the manifest and the data into",
+                    "hive mcp registry build --out DIR",
+                )
+                .into());
+            }
+            let mut opts = registry::BuildOptions::new(&out, &store(c)?.now());
+            let previous = fs.get_string("previous");
+            if !previous.is_empty() {
+                opts.previous = Some(previous.into());
+            }
+            let source = fs.get_string("source");
+            if !source.is_empty() {
+                opts.source = source.trim_end_matches('/').to_string();
+            }
+            opts.full = fs.get_bool("full");
+            opts.force = fs.get_bool("force");
+            let quiet = c.json || c.quiet;
+            let built = registry::build(&opts, &mut |line| {
+                if !quiet {
+                    let _ = writeln!(c.err, "  {line}");
+                }
+            })
+            .map_err(|e| {
+                hive_cli::errorf(
+                    1,
+                    "The index was not written",
+                    &hive_cred::redact(&e.to_string(), &[]),
+                    "run it again later; --force writes an index although it is small or shrank",
+                )
+            })?;
+            if c.json {
+                return hive_cli::write_json(&mut c.out, &built);
+            }
+            let m = &built.manifest;
+            let how = if built.full {
+                "the registry read whole".to_string()
+            } else {
+                format!(
+                    "{} changed and {} taken out since the earlier index",
+                    built.changed, built.removed
+                )
+            };
+            printf(
+                c,
+                format_args!(
+                    "{} servers written to {} ({} bytes) and {}: {how}, in {} request{}{}.\n",
+                    m.count,
+                    m.file,
+                    m.bytes,
+                    registry::MANIFEST_FILE,
+                    built.pages,
+                    if built.pages == 1 { "" } else { "s" },
+                    if built.unchanged {
+                        "; the data is the earlier index's, byte for byte"
+                    } else {
+                        ""
+                    },
+                ),
+            )?;
+            if !built.previous_note.is_empty() {
+                printf(c, format_args!("{}\n", built.previous_note))?;
+            }
+            Ok(())
+        }
+        other => Err(unknown(format!(
+            "hive mcp registry: unknown subcommand {other:?}"
+        ))),
     }
 }
 
@@ -1694,6 +2135,467 @@ mod tests {
         assert!(err.to_string().contains("unknown subcommand"), "{err}");
         let err = run_cmd(&mut c, "mcp", &[]).unwrap_err();
         assert!(err.to_string().contains("needs a subcommand"), "{err}");
+    }
+
+    /// Serves a folder the way a release serves its files, and notes what
+    /// was asked for.
+    fn shelf(dir: &std::path::Path) -> (hive_testutil::httptest::Server, Arc<Mutex<Vec<String>>>) {
+        use hive_testutil::httptest::{Request, Response, Server as Stub};
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (dir, log) = (dir.to_path_buf(), asked.clone());
+        let stub = Stub::new(move |req: &Request| {
+            log.lock().unwrap().push(req.path().to_string());
+            match std::fs::read(dir.join(req.path().trim_start_matches('/'))) {
+                Ok(bytes) => Response::new(200).body(bytes),
+                Err(_) => Response::text(404, "no"),
+            }
+        });
+        (stub, asked)
+    }
+
+    /// The registry itself, one page of `records`; `updated_since` narrows
+    /// it as the real one does.
+    fn registry_itself(
+        records: Vec<Value>,
+    ) -> (hive_testutil::httptest::Server, Arc<Mutex<Vec<String>>>) {
+        use hive_testutil::httptest::{Request, Response, Server as Stub};
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let stub = Stub::new(move |req: &Request| {
+            log.lock().unwrap().push(req.uri.clone());
+            if req.path() != "/v0.1/servers" {
+                return Response::text(404, "no");
+            }
+            let since = url::form_urlencoded::parse(req.query().as_bytes())
+                .find(|(k, _)| k == "updated_since")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let list: Vec<&Value> = records
+                .iter()
+                .filter(|r| {
+                    let at = &r["_meta"]["io.modelcontextprotocol.registry/official"]["updatedAt"];
+                    since.is_empty() || at.as_str().unwrap_or("") >= since.as_str()
+                })
+                .collect();
+            Response::json(
+                200,
+                &serde_json::json!({"servers": list, "metadata": {"count": list.len()}}),
+            )
+        });
+        (stub, asked)
+    }
+
+    /// An entry that is one of Hive's own tools points at that tool and
+    /// stops there: no `hive mcp add` line for the registry's version of it.
+    /// The line vouches for nothing - not every tool of Hive's list has a
+    /// trial on record - so it must not say the listed one "was tried".
+    #[test]
+    fn an_entry_in_hives_own_list_points_at_that_tool_and_claims_no_trial() {
+        let s = new_store();
+        let (mut c, out) = ctx_for(&s, false);
+        // A way is there, as the registry gives one, and is still not printed.
+        let mut way = registry::Way::default();
+        way.kind = "remote".into();
+        way.url = "https://mcp.stripe.com".into();
+        way.add = "hive mcp add --name stripe --transport http --url https://mcp.stripe.com".into();
+        let e = registry::Entry {
+            name: "com.stripe/mcp".into(),
+            title: "Stripe".into(),
+            publisher: "stripe.com".into(),
+            listed: "stripe".into(),
+            way: Some(way),
+            ..Default::default()
+        };
+        print_entry(&mut c, &e, "").unwrap();
+        let text = out.string();
+        assert_eq!(
+            text,
+            "com.stripe/mcp  Stripe\n  publisher:  stripe.com (who the MCP registry verified the name belongs to)\n  in Hive's own list as stripe: hive toolkit add tool stripe\n"
+        );
+        assert!(!text.contains("hive mcp add"), "{text}");
+        assert!(!text.contains("tried"), "{text}");
+        assert_eq!(way_words(&e), "in Hive's list as stripe");
+    }
+
+    #[test]
+    fn the_registry_is_searched_shown_and_built_from_the_command_line() {
+        let s = new_store();
+        let sample: Value =
+            serde_json::from_str(include_str!("testdata/registry-sample.json")).unwrap();
+        let records = sample["servers"].as_array().unwrap().clone();
+        let servers: Vec<registry::Server> = records
+            .iter()
+            .filter_map(registry::Server::from_registry)
+            .collect();
+        assert_eq!(servers.len(), 24);
+        let index = tempfile::tempdir().unwrap();
+        let manifest =
+            registry::write_index(index.path(), &servers, "2026-09-06T05:00:00Z").unwrap();
+        let (copy_at, asked) = shelf(index.path());
+        let address = format!("{}/{}", copy_at.url(), registry::MANIFEST_FILE);
+        // Before anything else: the default is Hive's real copy on github.com.
+        s.set_setting(hive_store::HUMAN_AGENT, registry::SETTING, &address)
+            .unwrap();
+        let (mut c, out) = ctx_for(&s, false);
+
+        run_cmd(&mut c, "mcp", &["registry", "status"]).unwrap();
+        assert_eq!(
+            out.string(),
+            format!(
+                "This machine holds no copy of the MCP registry yet; the first search fetches it from {address}.\n"
+            )
+        );
+        assert!(asked.lock().unwrap().is_empty());
+        out.clear();
+
+        // Words too short are refused before a copy is fetched.
+        let err = run_cmd(&mut c, "mcp", &["search", "s"]).unwrap_err();
+        assert!(err.to_string().contains("Missing search words"), "{err}");
+        assert!(asked.lock().unwrap().is_empty());
+
+        // The first search fetches the copy, then looks in it here.
+        run_cmd(&mut c, "mcp", &["search", "Stripe"]).unwrap();
+        let text = out.string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("NAME"), "{text}");
+        // Stripe's own server first: the registry verified the name is
+        // stripe.com's.
+        let first: Vec<&str> = lines[1].split_whitespace().collect();
+        assert_eq!(
+            &first[..4],
+            ["com.stripe/mcp", "stripe.com", "web", "address"],
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "From Hive's copy of the MCP registry on this machine (24 servers, built 2026-09-06). Anyone can publish there and Hive has tried none of these"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("More match than are shown"), "{text}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                format!("/{}", registry::MANIFEST_FILE),
+                format!("/{}", manifest.file)
+            ]
+        );
+        out.clear();
+
+        // --limit cuts the list and says that it did; nobody is asked again.
+        run_cmd(&mut c, "mcp", &["search", "stripe", "--limit", "2"]).unwrap();
+        let text = out.string();
+        assert_eq!(
+            text.lines().take_while(|l| !l.is_empty()).count(),
+            3,
+            "{text}"
+        );
+        assert!(text.contains("More match than are shown"), "{text}");
+        out.clear();
+        run_cmd(&mut c, "mcp", &["search", "no-such-server-anywhere"]).unwrap();
+        assert_eq!(
+            out.string(),
+            "No server in Hive's copy of the MCP registry matches \"no-such-server-anywhere\" (24 servers, built 2026-09-06).\n"
+        );
+        out.clear();
+        assert_eq!(asked.lock().unwrap().len(), 2);
+
+        let (mut j, jout) = ctx_for(&s, true);
+        run_cmd(&mut j, "mcp", &["search", "stripe", "--limit", "1"]).unwrap();
+        let v: Value = serde_json::from_str(&jout.string()).unwrap();
+        assert_eq!(v["query"], "stripe");
+        assert_eq!(v["registry"], registry::SOURCE);
+        assert_eq!(v["off"], false);
+        assert_eq!(v["more"], true);
+        assert_eq!(v["copy"]["count"], 24);
+        assert_eq!(v["copy"]["stale"], false);
+        assert_eq!(v["results"].as_array().unwrap().len(), 1);
+        assert_eq!(v["results"][0]["name"], "com.stripe/mcp");
+        assert_eq!(v["results"][0]["way"]["url"], "https://mcp.stripe.com");
+        jout.clear();
+
+        // One entry, and the line that adds it. --no-probe: its server is
+        // not asked how it signs in.
+        run_cmd(
+            &mut c,
+            "mcp",
+            &["registry", "show", "com.stripe/mcp", "--no-probe"],
+        )
+        .unwrap();
+        let text = out.string();
+        assert!(text.starts_with("com.stripe/mcp  "), "{text}");
+        assert!(
+            text.contains(
+                "  publisher:  stripe.com (who the MCP registry verified the name belongs to)\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("  reached at: https://mcp.stripe.com (a web address; nothing of its publisher's runs here)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nHive has not tried it. To add it:\n  hive mcp add --name stripe --transport http --url https://mcp.stripe.com"),
+            "{text}"
+        );
+        assert!(!text.contains("sign-in:"), "{text}");
+        out.clear();
+        // A program says what runs here and which secret it takes.
+        run_cmd(
+            &mut c,
+            "mcp",
+            &["registry", "show", "io.github.YawLabs/postgres-mcp"],
+        )
+        .unwrap();
+        let text = out.string();
+        assert!(text.contains("  runs here:  npx -y "), "{text}");
+        assert!(
+            text.contains(
+                "(a program of its publisher's, fetched from npm and started on this machine)"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("hive mcp add --name "), "{text}");
+        out.clear();
+        // What Hive does not start says why, and offers no line.
+        run_cmd(
+            &mut c,
+            "mcp",
+            &["registry", "show", "io.github.BiteFoundry/notion"],
+        )
+        .unwrap();
+        let text = out.string();
+        assert!(text.contains("  not startable: "), "{text}");
+        assert!(text.contains("Docker image"), "{text}");
+        assert!(!text.contains("hive mcp add"), "{text}");
+        out.clear();
+        run_cmd(
+            &mut j,
+            "mcp",
+            &["registry", "show", "com.stripe/mcp", "--no-probe"],
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&jout.string()).unwrap();
+        assert_eq!(v["probe"], "");
+        assert_eq!(v["entry"]["suggested"], "stripe");
+        jout.clear();
+        let err = run_cmd(&mut c, "mcp", &["registry", "show", "com.stripe/none"]).unwrap_err();
+        assert!(
+            err.to_string().contains("No entry \"com.stripe/none\""),
+            "{err}"
+        );
+        let err = run_cmd(&mut c, "mcp", &["registry", "show"]).unwrap_err();
+        assert!(err.to_string().contains("Missing argument"), "{err}");
+        for wrong in [&["registry"][..], &["registry", "refresh"][..]] {
+            let err = run_cmd(&mut c, "mcp", wrong).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("hive mcp registry takes show NAME, status, update or build"),
+                "{err}"
+            );
+        }
+        assert_eq!(asked.lock().unwrap().len(), 2);
+
+        // status reads this machine's files; update looks now (the manifest
+        // names the data already here, so the data is not fetched again).
+        run_cmd(&mut c, "mcp", &["registry", "status"]).unwrap();
+        let text = out.string();
+        assert!(
+            text.starts_with("Hive's copy of the MCP registry: 24 servers, built 2026-09-06.\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("  from:         {address}\n")),
+            "{text}"
+        );
+        assert!(
+            text.contains("  last looked:  2026-09-06T21:00:00Z\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "  kept in:      {}\n",
+                registry::cache_dir(&s.home).display()
+            )),
+            "{text}"
+        );
+        out.clear();
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        run_cmd(&mut c, "mcp", &["registry", "update"]).unwrap();
+        assert_eq!(
+            *asked.lock().unwrap().last().unwrap(),
+            format!("/{}", registry::MANIFEST_FILE)
+        );
+        assert_eq!(asked.lock().unwrap().len(), 3);
+        out.clear();
+
+        // Off: nothing is searched or fetched, and each command says so.
+        s.set_setting(hive_store::HUMAN_AGENT, registry::SETTING, "off")
+            .unwrap();
+        let before = asked.lock().unwrap().len();
+        for args in [
+            &["search", "stripe"][..],
+            &["registry", "show", "com.stripe/mcp"][..],
+            &["registry", "update"][..],
+        ] {
+            let err = run_cmd(&mut c, "mcp", args).unwrap_err().to_string();
+            assert!(
+                err.contains("The MCP registry search is switched off")
+                    && err.contains("hive settings set mcp.registry on"),
+                "{args:?}: {err}"
+            );
+        }
+        run_cmd(&mut c, "mcp", &["registry", "status"]).unwrap();
+        assert_eq!(
+            out.string(),
+            "The MCP registry search is off (the setting mcp.registry is off).\n"
+        );
+        out.clear();
+        run_cmd(&mut j, "mcp", &["search", "stripe"]).unwrap();
+        let v: Value = serde_json::from_str(&jout.string()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"query": "stripe", "registry": registry::SOURCE, "off": true, "copy": null, "results": [], "more": false})
+        );
+        jout.clear();
+        assert_eq!(asked.lock().unwrap().len(), before);
+
+        // The nightly job's build. Twenty-four servers are far under what an
+        // index must hold, so it is refused, and written with --force.
+        let (source, pages) = registry_itself(records.clone());
+        let built = tempfile::tempdir().unwrap();
+        let dir = built.path().display().to_string();
+        let err = run_cmd(&mut c, "mcp", &["registry", "build"]).unwrap_err();
+        assert!(err.to_string().contains("Missing --out"), "{err}");
+        let err = run_cmd(
+            &mut c,
+            "mcp",
+            &[
+                "registry",
+                "build",
+                "--out",
+                &dir,
+                "--source",
+                &source.url(),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("The index was not written")
+                && err.contains(
+                    "the registry answered 24 servers, under the 1000 an index must hold"
+                ),
+            "{err}"
+        );
+        assert!(!built.path().join(registry::MANIFEST_FILE).exists());
+        out.clear();
+        run_cmd(
+            &mut c,
+            "mcp",
+            &[
+                "registry",
+                "build",
+                "--out",
+                &dir,
+                "--source",
+                &source.url(),
+                "--force",
+            ],
+        )
+        .unwrap();
+        // The same servers give the same data, byte for byte, as the index
+        // the search above read.
+        assert_eq!(
+            out.string(),
+            format!(
+                "24 servers written to {} ({} bytes) and mcp-index.json: the registry read whole, in 1 request.\n",
+                manifest.file, manifest.bytes
+            )
+        );
+        out.clear();
+        let line = std::fs::read_to_string(built.path().join(registry::MANIFEST_FILE)).unwrap();
+        assert!(
+            line.ends_with("}\n") && line.matches('\n').count() == 1,
+            "{line}"
+        );
+        let m: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(m["sha256"], manifest.sha256.as_str());
+        assert_eq!(m["built_at"], "2026-09-06T21:00:00Z");
+        assert_eq!(m["source"], source.url().as_str());
+        assert_eq!(
+            std::fs::read(built.path().join(&manifest.file)).unwrap(),
+            std::fs::read(index.path().join(&manifest.file)).unwrap()
+        );
+        assert!(
+            pages.lock().unwrap()[0].contains("version=latest")
+                && !pages.lock().unwrap()[0].contains("updated_since"),
+            "{pages:?}"
+        );
+        // With the earlier index at hand only what changed since is asked for
+        // (--force again: the floor on an index's size holds for every build).
+        let next = tempfile::tempdir().unwrap();
+        run_cmd(
+            &mut j,
+            "mcp",
+            &[
+                "registry",
+                "build",
+                "--out",
+                &next.path().display().to_string(),
+                "--previous",
+                &dir,
+                "--source",
+                &source.url(),
+                "--force",
+            ],
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&jout.string()).unwrap();
+        assert_eq!(v["full"], false, "{v}");
+        assert_eq!(v["unchanged"], true, "{v}");
+        assert_eq!(
+            (&v["changed"], &v["removed"]),
+            (&serde_json::json!(0), &serde_json::json!(0))
+        );
+        assert_eq!(v["manifest"]["count"], 24);
+        assert!(
+            pages
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("updated_since=2026-09-0"),
+            "{pages:?}"
+        );
+        jout.clear();
+        // --full reads everything again whatever the earlier index says.
+        run_cmd(
+            &mut j,
+            "mcp",
+            &[
+                "registry",
+                "build",
+                "--out",
+                &next.path().display().to_string(),
+                "--previous",
+                &dir,
+                "--source",
+                &source.url(),
+                "--full",
+                "--force",
+            ],
+        )
+        .unwrap();
+        assert!(
+            !pages
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("updated_since"),
+            "{pages:?}"
+        );
     }
 
     #[test]

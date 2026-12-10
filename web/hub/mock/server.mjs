@@ -30,6 +30,7 @@ import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
 import { skillsFor } from "./skills.mjs";
 import { advanceBackground, backgroundDetail, backgroundList, stopBackground } from "./background.mjs";
 import { backgroundFixtures } from "./background-fixtures.mjs";
+import { REGISTRY_DOWNLOAD_MS, registryEntry, registrySearch, registryStatus } from "./mcp-registry.mjs";
 import { DOWNLOAD_REMOTE, FOLDER_REMOTE, MCP_MODES, RESTORE_REMOTE, WORK_TOOLS, fileBody, folderRefusal, notWork, putBackNote, mcpModeOf, mcpModeRefusal, modeOfSession, newWorkSession, openFile, restoreFile, sessionsOfMode, workCatalogTool, workFilesList, workFixtures, workServer } from "./work.mjs";
 import { archiveSession, closeSession, createWorkProject, deleteWorkProject, messageSession, moveSession, noWork, projectOfNewSession, showsInFiles, unarchiveSession, updateWorkProject, workList, workMemoryFiles, workProjectsList } from "./work.mjs";
 
@@ -286,6 +287,16 @@ async function init() {
   state.events = (await loadJson("events.json")).events;
   state.mcp = (await loadJson("mcp.json")).servers;
   state.mcpLogins = new Map();
+  // The MCP registry the Add a tool wizard searches: saved real entries,
+  // standing for Hive's copy of the registry on this computer.
+  // MOCK_REGISTRY=off answers as with the lookup switched off, =stale as
+  // when a newer copy could not be fetched, =down as when there is no copy
+  // and none can be downloaded. MOCK_REGISTRY_COPY=none starts without a
+  // copy: the first search downloads it (REGISTRY_DOWNLOAD_MS, or
+  // MOCK_REGISTRY_COPY_MS), later ones answer at once.
+  state.mcpRegistry = await loadJson("mcp-registry.json");
+  state.mcpRegistryCopied = process.env.MOCK_REGISTRY_COPY !== "none";
+  state.mcpRegistryDownload = null;
   // Work mode: which kind of work may use a tool (`modes`), and two Work
   // tools already connected - the third is left to add from its preset. A
   // brand-new machine (MOCK_FRESH) has connected none.
@@ -1673,6 +1684,33 @@ async function handle(req, res) {
     const bg = state.background;
     const r = segs.length === 2 ? backgroundList(bg.jobs, bg.sessions, q, now()) : backgroundDetail(bg.jobs, bg.sessions, segs[2]);
     return send(res, r.status, r.body);
+  }
+
+  // The MCP registry for the Add a tool wizard. It sits beside mcp, not
+  // under it: a saved tool may itself be named "registry".
+  if (segs[0] === "mcp-registry") {
+    if (req.method === "GET" && segs.length === 1) {
+      // No q: what copy is here, local facts only.
+      if (!q.has("q")) {
+        const r = registryStatus(state.mcpRegistry, mcpRegistryMode(), state.mcpRegistryCopied);
+        return send(res, r.status, r.body);
+      }
+      const r = registrySearch(state.mcpRegistry, q.get("q"), mcpRegistryMode());
+      // The first search on a computer with no copy downloads it: a few
+      // seconds, once, whoever asks meanwhile waits for the same download.
+      if (r.status === 200 && !r.body.off && !state.mcpRegistryCopied) {
+        state.mcpRegistryDownload ??= new Promise((done) => setTimeout(done, Number(process.env.MOCK_REGISTRY_COPY_MS ?? REGISTRY_DOWNLOAD_MS)));
+        await state.mcpRegistryDownload;
+        state.mcpRegistryCopied = true;
+      }
+      return send(res, r.status, r.body);
+    }
+    // Reading one entry changes nothing in Hive, so it is a GET too.
+    if (req.method === "GET" && segs.length === 2 && segs[1] === "entry") {
+      const r = registryEntry(state.mcpRegistry, (q.get("name") || "").trim(), mcpRegistryMode());
+      return send(res, r.status, r.body);
+    }
+    return fail(res, 404, "not found", "No such API route.", "GET mcp-registry, GET mcp-registry?q=WORDS or GET mcp-registry/entry?name=NAME.");
   }
 
   if (
@@ -5936,6 +5974,12 @@ function mcpLogout(server, res) {
     server,
   });
 }
+
+// Whether the registry lookup is on: the owner's setting, or the mock's
+// own switch for the states a picture needs.
+const mcpRegistryMode = () =>
+  process.env.MOCK_REGISTRY ||
+  (state.settings?.settings?.find((x) => x.name === "mcp.registry")?.value === "off" ? "off" : "");
 
 function mcpWrite(req, res, segs, q, body) {
   const now_ = now();

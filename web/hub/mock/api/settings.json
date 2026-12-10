@@ -186,6 +186,18 @@
     },
     {
       "choices": null,
+      "default": "https://github.com/lamplitlabs/hive/releases/download/mcp-index/mcp-index.json",
+      "description": "where Hive gets its own copy of the MCP registry (registry.modelcontextprotocol.io, the public list of MCP servers), which the console's Add a tool search and hive mcp search look in: the https address of the copy's manifest, mcp-index.json. The default is the copy a nightly job on Hive's repository publishes. Hive fetches it at most once a day, and only when someone searches; the search itself runs on this machine, so what is typed is sent nowhere. The registry asks apps not to read it directly, which is why Hive keeps a copy. off: no copy is fetched and the search offers Hive's own ready-made tools only; on: Hive's own copy again. Only you can set it; a value an agent set is ignored (the address decides which servers the search offers)",
+      "kind": "text",
+      "min": null,
+      "name": "mcp.registry",
+      "secret": false,
+      "updated_at": "",
+      "updated_by": "default",
+      "value": "https://github.com/lamplitlabs/hive/releases/download/mcp-index/mcp-index.json"
+    },
+    {
+      "choices": null,
       "default": "",
       "description": "the origin of a front you run yourself (https://team.example.com) the console may be reached through from anywhere; Hive ships no front (ADR-071): hive hub --front-port N then opens a second 127.0.0.1 listener for the front's relay, every read through it needs this setting and every write through it is refused unless it carries a passkey signature of a registered member (/api/v1/members, GET /api/v1/nonce) that the brain verifies itself, so the front cannot forge one. It counts only when the owner set it, never an agent. Empty (the default): nothing is served to the front and the console stays 127.0.0.1-only",
       "kind": "text",

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftIcon, ArrowRightIcon, CheckCircle2Icon, CheckIcon, CircleAlertIcon, CopyIcon, ExternalLinkIcon, KeyRoundIcon, Loader2Icon, PlugZapIcon, PlusIcon, SearchIcon, SparklesIcon, TrashIcon, WrenchIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BanIcon, CheckCircle2Icon, CheckIcon, CircleAlertIcon, CopyIcon, ExternalLinkIcon, GlobeIcon, KeyRoundIcon, Loader2Icon, PlugZapIcon, PlusIcon, SearchIcon, SparklesIcon, SquareTerminalIcon, TrashIcon, WrenchIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,12 +18,14 @@ import { Disclosure, Notice } from "@/components/hive/panel";
 import { BrandLogo, LogoTile } from "@/components/hive/logo";
 import { ChoiceCard, WizardBody, WizardDialog, WizardFooter, WizardHeader, useWizardLock, type WizardStep } from "@/components/hive/stepper";
 import { Mono } from "@/components/hive/who";
-import { api, enc, errorText, writes, type McpAuth, type McpConnectResult, type McpMode, type McpLoginFlow, type McpLoginInput, type McpLoginState, type McpOptions, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type ToolkitPayload, type ToolSuggestion } from "@/lib/api";
+import { api, enc, errorText, writes, type McpAuth, type McpConnectResult, type McpMode, type McpLoginFlow, type McpLoginInput, type McpLoginState, type McpOptions, type McpRegistryAnswer, type McpRegistryCopy, type McpRegistryEntry, type McpRegistryPicked, type McpRegistryStatus, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type ToolkitPayload, type ToolSuggestion } from "@/lib/api";
 import { EMPTY_MCP_FORM, TRANSPORT_BLURB, TRANSPORT_LABEL, authExplain, authLabel, authFieldLabel, authFieldPlaceholder, authsFor, formFromServer, mcpInput, mcpPatch, mcpFormReady, needsSecret, secretHint, validateMcpForm, type EnvRow, type McpForm } from "@/lib/mcp";
 import { WORK_PRESETS_NEED, WORK_PRESETS_NEED_LINK, formFromPreset, presetAccess, toolChoices, type McpPreset } from "@/lib/mcp-presets";
+import { REGISTRY_CAUTION, REGISTRY_NO_COPY, REGISTRY_OFF, REGISTRY_PAUSE_MS, REGISTRY_STATUS_PATH, commandLine, copyWords, countWords, docsLink, formFromRegistry, kindWords, lookingWords, moreWords, needWords, nothingWords, probeWords, problemWords, registryEntryPath, registryHost, registryKey, registryPath, registrySimple, registryWords, resultState, runWords, runsHere, secretWords, sourceWords, staleNote, stateWords, type ResultState } from "@/lib/mcp-registry";
 import type { Mode } from "@/lib/mode";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi } from "@/lib/use-api";
+import { useDebounced } from "@/lib/use-debounced";
 import { cn } from "@/lib/utils";
 import { MCP_MODES, MCP_MODE_LABEL, mcpModeExplain } from "@/lib/work";
 
@@ -318,6 +320,18 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
   const [q, setQ] = useState("");
+  // A registry result the owner continued with: the entry as the hub read
+  // it again, and what its server said about signing in.
+  const [picked, setPicked] = useState<McpRegistryPicked | null>(null);
+  const [reading, setReading] = useState(false);
+  const [readError, setReadError] = useState<ApiWords | null>(null);
+  const reads = useRef(0);
+  // The words in the box are also looked for in Hive's copy of the MCP
+  // registry on this computer: two characters or more, once the typing
+  // has paused.
+  const typed = registryWords(q);
+  const paused = useDebounced(q, REGISTRY_PAUSE_MS);
+  const registry = useRegistry(typed, registryWords(paused), step === "pick");
   const body = useRef<HTMLDivElement>(null);
   const toolkit = useApi<ToolkitPayload>("toolkit", { refresh: false });
   const servers = useApi<McpServersPayload>("mcp", { refresh: false });
@@ -343,8 +357,18 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
   };
 
   const pick = (key: string) => {
+    reads.current++; // an entry still being read is for the choice before
+    setReading(false);
     setChoice(key);
     setTouched(false);
+    setPicked(null);
+    setReadError(null);
+    if (key.startsWith("registry:")) {
+      // The form is filled when the owner continues: only then does the hub
+      // read the entry again and ask its server about signing in.
+      setReach(0);
+      return;
+    }
     if (key === "custom") {
       setSimple(false);
       setF(blank);
@@ -356,6 +380,41 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
       setF({ ...blank, ...formFromPreset(p, project) });
     }
   };
+
+  // Continue from the pick step. A registry result is read again first
+  // (GET mcp-registry/entry?name=), and its form filled from what came back.
+  const proceed = async (key = choice) => {
+    if (!key.startsWith("registry:")) return go("details");
+    const mine = ++reads.current;
+    setReading(true);
+    setReadError(null);
+    try {
+      const r = await api<McpRegistryPicked>(registryEntryPath(key.slice("registry:".length)));
+      if (mine !== reads.current) return;
+      const form = formFromRegistry(r.entry, taken);
+      if (!form) {
+        setReadError({ error: r.entry.title + " can't be added", why: r.entry.unfit, fix: "Pick another result, or start blank." });
+        return;
+      }
+      setPicked(r);
+      setSimple(registrySimple(r.entry));
+      setF({ ...blank, ...form });
+      go("details");
+    } catch (e) {
+      if (mine === reads.current) setReadError(errorText(e));
+    } finally {
+      if (mine === reads.current) setReading(false);
+    }
+  };
+  // Other words, other results: a result picked from the registry no longer
+  // stands once the words change.
+  const search = (value: string) => {
+    setQ(value);
+    if (choice.startsWith("registry:")) pick("");
+  };
+  // What a screen reader hears as the lookup goes: looking, then how many
+  // came back, or why none did.
+  const said = !registry.live ? "" : registry.loading ? lookingWords(registry.copy) : registry.error ? problemWords(registry.error) : registry.answer ? countWords(registry.answer.results.length, typed, registry.answer.more) : "";
 
   // Save (a new tool, or the one this wizard saved already) and go connect.
   const save = async () => {
@@ -383,16 +442,20 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
   };
 
   const chosen = all.find((x) => "preset:" + x.name === choice);
-  const title = step === "pick" ? "Add a tool" : step === "details" ? (chosen ? "Add " + chosen.title : f.name ? "Add " + f.name : "Describe the tool") : step === "check" ? (saved?.auth === "oauth" ? "Sign in to " + saved.name : "Connect " + (saved?.name ?? "the tool")) : "Done";
+  const title = step === "pick" ? "Add a tool" : step === "details" ? (picked ? "Add " + picked.entry.title : chosen ? "Add " + chosen.title : f.name ? "Add " + f.name : "Describe the tool") : step === "check" ? (saved?.auth === "oauth" ? "Sign in to " + saved.name : "Connect " + (saved?.name ?? "the tool")) : "Done";
   const description =
     step === "pick"
       ? work
         ? "A tool lets an agent work with a kind of file: spreadsheets, documents, data. Pick one and Hive fills in the details."
         : "A tool lets agents reach another system: issues, docs, a browser, your database. Pick one and Hive fills in the details."
       : step === "details"
-        ? simple
-          ? "Hive filled this in. Check who may use it" + (needsSecret(f.auth) ? " and say where the secret is kept." : ".")
-          : "How Hive starts or reaches the server, and how it signs in."
+        ? picked
+          ? simple
+            ? "Filled in from the registry entry. Check who may use it" + (needsSecret(f.auth) ? " and say where the secret is kept." : ".")
+            : "Filled in from the registry entry as far as it goes. The rest is yours."
+          : simple
+            ? "Hive filled this in. Check who may use it" + (needsSecret(f.auth) ? " and say where the secret is kept." : ".")
+            : "How Hive starts or reaches the server, and how it signs in."
         : step === "check"
           ? "Saved. Hive asks the tool what it offers; agents see the answer in their brief."
           : "";
@@ -404,9 +467,34 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
       <WizardBody bodyRef={body}>
         {step === "pick" ? (
           <div className="grid gap-5">
-            <div className="relative">
-              <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search tools" aria-label="Search tools" className="h-10 pl-9" type="search" />
+            <div className="grid gap-1.5">
+              <div className="relative">
+                <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input value={q} onChange={(e) => search(e.target.value)} placeholder="Search tools" aria-label="Search tools" aria-describedby="mcp-registry-copy" className="h-10 pl-9" type="search" />
+              </div>
+              {/* Always there, typing or not: that the registry is looked in too, which copy of it, and that what is typed stays on this computer. */}
+              <div className="grid">
+                <p id="mcp-registry-copy" className="col-start-1 row-start-1 text-xs text-muted-foreground anywhere" title={(!registry.off && staleNote(registry.copy)) || undefined}>
+                  {registry.off ? (
+                    <>
+                      {REGISTRY_OFF}{" "}
+                      <Link href={hrefs.settings()} className="underline underline-offset-2">
+                        Open Settings
+                      </Link>
+                    </>
+                  ) : registry.settled ? (
+                    <>
+                      {copyWords(registry.copy)}
+                      {/* Why a newer copy could not be fetched: of any length, so in the tooltip and read out, not in the line. */}
+                      {staleNote(registry.copy) ? <span className="sr-only"> {staleNote(registry.copy)}</span> : null}
+                    </>
+                  ) : null}
+                </p>
+                {/* Keeps the room of the longest of the line's forms, so nothing under it moves when the hub says what copy is here. */}
+                <p aria-hidden className="invisible col-start-1 row-start-1 text-xs anywhere">
+                  {REGISTRY_NO_COPY}
+                </p>
+              </div>
             </div>
             {suggested.filter(hit).length ? (
               <PresetGroup title="Suggested for your projects" note="From what the projects' files show." items={suggested.filter(hit)} choice={choice} onPick={pick} onNext={() => go("details")} suggested />
@@ -415,7 +503,15 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
               <PresetGroup title={work ? "Tools for your files" : "Popular tools"} note={work ? "Each was tried on a Mac before it was listed." : "Well-known servers, ready to use."} items={popular.filter(hit)} choice={choice} onPick={pick} onNext={() => go("details")} />
             ) : null}
             {work && popular.filter(hit).length ? <UvNote /> : null}
-            {needle && !all.some(hit) ? <p className="text-sm text-muted-foreground">No well-known tool matches &ldquo;{q.trim()}&rdquo;. Start blank instead.</p> : null}
+            {needle && !all.some(hit) ? (
+              <p className="text-sm text-muted-foreground">
+                No well-known tool matches &ldquo;{q.trim()}&rdquo;.{registry.live ? "" : " Start blank instead."}
+              </p>
+            ) : null}
+            <p role="status" aria-live="polite" className="sr-only">
+              {said}
+            </p>
+            {registry.live ? <RegistryGroup reg={registry} words={typed} choice={choice} taken={taken} presets={all} onPick={pick} onNext={(key) => void proceed(key)} /> : null}
             <section className="grid gap-2" aria-label="Something else">
               <h3 className="text-sm font-semibold">Something else</h3>
               <div role="radiogroup" aria-label="Something else" className="grid gap-2 sm:grid-cols-2">
@@ -424,6 +520,7 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
                 </ChoiceCard>
               </div>
             </section>
+            <div aria-live="polite">{readError ? <ApiProblem words={readError} /> : null}</div>
           </div>
         ) : null}
 
@@ -436,10 +533,16 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
               </Notice>
             ) : null}
             {chosen?.secret ? <p className="text-[13px] text-muted-foreground">It needs {chosen.secret}. Keep it in your password manager or keychain and point to it below.</p> : null}
+            {picked ? <RegistryDetails picked={picked} /> : null}
             <McpFields f={f} setF={setF} options={options} simple={simple} />
             {chosen?.docs ? (
               <a href={chosen.docs} target="_blank" rel="noreferrer" className="inline-flex w-fit items-center gap-1 text-[13px] font-medium text-primary hover:underline">
                 About {chosen.title} <ExternalLinkIcon className="size-3.5" aria-hidden />
+              </a>
+            ) : null}
+            {picked && docsLink(picked.entry.docs) ? (
+              <a href={docsLink(picked.entry.docs)} target="_blank" rel="noreferrer" className="inline-flex w-fit items-center gap-1 text-[13px] font-medium text-primary hover:underline anywhere">
+                The publisher&apos;s page for {picked.entry.title} <ExternalLinkIcon className="size-3.5 shrink-0" aria-hidden />
               </a>
             ) : null}
             {touched && errors.length ? <Problems errors={errors} /> : null}
@@ -481,8 +584,8 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
         why={why}
         right={
           step === "pick" ? (
-            <Button onClick={() => go("details")} disabled={!choice}>
-              Continue <ArrowRightIcon />
+            <Button onClick={() => void proceed()} disabled={!choice || reading}>
+              {reading ? <Loader2Icon className="animate-spin" /> : null} {reading ? "Reading the entry" : "Continue"} {reading ? null : <ArrowRightIcon />}
             </Button>
           ) : step === "details" ? (
             <Button onClick={() => void save()} disabled={busy || !mcpFormReady(f) || (touched && errors.length > 0)}>
@@ -503,6 +606,285 @@ function ToolWizard({ options, project, mode, initial, close, lockRef, onSignIn 
         }
       />
     </>
+  );
+}
+
+// ----- the MCP registry in the wizard ---------------------------------------
+// The hub keeps its own copy of the registry on this computer and searches
+// it here: the typed words go to the hub (GET mcp-registry?q=) and no
+// further. GET mcp-registry says what copy there is; a result the owner
+// continues with is read again (GET mcp-registry/entry?name=). Anyone can
+// publish to the registry and Hive tried none of it: every place a result
+// shows says who published it and whether it is a web address or a program
+// started on this computer. `about`, the secret's words and `needs` are the
+// publisher's text: shown as plain text, never saved (the saved note is
+// entry.note, Hive's own words).
+
+type ApiWords = { error: string; why: string; fix: string };
+
+// What the hub said of the lookup and its copy. `copy` null: no copy on
+// this computer yet; undefined: the hub has not said.
+interface RegistryKnown {
+  off: boolean;
+  registry: string;
+  copy: McpRegistryCopy | null | undefined;
+}
+
+// The last of it, kept between openings of the wizard so the line under
+// the search box starts as it will stand.
+let lastKnown: RegistryKnown | undefined;
+const remember = (known: RegistryKnown) => {
+  lastKnown = known;
+  return known;
+};
+
+interface RegistryState extends Pick<RegistryKnown, "off" | "copy"> {
+  settled: boolean; // the hub said what copy is here, or could not: until then the line under the box claims nothing
+  live: boolean; // enough is typed, and the lookup is on
+  host: string; // where the copy's data comes from
+  loading: boolean; // no answer for the words in the box yet
+  answer?: McpRegistryAnswer; // the answer for the words in the box
+  error?: ApiWords;
+  retry: () => void;
+}
+
+// The registry's answer for the words in the box, and what copy of it is
+// here. The copy is asked about each time the Choose step opens (`active`):
+// local facts, nothing is fetched. `typed` is what stands in the box now,
+// `paused` what stood there once the typing stopped: only words that are
+// both are searched for, so a word is not asked letter by letter. A newer
+// search ends the one before, and an answer for words that are no longer
+// in the box is dropped. An empty box is not live: its group goes at once.
+function useRegistry(typed: string, paused: string, active: boolean): RegistryState {
+  const [known, setKnown] = useState(() => lastKnown);
+  const [unsaid, setUnsaid] = useState(false);
+  const [held, setHeld] = useState<{ key: string; answer?: McpRegistryAnswer; error?: ApiWords }>({ key: "" });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const stop = new AbortController();
+    api<McpRegistryStatus>(REGISTRY_STATUS_PATH, { signal: stop.signal })
+      .then((status) => {
+        if (!stop.signal.aborted) setKnown(remember({ off: status.off, registry: status.registry, copy: status.copy }));
+      })
+      // The line under the box then says less; a search still says what is wrong.
+      .catch(() => {
+        if (!stop.signal.aborted) setUnsaid(true);
+      });
+    return () => stop.abort();
+  }, [active]);
+  const off = !!known?.off;
+  const path = off || paused !== typed ? null : registryPath(typed);
+  const key = attempt + ":" + typed;
+  useEffect(() => {
+    if (!path) return;
+    const stop = new AbortController();
+    api<McpRegistryAnswer>(path, { signal: stop.signal })
+      .then((answer) => {
+        if (stop.signal.aborted) return;
+        // The copy that was searched is the one that is here now (the first search downloads it).
+        setKnown(remember({ off: answer.off, registry: answer.registry, copy: answer.off || !answer.copy ? lastKnown?.copy : answer.copy }));
+        setHeld({ key, answer });
+      })
+      .catch((e: unknown) => {
+        if (stop.signal.aborted) return;
+        setHeld({ key, error: errorText(e) });
+      });
+    return () => stop.abort();
+  }, [path, key]);
+  const live = !!typed && !off;
+  const fresh = live && held.key === key;
+  return { settled: !!known || unsaid, live, off, copy: known?.copy, host: registryHost(known?.registry), loading: live && !fresh, answer: fresh ? held.answer : undefined, error: fresh ? held.error : undefined, retry: () => setAttempt((n) => n + 1) };
+}
+
+function ApiProblem({ words, onRetry }: { words: ApiWords; onRetry?: () => void }) {
+  return (
+    <Notice tone="bad">
+      <p className="font-medium">{words.error}</p>
+      {words.why ? <p className="text-[13px] text-muted-foreground">{words.why}</p> : null}
+      {words.fix ? <p className="text-[13px] text-muted-foreground">{words.fix}</p> : null}
+      {onRetry ? (
+        <Button size="sm" variant="outline" className="mt-2" onClick={onRetry}>
+          Try again
+        </Button>
+      ) : null}
+    </Notice>
+  );
+}
+
+// The registry's matches, under Hive's own: looking, then the results, or
+// in words why there are none. What changes is said for a screen reader by
+// the status line of the step, not here.
+function RegistryGroup({ reg, words, choice, taken, presets, onPick, onNext }: { reg: RegistryState; words: string; choice: string; taken: string[]; presets: McpPreset[]; onPick: (key: string) => void; onNext: (key: string) => void }) {
+  const results = reg.answer?.results ?? [];
+  const names = presets.map((p) => p.name);
+  return (
+    <section className="grid gap-2" aria-label="From the MCP registry" aria-busy={reg.loading}>
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-sm font-semibold">From the MCP registry</h3>
+        <p className="hidden min-w-0 truncate text-[13px] text-muted-foreground sm:block">{sourceWords(reg.host)}</p>
+      </div>
+      {reg.loading ? (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2Icon aria-hidden className="size-3.5 shrink-0 animate-spin" /> {lookingWords(reg.copy)}
+        </p>
+      ) : reg.error ? (
+        <ApiProblem words={reg.error} onRetry={reg.retry} />
+      ) : !results.length ? (
+        <p className="text-sm text-muted-foreground">{nothingWords(words)}</p>
+      ) : (
+        <>
+          <Notice tone="warn" className="text-[13px]">
+            {REGISTRY_CAUTION}
+          </Notice>
+          <div role="radiogroup" aria-label="From the MCP registry" className="grid gap-2 sm:grid-cols-2">
+            {results.map((entry) => {
+              const state = resultState(entry, taken, names);
+              // The same server as a ready-made tool: picking it picks that
+              // tool, Hive's own entry.
+              const key = state === "listed" ? "preset:" + entry.listed : registryKey(entry.name);
+              return <RegistryCard key={entry.name} entry={entry} state={state} listedTitle={presets.find((p) => p.name === entry.listed)?.title ?? entry.listed} on={choice === key} onPick={() => onPick(key)} onNext={() => onNext(key)} />;
+            })}
+          </div>
+          {reg.answer?.more ? <p className="text-[13px] text-muted-foreground">{moreWords(results.length)}</p> : null}
+        </>
+      )}
+    </section>
+  );
+}
+
+interface ResultProps {
+  entry: McpRegistryEntry;
+  state: ResultState;
+  listedTitle: string;
+  on: boolean;
+  onPick: () => void;
+  onNext: () => void;
+}
+
+// What a result says under its publisher: the publisher's own words, why
+// Hive cannot start it, or which ready-made tool it is.
+function resultLine({ entry, state, listedTitle }: Pick<ResultProps, "entry" | "state" | "listedTitle">): string {
+  if (state === "listed") return "The same server as " + listedTitle + " in Hive's list. Picking this adds that one.";
+  if (state === "connected") return "The same server as " + listedTitle + ", which is connected already.";
+  return state === "unfit" ? entry.unfit : entry.about;
+}
+
+// A mark for how a result would be reached, never a brand's: a result
+// called "Slack" is whoever published it, not Slack.
+function KindMark({ entry, state }: { entry: McpRegistryEntry; state: ResultState }) {
+  const Icon = state === "unfit" ? BanIcon : state === "connected" ? CheckIcon : entry.way && runsHere(entry.way) ? SquareTerminalIcon : GlobeIcon;
+  return (
+    <span aria-hidden className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+      <Icon className="size-4" />
+    </span>
+  );
+}
+
+function StateBadge({ state }: { state: ResultState }) {
+  const words = stateWords(state);
+  return words ? (
+    <Badge variant={state === "listed" ? "default" : "secondary"} className="shrink-0">
+      {words}
+    </Badge>
+  ) : null;
+}
+
+// One registry result as a card, the shape of a ready-made tool's. One Hive
+// cannot start, or one that is connected already, is shown and says why; it
+// cannot be chosen.
+function RegistryCard(props: ResultProps) {
+  const { entry, state, on, onPick, onNext } = props;
+  const fit = state === "pick" || state === "listed";
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={on}
+      aria-disabled={fit ? undefined : true}
+      onClick={() => (fit ? onPick() : undefined)}
+      onDoubleClick={() => {
+        if (!fit) return;
+        onPick();
+        onNext();
+      }}
+      className={cn(
+        "grid min-w-0 content-start gap-1 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        !fit ? "cursor-not-allowed border-dashed bg-muted/40" : on ? "border-primary bg-card ring-1 ring-primary" : "bg-card hover:border-foreground/25 hover:bg-muted/40",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2.5">
+        <KindMark entry={entry} state={state} />
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{entry.title}</span>
+        <StateBadge state={state} />
+      </span>
+      {/* The publisher is never cut short: the badge drops under it when both do not fit. */}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 text-xs text-muted-foreground anywhere">
+          By <span className="font-medium text-foreground">{entry.publisher}</span>
+        </span>
+        <Badge variant="outline" className="ml-auto shrink-0">
+          {kindWords(entry.way)}
+        </Badge>
+      </span>
+      <span className="line-clamp-2 text-[13px] leading-snug text-muted-foreground">{resultLine(props)}</span>
+    </button>
+  );
+}
+
+// The Details step of a registry result: where it comes from, what it
+// runs or calls, what its server said about signing in, and what the entry
+// leaves to the owner.
+function RegistryDetails({ picked }: { picked: McpRegistryPicked }) {
+  const { entry, probe } = picked;
+  const way = entry.way;
+  if (!way) return null;
+  const asked = probeWords(probe, way);
+  const secret = secretWords(way);
+  return (
+    <div className="grid gap-3">
+      <Notice tone="warn">
+        <p>
+          <span className="font-medium">From the MCP registry. Hive has not tried it.</span> <span className="font-mono text-[13px]">{entry.name}</span>
+          {entry.version ? ", version " + entry.version : ""}, published by <span className="font-medium">{entry.publisher}</span>. Anyone can publish there, so check that this is the publisher you expect.
+        </p>
+      </Notice>
+      {runsHere(way) ? (
+        <div className="grid gap-1.5 rounded-lg border bg-muted/40 p-3">
+          <p className="flex items-center gap-2 text-sm font-medium">
+            <SquareTerminalIcon aria-hidden className="size-4 text-muted-foreground" /> It runs a program on this computer
+          </p>
+          <code className="rounded-md border bg-card px-2.5 py-1.5 font-mono text-[13px] anywhere">{commandLine(way)}</code>
+          <p className="text-[13px] leading-relaxed text-muted-foreground">
+            {runWords(way)} The package is {entry.publisher}&apos;s, not Hive&apos;s.
+          </p>
+        </div>
+      ) : (
+        <p className="flex items-start gap-2 text-[13px] leading-relaxed text-muted-foreground">
+          <GlobeIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+          <span className="anywhere">
+            {runWords(way)} {asked}
+          </span>
+        </p>
+      )}
+      {way.needs.length ? (
+        <Notice tone="info">
+          <p className="font-medium">The registry entry leaves this to you</p>
+          <ul className="mt-1 list-disc pl-4 text-[13px]">
+            {way.needs.map((n) => (
+              <li key={n}>{needWords(n)}</li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
+      {/* What the secret is in Hive's words; then the publisher's, quoted as theirs; then where to keep it. */}
+      {secret ? (
+        <p className="text-[13px] leading-relaxed text-muted-foreground anywhere">
+          {secret.hive} {secret.publisher ? secret.publisher + " " : null}
+          {secret.keep}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

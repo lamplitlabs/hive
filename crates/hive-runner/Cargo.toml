@@ -20,6 +20,7 @@ hive-gitenv.workspace = true
 hive-goals.workspace = true
 hive-harness.workspace = true
 hive-hooks.workspace = true
+hive-mcp.workspace = true
 hive-provider.workspace = true
 hive-provider-copilot.workspace = true
 hive-provider-openai.workspace = true

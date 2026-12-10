@@ -453,7 +453,7 @@ pub fn http_client() -> Result<reqwest::blocking::Client> {
         .build()?)
 }
 
-fn describe_http(e: reqwest::Error) -> String {
+pub(crate) fn describe_http(e: reqwest::Error) -> String {
     if e.is_timeout() {
         return "timed out".to_string();
     }
@@ -547,7 +547,7 @@ fn get_json(http: &reqwest::blocking::Client, url: &str) -> Result<Value> {
 }
 
 /// Tries the candidates in order; the first JSON object wins.
-fn first_json(
+pub(crate) fn first_json(
     http: &reqwest::blocking::Client,
     candidates: &[String],
 ) -> (Option<(String, Value)>, Vec<String>) {
@@ -564,7 +564,7 @@ fn first_json(
 
 /// Knocks on the server without a token and reads how it answers: the
 /// parameters of its Bearer challenge, or nothing when it did not challenge.
-fn probe(
+pub(crate) fn probe(
     http: &reqwest::blocking::Client,
     server_url: &str,
 ) -> Result<(u16, BTreeMap<String, String>)> {
