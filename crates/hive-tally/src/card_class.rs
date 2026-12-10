@@ -55,7 +55,10 @@ pub fn card_check_of(text: &str) -> String {
         };
         // `- **Signal:** `check:...`` leaves the bold markers on the value.
         let value = value.trim_start_matches(['*', ' ', '\t', '`']);
-        let lower = value.to_lowercase();
+        // ASCII lowercase keeps every byte offset of `value`; a full
+        // lowercase changes the length of letters like `İ`, and `i` would
+        // then point elsewhere in `value`, or inside a character (a panic).
+        let lower = value.to_ascii_lowercase();
         let Some(i) = lower.find("check:") else {
             continue;
         };
