@@ -257,7 +257,7 @@ fn ensure_archive_table(conn: &Connection, table: &str) -> Result<()> {
     conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS archive.{table}{rest}"))?;
     let have = columns(conn, "archive", table)?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT name, type, \"notnull\", dflt_value FROM main.pragma_table_info('{table}')"
+        "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('{table}', 'main')"
     ))?;
     let main_cols = stmt
         .query_map([], |r| {
@@ -285,9 +285,14 @@ fn ensure_archive_table(conn: &Connection, table: &str) -> Result<()> {
     Ok(())
 }
 
+/// The columns of `schema.table`. The schema goes in as the pragma's second
+/// argument: a `{schema}.pragma_table_info('t')` prefix only says where the
+/// table-valued function lives and still resolves `t` main-first, so the side
+/// file's table read as the store's and a column the store gained was never
+/// added to it (every archive failed "has no column named image").
 fn columns(conn: &Connection, schema: &str, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT name FROM {schema}.pragma_table_info('{table}')"
+        "SELECT name FROM pragma_table_info('{table}', '{schema}')"
     ))?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -829,6 +834,43 @@ mod tests {
         assert!(!archive_path(s.db_path()).exists());
         assert!(!s.archive_due(NOW));
         assert!(s.tend_archive(NOW, "hive-daemon").is_empty());
+    }
+
+    /// A side file made before the store gained a column (harness_steps.image
+    /// came after the first archives) gets that column on the next archive,
+    /// which then moves its rows instead of failing "has no column named".
+    #[test]
+    fn a_column_the_store_gained_after_the_side_file_was_made_is_added_to_it() {
+        let _serial = crate::test_helpers::serial();
+        let (_dir, s) = open();
+        seed(&s);
+        s.archive_old_rows(false, "human").unwrap();
+        let side = archive_path(s.db_path());
+        {
+            let older = Connection::open(&side).unwrap();
+            older
+                .execute_batch("ALTER TABLE harness_steps DROP COLUMN image")
+                .unwrap();
+            assert!(
+                !columns(&older, "main", "harness_steps")
+                    .unwrap()
+                    .contains(&"image".to_string())
+            );
+        }
+        x(
+            &s,
+            "UPDATE harness_sessions SET status = 'submitted', ended_at = ? WHERE id = 'hs-running'",
+            &[&OLD],
+        );
+        let rep = s.archive_old_rows(false, "human").unwrap();
+        assert_eq!(rep.harness_steps, 3, "{rep:?}");
+        let archive = open_archive(&s).unwrap().unwrap();
+        assert!(
+            columns(&archive, "main", "harness_steps")
+                .unwrap()
+                .contains(&"image".to_string())
+        );
+        assert_eq!(n(&archive, "SELECT COUNT(*) FROM harness_steps"), 6);
     }
 
     #[test]
