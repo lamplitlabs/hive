@@ -750,7 +750,7 @@ pub(crate) fn review_brief(
         review_branch(n)
     ));
     b.push(format!(
-        "3. `hive review check {n}` - runs the project's check here, on the pull request's head, and records the head, the exit and the log. Do not run the check by hand instead: `hive review merge {n}` refuses without a green check of this head recorded for this review. A check that fails in one or two tests re-runs them alone once and is red only when one fails again; a red check is never merged."
+        "3. `hive review check {n}` - runs the project's check here, on the pull request's head, and records the head, the exit and the log. Do not run the check by hand instead: `hive review merge {n}` refuses without a green check of this head recorded for this review. A check that fails in one or two tests re-runs them alone once and is red only when one fails again; a red check is never merged. A check that could not run (a full disk, a verify lock that stayed held) records this review's verdict itself (`review.again`: a fresh review is queued, the owner is not asked); finish the job with what it said and give no other verdict."
     ));
     b.push(format!(
         "4. `hive review diff {n}` and read the whole diff as a reviewer: does it do what was asked (the brief `show` printed) and what the title and body say, is it correct, is it tested, does it touch anything the body does not explain (secrets, deletions, paths outside its scope), does it break a convention the README or an ADR states."
@@ -858,8 +858,10 @@ fn actions_after(
 /// How many review jobs were queued for the pull request at its current
 /// head (`review.queued` events carrying that sha; those without a sha
 /// count when the head is unknown). A review whose job could not check the
-/// head out ended with its own `review.again` (`checkout`): that is no
-/// failed reading of the pull request, and it never counts towards the
+/// head out ended with its own `review.again` (`checkout`), and so did one
+/// whose check could not run (`did_not_run`: a disk under
+/// `daemon.min_free_mb`, a verify lock that stayed held): neither is a
+/// failed reading of the pull request, and neither counts towards the
 /// hand-over to the owner.
 fn attempts_at(q: &(impl crate::util::Querier + ?Sized), slug: &str, pr: &OpenPr) -> i64 {
     let rows = crate::util::query_rows(
@@ -870,7 +872,7 @@ fn attempts_at(q: &(impl crate::util::Querier + ?Sized), slug: &str, pr: &OpenPr
     .unwrap_or_default();
     let requeued: std::collections::BTreeSet<String> = crate::util::query_rows(
         q,
-        "SELECT COALESCE(json_extract(detail, '$.job'), '') AS job FROM events WHERE subject = ? AND action = 'review.again' AND json_extract(detail, '$.number') = ? AND json_extract(detail, '$.checkout') = 1",
+        "SELECT COALESCE(json_extract(detail, '$.job'), '') AS job FROM events WHERE subject = ? AND action = 'review.again' AND json_extract(detail, '$.number') = ? AND (json_extract(detail, '$.checkout') = 1 OR json_extract(detail, '$.did_not_run') = 1)",
         &[&slug, &pr.number],
     )
     .unwrap_or_default()
@@ -1009,15 +1011,82 @@ pub(crate) fn requeue_after_checkout(
     true
 }
 
+/// A review job whose `hive review check` could not run the project's check
+/// (the verify prelude's own exits: a disk under `daemon.min_free_mb`, a
+/// verify lock still held after `minutes_per_job`) ends with this verdict of
+/// its own, as one that could not check the head out does:
+/// `review.again` with `did_not_run: true`, the reason, the job and the
+/// head the check was to run on. A check that did not run says nothing
+/// about the pull request, so it is never a reason to hand it to the owner:
+/// the next pass queues a fresh review of the same head - the daemon leases
+/// it once the disk is back above the floor - and the attempt is not counted
+/// as a failed review ([`attempts_at`]). Only the pull request's own review
+/// job (`HIVE_JOB`) records it, and only while the pull request is open for
+/// review; returns whether the job's verdict is this one (recorded now, or
+/// by an earlier run of the check in the same job).
+pub(crate) fn requeue_after_unrun_check(
+    s: &hive_store::Store,
+    slug: &str,
+    view: &PrView,
+    head_sha: &str,
+    reason: &str,
+    actor: &str,
+    now: &str,
+) -> bool {
+    let Some(job) = running_review_job(s, slug, view.number) else {
+        return false;
+    };
+    let Ok(conn) = s.conn() else {
+        return false;
+    };
+    if requeued_by(&conn, slug, view.number, &job.str("id")) {
+        return true;
+    }
+    let Some((pr, action)) = pr_state(&conn, slug, view.number) else {
+        return false;
+    };
+    drop(conn);
+    if action != "land.pr" {
+        return false;
+    }
+    let head = [head_sha, view.head_sha.as_str(), pr.sha.as_str()]
+        .into_iter()
+        .find(|h| !h.is_empty())
+        .unwrap_or_default()
+        .to_string();
+    event(
+        s,
+        now,
+        actor,
+        AGAIN_ACTION,
+        slug,
+        json!({"project": slug, "number": pr.number, "url": pr.url, "head_sha": head,
+            "was": pr.sha, "did_not_run": true, "reason": reason, "job": job.str("id"),
+            "note": format!("the review's check did not run ({reason}): a fresh review is queued at the same head")}),
+    );
+    true
+}
+
 /// Whether the newest state event of pull request `number` is a
 /// `review.again` the review job `job` recorded because it could not check
-/// the head out: that job has given its verdict.
+/// the head out or its check could not run: that job has given its verdict.
 pub(crate) fn requeued_by(
     q: &(impl crate::util::Querier + ?Sized),
     slug: &str,
     number: i64,
     job: &str,
 ) -> bool {
+    requeue_of(q, slug, number, job).is_some()
+}
+
+/// The note of the `review.again` the review job `job` recorded for pull
+/// request `number` (see [`requeued_by`]), when it is the newest state event.
+pub(crate) fn requeue_of(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+    job: &str,
+) -> Option<String> {
     crate::util::query_rows(
         q,
         &format!(
@@ -1027,11 +1096,12 @@ pub(crate) fn requeued_by(
     )
     .unwrap_or_default()
     .first()
-    .is_some_and(|r| {
+    .and_then(|r| {
         let d: Value = serde_json::from_str(&r.str("detail")).unwrap_or(Value::Null);
-        r.str("action") == AGAIN_ACTION
-            && d["checkout"].as_bool() == Some(true)
-            && d["job"].as_str() == Some(job)
+        (r.str("action") == AGAIN_ACTION
+            && (d["checkout"].as_bool() == Some(true) || d["did_not_run"].as_bool() == Some(true))
+            && d["job"].as_str() == Some(job))
+        .then(|| d["note"].as_str().unwrap_or_default().to_string())
     })
 }
 
@@ -4903,6 +4973,75 @@ mod tests {
         );
         assert_eq!(queued_at(&s, "def456"), 2);
         assert_eq!(events(&s, "review.owner").len(), 1);
+    }
+
+    /// B-148: a review job whose check could not run (a disk under
+    /// `daemon.min_free_mb`, a verify lock that stayed held) ends with its
+    /// own `review.again` (`did_not_run`). The attempt is not counted by
+    /// [`attempts_at`], so every later pass queues a fresh review of the
+    /// same head - past [`MAX_ATTEMPTS`] - and nothing goes to the owner.
+    #[test]
+    fn a_review_whose_check_did_not_run_is_queued_again_without_counting() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view_file) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        let tend = |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
+        let view = view_of(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)]);
+        let reason = crate::verify_lock::did_not_run_reason(crate::verify_lock::DISK_FULL_EXIT);
+
+        // Outside the pull request's review job nothing is recorded.
+        assert!(!requeue_after_unrun_check(
+            &s, "proj", &view, "abc123", reason, "xenon", TEST_NOW
+        ));
+        let rounds = MAX_ATTEMPTS + 1;
+        for round in 1..=rounds {
+            let lines = tend(&s);
+            assert!(
+                lines.iter().any(|l| l.contains("#7 queued for review")),
+                "round {round}: {lines:?}"
+            );
+            let job = jobs_of(&s, "review")
+                .iter()
+                .find(|j| j.str("status") == "queued")
+                .expect("a queued review")
+                .str("id");
+            {
+                let _job = hive_testutil::setenv("HIVE_JOB", &job);
+                assert!(requeue_after_unrun_check(
+                    &s, "proj", &view, "abc123", reason, "xenon", TEST_NOW
+                ));
+                let conn = s.conn().unwrap();
+                assert!(requeued_by(&conn, "proj", 7, &job));
+                let pr = pr_state(&conn, "proj", 7).unwrap().0;
+                assert_eq!(attempts_at(&conn, "proj", &pr), 0, "round {round}");
+            }
+            exec1(
+                &s,
+                "UPDATE jobs SET status = 'done', result = 'SUMMARY: reviewed #7: the check did not run, queued again' WHERE id = ?",
+                &[&job],
+            );
+        }
+        let lines = tend(&s);
+        assert!(
+            lines.iter().any(|l| l.contains("#7 queued for review")),
+            "{lines:?}"
+        );
+        assert_eq!(jobs_of(&s, "review").len() as i64, rounds + 1);
+        let again = events(&s, AGAIN_ACTION);
+        assert_eq!(again.len() as i64, rounds);
+        assert!(again.iter().all(|e| e["did_not_run"] == true
+            && e["reason"] == reason
+            && e["head_sha"] == "abc123"));
+        assert!(events(&s, "review.failed").is_empty());
+        assert!(events(&s, "review.owner").is_empty());
+        assert!(
+            events(&s, "review.queued")
+                .iter()
+                .all(|e| e["sha"] == "abc123")
+        );
     }
 
     /// TASK-189: a red check Hive is fixing (a `land.pr-checks` of the
