@@ -17,7 +17,39 @@ pub fn worker_tmp_dir(env: &[String]) -> String {
         .unwrap_or_else(|| std::env::temp_dir().display().to_string())
 }
 pub fn free_space(dir: &str) -> Result<u64> {
+    #[cfg(test)]
+    if let Some(free) = PINNED_FREE.with(std::cell::Cell::get) {
+        return Ok(free);
+    }
     (*FREE_SPACE.read().unwrap())(dir)
+}
+
+// The free space this test thread reads instead of the disk's (see
+// `pin_free_space`).
+#[cfg(test)]
+thread_local! {
+    static PINNED_FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pins what [`free_space`] answers on this test thread until the guard
+/// drops, so a test that starts a worker does not depend on the host's
+/// disk: the daily verify ran on a disk down to 236 MB free and two
+/// `local` tests failed the 512 MB preflight (SCHED-015, 2026-12-10).
+/// Per thread, unlike the process-wide [`FREE_SPACE`] seam, so it never
+/// races the tests that swap that.
+#[cfg(test)]
+pub(crate) fn pin_free_space(free: u64) -> PinnedFree {
+    PinnedFree(PINNED_FREE.with(|p| p.replace(Some(free))))
+}
+
+#[cfg(test)]
+pub(crate) struct PinnedFree(Option<u64>);
+
+#[cfg(test)]
+impl Drop for PinnedFree {
+    fn drop(&mut self) {
+        PINNED_FREE.with(|p| p.set(self.0));
+    }
 }
 // statvfs counts blocks in a u32 on macOS and a u64 on Linux, so the widening
 // is needed on one and a no-op clippy flags on the other.
@@ -108,5 +140,29 @@ mod tests {
             1,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_pinned_free_space_holds_on_its_thread_until_the_guard_drops() {
+        let _serial = serial();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().display().to_string();
+        {
+            let _plenty = pin_free_space(u64::MAX);
+            assert_eq!(free_space(&dir).unwrap(), u64::MAX);
+            {
+                let _none = pin_free_space(1);
+                let err = preflight_tmp_space(&dir, MIN_TMP_SPACE)
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("1 B free"), "{err}");
+            }
+            assert_eq!(free_space(&dir).unwrap(), u64::MAX);
+            let elsewhere = std::thread::spawn(move || free_space(&dir).unwrap())
+                .join()
+                .unwrap();
+            assert_ne!(elsewhere, u64::MAX, "another thread reads the disk");
+        }
+        assert!(PINNED_FREE.with(std::cell::Cell::get).is_none());
     }
 }

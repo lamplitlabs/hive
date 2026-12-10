@@ -613,6 +613,8 @@ mod tests {
     #[test]
     fn prepare_runs_and_cleans_a_clone_without_the_store() {
         let _serial = serial();
+        // The worker's TMPDIR preflight reads the host's disk otherwise.
+        let _free = crate::tmpspace::pin_free_space(u64::MAX);
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
         std::fs::create_dir_all(&root).unwrap();
@@ -771,6 +773,8 @@ mod tests {
 
     #[test]
     fn run_worker_names_a_missing_command_and_never_starts_without_a_key() {
+        // The worker's TMPDIR preflight reads the host's disk otherwise.
+        let _free = crate::tmpspace::pin_free_space(u64::MAX);
         let dir = tempfile::tempdir().unwrap();
         let clone_dir = dir.path().display().to_string();
         let key = dir.path().join("run.key").display().to_string();
