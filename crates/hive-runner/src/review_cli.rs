@@ -269,13 +269,15 @@ fn need_undecided(s: &hive_store::Store, slug: &str, number: i64, by: Decider) -
         && let Some(job) = std::env::var("HIVE_JOB")
             .ok()
             .filter(|j| !j.trim().is_empty())
-        && s.conn()
-            .is_ok_and(|c| review::requeued_by(&c, slug, number, job.trim()))
+        && let Some(note) = s
+            .conn()
+            .ok()
+            .and_then(|c| review::requeue_of(&c, slug, number, job.trim()))
     {
         return Err(hive_cli::errorf(
             2,
             &format!("Pull request #{number} already has a verdict ({})", review::AGAIN_ACTION),
-            "this review could not check the head out and queued the review again; a fresh review job reads it",
+            &format!("this review queued the review again ({note}); a fresh review job reads it, and the owner is not asked"),
             "finish the job: hive job finish $HIVE_JOB done --result '...'",
         )
         .into());
@@ -981,11 +983,126 @@ fn check(c: &mut Context, number: i64) -> Result<()> {
         }
         return Ok(());
     }
+    if !rec.did_not_run.is_empty() {
+        return Err(check_did_not_run(c, &project, &view, number, &rec));
+    }
     writeln!(
         c.out,
         "Red: never merged. Give `hive review changes {number} --note \"<the failures and the fix>\"` or `hive review owner {number} --note \"...\"`."
     )?;
     Ok(())
+}
+
+/// A check that did not run (a disk under `daemon.min_free_mb`, a verify
+/// lock that stayed held) says nothing about the pull request. Inside the
+/// pull request's own review job, whose pull request is still open for
+/// review, it is that job's verdict, as a failed checkout is: `review.again`
+/// (`did_not_run`) queues a fresh review of the same head - leased once the
+/// disk is back above the floor - the attempt does not count towards the
+/// owner's hand-over, and the agent finishes its job. Anywhere else the
+/// check is to be run again once it can run.
+fn check_did_not_run(
+    c: &Context,
+    project: &Row,
+    view: &PrView,
+    number: i64,
+    rec: &review_check::Recorded,
+) -> anyhow::Error {
+    let slug = project.str("slug");
+    let what = format!("The check of #{number} did not run");
+    let requeued = store(c).is_ok_and(|s| {
+        review::requeue_after_unrun_check(
+            s,
+            &slug,
+            view,
+            &rec.head_sha,
+            &rec.did_not_run,
+            &crate::commands::actor_of(c),
+            &crate::commands::now_of(c),
+        )
+    });
+    if requeued {
+        return hive_cli::errorf(
+            1,
+            &what,
+            &rec.did_not_run,
+            &format!(
+                "this review's verdict is recorded ({}): the pull request is queued for a fresh review once the check can run, not handed to the owner - finish the job: hive job finish $HIVE_JOB done --result 'SUMMARY: reviewed #{number}: the check did not run, queued again'",
+                review::AGAIN_ACTION
+            ),
+        )
+        .into();
+    }
+    hive_cli::errorf(
+        1,
+        &what,
+        &rec.did_not_run,
+        &format!("it says nothing about the pull request: free disk space or wait for the verify lock, then run hive review check {number} again"),
+    )
+    .into()
+}
+
+/// `hive review owner N` with no reason of the pull request's own (none of
+/// [`review::reasons_for`]) while the newest check recorded for this review
+/// of its head did not run: a check that could not run is no decision for
+/// the owner. Inside the pull request's review job the review is queued
+/// again (`review.again`, `did_not_run`) and the hand-over refused; outside
+/// it the refusal says to run the check again. None when the hand-over may go.
+fn owner_refusal_for_unrun_check(
+    c: &Context,
+    s: &hive_store::Store,
+    project: &Row,
+    view: &PrView,
+    reasons: &[String],
+) -> Option<anyhow::Error> {
+    if !reasons.is_empty() {
+        return None;
+    }
+    let slug = project.str("slug");
+    let number = view.number;
+    let newest = review_check::recorded(&*s.conn().ok()?, &slug, number).pop()?;
+    if newest.did_not_run.is_empty()
+        || (!view.head_sha.is_empty() && newest.head_sha != view.head_sha)
+    {
+        return None;
+    }
+    let what = format!("Not handing #{number} to the owner");
+    let requeued = review::requeue_after_unrun_check(
+        s,
+        &slug,
+        view,
+        &newest.head_sha,
+        &newest.did_not_run,
+        &crate::commands::actor_of(c),
+        &crate::commands::now_of(c),
+    );
+    let why = format!(
+        "the newest check of its head did not run ({}): that says nothing about the pull request and is no decision for the owner",
+        newest.did_not_run
+    );
+    if requeued {
+        return Some(
+            hive_cli::errorf(
+                2,
+                &what,
+                &why,
+                &format!(
+                    "the pull request is queued again for a fresh review ({}) once the check can run - finish the job: hive job finish $HIVE_JOB done --result 'SUMMARY: reviewed #{number}: the check did not run, queued again'",
+                    review::AGAIN_ACTION
+                ),
+            )
+            .into(),
+        );
+    }
+    Some(
+        hive_cli::errorf(
+            2,
+            &what,
+            &why,
+            &format!("free disk space or wait for the verify lock, run hive review check {number} again, then give the verdict"),
+        )
+        .into(),
+    )
 }
 
 fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
@@ -1063,6 +1180,9 @@ fn owner(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
     need_open(&view)?;
     let pr = known_pr(s, &slug, number, &view);
     let reasons = review::reasons_for(s, &view);
+    if let Some(e) = owner_refusal_for_unrun_check(c, s, &project, &view, &reasons) {
+        return Err(e);
+    }
     let actor = crate::commands::actor_of(c);
     let now = crate::commands::now_of(c);
     // The owner reads which checks of the proof the reviewer found not met.
@@ -1698,6 +1818,179 @@ mod tests {
             err.contains("already has a verdict (review.owner)"),
             "{err}"
         );
+    }
+
+    /// A review job of pull request `number` queued at `sha`, as the
+    /// maintenance pass queues it (`review.queued`); returns its id.
+    fn queue_review_job(s: &hive_store::Store, number: i64, sha: &str) -> String {
+        let (job, _) = crate::jobs::add_job(
+            s,
+            "proj".into(),
+            review::KIND.into(),
+            format!("Review PR #{number}: PR {number} title"),
+            "review it".into(),
+            0,
+            0,
+            format!("{}proj:{number}", review::SOURCE_PREFIX),
+            "daemon".into(),
+            false,
+        )
+        .unwrap();
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            "review.queued",
+            "proj",
+            json!({"project": "proj", "number": number, "job": job.str("id"), "kind": "job", "reasons": [], "sha": sha}),
+        );
+        job.str("id")
+    }
+
+    /// B-148: a check that could not run (the verify prelude's disk floor,
+    /// exit 71) says nothing about the pull request. Inside the pull
+    /// request's own review job it is that job's verdict: `review.again`
+    /// with `did_not_run` queues a fresh review of the same head, nothing
+    /// is handed to the owner, and the job's later `owner` is refused.
+    #[test]
+    fn a_check_that_did_not_run_queues_the_review_again_not_the_owner() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (_proj, repo, _bare) = push_fixture(&s);
+        let (_dir, sha, _pin) = review_clone(&repo);
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            "land.pr",
+            "proj",
+            json!({"project": "proj", "kind": "job", "job": "JOB-a", "number": 7, "url": "https://github.com/o/r/pull/7",
+                "head": "hive/worker/JOB-a", "base": "main", "to": sha, "opened": true, "title": "PR 7 title"}),
+        );
+        std::fs::write(
+            &view,
+            view_json(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)], "OPEN")
+                .replace("abc123", &sha),
+        )
+        .unwrap();
+        let job = queue_review_job(&s, 7, &sha);
+        set_check(
+            &s,
+            "echo 'hive: disk full: 10 MB free on ., under daemon.min_free_mb (5000); this verification did not run' >&2; exit 71",
+        );
+        let _job = hive_testutil::setenv("HIVE_JOB", &job);
+
+        let (out, err, code) = invoke(&s, "review", "proj", &["check", "7"]);
+        assert_eq!(code, 1, "{out} {err}");
+        assert!(out.contains("did not run"), "{out}");
+        assert!(
+            err.contains("queued for a fresh review") && err.contains("not handed to the owner"),
+            "{err}"
+        );
+        assert!(err.contains("hive job finish $HIVE_JOB done"), "{err}");
+        let checks = events(&s, review_check::ACTION);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(
+            checks[0]["did_not_run"],
+            "disk full: under daemon.min_free_mb"
+        );
+        let again = events(&s, review::AGAIN_ACTION);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0]["did_not_run"], true);
+        assert_eq!(again[0]["reason"], "disk full: under daemon.min_free_mb");
+        assert_eq!(again[0]["head_sha"], sha.as_str());
+        assert_eq!(again[0]["job"], job.as_str());
+        assert!(events(&s, "review.owner").is_empty());
+        assert!(events(&s, "review.failed").is_empty());
+        // Still open for review at the same head.
+        let (pr, state) = review::pr_state(&*s.conn().unwrap(), "proj", 7).unwrap();
+        assert_eq!(state, "land.pr");
+        assert_eq!(pr.sha, sha);
+
+        // The job gave its verdict: a hand-over afterwards is refused, and
+        // running the check again records no second requeue.
+        let (out, err, code) = invoke(
+            &s,
+            "review",
+            "proj",
+            &[
+                "owner",
+                "7",
+                "--note",
+                "the check could not run; free disk space, then re-review",
+            ],
+        );
+        assert_eq!(code, 2, "{out} {err}");
+        assert!(
+            err.contains("already has a verdict (review.again)"),
+            "{err}"
+        );
+        assert!(err.contains("the owner is not asked"), "{err}");
+        let (_, err, code) = invoke(&s, "review", "proj", &["check", "7"]);
+        assert_eq!(code, 1, "{err}");
+        assert_eq!(events(&s, review::AGAIN_ACTION).len(), 1);
+        assert!(events(&s, "review.owner").is_empty());
+    }
+
+    /// B-148: `hive review owner N` with nothing to ask the owner but a
+    /// check of the head that did not run is refused: outside a review job
+    /// with the step to run the check again, inside the pull request's own
+    /// review job by queueing the review again. A check that ran red keeps
+    /// its path to the owner.
+    #[test]
+    fn owner_is_refused_when_the_newest_check_of_the_head_did_not_run() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, _view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        let job = queue_review_job(&s, 7, "abc123");
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "worker",
+            review_check::ACTION,
+            "proj",
+            json!({"project": "proj", "number": 7, "head_sha": "abc123", "exit": 75, "green": false,
+                "log": "/logs/review/proj-pr7-abc123.log", "cmd": "make check", "failures": [], "flaky": [],
+                "did_not_run": "the verify lock was still held after minutes_per_job"}),
+        );
+        let note = ["owner", "7", "--note", "the check could not run"];
+
+        let (out, err, code) = invoke(&s, "review", "proj", &note);
+        assert_eq!(code, 2, "{out} {err}");
+        assert!(err.contains("Not handing #7 to the owner"), "{err}");
+        assert!(err.contains("verify lock was still held"), "{err}");
+        assert!(err.contains("run hive review check 7 again"), "{err}");
+        assert!(events(&s, "review.owner").is_empty());
+        assert!(events(&s, review::AGAIN_ACTION).is_empty());
+
+        {
+            let _job = hive_testutil::setenv("HIVE_JOB", &job);
+            let (out, err, code) = invoke(&s, "review", "proj", &note);
+            assert_eq!(code, 2, "{out} {err}");
+            assert!(err.contains("queued again for a fresh review"), "{err}");
+            let again = events(&s, review::AGAIN_ACTION);
+            assert_eq!(again.len(), 1, "{again:?}");
+            assert_eq!(again[0]["did_not_run"], true);
+            assert_eq!(again[0]["head_sha"], "abc123");
+            assert!(events(&s, "review.owner").is_empty());
+        }
+        assert!(
+            !calls(&log).iter().any(|c| c.starts_with("pr comment")),
+            "{:?}",
+            calls(&log)
+        );
+
+        // A check of the head that ran and failed is red: the hand-over goes
+        // through as before.
+        record_check(&s, 7, "abc123", false, &["a::b"]);
+        let (out, err, code) = invoke(&s, "review", "proj", &["owner", "7", "--note", "red"]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert_eq!(events(&s, "review.owner").len(), 1);
     }
 
     #[test]
