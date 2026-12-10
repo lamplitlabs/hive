@@ -1295,7 +1295,9 @@ pub(crate) fn parse_result_text(text: Option<String>) -> Report {
 /// which files the line as suggested work rather than as a card.
 fn work_suggestion(text: &str) -> Option<&str> {
     let t = text.trim_start_matches(['-', '*', '`', '"', '\'']).trim();
-    let lower = t.to_lowercase();
+    // ASCII lowercase keeps every byte offset of `t` (a full lowercase does
+    // not: the Kelvin sign becomes a one-byte `k`).
+    let lower = t.to_ascii_lowercase();
     ["work:", "suggested work:"]
         .iter()
         .find(|m| lower.starts_with(*m))
@@ -1329,7 +1331,9 @@ fn parse_work_line(text: &str) -> Option<WorkSuggestion> {
 /// the marker stands alone (dropped, not posted).
 fn shared_finding(text: &str) -> Option<String> {
     let t = text.trim_start_matches(['-', '*', '`', '"', '\'']).trim();
-    let lower = t.to_lowercase();
+    // ASCII lowercase keeps every byte offset of `t` (a full lowercase does
+    // not: the Kelvin sign becomes a one-byte `k`).
+    let lower = t.to_ascii_lowercase();
     ["shared board:", "shared:", "commons:"]
         .iter()
         .find(|m| lower.starts_with(*m))
@@ -1844,6 +1848,19 @@ mod tests {
         assert_eq!(r.shared[1].card, "a lesson without a thread");
         let mut only = parse_result_text(Some("FINDING: shared: one lesson\n".into()));
         assert!(only.reported(), "a shared finding alone counts as a report");
+    }
+
+    #[test]
+    fn markers_read_after_a_letter_that_lowercases_to_ascii() {
+        // The Kelvin sign (3 bytes) lowercases to `k` (1 byte): a marker
+        // matched on the full lowercase would cut the line inside it.
+        assert_eq!(work_suggestion("wor\u{212A}: x - y"), None);
+        assert_eq!(work_suggestion("Work: x - y"), Some("x - y"));
+        assert_eq!(shared_finding("\u{212A}shared: a lesson"), None);
+        assert_eq!(
+            shared_finding("SHARED: a lesson").as_deref(),
+            Some("a lesson")
+        );
     }
 
     #[test]

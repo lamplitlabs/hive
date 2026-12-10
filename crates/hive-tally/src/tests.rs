@@ -5503,3 +5503,16 @@ fn board_vote_summary_rendering() {
         );
     }
 }
+
+#[test]
+fn a_card_check_after_letters_that_change_length_when_lowercased() {
+    // `İ` grows from 2 bytes to 3 when lowercased and the Kelvin sign shrinks
+    // from 3 to 1, so an offset found in the lowercased copy is not an offset
+    // into the card's own text.
+    assert_eq!(card_check_of("Hypothesis: Ⱥ İ check:echo 1\n"), "echo 1");
+    assert_eq!(
+        card_check_of("Hypothesis: \u{212A}\u{212A} so check:`grep -c é src/x.rs`\n"),
+        "grep -c é src/x.rs"
+    );
+    assert_eq!(card_check_of("Hypothesis: İİİ, check:é\n"), "é");
+}
