@@ -795,6 +795,26 @@ plus the `cfg(test)` function, since only a test *module* ends the count). A
 card that gives the 13 bare messages of a file it touches a `fix:` line falls
 from 14 to 1, which scores about `0.93` against the base's `0.5`.
 
+`behaviour-crate-new-tests-pass` (RSI sitting 51, metric, weight 2, higher is
+better, diff scale 2) counts the Rust tests a card adds that run and pass. The
+flat gate paused the loop on 2026-12-10 after six cycles (B-145 to B-150) that
+it read as ties. Three of them landed only because `card-check` rose, and the
+gate leaves `card-check` out as noise. B-145 and B-149 were dropped because
+their check "never ran as a new test". No public fixture read whether a card's
+test exists and passes: `behaviour-crate-tests-pass-fresh` counts every test
+in the changed modules, so one new test among hundreds moves it by about
+`0.003`. The new fixture works on each changed `crates/<crate>/src/**.rs`. It
+takes the `#[test]` and `#[tokio::test]` function names that are in the
+variant but not in the frozen base tree (`HIVE_MEASURE_BASE_TREE`). It runs
+exactly those, after `cargo clean -p` in `$CARGO_TARGET_DIR/crate-tests-fresh`,
+and prints how many report `ok`. The base adds nothing to itself, so it prints
+0. One passing new test scores `0.5` and two score `1.0`. A test that fails or
+does not compile counts 0. A diff with no crate source, or with no new test,
+prints 0 on both trees and ties. On the whole tree (no scope) it prints 1, and
+`hive evolve measure --ref HEAD` scored `0.5000` at `ec8cb608`. Tried on the
+archive fix of the same sitting: its one new test printed 1 against main's
+file, and a deliberately failing second test left the count at 1.
+
 ## Card check
 
 The card's own hypothesis, measured. A card whose `Signal:` line reads
