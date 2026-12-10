@@ -15571,10 +15571,14 @@ mod tests {
                 "bash",
                 json!({"command": "echo quick; exit 3", "background": true, "wait": 0}),
             )])),
+            // The wait ends when bg-2 does; its bound only has to outlast a
+            // `sh` start on a loaded host (the daily verify runs eight test
+            // processes beside the daemon's builds), or bg-2 is still
+            // running at c5 and is kept instead of read out.
             resp(calls(&[(
                 "c3",
                 "process",
-                json!({"action": "wait", "id": "bg-2", "seconds": 5}),
+                json!({"action": "wait", "id": "bg-2", "seconds": 120}),
             )])),
             resp(calls(&[(
                 "c4",
