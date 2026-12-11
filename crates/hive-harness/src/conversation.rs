@@ -2769,6 +2769,10 @@ impl Runtime {
     ) -> Result<(Arc<Mutex<Agent>>, String, String, bool)> {
         let mut guard = self.started.lock().unwrap_or_else(|e| e.into_inner());
         let row = self.ensure_workspace(row)?;
+        // The sweep takes a closed session's temp folder after a day; a
+        // session the owner reopens works in a fresh one at the same path,
+        // also when its agent session is still the one that ran before.
+        let _ = session_tmp(&self.home, &row.id);
         // A pinned model (tests) wins over the row's; otherwise a row that
         // names another model than the session runs on ends that session.
         let same_model = |s: &Started| !self.model.is_empty() || s.model == row.model;
