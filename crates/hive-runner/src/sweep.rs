@@ -118,6 +118,11 @@ pub(crate) struct SweepReport {
     /// (an empty `user_home`), and the caller falls back to the saved note.
     #[serde(rename = "runners", default, skip_serializing_if = "Option::is_none")]
     pub runners: Option<crate::runners::RunnersNote>,
+    /// The processes this pass ended (or, on a dry run, would end) because
+    /// they still worked in a folder already discarded into `work/.trash`:
+    /// one line each, `pid N (name)` as the run log writes them.
+    #[serde(rename = "stragglers", default, skip_serializing_if = "Vec::is_empty")]
+    pub stragglers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -295,6 +300,7 @@ impl Sweeper {
 
     /// Every stage of the periodic sweep, in the order `hive sweep` lists.
     pub(crate) fn sweep_all(&mut self) {
+        self.sweep_trash_processes();
         self.sweep_orphan_jobs();
         self.sweep_work();
         self.sweep_job_artifacts();
@@ -528,6 +534,15 @@ pub(crate) fn sweep_lines(rep: Option<SweepReport>) -> Vec<String> {
             ));
         }
     }
+    if !rep.stragglers.is_empty() {
+        lines.push(format!(
+            "{} {} straggler process(es) still working in {}: {}",
+            if rep.dry_run { "would kill" } else { "killed" },
+            rep.stragglers.len(),
+            hive_hand_core::trash::TRASH_DIR,
+            rep.stragglers.join("; ")
+        ));
+    }
     lines.extend(rep.errors.iter().map(|e| format!("sweep: {e}")));
     lines
 }
@@ -565,7 +580,11 @@ pub(crate) fn record_sweep(
             [&text],
         );
     }
-    if rep.removed.is_empty() && rep.errors.is_empty() && rep.cargo_target.is_empty() {
+    if rep.removed.is_empty()
+        && rep.errors.is_empty()
+        && rep.cargo_target.is_empty()
+        && rep.stragglers.is_empty()
+    {
         return;
     }
     let examples: Vec<String> = rep
@@ -599,7 +618,7 @@ pub(crate) fn record_sweep(
             &actor,
             "daemon.sweep",
             crate::executor::LOCAL_EXECUTOR,
-            serde_json::json!({"removed": rep.counts(rep.removed.clone()), "bytes": rep.bytes(), "held": rep.held.len(), "errors": rep.errors, "examples": examples}),
+            serde_json::json!({"removed": rep.counts(rep.removed.clone()), "bytes": rep.bytes(), "held": rep.held.len(), "errors": rep.errors, "examples": examples, "killed": rep.stragglers.len(), "stragglers": rep.stragglers}),
         );
     }
 }
@@ -1171,6 +1190,34 @@ impl Sweeper {
             }
         }
     }
+    /// Ends every process whose working folder or executable lies under
+    /// `HIVE_HOME/work/.trash` (TASK-253). A folder lands there by a rename
+    /// (`discard_dir`), so whatever still worked in it then - a `next dev` a
+    /// worker started in its `TMPDIR`, a mock server, their `sh -c` and `npm
+    /// exec` parents - reads the trash path as its working folder from then
+    /// on, even after the remover has deleted the folder, and no sweep by the
+    /// old path finds it. Nothing in the trash is anyone's work any more, so
+    /// all of it goes, on the first pass after it slipped through. Only that
+    /// folder is looked at, by working folder and executable path, never by
+    /// a pattern on the command line; 1Password's shared `op` helper is
+    /// spared like every sweep spares it (`hive_hand_core::procs`). A dry run
+    /// names what it would end and ends nothing.
+    pub(crate) fn sweep_trash_processes(&mut self) {
+        let trash = crate::retention::trash_dir(Path::new(&self.home));
+        let found = if self.o.dry_run {
+            crate::proc::processes_under(&trash)
+                .iter()
+                .map(|p| format!("pid {} ({})", p.pid, p.name))
+                .collect()
+        } else {
+            crate::proc::kill_tree_under(&trash)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        self.rep.stragglers = found;
+    }
+
     /// The durable job folders under `HIVE_HOME/work/jobs/<job-id>`
     /// (hive_harness::artifacts): each holds the `artifacts` subfolder a
     /// worker fills for the owner - screenshots, reports - which the hub shows
@@ -5859,6 +5906,106 @@ mod tests {
             why.starts_with("nothing built into it for 8d, but ") && why.ends_with(" works in it"),
             "{why}"
         );
+    }
+
+    /// TASK-253: a `next dev` whose folder was renamed into `work/.trash`
+    /// works there unseen by every sweep of its old path. The periodic pass
+    /// ends it and says so in its report line; a dry run only names it, and
+    /// a process working anywhere else is never touched.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_ends_what_still_works_in_the_trash() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        new_bare_repo(&s);
+        let trashed = Path::new(&s.home)
+            .join(crate::retention::TRASH_DIR)
+            .join("job-20261127T191347Z-4e01cb.tmp-1a2b-3c4d/before/web/hub");
+        std::fs::create_dir_all(&trashed).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let spawn = |dir: &Path| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c")
+                .arg("exec sleep 300")
+                .current_dir(dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            crate::proc::own_process_group(&mut cmd);
+            cmd.spawn().unwrap()
+        };
+        let mut straggler = spawn(&trashed);
+        let mut bystander = spawn(elsewhere.path());
+        let pid = straggler.id() as i32;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !crate::proc::processes_under(&trashed)
+            .iter()
+            .any(|p| p.pid == pid)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the process never showed under the trash"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let dry = sweep(
+            &s,
+            project_rows(&s),
+            TEST_NOW.into(),
+            SweepOpts {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(dry.stragglers.len(), 1, "{:?}", dry.stragglers);
+        assert!(straggler.try_wait().unwrap().is_none(), "a dry run killed");
+        let lines = sweep_lines(Some(dry));
+        assert!(
+            lines.iter().any(|l| l
+                .starts_with("would kill 1 straggler process(es) still working in work/.trash")),
+            "{lines:?}"
+        );
+
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert_eq!(rep.stragglers.len(), 1, "{:?}", rep.stragglers);
+        assert!(
+            rep.stragglers[0].starts_with(&format!("pid {pid} ")),
+            "{:?}",
+            rep.stragglers
+        );
+        let status = straggler.wait().unwrap();
+        assert!(!status.success(), "it ended on its own: {status:?}");
+        assert!(
+            bystander.try_wait().unwrap().is_none(),
+            "a process outside the trash died"
+        );
+        let lines = sweep_lines(Some(rep.clone()));
+        assert!(
+            lines.iter().any(|l| l
+                .starts_with("killed 1 straggler process(es) still working in work/.trash: ")
+                && l.contains(&format!("pid {pid} "))),
+            "{lines:?}"
+        );
+        record_sweep(&s, Some(rep), TEST_NOW.into(), "hive".into());
+        let detail: String = s
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT detail FROM events WHERE action = 'daemon.sweep' ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+        assert_eq!(detail["killed"], 1, "{detail}");
+
+        let again = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(again.stragglers.is_empty(), "{:?}", again.stragglers);
+        let _ = bystander.kill();
+        let _ = bystander.wait();
     }
 
     /// The target a project's verify command names is the project's own:

@@ -3813,6 +3813,10 @@ impl Drop for AutoStash {
 
 impl Drop for LandingCleanup {
     fn drop(&mut self) {
+        // What the landing's check left running in its worktree or its
+        // TMPDIR ends before either folder goes (TASK-253).
+        let tmp = crate::landing_context::landing_tmp_dir(&self.worktree);
+        crate::proc::kill_trees_under(&[Path::new(&self.worktree), Path::new(&tmp)]);
         crate::util::git_timeout(
             &self.root,
             Duration::from_secs(60),

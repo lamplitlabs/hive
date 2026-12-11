@@ -328,6 +328,18 @@ So: a clone or scratch folder the sweep or a finished run removes is renamed
 into `~/.hive/work/.trash` (one instant directory operation) and unlinked by
 one low-priority background remover (`nice -n 15 rm -rf`, under `taskpolicy -b`
 on macOS), never on the thread that ends the run or runs the maintenance pass.
+Before a run's folders are renamed, whatever still works in its clone or in
+its own `TMPDIR` (`work/<job>.tmp`: a `next dev` a worker started there for
+before pictures, a mock server) is ended, SIGTERM then SIGKILL; renamed, a
+process's working folder reads the trash path and no sweep by the old path
+finds it. In December 2026 nineteen such servers of four November jobs were
+still running two weeks later. So the ten-minute sweep, and the remover
+before it empties the trash, also end every process whose working folder or
+executable lies under `work/.trash` (report line `killed N straggler
+process(es) still working in work/.trash: pid ... (next-server); ...`). They
+look only at that folder, never at a command line; 1Password's shared `op
+daemon` helper, which keeps the folder of the first `op` that started it, is
+spared, since ending it would sign the owner's own `op` out.
 A harness session's step transcript - its `harness_steps` rows, its
 `harness.step` notification events (the one kind of event the append-only
 ledger lets go, since the hub's feed skips them and nothing reads them back)
