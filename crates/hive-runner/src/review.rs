@@ -1105,6 +1105,142 @@ pub(crate) fn requeue_of(
     })
 }
 
+/// A pull request handed to the owner (`review.owner`) on no reason of its
+/// own (no complexity reason) right after a check of its head that did not
+/// run (`did_not_run`: a disk under `daemon.min_free_mb`, a verify lock that
+/// stayed held) was handed over for nothing: such a check says nothing
+/// about the pull request. Reviews before [`requeue_after_unrun_check`]
+/// existed did that, and the pull request then waited on the owner for
+/// ever (an experiment's held the evolve lane for days). While the owner
+/// has neither pressed Merge (`review.ask`) nor answered its merge question,
+/// the hand-over is taken back: `review.again` (`did_not_run`, the review's
+/// job, so the attempt is not counted) opens it for a fresh review of the
+/// same head, and the owner's open merge question is answered so it leaves
+/// their inbox. Returns the log lines.
+fn reopen_unrun_handovers(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
+    let slug = project.str("slug");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let mut reopened = Vec::new();
+    for (action, pr) in pr_states(&conn, &slug) {
+        if action != "review.owner" {
+            continue;
+        }
+        if let Some(again) = unrun_handover(&conn, &slug, &pr) {
+            reopened.push((pr, again));
+        }
+    }
+    drop(conn);
+    let mut lines = Vec::new();
+    for (pr, (job, head, reason)) in reopened {
+        let note = format!(
+            "handed to the owner only because the review's check did not run ({reason}): taken back and queued for a fresh review at the same head"
+        );
+        event(
+            s,
+            now,
+            ACTOR,
+            AGAIN_ACTION,
+            &slug,
+            json!({"project": slug, "number": pr.number, "url": pr.url, "head_sha": head,
+                "was": pr.sha, "did_not_run": true, "reason": reason, "job": job,
+                "handover": true, "note": note}),
+        );
+        let answered = crate::delivery::answer_merge_question(
+            s,
+            &slug,
+            pr.number,
+            &format!(
+                "#{} is no longer waiting for you: it was handed over only because its check did not run ({reason}); Hive reviews it again.",
+                pr.number
+            ),
+            now,
+        )
+        .map(|n| format!("; {n}"))
+        .unwrap_or_default();
+        lines.push(format!("review {slug}: #{} {note}{answered}", pr.number));
+    }
+    lines
+}
+
+/// For a pull request whose newest state is `review.owner`: the review job,
+/// the head and the reason when that hand-over is one
+/// [`reopen_unrun_handovers`] takes back - no reasons of its own, the
+/// newest check of that review did not run at the pull request's head, and
+/// the owner neither pressed Merge since nor answered its merge question.
+fn unrun_handover(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    pr: &OpenPr,
+) -> Option<(String, String, String)> {
+    let owner = crate::util::query_rows(
+        q,
+        "SELECT seq, at, detail FROM events WHERE subject = ? AND action = 'review.owner' AND json_extract(detail, '$.number') = ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &pr.number],
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .next()?;
+    let owner_seq = owner.int("seq") as i64;
+    let detail: Value = serde_json::from_str(&owner.str("detail")).unwrap_or(Value::Null);
+    if detail["reasons"].as_array().is_some_and(|r| !r.is_empty()) {
+        return None;
+    }
+    let queued = crate::util::query_rows(
+        q,
+        "SELECT seq FROM events WHERE subject = ? AND action = 'review.queued' AND json_extract(detail, '$.number') = ? AND seq < ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &pr.number, &owner_seq],
+    )
+    .unwrap_or_default()
+    .first()
+    .map(|r| r.int("seq") as i64)
+    .unwrap_or(0);
+    let check = crate::util::query_rows(
+        q,
+        "SELECT detail FROM events WHERE subject = ? AND action = 'review.check' AND json_extract(detail, '$.number') = ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &pr.number, &queued, &owner_seq],
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .next()?;
+    let check: Value = serde_json::from_str(&check.str("detail")).unwrap_or(Value::Null);
+    let reason = check["did_not_run"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let head = check["head_sha"].as_str().unwrap_or_default().to_string();
+    if reason.is_empty() || (!pr.sha.is_empty() && !head.is_empty() && head != pr.sha) {
+        return None;
+    }
+    if !actions_after(q, slug, pr.number, owner_seq, "('review.ask')").is_empty() {
+        return None;
+    }
+    let asked = format!("Merge pull request #{}?", pr.number);
+    let titled = format!("Merge pull request #{}: %", pr.number);
+    let answered = !crate::util::query_rows(
+        q,
+        "SELECT q.id FROM posts q WHERE q.project = ? AND q.kind = 'question' AND (q.summary = ? OR q.summary LIKE ?) AND q.date >= ?
+         AND EXISTS (SELECT 1 FROM posts r WHERE r.on_post = q.id AND r.kind IN ('answer', 'result'))",
+        &[&slug, &asked, &titled, &owner.str("at")],
+    )
+    .unwrap_or_default()
+    .is_empty();
+    if answered {
+        return None;
+    }
+    let head = if head.is_empty() {
+        pr.sha.clone()
+    } else {
+        head
+    };
+    Some((
+        check["job"].as_str().unwrap_or_default().to_string(),
+        head,
+        reason,
+    ))
+}
+
 fn event(s: &hive_store::Store, now: &str, actor: &str, action: &str, slug: &str, detail: Value) {
     if let Ok(conn) = s.conn() {
         crate::util::event_at(&conn, now, actor, action, slug, detail);
@@ -1270,6 +1406,7 @@ pub(crate) fn tend_reviews(s: &hive_store::Store, projects: &[Row], now: &str) -
         }
         lines.extend(answer_lapses(s, p, now));
         lines.extend(honour_asks(s, p, now));
+        lines.extend(reopen_unrun_handovers(s, p, now));
         lines.extend(retry_merges(s, p, now));
         lines.extend(tend_project(s, p, now));
     }
@@ -5042,6 +5179,106 @@ mod tests {
                 .iter()
                 .all(|e| e["sha"] == "abc123")
         );
+    }
+
+    /// PR #479: a review that handed its pull request to the owner only
+    /// because its check did not run (before `requeue_after_unrun_check`)
+    /// is taken back on the next pass: `review.again` (`did_not_run`,
+    /// `handover`), the owner's merge question answered, a fresh review of
+    /// the same head queued - once. A hand-over with a reason of its own, one
+    /// after a check that ran red, or one the owner already pressed Merge on
+    /// stays with the owner.
+    #[test]
+    fn a_hand_over_whose_only_ground_was_an_unrun_check_is_reviewed_again() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view_file) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        let tend = |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
+        let reason = crate::verify_lock::did_not_run_reason(crate::verify_lock::DISK_FULL_EXIT);
+        let ev = |action: &str, d: Value| event(&s, TEST_NOW, "xenon", action, "proj", d);
+        // One pull request per case: queued, checked, handed over.
+        let handed = |n: i64, check: Value, reasons: Value| {
+            land_pr(&s, n, "experiment", "", &format!("JOB-{n}"));
+            let job = format!("REVIEW-{n}");
+            ev(
+                "review.queued",
+                json!({"project": "proj", "number": n, "sha": "abc123", "job": job}),
+            );
+            let mut c = check;
+            c["number"] = json!(n);
+            c["job"] = json!(job);
+            ev(crate::review_check::ACTION, c);
+            let pr = pr_state(&*s.conn().unwrap(), "proj", n).unwrap().0;
+            hand_to_owner(
+                &s,
+                &proj,
+                &pr,
+                &serde_json::from_value::<Vec<String>>(reasons).unwrap(),
+                "the check could not run",
+                "xenon",
+                TEST_NOW,
+            );
+        };
+        let unrun = json!({"project": "proj", "head_sha": "abc123", "exit": 71, "green": false, "did_not_run": reason});
+        let red = json!({"project": "proj", "head_sha": "abc123", "exit": 1, "green": false, "did_not_run": ""});
+        handed(7, unrun.clone(), json!([]));
+        handed(8, red, json!([]));
+        handed(9, unrun.clone(), json!(["it touches 40 files"]));
+        handed(10, unrun, json!([]));
+        ev(
+            "review.ask",
+            json!({"project": "proj", "number": 10, "sha": "abc123"}),
+        );
+
+        let lines = tend(&s);
+        let again = events(&s, AGAIN_ACTION);
+        assert_eq!(again.len(), 1, "{again:?} {lines:?}");
+        assert_eq!(again[0]["number"], 7);
+        assert_eq!(again[0]["did_not_run"], true);
+        assert_eq!(again[0]["handover"], true);
+        assert_eq!(again[0]["head_sha"], "abc123");
+        assert_eq!(again[0]["job"], "REVIEW-7");
+        assert!(
+            lines.iter().any(|l| l
+                .contains("#7 handed to the owner only because the review's check did not run")
+                && l.contains("merge question answered")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("#7 queued for review")),
+            "{lines:?}"
+        );
+        let conn = s.conn().unwrap();
+        let (pr, action) = pr_state(&conn, "proj", 7).unwrap();
+        assert_eq!(action, "land.pr");
+        assert_eq!(
+            attempts_at(&conn, "proj", &pr),
+            1,
+            "only the fresh review counts"
+        );
+        for n in [8, 9] {
+            assert_eq!(
+                pr_state(&conn, "proj", n).unwrap().1,
+                "review.owner",
+                "#{n}"
+            );
+        }
+        // The owner's Merge press is honoured, never taken back.
+        assert_eq!(pr_state(&conn, "proj", 10).unwrap().1, "review.merged");
+        let open: i64 = crate::util::must_rows(
+            &conn,
+            "SELECT COUNT(*) AS n FROM posts q WHERE q.kind = 'question' AND q.summary LIKE 'Merge pull request #7:%' AND NOT EXISTS (SELECT 1 FROM posts r WHERE r.on_post = q.id)",
+            &[],
+        )[0]
+        .int("n") as i64;
+        assert_eq!(open, 0, "the owner's question for #7 is answered");
+        drop(conn);
+
+        // Once: the next pass leaves it to its fresh review.
+        let lines = tend(&s);
+        assert_eq!(events(&s, AGAIN_ACTION).len(), 1, "{lines:?}");
     }
 
     /// TASK-189: a red check Hive is fixing (a `land.pr-checks` of the

@@ -7595,7 +7595,7 @@ fn open_merge_questions(s: &hive_store::Store, slug: &str, number: i64) -> Vec<R
 /// pull request's question, and a later answer or a resolution there would
 /// settle the ones still waiting too. Returns the log note, None when no
 /// question was open.
-fn answer_merge_question(
+pub(crate) fn answer_merge_question(
     s: &hive_store::Store,
     slug: &str,
     number: i64,

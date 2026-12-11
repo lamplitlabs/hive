@@ -307,7 +307,14 @@ same load. So:
 
 A check that did not run - a full disk, a verify lock still held after
 `minutes_per_job` - says nothing about the tree; it is recorded with
-`did_not_run` and is not green either, so run it again.
+`did_not_run` and is not green either, so run it again. Inside the pull
+request's own review job it is that job's verdict (`review.again`,
+`did_not_run`): a fresh review of the same head is queued, and the attempt
+does not count towards handing it to you. A pull request that was handed
+to you with no reason of its own right after such a check (reviews before
+this rule did that) is taken back on the next pass - unless you pressed
+Merge or answered its question since - and its open question is answered
+for you: *#N is no longer waiting for you*.
 
 ## The complexity rule
 
