@@ -129,7 +129,10 @@ console_case "console: built" 0 "a built console passes" built
 # directory of the script's pattern more than a day old goes, one an hour
 # old stays, and so does an old directory of another name. DIR is reached
 # through a symlink, as /tmp is on macOS (/tmp -> private/tmp), where a
-# `find /tmp` without the trailing slash never looked inside.
+# `find /tmp` without the trailing slash never looked inside. With `ro`
+# as the fourth argument both hive dirs hold a read-only (chmod 555)
+# folder, as a killed evolve measure's .git copy does: rm -rf alone cannot
+# empty it, so the old dir must still go and the new one still stay.
 # stamp WHEN: touch -t's [[CC]YY]MMDDhhmm for "2 days ago" or "1 hour ago",
 # from BSD date (macOS) or GNU date (Linux).
 stamp() {
@@ -142,9 +145,14 @@ sweep_case() {
   name=$1
   sweeper=$2
   prefix=$3
+  ro=${4:-}
   dir=$(mktemp -d "${TMPDIR:-/tmp}/verify-check-sweep.XXXXXX")
   mkdir -p "$dir/real/$prefix.old/log" "$dir/real/$prefix.new" "$dir/real/other.old"
   ln -s real "$dir/tmp"
+  if [ "$ro" = ro ]; then
+    mkdir -p "$dir/real/$prefix.old/ro/file" "$dir/real/$prefix.new/ro/file"
+    chmod 555 "$dir/real/$prefix.old/ro" "$dir/real/$prefix.new/ro"
+  fi
   old=$(stamp old)
   new=$(stamp new)
   touch -t "$old" "$dir/real/$prefix.old" "$dir/real/other.old"
@@ -152,6 +160,7 @@ sweep_case() {
   said=$("$test_shell" "$sweeper" --sweep "$dir/tmp" 2>&1)
   status=$?
   left=$(cd "$dir/real" && ls -A | tr '\n' ' ')
+  chmod -R u+w "$dir"
   rm -rf "$dir"
   want="$prefix.new other.old "
   if [ -n "$old" ] && [ -n "$new" ] && [ "$status" -eq 0 ] && [ "$left" = "$want" ]; then
@@ -167,6 +176,10 @@ sweep_case "a two-day-old hive-vc dir behind a symlinked temp dir is swept, an h
   "$script" hive-vc
 sweep_case "check-not-unix sweeps a two-day-old hive-not-unix copy and keeps an hour-old one" \
   "$here/../check-not-unix.sh" hive-not-unix
+sweep_case "a two-day-old hive-vc dir holding a read-only folder is swept, an hour-old one stays" \
+  "$script" hive-vc ro
+sweep_case "check-not-unix sweeps a two-day-old copy holding a read-only folder, keeps an hour-old one" \
+  "$here/../check-not-unix.sh" hive-not-unix ro
 
 # What the pre-commit gate checks (`--scope`): a scratch workspace of
 # path-only crates, so cargo tree resolves it offline. core is what every
