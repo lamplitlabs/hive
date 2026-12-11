@@ -2834,18 +2834,119 @@ pub(crate) fn land_pending_pass_with_registry(
         if !force && held_branch_waits(s, &project.str("slug"), &job.str("branch"), &now) {
             continue;
         }
-        let lr = land_job_context_with_registry(ctx, s, &project, &job, &actor, &now, verify, reg);
+        // The experiment lane counts an experiment's repeats itself.
+        let counted = job.str("kind") != "experiment";
+        if !force && counted && landing_repeat_held(s, &project, &job.str("branch")) {
+            continue;
+        }
+        let mut lr =
+            land_job_context_with_registry(ctx, s, &project, &job, &actor, &now, verify, reg);
         spent += 1;
         let held = matches!(
             lr.state.as_str(),
             "deferred" | "locked" | "stopped" | "unreadable" | "blocked"
         );
+        if counted {
+            record_landing_repeat(s, &project, &job.str("branch"), &actor, &now, &mut lr);
+        }
         out.push(lr);
         if held {
             break;
         }
     }
     out
+}
+
+/// The repeat-hold key of a plain branch's landing: the same key the
+/// experiment lane uses for an experiment's branch.
+fn landing_repeat_key(slug: &str, branch: &str) -> crate::repeat_hold::Key {
+    crate::repeat_hold::Key::new("landing", slug, branch)
+}
+
+/// What a branch's landing depends on: its tip and the default branch's.
+/// Either moving is a new try.
+fn landing_repeat_input(project: &crate::util::Row, branch: &str) -> String {
+    let root = project.str("path");
+    let def = crate::baseline::default_branch(project.clone());
+    let tip = |r: &str| {
+        crate::util::git_timeout(
+            &root,
+            Duration::from_secs(10),
+            &["rev-parse", "--verify", r],
+        )
+        .stdout
+        .trim()
+        .to_string()
+    };
+    format!(
+        "{} {}",
+        tip(&format!("refs/heads/{branch}")),
+        tip(&format!("refs/heads/{def}"))
+    )
+}
+
+/// Whether `branch` stands held for failing its landing the same way
+/// `repeat_hold::REPEAT_LIMIT` times. The store is read first; git only for
+/// a branch that has a hold.
+fn landing_repeat_held(s: &hive_store::Store, project: &crate::util::Row, branch: &str) -> bool {
+    let key = landing_repeat_key(&project.str("slug"), branch);
+    if !crate::repeat_hold::tally(s, &key).is_some_and(|t| t.held()) {
+        return false;
+    }
+    crate::repeat_hold::held(s, &key, &landing_repeat_input(project, branch)).is_some()
+}
+
+/// Counts a landing that waited a landing-retry (a failed setup, a red
+/// default branch) toward the branch's repeat hold. Each such wait re-ran
+/// the same setup or the same check on both trees and failed the same way;
+/// at `repeat_hold::REPEAT_LIMIT` identical failures the branch is held -
+/// said once, listed in `hive status` - until it or the default branch
+/// moves or `hive land` asks by hand. A landing that ended the branch's run
+/// forgets the count.
+fn record_landing_repeat(
+    s: &hive_store::Store,
+    project: &crate::util::Row,
+    branch: &str,
+    actor: &str,
+    now: &str,
+    lr: &mut LandResult,
+) {
+    let slug = project.str("slug");
+    let key = landing_repeat_key(&slug, branch);
+    if matches!(
+        lr.state.as_str(),
+        "landed" | "merged" | "missing" | "conflict" | "failed-verify" | "refused" | "failed"
+    ) {
+        crate::repeat_hold::clear(s, &key);
+        return;
+    }
+    // The pass starts only once the project's retry wait has passed, so a
+    // wait standing now was set by this landing.
+    let waits = lr.state == "deferred"
+        && landing_retry_hold(s, &slug, now).is_some()
+        && !crate::failure::is_transient_reason(&lr.note)
+        && !crate::daemon_load::is_hold_note(&lr.note);
+    if !waits {
+        return;
+    }
+    let r = crate::repeat_hold::record(
+        s,
+        &key,
+        &lr.note,
+        &landing_repeat_input(project, branch),
+        "",
+        crate::repeat_hold::REPEAT_LIMIT,
+        actor,
+        now,
+    );
+    if r.held_now {
+        let def = crate::baseline::default_branch(project.clone());
+        lr.state = "held".into();
+        lr.note = format!(
+            "{branch} {}; not tried again until it or {def} moves (`hive land --project {slug}` retries now)",
+            r.tally.text()
+        );
+    }
 }
 
 /// Lands one pending job - an experiment is measured first - and records what
@@ -4351,6 +4452,103 @@ mod tests {
             ),
             0
         );
+    }
+
+    /// A branch whose landing waits the same landing-retry four times (here
+    /// the default branch fails the check itself) is held: said once with
+    /// the count, listed in `hive status`, and not retried on the next waits
+    /// until the branch moves.
+    #[test]
+    fn landing_repeat_hold_stops_retrying_a_branch_that_fails_the_same_way() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = test_helpers::new_store();
+        let (mut project, root) = crate::test_helpers::new_repo(&s);
+        join(&s, "aurora");
+        set_setting(&s, "landing", "agents");
+        let verify_cmd = "sh -c 'exit 9'";
+        project.insert("verify_cmd", serde_json::json!(verify_cmd));
+        exec1(
+            &s,
+            "UPDATE projects SET verify_cmd = ? WHERE slug = 'proj'",
+            &[&verify_cmd],
+        );
+        let branch = "hive/aurora/red-base";
+        run(&root, &["git", "switch", "-q", "-c", branch]);
+        std::fs::write(std::path::Path::new(&root).join("red.txt"), "red\n").unwrap();
+        run(&root, &["git", "add", "red.txt"]);
+        run(&root, &["git", "commit", "-q", "-m", "red"]);
+        run(&root, &["git", "switch", "-q", "main"]);
+        let (job, _) = crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "task".into(),
+            "red".into(),
+            "b".into(),
+            1,
+            30,
+            String::new(),
+            "aurora".into(),
+            true,
+        )
+        .unwrap();
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done', finished_at = ?, branch = ? WHERE id = ?",
+            &[&TEST_NOW, &branch, &job.str("id")],
+        );
+        let held_events = || {
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM events WHERE action = 'repeat.held' AND subject = ?",
+                &[&branch],
+            )
+        };
+        // Each pass comes after the last retry wait has passed.
+        let at = |n: i32| crate::util::plus_minutes(TEST_NOW, (n * 11) as f64);
+        for n in 0..3 {
+            let got = super::land_pending(&s, project.clone(), "daemon", at(n), true, 0, false);
+            assert_eq!(got.len(), 1, "try {}: {got:?}", n + 1);
+            assert_eq!(got[0].state, "deferred", "try {}: {}", n + 1, got[0].note);
+        }
+        assert_eq!(held_events(), 0);
+        // The fourth identical failure holds the branch, said once.
+        let fourth = super::land_pending(&s, project.clone(), "daemon", at(3), true, 0, false);
+        assert_eq!(fourth.len(), 1, "{fourth:?}");
+        assert_eq!(fourth[0].state, "held", "{}", fourth[0].note);
+        assert!(
+            fourth[0].note.contains("failed 4 times the same way")
+                && fourth[0]
+                    .note
+                    .contains("not tried again until it or main moves"),
+            "{}",
+            fourth[0].note
+        );
+        assert_eq!(held_events(), 1);
+        let status = crate::repeat_hold::status_lines(&s);
+        assert_eq!(status.len(), 1, "{status:?}");
+        assert!(
+            status[0].starts_with(&format!("proj landing {branch} held since")),
+            "{status:?}"
+        );
+        // The next passes, after the wait, do not try it again.
+        for n in 4..6 {
+            let quiet = super::land_pending(&s, project.clone(), "daemon", at(n), true, 0, false);
+            assert!(quiet.is_empty(), "{quiet:?}");
+        }
+        assert_eq!(held_events(), 1);
+        assert_eq!(job_row(&s, &job.str("id")).str("branch"), branch);
+        // A new commit on the branch is a new input: tried again.
+        run(&root, &["git", "switch", "-q", branch]);
+        run(
+            &root,
+            &["git", "commit", "-q", "--allow-empty", "-m", "again"],
+        );
+        run(&root, &["git", "switch", "-q", "main"]);
+        let again = super::land_pending(&s, project.clone(), "daemon", at(6), true, 0, false);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0].state, "deferred", "{}", again[0].note);
+        assert_eq!(held_events(), 1);
     }
 
     /// A dependency bump the release-age rule cannot judge - here a
