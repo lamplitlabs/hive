@@ -937,8 +937,10 @@ marked a thin comparison. A landing in these rows is the local landing's
 `land.landed` event or a pull request merged on the forge (`land.merged`,
 [Delivery](landing.md)), with `land.pushed`, `land.held`, `land.conflict` and
 `land.failed-verify` for the attempts, and under pull-request delivery
-`land.pr-conflict`, counted once per pull request however many passes record
-it, as a failed attempt. What a landing changed (code files, docs only, the
+`land.pr-conflict` and `land.pr-held` (a pull request the delivery pass holds),
+counted once per pull request however many passes record either, as a failed
+attempt; a hold before any pull request is opened names no number and is not
+counted. What a landing changed (code files, docs only, the
 improver's crates) is read from the `land.landed` itself, and for a merged pull
 request from the `land.evidence` the runner writes once it has read the pull
 request's changed files; a merge whose evidence is not written yet counts as
