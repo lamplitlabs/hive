@@ -130,6 +130,59 @@ pub(crate) fn landing_queue_state(
     state
 }
 
+/// The lane state of an experiment held for failing the same way
+/// `repeat_hold::REPEAT_LIMIT` times: not tried again until its branch or
+/// the default branch moves, or `hive land` asks by hand.
+pub(crate) const LANE_HELD: &str = "held";
+
+/// The repeat-hold key of an experiment's landing: its branch.
+fn lane_repeat_key(slug: &str, branch: &str) -> crate::repeat_hold::Key {
+    crate::repeat_hold::Key::new("landing", slug, branch)
+}
+
+/// What an experiment's landing depends on: its branch's tip and the
+/// default branch's. Either moving is a new try.
+fn lane_repeat_input(project: &Row, branch: &str) -> String {
+    let root = project.str("path");
+    let def = crate::baseline::default_branch(project.clone());
+    let tip = |r: &str| {
+        crate::util::git_timeout(
+            &root,
+            Duration::from_secs(10),
+            &["rev-parse", "--verify", r],
+        )
+        .stdout
+        .trim()
+        .to_string()
+    };
+    format!(
+        "{} {}",
+        tip(&format!("refs/heads/{branch}")),
+        tip(&format!("refs/heads/{def}"))
+    )
+}
+
+/// Whether the experiment `job` stands held for a repeated failure. The
+/// store is read first; git only for an experiment that has a hold.
+fn lane_repeat_held(s: &hive_store::Store, project: &Row, job: &Row) -> bool {
+    let key = lane_repeat_key(&project.str("slug"), &job.str("branch"));
+    if !crate::repeat_hold::tally(s, &key).is_some_and(|t| t.held()) {
+        return false;
+    }
+    crate::repeat_hold::held(s, &key, &lane_repeat_input(project, &job.str("branch"))).is_some()
+}
+
+/// Whether a lane outcome counts toward a repeat hold: a failure of the
+/// experiment's own that waits the long retry. A lock, a stop, a transient
+/// fault and a governor hold are the machine's, and a terminal state ends
+/// the run.
+fn lane_outcome_repeats(state: &str, note: &str) -> bool {
+    !TERMINAL_STATES.contains(&state)
+        && !matches!(state, "locked" | "stopped")
+        && !crate::failure::is_transient_reason(note)
+        && !crate::daemon_load::is_hold_note(note)
+}
+
 /// The wait before the lane tries an experiment again after `state`. A
 /// measurement the governor held waits the short retry: the hold lifts with
 /// the load, not with anything the lane could change.
@@ -541,6 +594,11 @@ impl DaemonMaintenance {
                 {
                     continue;
                 }
+                // Failed the same way too often on this branch and this
+                // default branch: held until either moves (TASK-256).
+                if lane_repeat_held(s, project, &job) {
+                    continue;
+                }
                 // Kept and pushed as a pull request: the branch stays on
                 // the job until the forge merges it, and measuring it again
                 // would open nothing new. A store that cannot say counts
@@ -849,7 +907,7 @@ impl DaemonMaintenance {
     }
 
     fn lane_result_line(result: &LaneResult, retry: Duration) -> String {
-        if retry.is_zero() {
+        if retry.is_zero() || result.state == LANE_HELD {
             format!("landing {}: {}", result.state, result.note)
         } else {
             format!(
@@ -1017,7 +1075,9 @@ fn record_lane_outcome(
     job: &Row,
     result: &mut LaneResult,
 ) {
+    let repeat_key = lane_repeat_key(&result.project, &result.branch);
     if TERMINAL_STATES.contains(&result.state.as_str()) {
+        crate::repeat_hold::clear(s, &repeat_key);
         return;
     }
     let Ok(conn) = s.conn() else {
@@ -1077,6 +1137,29 @@ fn record_lane_outcome(
             "retry_after_min": wait.as_secs() / 60,
         }),
     );
+    drop(conn);
+    if lane_outcome_repeats(&result.state, &result.note) {
+        let r = crate::repeat_hold::record(
+            s,
+            &repeat_key,
+            &result.note,
+            &lane_repeat_input(project, &result.branch),
+            "",
+            crate::repeat_hold::REPEAT_LIMIT,
+            actor,
+            &now,
+        );
+        if r.held_now {
+            let def = crate::baseline::default_branch(project.clone());
+            result.state = LANE_HELD.into();
+            result.note = format!(
+                "{} {}; not tried again until it or {def} moves (`hive land --project {}` retries now)",
+                result.branch,
+                r.tally.text(),
+                result.project
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1655,6 +1738,108 @@ mod tests {
              VALUES (?, ?, 'experiment', 'Experiment', 'done', ?, ?, ?)",
             &[&id, &slug, &format!("evolve/{id}"), &at, &at],
         );
+    }
+
+    #[test]
+    fn an_experiment_deferred_the_same_way_is_held_once_until_its_branch_or_main_moves() {
+        let _serial = crate::test_helpers::serial();
+        hive_bus::reset_default();
+        let s = new_store();
+        let (proj, dir) = new_bare_repo(&s);
+        set_setting(&s, "landing", "agents");
+        pending_experiment(&s, &dir, "first", TEST_NOW);
+        let job = crate::jobs::job_row(&*s.conn().unwrap(), "first".into());
+        let projects = vec![proj.clone()];
+        let deferred = |sha: &str| LaneResult {
+            project: "proj".into(),
+            job: "first".into(),
+            branch: "evolve/first".into(),
+            state: "deferred".into(),
+            note: format!(
+                "experiment kept earlier (archive B-033) but evolve/first was delivered at {sha} already"
+            ),
+        };
+        let held_events = || {
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM events WHERE action = 'repeat.held' AND subject = 'evolve/first'",
+                &[],
+            )
+        };
+        let m = DaemonMaintenance::default();
+        // The first tries are deferred as before, the sha changing each time.
+        for (n, sha) in ["e515d18bc900", "386b5f0aa1", "d9620ab72519"]
+            .iter()
+            .enumerate()
+        {
+            let mut result = deferred(sha);
+            record_lane_outcome(&s, "daemon", &proj, &job, &mut result);
+            assert_eq!(result.state, "deferred", "try {}: {result:?}", n + 1);
+            assert!(m.next_experiment(&s, &projects, TEST_NOW).is_some());
+        }
+        assert_eq!(held_events(), 0);
+        // The fourth identical failure holds it, said once with the count
+        // and the reason.
+        let mut result = deferred("0a1b2c3d4e5f");
+        record_lane_outcome(&s, "daemon", &proj, &job, &mut result);
+        assert_eq!(result.state, LANE_HELD, "{result:?}");
+        assert!(
+            result
+                .note
+                .contains("failed 4 times the same way: experiment kept earlier (archive B-033)")
+                && result
+                    .note
+                    .contains("not tried again until it or main moves"),
+            "{}",
+            result.note
+        );
+        let line = DaemonMaintenance::lane_result_line(
+            &result,
+            experiment_retry(&s, &result.state, &result.note),
+        );
+        assert!(
+            line.starts_with("landing held: evolve/first failed 4 times"),
+            "{line}"
+        );
+        assert!(!line.contains("retry in"), "{line}");
+        assert_eq!(held_events(), 1);
+        // The next passes neither measure it nor say it again.
+        assert!(m.next_experiment(&s, &projects, TEST_NOW).is_none());
+        assert!(m.next_experiment(&s, &projects, TEST_NOW).is_none());
+        assert_eq!(held_events(), 1);
+        assert_eq!(
+            crate::repeat_hold::status_lines(&s).len(),
+            1,
+            "the hold is listed for hive status"
+        );
+        // A new commit on the branch is a new input: tried again.
+        run(&dir, &["git", "checkout", "-q", "evolve/first"]);
+        run(
+            &dir,
+            &["git", "commit", "-q", "--allow-empty", "-m", "another try"],
+        );
+        run(&dir, &["git", "checkout", "-q", "main"]);
+        let (_, offered) = m
+            .next_experiment(&s, &projects, TEST_NOW)
+            .expect("a moved branch is tried again");
+        assert_eq!(offered.str("id"), "first");
+        // It fails the same way again: held again at once, not said twice.
+        let mut result = deferred("ffff0000aaaa");
+        record_lane_outcome(&s, "daemon", &proj, &job, &mut result);
+        assert_eq!(result.state, "deferred", "{result:?}");
+        assert!(m.next_experiment(&s, &projects, TEST_NOW).is_none());
+        assert_eq!(held_events(), 1);
+        // The default branch moving releases it too.
+        run(
+            &dir,
+            &["git", "commit", "-q", "--allow-empty", "-m", "main moves"],
+        );
+        assert!(m.next_experiment(&s, &projects, TEST_NOW).is_some());
+        // Landed at last: the run is forgotten.
+        let mut landed = deferred("ffff0000aaaa");
+        landed.state = "landed".into();
+        record_lane_outcome(&s, "daemon", &proj, &job, &mut landed);
+        assert!(crate::repeat_hold::tally(&s, &lane_repeat_key("proj", "evolve/first")).is_none());
     }
 
     #[test]

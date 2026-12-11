@@ -50,6 +50,7 @@ const ADDED = [
   "daemon.slept",
   "job.recover",
   "job.yield",
+  "repeat.held",
 ];
 
 const raw = (a) => a.replace(/[._-]+/g, " ").replace(/\bdaemon\b/g, "runner").trim();

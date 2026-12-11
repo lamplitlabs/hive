@@ -97,6 +97,8 @@ export const VERB: Record<string, string> = {
   // land.rs: the steps of one landing that do not end in a merge, or speed it.
   "land.conflict": "could not merge finished work because it conflicts with main",
   "land.deferred": "put off merging finished work until it can be checked",
+  // repeat_hold.rs: the same failure on the same input, held once (TASK-256).
+  "repeat.held": "stopped retrying something that kept failing the same way, until what it depends on changes",
   "land.failed-verify": "did not merge finished work because its checks failed",
   "land.refused": "refused to merge finished work and kept its commits aside",
   "land.release-age": "checked how long ago the updated dependencies were published",
