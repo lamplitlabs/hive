@@ -144,6 +144,7 @@ sweep_case() {
   prefix=$3
   dir=$(mktemp -d "${TMPDIR:-/tmp}/verify-check-sweep.XXXXXX")
   mkdir -p "$dir/real/$prefix.old/log" "$dir/real/$prefix.new" "$dir/real/other.old"
+  mkdir -p "$dir/real/$prefix.old/ro/in" && chmod 555 "$dir/real/$prefix.old/ro"
   ln -s real "$dir/tmp"
   old=$(stamp old)
   new=$(stamp new)
@@ -152,6 +153,7 @@ sweep_case() {
   said=$("$test_shell" "$sweeper" --sweep "$dir/tmp" 2>&1)
   status=$?
   left=$(cd "$dir/real" && ls -A | tr '\n' ' ')
+  chmod -R u+w "$dir"
   rm -rf "$dir"
   want="$prefix.new other.old "
   if [ -n "$old" ] && [ -n "$new" ] && [ "$status" -eq 0 ] && [ "$left" = "$want" ]; then

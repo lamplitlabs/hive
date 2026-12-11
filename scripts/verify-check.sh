@@ -331,7 +331,7 @@ site_scope() {
 # `--sweep [DIR]` runs it alone (DIR defaults to /tmp) and exits
 # (scripts/tests/verify-check-test.sh).
 sweep_stale() {
-  find "${1%/}/" -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+  find "${1%/}/" -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 -exec sh -c 'chmod -R u+w "$@"; rm -rf "$@"' sh {} + 2> /dev/null || true
 }
 
 # Sets not_unix_args to what scripts/check-not-unix.sh is given: every
