@@ -835,7 +835,8 @@ fn tell_diverged_once(
     );
     let _ = s.set_meta(
         &key,
-        &serde_json::json!({"from": tips.from, "to": tips.to, "asked": asked, "head": head, "why": why, "how": how})
+        &serde_json::json!({"from": tips.from, "to": tips.to, "asked": asked, "head": head, "why": why, "how": how,
+            "branch": def, "upstream": name})
             .to_string(),
     );
     (!same_pair || asked).then(|| diverged_line(&head, why, &how))
@@ -855,6 +856,62 @@ fn diverged_told(s: &hive_store::Store, slug: &str) -> serde_json::Value {
         .ok()
         .and_then(|(told, _)| serde_json::from_str(&told).ok())
         .unwrap_or_default()
+}
+
+/// What a diverged default branch costs, one line a project for `hive
+/// status` (TASK-255): while a project's default branch has diverged from
+/// its upstream and was not moved, every job cut from it carries a history
+/// the forge's branch does not share, so its finished work waits. The line
+/// names how many finished jobs still hold a branch: "lamplitlabs: 15
+/// finished jobs cannot be delivered until main follows origin/main". A
+/// project with no such job says nothing.
+pub fn diverged_status_lines(s: &hive_store::Store) -> Vec<String> {
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let like = format!("{DIVERGED_META_PREFIX}%");
+    let rows = crate::util::query_rows(
+        &conn,
+        "SELECT key, value FROM meta WHERE key LIKE ? ORDER BY key",
+        &[&like],
+    )
+    .unwrap_or_default();
+    let mut out = Vec::new();
+    for row in rows {
+        let slug = row.str("key")[DIVERGED_META_PREFIX.len()..].to_string();
+        let told: serde_json::Value = serde_json::from_str(&row.str("value")).unwrap_or_default();
+        if told["head"].as_str().unwrap_or_default().is_empty() {
+            continue;
+        }
+        let n = crate::util::query_rows(
+            &conn,
+            "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'done' AND branch != ''",
+            &[&slug],
+        )
+        .ok()
+        .and_then(|r| r.first().map(|r| r.int("n")))
+        .unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        let branch = told["branch"]
+            .as_str()
+            .filter(|b| !b.is_empty())
+            .unwrap_or("its default branch");
+        let upstream = told["upstream"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+            .unwrap_or("its upstream");
+        let jobs = if n == 1 {
+            "finished job cannot"
+        } else {
+            "finished jobs cannot"
+        };
+        out.push(format!(
+            "{slug}: {n} {jobs} be delivered until {branch} follows {upstream}"
+        ));
+    }
+    out
 }
 
 /// Where a diverged default branch stands, for a pass run by hand (`hive

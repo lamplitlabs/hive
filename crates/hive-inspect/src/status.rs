@@ -59,6 +59,12 @@ pub struct StatusReport {
     /// 04:40 UTC: lanes full, load 27 > 24".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<String>,
+    /// Projects whose default branch diverged from its upstream, with how
+    /// many finished jobs wait on it (hive_runner::diverged_status_lines,
+    /// TASK-255): "proj: 15 finished jobs cannot be delivered until main
+    /// follows origin/main".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diverged: Vec<String>,
     pub settings: Vec<hive_store::SettingRow>,
 }
 
@@ -1124,6 +1130,7 @@ pub fn status(s: &hive_store::Store) -> Result<StatusReport> {
     r.recovery = recovery_notes(s)?;
     r.landing = landing_notes(s)?;
     r.waiting = hive_runner::owner_wait::status_lines(s);
+    r.diverged = hive_runner::diverged_status_lines(s);
     Ok(r)
 }
 
@@ -1216,6 +1223,9 @@ impl StatusReport {
         }
         for line in &self.waiting {
             out.push_str(&format!("waiting    {line}\n"));
+        }
+        for line in &self.diverged {
+            out.push_str(&format!("diverged   {line}\n"));
         }
         out.push_str("settings   ");
         out.push_str(
@@ -1983,6 +1993,50 @@ mod tests {
             "{text}"
         );
         assert_eq!(report.waiting.len(), 1);
+    }
+
+    /// TASK-255: with a diverged default branch recorded for a project,
+    /// the status names how many of its finished jobs cannot be delivered.
+    #[test]
+    fn status_names_the_finished_jobs_a_diverged_main_holds() {
+        let (_dir, s) = temporary_store();
+        exec_sql(
+            &s,
+            "INSERT INTO projects (slug, name, path, added_at) VALUES ('proj', 'Proj', '/w/proj', '2026-09-06T00:00:00Z')",
+        );
+        for (id, branch) in [
+            ("job-a", "hive/w/job-a"),
+            ("job-b", "hive/w/job-b"),
+            ("job-c", ""),
+        ] {
+            exec_sql(
+                &s,
+                &format!(
+                    "INSERT INTO jobs (id, project, kind, title, source, status, branch, created_at) VALUES ('{id}', 'proj', 'task', 'Work', 'task:TASK-1', 'done', '{branch}', '2026-09-06T04:40:00Z')"
+                ),
+            );
+        }
+        let before = status(&s).unwrap();
+        assert!(before.diverged.is_empty());
+        assert!(!before.text().contains("diverged   "));
+        assert!(
+            !serde_json::to_string(&before)
+                .unwrap()
+                .contains("\"diverged\"")
+        );
+        exec_sql(
+            &s,
+            r#"INSERT INTO meta (key, value) VALUES ('land-diverged:proj', '{"from":"a","to":"b","asked":true,"head":"proj: main has diverged from origin/main (1 ahead, 6 behind) and was not moved","why":"w","how":"h","branch":"main","upstream":"origin/main"}')"#,
+        );
+        let report = status(&s).unwrap();
+        let text = report.text();
+        assert!(
+            text.contains(
+                "diverged   proj: 2 finished jobs cannot be delivered until main follows origin/main\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(report.diverged.len(), 1);
     }
 
     #[test]

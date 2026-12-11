@@ -585,6 +585,22 @@ changed:
   again, the daemon answers the question itself. A question or an answer
   the store would not take is posted on the next pass.
 
+Job branches cut from the old history meet the same rewrite. A finished
+job's branch that shares no commit with the upstream's default branch is
+not offered to the forge as it is, because GitHub refuses it ("has no
+history in common"). Delivery replays the job's own commits, from the
+point where the job forked, onto the upstream's tip, and the replayed
+branch opens its pull request as usual. When the commits do not apply
+there, delivery holds the job once, with the reason, and does not call the
+forge for it again on later passes. If the forge still gives that answer,
+it is the work's hold, not a forge fault, so it gets no growing retries.
+The sweep keeps a branch or worktree with no merge base, lists it as held
+with the reason, and reports no error for it. `hive status` adds a
+`diverged` line for each such project, for example "proj: 15 finished jobs
+cannot be delivered until main follows origin/main". The security planner
+queues no new job for alerts while a done branch for them still waits to
+be delivered.
+
 Following the upstream is what keeps Hive updating itself: the brain project
 (Hive on the machine that runs it) rebuilds and restarts the daemon when its
 local default branch moves ([Services and self-update](runner.md#services-and-self-update)), and
