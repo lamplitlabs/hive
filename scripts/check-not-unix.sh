@@ -35,7 +35,9 @@ hive-hooks hive-testutil"
 # sweep_stale DIR: removes the hive-not-unix.* directories under DIR that
 # are more than a day old: runs killed outright, before their trap could
 # remove the copy. A day keeps every run still going. The search starts at
-# DIR/ so a DIR that is a symlink (macOS /tmp) is followed. `--sweep [DIR]`
+# DIR/ so a DIR that is a symlink (macOS /tmp) is followed. Write
+# permission comes back (chmod -R u+w) before rm -rf, which cannot empty a
+# read-only folder inside the copy. `--sweep [DIR]`
 # runs it alone (DIR defaults to TMPDIR, else /tmp) and exits
 # (scripts/tests/verify-check-test.sh).
 sweep_stale() {
