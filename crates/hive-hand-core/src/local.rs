@@ -518,7 +518,10 @@ pub struct CloneCleanup {
 /// the clone and its temp dir are renamed into the trash in an instant (the
 /// low-priority remover deletes them later) and the run key is removed.
 pub fn cleanup_clone(c: &CloneCleanup, log: &RunLog) -> Vec<Leftover> {
-    crate::proc::sweep_job_dir(&c.clone_dir, &mut |line| log.add(line));
+    // What works in either folder ends before either is renamed: in the
+    // trash a process's working folder reads the trash path, and no sweep by
+    // the clone's or the TMPDIR's own path finds it again (TASK-253).
+    crate::proc::sweep_job_dirs(&[&c.clone_dir, &c.run_tmp_dir], &mut |line| log.add(line));
     let left = crate::tidy::clear_leftovers(&c.clone_dir);
     let home = Path::new(&c.home);
     let _ = crate::trash::discard_dir(home, Path::new(&c.clone_dir));
@@ -531,8 +534,9 @@ pub fn cleanup_clone(c: &CloneCleanup, log: &RunLog) -> Vec<Leftover> {
 /// Holds a run's clone for the run that carries on: only the strays go; the
 /// clone with the worker's edits and commits, its temp dir and the signing
 /// key its commits carry stay, since the next run must sign with that key.
-pub fn hold_clone(clone_dir: &str, log: &RunLog) {
-    crate::proc::sweep_job_dir(clone_dir, &mut |line| log.add(line));
+/// What still works in the clone or in the run's `TMPDIR` ends all the same.
+pub fn hold_clone(clone_dir: &str, run_tmp_dir: &str, log: &RunLog) {
+    crate::proc::sweep_job_dirs(&[clone_dir, run_tmp_dir], &mut |line| log.add(line));
 }
 
 #[cfg(test)]
@@ -754,7 +758,7 @@ mod tests {
         assert!(out.stdout.trim().ends_with("job-x"), "{}", out.stdout);
         assert_eq!(out.stderr.trim(), "err");
 
-        hold_clone(&clone_dir, &log);
+        hold_clone(&clone_dir, &format!("{clone_dir}.tmp"), &log);
         assert!(Path::new(&clone_dir).exists());
         let left = cleanup_clone(
             &CloneCleanup {
@@ -769,6 +773,77 @@ mod tests {
         assert!(!Path::new(&clone_dir).exists());
         assert!(!Path::new(&format!("{clone_dir}.tmp")).exists());
         assert!(!key.exists());
+    }
+
+    /// TASK-253: a worker's dev server started in `$TMPDIR/before/web/hub`
+    /// (its own process group, outside the clone) outlived its run by two
+    /// weeks, because the run's end swept the clone only and then renamed
+    /// the TMPDIR into the trash. The run's end now ends it first, and a
+    /// process outside both folders lives on.
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_ends_what_the_run_left_working_in_its_tmpdir() {
+        let _serial = serial();
+        let home = tempfile::tempdir().unwrap();
+        let work = home.path().join("work");
+        let clone_dir = work.join("job-1");
+        let tmp_dir = work.join("job-1.tmp");
+        let server_dir = tmp_dir.join("before/web/hub");
+        std::fs::create_dir_all(clone_dir.join("src")).unwrap();
+        std::fs::create_dir_all(&server_dir).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let spawn = |dir: &Path| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c")
+                .arg("exec sleep 300")
+                .current_dir(dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            crate::proc::own_process_group(&mut cmd);
+            cmd.spawn().unwrap()
+        };
+        let mut server = spawn(&server_dir);
+        let mut bystander = spawn(other.path());
+        let server_pid = server.id() as i32;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !crate::proc::processes_under(&tmp_dir)
+            .iter()
+            .any(|p| p.pid == server_pid)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server never showed under the run's TMPDIR"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let log = RunLog::default();
+        let left = cleanup_clone(
+            &CloneCleanup {
+                home: home.path().display().to_string(),
+                clone_dir: clone_dir.display().to_string(),
+                run_tmp_dir: tmp_dir.display().to_string(),
+                key: home.path().join("run.key").display().to_string(),
+            },
+            &log,
+        );
+        assert!(left.is_empty());
+        assert!(!clone_dir.exists() && !tmp_dir.exists());
+        let status = server.wait().unwrap();
+        assert!(!status.success(), "the server ended on its own: {status:?}");
+        let text = log.text();
+        assert!(
+            text.contains("killed 1 straggler process(es) under ")
+                && text.contains(&format!("pid {server_pid}")),
+            "{text}"
+        );
+        assert!(
+            bystander.try_wait().unwrap().is_none(),
+            "a process outside the run's folders died"
+        );
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+        crate::trash::empty_trash(home.path());
     }
 
     #[test]

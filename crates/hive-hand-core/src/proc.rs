@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 /// outside `dir`, and refuses directories too broad to be a job directory.
 pub use crate::procs::{
     DEFAULT_KILL_GRACE, KilledProc, ProcInfo, ProcessGroup, describe_killed, kill_tree_under,
-    kill_tree_under_with_grace, own_process_group, processes_under, sweepable_dir,
+    kill_tree_under_with_grace, kill_trees_under, kill_trees_under_with_grace, own_process_group,
+    processes_under, sweepable_dir,
 };
 
 /// How long the output readers may lag once every process we know of is dead.
@@ -441,11 +442,23 @@ pub fn kill_group_after(pid: i32, grace: Duration) {
 /// Kills what still works under a job directory and writes one log line per
 /// process; for the moment right before the directory is removed.
 pub fn sweep_job_dir(dir: &str, log: &mut dyn FnMut(String)) -> Vec<KilledProc> {
-    let killed = kill_tree_under(Path::new(dir));
+    sweep_job_dirs(&[dir], log)
+}
+
+/// [`sweep_job_dir`] for every folder of a run at once - its clone and its
+/// own `TMPDIR` - before any of them is renamed into the trash: a dev server
+/// a worker started in `$TMPDIR/before/web/hub` works under no clone, and
+/// once its folder is renamed no sweep by the old path finds it any more.
+/// Empty folder names are skipped; one log line names every folder swept.
+pub fn sweep_job_dirs(dirs: &[&str], log: &mut dyn FnMut(String)) -> Vec<KilledProc> {
+    let dirs: Vec<&str> = dirs.iter().copied().filter(|d| !d.is_empty()).collect();
+    let paths: Vec<&Path> = dirs.iter().map(Path::new).collect();
+    let killed = kill_trees_under(&paths);
     if !killed.is_empty() {
         log(format!(
-            "killed {} straggler process(es) under {dir}: {}",
+            "killed {} straggler process(es) under {}: {}",
             killed.len(),
+            dirs.join(" and "),
             describe_killed(&killed)
         ));
     }

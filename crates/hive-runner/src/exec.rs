@@ -644,7 +644,7 @@ impl Executor for LocalExec {
         self.resume_base = Some(base.to_string());
     }
     fn hold(&self) -> Vec<crate::tidy::Leftover> {
-        hive_hand_core::local::hold_clone(&self.clone_dir, &self.log);
+        hive_hand_core::local::hold_clone(&self.clone_dir, &self.run_tmp_dir(), &self.log);
         Vec::new()
     }
 }

@@ -132,6 +132,8 @@ fn spawn_trash_worker() {
 pub struct TrashReport {
     pub entries: usize,
     pub errors: Vec<String>,
+    /// The processes ended first because they still worked in the trash.
+    pub killed: Vec<crate::procs::KilledProc>,
 }
 
 /// Deletes every entry of the trash, one at a time, each through
@@ -144,6 +146,10 @@ pub fn empty_trash(home: &Path) -> TrashReport {
     let Ok(entries) = std::fs::read_dir(&trash) else {
         return report;
     };
+    // Whatever still works in a discarded folder (a server its run left in
+    // the run's TMPDIR) ends before the folder goes: once deleted, its
+    // working folder still reads the trash path and nothing else finds it.
+    report.killed = crate::procs::kill_tree_under(&trash);
     for entry in entries.flatten() {
         let path = entry.path();
         if !path_is_under(&path, &trash) || path == trash {

@@ -417,6 +417,20 @@ fn under_any(path: &Path, dirs: &[PathBuf]) -> bool {
     dirs.iter().any(|d| path.starts_with(d))
 }
 
+/// 1Password's CLI helper (`op daemon`) is spared by every sweep. A worker
+/// that runs `op` starts it when none is running, and it inherits that
+/// command's working folder, a job's clone or scratch folder; yet it is one
+/// helper per user that every `op` on the machine shares, the owner's own
+/// included. Ending it signs the owner's 1Password CLI out and puts the
+/// unlock prompt on their screen at the next `op`, while it holds no port,
+/// no file watch and no notable memory. So it is the owner's program, not
+/// the job's work: a process named `op` is spared unless its executable
+/// itself lies under the swept folder (a binary the job built).
+fn spared_helper(p: &ProcInfo, dirs: &[PathBuf]) -> bool {
+    let op = p.name == "op" || p.exe.file_name().is_some_and(|n| n == "op");
+    op && !under_any(&p.exe, dirs)
+}
+
 /// The processes whose working directory or executable lives under `dir`,
 /// never including the calling process or its parent.
 pub fn processes_under(dir: &Path) -> Vec<ProcInfo> {
@@ -430,18 +444,47 @@ pub fn processes_under(dir: &Path) -> Vec<ProcInfo> {
 /// [`list_processes`], so what it decides about those processes (their
 /// parents) and what is found under `dir` come from one snapshot.
 pub fn processes_under_in(dir: &Path, listing: &[ProcInfo]) -> Vec<ProcInfo> {
-    if !sweepable_dir(dir) {
+    processes_under_any_in(&[dir], listing)
+}
+
+/// [`processes_under_in`] for several folders at once (a run's clone and its
+/// `TMPDIR`): each process once, however many of them it works under. A
+/// folder too broad to sweep ([`sweepable_dir`]) is left out.
+pub fn processes_under_any_in(dirs: &[&Path], listing: &[ProcInfo]) -> Vec<ProcInfo> {
+    let dirs: Vec<PathBuf> = dirs
+        .iter()
+        .filter(|d| sweepable_dir(d))
+        .flat_map(|d| dir_variants(d))
+        .collect();
+    if dirs.is_empty() {
         return Vec::new();
     }
-    let dirs = dir_variants(dir);
     let me = std::process::id() as i32;
     let parent = sys::parent_pid();
     listing
         .iter()
         .filter(|p| p.pid > 1 && p.pid != me && p.pid != parent)
         .filter(|p| under_any(&p.cwd, &dirs) || under_any(&p.exe, &dirs))
+        .filter(|p| !spared_helper(p, &dirs))
         .cloned()
         .collect()
+}
+
+/// Kills every process still working under any of `dirs`, from one listing
+/// and with one grace period for them all: what a finished run calls for its
+/// clone and its `TMPDIR` together, right before both folders go, so a
+/// server started in the scratch folder dies with the run instead of living
+/// on in the trash. Folders too broad to sweep are skipped.
+pub fn kill_trees_under(dirs: &[&Path]) -> Vec<KilledProc> {
+    kill_trees_under_with_grace(dirs, DEFAULT_KILL_GRACE)
+}
+
+/// [`kill_trees_under`] with an explicit SIGTERM grace.
+pub fn kill_trees_under_with_grace(dirs: &[&Path], grace: Duration) -> Vec<KilledProc> {
+    if !dirs.iter().any(|d| sweepable_dir(d)) {
+        return Vec::new();
+    }
+    terminate_found(processes_under_any_in(dirs, &list_processes()), grace)
 }
 
 /// Kills every process still working under `dir` (by working directory or
@@ -486,6 +529,12 @@ pub fn kill_tree_under_sparing_in(
         .into_iter()
         .filter(|p| !spare(p))
         .collect();
+    terminate_found(found, grace)
+}
+
+/// SIGTERM for every process `found`, `grace` for them to go, SIGKILL for
+/// the rest and a short wait for it to take.
+fn terminate_found(found: Vec<ProcInfo>, grace: Duration) -> Vec<KilledProc> {
     if found.is_empty() {
         return Vec::new();
     }
@@ -1007,6 +1056,79 @@ mod tests {
         }
         assert!(sweepable_dir(Path::new("/Users/me/.hive/work/job-1")));
         assert!(sweepable_dir(Path::new("/var/folders/ab/T/hive-x/clone")));
+    }
+
+    /// 1Password's shared `op daemon` keeps whatever working folder the
+    /// first `op` gave it; a sweep of that folder spares it, while every
+    /// other process there - and an `op` the job built itself - is found.
+    /// Several folders are swept as one, each process named once.
+    #[test]
+    fn sweeps_spare_the_shared_op_helper_and_take_several_folders_at_once() {
+        let proc_at = |pid: i32, name: &str, cwd: &str, exe: &str| ProcInfo {
+            pid,
+            ppid: 1,
+            pgid: pid,
+            name: name.into(),
+            cwd: PathBuf::from(cwd),
+            exe: PathBuf::from(exe),
+        };
+        let listing = vec![
+            proc_at(
+                900_001,
+                "op",
+                "/Users/me/.hive/work/job-1.tmp",
+                "/opt/homebrew/bin/op",
+            ),
+            proc_at(
+                900_002,
+                "node",
+                "/Users/me/.hive/work/job-1.tmp/before/web/hub",
+                "/usr/local/bin/node",
+            ),
+            proc_at(
+                900_003,
+                "op",
+                "/Users/me/.hive/work/job-1",
+                "/Users/me/.hive/work/job-1/target/op",
+            ),
+            proc_at(
+                900_004,
+                "sh",
+                "/Users/me/.hive/work/job-1/src",
+                "/Users/me/.hive/work/job-1.tmp/sh",
+            ),
+            proc_at(
+                900_005,
+                "node",
+                "/Users/me/elsewhere",
+                "/usr/local/bin/node",
+            ),
+        ];
+        let clone = Path::new("/Users/me/.hive/work/job-1");
+        let tmp = Path::new("/Users/me/.hive/work/job-1.tmp");
+        let pids = |found: Vec<ProcInfo>| found.iter().map(|p| p.pid).collect::<Vec<_>>();
+        assert_eq!(
+            pids(processes_under_any_in(&[clone, tmp], &listing)),
+            vec![900_002, 900_003, 900_004]
+        );
+        assert_eq!(
+            pids(processes_under_in(tmp, &listing)),
+            vec![900_002, 900_004]
+        );
+        assert_eq!(
+            pids(processes_under_in(clone, &listing)),
+            vec![900_003, 900_004]
+        );
+        // A folder too broad is left out; the others are still swept.
+        assert_eq!(
+            pids(processes_under_any_in(
+                &[Path::new("/Users"), tmp],
+                &listing
+            )),
+            vec![900_002, 900_004]
+        );
+        assert!(processes_under_any_in(&[Path::new("/")], &listing).is_empty());
+        assert!(kill_trees_under(&[Path::new("/"), Path::new("relative")]).is_empty());
     }
 
     #[test]
