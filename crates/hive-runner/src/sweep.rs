@@ -1002,7 +1002,7 @@ impl Sweeper {
         for proj in self.projects.clone() {
             let slug = proj.str("slug");
             let verify = proj.str("verify_cmd");
-            let Some(target) = cargo_target_dir_from_verify(&verify) else {
+            let Some(target) = project_cargo_target_dir(&verify) else {
                 continue;
             };
             let project_path = PathBuf::from(proj.str("path"));
@@ -1959,7 +1959,7 @@ impl Sweeper {
             let slug = p.str("slug");
             known.insert(crate::buildcache::lane_slug(&slug), slug.clone());
             known.insert(slug.clone(), slug);
-            if let Some(target) = cargo_target_dir_from_verify(&p.str("verify_cmd")) {
+            if let Some(target) = project_cargo_target_dir(&p.str("verify_cmd")) {
                 named.push(canonical_or_self(Path::new(&target)));
             }
         }
@@ -3178,6 +3178,28 @@ fn count_files_under(dir: &Path) -> usize {
 }
 
 pub(crate) fn cargo_target_dir_from_verify(cmd: &str) -> Option<String> {
+    cargo_target_dir_with(cmd, &|name| std::env::var(name).ok())
+}
+
+/// The Cargo target a project's verify command builds into as the daemon's
+/// own check and landing run it: a `${CARGO_TARGET_DIR:-default}` reads as
+/// its default whatever the calling process carries. The sweep and the
+/// reclaim ladder decide by it which cache is the project's own (pruned
+/// under its verify lock, never dropped whole) and which is a side cache;
+/// read from the caller's environment, `hive sweep --reclaim` typed in a
+/// session shell - whose CARGO_TARGET_DIR names its own chat lane - took the
+/// landing cache for a side cache and removed it whole, 2.5 GB, minutes
+/// after the daemon's ladder had kept it (2026-12-11). The command and the
+/// daemon now see the same caches from any shell.
+pub(crate) fn project_cargo_target_dir(cmd: &str) -> Option<String> {
+    cargo_target_dir_with(cmd, &|name| {
+        (name != "CARGO_TARGET_DIR")
+            .then(|| std::env::var(name).ok())
+            .flatten()
+    })
+}
+
+fn cargo_target_dir_with(cmd: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let needle = "CARGO_TARGET_DIR=";
     let mut rest = cmd;
     loop {
@@ -3203,7 +3225,7 @@ pub(crate) fn cargo_target_dir_from_verify(cmd: &str) -> Option<String> {
                 .find(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
                 .unwrap_or(value.len());
             value = &value[..end];
-            if let Some(expanded) = expand_default_parameter(value) {
+            if let Some(expanded) = expand_default_parameter(value, lookup) {
                 return nonempty(expand_home(&expanded));
             }
             if !value.is_empty() {
@@ -3241,7 +3263,10 @@ fn path_is_under(path: &Path, base: &Path) -> bool {
 /// would, the variable when it is set and non-empty (`:-`) or set at all
 /// (`-`), the default otherwise. Any other `${...}` shape stays unresolved
 /// and is reported as-is, which the absolute-path gate then refuses.
-fn expand_default_parameter(value: &str) -> Option<String> {
+fn expand_default_parameter(
+    value: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     let inner = value.strip_prefix("${")?.strip_suffix('}')?;
     let (name, default, empty_counts_as_unset) = match inner.split_once(":-") {
         Some((n, d)) => (n, d, true),
@@ -3253,8 +3278,8 @@ fn expand_default_parameter(value: &str) -> Option<String> {
     if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) {
         return None;
     }
-    match std::env::var(name) {
-        Ok(v) if !(empty_counts_as_unset && v.is_empty()) => Some(v),
+    match lookup(name) {
+        Some(v) if !(empty_counts_as_unset && v.is_empty()) => Some(v),
         _ => Some(default.to_string()),
     }
 }
@@ -5752,6 +5777,69 @@ mod tests {
         assert_eq!(
             held_why(&rep.held, &young),
             "no active project of that name; removed 1h after its last build"
+        );
+    }
+
+    /// `hive sweep --reclaim` typed in a session shell, whose CARGO_TARGET_DIR
+    /// names its own chat lane, must see the project's landing cache as the
+    /// daemon does: the cache `${CARGO_TARGET_DIR:-...}` defaults to is the
+    /// project's own, pruned under its lock, never removed whole as a side
+    /// cache (2026-12-11, 2.5 GB). The same dry run lists the same cache
+    /// removals with the variable set as without it (TASK-252).
+    #[test]
+    fn reclaim_lists_the_same_cache_removals_whatever_cargo_target_dir_the_shell_has() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let _temp = crate::reclaim::swap_temp_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        set_setting(&s, "daemon.min_free_mb", "0");
+        new_bare_repo(&s);
+        let land = side_cache(&s, "land", "proj");
+        let root = tempfile::tempdir().unwrap();
+        built_cache(&land, "debug", root.path(), 10 * HOUR);
+        // A cache no verify command names, idle as long: a side cache.
+        let measure = side_cache(&s, "measure", "proj");
+        built_cache(&measure, "debug", root.path(), 10 * HOUR);
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE projects SET verify_cmd = ? WHERE slug = 'proj'",
+                params![format!(
+                    "env CARGO_TARGET_DIR=${{CARGO_TARGET_DIR:-{}}} CARGO_INCREMENTAL=0 sh scripts/verify-check.sh",
+                    land.display()
+                )],
+            )
+            .unwrap();
+        let caches = |out: &str| -> Vec<String> {
+            out.lines()
+                .filter(|l| l.contains("would sweep cache"))
+                .map(|l| l.split(" (").next().unwrap_or(l).to_string())
+                .collect()
+        };
+        let bare = {
+            let _unset = hive_testutil::unsetenv("CARGO_TARGET_DIR");
+            crate::test_helpers_provider::invoke_ok(&s, "sweep", "", &["--reclaim", "--dry-run"])
+        };
+        let lane = empty.path().join("chat-lane");
+        let in_session = {
+            let _set = hive_testutil::setenv("CARGO_TARGET_DIR", &lane);
+            crate::test_helpers_provider::invoke_ok(&s, "sweep", "", &["--reclaim", "--dry-run"])
+        };
+        assert_eq!(
+            caches(&bare),
+            caches(&in_session),
+            "{bare}\n---\n{in_session}"
+        );
+        assert_eq!(
+            caches(&bare),
+            vec![format!("reclaim: would sweep cache {}", measure.display())],
+            "{bare}"
+        );
+        assert!(
+            land.exists() && measure.exists(),
+            "a dry run removes nothing"
         );
     }
 

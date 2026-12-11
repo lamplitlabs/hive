@@ -1254,10 +1254,29 @@ idle for an hour instead of `daemon.build_cache_keep_days`, and the store gives 
 free pages back past 64 MB instead of `daemon.vacuum_free_mb`; the things the
 sweep never touches stay untouched under pressure too. A floor still not clear
 after both rungs is reported with the five largest entries under the temp roots
-and `~/.hive`, so the owner knows what to look at. Each pass that removed or
+and `~/.hive`, so the owner knows what to look at. Hive's cargo caches and its
+work folder (`~/.hive/work/chat`, the sessions' folders, and the rest of
+`~/.hive/work`) are measured whole, not to the walk cap that reads any other
+entry, and a capped entry is measured whole before it is ranked; a cache
+reached under two names (a verify command naming `~/.pulse/...` where
+`~/.pulse` links to `~/.hive`) is listed and summed once. Before any folder,
+the ladder reads the operating system's swap: when its files sit on the work
+disk (macOS: `sysctl vm.swapusage` and the VM volume in the same APFS
+container; Linux: swap files in `/proc/swaps` on the same filesystem) and
+hold at least a gigabyte and half the floor, the note, the idle hold line
+and the `disk` line of `hive status` say so first, with the program holding
+the most memory by its footprint (`top`'s `MEM`, not RSS) - "44.0 GB of swap
+files are on this disk; fseventsd holds 43.0 GB of memory; restarting it, or
+the Mac, gives the space back". Hive reports that program; it never stops it.
+On 2026-12-11 forty jobs waited a day under a 10 GB floor for exactly that
+reason while the ladder freed under a megabyte a pass. Each pass that removed or
 listed something writes one `daemon.reclaim` event, and the disk-floor finding
 carries the last pass: what it freed, over which rungs, and what is left.
-`hive sweep --reclaim [--dry-run]` climbs every rung by hand, floor or not.
+`hive sweep --reclaim [--dry-run]` climbs every rung by hand, floor or not, and
+decides which cache is a project's own as the daemon does: a verify command's
+`${CARGO_TARGET_DIR:-<default>}` reads as its default whatever
+`CARGO_TARGET_DIR` the calling shell carries, so the command run in a session
+shell never removes a landing cache whole that the daemon's ladder keeps.
 
 The leak itself is closed at the source: a local run's worker, its pre-commit
 hook and its run-end check get `TMPDIR` set to `<clone>.tmp` beside the clone
