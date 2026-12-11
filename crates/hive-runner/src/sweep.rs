@@ -2892,9 +2892,16 @@ impl Sweeper {
                 .trim()
                 .to_string();
                 if base.is_empty() {
-                    self.failed(
-                        format!("cannot find where {path} left {def} in {root}; worktree kept"),
-                        vec![],
+                    // No merge base: the default branch's history was
+                    // rewritten (squashed to a new root) after the branch
+                    // forked. Nothing says which commits are its own, so
+                    // no patch can be cut; it is kept, and said as held
+                    // with the reason, not as an error every pass.
+                    self.held(
+                        "worktree".into(),
+                        path,
+                        project,
+                        format!("{} shares no history with {def} (its history was rewritten after the branch forked), so its own commits cannot be told apart for a patch; kept", if wt.branch.is_empty() { "its detached HEAD".to_string() } else { format!("branch {}", wt.branch) }),
                     );
                     return;
                 }
@@ -3090,9 +3097,13 @@ impl Sweeper {
             .trim()
             .to_string();
             if base.is_empty() {
-                self.failed(
-                    format!("cannot find where {branch} left {def} in {root}; branch kept"),
-                    vec![],
+                // As for a worktree: a branch from before a rewrite of the
+                // default branch's history is held with the reason.
+                self.held(
+                    "branch".into(),
+                    branch,
+                    slug,
+                    format!("{why}, but it shares no history with {def} (its history was rewritten after the branch forked), so its own commits cannot be told apart for a patch; kept"),
                 );
                 return;
             }
@@ -7245,6 +7256,65 @@ mod tests {
         assert!(got.is_empty(), "removed = {got:?}");
         let why = held_why_text(&rep.held, &format!("hive/w/{orphan}"));
         assert!(why.contains("removed after 7d"), "why = {why:?}");
+    }
+    /// TASK-255: a branch left from before the default branch was squashed
+    /// to a new root has no merge base with it. The sweep keeps it and
+    /// lists it as held with that reason - not an error on every pass, as
+    /// it was ("cannot find where <branch> left main"; 7 a pass on one
+    /// project) - and saves no patch it could not cut.
+    #[test]
+    fn sweep_holds_a_branch_without_a_merge_base_and_reports_no_error() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let (_, root) = new_bare_repo(&s);
+        let orphan = sweep_job(&s, "failed", "");
+        let branch = format!("hive/w/{orphan}");
+        run(&root, &["git", "checkout", "-q", "-b", &branch, "main"]);
+        mkdir_file(Path::new(&root).join("old.txt"), "work before the squash");
+        run(&root, &["git", "add", "-A"]);
+        run(
+            &root,
+            &["git", "commit", "-q", "-m", "work before the squash"],
+        );
+        run(&root, &["git", "checkout", "-q", "main"]);
+        // main squashed to a new root commit.
+        let tree = run(&root, &["git", "write-tree"]).trim().to_string();
+        let squashed = run(&root, &["git", "commit-tree", &tree, "-m", "Squash"])
+            .trim()
+            .to_string();
+        run(&root, &["git", "reset", "-q", "--hard", &squashed]);
+
+        for _ in 0..2 {
+            let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+            assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+            assert!(swept_paths(&rep.removed, "branch").is_empty());
+            let why = held_why_text(&rep.held, &branch);
+            assert!(
+                why.starts_with("no job will land it")
+                    && why.contains("shares no history with main (its history was rewritten after the branch forked)")
+                    && why.ends_with("kept"),
+                "why = {why:?}"
+            );
+        }
+        assert!(
+            run(
+                &root,
+                &[
+                    "git",
+                    "for-each-ref",
+                    "--format=%(refname:short)",
+                    "refs/heads/"
+                ]
+            )
+            .contains(&format!("{branch}\n")),
+            "the branch is kept"
+        );
+        assert!(
+            !Path::new(&s.home)
+                .join("patches/proj")
+                .join(format!("hive__w__{orphan}.patch"))
+                .exists()
+        );
     }
     #[cfg(unix)]
     #[test]

@@ -1755,8 +1755,8 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             lines.push(format!("job pr {slug} {id}: {note}; {said}"));
             continue;
         }
-        let Ok(conn) = s.conn() else { break };
-        let (key, sha, top) = job_key(&conn, &root, &def, &slug, rj);
+        let Ok(mut conn) = s.conn() else { break };
+        let (mut key, mut sha, mut top) = job_key(&conn, &root, &def, &slug, rj);
         let next = match next_for(&conn, &root, &slug, "job", &id, &sha, &key, now) {
             Ok(Next::Nothing) => continue,
             Ok(next) => next,
@@ -1767,6 +1767,28 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                 continue;
             }
         };
+        // A branch cut from a history the upstream rewrote is replayed onto
+        // the upstream before the forge is asked, or held once for why it
+        // cannot be: the hold is keyed on the branch as it stands, so the
+        // next pass finds it standing and asks nobody.
+        let mut replayed = None;
+        if rj.fix_of.is_none() && matches!(next, Next::Open) {
+            drop(conn);
+            match replay_rewritten_job(s, &root, &def, &up, &id, &branch) {
+                Ok(None) => {}
+                Ok(Some((_, note))) => replayed = Some(note),
+                Err(note) => {
+                    hold(s, now, &slug, json!({"job": id, "work": key}), &note);
+                    lines.push(format!("job pr {slug} {id}: held: {note}"));
+                    continue;
+                }
+            }
+            let Ok(again) = s.conn() else { break };
+            if replayed.is_some() {
+                (key, sha, top) = job_key(&again, &root, &def, &slug, rj);
+            }
+            conn = again;
+        }
         // A try again of a job whose commits another job carries on a pull
         // request still open or merged: held for that, under the branch and
         // commit alone, which stands whatever pull request the work would
@@ -1822,7 +1844,12 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                     }
                     opened += 1;
                 }
-                deliver_job(s, project, &up, job, &sha, next, top.as_ref(), now).map(|d| d.line)
+                deliver_job(s, project, &up, job, &sha, next, top.as_ref(), now).map(|d| {
+                    match &replayed {
+                        Some(note) => format!("{} ({note})", d.line),
+                        None => d.line,
+                    }
+                })
             }
         };
         match res {
@@ -2608,16 +2635,24 @@ fn deliver_work(
         pushed: Some(work.sha.clone()),
     };
     let from = {
-        let base = crate::util::git_timeout(
-            &root,
-            Duration::from_secs(20),
-            &["merge-base", &work.base.rev(&def), &work.sha],
-        );
-        if base.ok() && !base.stdout.trim().is_empty() {
-            base.stdout.trim().to_string()
-        } else {
-            rev(&root, &format!("refs/heads/{def}"))
-        }
+        let merge_base = |with: &str| {
+            let base = crate::util::git_timeout(
+                &root,
+                Duration::from_secs(20),
+                &["merge-base", with, &work.sha],
+            );
+            (base.ok() && !base.stdout.trim().is_empty()).then(|| base.stdout.trim().to_string())
+        };
+        // A local default branch still on a history the upstream rewrote
+        // shares nothing with work replayed onto the upstream: that work
+        // starts from the upstream's tip.
+        merge_base(&work.base.rev(&def))
+            .or_else(|| {
+                (!work.base.stacked())
+                    .then(|| merge_base(&up.upstream_ref))
+                    .flatten()
+            })
+            .unwrap_or_else(|| rev(&root, &format!("refs/heads/{def}")))
     };
     let commits = crate::util::git_timeout(
         &root,
@@ -4594,6 +4629,36 @@ fn replay_unrelated_job_branch(
     if fork.is_empty() || worktree_branches(root).iter().any(|b| b == branch) {
         return Ok(None);
     }
+    let short = crate::recipe::short(&fork, 12);
+    let (tip, count) = replay_branch_onto(root, branch, &fork, &def_ref, def).map_err(|why| {
+        format!(
+            "{branch} shares no history with {def}; replaying job {job}'s commits from its run base {short} failed: {why}"
+        )
+    })?;
+    Ok(Some((
+        tip,
+        format!(
+            "{count} {} replayed from its run base {short} ({def} shares no history with it)",
+            crate::util::plural(count as i32, "commit")
+        ),
+    )))
+}
+
+/// Copies the commits of local `branch` after `fork` onto `onto` (a ref or
+/// a sha; `onto_name` says it in a note) in a scratch worktree under the
+/// checkout's git dir, and moves the branch to the copy, leased on the tip
+/// it had. Returns the new tip and how many commits were copied, or why
+/// not: the copy conflicted (`land::replay_from_fork`), or git could not
+/// make the worktree or move the branch. Nothing moves on an error.
+fn replay_branch_onto(
+    root: &str,
+    branch: &str,
+    fork: &str,
+    onto: &str,
+    onto_name: &str,
+) -> Result<(String, usize), String> {
+    let git = |args: &[&str]| crate::util::git_timeout(root, Duration::from_secs(60), args);
+    let branch_ref = format!("refs/heads/{branch}");
     let old = rev(root, &branch_ref);
     let git_dir = git(&["rev-parse", "--absolute-git-dir"])
         .stdout
@@ -4605,35 +4670,141 @@ fn replay_unrelated_job_branch(
     let wt_path = format!("{git_dir}/hive-replay/{}", branch.replace('/', "_"));
     let _ = git(&["worktree", "remove", "--force", &wt_path]);
     let _ = std::fs::remove_dir_all(&wt_path);
-    let add = git(&["worktree", "add", "--detach", &wt_path, &def_ref]);
+    let add = git(&["worktree", "add", "--detach", &wt_path, onto]);
     if !add.ok() {
         return Err(format!(
             "worktree add failed: {}",
             crate::run::squeeze(&add.stderr, 200)
         ));
     }
-    let copied = crate::land::replay_from_fork(&wt_path, &fork, &branch_ref);
+    let copied = crate::land::replay_from_fork(&wt_path, fork, &branch_ref);
     let _ = git(&["worktree", "remove", "--force", &wt_path]);
-    let short = crate::recipe::short(&fork, 12);
-    let (tip, count) = copied.map_err(|why| {
-        format!(
-            "{branch} shares no history with {def}; replaying job {job}'s commits from its run base {short} failed: {why}"
-        )
-    })?;
+    let _ = git(&["worktree", "prune"]);
+    let (tip, count) = copied?;
     let moved = git(&["update-ref", &branch_ref, &tip, &old]);
     if !moved.ok() {
         return Err(format!(
-            "{branch} could not be moved onto its replay on {def}: {}",
+            "{branch} could not be moved onto its replay on {onto_name}: {}",
             crate::run::squeeze(&moved.stderr, 200)
         ));
     }
+    Ok((tip, count))
+}
+
+/// A done job's branch that shares no commit with the upstream's default
+/// branch, which happens after a history rewrite: the upstream was squashed
+/// to a new root after the job's clone was cut (and Hive moved the local
+/// branch after it, keeping the old tip under `refs/hive/backup/<def>/`),
+/// or the local default branch still stands on the old history and the job
+/// was cut from it. The forge refuses such a pull request ("has no history
+/// in common"), and asking it again every pass changes nothing: on
+/// 2026-12-11 one project had 15 finished jobs and 274 such tries.
+///
+/// So before the forge is asked, the job's own commits - those after the
+/// commit it forked from (`rewrite_fork`) - are copied onto the upstream's
+/// tip as last fetched, as `propose_branch` and `land_branch` do, and the
+/// branch is moved to the copy. Ok(None) when there is nothing to do: the
+/// branch shares history with the upstream, or the upstream's tip is not
+/// known here (no fetch yet). Ok(Some((tip, note))) once replayed. Err with
+/// the note to hold the job with when it cannot be: no fork is known, a
+/// worktree has the branch checked out, or the commits do not apply. That
+/// note does not open like a failure on the way to the forge
+/// (`forge_fault`), so the hold stands until the branch changes.
+fn replay_rewritten_job(
+    s: &hive_store::Store,
+    root: &str,
+    def: &str,
+    up: &Upstream,
+    job: &str,
+    branch: &str,
+) -> Result<Option<(String, String)>, String> {
+    let branch_ref = format!("refs/heads/{branch}");
+    if rev(root, &up.upstream_ref).is_empty() || rev(root, &branch_ref).is_empty() {
+        return Ok(None);
+    }
+    let shared = crate::util::git_timeout(
+        root,
+        Duration::from_secs(60),
+        &["merge-base", &up.upstream_ref, &branch_ref],
+    );
+    // Exit 1 with nothing said is git's "no common ancestor"; any other
+    // failure (a timeout, a missing object) says nothing and leaves the
+    // branch to the delivery as before.
+    if !shared.stdout.trim().is_empty() || shared.err.is_some() || shared.code != 1 {
+        return Ok(None);
+    }
+    let name = up.name();
+    let cannot = "so it cannot be delivered as it stands; its commits stay on the branch";
+    let fork = rewrite_fork(s, root, def, job, &branch_ref);
+    if fork.is_empty() {
+        return Err(format!(
+            "{branch} shares no history with {name} (its history was rewritten after the job began) and the commit it forked from is not known - no run base, no tip under refs/hive/backup/{def}/, no {def} of the old history - {cannot}"
+        ));
+    }
+    if worktree_branches(root).iter().any(|b| b == branch) {
+        return Err(format!(
+            "{branch} shares no history with {name} (its history was rewritten after the job began) and a worktree has it checked out, so its commits are not replayed onto {name}; {cannot}"
+        ));
+    }
+    let short = crate::recipe::short(&fork, 12);
+    let (tip, count) = replay_branch_onto(root, branch, &fork, &up.upstream_ref, &name)
+        .map_err(|why| {
+            format!(
+                "{branch} shares no history with {name} (its history was rewritten after the job began); replaying its commits since {short} onto {name} failed: {why}; {cannot}"
+            )
+        })?;
     Ok(Some((
         tip,
         format!(
-            "{count} {} replayed from its run base {short} ({def} shares no history with it)",
+            "{count} {} replayed from {short} onto {name}, which shares no history with the branch as the job left it",
             crate::util::plural(count as i32, "commit")
         ),
     )))
+}
+
+/// The commit a job's branch forked from before the default branch's
+/// history was rewritten: the job's run base while that is an ancestor of
+/// the branch (`experiment::run_base_fork`), else where the branch meets
+/// an old tip Hive kept when it realigned the branch
+/// (`refs/hive/backup/<def>/<stamp>`, newest first), else where it meets
+/// the local default branch (one that still stands on the old history).
+/// Empty when none is known.
+fn rewrite_fork(
+    s: &hive_store::Store,
+    root: &str,
+    def: &str,
+    job: &str,
+    branch_ref: &str,
+) -> String {
+    let run_base =
+        crate::experiment::run_base(s, &crate::experiment::last_run_id(s, job.to_string()));
+    let fork = crate::experiment::run_base_fork(root, branch_ref, &run_base);
+    if !fork.is_empty() {
+        return fork;
+    }
+    let git = |args: &[&str]| crate::util::git_timeout(root, Duration::from_secs(30), args);
+    let mut tips: Vec<String> = git(&[
+        "for-each-ref",
+        "--sort=-refname",
+        "--format=%(refname)",
+        &format!("refs/hive/backup/{def}/"),
+    ])
+    .stdout
+    .lines()
+    .map(str::trim)
+    .filter(|l| !l.is_empty())
+    .map(str::to_string)
+    .collect();
+    tips.push(format!("refs/heads/{def}"));
+    tips.iter()
+        .map(|tip| {
+            git(&["merge-base", tip, branch_ref])
+                .stdout
+                .trim()
+                .to_string()
+        })
+        .find(|base| !base.is_empty())
+        .unwrap_or_default()
 }
 
 /// A kept experiment's branch as a pull request, from the experiment lane:
@@ -9420,6 +9591,159 @@ mod tests {
         assert!(gh.calls().is_empty());
         assert!(tend_proj(&s, &proj, TEST_NOW).is_empty(), "not retried");
         assert_eq!(events(&s, "land.pr-held"), 1);
+    }
+
+    /// The upstream's main squashed to a new root commit holding `files`
+    /// (name, content) beside what main holds: pushed with force, so the
+    /// tracking ref follows. Returns the new root.
+    fn squash_upstream(repo: &str, files: &[(&str, &str)]) -> String {
+        let was = ref_of(repo, "refs/heads/main");
+        run(repo, &["git", "checkout", "-q", "--detach", "main"]);
+        for (name, text) in files {
+            std::fs::write(std::path::Path::new(repo).join(name), text).unwrap();
+            run(repo, &["git", "add", name]);
+        }
+        let tree = run(repo, &["git", "write-tree"]).trim().to_string();
+        let squashed = run(repo, &["git", "commit-tree", &tree, "-m", "Squash"])
+            .trim()
+            .to_string();
+        run(repo, &["git", "reset", "-q", "--hard", &was]);
+        run(repo, &["git", "checkout", "-q", "main"]);
+        run(
+            repo,
+            &[
+                "git",
+                "push",
+                "-q",
+                "--force",
+                "origin",
+                &format!("{squashed}:refs/heads/main"),
+            ],
+        );
+        run(repo, &["git", "fetch", "-q", "origin"]);
+        squashed
+    }
+
+    /// TASK-255: a finished job whose branch was cut before the upstream's
+    /// main was squashed to a new root, after Hive moved the local main to
+    /// the squash and kept the old tip under `refs/hive/backup/main/`. The
+    /// job's own commit is replayed onto the upstream's main from where the
+    /// branch meets the kept tip, and the pull request opens from the
+    /// replay: one commit, on the squash. The next pass asks nothing.
+    #[test]
+    fn a_job_branch_from_a_rewritten_main_is_replayed_onto_the_upstream_and_opens_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let old_main = ref_of(&repo, "refs/heads/main");
+        let job = push_branch(&s, &proj, &repo, "hive/worker/rewritten");
+        let id = job.str("id");
+        let squashed = squash_upstream(&repo, &[("squash.txt", "squash\n")]);
+        // As `forge::realign` leaves it: the old tip kept, main on the squash.
+        run(
+            &repo,
+            &[
+                "git",
+                "update-ref",
+                "refs/hive/backup/main/20261205T081721Z",
+                &old_main,
+            ],
+        );
+        run(&repo, &["git", "reset", "-q", "--hard", &squashed]);
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let opened = format!(
+            "job pr proj job {id}: #7 opened https://github.com/o/r/pull/7 (1 commit replayed from "
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with(&opened)
+                && l.ends_with(
+                    "onto origin/main, which shares no history with the branch as the job left it)"
+                )),
+            "{lines:?}"
+        );
+        let tip = ref_of(&repo, "refs/heads/hive/worker/rewritten");
+        assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/rewritten"), tip);
+        assert_eq!(
+            run(&repo, &["git", "rev-parse", &format!("{tip}^")]).trim(),
+            squashed,
+            "built on the upstream's squashed main"
+        );
+        assert_eq!(
+            run(&repo, &["git", "diff", "--name-only", &squashed, &tip]).trim(),
+            "hive_worker_rewritten.txt",
+            "the job's own change alone"
+        );
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["commits"], 1, "{pr}");
+        assert_eq!(pr["from"], squashed, "{pr}");
+        assert_eq!(events(&s, "land.pr-held"), 0);
+
+        let creates = |gh: &FakeGh| {
+            gh.calls()
+                .iter()
+                .filter(|c| c.starts_with("pr create"))
+                .count()
+        };
+        assert_eq!(creates(&gh), 1);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            !lines.iter().any(|l| l.contains(&id)),
+            "delivered once: {lines:?}"
+        );
+        assert_eq!(creates(&gh), 1, "the forge is not asked again");
+    }
+
+    /// TASK-255: the local main still stands on the old history (the owner
+    /// was asked and has not moved it), and the job's commit does not apply
+    /// to the upstream's squash. The job is held once with that reason, its
+    /// branch kept as it was, and no pass asks the forge to open it: the
+    /// hold is the work's and stands until the branch changes.
+    #[test]
+    fn a_job_branch_from_a_rewritten_main_that_does_not_apply_is_held_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let job = push_branch(&s, &proj, &repo, "hive/worker/clash");
+        let id = job.str("id");
+        let before = ref_of(&repo, "refs/heads/hive/worker/clash");
+        // The squash brings its own version of the file the job adds.
+        squash_upstream(&repo, &[("hive_worker_clash.txt", "upstream's\n")]);
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let held: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with(&format!("job pr proj {id}: held: ")))
+            .collect();
+        assert_eq!(held.len(), 1, "{lines:?}");
+        assert!(
+            held[0].contains("hive/worker/clash shares no history with origin/main")
+                && held[0].contains("conflicts in hive_worker_clash.txt")
+                && held[0].ends_with(
+                    "so it cannot be delivered as it stands; its commits stay on the branch"
+                ),
+            "{held:?}"
+        );
+        let detail = last_detail(&s, "land.pr-held");
+        assert_eq!(detail["job"], id);
+        assert!(detail.get("tries").is_none(), "not a forge fault: {detail}");
+        assert_eq!(ref_of(&repo, "refs/heads/hive/worker/clash"), before);
+        assert!(
+            !gh.calls().iter().any(|c| c.starts_with("pr create")),
+            "{:?}",
+            gh.calls()
+        );
+
+        for later in ["2026-09-06T20:00:00Z", "2026-09-08T20:00:00Z"] {
+            let lines = tend_proj(&s, &proj, later);
+            assert!(!lines.iter().any(|l| l.contains(&id)), "{lines:?}");
+        }
+        assert_eq!(events(&s, "land.pr-held"), 1, "held once");
+        assert!(!gh.calls().iter().any(|c| c.starts_with("pr create")));
     }
 
     /// A push that fails holds the work for a wait, not until the work
