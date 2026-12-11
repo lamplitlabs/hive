@@ -1045,12 +1045,25 @@ fn excerpt(body: &str, terms: &[String]) -> String {
     if flat.is_empty() {
         return String::new();
     }
-    let lower = flat.to_lowercase();
+    // Lowercase one character at a time and keep, for each byte of the
+    // copy, where its character starts in `flat`: letters like `İ` or the
+    // Kelvin sign change byte length when lowercased, so an offset in the
+    // copy is not an offset in `flat`. A final sigma is folded to `σ` on
+    // both sides (the same width), as a whole-string lowercase of the
+    // question may have written `ς`.
+    let mut lower = String::with_capacity(flat.len());
+    let mut origin = Vec::with_capacity(flat.len());
+    for (i, c) in flat.char_indices() {
+        for l in c.to_lowercase() {
+            lower.push(if l == 'ς' { 'σ' } else { l });
+        }
+        origin.resize(lower.len(), i);
+    }
     let at = terms
         .iter()
-        .filter_map(|t| lower.find(t.as_str()))
+        .filter_map(|t| lower.find(t.replace('ς', "σ").as_str()))
         .min()
-        .unwrap_or(0);
+        .map_or(0, |i| origin[i]);
     // Start a little before the match, on a character boundary.
     let mut start = at.saturating_sub(80);
     while start > 0 && !flat.is_char_boundary(start) {
@@ -1317,6 +1330,23 @@ mod tests {
         assert!(e.contains("needle"));
         assert!(e.chars().count() <= 262);
         assert_eq!(excerpt("   ", &["x".into()]), "");
+    }
+
+    #[test]
+    fn excerpt_keeps_the_match_after_letters_whose_lowercase_changes_length() {
+        // `İ` (2 bytes) lowercases to 3 bytes and the Kelvin sign (3 bytes)
+        // to 1: an offset found in the lowercase copy points elsewhere in
+        // the body, so the piece must be placed by the body's own offsets.
+        for filler in ["İ", "\u{212A}"] {
+            let body = format!("{} needle {}", filler.repeat(400), "y".repeat(500));
+            let e = excerpt(&body, &["needle".into()]);
+            assert!(e.contains("needle"), "{filler}: {e}");
+        }
+        // An uppercase term in the body still matches its lowercase term,
+        // a closing Σ included.
+        let body = format!("{} ΛΌΓΟΣ {}", "x".repeat(500), "y".repeat(500));
+        let e = excerpt(&body, &terms("λόγος"));
+        assert!(e.contains("ΛΌΓΟΣ"), "{e}");
     }
 
     #[test]
