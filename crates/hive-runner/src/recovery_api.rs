@@ -402,14 +402,14 @@ pub(crate) fn inspect_recovery_failure(
     policy: RecoveryPolicy,
     now: String,
 ) -> anyhow::Result<(FailedJobView, crate::failure::Failure, Row)> {
-    let run = crate::recover::last_recovery_run(q, job.str("id"));
+    let run = crate::recover::last_recovery_run(q, job.str("id"))?;
     let f = crate::failure::classify_failure(
         job.str("result"),
         crate::recover::row_str(run.clone(), "status".into()),
         crate::recover::row_str(run.clone(), "summary".into()),
-        crate::recover::recovery_question_asked(q, job.str("project"), job.str("id")),
+        crate::recover::recovery_question_asked(q, job.str("project"), job.str("id"))?,
     );
-    let (root, n) = crate::recover::recovery_chain_from(q, job.clone());
+    let (root, n) = crate::recover::recovery_chain_from(q, job.clone())?;
     let mut v = FailedJobView {
         id: job.str("id"),
         project: job.str("project"),
@@ -454,7 +454,7 @@ pub(crate) fn inspect_recovery_failure(
         );
         return Ok((v, f, run));
     }
-    if crate::recover::recovery_run_active(q, job.str("id")) {
+    if crate::recover::recovery_run_active(q, job.str("id"))? {
         hold(
             &mut v,
             "active_run",
@@ -474,7 +474,7 @@ pub(crate) fn inspect_recovery_failure(
         );
         return Ok((v, f, run));
     }
-    let carrier = crate::recover::recovery_carrier(q, job.clone(), v.root.clone());
+    let carrier = crate::recover::recovery_carrier(q, job.clone(), v.root.clone())?;
     if !carrier.is_empty() {
         let current = crate::jobs::job_row(q, carrier.clone());
         v.carrier_id = carrier.clone();
@@ -582,7 +582,8 @@ pub(crate) fn inspect_recovery_failure(
                 "The source task has a different current job.".into(),
                 "Follow the task's current job and the lead's plan.",
             );
-        } else if f.class.0 == "deterministic" || crate::recover::lead_followed_up(q, job.clone()) {
+        } else if f.class.0 == "deterministic" || crate::recover::lead_followed_up(q, job.clone())?
+        {
             hold(
                 &mut v,
                 "manual_controller",
@@ -642,7 +643,7 @@ pub(crate) fn inspect_recovery_failure(
         );
         return Ok((v, f, run));
     }
-    let decision = crate::recover::recovery_decision(q, job.str("id"), job.str("finished_at"));
+    let decision = crate::recover::recovery_decision(q, job.str("id"), job.str("finished_at"))?;
     if !decision.0.is_empty() {
         let detail = crate::util::json_map(&decision.str("detail"));
         let id = crate::recover::detail_string(detail.clone(), "job".into());
@@ -1302,7 +1303,7 @@ mod tests {
                 "repair rewrote historical failure {key}"
             );
         }
-        let last = crate::recover::last_recovery_run(&conn(&s), original.str("id"));
+        let last = crate::recover::last_recovery_run(&conn(&s), original.str("id")).unwrap();
         assert_eq!(
             last.str("id"),
             run.str("id"),
