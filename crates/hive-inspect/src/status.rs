@@ -47,6 +47,11 @@ pub struct StatusReport {
     /// "slots 18 = this machine 10 + vm-1 8, per project 6".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub slots: String,
+    /// The disk the daemon holds work for (`capacity_disk`), led by what
+    /// holds it when the last reclaim ladder found the system's swap files
+    /// large on the work disk; empty while the disk is not short.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub disk: String,
     /// Bulk storage on another disk (hive bulk); empty while local.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bulk: String,
@@ -840,6 +845,22 @@ pub fn capacity_disk(s: &hive_store::Store) -> Result<String> {
         .to_string())
 }
 
+/// The disk hold for `hive status`: the swap the last reclaim ladder found
+/// holding the work disk first, then the daemon's disk line; empty while
+/// the daemon reports no shortage, whatever an older ladder recorded.
+pub fn disk_status(s: &hive_store::Store) -> Result<String> {
+    let disk = capacity_disk(s)?;
+    if disk.is_empty() {
+        return Ok(disk);
+    }
+    let swap = hive_runner::reclaim::last_swap_sentence(s);
+    Ok(if swap.is_empty() {
+        disk
+    } else {
+        format!("{swap}; {disk}")
+    })
+}
+
 /// The bulk-storage hold the daemon wrote with its last capacity note, or
 /// empty: the volume carrying work, cache and worktrees is not mounted.
 pub fn capacity_bulk(s: &hive_store::Store) -> Result<String> {
@@ -1118,6 +1139,7 @@ pub fn status(s: &hive_store::Store) -> Result<StatusReport> {
     r.executors = executors_line(s)?;
     r.capacity = capacity_status(s)?;
     r.slots = hive_runner::capacity::fleet(s).line();
+    r.disk = disk_status(s)?;
     r.bulk = hive_runner::bulk::status_line(std::path::Path::new(&s.home));
     r.hygiene = hygiene_status(s)?;
     r.planner = planner_notes(s)?;
@@ -1194,6 +1216,9 @@ impl StatusReport {
         }
         if !self.capacity.is_empty() {
             out.push_str(&format!("capacity   {}\n", self.capacity));
+        }
+        if !self.disk.is_empty() {
+            out.push_str(&format!("disk       {}\n", self.disk));
         }
         if !self.bulk.is_empty() {
             out.push_str(&format!("bulk       {}\n", self.bulk));
@@ -1524,12 +1549,30 @@ mod tests {
             capacity_disk(&s).unwrap(),
             "disk: 252 MB free, needs 1024; 6 projects waiting"
         );
+        assert_eq!(
+            disk_status(&s).unwrap(),
+            "disk: 252 MB free, needs 1024; 6 projects waiting"
+        );
+        // A ladder that ended under the floor with the system's swap files
+        // large on the work disk: the disk line says that first (TASK-252).
+        exec_sql(
+            &s,
+            r#"INSERT INTO meta(key,value) VALUES ('reclaim','{"at":"2026-09-06T18:58:00Z","dry_run":false,"rungs":[],"freed":0,"cleared":false,"free_mb":252,"floor_mb":1024,"swap":{"used":47244640256,"top_process":"fseventsd","top_bytes":46170898432}}')"#,
+        );
+        let disk = disk_status(&s).unwrap();
+        assert!(
+            disk.starts_with(
+                "44.0 GB of swap files are on this disk; fseventsd holds 43.0 GB of memory; "
+            ) && disk.ends_with("; disk: 252 MB free, needs 1024; 6 projects waiting"),
+            "{disk}"
+        );
         // Back to the starved note so the CLI check below still sees it.
         exec_sql(
             &s,
             "UPDATE meta SET value = '{\"queued\":3,\"slots\":2,\"inflight\":2,\"starved_since\":\"2026-09-06T18:29:01Z\"}' WHERE key = 'capacity'",
         );
         assert_eq!(capacity_disk(&s).unwrap(), "");
+        assert_eq!(disk_status(&s).unwrap(), "", "no shortage, no swap line");
         // temporary_store() hides this machine's GitHub logins, so the
         // harness line is decided without the network and is the same on
         // every machine; a probe that reaches api.github.com again fails
