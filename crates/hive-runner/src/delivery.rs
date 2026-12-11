@@ -126,6 +126,7 @@ pub(crate) fn tend_project(s: &hive_store::Store, p: &Row, now: &str) -> Vec<Str
     lines.extend(backfill_merge_evidence(s, p, now));
     lines.extend(stale::sweep(s, p, now));
     lines.extend(deliver(s, p, now));
+    lines.extend(crate::forge::tend_diverged_answers(s, p, ACTOR, now));
     if let Some(line) = crate::forge::sync_default_from_upstream(s, p, ACTOR, now, false) {
         lines.push(line);
     }

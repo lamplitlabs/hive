@@ -358,7 +358,7 @@ pub(crate) fn create_post_conn(
         return Err(refuse_fix(
             2,
             "an ask that authorizes a command takes `Yes:` / `No:` answers only",
-            "a marker line (pair:, onboard:, lead-role:, toolkit:, goal:) means the owner's yes runs a command",
+            "a marker line (pair:, onboard:, lead-role:, toolkit:, goal:, realign:) means the owner's yes runs a command",
             "Yes: <label> - <what it does>\nNo: <label> - <what it does>\nRecommended: Yes|No - <why>",
         ));
     }
