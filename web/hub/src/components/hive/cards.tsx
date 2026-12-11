@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { CheckIcon, ChevronRightIcon, CirclePauseIcon, MessageCircleQuestionIcon, MessageSquareTextIcon, ShieldAlertIcon, UsersIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, CirclePauseIcon, GitBranchIcon, MessageCircleQuestionIcon, MessageSquareTextIcon, ShieldAlertIcon, UsersIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "./confirm";
 import { AnswerPicker } from "./decide-buttons";
@@ -19,6 +19,7 @@ import { statusWord } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import { COMMONS_HINT, evolveGate, projectLabel, taskProgress, writes, type Claim, type EvolveGate, type OwnerQuestion, type PostRef, type ProjectCardData, type Proposal, type Task, type TaskWorker } from "@/lib/api";
 import { gateStep, type GateStep } from "./evolve";
+import { divergedLine } from "@/lib/diverged";
 import { askTitle, questionAnswers } from "@/lib/owner-questions";
 
 // ----- project card ------------------------------------------------------
@@ -41,8 +42,9 @@ export function ProjectCard({ p, spark, gate, forYou: forYouCount }: { p: Projec
   // The name the owner gave the project leads; its slug - the id in every
   // link, job and post - stands under it once the two differ.
   const label = projectLabel(p);
+  const stuck = divergedLine(p);
   return (
-    <ItemCard href={hrefs.project(p.slug)} highlight={forYou > 0} ariaLabel={"Project " + label + ": " + status.line} className="@container/project gap-3.5">
+    <ItemCard href={hrefs.project(p.slug)} highlight={forYou > 0} ariaLabel={"Project " + label + ": " + status.line + (stuck ? ". " + stuck : "")} className="@container/project gap-3.5">
       <div className="flex min-w-0 items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <ProjectAvatar slug={p.slug} />
@@ -60,6 +62,12 @@ export function ProjectCard({ p, spark, gate, forYou: forYouCount }: { p: Projec
         </p>
         {spark?.length ? <Sparkline values={spark} w={80} h={22} className="shrink-0" /> : null}
       </div>
+      {stuck ? (
+        <p className="flex min-w-0 items-start gap-2 text-[13px] leading-snug text-warn">
+          <GitBranchIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 anywhere">{stuck}</span>
+        </p>
+      ) : null}
       <ItemCardMeta>
         {facts.map((f) => <span key={f} title={[p.branch, p.head, p.dirty ? "uncommitted changes" : "", g ? "self-improvement level " + g.evolve_level : ""].filter(Boolean).join(", ") || undefined}>{f}</span>)}
       </ItemCardMeta>

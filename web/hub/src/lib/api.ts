@@ -758,6 +758,10 @@ export interface ProjectCardData extends Partial<EvolveGate> {
   // What kind of machine this project's jobs need, comma-separated words
   // such as "macos,xcode"; "" means any machine. Project rows only.
   needs?: string;
+  // What a diverged default branch costs (TASK-258): "proj: 2 finished jobs
+  // cannot be delivered until main follows origin/main", the line `hive
+  // status` prints; null while nothing waits on it, absent on an older hub.
+  diverged?: string | null;
   last_post: PostRef | null;
   active_claims: Claim[];
   present: boolean;

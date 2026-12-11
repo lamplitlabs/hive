@@ -1986,6 +1986,57 @@ mod tests {
         assert_eq!(org_row(&slug)["goal_source"], hive_goals::GENERATED);
     }
 
+    /// TASK-258: the org's project row carries what a diverged default
+    /// branch costs, the line `hive status` prints, and null while nothing
+    /// is recorded or no finished job waits on it.
+    #[test]
+    fn project_rows_carry_the_diverged_line() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        let p =
+            hive_board::add_project(&s, &lifecycle_repo(), "My App", "", false, "", "human", "")
+                .unwrap();
+        let slug = p.slug.clone();
+        let h = http::handler(&s);
+        let org_row = || {
+            let (status, result) = http::additions_request(h.clone(), "GET", "/api/v1/org", "");
+            assert_eq!(status, 200, "org: {result:?}");
+            result["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["slug"] == slug.as_str())
+                .cloned()
+                .unwrap_or_else(|| panic!("no org row for {slug}: {result:?}"))
+        };
+        let row = org_row();
+        assert!(row.get("diverged").is_some(), "{row:?}");
+        assert!(row["diverged"].is_null());
+
+        s.set_meta(
+            &format!("land-diverged:{slug}"),
+            &json!({"from": "a", "to": "b", "asked": true,
+                "head": format!("{slug}: main has diverged from origin/main (1 ahead, 1 behind) and was not moved"),
+                "branch": "main", "upstream": "origin/main"})
+            .to_string(),
+        )
+        .unwrap();
+        let conn = s.conn().unwrap();
+        for n in 0..2 {
+            conn.execute(
+                "INSERT INTO jobs (id, project, kind, title, brief, status, branch, created_at, created_by) VALUES (?1, ?2, 'task', 'w', 'b', 'done', ?3, '2026-01-01T00:00:00Z', 'daemon')",
+                rusqlite::params![format!("job-d{n}"), slug, format!("hive/w/{n}")],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let row = org_row();
+        assert_eq!(
+            row["diverged"],
+            format!("{slug}: 2 finished jobs cannot be delivered until main follows origin/main")
+        );
+    }
+
     #[test]
     fn goal_summary_reads_the_setting_without_composing_a_goal() {
         let _serial = crate::test_helpers::serial();

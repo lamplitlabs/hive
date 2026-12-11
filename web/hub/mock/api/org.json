@@ -141,7 +141,8 @@
       "suggestions_plannable": 0,
       "threads_open": 2,
       "owner_questions": 2,
-      "needs": "macos,xcode"
+      "needs": "macos,xcode",
+      "diverged": null
     },
     {
       "active_claims": [],
@@ -214,7 +215,8 @@
       "suggestions_plannable": 0,
       "threads_open": 2,
       "owner_questions": 0,
-      "needs": ""
+      "needs": "",
+      "diverged": "demo-lib: 3 finished jobs cannot be delivered until main follows origin/main"
     },
     {
       "active_claims": [],
@@ -262,7 +264,8 @@
       "suggestions_plannable": 2,
       "threads_open": 2,
       "owner_questions": 0,
-      "needs": ""
+      "needs": "",
+      "diverged": null
     }
   ],
   "proposals": [

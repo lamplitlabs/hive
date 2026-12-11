@@ -61,6 +61,14 @@ pub(crate) fn tend_evolve(
             }
             Ok(None) => {}
         }
+        // An experiment is a code job like any other: none is cut from a
+        // default branch that diverged and was not moved (TASK-258 A).
+        if let Some(paused) = crate::forge::diverged_pause(s, slug) {
+            if remember_evolve_reason(slug.clone(), paused.clone()) {
+                lines.push(format!("evolve {slug}: {paused}"));
+            }
+            continue;
+        }
         let planned = hive_evolve::plan_experiment(
             s,
             slug,

@@ -872,46 +872,73 @@ pub fn diverged_status_lines(s: &hive_store::Store) -> Vec<String> {
     let like = format!("{DIVERGED_META_PREFIX}%");
     let rows = crate::util::query_rows(
         &conn,
-        "SELECT key, value FROM meta WHERE key LIKE ? ORDER BY key",
+        "SELECT key FROM meta WHERE key LIKE ? ORDER BY key",
         &[&like],
     )
     .unwrap_or_default();
-    let mut out = Vec::new();
-    for row in rows {
-        let slug = row.str("key")[DIVERGED_META_PREFIX.len()..].to_string();
-        let told: serde_json::Value = serde_json::from_str(&row.str("value")).unwrap_or_default();
-        if told["head"].as_str().unwrap_or_default().is_empty() {
-            continue;
-        }
-        let n = crate::util::query_rows(
-            &conn,
-            "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'done' AND branch != ''",
-            &[&slug],
-        )
-        .ok()
-        .and_then(|r| r.first().map(|r| r.int("n")))
-        .unwrap_or(0);
-        if n == 0 {
-            continue;
-        }
-        let branch = told["branch"]
-            .as_str()
-            .filter(|b| !b.is_empty())
-            .unwrap_or("its default branch");
-        let upstream = told["upstream"]
-            .as_str()
-            .filter(|u| !u.is_empty())
-            .unwrap_or("its upstream");
-        let jobs = if n == 1 {
-            "finished job cannot"
-        } else {
-            "finished jobs cannot"
-        };
-        out.push(format!(
-            "{slug}: {n} {jobs} be delivered until {branch} follows {upstream}"
-        ));
+    rows.iter()
+        .filter_map(|row| diverged_status_line(s, &row.str("key")[DIVERGED_META_PREFIX.len()..]))
+        .collect()
+}
+
+/// [`diverged_status_lines`] for one project, for its card on the hub
+/// (TASK-258): "proj: 2 finished jobs cannot be delivered until main
+/// follows origin/main", or None while its default branch is not recorded
+/// as diverged or no finished job waits on it.
+pub fn diverged_status_line(s: &hive_store::Store, slug: &str) -> Option<String> {
+    let told = diverged_told(s, slug);
+    if told["head"].as_str().unwrap_or_default().is_empty() {
+        return None;
     }
-    out
+    let conn = s.conn().ok()?;
+    let n = crate::util::query_rows(
+        &conn,
+        "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'done' AND branch != ''",
+        &[&slug],
+    )
+    .ok()
+    .and_then(|r| r.first().map(|r| r.int("n")))
+    .unwrap_or(0);
+    if n == 0 {
+        return None;
+    }
+    let (branch, upstream) = diverged_names(&told);
+    let jobs = if n == 1 {
+        "finished job cannot"
+    } else {
+        "finished jobs cannot"
+    };
+    Some(format!(
+        "{slug}: {n} {jobs} be delivered until {branch} follows {upstream}"
+    ))
+}
+
+fn diverged_names(told: &serde_json::Value) -> (&str, &str) {
+    let branch = told["branch"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .unwrap_or("its default branch");
+    let upstream = told["upstream"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .unwrap_or("its upstream");
+    (branch, upstream)
+}
+
+/// Why the planner queues no code job for the project (TASK-258 A): while
+/// its default branch has diverged from its upstream and was not moved
+/// (`land-diverged:<slug>` recorded), a job cut from it carries a history
+/// the forge's branch does not share and its work cannot be delivered.
+/// None while nothing is recorded.
+pub(crate) fn diverged_pause(s: &hive_store::Store, slug: &str) -> Option<String> {
+    let told = diverged_told(s, slug);
+    if told["head"].as_str().unwrap_or_default().is_empty() {
+        return None;
+    }
+    let (branch, upstream) = diverged_names(&told);
+    Some(format!(
+        "code jobs paused: {branch} has diverged from {upstream}, and work cut from it cannot be delivered until {branch} follows {upstream} (the owner's question on runner/{DIVERGED_ASK})"
+    ))
 }
 
 /// Where a diverged default branch stands, for a pass run by hand (`hive
@@ -1042,10 +1069,318 @@ fn diverged_over(
         None => format!("{def} can follow {name} again; nothing is left to decide"),
     };
     crate::idle_hold::answer(s, project, DIVERGED_ASK, &outcome, &outcome, now, actor);
+    crate::idle_hold::answer(s, project, MOVE_ASK, &outcome, &outcome, now, actor);
     if crate::hygiene::open_daemon_questions_of_kind(s, &slug, DIVERGED_ASK).is_empty()
         && let Ok(conn) = s.conn()
     {
         let _ = conn.execute("DELETE FROM meta WHERE key = ?", [&key]);
+    }
+}
+
+/// The owner's follow-up question once they handed the diverged default
+/// branch to an agent (TASK-258 B): move it to the upstream's tip, yes or
+/// no. Its own coalesce kind, on the same `runner/default-branch` thread.
+const MOVE_ASK: &str = "default-branch-move";
+/// The `meta` key that remembers a decision on the default-branch thread
+/// was acted on, so each answer is acted on once.
+const MOVE_META_PREFIX: &str = "land-diverged-move:";
+
+/// The two tips of a diverged default branch as git has them now, and
+/// how many commits the upstream holds that the branch lacks; None when
+/// the branch can follow (or either tip cannot be read).
+fn diverged_tips(root: &str, def: &str, up: &Upstream) -> Option<(String, String, i32)> {
+    let rev = |r: &str| {
+        let out = crate::util::git_timeout(
+            root,
+            Duration::from_secs(10),
+            &["rev-parse", "--verify", "--quiet", r],
+        );
+        out.ok().then(|| out.stdout.trim().to_string())
+    };
+    let from = rev(&format!("refs/heads/{def}^{{commit}}"))?;
+    let to = rev(&format!("{}^{{commit}}", up.upstream_ref))?;
+    if from.is_empty()
+        || to.is_empty()
+        || is_ancestor(root, &from, &to) != Some(false)
+        || is_ancestor(root, &to, &from) != Some(false)
+    {
+        return None;
+    }
+    let behind = crate::util::git_timeout(
+        root,
+        Duration::from_secs(30),
+        &["rev-list", "--count", &format!("{from}..{to}")],
+    )
+    .stdout
+    .trim()
+    .parse::<i32>()
+    .unwrap_or(0);
+    Some((from, to, behind))
+}
+
+/// Why the default branch must not be moved from `from` to `to` on the
+/// owner's word, or None when it may: its files must be the upstream's
+/// (it holds no content of its own, whatever its history says) and no
+/// checkout may hold it - uncommitted changes on it, an operation under
+/// way (`held_by_a_worktree`).
+fn unsafe_to_move(root: &str, def: &str, name: &str, from: &str, to: &str) -> Option<String> {
+    let tree = |c: &str| {
+        crate::util::git_timeout(
+            root,
+            Duration::from_secs(10),
+            &["rev-parse", "--verify", "--quiet", &format!("{c}^{{tree}}")],
+        )
+        .stdout
+        .trim()
+        .to_string()
+    };
+    let mine = tree(from);
+    if mine.is_empty() || mine != tree(to) {
+        return Some(format!(
+            "its files differ from {name}'s, so it holds content of its own"
+        ));
+    }
+    held_by_a_worktree(root, def)
+}
+
+/// Acts on the owner's answers on the default-branch thread (TASK-258 B).
+/// A yes to "Hand it to an agent" on the question `ask_about_diverged`
+/// asked becomes a one-tap question when the branch is safe to move (the
+/// same files as the upstream, a clean checkout): "move main to
+/// origin/main; the old tip is kept at refs/hive/backup/<branch>/<time>",
+/// whose yes runs the move (a `realign:` marker line, so the owner's yes
+/// alone counts), and the agent's job that yes queued is called off while
+/// it still waits - it would be cut from the diverged branch and could not
+/// be delivered. A yes to that question moves the branch the way the
+/// daemon's own realignment does: the old tip kept under
+/// `refs/hive/backup/<branch>/<stamp>`, `update-ref` from the tip the
+/// question named, a `land.realigned` event, and the questions answered;
+/// a branch that moved or changed since is left alone and said so. A no
+/// leaves it untouched. Each decision is acted on once (`meta`
+/// `land-diverged-move:<post>`). Returns the daemon's log lines.
+pub(crate) fn tend_diverged_answers(
+    s: &hive_store::Store,
+    project: &crate::util::Row,
+    actor: &str,
+    now: &str,
+) -> Vec<String> {
+    let slug = project.str("slug");
+    let root = project.str("path");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let decided = crate::util::query_rows(
+        &conn,
+        "SELECT d.post_id, d.answer, p.body, p.extra FROM decisions d JOIN posts p ON p.id = d.post_id \
+         WHERE p.project = ?1 AND p.kind = 'question' AND p.area = 'runner' AND p.thread = ?2 \
+         AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?3 || d.post_id) \
+         ORDER BY d.decided_at, d.post_id",
+        &[&slug, &DIVERGED_ASK, &MOVE_META_PREFIX],
+    )
+    .unwrap_or_default();
+    if decided.is_empty() || root.is_empty() {
+        return Vec::new();
+    }
+    let def = crate::baseline::default_branch(project.clone());
+    let up = upstream_of(&root, &def);
+    let mut lines = Vec::new();
+    for d in decided {
+        let post_id = d.str("post_id");
+        let remember = |note: &str| {
+            let _ = s.set_meta(&format!("{MOVE_META_PREFIX}{post_id}"), note);
+        };
+        let kind = crate::util::json_map(&d.str("extra"))
+            .get("coalesce_kind")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let yes = d.str("answer") == "yes";
+        let Some(up) = up.as_ref() else {
+            remember("no upstream");
+            continue;
+        };
+        let name = up.name();
+        if kind == MOVE_ASK {
+            if !yes {
+                remember("no: left as it is");
+                lines.push(format!(
+                    "{slug}: the owner said no to moving {def} to {name}; it is left as it is"
+                ));
+                continue;
+            }
+            lines.push(move_on_yes(
+                s,
+                project,
+                &def,
+                up,
+                &post_id,
+                &d.str("body"),
+                actor,
+                now,
+            ));
+            remember("yes: acted on");
+            continue;
+        }
+        if kind != DIVERGED_ASK || !yes {
+            remember("not a hand-over");
+            continue;
+        }
+        let Some((from, to, behind)) = diverged_tips(&root, &def, up) else {
+            remember("follows again");
+            continue;
+        };
+        if let Some(why) = unsafe_to_move(&root, &def, &name, &from, &to) {
+            remember(&format!("left to the agent: {why}"));
+            continue;
+        }
+        match ask_to_move(s, &slug, &def, &name, &from, &to, behind, actor, now) {
+            Ok(asked) => {
+                remember(&format!("asked: {asked}"));
+                let called_off = conn
+                    .execute(
+                        "UPDATE jobs SET status = 'cancelled', result = ?1, finished_at = ?2 WHERE project = ?3 AND source = ?4 AND status = 'queued'",
+                        rusqlite::params![
+                            format!("SUMMARY: nothing-to-do - {def} holds no content of its own; the owner is asked to move it to {name} with one tap ({asked})"),
+                            now,
+                            slug,
+                            format!("decide:{post_id}"),
+                        ],
+                    )
+                    .unwrap_or(0);
+                lines.push(format!(
+                    "{slug}: {def} holds no content of its own; the owner is asked to move it to {name} ({asked}){}",
+                    if called_off > 0 { "; the agent's job for it is called off" } else { "" }
+                ));
+            }
+            Err(e) => lines.push(format!(
+                "{slug}: the owner could not be asked to move {def} to {name} ({}); Hive asks again on the next pass",
+                crate::run::squeeze(&e.to_string(), 160)
+            )),
+        }
+    }
+    lines
+}
+
+/// Posts the yes/no question to move the default branch; the id of the
+/// question that asks it (a new one, or one still open).
+#[allow(clippy::too_many_arguments)]
+fn ask_to_move(
+    s: &hive_store::Store,
+    slug: &str,
+    def: &str,
+    name: &str,
+    from: &str,
+    to: &str,
+    behind: i32,
+    actor: &str,
+    now: &str,
+) -> anyhow::Result<String> {
+    let backup = format!("refs/hive/backup/{def}/{}", crate::util::stamp_of(now));
+    let body = format!(
+        "You handed the diverged `{def}` of {slug} to an agent. It needs no agent: its files are the same as {name}'s and its checkout is clean, so moving it loses no content - only the local history that {name} no longer holds.\n\n\
+Move {def} to {name}; the old tip {} is kept at {backup} (or under refs/hive/backup/{def}/ at the time of the move), and the {behind} {} {name} holds that {def} lacks become {def}'s. Jobs cut from it can then be delivered again.\n\n\
+realign: {slug} {def} {from} {to}\n\n\
+Yes: Move it - Hive moves {def} to {name} and keeps the old tip under refs/hive/backup/{def}/\n\
+No: Leave it - {def} stays as it is; finished jobs cut from it stay undelivered\n\
+Recommended: Yes - {def} holds nothing {name} lacks, and the old tip is kept\n",
+        crate::recipe::short(from, 12),
+        crate::util::plural(behind, "commit"),
+    );
+    let post = crate::hygiene::post_daemon_owner_question(
+        s,
+        crate::hygiene::DaemonQuestionAsk {
+            project: slug.to_string(),
+            ask_kind: MOVE_ASK.into(),
+            area: "runner".into(),
+            thread: DIVERGED_ASK.into(),
+            summary: crate::util::trunc(
+                &format!("Move {def} of {slug} to {name}? The old tip is kept at {backup}"),
+                230,
+            ),
+            body,
+            actor: actor.to_string(),
+            now: now.to_string(),
+        },
+    )?;
+    Ok(match post {
+        Some(p) => p.str("id"),
+        None => crate::hygiene::open_daemon_questions_of_kind(s, slug, MOVE_ASK)
+            .first()
+            .map(|q| q.str("id"))
+            .unwrap_or_else(|| "still open".into()),
+    })
+}
+
+/// The owner's yes to the move question: the branch is moved when it is
+/// still at the tip the question named and still safe to move, to the
+/// tip the question named or the upstream's newer one when that holds
+/// the same files; the line says what happened.
+#[allow(clippy::too_many_arguments)]
+fn move_on_yes(
+    s: &hive_store::Store,
+    project: &crate::util::Row,
+    def: &str,
+    up: &Upstream,
+    post_id: &str,
+    body: &str,
+    actor: &str,
+    now: &str,
+) -> String {
+    let root = project.str("path");
+    let slug = project.str("slug");
+    let name = up.name();
+    let marked = body
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("realign:"))
+        .map(|rest| {
+            rest.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let Some((from, to, behind)) = diverged_tips(&root, def, up) else {
+        diverged_over(s, project, def, up, None, actor, now);
+        return format!(
+            "{slug}: the owner said yes to moving {def} to {name}, and it follows {name} already"
+        );
+    };
+    if marked.len() < 4 || marked[0] != slug || marked[1] != def || marked[2] != from {
+        return format!(
+            "{slug}: the owner said yes ({post_id}) to moving {def} to {name}, but {def} moved since the question was asked; it is left as it is"
+        );
+    }
+    if let Some(why) = unsafe_to_move(&root, def, &name, &from, &to) {
+        return format!(
+            "{slug}: the owner said yes ({post_id}) to moving {def} to {name}, but it is not safe now: {why}; it is left as it is"
+        );
+    }
+    let tips = Tips {
+        from: &from,
+        to: &to,
+        behind,
+    };
+    match realign(&root, def, &name, &tips, now) {
+        Ok(backup) => {
+            let ahead = tips.ahead(&root);
+            if let Ok(conn) = s.conn() {
+                crate::util::event_at(
+                    &conn,
+                    now,
+                    actor,
+                    "land.realigned",
+                    &slug,
+                    serde_json::json!({"project": slug, "branch": def, "upstream": name, "from": from, "to": to,
+                        "backup": backup, "ahead": ahead, "behind": behind, "decided": post_id}),
+                );
+            }
+            diverged_over(s, project, def, up, Some(&backup), actor, now);
+            format!(
+                "landing realigned {slug} on the owner's yes ({post_id}): {def} -> {name}; the old tip {} is kept at {backup}",
+                crate::recipe::short(&from, 12)
+            )
+        }
+        Err(why) => format!(
+            "{slug}: the owner said yes ({post_id}) to moving {def} to {name}, but git refused it ({why}); it is left as it is"
+        ),
     }
 }
 
@@ -2172,6 +2507,227 @@ mod tests {
         ] {
             assert_eq!(auth_fix(&up(url), env, why), want, "{url}: {why}");
         }
+    }
+
+    /// A diverged main the daemon does not move by itself: a local commit
+    /// the upstream never held (an empty one, so the files are the same as
+    /// the upstream's) and an upstream rewritten as one commit. The owner
+    /// is asked on runner/default-branch; returns the question's id.
+    fn diverged_with_same_files(
+        s: &hive_store::Store,
+    ) -> (crate::util::Row, String, String, String) {
+        let (proj, repo, bare) = followed_fixture(s);
+        run(
+            &repo,
+            &[
+                "git",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "a note of my own",
+            ],
+        );
+        squash_upstream(&bare);
+        forget_sync_memo();
+        let line = sync_default_from_upstream(s, &proj, "daemon", TEST_NOW, false);
+        assert!(
+            line.as_deref()
+                .is_some_and(|l| l.contains("the upstream never held its tip")),
+            "{line:?}"
+        );
+        let asked = crate::hygiene::open_daemon_questions_of_kind(s, "proj", "default-branch");
+        assert_eq!(asked.len(), 1);
+        (proj, repo, bare, asked[0].str("id"))
+    }
+
+    /// The owner hands the diverged main to an agent; returns the move
+    /// question the next pass asks in its place.
+    fn hand_it_over(s: &hive_store::Store, proj: &crate::util::Row, asked: &str) -> String {
+        hive_board::decide_option(s, asked, "Hand it to an agent", "", hive_store::HUMAN_AGENT)
+            .unwrap();
+        let handed = count(
+            s,
+            "SELECT COUNT(*) AS n FROM jobs WHERE source = ? AND status = 'queued'",
+            &[&format!("decide:{asked}")],
+        );
+        assert_eq!(handed, 1, "the yes queues the agent's job");
+        let later = crate::util::plus_minutes(TEST_NOW, 1);
+        let lines = tend_diverged_answers(s, proj, "daemon", &later);
+        assert!(
+            lines.iter().any(
+                |l| l.contains("the owner is asked to move it to origin/main")
+                    && l.contains("the agent's job for it is called off")
+            ),
+            "{lines:?}"
+        );
+        assert_eq!(
+            count(
+                s,
+                "SELECT COUNT(*) AS n FROM jobs WHERE source = ? AND status = 'cancelled'",
+                &[&format!("decide:{asked}")],
+            ),
+            1
+        );
+        let moves = crate::hygiene::open_daemon_questions_of_kind(s, "proj", MOVE_ASK);
+        assert_eq!(moves.len(), 1);
+        let body = moves[0].str("body");
+        assert!(
+            moves[0]
+                .str("summary")
+                .contains("Move main of proj to origin/main?")
+                && body.contains("the old tip")
+                && body.contains("refs/hive/backup/main/")
+                && body.contains("Yes: Move it")
+                && body.contains("No: Leave it"),
+            "{body}"
+        );
+        // A second pass asks nothing again.
+        let later = crate::util::plus_minutes(TEST_NOW, 2);
+        assert!(tend_diverged_answers(s, proj, "daemon", &later).is_empty());
+        moves[0].str("id")
+    }
+
+    #[test]
+    fn an_owner_yes_to_the_move_realigns_main_with_a_backup_and_an_event() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (proj, repo, bare, asked) = diverged_with_same_files(&s);
+        let old = ref_of(&repo, "refs/heads/main");
+        let upstream = bare_git(&bare, &["rev-parse", "refs/heads/main"]);
+        let mv = hand_it_over(&s, &proj, &asked);
+        // Only the owner's yes moves it: the board refuses an agent's.
+        assert!(hive_board::decide(&s, &mv, "yes", "", "proj-lead").is_err());
+        hive_board::decide(&s, &mv, "yes", "", hive_store::HUMAN_AGENT).unwrap();
+        let later = crate::util::plus_minutes(TEST_NOW, 3);
+        let lines = tend_diverged_answers(&s, &proj, "daemon", &later);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("landing realigned proj on the owner's yes")),
+            "{lines:?}"
+        );
+        assert_eq!(ref_of(&repo, "refs/heads/main"), upstream);
+        let backup = backup_refs(&repo);
+        assert!(
+            backup.trim().starts_with("refs/hive/backup/main/"),
+            "{backup}"
+        );
+        assert_eq!(ref_of(&repo, backup.trim()), old);
+        assert_eq!(count_events(&s, "land.realigned"), 1);
+        let detail = last_detail(&s, "land.realigned");
+        assert_eq!(detail["from"], old.as_str());
+        assert_eq!(detail["to"], upstream.as_str());
+        assert_eq!(detail["backup"], backup.trim());
+        assert_eq!(detail["decided"], mv.as_str());
+        // Both questions (the hand-over and the move, on one thread) are
+        // answered and nothing is recorded any more.
+        assert_eq!(diverged_questions(&s), (2, 0));
+        assert!(crate::hygiene::open_daemon_questions_of_kind(&s, "proj", MOVE_ASK).is_empty());
+        assert!(diverged_pause(&s, "proj").is_none());
+        // Acted on once.
+        let later = crate::util::plus_minutes(TEST_NOW, 4);
+        assert!(tend_diverged_answers(&s, &proj, "daemon", &later).is_empty());
+        assert_eq!(count_events(&s, "land.realigned"), 1);
+    }
+
+    #[test]
+    fn an_owner_no_to_the_move_leaves_main_untouched() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (proj, repo, _bare, asked) = diverged_with_same_files(&s);
+        let old = ref_of(&repo, "refs/heads/main");
+        let mv = hand_it_over(&s, &proj, &asked);
+        hive_board::decide(&s, &mv, "no", "", hive_store::HUMAN_AGENT).unwrap();
+        let later = crate::util::plus_minutes(TEST_NOW, 3);
+        let lines = tend_diverged_answers(&s, &proj, "daemon", &later);
+        assert!(
+            lines.iter().any(|l| l.contains("said no to moving main")),
+            "{lines:?}"
+        );
+        assert_eq!(ref_of(&repo, "refs/heads/main"), old);
+        assert_eq!(backup_refs(&repo), "");
+        assert_eq!(count_events(&s, "land.realigned"), 0);
+        assert!(diverged_pause(&s, "proj").is_some());
+    }
+
+    #[test]
+    fn a_hand_over_of_a_main_with_content_of_its_own_asks_no_move() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (proj, repo, bare) = followed_fixture(&s);
+        commit_local_work(&repo, "mine.txt");
+        squash_upstream(&bare);
+        forget_sync_memo();
+        assert!(sync_default_from_upstream(&s, &proj, "daemon", TEST_NOW, false).is_some());
+        let asked = crate::hygiene::open_daemon_questions_of_kind(&s, "proj", "default-branch");
+        hive_board::decide_option(
+            &s,
+            &asked[0].str("id"),
+            "Hand it to an agent",
+            "",
+            hive_store::HUMAN_AGENT,
+        )
+        .unwrap();
+        let later = crate::util::plus_minutes(TEST_NOW, 1);
+        assert!(tend_diverged_answers(&s, &proj, "daemon", &later).is_empty());
+        assert!(crate::hygiene::open_daemon_questions_of_kind(&s, "proj", MOVE_ASK).is_empty());
+        // The agent's job stays: there is content to look at.
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM jobs WHERE source = ? AND status = 'queued'",
+                &[&format!("decide:{}", asked[0].str("id"))],
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn a_diverged_main_pauses_code_jobs_and_names_the_finished_ones() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        assert!(diverged_pause(&s, "proj").is_none());
+        let (_proj, _repo, _bare, _asked) = diverged_with_same_files(&s);
+        let paused = diverged_pause(&s, "proj").unwrap();
+        assert!(
+            paused.starts_with("code jobs paused: main has diverged from origin/main"),
+            "{paused}"
+        );
+        assert_eq!(
+            diverged_status_line(&s, "proj"),
+            None,
+            "no finished job yet"
+        );
+        for n in 0..2 {
+            let (job, _) = crate::jobs::add_job(
+                &s,
+                "proj".into(),
+                "task".into(),
+                format!("work {n}"),
+                "b".into(),
+                1,
+                1,
+                format!("t:{n}"),
+                "daemon".into(),
+                false,
+            )
+            .unwrap();
+            exec1(
+                &s,
+                "UPDATE jobs SET status = 'done', branch = ? WHERE id = ?",
+                &[&format!("hive/w/{n}"), &job.str("id")],
+            );
+        }
+        assert_eq!(
+            diverged_status_line(&s, "proj").as_deref(),
+            Some("proj: 2 finished jobs cannot be delivered until main follows origin/main")
+        );
+        assert_eq!(diverged_status_line(&s, "other"), None);
     }
 
     #[test]

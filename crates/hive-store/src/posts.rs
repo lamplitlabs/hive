@@ -4,10 +4,11 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 /// A marker line by which a yes on a post would run a command (`pair:`,
-/// `onboard:`, `lead-role:`, `toolkit:`, `goal:`): the owner's yes on a post
-/// carrying one authorizes that command (ADR-021).
+/// `onboard:`, `lead-role:`, `toolkit:`, `goal:`, `realign:` - the daemon's
+/// move of a diverged default branch): the owner's yes on a post carrying
+/// one authorizes that command (ADR-021).
 static COMMAND_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[ \t]*(pair|onboard|lead-role|toolkit|goal):[ \t]*\S").unwrap()
+    Regex::new(r"(?m)^[ \t]*(pair|onboard|lead-role|toolkit|goal|realign):[ \t]*\S").unwrap()
 });
 
 /// The first line of `text` that is a command marker ([`COMMAND_MARKER`]),
