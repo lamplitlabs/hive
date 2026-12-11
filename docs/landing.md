@@ -804,6 +804,21 @@ the lane tries, and after that day the lane gives the experiment up as it
 did. Before this the first hold stood for good, every later try was told
 the same, and one failed push lost a kept experiment.
 
+**A failure that repeats itself is held once.** The lane counts its
+deferrals of an experiment by their reason, with the volatile parts folded
+away (shas, job ids, `#N`, times, countdowns). After four identical
+deferrals in a row on the same branch tip and the same default-branch tip it
+stops trying: the result line reads `landing held: evolve/X failed 4 times
+the same way: <reason>; not tried again until it or main moves`, one
+`repeat.held` event is written, and `hive status` lists it on a `held` line
+until either branch moves (one more try; the same failure holds it again
+without a second word), the experiment lands, or `hive land --project P`
+asks by hand. The same rule (`repeat_hold.rs`, memory in the `meta` rows
+`repeat:<kind>:<slug>:<item>`) keeps a security manifest whose last job
+ended `blocked` from being planned again, and says a job held because a
+newer pull request carries its commits once, however many carriers follow
+one another.
+
 The pass tells the two apart by how the note begins: `push of`, `fetch of`,
 `gh pr` (and `gh` not installed, or not naming the pull request it opened)
 and `push credential:` are the way to the forge (a follow-up's fetch reads
@@ -1798,6 +1813,13 @@ younger than the rule is not queued yet: the daemon logs the date it becomes
 eligible (`security.waiting`) and queues it on the first pass after that.
 Alerts a job already covers - queued, running, or finished within the last
 24 hours, while its pull request may still be open - are not queued again.
+A manifest whose last job ended `blocked` (no solution for the lockfile, a
+Tier 2 change the worker would not make) is not queued again while the
+alerts and the versions on offer are what that job was given: a new job
+would block the same way and ask you the same question again. The hold is
+said once (`repeat.held`, a `held` line in `hive status` naming the reason)
+and lifts by itself when an alert opens or closes or a newer patched
+version is published.
 What the watcher cannot take it hands to you, once each, as a `finding` marked
 for the owner on the project's `security/dependabot` thread, where it waits in
 the console's For you inbox with two buttons: a fix that

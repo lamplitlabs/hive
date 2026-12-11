@@ -64,6 +64,11 @@ pub struct StatusReport {
     /// 04:40 UTC: lanes full, load 27 > 24".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<String>,
+    /// What failed the same way too often and waits for its input to change
+    /// (hive_runner::repeat_hold, TASK-256): "proj landing evolve/x held
+    /// since 04:40 UTC: failed 4 times the same way: <reason>".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<String>,
     pub settings: Vec<hive_store::SettingRow>,
 }
 
@@ -1146,6 +1151,7 @@ pub fn status(s: &hive_store::Store) -> Result<StatusReport> {
     r.recovery = recovery_notes(s)?;
     r.landing = landing_notes(s)?;
     r.waiting = hive_runner::owner_wait::status_lines(s);
+    r.held = hive_runner::repeat_hold::status_lines(s);
     Ok(r)
 }
 
@@ -1241,6 +1247,9 @@ impl StatusReport {
         }
         for line in &self.waiting {
             out.push_str(&format!("waiting    {line}\n"));
+        }
+        for line in &self.held {
+            out.push_str(&format!("held       {line}\n"));
         }
         out.push_str("settings   ");
         out.push_str(
@@ -2026,6 +2035,36 @@ mod tests {
             "{text}"
         );
         assert_eq!(report.waiting.len(), 1);
+    }
+
+    #[test]
+    fn status_names_a_repeated_failure_held_with_its_count_and_reason() {
+        let (_dir, s) = temporary_store();
+        let key = hive_runner::repeat_hold::Key::new("landing", "proj", "evolve/x");
+        for sha in ["e515d18bc900", "386b5f0aa1", "d9620ab72519", "0a1b2c3d4e"] {
+            hive_runner::repeat_hold::record(
+                &s,
+                &key,
+                &format!(
+                    "experiment kept earlier (archive B-033) but evolve/x was delivered at {sha} already"
+                ),
+                "tip main",
+                "",
+                hive_runner::repeat_hold::REPEAT_LIMIT,
+                "daemon",
+                "2026-09-06T18:40:00Z",
+            );
+        }
+        let report = status(&s).unwrap();
+        assert_eq!(report.held.len(), 1, "{:?}", report.held);
+        let text = report.text();
+        assert!(
+            text.contains("held       proj landing evolve/x held since ")
+                && text.contains(": failed 4 times the same way: experiment kept earlier (archive B-033) but evolve/x was delivered at 0a1b2c3d4e already\n"),
+            "{text}"
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["held"].as_array().map(Vec::len), Some(1), "{json}");
     }
 
     #[test]

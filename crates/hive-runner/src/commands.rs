@@ -730,6 +730,7 @@ pub(crate) fn cmd_land(c: &mut Context, fs: &FlagSet, _args: &[String]) -> Resul
         // The hold a failed setup or a red base left says this command retries
         // now.
         crate::land::clear_landing_retry(&s, &slug);
+        crate::repeat_hold::clear_project(&s, &slug);
         let job = query_one_row(
             &*s.conn()?,
             "SELECT * FROM jobs WHERE project = ? AND branch = ? ORDER BY finished_at DESC",

@@ -64,6 +64,28 @@ struct Watch {
     /// The findings already posted: `eco:<name>`, `unfixable:<number>`, `major:<name>:<version>`.
     #[serde(default)]
     told: Vec<String>,
+    /// manifest -> what its last job was queued for: the alerts and the
+    /// versions on offer ([`repeat_input`]). A job that ended blocked holds
+    /// the manifest until this changes (TASK-256).
+    #[serde(default)]
+    inputs: BTreeMap<String, String>,
+}
+
+/// The repeat-hold key of a manifest's security updates.
+fn repeat_key(slug: &str, manifest: &str) -> crate::repeat_hold::Key {
+    crate::repeat_hold::Key::new("security", slug, manifest)
+}
+
+/// What a manifest's update depends on: the alerts it fixes and, per
+/// package, the versions installed and the version on offer. A job that
+/// ended blocked is not planned again until one of them changes.
+fn repeat_input(numbers: &[i64], fixes: &[Fix]) -> String {
+    let mut packages: Vec<String> = fixes
+        .iter()
+        .map(|f| format!("{} {}->{}", f.name, f.installed.join("+"), f.target.version))
+        .collect();
+    packages.sort();
+    format!("#{} {}", numbers_text(numbers), packages.join(", "))
 }
 
 fn meta_key(slug: &str) -> String {
@@ -775,6 +797,18 @@ impl Pass<'_> {
         }
         let manifests: BTreeSet<String> = by_manifest.keys().cloned().collect();
         self.watch.waiting.retain(|m, _| manifests.contains(m));
+        // A manifest with no open alert left has nothing to hold.
+        let gone: Vec<String> = self
+            .watch
+            .inputs
+            .keys()
+            .filter(|m| !manifests.contains(*m))
+            .cloned()
+            .collect();
+        for m in gone {
+            crate::repeat_hold::clear(self.s, &repeat_key(self.slug, &m));
+            self.watch.inputs.remove(&m);
+        }
         for (manifest, group) in by_manifest {
             self.manifest(&manifest, group);
         }
@@ -1381,6 +1415,73 @@ impl Pass<'_> {
         }
     }
 
+    /// Whether the manifest stands held because its last job ended
+    /// blocked on the same alerts and the same versions on offer (TASK-256):
+    /// a worker that said `blocked` (a dependency with no solution, a Tier 2
+    /// change) says it again on the same input, and asks the owner again.
+    /// One blocked job holds at once; the hold is said once, and lifts when
+    /// the alerts or the versions on offer change. A job that ended done
+    /// forgets the run.
+    fn held_blocked(&mut self, manifest: &str, input: &str) -> bool {
+        let key = repeat_key(self.slug, manifest);
+        let last = crate::util::must_one(
+            self.conn,
+            "SELECT id, status, result FROM jobs WHERE project = ? AND source LIKE ? \
+               AND status IN ('done', 'failed') ORDER BY finished_at DESC, created_at DESC, id DESC LIMIT 1",
+            &[
+                &self.slug,
+                &format!("{}%", job_source(self.slug, manifest, &[])),
+            ],
+        );
+        if last.0.is_empty() {
+            return false;
+        }
+        if last.str("status") == "done" {
+            crate::repeat_hold::clear(self.s, &key);
+            return false;
+        }
+        let result = last.str("result");
+        if crate::brief::outcome_code(&result) != Some("blocked") {
+            return false;
+        }
+        // The input the blocked job was queued for; a watch from before
+        // it was kept takes today's, so the hold starts now.
+        let then = self
+            .watch
+            .inputs
+            .get(manifest)
+            .cloned()
+            .unwrap_or_else(|| input.to_string());
+        let reason = result
+            .trim_start()
+            .strip_prefix("SUMMARY:")
+            .unwrap_or(&result)
+            .trim()
+            .to_string();
+        let r = crate::repeat_hold::record(
+            self.s,
+            &key,
+            &reason,
+            &then,
+            &last.str("id"),
+            1,
+            self.actor,
+            self.now,
+        );
+        if crate::repeat_hold::held(self.s, &key, input).is_none() {
+            return false;
+        }
+        if r.held_now {
+            self.lines.push(format!(
+                "security {} {manifest}: held: {} {}; not planned again until the alerts or the versions on offer change",
+                self.slug,
+                last.str("id"),
+                r.tally.text()
+            ));
+        }
+        true
+    }
+
     fn queue(&mut self, manifest: &str, mut fixes: Vec<Fix>) {
         // Alerts a job of this manifest already covers - queued, running, or
         // done within the quiet period (its branch may still be landing) -
@@ -1425,6 +1526,10 @@ impl Pass<'_> {
         fixes.sort_by(|a, b| b.rank().cmp(&a.rank()).then_with(|| a.name.cmp(&b.name)));
         let numbers: BTreeSet<i64> = fixes.iter().flat_map(Fix::numbers).collect();
         let numbers: Vec<i64> = numbers.into_iter().collect();
+        let input = repeat_input(&numbers, &fixes);
+        if self.held_blocked(manifest, &input) {
+            return;
+        }
         let source = job_source(self.slug, manifest, &numbers);
         let title = job_title(&fixes, manifest, &numbers);
         let brief = job_brief(
@@ -1459,6 +1564,7 @@ impl Pass<'_> {
         };
         let id = job.str("id");
         self.watch.jobs.insert(manifest.to_string(), id.clone());
+        self.watch.inputs.insert(manifest.to_string(), input);
         for (_, job_id) in majors.iter_mut() {
             if job_id.is_empty() {
                 *job_id = id.clone();
@@ -1932,6 +2038,97 @@ mod tests {
         let lines =
             tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 27.0), "daemon", &fetch, &reg);
         assert_eq!(jobs(&s).len(), 4, "{lines:?}");
+    }
+
+    #[test]
+    fn a_job_that_ended_blocked_is_not_planned_again_until_the_alerts_or_versions_change() {
+        let _serial = crate::test_helpers::serial();
+        let (s, _root) = setup();
+        let reg = registry();
+        let fetch = |_: &str| Ok(body(&live_alerts()));
+        tend_dependency_alerts_with(&s, "proj", NOW, "daemon", &fetch, &reg);
+        let npm = || {
+            jobs(&s)
+                .into_iter()
+                .filter(|j| j.str("source").contains(LOCK))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(npm().len(), 1);
+        let first = npm()[0].str("id");
+        // The worker could not do it and asked the owner, as distillery's
+        // transformers update did on 8, 9 and 10 December.
+        let blocked = "SUMMARY: blocked: next 16.4.1 needs a peer that cannot be installed until 2026-11-02; no solution found in 3.2s";
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'failed', finished_at = ?, result = ? WHERE id = ?",
+            &[&plus_minutes(NOW, 30), &blocked, &first],
+        );
+        crate::board::create_post(
+            &s,
+            plus_minutes(NOW, 30),
+            crate::board::PostOpts {
+                kind: "question".into(),
+                project: "proj".into(),
+                area: "jobs".into(),
+                thread: first.clone(),
+                summary: "Allow the peer dependency change?".into(),
+                body: "q".into(),
+                for_owner: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let questions = || {
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND project = 'proj'",
+                &[],
+            )
+        };
+        // Days later, the same alerts and the same versions on offer: no
+        // second job, so no second run and no second owner question. The
+        // hold is said once.
+        let mut said = Vec::new();
+        for hours in [27.0, 51.0, 75.0] {
+            said.extend(tend_dependency_alerts_with(
+                &s,
+                "proj",
+                &plus_hours(NOW, hours),
+                "daemon",
+                &fetch,
+                &reg,
+            ));
+            assert_eq!(npm().len(), 1, "replanned after {hours}h: {said:?}");
+        }
+        assert_eq!(questions(), 1);
+        let held: Vec<&String> = said.iter().filter(|l| l.contains("held:")).collect();
+        assert_eq!(held.len(), 1, "{said:?}");
+        assert!(
+            held[0].contains(LOCK)
+                && held[0].contains("failed once: blocked: next 16.4.1 needs a peer"),
+            "{held:?}"
+        );
+        assert_eq!(events(&s, "repeat.held").len(), 1);
+        let status = crate::repeat_hold::status_lines(&s);
+        assert_eq!(status.len(), 1, "{status:?}");
+        assert!(
+            status[0].starts_with(&format!("proj security {LOCK} held since")),
+            "{status:?}"
+        );
+        // A newer patched version on offer is a new input: planned again.
+        let newer = registry().with(
+            Ecosystem::Npm,
+            "next",
+            &[
+                ("16.3.8", "2026-09-30T10:00:00Z"),
+                ("16.4.1", "2026-10-14T17:43:55Z"),
+                ("16.4.2", "2026-10-15T09:00:00Z"),
+                ("17.0.0", "2026-10-01T00:00:00Z"),
+            ],
+        );
+        tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 99.0), "daemon", &fetch, &newer);
+        assert_eq!(npm().len(), 2, "a changed offer is tried again");
+        assert!(crate::repeat_hold::status_lines(&s).is_empty());
     }
 
     #[test]

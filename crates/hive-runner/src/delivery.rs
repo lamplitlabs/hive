@@ -1805,8 +1805,26 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                 json!({"job": id, "work": key, "repeated_by": newer.job}),
                 &note,
             );
-            lines.push(format!("job pr {slug} {id}: held: {note}"));
+            // The hold is written again for each newer pull request that
+            // carries the commits, but said once: one job sat behind eight
+            // of them in turn, and the log said each (TASK-256).
+            let said = crate::repeat_hold::record(
+                s,
+                &carried_key(&slug, &id),
+                &note,
+                &key,
+                &newer.job,
+                1,
+                ACTOR,
+                now,
+            );
+            if said.held_now {
+                lines.push(format!("job pr {slug} {id}: held: {note}"));
+            }
             continue;
+        }
+        if crate::repeat_hold::tally(s, &carried_key(&slug, &id)).is_some() {
+            crate::repeat_hold::clear(s, &carried_key(&slug, &id));
         }
         if !retries.allows("job", &id, &key) {
             deferred += 1;
@@ -2407,6 +2425,11 @@ fn repeated_by(
 /// wrote for this very work (`key`) and other job: written once, and read
 /// again each pass, so it stands while that job's work is open or merged.
 /// A store that cannot be read keeps it standing.
+/// The repeat-hold key of a job whose commits a newer pull request carries.
+fn carried_key(slug: &str, job: &str) -> crate::repeat_hold::Key {
+    crate::repeat_hold::Key::new("pr", slug, job)
+}
+
 fn repeat_held(
     q: &(impl crate::util::Querier + ?Sized),
     slug: &str,
@@ -9789,6 +9812,61 @@ mod tests {
             jobs_of_events(&s, "land.pr"),
             [new.clone(), old.clone()],
             "{lines:?}"
+        );
+    }
+
+    /// A held job that one newer pull request after another carries is
+    /// said "not tried again" once, not for each of them (TASK-256): one
+    /// job sat behind eight in turn on 2026-12-09..11, each said again.
+    #[test]
+    fn a_job_carried_by_one_newer_pull_request_after_another_is_said_held_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let old = push_branch(&s, &proj, &repo, "hive/worker/old").str("id");
+        let old_tip = ref_of(&repo, "refs/heads/hive/worker/old");
+        sourced(&s, &old, "schedule:SCHED-1", "2026-09-06T08:00:00Z");
+        let at = |minutes: i32| crate::util::plus_minutes(TEST_NOW, minutes);
+        let gone = format!("{bare}.gone");
+        run(&repo, &["git", "remote", "set-url", "origin", &gone]);
+        tend_proj(&s, &proj, &at(0));
+        let new = carrying(&s, &proj, &repo, "hive/worker/new0", &old_tip);
+        sourced(&s, &new, "suggestion:0", "2026-09-06T09:00:00Z");
+        run(&repo, &["git", "remote", "set-url", "origin", &bare]);
+        tend_proj(&s, &proj, &at(1));
+        let said = |lines: &[String]| {
+            lines
+                .iter()
+                .filter(|l| l.contains("is not tried again"))
+                .count()
+        };
+        let mut total = said(&tend_proj(&s, &proj, &at(5)));
+        assert_eq!(total, 1);
+        assert_eq!(last_detail(&s, "land.pr-held")["repeated_by"], new);
+        // Each later carrier opens its pull request and the one before it
+        // is closed: the old job is held for the newer one, and not said
+        // again.
+        for (pr, i) in (7..).zip(1..4) {
+            let start = 60 * i;
+            let new = carrying(&s, &proj, &repo, &format!("hive/worker/new{i}"), &old_tip);
+            sourced(&s, &new, &format!("suggestion:{i}"), &at(start));
+            total += said(&tend_proj(&s, &proj, &at(start + 1)));
+            gh.set_state(pr, "CLOSED");
+            for step in [5, 10] {
+                total += said(&tend_proj(&s, &proj, &at(start + step)));
+            }
+            assert_eq!(
+                last_detail(&s, "land.pr-held")["repeated_by"],
+                new,
+                "held for the newest carrier"
+            );
+        }
+        assert_eq!(total, 1, "said once across four carriers");
+        assert!(
+            jobs_of_events(&s, "land.pr").iter().all(|j| j != &old),
+            "the old job opened no pull request"
         );
     }
 
