@@ -144,7 +144,7 @@ sweep_case() {
   prefix=$3
   dir=$(mktemp -d "${TMPDIR:-/tmp}/verify-check-sweep.XXXXXX")
   mkdir -p "$dir/real/$prefix.old/log" "$dir/real/$prefix.new" "$dir/real/other.old"
-  mkdir -p "$dir/real/$prefix.old/ro" && chmod 555 "$dir/real/$prefix.old/ro"
+  mkdir -p "$dir/real/$prefix.old/ro/in" && chmod 555 "$dir/real/$prefix.old/ro"
   ln -s real "$dir/tmp"
   old=$(stamp old)
   new=$(stamp new)

@@ -39,7 +39,7 @@ hive-hooks hive-testutil"
 # runs it alone (DIR defaults to TMPDIR, else /tmp) and exits
 # (scripts/tests/verify-check-test.sh).
 sweep_stale() {
-  find "${1%/}/" -maxdepth 1 -name 'hive-not-unix.*' -type d -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+  find "${1%/}/" -maxdepth 1 -name 'hive-not-unix.*' -type d -mmin +1440 -exec sh -c 'chmod -R u+w "$@"; rm -rf "$@"' sh {} + 2> /dev/null || true
 }
 if [ "${1:-}" = "--sweep" ]; then
   sweep_stale "${2:-${TMPDIR:-/tmp}}"
