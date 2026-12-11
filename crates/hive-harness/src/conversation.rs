@@ -5539,7 +5539,10 @@ impl Manager {
                 } else {
                     String::new()
                 };
-                let _ = self.store.finish_harness_session(
+                // A refused close leaves the session "running" in the
+                // store with nothing to say why: name it once in the
+                // hub's log, as for a refused idle write above.
+                if let Err(e) = self.store.finish_harness_session(
                     &sid,
                     status,
                     status,
@@ -5547,7 +5550,13 @@ impl Manager {
                     &error,
                     0.0,
                     &trajectory,
-                );
+                ) {
+                    eprintln!(
+                        "conversation {}: the store refused to close harness session {sid} as {status}: {}",
+                        row.id,
+                        one_line(&format!("{e:#}"))
+                    );
+                }
             }
         }
         cut
