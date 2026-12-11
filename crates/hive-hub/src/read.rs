@@ -754,6 +754,14 @@ impl Handler {
                     .unwrap_or(Value::Null),
             );
             row.insert("needs".into(), json!(p.needs));
+            // What a diverged default branch costs (TASK-258): "proj: 2
+            // finished jobs cannot be delivered until main follows
+            // origin/main", the line `hive status` prints; null while
+            // nothing waits on it.
+            row.insert(
+                "diverged".into(),
+                hive_runner::diverged_status_line(store, &p.slug).map_or(Value::Null, Value::from),
+            );
         }
         row
     }

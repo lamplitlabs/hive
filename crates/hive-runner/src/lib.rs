@@ -37,7 +37,7 @@ pub mod executor;
 pub mod experiment;
 pub mod failure;
 pub(crate) mod forge;
-pub use forge::diverged_status_lines;
+pub use forge::{diverged_status_line, diverged_status_lines};
 pub mod gcp;
 pub mod gh_auth;
 pub mod gitapp;

@@ -2732,7 +2732,10 @@ pub(crate) fn daemon(
                 let mut cur_idle = BTreeMap::new();
                 if let Some(c) = conn.as_ref() {
                     for slug in &slugs {
-                        if *planned.get(slug).unwrap_or(&0) != 0 {
+                        // A project whose code jobs are paused says why
+                        // even while other work runs (TASK-258 A).
+                        let paused = crate::forge::diverged_pause(s, slug).is_some();
+                        if *planned.get(slug).unwrap_or(&0) != 0 && !paused {
                             continue;
                         }
                         let busy = crate::util::must_one(
@@ -2740,7 +2743,7 @@ pub(crate) fn daemon(
                             "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased') LIMIT 1",
                             &[slug],
                         );
-                        if !busy.0.is_empty() {
+                        if !busy.0.is_empty() && !paused {
                             continue;
                         }
                         let note = if let Some(snapshot) =

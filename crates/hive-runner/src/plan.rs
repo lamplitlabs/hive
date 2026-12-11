@@ -693,7 +693,14 @@ pub(crate) fn plan_jobs_with_tally(
         created.push(crate::jobs::job_row(&conn, job.id));
     }
     let stuck = stuck_threads(s, slug.clone(), now.clone(), created_by.clone());
-    if let Ok(handoffs) = hive_tally::open_handoffs_for(s, &slug) {
+    // A default branch that diverged from its upstream and was not moved
+    // makes every code job cut from it undeliverable (TASK-258 A): no
+    // handoff, card or daily reflect is planned until it follows again;
+    // the planner note says why (idle.rs, forge::diverged_pause).
+    let paused = crate::forge::diverged_pause(s, &slug);
+    if paused.is_none()
+        && let Ok(handoffs) = hive_tally::open_handoffs_for(s, &slug)
+    {
         let tried: BTreeMap<_, _> = must_rows(
             &conn,
             "SELECT source FROM jobs WHERE source LIKE 'handoff:%'",
@@ -760,7 +767,7 @@ pub(crate) fn plan_jobs_with_tally(
     };
     let plan_ctx = hive_tally::plan_context_for(s, &slug, &now, plan_res.as_ref());
     let (claims, _) = hive_evolve::loop_claims_public(s, &slug, &created_by)?;
-    if created.len() < allowance {
+    if created.len() < allowance && paused.is_none() {
         let mut eligible = Vec::new();
         for sg in &suggestions {
             if sg.status != "eligible" {
@@ -1032,7 +1039,7 @@ pub(crate) fn plan_jobs_with_tally(
             }
         }
     }
-    if created.is_empty() {
+    if created.is_empty() && paused.is_none() {
         let source = format!("reflect:{}:{}", slug, &now[..10]);
         let ever = must_one(
             &conn,
@@ -1085,7 +1092,7 @@ A quiet run is a completed task: when the checks pass and you find nothing to fi
             created.push(job);
         }
     }
-    if created.is_empty() {
+    if created.is_empty() && paused.is_none() {
         let (job, is_new) = crate::research::plan_research(s, slug, now, created_by)?;
         if is_new {
             created.push(job);
@@ -3373,6 +3380,75 @@ mod tests {
                 && !jobs[0].str("source").starts_with("handoff:"),
             "after failed handoff {jobs:?}"
         );
+    }
+
+    /// TASK-258 A: while the default branch has diverged and was not moved
+    /// (`land-diverged:<slug>` recorded), a handoff that would be planned
+    /// is not, nor the daily reflect, and the planner note says why; once
+    /// the branch follows again the same handoff is planned.
+    #[test]
+    fn plan_jobs_queues_no_code_job_while_main_has_diverged() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        new_repo(&s);
+        join(&s, "aurora");
+        plan_handoff(
+            &s,
+            &crate::util::plus_hours(TEST_NOW, -2.0),
+            crate::board::PostOpts {
+                kind: "handoff".into(),
+                project: "proj".into(),
+                area: "serve".into(),
+                thread: "tutor".into(),
+                summary: "Tutor server continuation".into(),
+                body: "Continue the route.".into(),
+                agent: crate::board::actor_agent(&s, "aurora".into()),
+                ..Default::default()
+            },
+        );
+        s.set_meta(
+            "land-diverged:proj",
+            &json!({"from": "a", "to": "b", "asked": true,
+                "head": "proj: main has diverged from origin/main (1 ahead, 1 behind) and was not moved",
+                "why": "x", "how": "y", "branch": "main", "upstream": "origin/main"})
+            .to_string(),
+        )
+        .unwrap();
+        let jobs = plan_jobs(&s, "proj".into(), TEST_NOW.into(), "daemon".into()).expect("plan");
+        let code: Vec<_> = jobs
+            .iter()
+            .filter(|j| matches!(j.str("kind").as_str(), "improve" | "task" | "experiment"))
+            .map(|j| j.str("title"))
+            .collect();
+        assert!(
+            code.is_empty(),
+            "planned code jobs on a diverged main: {code:?}"
+        );
+        assert!(
+            !jobs
+                .iter()
+                .any(|j| j.str("source").starts_with("reflect:proj:")),
+            "planned a daily reflect on a diverged main: {jobs:?}"
+        );
+        let note = crate::idle::idle_note(&s, "proj".into(), TEST_NOW.into());
+        assert!(
+            note.starts_with("code jobs paused: main has diverged from origin/main"),
+            "{note}"
+        );
+
+        s.conn()
+            .unwrap()
+            .execute("DELETE FROM meta WHERE key = 'land-diverged:proj'", [])
+            .unwrap();
+        let jobs = plan_jobs(&s, "proj".into(), TEST_NOW.into(), "daemon".into()).expect("plan");
+        assert!(
+            jobs.iter()
+                .any(|j| j.str("title").starts_with("Continue handoff")),
+            "the handoff waits once main follows: {jobs:?}"
+        );
+        let note = crate::idle::idle_note(&s, "proj".into(), TEST_NOW.into());
+        assert!(!note.contains("code jobs paused"), "{note}");
     }
 
     #[test]

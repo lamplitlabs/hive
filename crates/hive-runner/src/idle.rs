@@ -41,7 +41,13 @@ pub(crate) fn idle_note_from_parts(
     suggestions: Vec<hive_tally::Suggestion>,
     amendments: Vec<hive_tally::Amendment>,
 ) -> String {
-    let mut parts = vec![suggestion_part];
+    let mut parts = Vec::new();
+    // Why no code job is planned, first: the rest of the note names work
+    // the planner holds back while it stands (TASK-258 A).
+    if let Some(paused) = crate::forge::diverged_pause(s, &slug) {
+        parts.push(paused);
+    }
+    parts.push(suggestion_part);
     if let Ok(handoffs) = hive_tally::open_handoffs_for(s, &slug) {
         let part = handoff_idle_part(s, handoffs);
         if !part.is_empty() {
