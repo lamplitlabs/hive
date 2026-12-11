@@ -22,22 +22,66 @@ impl ConnQ {
     }
 }
 
+/// How long [`immediate`] keeps asking for the store's write lock (on top
+/// of the connection's own busy timeout, `hive_store::BUSY_TIMEOUT_MS`)
+/// before it gives the caller "database is locked" to defer on.
+pub(crate) const IMMEDIATE_WAIT: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    static PINNED_WAIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn immediate_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(wait) = PINNED_WAIT.with(|w| w.get()) {
+        return wait;
+    }
+    IMMEDIATE_WAIT
+}
+
+/// Test pin: [`immediate`] on this thread waits `wait` in all (the busy
+/// timeout included) instead of [`IMMEDIATE_WAIT`] plus the busy timeout,
+/// so a test can hold the write lock past the wait without sitting through
+/// 40 seconds. The guard restores the real wait.
+#[cfg(test)]
+pub(crate) fn pin_immediate_wait(wait: Duration) -> impl Drop {
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PINNED_WAIT.with(|w| w.set(self.0));
+        }
+    }
+    Restore(PINNED_WAIT.with(|w| w.replace(Some(wait))))
+}
+
 pub(crate) fn immediate<F>(s: &hive_store::Store, fn_: F) -> Result<()>
 where
     F: FnOnce(&ConnQ) -> Result<()>,
 {
     let conn = s.conn()?;
     let q = ConnQ(conn);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let wait = immediate_wait();
+    #[cfg(test)]
+    if wait != IMMEDIATE_WAIT {
+        q.conn().busy_timeout(wait)?;
+    }
+    let deadline = Instant::now() + wait;
+    let begun = loop {
         match q.conn().execute_batch("BEGIN IMMEDIATE") {
-            Ok(()) => break,
+            Ok(()) => break Ok(()),
             Err(e) if is_busy(&e) && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5))
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => break Err(e),
         }
+    };
+    #[cfg(test)]
+    if wait != IMMEDIATE_WAIT {
+        q.conn()
+            .busy_timeout(Duration::from_millis(hive_store::BUSY_TIMEOUT_MS))?;
     }
+    begun?;
     match fn_(&q) {
         Ok(()) => {
             q.conn().execute_batch("COMMIT")?;

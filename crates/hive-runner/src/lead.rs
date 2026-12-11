@@ -927,10 +927,14 @@ pub(crate) fn lead_due(
         if !last.0.is_empty() && last.str("at") >= tally.last_failed {
             continue;
         }
-        if jobs
-            .iter()
-            .any(|j| j.status == "failed" && crate::recover::recovery_pending(s, j.id.clone()))
-        {
+        let mut pending = false;
+        for j in jobs.iter().filter(|j| j.status == "failed") {
+            if crate::recover::recovery_pending(s, j.id.clone())? {
+                pending = true;
+                break;
+            }
+        }
+        if pending {
             continue;
         }
         for detail in &mut tally.details {

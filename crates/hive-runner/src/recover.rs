@@ -67,16 +67,13 @@ fn query_one(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Result<
         .unwrap_or_default())
 }
 
-fn must_rows(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<Row> {
-    query_rows(q, query, args).unwrap()
-}
-
-fn must_one(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Row {
-    query_one(q, query, args).unwrap()
-}
-
-fn exec1(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) {
-    q.conn().execute(query, args).unwrap();
+/// One write statement. A busy store or any other failure comes back as an
+/// error for the caller to defer, never as a panic (TASK-257): the daemon
+/// tick runs the recovery pass, and a panic there ended the whole tick and
+/// lost the write without a line saying so.
+fn exec(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Result<()> {
+    q.conn().execute(query, args)?;
+    Ok(())
 }
 
 fn event_at(
@@ -111,6 +108,11 @@ fn err_message(err: &anyhow::Error) -> String {
     err.to_string()
 }
 
+/// One project's recovery pass. A store that stays busy past the wait every
+/// recovery write gets (`crate::db::immediate`), or any other store error,
+/// ends the pass with one line; what it did not write is still failed, so
+/// the next pass picks it up again (TASK-257). It never panics: a panic here
+/// ended the daemon's whole tick.
 pub(crate) fn recover_failed_jobs(
     s: &hive_store::Store,
     project: Row,
@@ -118,21 +120,37 @@ pub(crate) fn recover_failed_jobs(
     actor: String,
 ) -> Vec<String> {
     let slug = project.str("slug");
+    let mut lines = Vec::new();
+    if let Err(err) = recovery_pass(s, project, now, actor, &mut lines) {
+        lines.push(format!(
+            "recovery pass for {slug} deferred to the next pass: {}",
+            err_message(&err)
+        ));
+    }
+    lines
+}
+
+fn recovery_pass(
+    s: &hive_store::Store,
+    project: Row,
+    now: String,
+    actor: String,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let slug = project.str("slug");
     let days = crate::util::setting_int(s, "daemon.recover_days");
-    let failed = recovery_window_jobs(s, slug.clone(), now.clone(), days);
+    let failed = recovery_window_jobs(s, slug.clone(), now.clone(), days)?;
     if failed.is_empty() {
-        write_recovery_note(s, slug, now, String::new(), false);
-        return vec![];
+        return write_recovery_note(s, slug, now, String::new(), false);
     }
     if s.setting("daemon.recover", "on") == "off" {
-        write_recovery_note(
+        return write_recovery_note(
             s,
             slug,
             now,
             "recovery off (daemon.recover)".to_string(),
             true,
         );
-        return vec![];
     }
     let limit = crate::util::setting_int(s, "daemon.recover_limit");
     let mut stats = RecoveryStats {
@@ -140,14 +158,13 @@ pub(crate) fn recover_failed_jobs(
         days,
         ..Default::default()
     };
-    let conn = s.conn().expect("conn");
-    let mut queued = must_one(
+    let conn = s.conn()?;
+    let mut queued = query_one(
         &conn,
         "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'queued'",
         &[&slug],
-    )
+    )?
     .int("n");
-    let mut lines = Vec::new();
     let mut actions = 0;
     for job in failed {
         if job.str("kind") == "answer" {
@@ -158,7 +175,7 @@ pub(crate) fn recover_failed_jobs(
             stats.capped += 1;
             continue;
         }
-        let decision = recovery_decision(&conn, job.str("id"), job.str("finished_at"));
+        let decision = recovery_decision(&conn, job.str("id"), job.str("finished_at"))?;
         if !decision.0.is_empty() {
             match complete_recovery_finding(s, slug.clone(), decision, now.clone(), actor.clone()) {
                 Ok(created) => {
@@ -178,7 +195,7 @@ pub(crate) fn recover_failed_jobs(
             }
             continue;
         }
-        let run = last_recovery_run(&conn, job.str("id"));
+        let run = last_recovery_run(&conn, job.str("id"))?;
         if owner_cancelled_failure(job.str("result"), row_str(run.clone(), "summary".into())) {
             stats.cancelled += 1;
             let f = crate::failure::Failure {
@@ -189,7 +206,7 @@ pub(crate) fn recover_failed_jobs(
                     "cancelled by the owner".into(),
                 ),
             };
-            let (root, n) = recovery_chain(s, job.clone());
+            let (root, n) = recovery_chain(s, job.clone())?;
             actions += 1;
             if let Err(err) = hold_recovery_failure(
                 s,
@@ -214,9 +231,9 @@ pub(crate) fn recover_failed_jobs(
             job.str("result"),
             row_str(run.clone(), "status".into()),
             row_str(run.clone(), "summary".into()),
-            recovery_question_asked(&conn, slug.clone(), job.str("id")),
+            recovery_question_asked(&conn, slug.clone(), job.str("id"))?,
         );
-        let (root, n) = recovery_chain(s, job.clone());
+        let (root, n) = recovery_chain(s, job.clone())?;
         let env_reason = crate::failure::environment_failure_reason(
             job.str("result"),
             row_str(run.clone(), "summary".into()),
@@ -243,7 +260,7 @@ pub(crate) fn recover_failed_jobs(
             }
             continue;
         }
-        let later = recovery_carrier(&conn, job.clone(), root.clone());
+        let later = recovery_carrier(&conn, job.clone(), root.clone())?;
         if !later.is_empty() {
             let mut held = f.clone();
             held.reason = format!("superseded by {later}");
@@ -268,7 +285,7 @@ pub(crate) fn recover_failed_jobs(
             continue;
         }
         if job.str("source").starts_with("task:")
-            && (f.class.0 == "deterministic" || lead_followed_up(&conn, job.clone()))
+            && (f.class.0 == "deterministic" || lead_followed_up(&conn, job.clone())?)
         {
             stats.with_lead += 1;
             continue;
@@ -314,10 +331,9 @@ pub(crate) fn recover_failed_jobs(
         s,
         slug.clone(),
         crate::util::plus_hours(&now, -24.0 * f64::from(days)),
-    );
+    )?;
     let note = stats.note();
-    write_recovery_note(s, slug, now, note, true);
-    lines
+    write_recovery_note(s, slug, now, note, true)
 }
 
 pub(crate) fn environment_block_reason(job: Row) -> String {
@@ -330,21 +346,25 @@ pub(crate) fn environment_block_reason(job: Row) -> String {
     String::new()
 }
 
-pub(crate) fn environment_block_backoff_due(q: &Querier, job_id: String, _now: String) -> String {
-    let r = must_one(
+pub(crate) fn environment_block_backoff_due(
+    q: &Querier,
+    job_id: String,
+    _now: String,
+) -> Result<String> {
+    let r = query_one(
         q,
         "SELECT e.at FROM events e WHERE e.action = ? AND e.subject = ?
 \t\tAND json_valid(detail) AND json_extract(detail, '$.outcome') = 'blocked'
 \t\tORDER BY e.seq DESC LIMIT 1",
         &[&hive_board::JOB_RECOVER_ACTION, &job_id],
-    );
-    if r.0.is_empty() {
+    )?;
+    Ok(if r.0.is_empty() {
         String::new()
     } else {
         crate::util::format_iso(
             crate::util::must_iso(&r.str("at")) + chrono::Duration::seconds(3600),
         )
-    }
+    })
 }
 
 pub(crate) fn environment_health_block(
@@ -352,14 +372,14 @@ pub(crate) fn environment_health_block(
     mut executor: String,
     project: String,
     now: String,
-) -> (String, bool) {
+) -> Result<(String, bool)> {
     if executor.is_empty() {
         executor = crate::executor::LOCAL_EXECUTOR.into();
     }
     let since =
         crate::util::format_iso(crate::util::must_iso(&now) - chrono::Duration::seconds(3600));
     let local = crate::executor::LOCAL_EXECUTOR.to_string();
-    let r = must_one(
+    let r = query_one(
         q,
         "SELECT j.result, r.executor FROM jobs j
 \t\tJOIN runs r ON r.job_id = j.id
@@ -368,12 +388,12 @@ pub(crate) fn environment_health_block(
 \t\t\tAND (r.executor = ? OR (? = ? AND (r.executor = '' OR r.executor IS NULL)))
 \t\tORDER BY j.finished_at DESC LIMIT 1",
         &[&project, &since, &executor, &executor, &local],
-    );
-    if r.0.is_empty() {
+    )?;
+    Ok(if r.0.is_empty() {
         (String::new(), false)
     } else {
         (r.str("result"), true)
-    }
+    })
 }
 
 pub(crate) fn owner_cancelled_failure(result: String, summary: String) -> bool {
@@ -385,20 +405,20 @@ pub(crate) fn recovery_ledger(
     s: &hive_store::Store,
     slug: String,
     since: String,
-) -> BTreeMap<String, i32> {
-    let conn = s.conn().expect("conn");
+) -> Result<BTreeMap<String, i32>> {
+    let conn = s.conn()?;
     let mut out = BTreeMap::new();
-    for r in must_rows(
+    for r in query_rows(
         &conn,
         "SELECT e.detail FROM events e JOIN jobs j ON j.id = e.subject WHERE e.action = ? AND j.project = ? AND e.at >= ?",
         &[&hive_board::JOB_RECOVER_ACTION, &slug, &since],
-    ) {
+    )? {
         let outcome = detail_string(crate::util::json_map(&r.str("detail")), "outcome".into());
         if !outcome.is_empty() {
             *out.entry(outcome).or_insert(0) += 1;
         }
     }
-    out
+    Ok(out)
 }
 
 pub(crate) fn recovery_window_jobs(
@@ -406,9 +426,9 @@ pub(crate) fn recovery_window_jobs(
     slug: String,
     now: String,
     days: i32,
-) -> Vec<Row> {
-    let conn = s.conn().expect("conn");
-    must_rows(
+) -> Result<Vec<Row>> {
+    let conn = s.conn()?;
+    query_rows(
         &conn,
         "SELECT j.* FROM jobs j WHERE j.project = ? AND j.status = 'failed' AND j.finished_at >= ? AND j.kind NOT IN ('lead', 'baseline', 'experiment') AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.job_id = j.id AND r.status = 'running') ORDER BY j.finished_at, j.id",
         &[
@@ -418,13 +438,13 @@ pub(crate) fn recovery_window_jobs(
     )
 }
 
-pub(crate) fn recovered_after(s: &hive_store::Store, id: String, finished: String) -> bool {
-    let conn = s.conn().expect("conn");
-    !recovery_decision(&conn, id, finished).0.is_empty()
+pub(crate) fn recovered_after(s: &hive_store::Store, id: String, finished: String) -> Result<bool> {
+    let conn = s.conn()?;
+    Ok(!recovery_decision(&conn, id, finished)?.0.is_empty())
 }
 
-pub(crate) fn recovery_decision(q: &Querier, id: String, finished: String) -> Row {
-    must_one(
+pub(crate) fn recovery_decision(q: &Querier, id: String, finished: String) -> Result<Row> {
+    query_one(
         q,
         "SELECT e.detail FROM events e WHERE e.action = ? AND e.subject = ? AND e.at >= ?
 \t\tAND NOT EXISTS (SELECT 1 FROM events later WHERE later.subject = e.subject AND later.seq > e.seq
@@ -434,25 +454,25 @@ pub(crate) fn recovery_decision(q: &Querier, id: String, finished: String) -> Ro
     )
 }
 
-pub(crate) fn last_recovery_run(q: &Querier, job_id: String) -> Row {
-    must_one(
+pub(crate) fn last_recovery_run(q: &Querier, job_id: String) -> Result<Row> {
+    query_one(
         q,
         "SELECT * FROM runs WHERE job_id = ? ORDER BY started_at DESC, id DESC LIMIT 1",
         &[&job_id],
     )
 }
 
-pub(crate) fn recovery_question_asked(q: &Querier, slug: String, job_id: String) -> bool {
-    !must_one(
+pub(crate) fn recovery_question_asked(q: &Querier, slug: String, job_id: String) -> Result<bool> {
+    Ok(!query_one(
         q,
         "SELECT 1 AS x FROM posts WHERE project = ? AND kind = 'question' AND area = 'jobs' AND thread = ? LIMIT 1",
         &[&slug, &hive_board::normalize_thread(&job_id)],
-    )
+    )?
     .0
-    .is_empty()
+    .is_empty())
 }
 
-pub(crate) fn recovery_carrier(q: &Querier, job: Row, root: String) -> String {
+pub(crate) fn recovery_carrier(q: &Querier, job: Row, root: String) -> Result<String> {
     hive_board::recovery_carrier(
         q.conn(),
         &hive_board::Job {
@@ -479,20 +499,19 @@ pub(crate) fn recovery_carrier(q: &Querier, job: Row, root: String) -> String {
         },
         &root,
     )
-    .unwrap()
 }
 
-pub(crate) fn lead_followed_up(q: &Querier, job: Row) -> bool {
+pub(crate) fn lead_followed_up(q: &Querier, job: Row) -> Result<bool> {
     let task = hive_store::task_source_id(&job.str("source"))
         .unwrap_or_default()
         .to_string();
-    !must_one(
+    Ok(!query_one(
         q,
         "SELECT 1 AS x FROM events WHERE action = ? AND subject = ? AND at >= ? LIMIT 1",
         &[&FOLLOW_UP_ACTION, &task, &job.str("finished_at")],
-    )
+    )?
     .0
-    .is_empty()
+    .is_empty())
 }
 
 /// A job the lead planned for an owner task: the owner waits on it, so the
@@ -502,12 +521,15 @@ pub(crate) fn owner_task_job(job: &Row) -> bool {
     hive_store::task_source_id(&job.str("source")).is_some()
 }
 
-pub(crate) fn recovery_pending(s: &hive_store::Store, job_id: String) -> bool {
+/// Whether the recovery pass will still requeue this failed job. A store
+/// error comes back as an error: the caller cannot tell, so it must not
+/// act as though the answer were no.
+pub(crate) fn recovery_pending(s: &hive_store::Store, job_id: String) -> Result<bool> {
     if s.setting("daemon.recover", "on") == "off" {
-        return false;
+        return Ok(false);
     }
-    let conn = s.conn().expect("conn");
-    let job = crate::jobs::job_row(&conn, job_id.clone());
+    let conn = s.conn()?;
+    let job = query_one(&conn, "SELECT * FROM jobs WHERE id = ?", &[&job_id])?;
     if job.0.is_empty()
         || job.str("status") != "failed"
         || recovery_owned_elsewhere(job.clone())
@@ -517,29 +539,29 @@ pub(crate) fn recovery_pending(s: &hive_store::Store, job_id: String) -> bool {
                 &s.now(),
                 -24.0 * f64::from(crate::util::setting_int(s, "daemon.recover_days")),
             )
-        || recovered_after(s, job_id.clone(), job.str("finished_at"))
-        || recovery_run_active(&conn, job_id.clone())
+        || recovered_after(s, job_id.clone(), job.str("finished_at"))?
+        || recovery_run_active(&conn, job_id.clone())?
     {
-        return false;
+        return Ok(false);
     }
-    let run = last_recovery_run(&conn, job_id.clone());
+    let run = last_recovery_run(&conn, job_id.clone())?;
     if owner_cancelled_failure(job.str("result"), row_str(run.clone(), "summary".into()))
-        || (job.str("source").starts_with("task:") && lead_followed_up(&conn, job.clone()))
+        || (job.str("source").starts_with("task:") && lead_followed_up(&conn, job.clone())?)
     {
-        return false;
+        return Ok(false);
     }
     let f = crate::failure::classify_failure(
         job.str("result"),
         row_str(run.clone(), "status".into()),
         row_str(run, "summary".into()),
-        recovery_question_asked(&conn, job.str("project"), job_id),
+        recovery_question_asked(&conn, job.str("project"), job_id)?,
     );
     if f.class.0 != "transient" {
-        return false;
+        return Ok(false);
     }
-    let (root, n) = recovery_chain(s, job.clone());
-    n < crate::util::setting_int(s, "daemon.recover_limit")
-        && recovery_carrier(&conn, job, root).is_empty()
+    let (root, n) = recovery_chain(s, job.clone())?;
+    Ok(n < crate::util::setting_int(s, "daemon.recover_limit")
+        && recovery_carrier(&conn, job, root)?.is_empty())
 }
 
 pub(crate) fn retry_title(root: String, title: String) -> String {
@@ -550,32 +572,32 @@ pub(crate) fn retry_title(root: String, title: String) -> String {
     )
 }
 
-pub(crate) fn recovery_chain(s: &hive_store::Store, job: Row) -> (String, i32) {
-    let conn = s.conn().expect("conn");
+pub(crate) fn recovery_chain(s: &hive_store::Store, job: Row) -> Result<(String, i32)> {
+    let conn = s.conn()?;
     recovery_chain_from(&conn, job)
 }
 
-pub(crate) fn recovery_chain_from(q: &Querier, job: Row) -> (String, i32) {
+pub(crate) fn recovery_chain_from(q: &Querier, job: Row) -> Result<(String, i32)> {
     let mut root = job.str("id");
-    let r = must_one(
+    let r = query_one(
         q,
         "SELECT json_extract(detail, '$.root') AS root FROM events
 \t\tWHERE action = ? AND json_valid(detail) AND json_extract(detail, '$.outcome') = 'replanned'
 \t\tAND json_extract(detail, '$.job') = ? AND COALESCE(json_extract(detail, '$.root'), '') != ''
 \t\tORDER BY seq LIMIT 1",
         &[&hive_board::JOB_RECOVER_ACTION, &root],
-    );
+    )?;
     if !r.0.is_empty() {
         root = r.str("root");
     }
-    let n = must_one(
+    let n = query_one(
         q,
         "SELECT COUNT(*) AS n FROM events WHERE action = ? AND json_valid(detail)
 \t\tAND json_extract(detail, '$.root') = ?
 \t\tAND json_extract(detail, '$.outcome') IN ('requeued', 'replanned', 'retried')",
         &[&hive_board::JOB_RECOVER_ACTION, &root],
-    );
-    (root, n.int("n"))
+    )?;
+    Ok((root, n.int("n")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -601,7 +623,7 @@ pub(crate) fn recover_one(
         let current = current_recovery_failure(q, job.clone())?;
         job = current;
         if recovery_owned_elsewhere(job.clone())
-            || !recovery_decision(q, job.str("id"), job.str("finished_at"))
+            || !recovery_decision(q, job.str("id"), job.str("finished_at"))?
                 .0
                 .is_empty()
         {
@@ -618,18 +640,22 @@ pub(crate) fn recover_one(
         {
             return Err(crate::util::fail(2, "failure is outside daemon.recover_days").into());
         }
-        project = crate::board::project_by_slug(q, job.str("project"));
+        project = query_one(
+            q,
+            "SELECT * FROM projects WHERE slug = ?",
+            &[&job.str("project")],
+        )?;
         if project.0.is_empty() || project.str("status") != "active" {
             return Err(crate::util::fail(2, "project is no longer active").into());
         }
-        run = last_recovery_run(q, job.str("id"));
+        run = last_recovery_run(q, job.str("id"))?;
         f = crate::failure::classify_failure(
             job.str("result"),
             row_str(run.clone(), "status".into()),
             row_str(run.clone(), "summary".into()),
-            recovery_question_asked(q, job.str("project"), job.str("id")),
+            recovery_question_asked(q, job.str("project"), job.str("id"))?,
         );
-        (root, n) = recovery_chain_from(q, job.clone());
+        (root, n) = recovery_chain_from(q, job.clone())?;
         limit = crate::util::setting_int(s, "daemon.recover_limit");
         if owner_cancelled_failure(job.str("result"), row_str(run.clone(), "summary".into())) {
             f = crate::failure::Failure {
@@ -653,7 +679,7 @@ pub(crate) fn recover_one(
             )?;
             return Ok(());
         }
-        let later = recovery_carrier(q, job.clone(), root.clone());
+        let later = recovery_carrier(q, job.clone(), root.clone())?;
         if !later.is_empty() {
             f.reason = format!("superseded by {later}");
             recovery_event(
@@ -670,7 +696,7 @@ pub(crate) fn recover_one(
             return Ok(());
         }
         if job.str("source").starts_with("task:")
-            && (f.class.0 == "deterministic" || lead_followed_up(q, job.clone()))
+            && (f.class.0 == "deterministic" || lead_followed_up(q, job.clone())?)
         {
             return Ok(());
         }
@@ -732,11 +758,11 @@ pub(crate) fn recover_one(
             return Ok(());
         }
         if !owner_task_job(&job)
-            && must_one(
+            && query_one(
                 q,
                 "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'queued'",
                 &[&job.str("project")],
-            )
+            )?
             .int("n")
                 >= RECOVER_QUEUE_ROOM
         {
@@ -837,7 +863,10 @@ pub(crate) fn post_hold_question(
         .split_once(':')
         .map(|(_, id)| id.to_string())
         .unwrap_or_default();
-    let card = crate::board::post_row(&conn, card_id.clone());
+    let card = crate::board::parse_post_row(
+        query_one(&conn, "SELECT * FROM posts WHERE id = ?", &[&card_id])
+            .map_err(|e| anyhow!("read the card: {e}"))?,
+    );
     if card.0.is_empty() {
         return Ok(false);
     }
@@ -923,7 +952,7 @@ pub(crate) fn queue_recovery(
     match f.class.0.as_str() {
         "transient" => {
             let result = format!("recovered: {}", f.reason);
-            exec1(
+            exec(
                 q,
                 "UPDATE jobs SET status = 'queued', result = ?, branch = '', attempts = 0,
 \t\t\tfinished_at = '', lease_agent = '', lease_until = '', brief = ? WHERE id = ?",
@@ -932,7 +961,7 @@ pub(crate) fn queue_recovery(
                     &corrected_brief(job.clone(), run.clone(), f.clone()),
                     &job.str("id"),
                 ],
-            );
+            )?;
             event_at(
                 q,
                 &now,
@@ -958,7 +987,7 @@ pub(crate) fn queue_recovery(
         "deterministic" => {
             let copy_id = crate::util::new_id("job", &now);
             let title = retry_title(root.clone(), job.str("title"));
-            exec1(
+            exec(
                 q,
                 "INSERT INTO jobs (id, project, kind, title, brief, tier, priority, source, created_by, created_at, status)
 \t\t\tVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')",
@@ -974,7 +1003,7 @@ pub(crate) fn queue_recovery(
                     &actor,
                     &now,
                 ],
-            );
+            )?;
             event_at(
                 q,
                 &now,
@@ -1007,18 +1036,20 @@ pub(crate) fn recovery_owned_elsewhere(job: Row) -> bool {
     )
 }
 
-pub(crate) fn recovery_run_active(q: &Querier, job_id: String) -> bool {
-    !must_one(
+pub(crate) fn recovery_run_active(q: &Querier, job_id: String) -> Result<bool> {
+    Ok(!query_one(
         q,
         "SELECT 1 AS x FROM runs WHERE job_id = ? AND status = 'running' LIMIT 1",
         &[&job_id],
-    )
+    )?
     .0
-    .is_empty()
+    .is_empty())
 }
 
 pub(crate) fn current_recovery_failure(q: &Querier, snapshot: Row) -> anyhow::Result<Row> {
-    let current = crate::jobs::job_row(q, snapshot.str("id"));
+    // Read here, not through `crate::jobs::job_row`, which panics on a
+    // store error: a busy store must come back as an error to defer on.
+    let current = query_one(q, "SELECT * FROM jobs WHERE id = ?", &[&snapshot.str("id")])?;
     if current.0.is_empty()
         || current.str("status") != "failed"
         || current.int("generation") != snapshot.int("generation")
@@ -1027,7 +1058,7 @@ pub(crate) fn current_recovery_failure(q: &Querier, snapshot: Row) -> anyhow::Re
     {
         return Err(crate::util::fail(2, "job changed since its failure was inspected").into());
     }
-    if recovery_run_active(q, current.str("id")) {
+    if recovery_run_active(q, current.str("id"))? {
         return Err(
             crate::util::fail(2, "the run is still active; its result is not final").into(),
         );
@@ -1048,7 +1079,7 @@ pub(crate) fn hold_recovery_failure(
 ) -> anyhow::Result<()> {
     crate::db::immediate(s, |q| {
         current_recovery_failure(q, job.clone())?;
-        if recovery_decision(q, job.str("id"), job.str("finished_at"))
+        if recovery_decision(q, job.str("id"), job.str("finished_at"))?
             .0
             .is_empty()
         {
@@ -1082,13 +1113,13 @@ pub(crate) fn block_environment_failure(
     let err = crate::db::immediate(s, |q| {
         let current = current_recovery_failure(q, job.clone())?;
         job = current;
-        if !recovery_decision(q, job.str("id"), job.str("finished_at"))
+        if !recovery_decision(q, job.str("id"), job.str("finished_at"))?
             .0
             .is_empty()
         {
             return Ok(());
         }
-        let due = environment_block_backoff_due(q, job.str("id"), now.clone());
+        let due = environment_block_backoff_due(q, job.str("id"), now.clone())?;
         if !due.is_empty() && now < due {
             return Err(
                 crate::util::fail(2, format!("environment block backoff until {due}")).into(),
@@ -1098,11 +1129,11 @@ pub(crate) fn block_environment_failure(
         if executor.is_empty() {
             executor = crate::executor::LOCAL_EXECUTOR.into();
         }
-        exec1(
+        exec(
             q,
             "UPDATE jobs SET status = 'blocked', result = ?, lease_agent = '', lease_until = '', finished_at = ? WHERE id = ?",
             &[&reason, &now, &job.str("id")],
-        );
+        )?;
         event_at(
             q,
             &now,
@@ -1229,15 +1260,23 @@ pub(crate) fn release_healed_environment_blocks(
     actor: String,
     env: &EnvironmentNow,
 ) -> Vec<String> {
-    let conn = match s.conn() {
-        Ok(c) => c,
-        Err(_) => return vec![],
+    // A busy store (or any store error) is one line; the blocks stay as they
+    // are and the next pass checks them again.
+    let blocked = match s.conn().and_then(|conn| {
+        query_rows(
+            &conn,
+            "SELECT id, result, finished_at FROM jobs WHERE project = ? AND status = 'blocked' AND result LIKE 'environment:%' ORDER BY finished_at, id",
+            &[&slug],
+        )
+    }) {
+        Ok(rows) => rows,
+        Err(e) => {
+            return vec![format!(
+                "environment release for {slug} deferred to the next pass: {}",
+                err_message(&e)
+            )];
+        }
     };
-    let blocked = must_rows(
-        &conn,
-        "SELECT id, result, finished_at FROM jobs WHERE project = ? AND status = 'blocked' AND result LIKE 'environment:%' ORDER BY finished_at, id",
-        &[&slug],
-    );
     let mut lines = Vec::new();
     for job in blocked {
         let blocked_at = job.str("finished_at");
@@ -1258,11 +1297,11 @@ pub(crate) fn release_healed_environment_blocks(
         let healed = result.clone();
         let (now2, actor2, id2, reason2) = (now.clone(), actor.clone(), id.clone(), reason.clone());
         let err = crate::db::immediate(s, |q| {
-            exec1(
+            exec(
                 q,
                 "UPDATE jobs SET status = 'cancelled', result = ?, lease_agent = '', lease_until = '', finished_at = ? WHERE id = ? AND status = 'blocked'",
                 &[&healed, &now2, &id2],
-            );
+            )?;
             let f = crate::failure::Failure {
                 class: crate::failure::FailureClass("structural".into()),
                 reason: reason2.clone(),
@@ -1385,12 +1424,13 @@ pub(crate) fn compact_recovery_brief(mut brief: String) -> (String, Vec<String>)
         base.push_str(&before);
         let end = after.find(RECOVERY_BRIEF_END);
         let next = after.find(RECOVERY_BRIEF_HEADING);
-        if end.is_none() || next.is_some_and(|n| n < end.unwrap()) || !after.starts_with("Job `") {
+        let Some(end) =
+            end.filter(|&end| next.is_none_or(|n| n >= end) && after.starts_with("Job `"))
+        else {
             base.push_str(RECOVERY_BRIEF_HEADING);
             brief = after;
             continue;
-        }
-        let end = end.unwrap();
+        };
         let evidence = &after[..end];
         let Some((evidence, _)) = evidence.split_once("Last lines of its run log:") else {
             base.push_str(RECOVERY_BRIEF_HEADING);
@@ -1641,34 +1681,43 @@ struct RecoveryMetaNote {
     note: String,
 }
 
+/// Keep (or drop) the project's recovery note in meta `recovery`, the
+/// console's one line about the pass. It is written in a write transaction
+/// (`crate::db::immediate`), which waits up to 30s for the store's write lock
+/// on top of the connection's busy timeout: the note is written at the end
+/// of every pass, and on 2026-12-09/10 a bare autocommit write here was the
+/// one that met "database is locked" while the store archive held the lock
+/// (TASK-257). The read and the write share the transaction, so two passes
+/// never drop each other's project.
 pub(crate) fn write_recovery_note(
     s: &hive_store::Store,
     slug: String,
     now: String,
     text: String,
     keep: bool,
-) {
-    let conn = s.conn().expect("conn");
-    let r = must_one(&conn, "SELECT value FROM meta WHERE key = 'recovery'", &[]);
-    let mut notes: BTreeMap<String, RecoveryMetaNote> =
-        serde_json::from_str(&r.str("value")).unwrap_or_default();
-    if keep {
-        notes.insert(
-            slug,
-            RecoveryMetaNote {
-                at: now,
-                note: text,
-            },
-        );
-    } else {
-        notes.remove(&slug);
-    }
-    let data = hive_store::gojson::to_string(&notes).unwrap();
-    exec1(
-        &conn,
-        "INSERT INTO meta (key, value) VALUES ('recovery', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        &[&data],
-    );
+) -> Result<()> {
+    crate::db::immediate(s, |q| {
+        let r = query_one(q, "SELECT value FROM meta WHERE key = 'recovery'", &[])?;
+        let mut notes: BTreeMap<String, RecoveryMetaNote> =
+            serde_json::from_str(&r.str("value")).unwrap_or_default();
+        if keep {
+            notes.insert(
+                slug,
+                RecoveryMetaNote {
+                    at: now,
+                    note: text,
+                },
+            );
+        } else if notes.remove(&slug).is_none() {
+            return Ok(());
+        }
+        let data = hive_store::gojson::to_string(&notes)?;
+        exec(
+            q,
+            "INSERT INTO meta (key, value) VALUES ('recovery', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            &[&data],
+        )
+    })
 }
 
 pub(crate) fn row_str(r: Row, key: String) -> String {
@@ -1981,6 +2030,122 @@ mod tests {
             !recover_meta(&s).contains_key("proj"),
             "recovery note kept for a project with no failed jobs"
         );
+    }
+
+    /// TASK-257: a recovery pass that meets a store another connection holds
+    /// the write lock of neither panics nor drops its write. While the lock
+    /// is held past the wait, the pass says so in one line and leaves the
+    /// job failed; the next pass after the release queues it. A lock released
+    /// inside the wait is waited for, and the same pass writes.
+    #[test]
+    fn recovery_pass_waits_out_or_defers_a_busy_store() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        let (p, _root) = new_bare_repo(&s);
+        let failed_at = crate::util::plus_minutes(TEST_NOW, -2.0);
+        for id in ["job-busy", "job-later"] {
+            let job = insert_recover_failed_job(
+                &s,
+                id,
+                "task",
+                &format!("manual:{id}"),
+                "runner error: connection reset",
+                &failed_at,
+            );
+            insert_recover_run(
+                &s,
+                &job.str("id"),
+                &format!("run-{id}"),
+                "error",
+                "runner error: connection reset",
+                "",
+                "",
+            );
+        }
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'cancelled' WHERE id = 'job-later'",
+            &[],
+        );
+        let due = crate::util::plus_minutes(TEST_NOW, 4.0);
+        let recovered = |id: &str| {
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM events WHERE action = ? AND subject = ?",
+                &[&hive_board::JOB_RECOVER_ACTION, &id],
+            )
+        };
+        let status = |id: &str| crate::jobs::job_row(&conn(&s), id.into()).str("status");
+
+        // Held past the wait: one line, no panic, nothing half written.
+        let _wait = crate::db::pin_immediate_wait(Duration::from_millis(300));
+        let holder = rusqlite::Connection::open(s.db_path()).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let lines = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::recover_failed_jobs(&s, p.clone(), due.clone(), "daemon".into())
+        }))
+        .expect("a busy store panicked the recovery pass");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("recovery job-busy deferred:") && l.contains("locked")),
+            "lines = {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("recovery pass for proj deferred")),
+            "the note write was dropped without a line: {lines:?}"
+        );
+        assert_eq!(status("job-busy"), "failed");
+        assert_eq!(recovered("job-busy"), 0);
+        assert!(super::recovery_pending(&s, "job-busy".into()).unwrap());
+        let lines = super::release_healed_environment_blocks(
+            &s,
+            "proj".into(),
+            due.clone(),
+            "daemon".into(),
+            &EnvironmentNow::default(),
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+
+        // Released: the next pass writes what the busy one could not.
+        holder.execute_batch("ROLLBACK").unwrap();
+        let lines = super::recover_failed_jobs(&s, p.clone(), due.clone(), "daemon".into());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("recovered job-busy (transient)")),
+            "lines = {lines:?}"
+        );
+        assert_eq!(status("job-busy"), "queued");
+        assert_eq!(recovered("job-busy"), 1);
+        assert!(recover_meta(&s).contains_key("proj"));
+
+        // Released inside the wait: the same pass waits and writes.
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'failed' WHERE id = 'job-later'",
+            &[],
+        );
+        let _wait = crate::db::pin_immediate_wait(Duration::from_secs(20));
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            holder.execute_batch("COMMIT").unwrap();
+        });
+        let lines = super::recover_failed_jobs(&s, p, due, "daemon".into());
+        release.join().unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("recovered job-later (transient)")),
+            "lines = {lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("deferred")), "{lines:?}");
+        assert_eq!(status("job-later"), "queued");
+        assert_eq!(recovered("job-later"), 1);
     }
 
     #[test]
@@ -2743,7 +2908,7 @@ mod tests {
             "runner error: connection reset",
             &crate::util::plus_hours(TEST_NOW, -1.0),
         );
-        assert!(super::recovery_pending(&s, job.str("id")));
+        assert!(super::recovery_pending(&s, job.str("id")).unwrap());
         crate::util::event_at(
             &conn(&s),
             &crate::util::plus_minutes(TEST_NOW, -30.0),
@@ -2776,7 +2941,7 @@ mod tests {
             "verify exit 1",
             &crate::util::plus_hours(TEST_NOW, -1.0),
         );
-        assert!(!super::recovery_pending(&s, "job-det".into()));
+        assert!(!super::recovery_pending(&s, "job-det".into()).unwrap());
         insert_recover_failed_job(
             &s,
             "job-tr",
@@ -2785,7 +2950,7 @@ mod tests {
             "runner error: connection reset",
             &crate::util::plus_hours(TEST_NOW, -1.0),
         );
-        assert!(super::recovery_pending(&s, "job-tr".into()));
+        assert!(super::recovery_pending(&s, "job-tr".into()).unwrap());
         crate::util::event_at(
             &conn(&s),
             TEST_NOW,
@@ -2794,7 +2959,7 @@ mod tests {
             "job-tr",
             json!({"outcome": "held", "class": "transient", "why": "recovered 3 times", "root": "job-tr", "n": 3, "signature": "transient:runner error"}),
         );
-        assert!(!super::recovery_pending(&s, "job-tr".into()));
+        assert!(!super::recovery_pending(&s, "job-tr".into()).unwrap());
         set_recover_setting(&s, "daemon.recover", "off");
         insert_recover_failed_job(
             &s,
@@ -2804,7 +2969,7 @@ mod tests {
             "runner error: connection reset",
             &crate::util::plus_hours(TEST_NOW, -1.0),
         );
-        assert!(!super::recovery_pending(&s, "job-off".into()));
+        assert!(!super::recovery_pending(&s, "job-off".into()).unwrap());
     }
 
     #[test]
@@ -3730,7 +3895,7 @@ mod tests {
         )
         .expect("finish recovered job");
         assert!(
-            super::recovery_pending(&s, job.str("id")),
+            super::recovery_pending(&s, job.str("id")).unwrap(),
             "new failure was mistaken for recovery recorded in the same second"
         );
         super::recover_failed_jobs(
@@ -3832,7 +3997,7 @@ mod tests {
                 _ => unreachable!(),
             }
             assert!(
-                !super::recovery_pending(&s, job.str("id")),
+                !super::recovery_pending(&s, job.str("id")).unwrap(),
                 "{mode}: lead would wait for a recovery the daemon will not perform"
             );
         }
