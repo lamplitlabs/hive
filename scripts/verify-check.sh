@@ -328,7 +328,10 @@ site_scope() {
 # could not run their trap. The search starts at DIR/, with the slash: on
 # macOS /tmp is a symlink to private/tmp, and `find /tmp` without it lists
 # the link alone and never looks inside, so nothing was ever swept there.
-# `--sweep [DIR]` runs it alone (DIR defaults to /tmp) and exits
+# Write permission comes back before removal (chmod -R u+w, then rm -rf,
+# in one sh per find batch): a killed copy can hold a read-only folder (an
+# evolve measure's .git copy) that rm -rf alone cannot empty, and the
+# folder then stayed for good. `--sweep [DIR]` runs it alone (DIR defaults to /tmp) and exits
 # (scripts/tests/verify-check-test.sh).
 sweep_stale() {
   find "${1%/}/" -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 -exec sh -c 'chmod -R u+w "$@"; rm -rf "$@"' sh {} + 2> /dev/null || true
