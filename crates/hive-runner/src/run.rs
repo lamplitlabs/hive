@@ -763,7 +763,7 @@ pub(crate) fn take_job_first(
             exrow.str("name"),
             slug.clone(),
             now.to_string(),
-        ) {
+        )? {
             unfit.insert(slug, reason);
         }
     }

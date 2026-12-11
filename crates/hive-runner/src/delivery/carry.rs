@@ -141,7 +141,10 @@ fn queuing_event(s: &hive_store::Store, slug: &str, job_id: &str) -> Value {
     let mut ids = vec![job_id.to_string()];
     let mut job = crate::util::Row::new();
     job.insert("id", serde_json::json!(job_id));
-    let (chain_root, _) = crate::recover::recovery_chain_from(&conn, job);
+    // A store too busy to read the chain looks at the job's own events only.
+    let chain_root = crate::recover::recovery_chain_from(&conn, job)
+        .map(|(root, _)| root)
+        .unwrap_or_else(|_| job_id.to_string());
     if chain_root != job_id {
         ids.push(chain_root);
     }
