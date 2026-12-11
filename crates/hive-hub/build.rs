@@ -56,6 +56,12 @@ const JOB_ENV: &str = "HIVE_JOB";
 /// npm as a program to start. On Windows it is a batch file, and a batch
 /// file is only found under its full name.
 const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
+/// npx, for the type check rerun after a failed build; a batch file on
+/// Windows too.
+const NPX: &str = if cfg!(windows) { "npx.cmd" } else { "npx" };
+/// At most this many lines of `tsc --noEmit` go into a failed build's
+/// message: enough to name every file and line of a typical break.
+const TSC_LINES: usize = 60;
 
 const PLACEHOLDER: &str = "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Hive console</title></head>\n<body><p>The Hive console was not built: install Node.js 22+ and rebuild <code>hive</code>.</p></body>\n</html>\n";
 
@@ -156,16 +162,59 @@ fn npm(hub: &Path, args: &[&str]) {
         .output()
         .unwrap_or_else(|err| panic!("run npm {} in {}: {err}", args.join(" "), hub.display()));
     if !output.status.success() {
+        // `next build` reports a type error as a bare "Failed to type
+        // check." in some runs; the compiler's own lines name the file and
+        // line, so a failed build carries them.
+        let types = if args == ["run", "build"] {
+            type_errors(hub)
+        } else {
+            String::new()
+        };
         panic!(
             "npm {} in {} failed ({}); the console must build for hive to build \
-             (set {SKIP_ENV}=1 to embed the existing web/hub/out instead)\n--- stdout\n{}\n--- stderr\n{}",
+             (set {SKIP_ENV}=1 to embed the existing web/hub/out instead)\n--- stdout\n{}\n--- stderr\n{}{}",
             args.join(" "),
             hub.display(),
             output.status,
             String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&output.stderr),
+            types
         );
     }
+}
+
+/// The console's type errors after a failed build: `npx tsc --noEmit` run
+/// from the installed TypeScript (never fetched), its error lines under a
+/// heading, or nothing when it finds none or cannot start.
+fn type_errors(hub: &Path) -> String {
+    let Ok(output) = Command::new(NPX)
+        .args(["--no-install", "tsc", "--noEmit", "--pretty", "false"])
+        .current_dir(hub)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+    else {
+        return String::new();
+    };
+    if output.status.success() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut shown = lines
+        .iter()
+        .take(TSC_LINES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if lines.len() > TSC_LINES {
+        shown.push_str(&format!("\n... {} more lines", lines.len() - TSC_LINES));
+    }
+    format!("\n--- tsc --noEmit\n{shown}")
 }
 
 /// A one-page export in place of the console, so the binary still builds.
