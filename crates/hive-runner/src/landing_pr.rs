@@ -581,6 +581,17 @@ fn gh_failure(what: &str, why: &str) -> String {
     if why.contains("No commits between") && !why.contains("sha can't be blank") {
         return format!("nothing to open a pull request for: {what} failed: {squeezed}");
     }
+    // GitHub's answer to a head cut from a history the base no longer has
+    // (the base was squashed or rewritten after the branch forked). The
+    // same head gets the same answer however often it is asked, so this
+    // too is the work's note, not the call's: its hold stands until the
+    // branch changes, where a failed call is tried again on a wait - 274
+    // tries of 15 such jobs in six days on one project.
+    if why.contains("has no history in common with") {
+        return format!(
+            "the forge cannot open a pull request from a branch cut from a rewritten history: {what} failed: {squeezed}"
+        );
+    }
     format!("{what} failed: {squeezed}")
 }
 
@@ -774,6 +785,25 @@ exit 1
                 "  HTTP 403: Resource not accessible  \n by integration "
             ),
             "gh pr create failed: HTTP 403: Resource not accessible by integration"
+        );
+    }
+
+    /// GitHub's refusal of a head with no history in common with its base
+    /// is the work's: no later try of the same head changes it, so the
+    /// note does not open like a failed call (`delivery::forge_fault`).
+    #[test]
+    fn gh_failure_says_a_head_from_a_rewritten_history_is_the_works() {
+        let said = gh_failure(
+            "gh pr create",
+            "pull request create failed: GraphQL: The hive/w/a branch has no history in common with main (createPullRequest)",
+        );
+        assert!(
+            said.starts_with("the forge cannot open a pull request from a branch cut from a rewritten history: gh pr create failed: "),
+            "{said}"
+        );
+        assert!(
+            said.contains("has no history in common with main"),
+            "{said}"
         );
     }
 

@@ -46,6 +46,20 @@ const GH_TIMEOUT: Duration = Duration::from_secs(60);
 /// set is not queued again meanwhile.
 const QUIET_HOURS: f64 = 24.0;
 
+/// Whether a security job still covers its alerts: it is queued or under
+/// way, finished within the quiet period, or done with a branch that was
+/// never delivered (delivery clears a job's branch once its pull request
+/// is merged). The last holds past the quiet period too: a done branch
+/// that cannot land - cut from a main whose history was since rewritten
+/// (TASK-255) - waits on delivery or on the owner, and another job for the
+/// same alerts would only cut another such branch.
+fn covers(job: &crate::util::Row, quiet_until: &str) -> bool {
+    let status = job.str("status");
+    matches!(status.as_str(), "queued" | "leased" | "running" | "blocked")
+        || job.str("finished_at").as_str() >= quiet_until
+        || (status == "done" && !job.str("branch").is_empty())
+}
+
 /// What the watcher remembers about one project, in `meta`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Watch {
@@ -793,16 +807,11 @@ impl Pass<'_> {
         let prefix = format!("{SOURCE_PREFIX}{}:", self.slug);
         must_rows(
             self.conn,
-            "SELECT id, source, status, finished_at FROM jobs WHERE project = ? AND source LIKE ? ORDER BY created_at, id",
+            "SELECT id, source, status, finished_at, branch FROM jobs WHERE project = ? AND source LIKE ? ORDER BY created_at, id",
             &[&self.slug, &format!("{prefix}%")],
         )
         .iter()
-        .filter(|j| {
-            matches!(
-                j.str("status").as_str(),
-                "queued" | "leased" | "running" | "blocked"
-            ) || j.str("finished_at") >= quiet_until
-        })
+        .filter(|j| covers(j, &quiet_until))
         .flat_map(|j| {
             let source = j.str("source");
             source
@@ -1382,24 +1391,20 @@ impl Pass<'_> {
     }
 
     fn queue(&mut self, manifest: &str, mut fixes: Vec<Fix>) {
-        // Alerts a job of this manifest already covers - queued, running, or
-        // done within the quiet period (its branch may still be landing) -
-        // are not queued again; the job that stays takes the rest.
+        // Alerts a job of this manifest already covers - queued, running,
+        // done within the quiet period (its branch may still be landing), or
+        // done with a branch not yet delivered - are not queued again; the
+        // job that stays takes the rest.
         let quiet_until = plus_hours(self.now, -QUIET_HOURS);
         let prefix = job_source(self.slug, manifest, &[]);
         let covered: BTreeMap<i64, String> = must_rows(
             self.conn,
-            "SELECT id, source, status, finished_at FROM jobs WHERE project = ? AND source LIKE ? ORDER BY created_at, id",
+            "SELECT id, source, status, finished_at, branch FROM jobs WHERE project = ? AND source LIKE ? ORDER BY created_at, id",
             &[&self.slug, &format!("{SOURCE_PREFIX}{}:%", self.slug)],
         )
         .iter()
         .filter(|j| j.str("source").starts_with(&prefix))
-        .filter(|j| {
-            matches!(
-                j.str("status").as_str(),
-                "queued" | "leased" | "running" | "blocked"
-            ) || j.str("finished_at") >= quiet_until
-        })
+        .filter(|j| covers(j, &quiet_until))
         .flat_map(|j| {
             j.str("source")[prefix.len()..]
                 .split(',')
@@ -1928,9 +1933,26 @@ mod tests {
         );
         tend_dependency_alerts_with(&s, "proj", &plus_minutes(NOW, 122), "daemon", &fetch, &reg);
         assert_eq!(jobs(&s).len(), 2);
-        // A day later the alerts are still open: the job is queued again.
+        // TASK-255: a done job whose branch was never delivered - cut from
+        // a main since rewritten, it waits on delivery - holds its alerts
+        // past the quiet period: no second branch for the same alerts.
+        exec1(
+            &s,
+            "UPDATE jobs SET branch = 'hive/w/' || id WHERE source LIKE 'security:%'",
+            &[],
+        );
         let lines =
             tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 27.0), "daemon", &fetch, &reg);
+        assert_eq!(jobs(&s).len(), 2, "{lines:?}");
+        // Delivered (delivery clears the branch), the alerts still open a
+        // day later: the job is queued again.
+        exec1(
+            &s,
+            "UPDATE jobs SET branch = '' WHERE source LIKE 'security:%'",
+            &[],
+        );
+        let lines =
+            tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 28.5), "daemon", &fetch, &reg);
         assert_eq!(jobs(&s).len(), 4, "{lines:?}");
     }
 
