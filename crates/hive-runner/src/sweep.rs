@@ -43,6 +43,7 @@ pub(crate) static SWEEP_KINDS: &[&str] = &[
     "measure",
     "worktree",
     "stray-worktree",
+    "temp",
     "branch",
     "ref",
     "scratch",
@@ -81,6 +82,14 @@ pub(crate) struct SweepOpts {
 pub(crate) const PRESSURE_KEEP: Duration = Duration::from_secs(24 * 3600);
 pub(crate) const PRESSURE_CACHE_KEEP: Duration = Duration::from_secs(3600);
 pub(crate) const PRESSURE_VACUUM_FREE: i64 = 64 << 20;
+/// How long a closed hub session keeps its temp folder (`work/chat/<id>/tmp`,
+/// its commands' `TMPDIR`), and how long under the disk floor.
+pub(crate) const CHAT_TMP_KEEP: Duration = Duration::from_secs(24 * 3600);
+pub(crate) const PRESSURE_CHAT_TMP_KEEP: Duration = Duration::from_secs(3600);
+/// Under the disk floor, how long a closed session keeps a clean worktree
+/// whose branch is on the default branch: `attach_workspace` checks it out
+/// again from the kept branch when a message reopens the session.
+pub(crate) const PRESSURE_CHAT_KEEP: Duration = Duration::from_secs(4 * 3600);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Swept {
@@ -312,6 +321,7 @@ impl Sweeper {
             self.sweep_checkout(proj);
         }
         self.sweep_chat_worktrees();
+        self.sweep_chat_temp();
         self.sweep_harness_steps();
         self.sweep_trajectories();
         self.sweep_runner_sessions();
@@ -2437,7 +2447,8 @@ impl Sweeper {
     }
     /// The worktrees of hub conversations (`work/chat/<id>/<slug>`) closed or
     /// archived for over `daemon.chat_worktree_keep_days` (zero keeps them
-    /// all; disk pressure does not shorten it): each one is a full checkout
+    /// all; under the disk floor a clean one whose branch is on the default
+    /// branch goes after [`PRESSURE_CHAT_KEEP`]): each one is a full checkout
     /// with its installs, and closed ones piled up (32 GB for 70 folders).
     /// One goes with `git worktree remove` on the project checkout, then
     /// `worktree prune`, when `git status --porcelain` in it is empty (and,
@@ -2446,8 +2457,9 @@ impl Sweeper {
     /// conversation exists), `artifacts/` and `attachments/` stay; the
     /// row's cwd and branch are cleared, so the next message the owner writes
     /// re-adds the worktree from the branch (`attach_workspace`) instead of a
-    /// scratch folder. A worktree another open conversation shares (a
-    /// sub-conversation's) is held; a dirty one is held with one line naming it.
+    /// scratch folder. A worktree shared by several conversations (a parent
+    /// and its sub-conversations) is judged by the one closed last, and held
+    /// while any of them is open; a dirty one is held with one line naming it.
     pub(crate) fn sweep_chat_worktrees(&mut self) {
         if self.chat_keep.is_zero() {
             return;
@@ -2466,12 +2478,7 @@ impl Sweeper {
         let now = crate::util::must_iso(&self.now);
         let mut done: Vec<String> = Vec::new();
         for row in &rows {
-            let (id, slug, cwd, branch) = (
-                row.str("id"),
-                row.str("project"),
-                row.str("cwd"),
-                row.str("branch"),
-            );
+            let (slug, cwd, branch) = (row.str("project"), row.str("cwd"), row.str("branch"));
             if !matches!(row.str("status").as_str(), "closed" | "archived")
                 || slug.is_empty()
                 || branch.is_empty()
@@ -2481,22 +2488,41 @@ impl Sweeper {
             {
                 continue;
             }
-            let since = [row.str("updated_at"), row.str("last_at")]
+            // The folder is judged once, for all who share it.
+            done.push(cwd.clone());
+            // Every conversation in this folder: a parent session and its
+            // sub-sessions share one worktree, which goes by the one of them
+            // closed last, never by the oldest.
+            let sharers: Vec<&crate::util::Row> = rows
                 .iter()
-                .filter_map(|t| crate::util::parse_iso(t).ok())
-                .max();
-            let Some(since) = since else {
+                .filter(|o| same_path(&o.str("cwd"), &cwd))
+                .collect();
+            let closed_at = |o: &crate::util::Row| {
+                [o.str("updated_at"), o.str("last_at")]
+                    .iter()
+                    .filter_map(|t| crate::util::parse_iso(t).ok())
+                    .max()
+            };
+            let last = sharers
+                .iter()
+                .filter(|o| matches!(o.str("status").as_str(), "closed" | "archived"))
+                .filter_map(|o| closed_at(o).map(|t| (t, *o)))
+                .max_by_key(|(t, _)| *t);
+            let Some((since, last)) = last else {
                 continue;
             };
             let ago = (now - since).to_std().unwrap_or_default();
-            if ago < self.chat_keep {
+            // Under the disk floor a clean worktree whose work is all on the
+            // default branch goes after a few hours: the kept branch makes it
+            // again when a message reopens the session. Zero keeps every one.
+            let early = ago < self.chat_keep && self.o.pressure && ago >= PRESSURE_CHAT_KEEP;
+            if ago < self.chat_keep && !early {
                 continue;
             }
-            let shared = rows.iter().any(|o| {
-                o.str("id") != id
-                    && !matches!(o.str("status").as_str(), "closed" | "archived")
-                    && same_path(&o.str("cwd"), &cwd)
-            });
+            let (id, last_status) = (last.str("id"), last.str("status"));
+            let shared = sharers
+                .iter()
+                .any(|o| !matches!(o.str("status").as_str(), "closed" | "archived"));
             if shared {
                 self.held(
                     "worktree".into(),
@@ -2506,6 +2532,9 @@ impl Sweeper {
                 );
                 continue;
             }
+            // A closed sharer keeps the worktree until its work lands, and so
+            // does the floor's early removal.
+            let must_land = early || sharers.iter().any(|o| o.str("status") == "closed");
             let Some(proj) = self.projects.iter().find(|p| p.str("slug") == slug) else {
                 continue;
             };
@@ -2556,12 +2585,14 @@ impl Sweeper {
             // on the Chat page's "Waiting to land" list, which reads the row's
             // branch: it keeps its worktree until the work lands. An archived
             // one is off every list and takes no messages; its branch stays.
-            if row.str("status") == "closed" && !self.chat_landed(&root, &branch, &def) {
+            if must_land && !self.chat_landed(&root, &branch, &def) {
                 self.held(
                     "worktree".into(),
                     cwd,
                     slug,
-                    format!("conversation {id} closed, but {branch} has commits not on {def}"),
+                    format!(
+                        "conversation {id} {last_status}, but {branch} has commits not on {def}"
+                    ),
                 );
                 continue;
             }
@@ -2570,14 +2601,17 @@ impl Sweeper {
                 path: cwd.clone(),
                 project: slug.clone(),
                 why: format!(
-                    "conversation {id} {} {} ago; {branch}, artifacts and attachments stay",
-                    row.str("status"),
-                    round_duration(ago)
+                    "conversation {id} {last_status} {} ago{}; {branch}, artifacts and attachments stay",
+                    round_duration(ago),
+                    if early {
+                        ", landed, and the disk is under the floor"
+                    } else {
+                        ""
+                    }
                 ),
                 bytes: disk_usage(cwd.clone()),
                 patch: String::new(),
             };
-            done.push(cwd.clone());
             if self.o.dry_run {
                 self.rep.removed.push(item);
                 continue;
@@ -2590,7 +2624,6 @@ impl Sweeper {
                 &["worktree", "remove", &cwd],
             );
             if !rm.ok() {
-                done.pop();
                 self.held(
                     "worktree".into(),
                     cwd,
@@ -2629,6 +2662,102 @@ impl Sweeper {
                 );
             }
             self.rep.removed.push(item);
+        }
+    }
+    /// The temp folders of hub sessions (`work/chat/<id>/tmp`, the commands'
+    /// `TMPDIR`) closed or archived for over [`CHAT_TMP_KEEP`] (a day;
+    /// [`PRESSURE_CHAT_TMP_KEEP`] under the disk floor). `Manager::archive`
+    /// removes it at once, but a closed session kept it for good (6.2 GB in
+    /// 95 closed sessions, one iOS build scratch of 3.2 GB). What still works
+    /// under it ends first; the artifacts, the attachments, the row, the
+    /// branch and a project-less session's `scratch` workspace stay, and a
+    /// session the owner reopens makes a fresh temp folder when it starts.
+    /// The temp folder of a running or idle session is held, named under
+    /// `hive sweep --held`, and so is one inside its window.
+    pub(crate) fn sweep_chat_temp(&mut self) {
+        let chat_root = Path::new(&self.home).join("work").join("chat");
+        let Ok(entries) = std::fs::read_dir(&chat_root) else {
+            return;
+        };
+        let Ok(conn) = self.s.conn() else {
+            return;
+        };
+        let rows = crate::util::query_rows(
+            &conn,
+            "SELECT id, status, updated_at, last_at FROM conversations",
+            &[],
+        )
+        .unwrap_or_default();
+        drop(conn);
+        let keep = if self.o.pressure {
+            PRESSURE_CHAT_TMP_KEEP
+        } else {
+            CHAT_TMP_KEEP
+        };
+        let now = crate::util::must_iso(&self.now);
+        let mut dirs: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().to_string(),
+                    e.path().join("tmp"),
+                )
+            })
+            .filter(|(_, tmp)| {
+                std::fs::symlink_metadata(tmp)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false)
+            })
+            .collect();
+        dirs.sort();
+        for (id, tmp) in dirs {
+            let path = tmp.display().to_string();
+            // A folder no conversation row names is not Hive's to judge: a
+            // session made by a store this home no longer has, or anything else.
+            let Some(row) = rows.iter().find(|r| r.str("id") == id) else {
+                continue;
+            };
+            let status = row.str("status");
+            if !matches!(status.as_str(), "closed" | "archived") {
+                self.held(
+                    "temp".into(),
+                    path,
+                    String::new(),
+                    format!("session {id} is {status}: its commands work in it"),
+                );
+                continue;
+            }
+            let since = [row.str("updated_at"), row.str("last_at")]
+                .iter()
+                .filter_map(|t| crate::util::parse_iso(t).ok())
+                .max();
+            let Some(since) = since else {
+                continue;
+            };
+            let ago = (now - since).to_std().unwrap_or_default();
+            if ago < keep {
+                self.held(
+                    "temp".into(),
+                    path,
+                    String::new(),
+                    format!(
+                        "session {id} {status} {} ago; its temp folder goes after {}",
+                        round_duration(ago),
+                        round_duration(keep)
+                    ),
+                );
+                continue;
+            }
+            self.remove(
+                "temp".into(),
+                path,
+                String::new(),
+                format!(
+                    "session {id} {status} {} ago; artifacts, attachments and branch stay",
+                    round_duration(ago)
+                ),
+            );
         }
     }
     /// True when every commit of `branch` is on `def`, by ancestry or by
@@ -6917,7 +7046,7 @@ mod tests {
         let tip = run(&root, &["git", "rev-parse", "hive/chat-chat-old-closed"]);
 
         // The owner's window decides: five days closed is inside a week, and
-        // zero keeps every conversation checkout.
+        // zero keeps every conversation checkout, also under the disk floor.
         for keep in ["7", "0"] {
             set_setting(&s, "daemon.chat_worktree_keep_days", keep);
             let rep = sweep(
@@ -6926,7 +7055,7 @@ mod tests {
                 TEST_NOW.into(),
                 SweepOpts {
                     actor: "daemon".into(),
-                    pressure: true,
+                    pressure: keep == "0",
                     ..Default::default()
                 },
             )
@@ -7007,6 +7136,308 @@ mod tests {
         assert_eq!(back.cwd, gone);
         assert_eq!(back.branch, "hive/chat-chat-old-closed");
         assert_eq!(run(&gone, &["git", "rev-parse", "HEAD"]), tip);
+    }
+
+    /// A hub session as the hub makes it, `status` since `at`: a worktree of
+    /// the project on hive/chat-<id> under work/chat/<id>/proj (or `cwd`,
+    /// when it shares another's), and its folders beside it.
+    fn chat_session(
+        s: &hive_store::Store,
+        root: &str,
+        id: &str,
+        status: &str,
+        at: &str,
+        cwd: Option<&str>,
+    ) -> String {
+        let dir = Path::new(&s.home).join("work").join("chat").join(id);
+        mkdir_file(dir.join("artifacts").join("shot.png"), "png");
+        mkdir_file(dir.join("attachments").join("spec.txt"), "spec");
+        let (wt, branch) = match cwd {
+            Some(cwd) => (
+                cwd.to_string(),
+                run(cwd, &["git", "rev-parse", "--abbrev-ref", "HEAD"]),
+            ),
+            None => {
+                let wt = dir.join("proj").display().to_string();
+                let branch = format!("hive/chat-{id}");
+                run(
+                    root,
+                    &["git", "worktree", "add", "-q", "-b", &branch, &wt, "main"],
+                );
+                (wt, branch)
+            }
+        };
+        s.chat_create(&hive_store::Conversation {
+            id: id.into(),
+            title: id.into(),
+            project: "proj".into(),
+            cwd: wt.clone(),
+            branch,
+            status: status.into(),
+            ..Default::default()
+        })
+        .unwrap();
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE conversations SET updated_at = ?1, last_at = ?1 WHERE id = ?2",
+                params![at, id],
+            )
+            .unwrap();
+        wt
+    }
+
+    #[test]
+    fn sweep_chat_temp_folders_of_closed_sessions() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let chat = Path::new(&s.home).join("work").join("chat");
+        // Sessions without a project: a temp folder each (their TMPDIR) and
+        // the folders that stay.
+        let seed = |id: &str, status: &str, at: &str| -> PathBuf {
+            let dir = chat.join(id);
+            mkdir_file(dir.join("tmp").join("build").join("obj.o"), "object");
+            mkdir_file(dir.join("artifacts").join("shot.png"), "png");
+            mkdir_file(dir.join("attachments").join("spec.txt"), "spec");
+            mkdir_file(dir.join("scratch").join("notes.md"), "the session's work");
+            s.chat_create(&hive_store::Conversation {
+                id: id.into(),
+                title: id.into(),
+                cwd: dir.join("scratch").display().to_string(),
+                status: status.into(),
+                ..Default::default()
+            })
+            .unwrap();
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE conversations SET updated_at = ?1, last_at = ?1 WHERE id = ?2",
+                    params![at, id],
+                )
+                .unwrap();
+            dir
+        };
+        let old = seed("chat-closed-old", "closed", "2026-09-04T10:00:00Z");
+        let archived = seed("chat-archived-old", "archived", "2026-09-04T10:00:00Z");
+        let recent = seed("chat-closed-recent", "closed", "2026-09-06T07:00:00Z");
+        let idle = seed("chat-idle", "idle", "2026-09-01T10:00:00Z");
+        let running = seed("chat-running", "running", "2026-09-01T10:00:00Z");
+        // A folder no session row names is not the sweep's.
+        mkdir_file(chat.join("chat-unknown").join("tmp").join("x"), "x");
+
+        // `hive sweep --dry-run --held` names what would go and what stays, and why.
+        let out =
+            crate::test_helpers_provider::invoke_ok(&s, "sweep", "", &["--dry-run", "--held"]);
+        let tmp = |d: &PathBuf| d.join("tmp").display().to_string();
+        for d in [&old, &archived] {
+            assert!(
+                out.lines().any(|l| l.starts_with("would sweep temp ")
+                    && l.contains(&tmp(d))
+                    && l.contains("artifacts, attachments and branch stay")),
+                "{out}"
+            );
+        }
+        assert!(
+            out.lines().any(|l| l
+                == format!(
+                    "held temp {} (session chat-closed-recent closed 3h ago; its temp folder goes after 24h)",
+                    tmp(&recent)
+                )),
+            "{out}"
+        );
+        for (d, status) in [(&idle, "idle"), (&running, "running")] {
+            assert!(
+                out.lines().any(|l| l
+                    == format!(
+                        "held temp {} (session {} is {status}: its commands work in it)",
+                        tmp(d),
+                        d.file_name().unwrap().to_string_lossy()
+                    )),
+                "{out}"
+            );
+        }
+        assert!(!out.contains("chat-unknown"), "{out}");
+        assert!(old.join("tmp").is_dir(), "a dry run removes nothing");
+
+        let rep = sweep(&s, Vec::new(), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        let mut gone = swept_paths(&rep.removed, "temp");
+        gone.sort();
+        assert_eq!(gone, vec![tmp(&archived), tmp(&old)]);
+        for d in [&old, &archived] {
+            assert!(!d.join("tmp").exists());
+            assert!(d.join("artifacts").join("shot.png").is_file());
+            assert!(d.join("attachments").join("spec.txt").is_file());
+            assert!(d.join("scratch").join("notes.md").is_file());
+        }
+        assert_eq!(
+            s.chat_get("chat-closed-old").unwrap().unwrap().status,
+            "closed"
+        );
+        for d in [&recent, &idle, &running] {
+            assert!(d.join("tmp").join("build").join("obj.o").is_file());
+        }
+        assert!(chat.join("chat-unknown").join("tmp").is_dir());
+
+        // Under the disk floor an hour closed is enough; a session at work
+        // keeps its temp folder all the same.
+        let rep = sweep(
+            &s,
+            Vec::new(),
+            TEST_NOW.into(),
+            SweepOpts {
+                pressure: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        assert_eq!(swept_paths(&rep.removed, "temp"), vec![tmp(&recent)]);
+        assert!(idle.join("tmp").is_dir());
+        assert!(running.join("tmp").is_dir());
+    }
+
+    #[test]
+    fn sweep_landed_chat_worktrees_sooner_under_pressure() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let (_, root) = new_bare_repo(&s);
+        set_setting(&s, "daemon.chat_worktree_keep_days", "3");
+        // Closed five hours ago: past the floor's window, inside the owner's.
+        let at = "2026-09-06T05:00:00Z";
+        let landed = chat_session(&s, &root, "chat-landed", "closed", at, None);
+        let archived = chat_session(&s, &root, "chat-archived", "archived", at, None);
+        let dirty = chat_session(&s, &root, "chat-dirty", "closed", at, None);
+        mkdir_file(Path::new(&dirty).join("notes.md"), "not committed");
+        let ahead = chat_session(&s, &root, "chat-ahead", "closed", at, None);
+        let archived_ahead = chat_session(&s, &root, "chat-archived-ahead", "archived", at, None);
+        for wt in [&ahead, &archived_ahead] {
+            mkdir_file(Path::new(wt).join("work.txt"), "work");
+            run(wt, &["git", "add", "-A"]);
+            run(wt, &["git", "commit", "-q", "-m", "work not on main"]);
+        }
+        let fresh = chat_session(
+            &s,
+            &root,
+            "chat-fresh",
+            "closed",
+            "2026-09-06T08:00:00Z",
+            None,
+        );
+        let all = [&landed, &archived, &dirty, &ahead, &archived_ahead, &fresh];
+
+        // Above the floor the owner's three days hold.
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        assert!(swept_paths(&rep.removed, "worktree").is_empty());
+        for wt in all {
+            assert!(Path::new(wt).is_dir(), "{wt} removed");
+        }
+
+        let rep = sweep(
+            &s,
+            project_rows(&s),
+            TEST_NOW.into(),
+            SweepOpts {
+                actor: "daemon".into(),
+                pressure: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        let mut gone = swept_paths(&rep.removed, "worktree");
+        gone.sort();
+        let mut want = vec![archived.clone(), landed.clone()];
+        want.sort();
+        assert_eq!(gone, want);
+        assert!(
+            rep.removed.iter().any(|x| x.path == landed
+                && x.why
+                    == "conversation chat-landed closed 5h ago, landed, and the disk is under the floor; hive/chat-chat-landed, artifacts and attachments stay"),
+            "{:?}",
+            rep.removed
+        );
+        for wt in [&landed, &archived] {
+            assert!(!Path::new(wt).exists());
+        }
+        for wt in [&dirty, &ahead, &archived_ahead, &fresh] {
+            assert!(Path::new(wt).is_dir(), "{wt} removed");
+        }
+        assert!(held_why(&rep.held, &dirty).contains("1 uncommitted change"));
+        assert_eq!(
+            held_why(&rep.held, &ahead),
+            "conversation chat-ahead closed, but hive/chat-chat-ahead has commits not on main"
+        );
+        assert_eq!(
+            held_why(&rep.held, &archived_ahead),
+            "conversation chat-archived-ahead archived, but hive/chat-chat-archived-ahead has commits not on main"
+        );
+        // The branch stays, and a message brings the worktree back from it.
+        let back = hive_harness::conversation::attach_workspace(&s, &s.home, "chat-landed", "proj")
+            .unwrap();
+        assert!(back.created);
+        assert_eq!(back.cwd, landed);
+    }
+
+    #[test]
+    fn sweep_shared_chat_worktree_goes_by_the_session_closed_last() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let (_, root) = new_bare_repo(&s);
+        set_setting(&s, "daemon.chat_worktree_keep_days", "3");
+        // Two sub-sessions closed long ago share their parent's worktree;
+        // the parent closed a day ago.
+        let wt = chat_session(
+            &s,
+            &root,
+            "chat-parent",
+            "closed",
+            "2026-09-05T10:00:00Z",
+            None,
+        );
+        chat_session(
+            &s,
+            &root,
+            "chat-sub-a",
+            "closed",
+            "2026-08-30T10:00:00Z",
+            Some(&wt),
+        );
+        chat_session(
+            &s,
+            &root,
+            "chat-sub-b",
+            "closed",
+            "2026-09-01T10:00:00Z",
+            Some(&wt),
+        );
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        assert!(
+            swept_paths(&rep.removed, "worktree").is_empty(),
+            "{:?}",
+            rep.removed
+        );
+        assert!(Path::new(&wt).is_dir());
+
+        // Three days after the parent closed, the worktree goes, named by it,
+        // and every row that worked in it lets go of it.
+        let later = "2026-09-08T11:00:00Z";
+        let rep = sweep(&s, project_rows(&s), later.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        assert_eq!(swept_paths(&rep.removed, "worktree"), vec![wt.clone()]);
+        let item = rep.removed.iter().find(|x| x.path == wt).unwrap();
+        assert!(
+            item.why
+                .starts_with("conversation chat-parent closed 3d ago;"),
+            "{}",
+            item.why
+        );
+        assert!(!Path::new(&wt).exists());
+        for id in ["chat-parent", "chat-sub-a", "chat-sub-b"] {
+            assert_eq!(s.chat_get(id).unwrap().unwrap().cwd, "", "{id}");
+        }
     }
 
     #[test]

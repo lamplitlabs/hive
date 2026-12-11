@@ -280,15 +280,25 @@ nothing moved its folder, its `.git` file, HEAD, index or reflog; a
 `git worktree lock` keeps one for good. A hub conversation's checkout
 (`~/.hive/work/chat/<id>/<project>`, a full worktree with its installs on
 `hive/chat-<id>`) goes once the conversation has been closed or archived for
-`daemon.chat_worktree_keep_days` (default 3; 0 keeps every one, and disk
-pressure never shortens it) and `git status` in it is clean: `git worktree
-remove`, then `worktree prune`, and the row's folder and branch are cleared.
+`daemon.chat_worktree_keep_days` (default 3; 0 keeps every one) and `git
+status` in it is clean: `git worktree remove`, then `worktree prune`, and the
+row's folder and branch are cleared. Under the disk floor
+(`daemon.min_free_mb`) a clean checkout whose branch is all on the default
+branch goes four hours after the conversation closed. A checkout a parent
+session shares with its sub-sessions goes by the one of them closed last.
 The branch, `artifacts/` and `attachments/` stay, and the owner's next message
 in a closed one checks the branch out again (the project reinstalls its
 dependencies).
 Held, with the reason under `hive sweep --held`: a dirty checkout, a closed
 one whose branch has commits not on the default branch (it is still waiting to
 land), and one an open conversation - a sub-conversation - still works in.
+A session's temp folder (`~/.hive/work/chat/<id>/tmp`, its commands'
+`TMPDIR`) goes a day after the session closed or was archived (an hour under
+the disk floor), after whatever still works in it has ended; `swept temp ...`
+names it. The artifacts, attachments, row, branch and a session's `scratch`
+workspace stay, and a reopened session starts with a fresh temp folder. The
+temp folder of a running or idle session, or of one closed inside the window,
+is listed under `hive sweep --held` with the reason.
 Never touched: a run in flight (this daemon's
 dispatches and every `running` run in the store), a branch a `done` job's
 pull request is open from, the checked-out branch, a locked worktree, a worktree with uncommitted
