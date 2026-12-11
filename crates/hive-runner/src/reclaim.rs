@@ -42,6 +42,8 @@ const TEMP_WALK_CAP: usize = 5_000;
 const TEMP_BIG: u64 = 32 << 20;
 /// How many top-level entries of a root `largest_entries` measures.
 const LARGEST_SCAN_CAP: usize = 500;
+/// How many capped entries `largest_entries` measures whole before ranking.
+const LARGEST_WHOLE_CAP: usize = 16;
 /// How many entries `largest_entries` reports.
 pub(crate) const LARGEST_REPORTED: usize = 5;
 /// The `meta` key the last ladder's outcome is kept under.
@@ -282,6 +284,24 @@ pub(crate) struct Entry {
     /// project's verify target): rebuilt on demand, so Hive's to free.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cargo: bool,
+    /// Hive's own work folder (`HIVE_HOME/work`, its `chat` part and the
+    /// rest), measured whole: Hive's, but what is there now is running work
+    /// or a session's, which the ladder keeps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+}
+
+impl Entry {
+    /// An entry of `work_entries` as the note names it: the sessions'
+    /// folder by its path, the work folder's other contents as "the rest".
+    fn work_name(&self) -> String {
+        let size = crate::sweep::size_text(self.bytes as i64);
+        if self.path.ends_with("/chat") {
+            format!("`{}` ({size}, sessions' folders)", self.path)
+        } else {
+            format!("the rest of `{}` ({size})", self.path)
+        }
+    }
 }
 
 /// Every Cargo build cache Hive owns, each measured whole: the build-cache
@@ -317,7 +337,7 @@ pub(crate) fn cargo_caches(home: &Path, projects: &[Row]) -> Vec<Entry> {
         }
     }
     for p in projects {
-        let Some(target) = crate::sweep::cargo_target_dir_from_verify(&p.str("verify_cmd")) else {
+        let Some(target) = crate::sweep::project_cargo_target_dir(&p.str("verify_cmd")) else {
             continue;
         };
         let target = PathBuf::from(target);
@@ -327,14 +347,23 @@ pub(crate) fn cargo_caches(home: &Path, projects: &[Row]) -> Vec<Entry> {
             paths.push(target);
         }
     }
-    paths.sort();
-    paths.dedup();
+    // One folder reached under two names - a verify command naming
+    // `$HOME/.pulse/cache/...` where `~/.pulse` links to `~/.hive` - is one
+    // cache: compared by where it really is, named as first found (the
+    // `HIVE_HOME` walk comes first). On 2026-12-11 the landing cache was
+    // listed twice that way and Hive's caches summed as 5.0 GB, not 2.5.
+    let mut paths: Vec<(PathBuf, PathBuf)> = paths
+        .into_iter()
+        .map(|p| (std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone()), p))
+        .collect();
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    paths.dedup_by(|a, b| a.0 == b.0);
     // A target inside another listed one (a verify target pointing into a
     // lane) is counted once, by the outer one.
     let outer: Vec<PathBuf> = paths
         .iter()
-        .filter(|p| !paths.iter().any(|o| o != *p && p.starts_with(o)))
-        .cloned()
+        .filter(|(c, _)| !paths.iter().any(|(o, _)| o != c && c.starts_with(o)))
+        .map(|(_, p)| p.clone())
         .collect();
     let mut out: Vec<Entry> = outer
         .into_iter()
@@ -343,8 +372,8 @@ pub(crate) fn cargo_caches(home: &Path, projects: &[Row]) -> Vec<Entry> {
             (bytes > 0).then(|| Entry {
                 path: p.display().to_string(),
                 bytes,
-                partial: false,
                 cargo: true,
+                ..Default::default()
             })
         })
         .collect();
@@ -352,10 +381,46 @@ pub(crate) fn cargo_caches(home: &Path, projects: &[Row]) -> Vec<Entry> {
     out
 }
 
+/// Hive's own work folder, measured whole like the cargo caches rather than
+/// to `TEMP_WALK_CAP`: its sessions' folders (`work/chat`) and the rest of
+/// it (job clones and their scratch), each one entry. On 2026-12-11
+/// `~/.hive/work` held 25.6 GB, 25 GB of it closed sessions' folders, and
+/// the capped walk read it as a fraction that missed the five largest.
+pub(crate) fn work_entries(home: &Path) -> Vec<Entry> {
+    let work = home.join("work");
+    let Ok(entries) = std::fs::read_dir(&work) else {
+        return Vec::new();
+    };
+    let chat = work.join("chat");
+    let mut chat_bytes = 0u64;
+    let mut rest = 0u64;
+    for e in entries.flatten() {
+        let bytes = crate::sweep::disk_usage(e.path().display().to_string()).max(0) as u64;
+        if e.path() == chat {
+            chat_bytes += bytes;
+        } else {
+            rest += bytes;
+        }
+    }
+    let mut out = Vec::new();
+    for (path, bytes) in [(chat, chat_bytes), (work, rest)] {
+        if bytes > 0 {
+            out.push(Entry {
+                path: path.display().to_string(),
+                bytes,
+                own: true,
+                ..Default::default()
+            });
+        }
+    }
+    out
+}
+
 /// The `top` largest top-level entries across `roots`, each root scanned for
 /// at most `LARGEST_SCAN_CAP` entries, ranked together with `measured` (the
-/// cargo caches, measured whole). A top-level entry holding one of
-/// `measured` (`HIVE_HOME/cache`) is left out: its walk stops at
+/// cargo caches and Hive's work folder, measured whole). A top-level entry
+/// holding one of `measured` (`HIVE_HOME/cache`, `HIVE_HOME/work`) is left
+/// out: its walk stops at
 /// `TEMP_WALK_CAP` and would name a fraction of what its parts hold.
 /// Measured once, after a ladder that did not clear the floor, so the owner
 /// is told what is left and where.
@@ -385,9 +450,25 @@ pub(crate) fn largest_entries(roots: &[PathBuf], measured: &[Entry], top: usize)
                 path: e.path().display().to_string(),
                 bytes: w.bytes,
                 partial: w.capped,
-                cargo: false,
+                ..Default::default()
             });
         }
+    }
+    // A capped walk read a floor of the entry's size, which ranked a 25 GB
+    // folder below a 2 GB one. The largest capped entries are measured
+    // whole before ranking, so a capped entry is never placed below a
+    // smaller whole one; past `LARGEST_WHOLE_CAP` of them the floor stands,
+    // marked `+`.
+    found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    for e in found
+        .iter_mut()
+        .filter(|e| e.partial)
+        .take(LARGEST_WHOLE_CAP)
+    {
+        e.bytes = e
+            .bytes
+            .max(crate::sweep::disk_usage(e.path.clone()).max(0) as u64);
+        e.partial = false;
     }
     found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
     found.truncate(top);
@@ -425,6 +506,11 @@ pub(crate) struct Reclaim {
     pub cargo_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cargo_largest: Option<Entry>,
+    /// The operating system's swap files on the work filesystem when the
+    /// ladder ended under the floor and they were large against it
+    /// (`swapuse::SwapUse::large`): said before any folder of Hive's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap: Option<crate::swapuse::SwapUse>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
     #[serde(skip)]
@@ -440,18 +526,31 @@ impl Reclaim {
     /// why nothing starts: its cargo caches, rebuilt on demand. Empty when
     /// the ladder measured none.
     pub(crate) fn could_free(&self) -> String {
-        let Some(big) = &self.cargo_largest else {
-            return String::new();
+        let swap = self.swap_sentence();
+        let cargo = match &self.cargo_largest {
+            Some(big) if self.cargo_bytes > 0 => format!(
+                "Hive's own cargo caches hold {} (the largest {} {}), rebuilt on demand; the sweep prunes what no build uses",
+                crate::sweep::size_text(self.cargo_bytes as i64),
+                big.path,
+                crate::sweep::size_text(big.bytes as i64),
+            ),
+            _ => String::new(),
         };
-        if self.cargo_bytes == 0 {
-            return String::new();
+        match (swap.is_empty(), cargo.is_empty()) {
+            (false, false) => format!("{swap}; {cargo}"),
+            (false, true) => swap,
+            _ => cargo,
         }
-        format!(
-            "Hive's own cargo caches hold {} (the largest {} {}), rebuilt on demand; the sweep prunes what no build uses",
-            crate::sweep::size_text(self.cargo_bytes as i64),
-            big.path,
-            crate::sweep::size_text(big.bytes as i64),
-        )
+    }
+
+    /// The swap sentence when the swap was large against the floor, else
+    /// empty.
+    pub(crate) fn swap_sentence(&self) -> String {
+        self.swap
+            .as_ref()
+            .filter(|w| w.large(self.floor_mb))
+            .map(crate::swapuse::SwapUse::sentence)
+            .unwrap_or_default()
     }
 
     fn verb(&self) -> &'static str {
@@ -461,7 +560,15 @@ impl Reclaim {
     /// The one line the owner's note carries: what the ladder got back and
     /// what stands in the way now.
     pub(crate) fn note(&self) -> String {
-        let mut text = format!(
+        // Swap first: when the system's swap files hold the disk, nothing of
+        // Hive's or the owner's folders is the reason.
+        let swap = self.swap_sentence();
+        let mut text = if swap.is_empty() {
+            String::new()
+        } else {
+            format!("{}{}. ", swap[..1].to_uppercase(), &swap[1..])
+        };
+        text += &format!(
             "The daemon already {} {} on its own ({}) and the disk is still under the floor.",
             self.verb(),
             crate::sweep::size_text(self.freed as i64),
@@ -475,13 +582,29 @@ impl Reclaim {
                     .join(", ")
             }
         );
-        let could = self.could_free();
-        if !could.is_empty() {
-            text.push(' ');
-            text.push_str(&could);
-            text.push('.');
+        if let Some(big) = &self.cargo_largest
+            && self.cargo_bytes > 0
+        {
+            text.push_str(&format!(
+                " Hive's own cargo caches hold {} (the largest {} {}), rebuilt on demand; the sweep prunes what no build uses.",
+                crate::sweep::size_text(self.cargo_bytes as i64),
+                big.path,
+                crate::sweep::size_text(big.bytes as i64),
+            ));
         }
-        let others: Vec<&Entry> = self.largest.iter().filter(|e| !e.cargo).collect();
+        let work: Vec<&Entry> = self.largest.iter().filter(|e| e.own).collect();
+        if !work.is_empty() {
+            text.push_str(" Hive's work folder holds ");
+            text.push_str(
+                &work
+                    .iter()
+                    .map(|e| e.work_name())
+                    .collect::<Vec<_>>()
+                    .join(" and "),
+            );
+            text.push_str(": running work and sessions, which the ladder keeps.");
+        }
+        let others: Vec<&Entry> = self.largest.iter().filter(|e| !e.cargo && !e.own).collect();
         if !others.is_empty() {
             text.push_str(" What remains is not Hive's to remove; the largest entries are ");
             text.push_str(
@@ -663,7 +786,14 @@ pub(crate) fn reclaim(
     let caches = cargo_caches(&home, &projects_seen);
     out.cargo_bytes = caches.iter().map(|e| e.bytes).sum();
     out.cargo_largest = caches.first().cloned();
-    out.largest = largest_entries(&roots, &caches, LARGEST_REPORTED);
+    let mut measured = caches;
+    measured.extend(work_entries(&home));
+    out.largest = largest_entries(&roots, &measured, LARGEST_REPORTED);
+    out.swap = crate::swapuse::read(&crate::executor::local_work_root(s));
+    let swap = out.swap_sentence();
+    if !swap.is_empty() {
+        out.lines.push(format!("reclaim: {swap}"));
+    }
     out.lines.push(format!(
         "reclaim: still {free} MB free under daemon.min_free_mb {floor}; largest: {}",
         if out.largest.is_empty() {
@@ -677,7 +807,13 @@ pub(crate) fn reclaim(
                         e.path,
                         crate::sweep::size_text(e.bytes as i64),
                         if e.partial { "+" } else { "" },
-                        if e.cargo { " (cargo cache)" } else { "" }
+                        if e.cargo {
+                            " (cargo cache)"
+                        } else if e.own {
+                            " (Hive's work)"
+                        } else {
+                            ""
+                        }
                     )
                 })
                 .collect::<Vec<_>>()
@@ -716,6 +852,7 @@ pub(crate) fn record_reclaim(s: &hive_store::Store, out: &Reclaim, actor: &str) 
             "rungs": out.rungs,
             "largest": out.largest,
             "cargo_bytes": out.cargo_bytes,
+            "swap": out.swap,
             "errors": out.errors,
         }),
     );
@@ -739,6 +876,20 @@ pub(crate) fn last_reclaim_since(s: &hive_store::Store, since: &str) -> Option<R
 /// under the floor; empty when the last one cleared it or measured none.
 /// The disk-floor hold line carries it, so the owner reading why nothing
 /// starts sees what is Hive's before freeing anything by hand.
+/// The swap sentence of the last ladder that ended under the floor, when
+/// the swap files on the work disk were large against it; empty otherwise.
+/// `hive status` adds it to its disk line, so the owner asking why the
+/// queue waits reads the reason first.
+pub fn last_swap_sentence(s: &hive_store::Store) -> String {
+    let Ok((text, true)) = s.meta(RECLAIM_META_KEY) else {
+        return String::new();
+    };
+    match serde_json::from_str::<Reclaim>(&text) {
+        Ok(out) if !out.cleared => out.swap_sentence(),
+        _ => String::new(),
+    }
+}
+
 pub(crate) fn last_could_free(s: &hive_store::Store) -> String {
     let Ok((text, true)) = s.meta(RECLAIM_META_KEY) else {
         return String::new();
@@ -1021,6 +1172,203 @@ mod tests {
         assert_eq!(got[0].path, lane.display().to_string(), "{named:?}");
         assert!(got[1].path.ends_with("/voice") && !got[1].cargo, "{got:?}");
         assert!(!got.iter().any(|e| e.path.ends_with("/cache")), "{got:?}");
+    }
+
+    /// The 2026-12-11 Mac: 44 GB of swap files on the work disk because one
+    /// system program held 43 GB of memory, and nothing of Hive's to free.
+    /// The ladder's note and the hold line say the swap and the program
+    /// before any folder (TASK-252).
+    #[test]
+    fn large_swap_on_the_work_disk_is_said_first_in_the_note_and_the_hold_line() {
+        let _serial = crate::test_helpers::serial();
+        let _roots = use_test_roots();
+        let s = new_store();
+        fill(
+            &Path::new(&s.home).join("cache/cargo-target-land"),
+            "proj",
+            8192,
+        );
+        fill(Path::new(&s.home), "voice", 16_384);
+        s.set_setting(hive_store::HUMAN_AGENT, "daemon.min_free_mb", "10240")
+            .unwrap();
+        let _free = crate::executor::pin_free_mb(9_900);
+        let _swap = crate::swapuse::pin_swap(crate::swapuse::SwapUse {
+            used: 41_774 << 20,
+            top_process: "fseventsd".into(),
+            top_bytes: 43 << 30,
+        });
+        let mut last = None;
+        let lines = tend_reclaim(
+            &s,
+            Vec::new(),
+            TEST_NOW.into(),
+            "daemon".into(),
+            BTreeMap::new(),
+            String::new(),
+            &mut last,
+        );
+        let said = "40.8 GB of swap files are on this disk; fseventsd holds 43.0 GB of memory; restarting it, or the ";
+        let swap_line = lines
+            .iter()
+            .position(|l| l.contains(said))
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        let largest_line = lines.iter().position(|l| l.contains("largest:")).unwrap();
+        assert!(swap_line < largest_line, "{lines:?}");
+        let rec = last_reclaim_since(&s, TEST_NOW).expect("recorded");
+        let note = rec.note();
+        assert!(note.starts_with("40.8 GB of swap files"), "{note}");
+        let swap_at = note.find("swap files").unwrap();
+        for folder in ["cargo-target-land", "voice"] {
+            assert!(
+                note.find(folder).is_some_and(|at| at > swap_at),
+                "{folder} after the swap: {note}"
+            );
+        }
+        let hold = crate::executor::disk_floor_note(&s).expect("under the floor");
+        assert!(
+            hold.starts_with("disk under floor: 9900 MB free on "),
+            "{hold}"
+        );
+        let after_floor = &hold[hold.find("(daemon.min_free_mb 10240); ").expect("floor")..];
+        assert!(
+            after_floor.contains(said)
+                && after_floor.find(said) < after_floor.find("cargo-target-land"),
+            "the hold names the swap before any folder of Hive's: {hold}"
+        );
+        assert!(last_swap_sentence(&s).starts_with("40.8 GB of swap files"));
+        // Swap that is small against the floor is not the story.
+        drop(_swap);
+        let _small = crate::swapuse::pin_swap(crate::swapuse::SwapUse {
+            used: 2 << 30,
+            top_process: "fseventsd".into(),
+            top_bytes: 2 << 30,
+        });
+        let out = reclaim(
+            &s,
+            Vec::new(),
+            TEST_NOW.into(),
+            "daemon".into(),
+            BTreeMap::new(),
+            false,
+            false,
+            String::new(),
+        );
+        assert!(!out.note().contains("swap"), "{}", out.note());
+        assert!(
+            !out.lines.iter().any(|l| l.contains("swap")),
+            "{:?}",
+            out.lines
+        );
+    }
+
+    /// `HIVE_HOME/work` with more entries than one capped walk reads: listed
+    /// with its whole size, ahead of a smaller cache, as the sessions'
+    /// folders and the rest (TASK-252).
+    #[test]
+    fn hive_work_is_measured_whole_and_ranked_ahead_of_a_smaller_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        // 6,000 files of 100 bytes in closed sessions' folders: past
+        // TEMP_WALK_CAP, so a capped walk would read a fraction of them.
+        let chat = h.join("work/chat");
+        for d in 0..60 {
+            let dir = chat.join(format!("chat-{d:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..100 {
+                std::fs::write(dir.join(format!("f{f}")), [7u8; 100]).unwrap();
+            }
+        }
+        let job = fill(&h.join("work"), "job-1", 30_000);
+        let land = fill(&h.join("cache/cargo-target-land"), "proj", 500_000);
+        // A smaller cache than the sessions' 600,000 bytes.
+        let lane = fill(&h.join("cache/cargo-target/proj"), "0", 400_000);
+        let mut capped = Walked::default();
+        walk(&h.join("work"), &mut capped);
+        assert!(capped.capped && capped.bytes < 600_000, "{capped:?}");
+        let mut measured = cargo_caches(h, &[]);
+        let work = work_entries(h);
+        assert_eq!(
+            work.iter()
+                .map(|e| (e.path.clone(), e.bytes))
+                .collect::<Vec<_>>(),
+            vec![
+                (chat.display().to_string(), 600_000),
+                (h.join("work").display().to_string(), 30_000),
+            ]
+        );
+        assert!(work.iter().all(|e| e.own && !e.partial && !e.cargo));
+        measured.extend(work);
+        let got = largest_entries(&[h.to_path_buf()], &measured, 5);
+        let paths: Vec<&str> = got.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                chat.display().to_string().as_str(),
+                land.display().to_string().as_str(),
+                lane.display().to_string().as_str(),
+                h.join("work").display().to_string().as_str(),
+            ],
+            "{got:?}"
+        );
+        assert!(job.exists());
+        // A capped walk of another root is measured whole before ranking,
+        // never placed below a smaller whole entry.
+        let other = tempfile::tempdir().unwrap();
+        let big = other.path().join("big");
+        for d in 0..55 {
+            let dir = big.join(format!("{d:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..100 {
+                std::fs::write(dir.join(format!("f{f}")), [7u8; 100]).unwrap();
+            }
+        }
+        let got = largest_entries(&[other.path().to_path_buf()], &measured, 2);
+        assert_eq!(got[0].path, chat.display().to_string());
+        assert_eq!(got[1].path, big.display().to_string(), "{got:?}");
+        assert!(got[1].bytes == 550_000 && !got[1].partial, "{got:?}");
+        let rec = Reclaim {
+            largest: largest_entries(&[h.to_path_buf()], &measured, 5),
+            ..Default::default()
+        };
+        let note = rec.note();
+        assert!(
+            note.contains(&format!(
+                "Hive's work folder holds `{}` (586 KB, sessions' folders)",
+                chat.display()
+            )),
+            "{note}"
+        );
+        assert!(!note.contains("not Hive's to remove"), "{note}");
+    }
+
+    /// `~/.pulse` linking to `~/.hive`: the landing cache a verify command
+    /// names under the link is the one under `HIVE_HOME`, listed and summed
+    /// once (TASK-252).
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_reached_through_a_linked_home_is_listed_and_summed_once() {
+        let root = tempfile::tempdir().unwrap();
+        let h = root.path().join("hive");
+        let land = fill(&h.join("cache/cargo-target-land"), "proj", 10_000);
+        let linked = root.path().join("pulse");
+        std::os::unix::fs::symlink(&h, &linked).unwrap();
+        let projects = vec![Row(BTreeMap::from([
+            (
+                "path".into(),
+                serde_json::json!(h.join("p").display().to_string()),
+            ),
+            (
+                "verify_cmd".into(),
+                serde_json::json!(format!(
+                    "env CARGO_TARGET_DIR={}/cache/cargo-target-land/proj sh scripts/verify-check.sh",
+                    linked.display()
+                )),
+            ),
+        ]))];
+        let caches = cargo_caches(&h, &projects);
+        assert_eq!(caches.len(), 1, "{caches:?}");
+        assert_eq!(caches[0].path, land.display().to_string());
+        assert_eq!(caches[0].bytes, 10_000);
     }
 
     #[test]
