@@ -199,11 +199,15 @@ pub fn normalize_thread(thread: &str) -> String {
 /// card-needed and resolved ones away. The planner's stuck-thread question is
 /// about its own thread too: its summary reads the same for every stuck
 /// thread, and collapsing it handed one thread's open question back to every
-/// other, so none of them got a question of its own.
+/// other, so none of them got a question of its own. The question about a
+/// held card the lead decides is about its own card in the same way: two
+/// cards whose summaries differ by a number ("above 45", "above 55") are two
+/// questions, each on its card's thread.
 pub fn owner_question_dedupe_key(summary: &str) -> Option<String> {
     let summary = summary.trim();
     if summary == hive_store::EVOLUTION_STOP_SUMMARY
         || summary.starts_with(hive_store::STUCK_THREAD_SUMMARY)
+        || summary.starts_with(hive_store::HELD_CARD_SUMMARY)
     {
         return None;
     }
@@ -1287,6 +1291,56 @@ mod tests {
             count_rows(&s, "events", "action = 'question.deduped'", &[]),
             0,
             "no dedupe event for a stuck-thread question"
+        );
+    }
+
+    /// The question about a held card is about its own card. Two cards
+    /// whose summaries differ only by a number are two questions: the second
+    /// card's is not folded onto the first one's thread, where its lead
+    /// would never find it.
+    #[test]
+    fn owner_question_dedupe_leaves_held_card_questions_to_their_cards() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let summary = |n: u32| {
+            format!(
+                "{} the festival-emoji share rises above {n}",
+                hive_store::HELD_CARD_SUMMARY
+            )
+        };
+        assert_eq!(owner_question_dedupe_key(&summary(45)), None);
+        // The same words under the owner's summary do share a key: that is
+        // what folded such questions together before.
+        assert_eq!(
+            owner_question_dedupe_key("Needs the owner: the share rises above 45"),
+            owner_question_dedupe_key("Needs the owner: the share rises above 55")
+        );
+        let held = |thread: &str, n: u32| {
+            create_post(
+                &s,
+                PostInput {
+                    kind: "question".into(),
+                    project: "demo".into(),
+                    area: "evolution".into(),
+                    thread: thread.into(),
+                    summary: summary(n),
+                    body: format!("Worker w1 stopped job-{n}. @demo-lead: decide it."),
+                    agent: "alice".into(),
+                    for_owner: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let first = held("job-a", 45);
+        let second = held("job-b", 55);
+        assert_ne!(second.id, first.id, "one question per held card");
+        assert!(!second.deduped);
+        assert_eq!(second.thread, "job-b");
+        assert_eq!(
+            count_rows(&s, "events", "action = 'question.deduped'", &[]),
+            0,
+            "no dedupe event for a held-card question"
         );
     }
 

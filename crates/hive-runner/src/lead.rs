@@ -442,7 +442,7 @@ pub(crate) fn write_lead_owner_questions_section(
     b.push('\n');
     let _ = write!(
         b,
-        "Nothing waits on the owner by default: these are routine asks, and you decide them whether the owner is here or away. Answer each question with hive post answer --project {slug} --area A --thread T --on POST-ID --summary ... - a question that offers options gets the Recommended one unless the evidence says otherwise, and your answer says which and why. Leave money, compute, Tier 2 decisions, the constitution, hard stops and anything only the owner knows unanswered. A question the daemon asked (a lead seat, the toolkit) is not yours to answer: a seat is compute, and the toolkit the daemon adds itself while the owner is away.\n\n"
+        "Nothing waits on the owner by default: these are routine asks, and you decide them whether the owner is here or away. Answer each question with hive post answer --project {slug} --area A --thread T --on POST-ID --summary ... - a question that offers options gets the Recommended one unless the evidence says otherwise, and your answer says which and why. Leave money, compute, Tier 2 decisions, the constitution, hard stops and anything only the owner knows unanswered. A question the daemon asked about this machine or its seats (a sign-in, a lead seat, the toolkit) is listed with the hard stops and is not yours to answer: a seat is compute, and the toolkit the daemon adds itself while the owner is away. Its `Held card:` and `Stuck thread:` questions listed above are yours like any other: read the post (`hive show POST-ID`) and do one of the things it names.\n\n"
     );
     if asks > 0 {
         let _ = write!(
@@ -5521,6 +5521,86 @@ mod tests {
         assert!(!hive_board::daemon_owner_question(
             "question", "daemon", &q.summary
         ));
+    }
+
+    /// A held card that names no hard stop is posted by the daemon but asks
+    /// the lead: its brief lists it among the routine questions, with the
+    /// sentence that says such a question is the lead's, and it wakes the
+    /// lead. The same card held at a hard stop stays under the owner's.
+    #[test]
+    fn the_held_card_question_is_the_leads_unless_at_a_hard_stop() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        new_bare_repo(&s);
+        let ask = |thread: &str, summary: String, body: &str| {
+            crate::board::create_post(
+                &s,
+                plus_hours(TEST_NOW, -1.0),
+                crate::board::PostOpts {
+                    kind: "question".into(),
+                    project: "proj".into(),
+                    area: "evolution".into(),
+                    thread: thread.into(),
+                    summary,
+                    body: body.into(),
+                    for_owner: true,
+                    agent: crate::board::actor_agent(&s, "daemon".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .str("id")
+        };
+        let routine = ask(
+            "emoji",
+            format!(
+                "{} the festival-emoji share rises above 55",
+                hive_store::HELD_CARD_SUMMARY
+            ),
+            "Worker w1 stopped `job-1`: the card's check exits 0 on main.\n\n@proj-lead: decide it; this does not wait for the owner.",
+        );
+        let owners = ask(
+            "deps",
+            "Needs the owner: `npm audit` drops from 11 findings to 0".into(),
+            "Worker w1 stopped `job-2`: rule 3 forbids it as Tier 2.\n\nOption: Decline the card - it is closed\nOption: Keep it for an ADR - it waits\nRecommended: Decline the card - it starts from an ADR",
+        );
+        let listed = owner_addressed_questions(&s, "proj".into(), TEST_NOW.into());
+        let find = |id: &str| listed.iter().find(|q| q.id == id).cloned().expect("listed");
+        let (routine_q, owners_q) = (find(&routine), find(&owners));
+        assert_eq!(routine_q.hard_stop, "", "{routine_q:?}");
+        assert!(lead_acts_on(&routine_q), "{routine_q:?}");
+        assert_eq!(
+            owners_q.hard_stop, "is about a Tier 2 decision",
+            "{owners_q:?}"
+        );
+        assert!(!lead_acts_on(&owners_q), "{owners_q:?}");
+
+        let mut b = String::new();
+        write_lead_owner_questions_section(&mut b, "proj".into(), None, listed, 0);
+        let (yours, theirs) = b
+            .split_once("### At a hard stop: the owner's")
+            .expect("both parts");
+        assert!(yours.contains(&routine), "{b}");
+        assert!(!yours.contains(&owners), "{b}");
+        assert!(theirs.contains(&owners), "{b}");
+        assert!(
+            yours.contains("Its `Held card:` and `Stuck thread:` questions listed above are yours like any other"),
+            "{b}"
+        );
+
+        // It wakes the lead: one sitting is queued for the routine one.
+        let _ = tend_lead(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+        let briefs: Vec<String> = must_rows(
+            &s.conn().unwrap(),
+            "SELECT brief FROM jobs WHERE kind = ?",
+            &[&LEAD_KIND],
+        )
+        .into_iter()
+        .map(|r| r.str("brief"))
+        .collect();
+        assert_eq!(briefs.len(), 1, "{briefs:?}");
+        assert!(briefs[0].contains(&routine), "{}", briefs[0]);
     }
 
     /// TASK-149 item 11: a bare hard stop wakes the lead for at most

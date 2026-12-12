@@ -141,6 +141,25 @@ static DIGITS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap()
 static SPACES_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 static BRANCH_REF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bhive/[^\s;,]+").unwrap());
 
+/// The runner's own refusals that leave a change to a person: commits on
+/// owner-owned paths (run.rs), a branch that waits for a human landing
+/// (land.rs), a job that needs a real decision (brief.rs rule 2).
+static OWNER_MUST_ACT_MARKS: &[&str] = &[
+    "touch owner-owned paths",
+    "waits for a human",
+    "needs a real decision",
+];
+
+/// Whether a failure's words say that the owner or a person must act: one of
+/// the runner's own refusals above, or a worker's verdict that names the
+/// owner ("owner-only", "requires the owner", "pending an owner decision").
+/// A card held for such a reason is asked of the owner, never of the
+/// project's lead (recover.rs `hold_question_text`).
+pub(crate) fn owner_must_act(reason: &str) -> bool {
+    let text = reason.to_lowercase();
+    OWNER_BLOCKED_RE.is_match(&text) || OWNER_MUST_ACT_MARKS.iter().any(|m| text.contains(m))
+}
+
 fn hard_stop_text(text: &str) -> bool {
     text.contains("violation") || text.contains("hard stop") || text.contains("applyerror")
 }
