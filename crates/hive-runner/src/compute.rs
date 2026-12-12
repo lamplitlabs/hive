@@ -29,6 +29,11 @@ pub struct ProvisionRequest {
     pub actor: String,
     pub hub_home: String,
     pub log: Option<LogSink>,
+    /// The machine takes the work of every project whose waiting jobs fit it, not only
+    /// `project`'s: the daemon's own rental (TASK-266 item 2). The lease keeps off it the jobs
+    /// whose needs it lacks, the projects marked unfit on it and the code of a project whose
+    /// check is red on its class.
+    pub every_project: bool,
 }
 impl std::fmt::Debug for ProvisionRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -436,6 +441,7 @@ impl ComputeWorker {
         }
         if let Ok(ready) = hive_tasks::list_compute(&self.s, "", "ready") {
             for req in ready {
+                self.widen_own_rental(&req, now);
                 let why = self.release_due(req.clone(), now);
                 if !why.is_empty() {
                     let c = cancel.clone();
@@ -597,6 +603,7 @@ impl ComputeWorker {
             actor: self.o.actor.clone(),
             hub_home: self.o.hub_home.clone(),
             log: Some(self.provision_log(&req.id)),
+            every_project: self.own_rental(&req),
         };
         let mut m = match p.provision(&pctx, req_for_provider) {
             Ok(m) => m,
@@ -638,10 +645,62 @@ impl ComputeWorker {
             ),
             &format!(
                 "The machine {} asked for is up: `{}` on {}, registered as executor `{}` for {} (approved by {}). The daemon releases it when its {} hour(s) are over or after {} idle minutes, whichever comes first; once the hours are over it takes no new work, and a run in flight then is finished first. `hive executor list` shows it meanwhile.\n\nReason given: {}\n",
-                req.requested_by, m.name, m.provider, m.executor, hive_tasks::machine_projects_words(&req.project), req.decided_by, req.hours, COMPUTE_IDLE_MINUTES, req.reason
+                req.requested_by, m.name, m.provider, m.executor, self.serves_words(&req), req.decided_by, req.hours, COMPUTE_IDLE_MINUTES, req.reason
             ),
         );
         self.say_line(format!("compute {} ready: executor {}", req.id, m.executor));
+    }
+    /// Whether the daemon filed `req` by itself (`daemon::auto_compute`): such a machine serves
+    /// every project whose waiting jobs fit it (TASK-266 item 2). On 2026-12-11 CR-11138 was
+    /// rented for azure-compliance, ran two jobs and then stood "0/2 busy" for over an hour
+    /// beside 30 queued jobs, about 20 of which needed no Mac, saying "does not serve" over and
+    /// over. A request an agent or the owner filed keeps the project it names.
+    pub(crate) fn own_rental(&self, req: &hive_tasks::ComputeRequest) -> bool {
+        !req.requested_by.is_empty() && req.requested_by == self.o.actor
+    }
+    /// A machine the daemon rented by itself that a daemon from before TASK-266 paired for one
+    /// project is opened to every project, so the jobs of another project that start waiting
+    /// take its idle workers instead of a release and a second rental. Said once, when it opens.
+    fn widen_own_rental(&self, req: &hive_tasks::ComputeRequest, now: &str) {
+        if !self.own_rental(req) {
+            return;
+        }
+        let (executor, _) = rented(&self.s, req);
+        if executor.is_empty() {
+            return;
+        }
+        let row = crate::executor::executor_row(&self.s, &executor);
+        if row.0.is_empty() || crate::executor::normalize_projects(&row.str("projects")) == "*" {
+            return;
+        }
+        let Ok(conn) = self.s.conn() else {
+            return;
+        };
+        crate::util::exec1(
+            &conn,
+            "UPDATE executors SET projects = '*' WHERE name = ?",
+            &[&executor],
+        );
+        crate::util::event_at(
+            &conn,
+            now,
+            &self.o.actor,
+            "executor.update",
+            &executor,
+            json!({"projects": "*", "was": row.str("projects"), "request": req.id}),
+        );
+        self.say_line(format!(
+            "compute {}: {executor} takes the work of every project whose waiting jobs fit it (it was paired for {})",
+            req.id,
+            row.str("projects")
+        ));
+    }
+    /// Whose work `req`'s machine takes, in a sentence.
+    fn serves_words(&self, req: &hive_tasks::ComputeRequest) -> String {
+        if self.own_rental(req) && req.project != hive_tasks::ANY_PROJECT {
+            return "every project whose waiting jobs fit it".into();
+        }
+        hive_tasks::machine_projects_words(&req.project)
     }
     pub(crate) fn release_due(&self, req: hive_tasks::ComputeRequest, now: &str) -> String {
         let (executor, ready_at) = rented(&self.s, &req);
@@ -695,9 +754,20 @@ impl ComputeWorker {
         if crate::util::must_iso(now) - crate::util::must_iso(&last)
             >= chrono::Duration::minutes(COMPUTE_IDLE_MINUTES as i64)
         {
-            // Why it sat idle, in the words its row shows (TASK-165 item 4).
-            return rental_fit(&self.s, &req.project, &offered_caps(&self.s, &executor))
-                .idle_release_words();
+            // Why it sat idle, in the words its row shows (TASK-165 item 4): of every
+            // project's waiting jobs when the machine served them all.
+            let serves = if self.own_rental(&req) {
+                hive_tasks::ANY_PROJECT
+            } else {
+                req.project.as_str()
+            };
+            return rental_fit_on(
+                &self.s,
+                serves,
+                &offered_caps(&self.s, &executor),
+                &executor,
+            )
+            .idle_release_words();
         }
         String::new()
     }
@@ -1316,11 +1386,18 @@ pub struct BlockedProject {
     pub jobs: usize,
     pub missing: Vec<String>,
     pub red_on: String,
+    /// Why the machine itself was found unfit for the project's jobs (a setup that needs a
+    /// tool the image lacks: "lacks corepack"), when it was (`recipe::unfit_projects`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unfit: String,
 }
 
 impl BlockedProject {
     /// "brain needs macos", "demo's check is red on linux/amd64 machines", or both.
     pub fn words(&self) -> String {
+        if !self.unfit.is_empty() {
+            return format!("{} ({})", self.project, self.unfit);
+        }
         let red = format!("its check is red on {} machines", self.red_on);
         match (self.missing.is_empty(), self.red_on.is_empty()) {
             (false, true) => format!("{} needs {}", self.project, self.missing.join(", ")),
@@ -1394,17 +1471,44 @@ pub(crate) fn rental_fit(
     project: &str,
     caps: &std::collections::BTreeSet<String>,
 ) -> RentalFit {
+    rental_fit_on(s, project, caps, "")
+}
+
+/// [`rental_fit`] of the machine `executor` once it is up (empty: the one a request would
+/// rent). Its waiting jobs are every kind a hand runs - the short ones too (an experiment, an
+/// answer, a ballot), not only improve and task - but the kinds that work the brain's store
+/// (`jobs::STORE_KINDS`), which never lease there (TASK-266 item 2). A project the machine was
+/// found unfit for (`recipe::unfit_projects`: a tool its image lacks) is blocked by that mark.
+pub(crate) fn rental_fit_on(
+    s: &hive_store::Store,
+    project: &str,
+    caps: &std::collections::BTreeSet<String>,
+    executor: &str,
+) -> RentalFit {
     let Ok(conn) = s.conn() else {
         return RentalFit::default();
     };
     let any = project.is_empty() || project == hive_tasks::ANY_PROJECT;
     let class = crate::class_red::class_of_caps(caps);
     let red = crate::class_red::class_filter_sql(&conn, &class, &s.now());
+    let kinds = if executor.is_empty() {
+        format!("j.kind IN ({})", crate::jobs::work_kinds_sql())
+    } else {
+        format!(
+            "j.kind NOT IN ({}) AND j.kind != '{}'",
+            crate::jobs::store_kinds_sql(),
+            crate::lead::LEAD_KIND
+        )
+    };
+    let unfit = if executor.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::recipe::unfit_projects(&conn, executor, &s.now())
+    };
     let rows = crate::util::must_rows(
         &conn,
         &format!(
-            "SELECT j.project, j.needs, CASE WHEN 1{red} THEN 0 ELSE 1 END AS red FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND j.kind IN ({}) AND (? OR j.project = ?) AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN runs r ON r.id = h.run_id WHERE h.job_id = j.id AND h.status = 'held' AND r.executor = '{}') ORDER BY j.created_at",
-            crate::jobs::work_kinds_sql(),
+            "SELECT j.project, j.needs, CASE WHEN 1{red} THEN 0 ELSE 1 END AS red FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND {kinds} AND (? OR j.project = ?) AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN runs r ON r.id = h.run_id WHERE h.job_id = j.id AND h.status = 'held' AND r.executor = '{}') ORDER BY j.created_at",
             crate::executor::LOCAL_EXECUTOR
         ),
         &[&any, &project],
@@ -1416,7 +1520,8 @@ pub(crate) fn rental_fit(
     for r in rows {
         let missing = hive_store::needs::missing(&r.str("needs"), caps);
         let kept_off = r.int("red") != 0;
-        if missing.is_empty() && !kept_off {
+        let marked = unfit.get(&r.str("project"));
+        if missing.is_empty() && !kept_off && marked.is_none() {
             fit.fits += 1;
             continue;
         }
@@ -1433,6 +1538,9 @@ pub(crate) fn rental_fit(
         };
         let b = &mut fit.blocked[i];
         b.jobs += 1;
+        if let Some(tool) = marked {
+            b.unfit = crate::recipe::unfit_phrase(tool);
+        }
         if kept_off {
             b.red_on = class.clone();
         }
@@ -1443,6 +1551,72 @@ pub(crate) fn rental_fit(
         }
     }
     fit
+}
+
+/// Whether `executor` is a machine a compute request rented.
+pub(crate) fn is_rental(q: &(impl crate::util::Querier + ?Sized), executor: &str) -> bool {
+    !executor.is_empty()
+        && !crate::util::must_one(
+            q,
+            "SELECT 1 AS x FROM compute_requests WHERE executor = ? LIMIT 1",
+            &[&executor],
+        )
+        .0
+        .is_empty()
+}
+
+/// The words an idle rented machine `executor` adds to "no queued job on <it>": each project
+/// whose waiting jobs it cannot run, once, with what they need or what it lacks and the cure.
+/// On 2026-12-12 three projects could not use a rented Linux machine: one needs macos, and two
+/// failed their setup there for a tool the image lacks while their recipes pinned none.
+pub(crate) fn rental_idle_note(
+    s: &hive_store::Store,
+    executor: &str,
+    caps: &std::collections::BTreeSet<String>,
+) -> String {
+    let fit = rental_fit_on(s, hive_tasks::ANY_PROJECT, caps, executor);
+    if fit.blocked.is_empty() {
+        return String::new();
+    }
+    let unfit = s
+        .conn()
+        .map(|c| crate::recipe::unfit_projects(&c, executor, &s.now()))
+        .unwrap_or_default();
+    let mut blocked = fit.blocked.clone();
+    blocked.sort_by(|a, b| a.project.cmp(&b.project));
+    let parts = blocked
+        .iter()
+        .map(|b| {
+            let mut words = format!("{} for {}", b.jobs, b.words());
+            if let Some(tool) = unfit.get(&b.project) {
+                words.push_str(&format!(": {}", rental_unfit_cure(&b.project, tool)));
+            } else if !b.missing.is_empty() && b.red_on.is_empty() {
+                words.push_str(&format!(
+                    ": no rented machine offers {}; a paired machine that does takes them",
+                    b.missing.join(", ")
+                ));
+            }
+            words
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "; {} queued it cannot run: {}",
+        blocked.iter().map(|b| b.jobs).sum::<usize>(),
+        parts.join("; ")
+    )
+}
+
+/// The cure for a project marked unfit on a rented machine: a machine the daemon rents starts
+/// from the image, so a missing tool is pinned in the project's recipe, not installed by hand.
+fn rental_unfit_cure(project: &str, tool: &str) -> String {
+    let bare = tool.strip_prefix("tool:").unwrap_or(tool);
+    if bare.is_empty() || bare.contains(':') || bare.contains(' ') {
+        return crate::recipe::tool_hint(tool);
+    }
+    format!(
+        "a rented machine starts from the image, so pin {bare} in `tools:` of {} (`hive env set --project {project}`)",
+        crate::recipe::RECIPE_PATH
+    )
 }
 
 /// What a machine `executor` offers, from its row; the class the daemon rents when the row is

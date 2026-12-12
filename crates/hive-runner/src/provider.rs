@@ -414,8 +414,13 @@ pub(crate) fn provision_finish(
         crate::pair::PairOpts {
             workdir: HANDS_WORKDIR.into(),
             workers: 1,
-            // The project the request names, or every project when it names none.
-            projects: hive_tasks::machine_projects(&req.project).to_string(),
+            // The project the request names, or every project when it names none or the
+            // daemon rented it by itself: the lease then gives it each project's jobs that fit.
+            projects: if req.every_project {
+                "*".to_string()
+            } else {
+                hive_tasks::machine_projects(&req.project).to_string()
+            },
             actor: crate::util::HUMAN_AGENT.into(),
             hub_home: hub_home.clone(),
             login_follows: true,
@@ -1121,6 +1126,212 @@ hive-hostkey ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBLOCKBLOCKBLOCKBLOCKBLOCKBLOCK
         assert!(why.contains("macos"), "the idle line names the need: {why}");
         let status = must_one(&s, "SELECT status FROM jobs WHERE id = ?", &[&mac_only]);
         assert_eq!(status.str("status"), "queued", "{status:?}");
+    }
+
+    /// TASK-266 item 2: a machine the daemon rents by itself serves every project whose waiting
+    /// jobs fit it. On 2026-12-11 CR-11138 was rented for azure-compliance and then stood
+    /// "0/2 busy" for over an hour beside 30 queued jobs, about 20 of which needed no Mac,
+    /// saying "does not serve" over and over. Here a second project's task and its experiment
+    /// (a short kind) lease on the machine; a reflect (it works the brain's store) does not, a
+    /// project marked unfit there and one that needs macos are not offered, and the idle line
+    /// names each of those once, with the cure.
+    #[test]
+    fn an_automatic_rental_serves_every_project_whose_jobs_fit_it() {
+        let _serial = crate::test_helpers::serial();
+        let _lock = provider_test_lock();
+        let s = new_store();
+        let h = compute_harness(&s, AZURE_SETTINGS);
+        let az = new_fake_az();
+        let _fake = install_fake(crate::azure::set_run_az, {
+            let az = az.clone();
+            Box::new(move |ctx, args, timeout| az.run(ctx, args, timeout))
+        });
+        let req =
+            hive_tasks::request_compute(&s, "proj", TEST_DAEMON, "", 2, "1 job(s) waited 31 min")
+                .unwrap_or_else(|err| panic!("{err}"));
+        hive_tasks::approve(&s, &req.id, "within the limits", "hive")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let log = once(&s, &h);
+        let got = hive_tasks::get_compute(&s, &req.id).unwrap_or_default();
+        assert_eq!(
+            (got.status.as_str(), got.executor.as_str()),
+            ("ready", "hands-cr-001"),
+            "request: {got:?}\n{log}"
+        );
+        let paired = h.paired.lock().expect("paired").clone();
+        assert_eq!(paired.opts.projects, "*", "paired for: {log}");
+        let said = must_one(
+            &s,
+            "SELECT body FROM posts WHERE kind = 'finding' AND summary LIKE 'compute CR-001 ready:%'",
+            &[],
+        );
+        assert!(
+            said.str("body")
+                .contains("for every project whose waiting jobs fit it"),
+            "{said:?}"
+        );
+        for slug in ["another", "macproj", "unfitproj"] {
+            crate::test_helpers::new_bare_repo_named(&s, slug);
+        }
+        crate::capacity::pin_per_project(&s, 10);
+        let queue = |project: &str, kind: &str, title: &str, needs: &str| {
+            let (job, _) = crate::jobs::add_job(
+                &s,
+                project.into(),
+                kind.into(),
+                title.into(),
+                "b".into(),
+                1,
+                5,
+                format!("test:{title}"),
+                hive_store::HUMAN_AGENT.into(),
+                false,
+            )
+            .unwrap();
+            if !needs.is_empty() {
+                hive_board::set_job_needs(&s, &job.str("id"), needs, "human").unwrap();
+            }
+            job.str("id")
+        };
+        let task = queue("another", "task", "another project's work", "");
+        let experiment = queue("another", "experiment", "Experiment: a short card", "");
+        let reflect = queue("another", "reflect", "a reflection", "");
+        let mac_only = queue("macproj", "task", "needs a mac", "macos");
+        let unfit = queue("unfitproj", "task", "needs corepack", "");
+        crate::recipe::mark_unfit(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "hands-cr-001",
+            "unfitproj",
+            "corepack",
+        );
+        let lease = |agent: &str| {
+            crate::run::take_job(
+                &s,
+                agent,
+                "",
+                "",
+                false,
+                TEST_NOW,
+                "hands-cr-001",
+                &[],
+                &Default::default(),
+                &[],
+            )
+            .unwrap()
+        };
+        let mut leased = Vec::new();
+        for agent in ["aurora", "borealis"] {
+            let (job, _, why) = lease(agent);
+            assert!(!job.0.is_empty(), "nothing leased: {why}");
+            leased.push(job.str("id"));
+        }
+        leased.sort();
+        let mut want = vec![task.clone(), experiment.clone()];
+        want.sort();
+        assert_eq!(leased, want, "the second project's task and experiment");
+        let (job, _, why) = lease("cirrus");
+        assert!(job.0.is_empty(), "leased {job:?}");
+        for id in [&reflect, &mac_only, &unfit] {
+            let status = must_one(&s, "SELECT status FROM jobs WHERE id = ?", &[id]);
+            assert_eq!(status.str("status"), "queued", "{id}: {status:?}");
+        }
+        for want in [
+            "no queued job on hands-cr-001; 2 queued it cannot run: ",
+            "1 for macproj needs macos: no rented machine offers macos",
+            "1 for unfitproj (lacks corepack): a rented machine starts from the image, so pin corepack in `tools:` of docs/context/environment.md (`hive env set --project unfitproj`)",
+        ] {
+            assert!(why.contains(want), "the idle line lacks {want:?}: {why}");
+        }
+        for once in ["1 for macproj", "1 for unfitproj", "does not serve"] {
+            assert!(
+                why.matches(once).count() <= 1,
+                "{once:?} said more than once: {why}"
+            );
+        }
+        assert!(!why.contains("does not serve"), "{why}");
+        // A slot of the rented machine asks for no lead sitting: it works the brain's store.
+        queue("macproj", crate::lead::LEAD_KIND, "a sitting", "");
+        let (_, _, why) = crate::lead::lead_job_for(
+            &s,
+            &[],
+            false,
+            TEST_NOW.into(),
+            "hands-cr-001".into(),
+            &[],
+            &Default::default(),
+            &[],
+        );
+        assert_eq!(why, "", "a lead sitting was asked on a hand");
+    }
+
+    /// A machine the daemon rented before TASK-266 was paired for its one project; the compute
+    /// worker opens it to every project once, so another project's waiting jobs take it rather
+    /// than a release and a second rental. A machine the owner asked for one project keeps it.
+    #[test]
+    fn an_automatic_rental_paired_for_one_project_is_opened_to_every_project() {
+        let _serial = crate::test_helpers::serial();
+        let _lock = provider_test_lock();
+        let s = new_store();
+        let h = compute_harness(&s, AZURE_SETTINGS);
+        let az = new_fake_az();
+        let _fake = install_fake(crate::azure::set_run_az, {
+            let az = az.clone();
+            Box::new(move |ctx, args, timeout| az.run(ctx, args, timeout))
+        });
+        let own = hive_tasks::request_compute(&s, "proj", TEST_DAEMON, "", 2, "1 job(s) waited")
+            .unwrap_or_else(|err| panic!("{err}"));
+        hive_tasks::approve(&s, &own.id, "within the limits", "hive").unwrap();
+        let log = once(&s, &h);
+        let asked = approved_request(&s);
+        let log2 = once(&s, &h);
+        for (id, ex) in [(&own.id, "hands-cr-001"), (&asked.id, "hands-cr-002")] {
+            let got = hive_tasks::get_compute(&s, id).unwrap_or_default();
+            assert_eq!(
+                (got.status.as_str(), got.executor.as_str()),
+                ("ready", ex),
+                "{got:?}\n{log}\n{log2}"
+            );
+        }
+        assert_eq!(
+            crate::executor::executor_row(&s, "hands-cr-002").str("projects"),
+            "proj"
+        );
+        // As a daemon from before paired it.
+        exec1(
+            &s,
+            "UPDATE executors SET projects = 'proj' WHERE name = 'hands-cr-001'",
+            &[],
+        );
+        let cancel = hive_bus::CancellationToken::new();
+        let worker = crate::compute::new_compute_worker(
+            &cancel,
+            &s,
+            crate::compute::ComputeOpts {
+                actor: TEST_DAEMON.into(),
+                hub_home: h.hub_home.clone(),
+            },
+        );
+        let mut lines = worker.tick(&cancel, TEST_NOW);
+        lines.extend(worker.tick(&cancel, TEST_NOW));
+        worker.wait(Duration::from_secs(60));
+        lines.extend(worker.drain());
+        cancel.cancel();
+        assert_eq!(
+            crate::executor::executor_row(&s, "hands-cr-001").str("projects"),
+            "*",
+            "{lines:?}"
+        );
+        assert_eq!(
+            crate::executor::executor_row(&s, "hands-cr-002").str("projects"),
+            "proj",
+            "{lines:?}"
+        );
+        let opened = lines
+            .iter()
+            .filter(|l| l.contains("takes the work of every project"))
+            .count();
+        assert_eq!(opened, 1, "{lines:?}");
     }
 
     fn once(s: &hive_store::Store, h: &ComputeHarness) -> String {

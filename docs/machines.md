@@ -228,6 +228,30 @@ on Linux says so in its `.hive/hive.yaml` (`needs: macos`), as Hive's own
 does; once it builds there, `needs: []` clears it (a file without the key
 leaves the needs as they are).
 
+**A machine the daemon rents serves every project that fits it.** The
+daemon's own request names the project whose jobs waited longest, but the
+machine it rents is paired for every project (`ready: ... for every project
+whose waiting jobs fit it`): when another project's jobs start waiting, an
+idle worker there takes them instead of the machine being released and
+another rented. The lease still keeps off it what it cannot run: a job whose
+needs it lacks (`macos`), a project marked unfit on it (a tool its image
+lacks), the code jobs of a project whose check is red on its class, and the
+kinds that work this machine's store (a lead's sitting, a review, a
+reflect). The short kinds a hand runs - an experiment, an answer, a ballot -
+go to it like improve and task jobs. Each project's own tool setup and the
+per-machine verify lock stay as they are. When it idles beside a queue it
+cannot run, its idle line names each such project once, with the cure:
+`no queued job on hands-cr-001; 2 queued it cannot run: 1 for macproj needs
+macos: no rented machine offers macos ...; 1 for distillery (lacks uv): a
+rented machine starts from the image, so pin uv in tools: of
+docs/context/environment.md`. A machine rented by a daemon from before this
+rule, paired for one project, is opened to every project on the compute
+worker's next pass, said once in the daemon log. A machine you ask for keeps
+the project you name (**Any project** for all of them). Measured before this
+rule (11 December): CR-11138, rented for azure-compliance, ran two jobs and
+then stood `0/2 busy` for over an hour beside 30 queued jobs, about 20 of
+which needed no Mac, its idle line saying `does not serve` over and over.
+
 **When a rented machine goes.** The daemon releases it when the hours it
 was asked for are up, counted from the moment the provider made it (the
 spin-up is paid for too), or after 30 minutes without a run since it was
