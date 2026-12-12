@@ -48,7 +48,7 @@ the list of keyboard shortcuts (press `?`).
 
 ## Sessions first
 
-![Sessions: Welcome back, a box to tell an agent what you need with Start and Options, then Needs you: the seven decisions only you can make, folded behind Review, and the sessions waiting on you: two that asked you, one that needs a yes and one with a merge conflict](images/console-sessions.webp)
+![Sessions: Welcome back, a box to tell an agent what you need with Start and Options, then Needs you: the seven decisions only you can make, folded behind Review, and the sessions waiting on you: two that asked you, three that need a yes and one with a merge conflict](images/console-sessions.webp)
 
 The console opens on **Sessions**, with a greeting and one box: what
 should your agents work on? Type it, pick the project and press **Start**;
