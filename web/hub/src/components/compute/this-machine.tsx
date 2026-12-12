@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { showApiError } from "@/components/hive/confirm";
 import { ConfirmDialog } from "@/components/hive/confirm";
 import { BrandLogo, logoFor } from "@/components/hive/logo";
+import { Notice } from "@/components/hive/panel";
 import { StatusBadge } from "@/components/hive/status-badge";
 import { awakeText, awakeView } from "@/components/shell/awake";
 import { writes, type Executor, type Runner, type SettingsPayload } from "@/lib/api";
@@ -17,7 +18,7 @@ import { num, plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
 import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
-import { RUNNER_STATE_WORD, diskMeter, keepAwakeOn, runnerState, slotsMeter, thisMachineOs } from "./compute-state";
+import { RUNNER_STATE_WORD, diskMeter, keepAwakeOn, swapRecordLine, runnerState, slotsMeter, thisMachineOs } from "./compute-state";
 import { Meter } from "./meter";
 
 const CHANGES = (p: string) => ["settings", "runner", "service", "running", "compute", "org", "events"].some((path) => p === path || p.startsWith(path + "?"));
@@ -48,6 +49,8 @@ export function ThisMachineCard({ runner, host, local, className }: { runner: Ru
   const name = (host || "").trim() || local?.name || "This machine";
   const slots = local ? slotsMeter(local) : r ? { pct: r.hands.slots ? Math.round(((r.hands.slots - r.hands.free) / r.hands.slots) * 100) : null, text: r.hands.slots ? num(r.hands.slots - r.hands.free) + " of " + num(r.hands.slots) + " in use" : "—" } : { pct: null, text: "—" };
   const disk = diskMeter(r?.daemon?.disk);
+  const swap = (r?.daemon?.swap || "").trim();
+  const swapRecord = swapRecordLine(r?.daemon?.swap_record);
   const awake = awakeView(r ?? undefined);
   const awakeOn = keepAwakeOn(awakeSetting?.value);
   const busy = r ? r.jobs.running + r.jobs.leased : 0;
@@ -127,6 +130,15 @@ export function ThisMachineCard({ runner, host, local, className }: { runner: Ru
         <Meter label="Memory" pct={null} title="The runner does not report memory use yet" />
         <Meter label="Disk" pct={disk.pct} text={disk.text} title={r?.daemon?.disk || "The runner reports disk only while headroom is short"} />
       </div>
+
+      {swap ? (
+        <Notice tone="warn">
+          <p>{"Swap is filling this disk: " + swap.replace(/\.$/, "") + "."}</p>
+          <p className="mt-1 text-muted-foreground">Work goes on until free disk reaches its floor; Hive stops nothing. {swapRecord}</p>
+        </Notice>
+      ) : swapRecord ? (
+        <p className="text-sm text-muted-foreground">{swapRecord}</p>
+      ) : null}
 
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-sm">
         <span className="text-muted-foreground">{"Agent slots: " + slots.text}</span>

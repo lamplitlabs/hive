@@ -1308,6 +1308,19 @@ export interface DaemonSlept {
   seconds: number;
 }
 
+// One `capacity.swap` row: the swap on the work disk, the free disk, the
+// three programs holding the most memory and what ran then.
+export interface SwapRecord {
+  at: string;
+  swap_mb: number;
+  free_mb: number;
+  programs?: { name: string; pid: number; bytes: number }[];
+  jobs?: Record<string, number>;
+  left_running?: number;
+  left_names?: Record<string, number>;
+  simulators?: number;
+}
+
 export interface Runner {
   available: boolean;
   now?: string;
@@ -1323,6 +1336,10 @@ export interface Runner {
     restart?: DaemonRestart | null;
     disk?: string;
     bulk?: string;
+    // The swap warning said before the disk floor (`daemon.swap_warn_mb`),
+    // and the last `capacity.swap` reading (TASK-265).
+    swap?: string;
+    swap_record?: SwapRecord | null;
     awake?: DaemonAwake | null;
     slept?: DaemonSlept | null;
   };
