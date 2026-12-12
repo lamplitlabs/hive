@@ -221,7 +221,8 @@ export const SHOTS = [
   // install.md: what the first `hive hub` shows on a machine Hive was just installed on.
   { name: "first-run", path: "/chat/", fresh: true, ready: "#sessions-setup", clip: column('section[aria-labelledby="sessions-setup"]') },
   // console-tour.md, Sessions first; console.md
-  { name: "sessions", path: "/chat/", ready: "#hard-stops", clip: column() },
+  // Tall enough for the whole of Needs you: at 900 its list runs past the window's foot and the cut lands above it.
+  { name: "sessions", path: "/chat/", viewport: { width: 1024, height: 1300 }, ready: "#hard-stops", clip: column() },
   // console-tour.md, Tasks; console.md. At 1024 the board's four columns stand two by two.
   // Tall enough for the demo's three planned tasks (two of them filed by an issue tracker) above Asked you and Done.
   { name: "tasks", path: "/tasks/", viewport: { width: 1024, height: 1200 }, ready: "#col-done", clip: column("#col-done") },

@@ -61,17 +61,20 @@ const X = (points: number) => points / 1440;
 const Y = (points: number) => points / 900;
 
 /**
- * The picture the page opens with: the console from its top down to the gap under the last row of "Needs you" and
- * above the heading "Your sessions" (806 of the picture's 900 points, in the gap from 792 to 817 that runs the whole
- * width), so no row is cut in half; the foot fades. The first row of "Your sessions" no longer ends inside the picture.
+ * The picture the page opens with: the console from its top down to the foot of the fifth row of "Needs you" (888 of
+ * the picture's 900 points: the row's border is at 886, the sidebar's last line ends at 887), so no row is cut in
+ * half. "Needs you" now holds six rows and its list runs past the picture's foot, so there is no gap under it to cut
+ * in; the foot is cut hard instead of faded, which keeps the sidebar's owner row and its Here / Away switch (840-887)
+ * readable.
  */
 const HERO: { shot: string; alt: string; crop: Crop; cropSmall: Crop } = {
   shot: "console-sessions.webp",
   alt: "Sessions, the first page of the console: a box to tell an agent what you need, and under it Needs you: the decisions only you can make, and the work that waits for you",
-  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 806 },
-  // On a phone: "Needs you" alone, from the gap left of it and above its heading (456, 396) to the gap under its
-  // list (806), so no row is cut across. It is wider than a phone can show at a size to read, so the right side fades.
-  cropSmall: { x: X(456), y: Y(396), w: X(400), ratio: 400 / 410, hard: ["left", "top", "bottom"] },
+  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 888, hard: ["bottom"] },
+  // On a phone: "Needs you" alone, from the gap left of it and above its heading (456, 424) down to the border under
+  // its fourth row (821), so no row is cut across. It is wider than a phone can show at a size to read, so the right
+  // side fades.
+  cropSmall: { x: X(456), y: Y(424), w: X(400), ratio: 400 / 397, hard: ["left", "top", "bottom"] },
 };
 
 type Step = {

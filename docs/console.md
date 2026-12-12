@@ -424,7 +424,7 @@ under **Asked you**, and a pull request handed to you on **Sessions** under
 **Needs you**. [Notifications](#notifications) can tell you, with a
 sound, the moment a new ask arrives.
 
-![Sessions: Welcome back, a box to tell an agent what you need, then Needs you with the seven hard-stop decisions folded behind Review and the sessions waiting on you: two that asked you, one that needs a yes and one with a merge conflict](how-to/images/console-sessions.webp)
+![Sessions: Welcome back, a box to tell an agent what you need, then Needs you with the seven hard-stop decisions folded behind Review and the sessions waiting on you: two that asked you, three that need a yes and one with a merge conflict](how-to/images/console-sessions.webp)
 
 ## Insights
 
