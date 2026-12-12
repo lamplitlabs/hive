@@ -110,6 +110,7 @@ const DAEMON_CLUSTERS: Cluster[] = [
   { title: "Reaching the console from anywhere", id: "remote", keys: ["hub.allow_remote", "hub.hosts"] },
   { title: "What this machine offers", keys: ["machine.labels", "machine.reserve"] },
   { title: "Failed work", keys: ["daemon.recover", "daemon.recover_days", "daemon.recover_limit"] },
+  { title: "When the queue stands still", keys: ["doctor.after_minutes", "doctor.session_after_minutes", "doctor.per_day"] },
   { title: "Cleanup and disk space", keys: ["daemon.sweep", "daemon.min_free_mb", "daemon.swap_warn_mb", "daemon.sweep_grace_minutes", "daemon.sweep_branch_days", "daemon.chat_worktree_keep_days", "daemon.sweep_keep_days", "daemon.log_keep_days", "daemon.log_max_mb", "daemon.transcript_keep_days", "daemon.artifact_keep_days", "daemon.sweep_runners", "daemon.runner_keep_days", "daemon.vacuum_free_mb", "daemon.archive_days", "daemon.build_cache", "daemon.build_cache_keep_days", "hygiene.cargo_target", "hygiene.cargo_target_hours"] },
   { title: "Agent check-ins", keys: ["heartbeat.dead_after"] },
 ];
@@ -166,11 +167,11 @@ const GROUPS: Group[] = [
   {
     id: "daemon",
     title: "This machine",
-    note: "Which Hive runs here, how it updates itself, retries failed work and cleans up after runs.",
+    note: "Which Hive runs here, how it updates itself, retries failed work, looks into a queue that stands still and cleans up after runs.",
     keys: keysOf(DAEMON_CLUSTERS),
-    match: (n) => n.startsWith("daemon.") || n.startsWith("heartbeat.") || n.startsWith("hygiene.") || n.startsWith("machine."),
+    match: (n) => n.startsWith("daemon.") || n.startsWith("heartbeat.") || n.startsWith("hygiene.") || n.startsWith("machine.") || n.startsWith("doctor."),
     clusters: DAEMON_CLUSTERS,
-    primary: ["daemon.self_update", "brain.code", "daemon.keep_awake", "daemon.recover", "daemon.sweep", "daemon.min_free_mb", "machine.labels", "machine.reserve"],
+    primary: ["daemon.self_update", "brain.code", "daemon.keep_awake", "daemon.recover", "daemon.sweep", "daemon.min_free_mb", "doctor.after_minutes", "machine.labels", "machine.reserve"],
     strip: () => <RunningStrip />,
   },
   {

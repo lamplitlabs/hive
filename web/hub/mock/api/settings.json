@@ -1219,6 +1219,42 @@
       "value": "1024"
     },
     {
+      "choices": null,
+      "default": "30",
+      "description": "minutes jobs stay queued with no run started or finished, and no stop, daily cap or drain in force, before the doctor runs its fixed checks, writes one finding on the brain project (area fleet, thread doctor) and frees what is Hive's own (the reclaim ladder, the sweep, stragglers in its trash); 0 turns the doctor off",
+      "kind": "count",
+      "min": 0,
+      "name": "doctor.after_minutes",
+      "secret": false,
+      "updated_at": "",
+      "updated_by": "default",
+      "value": "30"
+    },
+    {
+      "choices": null,
+      "default": "15",
+      "description": "minutes the queue may stand still after the doctor's checks before it opens one session on the brain project with the finding, the readings, the daemon log and the queue-doctor runbook; the session asks the owner before anything outside Hive",
+      "kind": "count",
+      "min": 0,
+      "name": "doctor.session_after_minutes",
+      "secret": false,
+      "updated_at": "",
+      "updated_by": "default",
+      "value": "15"
+    },
+    {
+      "choices": null,
+      "default": "3",
+      "description": "doctor sessions the daemon may open in one UTC day; one is open at a time and none opens while the last waits on the owner; 0 opens none",
+      "kind": "count",
+      "min": 0,
+      "name": "doctor.per_day",
+      "secret": false,
+      "updated_at": "",
+      "updated_by": "default",
+      "value": "3"
+    },
+    {
       "choices": [
         "on",
         "off"

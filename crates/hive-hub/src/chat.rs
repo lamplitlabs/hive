@@ -76,7 +76,7 @@ pub(crate) fn wake_loop(
     store: &hive_store::Store,
     chats: &Chats,
 ) {
-    use hive_harness::conversation::{FINISH_ACTION, WAKE_ACTION, WAKE_CURSOR_KEY};
+    use hive_harness::conversation::{FINISH_ACTION, START_ACTION, WAKE_ACTION, WAKE_CURSOR_KEY};
     let since = match store
         .meta(WAKE_CURSOR_KEY)
         .ok()
@@ -98,7 +98,11 @@ pub(crate) fn wake_loop(
         store.clone(),
         since,
         hive_bus::Filter {
-            actions: vec![WAKE_ACTION.to_string(), FINISH_ACTION.to_string()],
+            actions: vec![
+                WAKE_ACTION.to_string(),
+                FINISH_ACTION.to_string(),
+                START_ACTION.to_string(),
+            ],
             ..Default::default()
         },
         std::time::Duration::from_secs(1),
@@ -131,12 +135,35 @@ pub(crate) fn deliver_wake(m: &Manager, event: &hive_bus::Event) {
         .unwrap_or_else(|| event.detail.clone());
     let done = if event.action == hive_harness::conversation::FINISH_ACTION {
         m.finish_from(&event.subject, &text).map(|_| ())
+    } else if event.action == hive_harness::conversation::START_ACTION {
+        start_from(m, event)
     } else {
         m.wake(&event.subject, &text, &event.actor)
     };
     if let Err(err) = done {
         eprintln!("{} {}: {err:#}", event.action, event.subject);
     }
+}
+
+/// Starts the session one `chat.start` event asks for (`hive session
+/// start`, the daemon's doctor): its title, project and first message come
+/// from the event. A doctor's start (`"doctor": true`) is created by
+/// [`hive_harness::conversation::DOCTOR_ACTOR`], so its agent asks the
+/// owner before anything outside Hive.
+fn start_from(m: &Manager, event: &hive_bus::Event) -> anyhow::Result<()> {
+    let d: Value = serde_json::from_str(&event.detail).unwrap_or(Value::Null);
+    let field = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let project = match field("project") {
+        p if p.is_empty() => event.subject.clone(),
+        p => p,
+    };
+    let by = if d.get("doctor").and_then(Value::as_bool).unwrap_or(false) {
+        hive_harness::conversation::DOCTOR_ACTOR.to_string()
+    } else {
+        event.actor.clone()
+    };
+    m.create(&field("title"), &project, false, &field("text"), &by)
+        .map(|_| ())
 }
 
 impl Handler {
@@ -2321,6 +2348,108 @@ mod tests {
         assert_eq!(body["live"]["status"], "closed");
         let last = body["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["extra"]["closed"], "hive");
+        ctx.cancel();
+        worker.join().expect("the wake loop ends with the token");
+    }
+
+    /// The daemon's doctor (and `hive session start`) publish `chat.start`;
+    /// the same loop turns it into a session on the named project whose
+    /// first message is the event's text, created by the doctor so its
+    /// agent asks before acting outside Hive. A start written while no hub
+    /// ran is picked up from the cursor.
+    #[test]
+    fn a_chat_start_event_on_the_bus_starts_a_session() {
+        use hive_harness::conversation::{DOCTOR_ACTOR, START_ACTION, WAKE_CURSOR_KEY};
+        let _env = hive_testutil::env_lock();
+        let _nosys = hive_testutil::setenv("GIT_CONFIG_NOSYSTEM", "1");
+        let _noglobal = hive_testutil::setenv("GIT_CONFIG_GLOBAL", "/dev/null");
+        let ts = additions_store(false);
+        additions_project(&ts, "brain");
+        let path = std::path::Path::new(&ts.home).join("brain");
+        std::fs::write(path.join("README.md"), "brain\n").unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                "first",
+            ],
+        ] {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&path)
+                .args(&args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        ts.conn()
+            .unwrap()
+            .execute(
+                "UPDATE projects SET default_branch = 'main' WHERE slug = 'brain'",
+                [],
+            )
+            .unwrap();
+        let (h, _script) = fake_handler(&ts, json!([{"content": "Reading hive status first."}]));
+        let stopped_at = hive_bus::last_id(&ts).expect("last id");
+        ts.set_meta(WAKE_CURSOR_KEY, &stopped_at.to_string())
+            .expect("cursor");
+        ts.event(
+            "daemon",
+            START_ACTION,
+            "brain",
+            json!({
+                "project": "brain",
+                "title": "Doctor: the queue stands still since 06:10",
+                "text": "FINDING: 12 jobs queued, nothing started for 45 minutes.",
+                "doctor": true,
+            }),
+        )
+        .expect("event");
+        let ctx = hive_bus::CancellationToken::new();
+        let loop_ctx = ctx.clone();
+        let loop_store = ts.store.clone();
+        let loop_chats = h.chats.clone();
+        let worker = std::thread::spawn(move || wake_loop(&loop_ctx, &loop_store, &loop_chats));
+        let mut found = None;
+        for _ in 0..500 {
+            if let Some(row) = ts
+                .chat_list(false, 20)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| c.title.starts_with("Doctor:"))
+            {
+                found = Some(row);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let row = found.expect("the loop started the doctor session");
+        assert_eq!(row.project, "brain");
+        assert_eq!(row.created_by, DOCTOR_ACTOR);
+        assert_eq!(row.title, "Doctor: the queue stands still since 06:10");
+        let shown = wait_last(&h, &row.id, "Reading hive status first.");
+        let first = shown["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "user")
+            .cloned()
+            .expect("a first message");
+        assert!(
+            first["content"]
+                .as_str()
+                .unwrap()
+                .contains("12 jobs queued, nothing started"),
+            "{first}"
+        );
         ctx.cancel();
         worker.join().expect("the wake loop ends with the token");
     }

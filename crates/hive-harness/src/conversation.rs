@@ -105,6 +105,15 @@ pub const WAKE_CURSOR_KEY: &str = "chat.wake.cursor";
 /// loop finishes the conversation it names ([`Manager::finish_from`]), the
 /// detail's `text` saying why.
 pub const FINISH_ACTION: &str = "chat.finish";
+/// The bus action that starts a session (`hive session start`, the
+/// daemon's doctor): the hub's wake loop turns it into
+/// [`Manager::create`] with the event's title, project and text, under the
+/// same cursor as [`WAKE_ACTION`], so a start sent while no hub ran is
+/// delivered when one starts.
+pub const START_ACTION: &str = "chat.start";
+/// Who a doctor session is created by (TASK-264): its agent asks the
+/// owner before anything outside Hive ([`crate::outside`]).
+pub const DOCTOR_ACTOR: &str = "doctor";
 /// The row note a turn leaves when Hive itself stopped it (a hub restart,
 /// a shutdown, a crash) rather than the owner or the agent: the next turn
 /// tells the agent so it checks the workspace before redoing work.
@@ -2944,6 +2953,9 @@ impl Runtime {
             if !row.project.is_empty() {
                 a.set_computer(self.computer_desk(&row, &prepared));
             }
+            if row.created_by == DOCTOR_ACTOR {
+                a.set_outside_gate(self.outside_gate());
+            }
             let shared = self.shared.clone();
             a.set_stream(Box::new(LiveStream { shared }));
         }
@@ -2976,6 +2988,25 @@ impl Runtime {
             ended: false,
         });
         Ok((agent, session_id, row.cwd, true))
+    }
+
+    /// What a doctor session's gate tells apart: Hive's home, the owner's
+    /// home and every registered project's checkout.
+    fn outside_gate(&self) -> crate::outside::OutsideGate {
+        let checkouts = self
+            .store
+            .projects(false)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !p.path.trim().is_empty())
+            .map(|p| std::path::PathBuf::from(p.path))
+            .collect();
+        crate::outside::OutsideGate {
+            hive_home: std::path::PathBuf::from(&self.home),
+            user_home: std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()),
+            checkouts,
+            temp_dirs: crate::outside::OutsideGate::temp_dirs(),
+        }
     }
 
     /// The sandbox a lockdown conversation's commands run under: writes go

@@ -818,6 +818,9 @@ pub struct Agent {
     web_search: WebSearch,
     /// The background processes the model started and has not stopped.
     procs: Procs,
+    /// A doctor session (TASK-264): a command that reaches outside Hive
+    /// asks the owner every time, Auto on or not.
+    outside_gate: Option<crate::outside::OutsideGate>,
     /// The permission rules in force: what runs without asking, what is
     /// refused outright.
     permissions: Rules,
@@ -1588,6 +1591,7 @@ pub fn new_shared(
         fetch: FetchPolicy::default(),
         web_search: WebSearch::default(),
         procs: Procs::default(),
+        outside_gate: None,
         permissions: Rules::new(),
         current_subjects: Vec::new(),
         computer: None,
@@ -1671,6 +1675,31 @@ impl Agent {
     /// the owner's settings allow it ([`Agent::offers_computer`]).
     pub fn set_computer(&mut self, desk: ComputerDesk) {
         self.computer = Some(desk);
+    }
+
+    /// Makes the session a doctor session (TASK-264): a command that
+    /// reaches outside Hive ([`crate::outside::outside_act`]) waits for the
+    /// owner's own yes each time, with Auto on too.
+    pub fn set_outside_gate(&mut self, gate: crate::outside::OutsideGate) {
+        self.outside_gate = Some(gate);
+    }
+
+    /// Why `command` needs the owner's yes in a doctor session; None
+    /// outside one or when the command stays inside Hive.
+    fn outside_act(&self, command: &str) -> Option<String> {
+        let gate = self.outside_gate.as_ref()?;
+        let cwd = if self.cfg.cwd.is_empty() {
+            std::env::current_dir().unwrap_or_default()
+        } else {
+            std::path::PathBuf::from(&self.cfg.cwd)
+        };
+        let own: Vec<i32> = self
+            .procs
+            .ids()
+            .iter()
+            .filter_map(|id| self.procs.pid_of(id))
+            .collect();
+        crate::outside::outside_act(command, &cwd, gate, &own)
     }
 
     /// Whether the `computer` tool is offered, read again before every
@@ -4412,13 +4441,26 @@ impl Agent {
         detail: &str,
         reason: &str,
     ) -> Option<Observation> {
+        self.approval_with(tool, summary, detail, reason, false)
+    }
+
+    /// [`Agent::approval`]; `must_ask` makes it the owner's own question:
+    /// no allow rule and no Auto answers it.
+    fn approval_with(
+        &mut self,
+        tool: &str,
+        summary: &str,
+        detail: &str,
+        reason: &str,
+        must_ask: bool,
+    ) -> Option<Observation> {
         let ui = self.ui.clone()?;
         let subjects = if self.current_subjects.is_empty() {
             vec![summary.to_string()]
         } else {
             self.current_subjects.clone()
         };
-        if self.permissions.allows_all(tool, &subjects) {
+        if !must_ask && self.permissions.allows_all(tool, &subjects) {
             return None;
         }
         let always = permissions::always_pattern(tool, &subjects[0]);
@@ -4428,12 +4470,16 @@ impl Agent {
             detail: detail.to_string(),
             reason: reason.to_string(),
             always: always.clone(),
+            must_ask,
             ..ApprovalRequest::default()
         };
         let start = Instant::now();
         let decision = ui.lock().unwrap_or_else(|e| e.into_inner()).approve(&req);
         match decision {
             Approval::Allow => None,
+            // The owner's own question is asked again next time: an
+            // "always" yes lets this one call through and adds no rule.
+            Approval::Always if must_ask => None,
             Approval::Always => {
                 if let Ok(rule) = Rule::parse(true, &always, permissions::Source::Session) {
                     self.emit(Step {
@@ -5635,6 +5681,30 @@ impl Agent {
                 String::new(),
             );
         }
+        // A doctor session asks before anything outside Hive, every time
+        // (TASK-264); with nobody to ask it does not run.
+        if let Some(reason) = self.outside_act(command) {
+            let obs = if self.ui.is_none() {
+                Some(Observation {
+                    output: format!("refused: {reason}, and nobody is there to ask."),
+                    exit_code: 126,
+                    ..Observation::default()
+                })
+            } else {
+                self.approval_with("bash", command, "", &reason, true)
+            };
+            if let Some(obs) = obs {
+                self.emit_observation(command, &obs);
+                return (
+                    format_observation(&obs, self.cfg.output_limit),
+                    obs,
+                    false,
+                    String::new(),
+                );
+            }
+        }
+        // The owner's yes above answers the doctor's gate only; the policy
+        // and read-only gates below still apply.
         if let Some(rule) = self.denied(command) {
             let description = rule.description.clone();
             if self.ui.is_none() || self.locked_down() {
@@ -14971,6 +15041,142 @@ mod tests {
             h.set_ui(Arc::new(Mutex::new(ui)));
         }
         h
+    }
+
+    #[test]
+    fn doctor_session_asks_before_acts_outside_hive() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let checkout = dir.path().join("checkout");
+        // The session works under HIVE_HOME, as a chat folder does; the
+        // owner's home is elsewhere.
+        let home_dir = tempfile::tempdir().unwrap();
+        let user_home = home_dir.path().to_path_buf();
+        fs::create_dir_all(&checkout).unwrap();
+        let write_home = format!("touch {}/made.txt", user_home.display());
+        let reset = format!("git -C {} reset --hard", checkout.display());
+        // A pid this session did not start (its own background processes
+        // are the only ones it may signal unasked).
+        let kill = "kill 999999".to_string();
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[("b1", "bash", json!({ "command": "cat a.txt" }))])),
+            resp(calls(&[("b2", "bash", json!({ "command": write_home }))])),
+            resp(calls(&[("b3", "bash", json!({ "command": write_home }))])),
+            resp(calls(&[("b4", "bash", json!({ "command": reset }))])),
+            resp(calls(&[("b5", "bash", json!({ "command": kill }))])),
+            resp(calls(&[(
+                "b6",
+                "bash",
+                json!({ "command": "echo ok > notes.md" }),
+            )])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            decisions: vec![
+                Approval::Always,
+                Approval::Allow,
+                Approval::Deny("not mine".into()),
+                Approval::Deny("leave it".into()),
+            ],
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p.clone(), Some(ui.clone()), steps.clone());
+        // Even a rule that allows every command does not answer for the
+        // owner in a doctor session.
+        h.set_permissions(rules(&[(true, "bash(*)")]));
+        h.set_outside_gate(crate::outside::OutsideGate {
+            hive_home: dir.path().to_path_buf(),
+            user_home: user_home.clone(),
+            checkouts: vec![checkout.clone()],
+            temp_dirs: vec![PathBuf::from("/tmp")],
+        });
+        let cancel = CancelToken::new();
+        let turn = h.turn(&cancel, "why does the queue stand still?").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let seen = ui.lock().unwrap().seen.clone();
+        let summaries: Vec<&str> = seen.iter().map(|r| r.summary.as_str()).collect();
+        assert_eq!(
+            summaries,
+            vec![
+                write_home.as_str(),
+                write_home.as_str(),
+                reset.as_str(),
+                kill.as_str()
+            ],
+            "reads and Hive's own writes run unasked; an always-yes is asked again"
+        );
+        assert!(
+            seen.iter().all(|r| r.must_ask),
+            "Auto never answers these: {seen:?}"
+        );
+        assert!(
+            seen[0].reason.starts_with(crate::outside::OUTSIDE_PREFIX)
+                && seen[0].reason.contains("outside HIVE_HOME"),
+            "{}",
+            seen[0].reason
+        );
+        assert!(
+            seen[2]
+                .reason
+                .contains("`git reset` changes the project checkout"),
+            "{}",
+            seen[2].reason
+        );
+        assert!(
+            seen[3].reason.contains("did not start"),
+            "{}",
+            seen[3].reason
+        );
+        // The yes let the write run; nothing ran before it.
+        assert!(user_home.join("made.txt").exists());
+        assert!(dir.path().join("notes.md").exists());
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            replies["b4"].contains("declined by the user: not mine"),
+            "{}",
+            replies["b4"]
+        );
+        assert!(
+            replies["b5"].contains("declined by the user: leave it"),
+            "{}",
+            replies["b5"]
+        );
+        assert_eq!(
+            h.permissions().describe(),
+            vec!["allow bash (flag)".to_string()],
+            "the owner's own question adds no session rule"
+        );
+    }
+
+    #[test]
+    fn doctor_session_without_an_owner_refuses_acts_outside_hive() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let checkout = dir.path().join("checkout");
+        fs::create_dir_all(&checkout).unwrap();
+        let touch = format!("touch {}/made.txt", checkout.display());
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[("b1", "bash", json!({ "command": touch }))])),
+            resp(msg("done")),
+        ]));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p.clone(), None, steps.clone());
+        h.set_outside_gate(crate::outside::OutsideGate {
+            hive_home: dir.path().join("hive-home"),
+            user_home: dir.path().join("user-home"),
+            checkouts: vec![checkout.clone()],
+            temp_dirs: vec![PathBuf::from("/tmp")],
+        });
+        let cancel = CancelToken::new();
+        h.turn(&cancel, "look").unwrap();
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            replies["b1"].contains("nobody is there to ask"),
+            "{}",
+            replies["b1"]
+        );
+        assert!(!checkout.join("made.txt").exists());
     }
 
     fn chat_dir() -> tempfile::TempDir {

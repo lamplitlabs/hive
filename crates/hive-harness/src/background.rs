@@ -361,6 +361,11 @@ impl Procs {
         self.list.push(m);
     }
 
+    /// The pid of the process `id`.
+    pub fn pid_of(&self, id: &str) -> Option<i32> {
+        self.list.iter().find(|m| m.id == id).map(Managed::pid)
+    }
+
     pub fn ids(&self) -> Vec<String> {
         self.list.iter().map(|m| m.id.clone()).collect()
     }
