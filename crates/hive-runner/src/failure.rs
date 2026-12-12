@@ -90,6 +90,17 @@ static SUMMARY_BLOCKED_RE: LazyLock<Regex> =
 static TIER2_VERDICT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\btier[ -]?2\b|\bcannot be done at tier[ -]?[01]\b").unwrap()
 });
+/// A voted card whose check cannot show the change: it already passes on
+/// the default branch, or it counts 0 there so the count cannot fall
+/// (card_proof.rs card_unproven). No retry of the same brief proves it;
+/// the card needs a new check. A base count above 0 that did not fall and
+/// a check still red with the change stay the work's (TASK-263).
+static CARD_CHECK_MOOT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"the card's check (already passes on the default branch|counted 0 on the default branch)",
+    )
+    .unwrap()
+});
 static CHECK_MISSING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(verify|check|setup) exit 12[67]\b").unwrap());
 static RUNNER_WORDS_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -191,6 +202,7 @@ pub(crate) fn classify_failure(
         || blocked
         || TIER2_VERDICT_RE.is_match(&text)
         || CHECK_MISSING_RE.is_match(&text)
+        || CARD_CHECK_MOOT_RE.is_match(&text)
         || STRUCTURAL_MARKS.iter().any(|m| text.contains(m))
         || (RUNNER_WORDS_RE.is_match(&text) && crate::executor::login_fault(&text))
     {
@@ -631,6 +643,46 @@ mod tests {
             (
                 "blocked after the first clause without a prefix stays the work",
                 "Fixed the parser; one test still fails because the mock blocked the retry path.",
+                "failed",
+                "",
+                false,
+                FAILURE_DETERMINISTIC,
+            ),
+            (
+                "card check counted 0 on the default branch",
+                "1 commit(s) but the card's check counted 0 on the default branch and 0 with the change (`grep -c x f`); the count must fall; nothing landed",
+                "failed",
+                "",
+                false,
+                FAILURE_STRUCTURAL,
+            ),
+            (
+                "card check count did not fall from above 0",
+                "1 commit(s) but the card's check counted 3 on the default branch and 3 with the change (`grep -c x f`); the count must fall; nothing landed",
+                "failed",
+                "",
+                false,
+                FAILURE_DETERMINISTIC,
+            ),
+            (
+                "card check counted 10 is not counted 0",
+                "1 commit(s) but the card's check counted 10 on the default branch and 10 with the change (`grep -c x f`); the count must fall; nothing landed",
+                "failed",
+                "",
+                false,
+                FAILURE_DETERMINISTIC,
+            ),
+            (
+                "card check already passes on the default branch",
+                "2 commit(s) but the card's check already passes on the default branch (`cargo test -p app x`), so it shows nothing the change fixes; nothing landed",
+                "failed",
+                "",
+                false,
+                FAILURE_STRUCTURAL,
+            ),
+            (
+                "card check still red",
+                "1 commit(s) but the card's check still fails with the change (`cargo test -p app x`); nothing landed",
                 "failed",
                 "",
                 false,

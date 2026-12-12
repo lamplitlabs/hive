@@ -315,7 +315,7 @@ pub fn ran_no_test(output: &str) -> bool {
 
 /// Whether a card's check passed: it exited 0 and its test runner ran a
 /// test. The rule the runner's card proof (`card_proof.rs`) and the planner's
-/// already-green retirement (`plan::card_check_green`) share.
+/// already-green retirement (`plan::card_check`) share.
 pub fn check_passed(rc: Option<i32>, out: &str) -> bool {
     rc == Some(0) && !ran_no_test(out)
 }
