@@ -18,10 +18,13 @@ import { AwakeStatus } from "./awake";
 import { SETTINGS_ITEM } from "./nav-items";
 
 // The foot of the sidebar (spec "App shell" - Owner row): your avatar and
-// name, then Settings and the keep-awake cup (only while it is on). Here /
-// Away and the theme live in Settings and on the phone's More sheet, so the
-// sidebar stays quiet. On the rail the pieces stack. The avatar keeps its room when the row is full: the name
-// folds away first (a container query on the link), never under the switch.
+// name, the Here / Away switch (owner.presence: one press from any page,
+// as on the phone's More sheet; Settings has the same choice under You),
+// then Settings and the keep-awake cup (only while it is on). The theme
+// lives in Settings. On the rail the pieces stack and the switch is left
+// out: its words do not fit there. The avatar keeps its room when the row
+// is full: the name folds away first (a container query on the link),
+// never under the switch.
 
 const PRESENCE_PATHS = ["org", "settings", "events", "inbox"];
 const invalidatePresence = () => invalidate((p) => PRESENCE_PATHS.some((path) => p === path || p.startsWith(path + "?") || p.startsWith(path + "/")));
@@ -75,6 +78,7 @@ export function OwnerRow({ active }: { active: boolean }) {
           <span className="min-w-0 truncate @max-[4rem]/owner:sr-only collapsed:sr-only">{name}</span>
         </Link>
       </RailTip>
+      <PresenceSwitch className="mr-1 collapsed:hidden" />
       <RailTip label={SETTINGS_ITEM.label} hint={SETTINGS_ITEM.hint}>
         <Button asChild variant="ghost" size="icon-sm" className={cn("text-muted-foreground hover:text-foreground", active && "bg-accent text-link")}>
           <Link href={SETTINGS_ITEM.href} aria-label="Settings" aria-current={active ? "page" : undefined}>

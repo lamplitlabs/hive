@@ -5169,6 +5169,10 @@ async function handle(req, res) {
       proposals: state.proposals,
       questions: state.questions,
       totals: { ...org.totals, owner_questions: state.questions.length },
+      // Here or away, as the setting says now (the hub reads owner.presence
+      // for this answer): the sidebar's switch writes the setting and reads
+      // it back from here, so a fixed "away" would flip it straight back.
+      owner_presence: state.settings.settings.find((s) => s.name === "owner.presence")?.value || "present",
       // What the console opens in from its start address (the owner.mode setting).
       owner_mode: state.settings.settings.find((s) => s.name === "owner.mode")?.value || "last",
       generated_at: now(),
