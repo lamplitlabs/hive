@@ -616,9 +616,10 @@ pub(crate) fn recover_one(
     let mut line = String::new();
     let mut acted = false;
     let mut capped = false;
-    // A card job held for a reason only the owner can lift asks the owner on
-    // the card's thread once the transaction is over.
-    let mut owner_question: Option<(Row, String, String)> = None;
+    // A card job held for a reason no re-run lifts asks on the card's thread
+    // once the transaction is over: the project's lead, or the owner when
+    // the reason is at a hard stop.
+    let mut hold_question: Option<(Row, String, String)> = None;
     let err = crate::db::immediate(s, |q| {
         let current = current_recovery_failure(q, job.clone())?;
         job = current;
@@ -745,8 +746,8 @@ pub(crate) fn recover_one(
             )?;
             line = format!("held {} (structural): {}", job.str("id"), f.reason);
             acted = true;
-            if hold_asks_owner(&job, &f.reason) {
-                owner_question = Some((
+            if hold_asks(&job, &f.reason) {
+                hold_question = Some((
                     job.clone(),
                     row_str(run.clone(), "agent".into()),
                     f.reason.clone(),
@@ -818,12 +819,16 @@ pub(crate) fn recover_one(
         line.push_str("; recovery finding deferred: ");
         line.push_str(&err_message(&err));
     }
-    if let Some((held, agent, reason)) = owner_question {
+    if let Some((held, agent, reason)) = hold_question {
         match post_hold_question(s, &held, &agent, &reason, &now, &actor) {
-            Ok(true) => line.push_str("; asked the owner on the card's thread"),
-            Ok(false) => {}
+            Ok(Some(asked)) => {
+                line.push_str("; asked ");
+                line.push_str(asked);
+                line.push_str(" on the card's thread");
+            }
+            Ok(None) => {}
             Err(err) => {
-                line.push_str("; owner question deferred: ");
+                line.push_str("; hold question deferred: ");
                 line.push_str(&err_message(&err));
             }
         }
@@ -831,13 +836,16 @@ pub(crate) fn recover_one(
     (line, acted)
 }
 
-/// The summary prefix of the question a structural hold leaves for the owner.
+/// The summary prefix of the question a structural hold leaves for the owner:
+/// the one whose reason is at a hard stop. Every other held card is asked of
+/// the project's lead under `hive_store::HELD_CARD_SUMMARY`.
 pub(crate) const HOLD_QUESTION_SUMMARY: &str = "Needs the owner:";
 
 /// A job seeded from a board card (suggestion, handoff, question) whose worker
-/// stopped for a reason no Tier 1 re-run lifts - Tier 2 scope, an owner-only
-/// path, a decision - and who did not already ask the owner itself.
-pub(crate) fn hold_asks_owner(job: &Row, reason: &str) -> bool {
+/// stopped for a reason no re-run of the same brief lifts - a check that
+/// cannot show the change, Tier 2 scope, an owner-only path, a decision - and
+/// who did not already ask the owner itself.
+pub(crate) fn hold_asks(job: &Row, reason: &str) -> bool {
     let source = job.str("source");
     (source.starts_with("suggestion:")
         || source.starts_with("handoff:")
@@ -845,9 +853,90 @@ pub(crate) fn hold_asks_owner(job: &Row, reason: &str) -> bool {
         && !reason.starts_with("the worker asked the owner")
 }
 
-/// Posts one `question` for the owner on the card's own thread: what the
-/// worker found, why the daemon queues no more jobs for it, and the two ways
-/// the owner closes it. One per card until the lead or the owner answers.
+/// The question one held card leaves on its thread.
+pub(crate) struct HoldQuestion {
+    pub summary: String,
+    pub body: String,
+    /// Why only the owner can decide it: `hive_board::hard_stop_ask` on the
+    /// card's summary, the job's title and the worker's reason, or the
+    /// reason itself saying the owner must act
+    /// (`crate::failure::owner_must_act`). Empty when the project's lead
+    /// decides it.
+    pub hard_stop: String,
+}
+
+/// The words of the question about one held card, and who it is for.
+///
+/// Nothing waits on the owner but a hard stop (TASK-129), and most held
+/// cards are not at one. All 21 asked between 2026-11-23 and 2026-12-12
+/// were held because the card's own check could not prove the change (it
+/// already passed on the default branch, counted 0 there, or could not
+/// run), and each asked the owner to "decline the card" for a reason the
+/// project's lead can read. So the question is written for the lead first,
+/// in words that name no hard stop of their own, and read the way the hub
+/// and the lead's brief read any ask. When that names a hard stop - Tier 2,
+/// an owner-only path, credentials, money, publication, a destructive act -
+/// or the reason says the owner must act, the owner is asked instead, with
+/// the answers to pick and the reason it is theirs. The net errs towards
+/// the owner: of those 21, two would still be asked of the owner for a word
+/// in the worker's report ("credential", `rm -rf`), and 19 of the lead.
+pub(crate) fn hold_question_text(
+    who: &str,
+    job_id: &str,
+    job_title: &str,
+    card_id: &str,
+    card_summary: &str,
+    reason: &str,
+    slug: &str,
+) -> HoldQuestion {
+    let lead = crate::lead::lead_name(slug.to_string());
+    let card_summary = crate::util::trunc(card_summary, 120);
+    let job_title = crate::util::trunc(job_title, 160);
+    let reason = crate::util::trunc(&crate::compute::redact_secrets(reason), 1200);
+    let summary = format!("{} {card_summary}", hive_store::HELD_CARD_SUMMARY);
+    let body = format!(
+        "{who} stopped `{job_id}` ({job_title}) for a reason a re-run of the same brief does not lift, and the daemon queues no more jobs for card `{card_id}`:
+
+{reason}
+
+@{lead}: decide it; this does not wait for the owner. Read the worker's reason above, do one of these, and answer this question saying which:
+
+- The card cannot or need not be built as written (its own check cannot show the change, the work is on the default branch already, a task or another card carries it): close it. Answer this question with `--resolution declined` and the reason, naming what carries the work now.
+- The work is still wanted and nothing carries it: put it on the board again with a check that fails today (`hive task suggest --project {slug} --title \"...\" --brief-file F`), then close this card as above, naming what you filed.
+- A changed brief lifts the reason: `hive job retry {job_id} --as-new --brief \"<what the next worker must do differently>\"`, and answer here with what you queued.
+
+When nobody but the owner can lift the reason, ask the owner the way your brief describes and say so in your answer here.",
+    );
+    let mut hard_stop = hive_board::hard_stop_ask("question", &summary, &body);
+    if hard_stop.is_empty() && crate::failure::owner_must_act(&reason) {
+        hard_stop = "names the owner as the one who must act".into();
+    }
+    if hard_stop.is_empty() {
+        return HoldQuestion {
+            summary,
+            body,
+            hard_stop,
+        };
+    }
+    HoldQuestion {
+        summary: format!("{HOLD_QUESTION_SUMMARY} {card_summary}"),
+        body: format!(
+            "{who} stopped `{job_id}` ({job_title}) for a reason no Tier 1 run lifts, and the daemon queues no more jobs for card `{card_id}`:
+
+{reason}
+
+It waits for you and not for the project's lead because it {hard_stop}. The runner takes Tier 0 and Tier 1 jobs only; Tier 2 needs an ADR and the human. Land the change by hand or through an ADR and answer on this thread naming the commit, or decline the card with an answer carrying `--resolution declined`. `hive job retry {job_id} --as-new` runs the job again once the rules allow it.\n\nOption: Decline the card - it is closed with your reason and no job is queued for it\nOption: Keep it for an ADR - it waits until an ADR or a hand-made change lifts the reason\nRecommended: Decline the card - what only you can decide starts from your decision or an ADR, not from a held card",
+        ),
+        hard_stop,
+    }
+}
+
+/// Posts one `question` on the card's own thread: what the worker found and
+/// that the daemon queues no more jobs for the card. The project's lead
+/// decides it (close the card, or run it again with a changed brief); only a
+/// reason at a hard stop is asked of the owner, with the two ways the owner
+/// closes it. One per card until the lead or the owner answers. Returns who
+/// was asked, or `None` when nothing was posted.
 pub(crate) fn post_hold_question(
     s: &hive_store::Store,
     job: &Row,
@@ -855,7 +944,7 @@ pub(crate) fn post_hold_question(
     reason: &str,
     now: &str,
     actor: &str,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<&'static str>> {
     let conn = s.conn()?;
     let slug = job.str("project");
     let card_id = job
@@ -868,7 +957,7 @@ pub(crate) fn post_hold_question(
             .map_err(|e| anyhow!("read the card: {e}"))?,
     );
     if card.0.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let (area, thread) = (card.str("area"), card.str("thread"));
     let reset = query_one(
@@ -886,35 +975,39 @@ pub(crate) fn post_hold_question(
     .str("d");
     let existing = query_one(
         &conn,
-        "SELECT 1 AS x FROM posts WHERE project = ? AND area = ? AND thread = ? AND kind = 'question' AND summary LIKE ? AND date > ? LIMIT 1",
+        "SELECT 1 AS x FROM posts WHERE project = ? AND area = ? AND thread = ? AND kind = 'question' AND (summary LIKE ? OR summary LIKE ?) AND date > ? LIMIT 1",
         &[
             &slug,
             &area,
             &thread,
             &format!("{HOLD_QUESTION_SUMMARY}%"),
+            &format!("{}%", hive_store::HELD_CARD_SUMMARY),
             &reset,
         ],
     )
     .map_err(|e| anyhow!("look up hold question: {e}"))?;
     if !existing.0.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let who = if agent.is_empty() {
         "The worker".to_string()
     } else {
         format!("Worker {agent}")
     };
-    let body = format!(
-        "{who} stopped `{}` ({}) for a reason no Tier 1 run lifts, and the daemon queues no more jobs for card `{card_id}`:
-
-{}
-
-The runner takes Tier 0 and Tier 1 jobs only; Tier 2 needs an ADR and the human. Land the change by hand or through an ADR and answer on this thread naming the commit, or decline the card with an answer carrying `--resolution declined`. `hive job retry {} --as-new` runs the job again once the rules allow it.\n\nOption: Decline the card - it is closed with your reason and no job is queued for it\nOption: Keep it for an ADR - it waits until an ADR or a hand-made change lifts the reason\nRecommended: Decline the card - a Tier 2 change starts from an ADR, not from a held card",
-        job.str("id"),
-        crate::util::trunc(&job.str("title"), 160),
-        crate::util::trunc(&crate::compute::redact_secrets(reason), 1200),
-        job.str("id"),
+    let ask = hold_question_text(
+        &who,
+        &job.str("id"),
+        &job.str("title"),
+        &card_id,
+        &card.str("summary"),
+        reason,
+        &slug,
     );
+    let asked = if ask.hard_stop.is_empty() {
+        "the lead"
+    } else {
+        "the owner"
+    };
     crate::board::create_post(
         s,
         now.to_string(),
@@ -923,18 +1016,18 @@ The runner takes Tier 0 and Tier 1 jobs only; Tier 2 needs an ADR and the human.
             project: slug,
             area,
             thread,
+            // Marked for the owner either way, like the planner's
+            // stuck-thread question: no worker is sent to answer it, and the
+            // lead's brief lists it among the asks it decides.
             for_owner: true,
-            summary: format!(
-                "{HOLD_QUESTION_SUMMARY} {}",
-                crate::util::trunc(&card.str("summary"), 120)
-            ),
-            body,
+            summary: ask.summary,
+            body: ask.body,
             links: card_id,
             agent: crate::board::actor_agent(s, actor.to_string()),
             ..Default::default()
         },
     )?;
-    Ok(true)
+    Ok(Some(asked))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2592,12 +2685,22 @@ mod tests {
             "Worker w1 stopped `job-tier2`",
             "rule 3 forbids as Tier 2",
             "queues no more jobs for card",
+            "It waits for you and not for the project's lead because it is about a Tier 2 decision",
             "Tier 2 needs an ADR and the human",
             "--resolution declined",
             "hive job retry job-tier2 --as-new",
+            "Option: Decline the card",
+            "Recommended: Decline the card",
         ] {
             assert!(body.contains(want), "missing {want:?} in {body}");
         }
+        // The hub and the lead's brief read it as the owner's too.
+        assert!(
+            hive_board::daemon_owner_question("question", "daemon", &q.str("summary")),
+            "{}",
+            q.str("summary")
+        );
+        assert!(hive_board::ask_options(&body).ready(), "{body}");
 
         // Another tick holds the same job again and asks nothing more.
         super::recover_failed_jobs(
@@ -2614,6 +2717,262 @@ mod tests {
             ),
             1
         );
+    }
+
+    /// A card held because its own check cannot prove the change names no
+    /// hard stop: the daemon asks the project's lead, not the owner. All 21
+    /// held-card questions between 2026-11-23 and 2026-12-12 were about
+    /// such a check, and each asked the owner to "decline the card".
+    #[test]
+    fn recover_structural_hold_of_a_card_whose_check_cannot_move_asks_the_lead() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        let (p, _) = new_bare_repo(&s);
+        join(&s, "aurora");
+        let card = crate::board::create_post(
+            &s,
+            crate::util::plus_hours(TEST_NOW, -3.0),
+            crate::board::PostOpts {
+                kind: "suggestion".into(),
+                project: "proj".into(),
+                area: "evolution".into(),
+                thread: "emoji".into(),
+                agent: crate::board::actor_agent(&s, "aurora".into()),
+                session: "s".into(),
+                summary: "those cards offer the day's own emoji and the festival-emoji share rises above 55".into(),
+                body: "File: scripts/festival-emoji.ts\nSignal: check:node scripts/festival-emoji.ts --number".into(),
+                ..Default::default()
+            },
+        )
+        .expect("card");
+        let verdict = "blocked: the card's check `node scripts/festival-emoji.ts --number` prints 52 and exits 0 on main 0736751ff, so it cannot fail there and no change can land through it. The remaining rows are refiled as TASK-261 with the proof `--at-least 55`. No commit made.";
+        let job = insert_recover_failed_job(
+            &s,
+            "job-moot",
+            "improve",
+            &format!("suggestion:{}", card.str("id")),
+            verdict,
+            &crate::util::plus_minutes(TEST_NOW, -1.0),
+        );
+        insert_recover_run(&s, "job-moot", "run-moot", "failed", verdict, "", "");
+        let lines = super::recover_failed_jobs(&s, p.clone(), TEST_NOW.into(), "daemon".into());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("held job-moot (structural)") && l.contains("asked the lead")),
+            "lines: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("asked the owner")),
+            "lines: {lines:?}"
+        );
+        let detail = recover_detail(&s, &job.str("id"));
+        assert_eq!(detail.get("class"), Some(&json!("structural")));
+        let questions: Vec<Row> = crate::plan::project_posts(&conn(&s), "proj".into())
+            .into_iter()
+            .filter(|r| r.str("kind") == "question")
+            .collect();
+        assert_eq!(questions.len(), 1, "questions: {questions:?}");
+        let q = &questions[0];
+        assert_eq!(
+            (q.str("area"), q.str("thread")),
+            ("evolution".into(), "emoji".into())
+        );
+        assert!(
+            q.str("summary").starts_with(hive_store::HELD_CARD_SUMMARY),
+            "{}",
+            q.str("summary")
+        );
+        assert!(
+            !q.str("summary").starts_with(super::HOLD_QUESTION_SUMMARY),
+            "{}",
+            q.str("summary")
+        );
+        let body = q.str("body");
+        for want in [
+            "Worker w1 stopped `job-moot`",
+            "prints 52 and exits 0 on main",
+            "queues no more jobs for card",
+            "@proj-lead: decide it; this does not wait for the owner",
+            "--resolution declined",
+            "hive task suggest --project proj",
+            "hive job retry job-moot --as-new",
+        ] {
+            assert!(body.contains(want), "missing {want:?} in {body}");
+        }
+        // No answers for the owner to pick: nobody is asked to pick one.
+        for not in ["Option:", "Recommended:", "Tier 2 needs an ADR"] {
+            assert!(!body.contains(not), "{not:?} in {body}");
+        }
+        // The hub and the lead's brief both read it as a routine ask: no
+        // hard stop in its words, and not the daemon's question for a
+        // person at the machine.
+        assert_eq!(
+            hive_board::hard_stop_ask("question", &q.str("summary"), &body),
+            ""
+        );
+        assert!(!hive_board::daemon_owner_question(
+            "question",
+            "daemon",
+            &q.str("summary")
+        ));
+        let listed = crate::lead::owner_addressed_questions(&s, "proj".into(), TEST_NOW.into());
+        let mine = listed
+            .iter()
+            .find(|l| l.id == q.str("id"))
+            .expect("the lead's brief lists it");
+        assert_eq!(mine.hard_stop, "", "{mine:?}");
+
+        // Another tick holds the same job again and asks nothing more.
+        super::recover_failed_jobs(
+            &s,
+            p.clone(),
+            crate::util::plus_minutes(TEST_NOW, 30.0),
+            "daemon".into(),
+        );
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question'",
+                &[]
+            ),
+            1
+        );
+
+        // The lead closes the card with a declined answer: the question is
+        // settled, and nothing is left for the owner or for a later tick.
+        crate::board::create_post(
+            &s,
+            crate::util::plus_minutes(TEST_NOW, 40.0),
+            crate::board::PostOpts {
+                kind: "answer".into(),
+                project: "proj".into(),
+                area: "evolution".into(),
+                thread: "emoji".into(),
+                on: q.str("id"),
+                resolution: "declined".into(),
+                summary: "Declined: the check exits 0 on main; TASK-261 carries the remaining rows"
+                    .into(),
+                agent: crate::board::actor_agent(&s, "proj-lead".into()),
+                ..Default::default()
+            },
+        )
+        .expect("lead answer");
+        let later = crate::util::plus_minutes(TEST_NOW, 60.0);
+        assert!(
+            crate::lead::owner_addressed_questions(&s, "proj".into(), later.clone())
+                .iter()
+                .all(|l| l.id != q.str("id")),
+            "an answered held card is no longer listed"
+        );
+        super::recover_failed_jobs(&s, p, later, "daemon".into());
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question'",
+                &[]
+            ),
+            1,
+            "a closed card is not asked about again"
+        );
+    }
+
+    /// Who is asked about a held card, by the worker's reason: the lead for
+    /// a reason anyone can read, the owner for one at a hard stop.
+    #[test]
+    fn hold_question_goes_to_the_owner_only_at_a_hard_stop() {
+        let ask = |reason: &str| {
+            super::hold_question_text(
+                "Worker w1",
+                "job-1",
+                "Implement suggestion C-1: the count falls",
+                "C-1",
+                "the count falls",
+                reason,
+                "proj",
+            )
+        };
+        for reason in [
+            // The card's own check cannot show the change (card_proof.rs).
+            "1 commit(s) but the card's check counted 0 on the default branch and 0 with the change (`grep -c x f`); the count must fall; nothing landed",
+            "2 commit(s) but the card's check already passes on the default branch (`cargo test -p app x`), so it shows nothing the change fixes; nothing landed",
+            "blocked: the card's own check (`find /tmp/ -maxdepth 1 -name 'hive-vc.*' -type d -mmin +1440 | wc -l`) prints 0 on the default branch (0ca78bb19), so no change can make the count fall",
+            "blocked: card C-1 cannot be proven as written. Its check `sh scripts/tests/verify-check-test.sh` already exists and passes on main 369deb7ab (39 passed, 0 failed)",
+            // The work is done or too big for one run.
+            "blocked: the change is on main already in d6d8f3045; nothing to add",
+            "blocked: the run's budget was spent mapping the 10,084-line App.tsx before editing; no files changed",
+        ] {
+            let q = ask(reason);
+            assert_eq!(q.hard_stop, "", "{reason}");
+            assert!(
+                q.summary.starts_with(hive_store::HELD_CARD_SUMMARY),
+                "{}",
+                q.summary
+            );
+            assert!(q.body.contains("@proj-lead: decide it"), "{}", q.body);
+            assert!(!q.body.contains("Option:"), "{}", q.body);
+        }
+        for (reason, why) in [
+            (
+                "blocked: the only fix rewrites package-lock.json, which rule 3 forbids as Tier 2; no commit",
+                "is about a Tier 2 decision",
+            ),
+            (
+                "1 commit(s) touch owner-owned paths (.github/workflows/ci.yml); nothing landed - propose the change instead",
+                "points at .github/",
+            ),
+            (
+                "blocked: the build needs the NPM_TOKEN secret, which only the owner can add",
+                "is about credentials",
+            ),
+            (
+                "blocked: the fix is to deploy the new worker to production",
+                "is about publication",
+            ),
+            ("blocked: the plan costs $26/month more", "is about money"),
+            // The runner's own refusals, and a worker that names the owner.
+            (
+                "1 commit(s) touch owner-owned paths (package-lock.json); nothing landed - propose the change instead",
+                "names the owner as the one who must act",
+            ),
+            (
+                "hive/w1/job-1 changes Cargo.lock alone; it waits for a human: hive land --branch hive/w1/job-1",
+                "names the owner as the one who must act",
+            ),
+            (
+                "blocked pending an owner decision on which sandbox the fixtures hit",
+                "names the owner as the one who must act",
+            ),
+        ] {
+            let q = ask(reason);
+            assert_eq!(q.hard_stop, why, "{reason}");
+            assert!(
+                q.summary.starts_with(super::HOLD_QUESTION_SUMMARY),
+                "{}",
+                q.summary
+            );
+            assert!(
+                q.body.contains(&format!(
+                    "It waits for you and not for the project's lead because it {why}."
+                )),
+                "{}",
+                q.body
+            );
+            assert!(hive_board::ask_options(&q.body).ready(), "{}", q.body);
+            assert!(!q.body.contains("@proj-lead"), "{}", q.body);
+        }
+        // A card whose own words are at a hard stop is the owner's too.
+        let q = super::hold_question_text(
+            "The worker",
+            "job-2",
+            "Implement suggestion C-2",
+            "C-2",
+            "rotate the deploy token every week",
+            "blocked: nothing to change in the tree",
+            "proj",
+        );
+        assert_eq!(q.hard_stop, "is about credentials");
     }
 
     #[test]

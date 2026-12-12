@@ -41,11 +41,25 @@ the owner's paths, an identity refusal, a hard stop, an owner question, a
 worker's own SUMMARY that opens with "blocked" or names Tier 2 - is held with
 its reason because another path fixes it; so is a failure whose work a later
 job with the same source already carries. When the held job came from a board
-card (a suggestion, handoff or question) the daemon asks the owner once on the
-card's own thread (`Needs the owner: ...`, a question marked for the owner):
-what the worker found, that no more jobs are queued for the card, and the two
-ways to close it - merge the change by hand or through an ADR and answer with
-the commit, or decline the card with a `--resolution declined` answer. In the
+card (a suggestion, handoff or question) the daemon asks once on the card's
+own thread: what the worker found and that no more jobs are queued for the
+card. Who it asks depends on the reason. Most held cards name no hard stop -
+the card's own check already passes on the default branch or counts 0 there,
+the work is on the default branch already, one run was too small for it - and
+the project's lead decides those (`Held card: ...`): it closes the card with a
+`--resolution declined` answer that names the task or card carrying the work
+now, or runs it again with a changed brief (`hive job retry JOB --as-new
+--brief "..."`). You are not asked, and the console counts the question among
+what the agents are deciding. Only when the card, the job or the worker's
+reason is at a hard stop - Tier 2, an owner-only path, credentials, money,
+publication, a destructive act - or the reason says the owner must act (the
+runner refused commits on owner-owned paths, a branch waits for a human) does
+the question come to you (`Needs the owner: ...`), with the reason it is yours
+and two answers to pick: decline the card, or keep it until an ADR or a change
+made by hand lifts the reason. Between 2026-11-23 and 2026-12-12 all 21
+held-card questions asked the owner to decline a card whose own check could
+not prove the change; under this rule 19 of them go to the lead, and two stay
+with the owner for a word in the worker's report (`credential`, `rm -rf`). In the
 week before this landed, 48 of 140 corrected jobs (34%) re-ran a verdict a
 Tier 1 run could only repeat. An `answer` job is never recovered: a question is
 tried once, and a failed answer leaves the thread to a human or a new post.

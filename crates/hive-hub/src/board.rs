@@ -3212,6 +3212,83 @@ mod tests {
         );
     }
 
+    /// The daemon asks about a held card on the card's thread. One that
+    /// names no hard stop is the lead's: the console counts it among what
+    /// the agents are deciding and shows the owner nothing. One at a hard
+    /// stop is the owner's, with its answers to pick.
+    #[test]
+    fn a_held_card_is_the_leads_unless_at_a_hard_stop() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        let repo = repo();
+        hive_board::add_project(
+            &s,
+            repo.path().to_str().unwrap(),
+            "One",
+            "",
+            false,
+            "",
+            "human",
+            "one",
+        )
+        .unwrap();
+        join(&s, "daemon");
+        let post = |thread: &str, summary: &str, body: &str, date: &str| {
+            hive_board::create_post(
+                &s,
+                hive_board::PostInput {
+                    kind: "question".into(),
+                    project: "one".into(),
+                    area: "evolution".into(),
+                    thread: thread.into(),
+                    agent: "daemon".into(),
+                    for_owner: true,
+                    summary: summary.into(),
+                    body: body.into(),
+                    date: date.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let routine = post(
+            "emoji",
+            &format!(
+                "{} the festival-emoji share rises above 55",
+                hive_store::HELD_CARD_SUMMARY
+            ),
+            "Worker w1 stopped `job-1` for a reason a re-run of the same brief does not lift:\n\nblocked: the card's check prints 52 and exits 0 on main.\n\n@one-lead: decide it; this does not wait for the owner.",
+            "2026-09-06T08:01:00Z",
+        );
+        let owners = post(
+            "deps",
+            "Needs the owner: `npm audit` drops from 11 findings to 0",
+            "Worker w1 stopped `job-2` for a reason no Tier 1 run lifts:\n\nblocked: rule 3 forbids the lockfile change as Tier 2.\n\nOption: Decline the card - it is closed with your reason\nOption: Keep it for an ADR - it waits\nRecommended: Decline the card - it starts from an ADR",
+            "2026-09-06T08:02:00Z",
+        );
+        let h = http::handler(&s);
+        let data = h.snapshot("one", "").unwrap();
+        let row = |id: &str| {
+            data.questions
+                .iter()
+                .find(|q| str_key(q, "id") == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(str_key(&row(&routine.id), "decider"), "lead");
+        assert_eq!(str_key(&row(&routine.id), "hard_stop"), "");
+        assert_eq!(str_key(&row(&owners.id), "decider"), "owner");
+        assert_eq!(
+            str_key(&row(&owners.id), "hard_stop"),
+            "is about a Tier 2 decision"
+        );
+        assert_eq!(str_key(&row(&owners.id), "needs_options"), "");
+        assert_eq!(
+            data.questions_meta["agents_deciding"]["count"],
+            serde_json::json!(1)
+        );
+    }
+
     #[test]
     fn org_owner_presence_and_plannable_totals() {
         let _serial = crate::test_helpers::serial();
