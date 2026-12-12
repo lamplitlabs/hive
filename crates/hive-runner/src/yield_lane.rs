@@ -111,6 +111,8 @@ struct Machines<'a> {
     s: &'a hive_store::Store,
     now: &'a str,
     rows: std::collections::BTreeMap<String, (Row, std::collections::BTreeMap<String, String>)>,
+    /// The rented machines whose hours are up, read once a pass.
+    past_hours: Option<std::collections::BTreeSet<String>>,
 }
 
 impl<'a> Machines<'a> {
@@ -119,6 +121,7 @@ impl<'a> Machines<'a> {
             s,
             now,
             rows: std::collections::BTreeMap::new(),
+            past_hours: None,
         }
     }
 
@@ -127,7 +130,9 @@ impl<'a> Machines<'a> {
     /// makes of a machine (`run::take_job_first`, `jobs::lease_job`): it is
     /// active, serves the job's project, offers every word the job needs,
     /// takes a job that needs nothing only when it is not kept for the work
-    /// that needs it, and is not marked unfit for the project.
+    /// that needs it, is not marked unfit for the project, and is not a
+    /// rented machine whose hours are up (`run::executor_slots` offers it
+    /// no new work, so the slot a run there frees starts nothing).
     fn refuses(&mut self, name: &str, job: &Row) -> Option<String> {
         let name = if name.is_empty() {
             crate::executor::LOCAL_EXECUTOR
@@ -145,6 +150,16 @@ impl<'a> Machines<'a> {
         let slug = job.str("project");
         if ex.str("status") != "active" {
             return Some(format!("machine {name} is not active"));
+        }
+        let (s, now) = (self.s, self.now);
+        if self
+            .past_hours
+            .get_or_insert_with(|| crate::compute::rentals_past_hours(s, now))
+            .contains(name)
+        {
+            return Some(format!(
+                "machine {name} is rented and its hours are up: it takes no new work"
+            ));
         }
         if !crate::executor::executor_allows(ex, &slug) {
             return Some(format!("machine {name} does not serve {slug}"));
@@ -1055,6 +1070,60 @@ mod tests {
                 && pass.refused[0].contains("machine other does not serve proj"),
             "{pass:?}"
         );
+    }
+
+    #[test]
+    fn a_fleet_run_on_a_rental_past_its_hours_is_not_asked_to_hold() {
+        // Card kestrel-95-2: `run::executor_slots` offers a rented machine
+        // whose hours are up no new work, so the slot a fleet run there
+        // frees starts nothing. The yield asked it to hold all the same and
+        // the fleet's step was lost for an owner job that never started
+        // there. Within its hours the same run is asked.
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        for name in ["aurora", "borealis"] {
+            join(&s, name);
+        }
+        paired(&s, "rented", "*", "", false);
+        let ready_at = |at: &str| {
+            s.conn()
+                .unwrap()
+                .execute(
+                    "INSERT INTO compute_requests (id, project, requested_by, size, hours, status, executor, at, updated_at) VALUES ('CR-001', 'proj', 'aurora', 'Standard_B2ms', 2, 'ready', 'rented', ?1, ?1)
+                     ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at",
+                    [at],
+                )
+                .unwrap();
+        };
+        // Ready three hours before now: its two hours are up.
+        ready_at("2026-09-06T07:00:00Z");
+        let fleet = queue(&s, "improve", "suggestion:abc");
+        assert_eq!(lease(&s, "aurora", Vec::new()).str("id"), fleet);
+        running_on(&s, &fleet, "aurora", "2026-09-06T08:00:00Z", "rented");
+        let task = queue(&s, "task", "task:TASK-001");
+        let full = OwnerAdmission {
+            free_slots: Some(Vec::new()),
+            ..Default::default()
+        };
+        let pass = yield_lanes_if_admitted(&s, crate::test_helpers::TEST_NOW, "daemon", &full);
+        assert!(pass.asked.is_empty(), "{pass:?}");
+        assert!(!hold_requested(&s, &fleet));
+        assert_eq!(pass.refused.len(), 1, "{pass:?}");
+        assert!(
+            pass.refused[0].contains(&task)
+                && pass.refused[0].contains("machine rented is rented and its hours are up"),
+            "{pass:?}"
+        );
+        // Ready an hour before now: within its hours, the run is asked.
+        ready_at("2026-09-06T09:00:00Z");
+        let pass = yield_lanes_if_admitted(&s, crate::test_helpers::TEST_NOW, "daemon", &full);
+        assert_eq!(pass.asked.len(), 1, "{pass:?}");
+        assert!(
+            pass.asked[0].contains(&fleet) && pass.asked[0].contains(&task),
+            "{pass:?}"
+        );
+        assert!(hold_requested(&s, &fleet));
     }
 
     #[test]
