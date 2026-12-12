@@ -3043,6 +3043,12 @@ pub(crate) fn lead_job_for(
     held: &std::collections::BTreeMap<String, String>,
     fits: &[(String, String)],
 ) -> (String, Row, String) {
+    // A lead's sitting works this machine's store (jobs::STORE_KINDS): it never leases on a
+    // hand, so a hand's slot asks for none. Asked anyway, every queued sitting put its own
+    // "does not serve" line on the idle note of a rented machine (2026-12-11, CR-11138).
+    if !slot.is_empty() && slot != crate::executor::LOCAL_EXECUTOR {
+        return (String::new(), Row::new(), String::new());
+    }
     let Ok(conn) = s.conn() else {
         return (String::new(), Row::new(), String::new());
     };
