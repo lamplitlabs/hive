@@ -878,6 +878,19 @@ pub(crate) fn take_job_first(
         if exrow.str("name") != crate::executor::LOCAL_EXECUTOR {
             why.push_str(&format!(" on {}", exrow.str("name")));
         }
+        let rental = project.is_empty()
+            && exrow.str("projects") == "*"
+            && crate::compute::is_rental(&c, &exrow.str("name"));
+        if rental {
+            // A rented machine serving every project names each project whose waiting jobs
+            // it cannot take, once, with the cure (TASK-266 item 2).
+            why.push_str(&crate::compute::rental_idle_note(
+                s,
+                &exrow.str("name"),
+                &caps,
+            ));
+            return Ok((Row::new(), exrow, why));
+        }
         if project.is_empty() {
             why.push_str(&held_queue_note(&c, &exrow.str("name"), &unfit));
         }
