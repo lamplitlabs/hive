@@ -47,6 +47,7 @@ pub(crate) mod hand_watch;
 /// ADR-070), which the open `hive-hand` binary is built from.
 pub use hive_hand_core::hands;
 pub mod dial;
+pub mod doctor;
 pub mod heartbeat;
 pub mod heldout;
 pub mod hygiene;

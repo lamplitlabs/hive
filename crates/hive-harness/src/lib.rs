@@ -23,6 +23,7 @@ pub mod learn;
 pub mod localenv;
 pub mod lockdown;
 pub mod memory;
+pub mod outside;
 pub mod permissions;
 pub mod picture;
 pub mod readonly;

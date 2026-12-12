@@ -3,7 +3,7 @@
 //! session's own agent (the brief tells it to), and `wake` a session's
 //! agent from a script it left running (the "I am done" signal of a long
 //! job). The store, the wire and the hub's /chat URLs keep the older name.
-use crate::conversation::{CONVERSATION_ENV, WAKE_ACTION, attach_workspace};
+use crate::conversation::{CONVERSATION_ENV, START_ACTION, WAKE_ACTION, attach_workspace};
 use anyhow::Result;
 use hive_cli::{Command, Context, FlagSet, errorf, register as cli_register, write_json};
 use serde_json::json;
@@ -12,7 +12,7 @@ use std::sync::Once;
 
 static REGISTER: Once = Once::new();
 
-const USAGE: &str = "hive session list [--all] [--json]\n       hive session show ID [--json]\n       hive session attach SLUG [--id ID]\n       hive session wake [--id ID] MESSAGE...";
+const USAGE: &str = "hive session list [--all] [--json]\n       hive session show ID [--json]\n       hive session attach SLUG [--id ID]\n       hive session wake [--id ID] MESSAGE...\n       hive session start --project P [--title T] --brief-file F";
 
 pub fn register() {
     REGISTER.call_once(|| {
@@ -20,7 +20,7 @@ pub fn register() {
             name: "session".into(),
             group: "human".into(),
             summary:
-                "the hub's sessions: list them, read one, attach a project from inside one, wake one's agent from a script"
+                "the hub's sessions: list them, read one, start one from a brief, attach a project from inside one, wake one's agent from a script"
                     .into(),
             usage: USAGE.into(),
             aliases: vec!["chat".into()],
@@ -35,6 +35,16 @@ pub fn register() {
 
 fn flags(fs: &mut FlagSet) {
     fs.bool_var("all", false, "list archived sessions too");
+    fs.string_var(
+        "title",
+        "",
+        "start: the new session's title (default: the brief's first line)",
+    );
+    fs.string_var(
+        "brief-file",
+        "",
+        "start: the file holding the new session's first message (- reads standard input)",
+    );
     fs.string_var(
         "id",
         "",
@@ -220,6 +230,86 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             )?;
             Ok(())
         }
+        ("start", 1) => {
+            let project = c.project.trim().to_string();
+            if project.is_empty() {
+                return Err(errorf(
+                    2,
+                    "hive session start: which project?",
+                    "A session works in one project; name it.",
+                    "hive session start --project P --title T --brief-file F",
+                )
+                .into());
+            }
+            match s.project(&project)? {
+                Some(p) if p.status == "active" => {}
+                Some(p) => {
+                    return Err(errorf(
+                        2,
+                        &format!("hive session start: project {project} is {}", p.status),
+                        "",
+                        "hive project list",
+                    )
+                    .into());
+                }
+                None => {
+                    return Err(errorf(
+                        2,
+                        &format!("hive session start: no project {project}"),
+                        "",
+                        "hive project list",
+                    )
+                    .into());
+                }
+            }
+            let file = fs.get_string("brief-file");
+            let text = match file.as_str() {
+                "" => String::new(),
+                "-" => {
+                    let mut buf = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
+                    buf
+                }
+                path => std::fs::read_to_string(path).map_err(|e| {
+                    errorf(
+                        2,
+                        &format!("hive session start: cannot read {path}: {e}"),
+                        "",
+                        "hive session start --project P --title T --brief-file F",
+                    )
+                })?,
+            };
+            if text.trim().is_empty() {
+                return Err(errorf(
+                    2,
+                    "hive session start: the brief is empty",
+                    "Write the session's first message into a file and pass --brief-file.",
+                    "hive session start --project P --title T --brief-file F",
+                )
+                .into());
+            }
+            let title = fs.get_string("title").trim().to_string();
+            let actor = crate::commands::actor_of(c);
+            s.event(
+                &actor,
+                START_ACTION,
+                &project,
+                json!({"title": title, "project": project, "text": text}),
+            )?;
+            if c.json {
+                return write_json(c.out.as_mut(), &json!({"project": project, "title": title}));
+            }
+            writeln!(
+                c.out,
+                "Asked the hub to start a session on {project}{}: it opens in the console's Sessions within seconds while a hub runs, or when the next one starts.",
+                if title.is_empty() {
+                    String::new()
+                } else {
+                    format!(" titled {title:?}")
+                }
+            )?;
+            Ok(())
+        }
         ("attach", 2) => {
             let slug = &args[1];
             let id = conversation_id(fs, "attach")?;
@@ -291,6 +381,12 @@ mod tests {
         let mut fs = FlagSet::new("session");
         (cmd.flags.unwrap())(&mut fs);
         for (name, value) in flags {
+            // --project is the CLI's global flag: it reaches a command as
+            // the context's project.
+            if *name == "project" {
+                c.project = (*value).to_string();
+                continue;
+            }
             fs.set(name, value).expect("flag");
         }
         let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
@@ -318,6 +414,62 @@ mod tests {
             ..Default::default()
         })
         .expect("conversation");
+    }
+
+    #[test]
+    fn start_publishes_the_brief_for_the_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (slug, name, path, added_at) VALUES ('demo', 'Demo', ?, ?)",
+                rusqlite::params![dir.path().display().to_string(), s.now()],
+            )
+            .unwrap();
+        let brief = dir.path().join("brief.md");
+        std::fs::write(&brief, "The queue stands still.\nLook into it.\n").unwrap();
+        let brief = brief.display().to_string();
+        let (out, err, code) = invoke(
+            &s,
+            &[
+                ("project", "demo"),
+                ("title", "Doctor"),
+                ("brief-file", &brief),
+            ],
+            &["start"],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(out.contains("start a session on demo"), "{out}");
+        let starts = hive_bus::since(
+            &s,
+            0,
+            hive_bus::Filter {
+                actions: vec![START_ACTION.to_string()],
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert_eq!(starts.len(), 1);
+        let d: serde_json::Value = serde_json::from_str(&starts[0].detail).unwrap();
+        assert_eq!(d["project"], "demo");
+        assert_eq!(d["title"], "Doctor");
+        assert!(
+            d["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("The queue stands still.")
+        );
+        let (_, err, code) = invoke(
+            &s,
+            &[("project", "nope"), ("brief-file", &brief)],
+            &["start"],
+        );
+        assert_eq!(code, 2, "{err}");
+        let (_, err, code) = invoke(&s, &[("brief-file", &brief)], &["start"]);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("which project"), "{err}");
     }
 
     fn wakes(s: &Store) -> Vec<hive_bus::Event> {

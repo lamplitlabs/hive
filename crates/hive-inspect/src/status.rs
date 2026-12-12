@@ -75,6 +75,11 @@ pub struct StatusReport {
     /// since 04:40 UTC: failed 4 times the same way: <reason>".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
+    /// The doctor (hive_runner::doctor, TASK-264) while the queue stands
+    /// still or a doctor session is open: "checked 10:30: <cause>; session
+    /// <id> waits on you".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doctor: String,
     pub settings: Vec<hive_store::SettingRow>,
 }
 
@@ -1159,6 +1164,7 @@ pub fn status(s: &hive_store::Store) -> Result<StatusReport> {
     r.waiting = hive_runner::owner_wait::status_lines(s);
     r.diverged = hive_runner::diverged_status_lines(s);
     r.held = hive_runner::repeat_hold::status_lines(s);
+    r.doctor = hive_runner::doctor::status_line(s).unwrap_or_default();
     Ok(r)
 }
 
@@ -1260,6 +1266,9 @@ impl StatusReport {
         }
         for line in &self.held {
             out.push_str(&format!("held       {line}\n"));
+        }
+        if !self.doctor.is_empty() {
+            out.push_str(&format!("doctor     {}\n", self.doctor));
         }
         out.push_str("settings   ");
         out.push_str(
@@ -2119,6 +2128,68 @@ mod tests {
         );
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["held"].as_array().map(Vec::len), Some(1), "{json}");
+    }
+
+    /// While the queue stands still (the doctor checked it) or a doctor
+    /// session is open, `hive status` says so; once it moves and the
+    /// session is closed, the line is gone.
+    #[test]
+    fn status_shows_the_doctor_while_a_standstill_or_a_doctor_session_is_open() {
+        let (_dir, s) = temporary_store();
+        assert!(status(&s).unwrap().doctor.is_empty());
+        let checked = hive_runner::doctor::Checked {
+            since: "2026-09-06T18:00:00Z".into(),
+            at: "2026-09-06T18:30:00Z".into(),
+            cause: "disk: the disk is under the floor, so nothing new starts until space returns"
+                .into(),
+            post: "20260906T183000Z-daemon".into(),
+            ..Default::default()
+        };
+        s.set_meta(
+            hive_runner::doctor::META_KEY,
+            &serde_json::to_string(&checked).unwrap(),
+        )
+        .unwrap();
+        let text = status(&s).unwrap().text();
+        assert!(
+            text.contains("doctor     checked 18:30: disk: the disk is under the floor, so nothing new starts until space returns\n"),
+            "{text}"
+        );
+        let conn = s.conn().unwrap();
+        conn.execute(
+            "INSERT INTO conversations (id, title, project, status, created_by, created_at, updated_at) VALUES ('chat-doc', 'Doctor', '', 'waiting', 'doctor', '2026-09-06T18:46:00Z', '2026-09-06T18:46:00Z')",
+            [],
+        )
+        .unwrap();
+        let report = status(&s).unwrap();
+        assert!(
+            report.text().contains("; session chat-doc waits on you\n"),
+            "{}",
+            report.text()
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(
+            json["doctor"]
+                .as_str()
+                .unwrap()
+                .starts_with("checked 18:30"),
+            "{json}"
+        );
+        // The queue moved and the session closed: no line.
+        s.set_meta(
+            hive_runner::doctor::META_KEY,
+            &serde_json::to_string(&hive_runner::doctor::Checked {
+                cleared: true,
+                ..checked
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        conn.execute("UPDATE conversations SET status = 'closed'", [])
+            .unwrap();
+        let report = status(&s).unwrap();
+        assert!(report.doctor.is_empty(), "{}", report.doctor);
+        assert!(!report.text().contains("doctor     "));
     }
 
     #[test]

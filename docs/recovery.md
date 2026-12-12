@@ -647,6 +647,47 @@ once on the project's `runner/default-branch` thread with the two ways out,
 and answers that question itself when the branch can follow the upstream
 again. The sweep never removes a backup ref.
 
+## When the queue stands still: the doctor
+
+What the daemon does when jobs wait and nothing moves, whatever the idle
+line says. It counts a standstill when jobs are queued and, for
+`doctor.after_minutes` (30), no run started, none finished and none is in
+flight, with no deliberate stop in force: `stop`, the STOP file, the daily
+cap, a restart or console drain and a queue that only waits for its restart
+window never count. A run that starts or finishes resets the clock.
+
+**Its fixed checks.** The daemon reads, without a model: the disk against
+`daemon.min_free_mb` with the swap and what the reclaim ladder last freed;
+the load and memory against the governor's line, with the busiest programs
+by name and count; processes left under Hive's trash; every executor, what
+it serves and offers against the queued jobs' needs; this tick's holds and
+its idle line, part by part; failures held for repeating; default branches
+that diverged; a waiting self-update; and the verify lock's holder and age.
+It then does what is already Hive's to do: the reclaim ladder (under the
+floor), the sweep (unless `daemon.sweep` is off) and ending stragglers in
+its own trash. It writes one finding on the brain project (area `fleet`,
+thread `doctor`) with what each check read and what it means, and one
+`doctor.checked` event with the readings. `hive status` shows a `doctor`
+line until the queue moves.
+
+**Its session.** Still standing `doctor.session_after_minutes` (15) later,
+the daemon publishes one `chat.start` and the console opens a session on
+the brain project. Its first message holds the finding, the readings, the
+end of `daemon.log` and the `hive-queue-doctor` skill, the runbook of the
+2026-12-11 session that found 44 GB of swap behind one system program. At
+most one doctor session is open, none opens while the last waits on you,
+and `doctor.per_day` (3) caps a day. The session's agent acts on Hive's own
+things unasked; anything outside Hive - a `kill` of a process it did not
+start, a git command that moves or rewrites a project checkout, a write
+under your home outside `HIVE_HOME`, a rented machine, a system service -
+stops at a yes-or-no question to you and runs only after the yes. It ends
+with a finding on the same thread naming the cause, what it did and what
+waits on you. `doctor.after_minutes` 0 turns the doctor off;
+`doctor.per_day` 0 keeps the checks and opens no session.
+
+`hive session start --project P --title T --brief-file F` opens a session
+the same way from a shell or a script.
+
 ## When the owner is quiet: handoffs, idle leads and research
 
 Who queues work on its own while the owner is quiet, and from what (the
