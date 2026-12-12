@@ -165,6 +165,14 @@ Each section below is one family: the settings that share the part of their name
 | `dependencies.min_release_age_days` | `3` | days a dependency version must have been published before hive adopts it, checked against the version's registry (npm, crates.io, PyPI, the Go proxy); a security update waits for the patched version to be this old, and a branch that pins younger versions in a lockfile is held until they are; 0 turns the rule off |
 | `dependencies.security_updates` | `on` | on: for every active project with a GitHub remote the daemon reads the repository's open Dependabot alerts (through the gh CLI) once per dependencies.alert_check_minutes and queues one security update job per affected manifest, which moves each vulnerable package to the newest patched version that is at least dependencies.min_release_age_days old and stays within its compatible range (a fix that needs a major upgrade is reported to the owner instead); the landing checks the same rule on the branch. off: alerts are not read |
 
+## doctor
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `doctor.after_minutes` | `30` | minutes jobs stay queued with no run started or finished, and no stop, daily cap or drain in force, before the doctor runs its fixed checks, writes one finding on the brain project (area fleet, thread doctor) and frees what is Hive's own (the reclaim ladder, the sweep, stragglers in its trash); 0 turns the doctor off |
+| `doctor.per_day` | `3` | doctor sessions the daemon may open in one UTC day; one is open at a time and none opens while the last waits on the owner; 0 opens none |
+| `doctor.session_after_minutes` | `15` | minutes the queue may stand still after the doctor's checks before it opens one session on the brain project with the finding, the readings, the daemon log and the queue-doctor runbook; the session asks the owner before anything outside Hive |
+
 ## evolve
 
 | Setting | Default | What it does |

@@ -2080,6 +2080,9 @@ pub(crate) fn daemon(
     // The owner's queued jobs and the holds each has waited behind: one
     // job.owner-wait event once a job has waited ten minutes (owner_wait.rs).
     let mut owner_waits = crate::owner_wait::OwnerWaits::default();
+    // The doctor (doctor.rs, TASK-264): a queue that stands still whatever
+    // the idle line says is looked into, then given a session.
+    let mut doctor = crate::doctor::Doctor::default();
     // When the last disk-floor finding was posted; a re-crossing inside
     // DISK_FLOOR_REPOST_MINUTES keeps pausing but does not post again.
     let mut disk_floor_last_post = String::new();
@@ -2209,9 +2212,11 @@ pub(crate) fn daemon(
             say(&o, line);
         }
         // Collect the runs whose threads ended, without waiting.
+        let inflight_before_reap = inflight.len();
         while let Ok(d) = results_rx.try_recv() {
             report(&o, &mut inflight, &mut completed, &mut all_errors, d);
         }
+        let finished_this_tick = inflight_before_reap.saturating_sub(inflight.len());
         // A console restart asked with runs in flight drains: once they have
         // all ended, go. (The drain-budget stop is below, with the rest.)
         if restart.console_draining() && inflight.is_empty() {
@@ -2405,6 +2410,9 @@ pub(crate) fn daemon(
         let mut owner_slot_idle = false;
         // The daemon-wide holds this tick's dispatch saw (idle_hold.rs).
         let mut holds_seen: Vec<crate::idle_hold::Hold> = Vec::new();
+        // Why nothing may start on purpose this tick (a restart window or
+        // console drain), for the doctor: no standstill then.
+        let mut deliberate = String::new();
         // What this tick put ahead of a waiting review: its local leases
         // and the disk headroom (owner_wait.rs Ahead, TASK-186).
         let mut review_ahead = crate::owner_wait::Ahead::default();
@@ -2807,6 +2815,9 @@ pub(crate) fn daemon(
             // them and the slots lease nothing else), or the owner's work
             // alone (`restart_fits`). A console drain closes the slots.
             let (restart_hold, restart_kinds) = restart.hold(s, &now, &inflight);
+            if let Some(hold) = &restart_hold {
+                deliberate.clone_from(hold);
+            }
             // The owner's work goes first in its project (yield_lane): a fleet
             // run in the way of a queued owner job is asked to hold in any
             // restart window, since the owner's work starts in any - but not
@@ -3732,6 +3743,26 @@ pub(crate) fn daemon(
                     &reason,
                 );
                 for line in owner_waits.tend_with(s, &reasons, &review_ahead, &now, &actor) {
+                    say(&o, line);
+                }
+                let doctor_tick = crate::doctor::Tick {
+                    now: now.clone(),
+                    queued,
+                    inflight: inflight.len(),
+                    started: started.len(),
+                    finished: finished_this_tick,
+                    deliberate: if cap_was_holding == Some(true) {
+                        "the daily cap".to_string()
+                    } else {
+                        deliberate.clone()
+                    },
+                    holds: holds_seen
+                        .iter()
+                        .map(|h| format!("{}: {}", h.kind.label, h.reason))
+                        .collect(),
+                    idle: reason.clone(),
+                };
+                for line in doctor.tend(s, &doctor_tick, &actor) {
                     say(&o, line);
                 }
             }
