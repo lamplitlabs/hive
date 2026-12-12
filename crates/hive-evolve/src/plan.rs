@@ -645,13 +645,14 @@ pub(crate) fn green_check_timeout(s: &hive_store::Store) -> std::time::Duration 
 }
 
 /// Close the voted cards whose `Signal: check:` already passes at the
-/// default branch, before the planner picks one. Such a card has nothing
-/// left to prove: the card proof (`hive-runner` card_proof.rs, AlreadyGreen)
-/// would refuse whatever its job changed, so planning it only spends a worker
-/// and a rerun (kestrel-82-3 was planned and rerun after 3b81f1b had made its
-/// check green). The candidates are taken in the planner's order; a card
-/// whose check fails, prints a count, or does not finish in time stops the
-/// walk - it is the card the planner takes next - and its verdict is kept
+/// default branch, or prints a count of 0 there, before the planner picks
+/// one. Such a card has nothing left to prove: the card proof (`hive-runner`
+/// card_proof.rs, AlreadyGreen or CountNotDown) would refuse whatever its job
+/// changed, since a count of 0 cannot fall, so planning it only spends a
+/// worker and a rerun (kestrel-82-3 was planned and rerun after 3b81f1b had
+/// made its check green). The candidates are taken in the planner's order; a
+/// card whose check fails, prints a count above 0, or does not finish in time
+/// stops the walk - it is the card the planner takes next - and its verdict is kept
 /// per default-branch commit so the next pass does not run it again. Never
 /// fails the plan: a check that cannot run is simply not green. Returns one
 /// line per closed card.
@@ -730,86 +731,132 @@ fn retire_green_cards_inner(
         // A verdict on this commit stands: a red card is not run again until
         // the default branch moves, and a green one still on the ballot (its
         // close did not land) is closed now.
-        let green = match card_check_verdict(s, &p.id, &commit)? {
-            Some(green) => green,
+        let verdict = match card_check_verdict(s, &p.id, &commit)? {
+            Some(verdict) => verdict,
             None if ran >= GREEN_CHECKS_PER_PASS => break,
             None => {
                 ran += 1;
-                let green = card_check_green(s, project, &proj.path, &commit, &check);
+                let verdict = card_check(s, project, &proj.path, &commit, &check);
                 s.event(
                     &opts.agent,
                     CARD_CHECK_EVENT,
                     &p.id,
-                    serde_json::json!({"project": project, "commit": commit, "check": check, "green": green}),
+                    serde_json::json!({
+                        "project": project,
+                        "commit": commit,
+                        "check": check,
+                        "green": verdict == CardCheck::Green,
+                        "count": verdict.count(),
+                    }),
                 )?;
-                green
+                verdict
             }
         };
-        if !green {
-            break;
+        let short = &commit[..commit.len().min(12)];
+        match verdict {
+            CardCheck::Green => {
+                close_green_card(s, project, opts, &p, &check, &commit)?;
+                retired.push(format!(
+                    "closed {}: its check already passes on {} at {short}",
+                    p.id, proj.default_branch
+                ));
+            }
+            CardCheck::Counted(0) => {
+                close_zero_card(s, project, opts, &p, &check, &commit)?;
+                retired.push(format!(
+                    "closed {}: its check counted 0 on {} at {short}",
+                    p.id, proj.default_branch
+                ));
+            }
+            _ => break,
         }
-        close_green_card(s, project, opts, &p, &check, &commit)?;
-        retired.push(format!(
-            "closed {}: its check already passes on {} at {}",
-            p.id,
-            proj.default_branch,
-            &commit[..commit.len().min(12)]
-        ));
     }
     Ok(retired)
 }
 
+/// What a card's check showed on the default branch, by the card proof's
+/// rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardCheck {
+    /// It passed: exit 0 and a test ran. No change can turn it green.
+    Green,
+    /// Its stdout was one integer, a count that should fall. A count of 0
+    /// cannot fall, so no change can prove the card either.
+    Counted(u64),
+    /// It failed, ran no test, timed out, or could not run: the card is
+    /// planned.
+    Open,
+}
+
+impl CardCheck {
+    fn count(self) -> Option<u64> {
+        match self {
+            CardCheck::Counted(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
 /// The verdict a card's check had on `commit`, when the planner ran it there.
-fn card_check_verdict(s: &hive_store::Store, card: &str, commit: &str) -> Result<Option<bool>> {
+fn card_check_verdict(
+    s: &hive_store::Store,
+    card: &str,
+    commit: &str,
+) -> Result<Option<CardCheck>> {
     let conn = s.conn()?;
-    let green: Option<Option<bool>> = conn
+    let row: Option<(Option<bool>, Option<i64>)> = conn
         .query_row(
-            "SELECT json_extract(detail, '$.green') FROM events WHERE action = ? AND subject = ?
-            AND json_valid(detail) AND json_extract(detail, '$.commit') = ? ORDER BY seq DESC LIMIT 1",
+            "SELECT json_extract(detail, '$.green'), json_extract(detail, '$.count') FROM events
+            WHERE action = ? AND subject = ? AND json_valid(detail)
+            AND json_extract(detail, '$.commit') = ? ORDER BY seq DESC LIMIT 1",
             params![CARD_CHECK_EVENT, card, commit],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(green.flatten())
+    Ok(row.map(|(green, count)| match (green, count) {
+        (Some(true), _) => CardCheck::Green,
+        (_, Some(n)) if n >= 0 => CardCheck::Counted(n as u64),
+        _ => CardCheck::Open,
+    }))
 }
 
 /// Run `check` once in a stripped clone of `commit` (the answer keys removed,
-/// as a measurement clone), bounded by [`green_check_timeout`], and say
-/// whether it already passes there by the card proof's rule. A clone or a
-/// check that fails, times out, or prints a count is not green. The clone is
-/// removed before this returns.
-pub(crate) fn card_check_green(
+/// as a measurement clone), bounded by [`green_check_timeout`], and say what
+/// it showed there by the card proof's rule: green, a count, or open (it
+/// failed, ran no test, timed out, or the clone failed). The clone is removed
+/// before this returns.
+pub(crate) fn card_check(
     s: &hive_store::Store,
     project: &str,
     repo: &str,
     commit: &str,
     check: &str,
-) -> bool {
-    card_check_green_within(s, project, repo, commit, check, green_check_timeout(s))
+) -> CardCheck {
+    card_check_within(s, project, repo, commit, check, green_check_timeout(s))
 }
 
-fn card_check_green_within(
+fn card_check_within(
     s: &hive_store::Store,
     project: &str,
     repo: &str,
     commit: &str,
     check: &str,
     timeout: std::time::Duration,
-) -> bool {
+) -> CardCheck {
     let Ok(keys) = crate::clones::project_answer_keys(s, project) else {
-        return false;
+        return CardCheck::Open;
     };
     let Ok(base) = crate::clones::fleet_root(s, true) else {
-        return false;
+        return CardCheck::Open;
     };
     let id = hive_board::new_id(s, "measure-check");
     let root = std::path::Path::new(&base).join(&id);
     if crate::private::within(&root.display().to_string(), repo)
         || std::fs::create_dir(&root).is_err()
     {
-        return false;
+        return CardCheck::Open;
     }
-    let green = (|| -> Result<bool> {
+    let verdict = (|| -> Result<CardCheck> {
         crate::clones::claim_measurement_root(&root.display().to_string())?;
         let clone = root.join("1").display().to_string();
         let home = root.join("homes").join("1").display().to_string();
@@ -841,12 +888,22 @@ fn card_check_green_within(
         .ok()
         .map(|()| 0);
         let out = String::from_utf8_lossy(&stdout.buf).to_string();
+        // A check cut short by its timeout writes no output, so a count is
+        // only read from a check that ran to its end (a count check may exit
+        // non-zero, as `grep -c` does on 0).
+        if let Some(n) = crate::metric::check_count(&out) {
+            return Ok(CardCheck::Counted(n));
+        }
         let both = format!("{out}\n{}", String::from_utf8_lossy(&stderr.buf));
-        Ok(crate::metric::check_already_green(rc, &out, &both))
+        Ok(if crate::metric::check_already_green(rc, &out, &both) {
+            CardCheck::Green
+        } else {
+            CardCheck::Open
+        })
     })()
-    .unwrap_or(false);
+    .unwrap_or(CardCheck::Open);
     let _ = crate::clones::remove_managed(s, &id);
-    green
+    verdict
 }
 
 /// Close a voted card whose check already passes on the default branch: a
@@ -877,6 +934,42 @@ fn close_green_card(
                 .to_string(),
             body: format!(
                 "The planner ran the card's check once on the default branch before planning it: `{check}` passed at {commit} (exit 0, a test ran). The card proof would refuse any change made for it (the check already passes on the default branch, so it shows nothing a change fixes), so no job was planned. A card whose hypothesis still holds names a check that fails on the default branch today.\nre: {}\n",
+                p.id
+            ),
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// Close a voted card whose check counted 0 on the default branch: a count
+/// that should fall cannot fall below 0, so the card proof (CountNotDown)
+/// would refuse whatever its job changed. A `dropped` result on its thread
+/// names the check and the commit, as for an already-green card.
+fn close_zero_card(
+    s: &hive_store::Store,
+    project: &str,
+    opts: &PlanOptions,
+    p: &hive_tally::Post,
+    check: &str,
+    commit: &str,
+) -> Result<()> {
+    hive_board::create_post(
+        s,
+        hive_board::PostInput {
+            kind: "result".to_string(),
+            project: project.to_string(),
+            area: p.area.clone(),
+            thread: p.thread.clone(),
+            on: p.id.clone(),
+            agent: opts.agent.clone(),
+            agent_row: opts.agent_row.clone(),
+            session: opts.session.clone(),
+            branch: Some(String::new()),
+            resolution: "dropped".to_string(),
+            summary: "Card check counted 0 on the default branch; closed without a job".to_string(),
+            body: format!(
+                "The planner ran the card's check once on the default branch before planning it: `{check}` at {commit} counted 0 on the default branch, so no change can make it fall. The card proof would refuse any change made for it (the count must fall), so no job was planned. A card whose hypothesis still holds names a check that counts above 0, or fails, on the default branch today.\nre: {}\n",
                 p.id
             ),
             ..Default::default()
@@ -2589,6 +2682,81 @@ mod tests {
         crate::test_helpers::assert_no_clones(&s);
     }
     #[test]
+    fn plan_experiment_closes_card_whose_check_counts_zero_and_plans_one_counting_two() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = plan_test_lock();
+        let s = cycle_ready();
+        // The planner takes the older card first: it counts 0 and is closed,
+        // then the walk goes on to the card that counts 2, which is planned.
+        let zero = checked_card(&s, "counts-zero", "echo 0");
+        let two = checked_card(&s, "counts-two", "echo 2");
+        let result = plan_experiment(
+            &s,
+            "demo",
+            PlanOptions {
+                agent: "tester".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            result.created && result.suggestion == two.id,
+            "the card counting 2 was not planned: {result:?}"
+        );
+        assert_eq!(result.retired.len(), 1, "{result:?}");
+        assert!(
+            result.retired[0].contains(&zero.id) && result.retired[0].contains("counted 0"),
+            "{result:?}"
+        );
+        assert_eq!(
+            count_rows(&s, &format!("jobs WHERE source = 'suggestion:{}'", zero.id)),
+            0,
+            "a job was planned from the card counting 0"
+        );
+        let p = s.project("demo").unwrap().unwrap();
+        let head = test_git(&p.path, &["rev-parse", p.default_branch.as_str()]);
+        let closed = count_rows(
+            &s,
+            &format!(
+                "posts WHERE kind = 'result' AND resolution = 'dropped' AND on_post = '{}' AND body LIKE '%`echo 0`%' AND body LIKE '%{head}%' AND body LIKE '%counted 0 on the default branch, so no change can make it fall%'",
+                zero.id
+            ),
+        );
+        assert_eq!(
+            closed, 1,
+            "the card counting 0 was not closed with its evidence"
+        );
+        assert_eq!(
+            count_rows(
+                &s,
+                &format!("posts WHERE kind = 'result' AND on_post = '{}'", two.id)
+            ),
+            0,
+            "the card counting 2 was closed"
+        );
+        // The per-commit verdict is kept with its count: the card counting 2
+        // is not run again on the same commit.
+        assert_eq!(
+            count_rows(
+                &s,
+                &format!(
+                    "events WHERE action = 'evolve.card_check' AND subject = '{}' AND json_extract(detail, '$.count') = 2",
+                    two.id
+                )
+            ),
+            1
+        );
+        assert_eq!(
+            card_check_verdict(&s, &two.id, &head).unwrap(),
+            Some(CardCheck::Counted(2))
+        );
+        assert_eq!(
+            card_check_verdict(&s, &zero.id, &head).unwrap(),
+            Some(CardCheck::Counted(0))
+        );
+        crate::test_helpers::assert_no_clones(&s);
+    }
+    #[test]
     fn a_check_that_outlives_its_timeout_is_not_green() {
         let _serial = crate::test_helpers::serial();
         let _guard = plan_test_lock();
@@ -2596,20 +2764,24 @@ mod tests {
         let p = s.project("demo").unwrap().unwrap();
         let head = test_git(&p.path, &["rev-parse", "HEAD"]);
         let within = |check: &str, secs: u64| {
-            card_check_green_within(&s, "demo", &p.path, &head, check, Duration::from_secs(secs))
+            card_check_within(&s, "demo", &p.path, &head, check, Duration::from_secs(secs))
         };
-        let green = |check: &str| within(check, 120);
+        let green = |check: &str| within(check, 120) == CardCheck::Green;
         assert!(green("true"));
         let started = std::time::Instant::now();
-        assert!(
-            !within("sleep 60 && true", 3),
+        assert_eq!(
+            within("sleep 60 && true", 3),
+            CardCheck::Open,
             "a check past its timeout counted as green"
         );
         assert!(
             started.elapsed() < Duration::from_secs(50),
             "the timeout did not stop the check"
         );
-        // A count is no pass: only the base and a change together judge it.
+        // A count is no pass: only the base and a change together judge it,
+        // and a count of 0 is read as one even when the check exits non-zero.
+        assert_eq!(within("echo 3", 120), CardCheck::Counted(3));
+        assert_eq!(within("echo 0; exit 1", 120), CardCheck::Counted(0));
         assert!(!green("echo 3"));
         assert!(!green("false"));
         // A test runner that selected nothing proves nothing.
