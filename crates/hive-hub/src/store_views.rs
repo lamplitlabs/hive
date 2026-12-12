@@ -508,6 +508,15 @@ impl Handler {
         {
             daemon.insert("disk".into(), json!(disk));
         }
+        // The swap warning said before the disk floor and the last
+        // capacity.swap row (TASK-265, hive-runner swapwatch.rs).
+        let swap = hive_runner::swapwatch::status_line(store);
+        if !swap.is_empty() {
+            daemon.insert("swap".into(), json!(swap));
+        }
+        if let Some(record) = hive_runner::swapwatch::last_record(store) {
+            daemon.insert("swap_record".into(), record);
+        }
         if let Ok(bulk) = hive_inspect::capacity_bulk(store)
             && !bulk.is_empty()
         {

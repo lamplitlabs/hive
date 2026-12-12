@@ -52,6 +52,15 @@ pub struct StatusReport {
     /// large on the work disk; empty while the disk is not short.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub disk: String,
+    /// The system's swap on the work disk over `daemon.swap_warn_mb` while
+    /// free disk is still over its floor (TASK-265, swapwatch.rs): what
+    /// holds it, the free disk left and the growth since the last reading.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub swap: String,
+    /// The last `capacity.swap` row the maintenance pass recorded: swap,
+    /// free disk, the three largest programs and what ran then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_record: Option<serde_json::Value>,
     /// Bulk storage on another disk (hive bulk); empty while local.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bulk: String,
@@ -1151,6 +1160,8 @@ pub fn status(s: &hive_store::Store) -> Result<StatusReport> {
     r.capacity = capacity_status(s)?;
     r.slots = hive_runner::capacity::fleet(s).line();
     r.disk = disk_status(s)?;
+    r.swap = hive_runner::swapwatch::status_line(s);
+    r.swap_record = hive_runner::swapwatch::last_record(s);
     r.bulk = hive_runner::bulk::status_line(std::path::Path::new(&s.home));
     r.hygiene = hygiene_status(s)?;
     r.planner = planner_notes(s)?;
@@ -1232,6 +1243,9 @@ impl StatusReport {
         }
         if !self.disk.is_empty() {
             out.push_str(&format!("disk       {}\n", self.disk));
+        }
+        if !self.swap.is_empty() {
+            out.push_str(&format!("swap       {}\n", self.swap));
         }
         if !self.bulk.is_empty() {
             out.push_str(&format!("bulk       {}\n", self.bulk));
@@ -1608,6 +1622,42 @@ mod tests {
         let as_json = invoke(Some(s.clone()), true, "", "status", &[]);
         let decoded: StatusReport = serde_json::from_str(&as_json.out).unwrap();
         assert_eq!(decoded.text(), report.text(), "{as_json:?}");
+    }
+
+    /// TASK-265: the swap warning the maintenance pass wrote is a `swap`
+    /// line of `hive status`, and the last `capacity.swap` row is in its
+    /// JSON.
+    #[test]
+    fn status_says_the_swap_warning_and_carries_the_last_swap_record() {
+        let (_dir, s) = temporary_store();
+        let report = status(&s).unwrap();
+        assert_eq!(report.swap, "");
+        assert!(report.swap_record.is_none());
+        assert!(!report.text().contains("\nswap "));
+        exec_sql(
+            &s,
+            r#"INSERT INTO meta(key,value) VALUES ('swap.warn','{"said_mb":12288,"said_at":"2026-09-06T18:00:00Z","line":"12.0 GB of swap files are on this disk; fseventsd holds 20.0 GB of memory; restarting it, or the Mac, gives the space back; 60000 MB free on /w (floor 10240 MB)"}')"#,
+        );
+        exec_sql(
+            &s,
+            r#"INSERT INTO events (at, actor, action, subject, detail) VALUES ('2026-09-06T18:00:00Z', 'daemon', 'capacity.swap', 'local', '{"swap_mb":12288,"free_mb":60000,"programs":[{"name":"fseventsd","pid":361,"bytes":21474836480}],"jobs":{"proj":2},"left_running":4,"simulators":1}')"#,
+        );
+        let report = status(&s).unwrap();
+        assert!(
+            report
+                .text()
+                .contains("\nswap       12.0 GB of swap files are on this disk; fseventsd holds 20.0 GB of memory; "),
+            "{}",
+            report.text()
+        );
+        let record = report.swap_record.clone().unwrap();
+        assert_eq!(record["at"], "2026-09-06T18:00:00Z");
+        assert_eq!(record["programs"][0]["name"], "fseventsd");
+        assert_eq!(record["jobs"]["proj"], 2);
+        let as_json = invoke(Some(s.clone()), true, "", "status", &[]);
+        let decoded: StatusReport = serde_json::from_str(&as_json.out).unwrap();
+        assert_eq!(decoded.swap, report.swap);
+        assert_eq!(decoded.swap_record, report.swap_record);
     }
 
     #[test]

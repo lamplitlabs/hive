@@ -116,6 +116,7 @@ pub(crate) mod stage_budget;
 pub mod steps_mirror;
 pub mod suggestions;
 pub(crate) mod swapuse;
+pub mod swapwatch;
 pub mod sweep;
 pub mod tally;
 pub(crate) mod unchecked;

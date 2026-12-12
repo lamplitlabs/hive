@@ -1309,6 +1309,23 @@ decides which cache is a project's own as the daemon does: a verify command's
 `CARGO_TARGET_DIR` the calling shell carries, so the command run in a session
 shell never removes a landing cache whole that the daemon's ladder keeps.
 
+The swap is also said before the floor is reached. The daemon's maintenance
+pass (not its 15-second tick) reads the same swap; over `daemon.swap_warn_mb`
+(default 10240; 0 turns it off) while free disk is still over the floor, it
+says so once: a finding on the brain project and a `swap` line in
+`hive status` (and on the console's Machines page), with the sentence above,
+the free disk left and how the swap grew since the last reading. It says it
+again only when the swap has grown by half again, or after it fell under the
+threshold and came back. Each maintenance pass that finds a gigabyte of swap
+or more appends one `capacity.swap` event: the swap, the free disk, the three
+programs with the largest memory footprint (name, pid, footprint) and what ran
+then - runs in flight by project, programs left working under `~/.hive/work`
+by no run in flight (dev servers and watchers of finished jobs), booted iOS
+simulators. The warning's finding reads those rows back and names the passes
+where the largest program grew most and what ran during them; `hive status
+--json` (`swap_record`) and the Machines page show the last row. Hive stops
+nothing here either.
+
 The leak itself is closed at the source: a local run's worker, its pre-commit
 hook and its run-end check get `TMPDIR` set to `<clone>.tmp` beside the clone
 (a recipe that sets `TMPDIR` wins), and a by-hand `hive land --local` gets

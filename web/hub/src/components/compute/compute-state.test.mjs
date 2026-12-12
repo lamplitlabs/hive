@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, approveWords, capsUseLine, choiceLabel, limitHitOf, needsFileNote, refileLine, refileResult, rentReady, rentSteps, requestHoursHint, requestHoursOk, diskMeter, fitChoices, limitChoices, limitFieldHelp, noRentalWarning, refileOffer, requestState, keepAwakeOn, machineLabels, machineLogoKey, machineOs, machineProjects, meterPercent, meterTone, requestProject, requestProjectHint, requestReason, requestTitle, runnerState, slotsMeter, thisMachineOs, waitingNote } from "./compute-state.ts";
+import { ANY_PROJECT, ANY_PROJECT_WORD, MAX_REQUEST_HOURS, approveWords, capsUseLine, choiceLabel, limitHitOf, needsFileNote, refileLine, refileResult, rentReady, rentSteps, requestHoursHint, requestHoursOk, diskMeter, swapRecordLine, fitChoices, limitChoices, limitFieldHelp, noRentalWarning, refileOffer, requestState, keepAwakeOn, machineLabels, machineLogoKey, machineOs, machineProjects, meterPercent, meterTone, requestProject, requestProjectHint, requestReason, requestTitle, runnerState, slotsMeter, thisMachineOs, waitingNote } from "./compute-state.ts";
 
 test("meterTone: ok below 70, warning below 90, failed from 90", () => {
   assert.equal(meterTone(0), "ok");
@@ -268,4 +268,14 @@ test("the form's hours field and the hub's cap name the same most", () => {
   assert.ok(day, "max_request_hours reads as before");
   assert.equal(Number(day[1]), MAX_REQUEST_HOURS);
   assert.equal(Number(day[2]), MAX_REQUEST_HOURS);
+});
+
+test("swapRecordLine says the last capacity.swap row and nothing it does not hold", () => {
+  assert.equal(swapRecordLine(null), "");
+  assert.equal(swapRecordLine({ at: "2026-12-12T06:10:00Z", swap_mb: 0, free_mb: 1 }), "");
+  assert.equal(
+    swapRecordLine({ at: "2026-12-12T06:10:00Z", swap_mb: 18432, free_mb: 61440, programs: [{ name: "fseventsd", pid: 361, bytes: 21904333619 }, { name: "Xcode", pid: 904, bytes: 4294967296 }], jobs: { "amistio-template": 2 }, left_running: 4, simulators: 1 }),
+    "Last swap reading at 2026-12-12 06:10 UTC: 18.0 GB of swap, 60.0 GB free; most memory: fseventsd 20.4 GB, Xcode 4.0 GB; running then: 2 runs (amistio-template 2), 4 programs left by finished runs, 1 simulator.",
+  );
+  assert.equal(swapRecordLine({ at: "", swap_mb: 1500, free_mb: 900 }), "Last swap reading: 1.5 GB of swap, 900 MB free; running then: no runs.");
 });

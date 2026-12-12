@@ -518,6 +518,15 @@ impl DaemonMaintenance {
                                 crate::selfupdate::tend_binary(&s, s.now(), binary)
                             }));
                         }
+                        if !dry && !cancel.is_cancelled() {
+                            // TASK-265: the swap on the work disk, recorded
+                            // each pass it holds a gigabyte (capacity.swap)
+                            // and said once over daemon.swap_warn_mb, before
+                            // the disk floor stops the queue (swapwatch.rs).
+                            lines.extend(b.once("swap", || {
+                                crate::swapwatch::tend_swap(&s, &s.now(), &actor)
+                            }));
+                        }
                         if !cancel.is_cancelled() && crate::run::runner_stopped(&s).is_empty() {
                             // Whether a newer Hive release exists: at
                             // this daemon's first pass and once an hour

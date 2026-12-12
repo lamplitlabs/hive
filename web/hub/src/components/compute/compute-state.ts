@@ -162,6 +162,35 @@ export function diskMeter(line: string | null | undefined): { pct: number | null
   return { pct, text: free + " MB free" };
 }
 
+// Megabytes as a person reads them: "18.0 GB", "640 MB".
+function mbText(mb: number): string {
+  return mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : Math.round(mb) + " MB";
+}
+
+// The last `capacity.swap` reading as one line for the machine card:
+// "Last swap reading at 2026-12-12 06:10 UTC: 18.0 GB of swap, 60.0 GB
+// free; most memory: fseventsd 20.4 GB, Xcode 4.0 GB; running then: 2 runs
+// (amistio-template 2), 4 programs left by finished runs, 2 simulators."
+// Empty without a reading. It says only what the row holds.
+type SwapRow = { at?: string; swap_mb?: number; free_mb?: number; programs?: { name: string; bytes: number }[] | null; jobs?: Record<string, number> | null; left_running?: number; simulators?: number };
+export function swapRecordLine(row: SwapRow | null | undefined): string {
+  if (!row || !row.swap_mb) return "";
+  const when = (row.at || "").replace("T", " ").replace(/:\d\d(\.\d+)?Z$/, " UTC");
+  let line = "Last swap reading" + (when ? " at " + when : "") + ": " + mbText(row.swap_mb) + " of swap, " + mbText(Math.max(0, row.free_mb || 0)) + " free";
+  const programs = (row.programs || []).filter((p) => p && p.name);
+  if (programs.length) line += "; most memory: " + programs.map((p) => p.name + " " + mbText((p.bytes || 0) / (1024 * 1024))).join(", ");
+  const ran: string[] = [];
+  const jobs = Object.entries(row.jobs || {}).filter(([, n]) => n > 0);
+  const runs = jobs.reduce((t, [, n]) => t + n, 0);
+  if (runs) ran.push(runs + (runs === 1 ? " run" : " runs") + " (" + jobs.map(([p, n]) => p + " " + n).join(", ") + ")");
+  const left = row.left_running || 0;
+  if (left) ran.push(left + (left === 1 ? " program" : " programs") + " left by finished runs");
+  const sims = row.simulators || 0;
+  if (sims) ran.push(sims + (sims === 1 ? " simulator" : " simulators"));
+  line += "; running then: " + (ran.length ? ran.join(", ") : "no runs") + ".";
+  return line;
+}
+
 // The keep-awake switch position from the daemon.keep_awake setting: "on"
 // and "always" are on, "off" (or unset) is off.
 export function keepAwakeOn(mode: string | null | undefined): boolean {
