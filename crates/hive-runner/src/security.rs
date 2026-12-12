@@ -787,6 +787,7 @@ impl Pass<'_> {
         let numbers: BTreeSet<i64> = alerts.iter().map(|a| a.number).collect();
         let numbers: Vec<i64> = numbers.into_iter().collect();
         self.close_findings_of_closed_alerts(&numbers);
+        self.settle_overtaken_jobs(&numbers);
         if numbers != self.watch.alerts {
             event_at(
                 self.conn,
@@ -943,6 +944,65 @@ impl Pass<'_> {
                     self.slug,
                     crate::run::err_message(&e)
                 )),
+            }
+        }
+    }
+
+    /// Settles as overtaken every finished security job whose branch was
+    /// never delivered when none of the alerts it was queued for is open
+    /// any more and a pull request merged after the job finished
+    /// (TASK-266): that merge closed them, and the job's branch - often cut
+    /// from a history since rewritten, its old copy still on GitHub - has
+    /// nothing left to deliver. A job with a pull request open is left to
+    /// it; one whose alerts are still open, or with no merge since it
+    /// finished, waits on delivery as before (`covers`).
+    fn settle_overtaken_jobs(&mut self, open: &[i64]) {
+        let done = must_rows(
+            self.conn,
+            "SELECT * FROM jobs WHERE project = ? AND source LIKE ? AND status = 'done' AND branch != '' ORDER BY created_at, id",
+            &[&self.slug, &format!("{SOURCE_PREFIX}{}:%", self.slug)],
+        );
+        for job in done {
+            let numbers: Vec<i64> = job
+                .str("source")
+                .rsplit_once(':')
+                .map(|(_, n)| n.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+                .unwrap_or_default();
+            if numbers.is_empty() || numbers.iter().any(|n| open.contains(n)) {
+                continue;
+            }
+            let id = job.str("id");
+            if !matches!(
+                crate::delivery::open_pr_for_job(self.conn, self.slug, &id),
+                Ok(None)
+            ) {
+                continue;
+            }
+            let finished = job.str("finished_at");
+            let merged = must_rows(
+                self.conn,
+                "SELECT json_extract(detail, '$.number') AS number FROM events WHERE action = 'land.merged' AND subject = ? \
+                 AND json_valid(detail) AND COALESCE(NULLIF(json_extract(detail, '$.merged_at'), ''), at) > ? \
+                 ORDER BY seq LIMIT 1",
+                &[&self.slug, &finished],
+            );
+            let Some(pr) = merged.first() else {
+                continue;
+            };
+            let why = format!(
+                "Dependabot {} closed after pull request #{} merged",
+                numbers
+                    .iter()
+                    .map(|n| format!("#{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                pr.int("number")
+            );
+            let line = crate::delivery::old_copy::settle_overtaken(
+                self.s, self.slug, &job, &why, self.now,
+            );
+            if !line.is_empty() {
+                self.lines.push(line);
             }
         }
     }
@@ -2060,6 +2120,140 @@ mod tests {
         let lines =
             tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 28.5), "daemon", &fetch, &reg);
         assert_eq!(jobs(&s).len(), 4, "{lines:?}");
+    }
+
+    /// TASK-266: a finished security job whose branch could not be
+    /// delivered (its old copy on GitHub blocks the rebuild) while a pull
+    /// request merged after it closed every alert it was queued for is
+    /// settled as overtaken: its branch is let go with a `land.settled`
+    /// event, no owner is asked, and a question about its old copy still
+    /// open is answered. One whose alerts are still open, or with no merge
+    /// since it finished, keeps waiting on delivery.
+    #[test]
+    fn a_security_job_whose_alerts_a_merged_pull_request_closed_is_settled_as_overtaken() {
+        let _serial = crate::test_helpers::serial();
+        let (s, _root) = setup();
+        let reg = registry();
+        let open = std::cell::RefCell::new(live_alerts());
+        let fetch = |_: &str| Ok(body(&open.borrow()));
+        tend_dependency_alerts_with(&s, "proj", NOW, "daemon", &fetch, &reg);
+        assert_eq!(jobs(&s).len(), 2);
+        let finished = plus_hours(NOW, 1.0);
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done', finished_at = ?, branch = 'hive/w/' || id WHERE source LIKE 'security:%'",
+            &[&finished],
+        );
+        let job = jobs(&s)
+            .into_iter()
+            .find(|j| j.str("source").contains(LOCK))
+            .unwrap();
+        let id = job.str("id");
+        let held_ask = crate::board::create_post(
+            &s,
+            finished.clone(),
+            crate::board::PostOpts {
+                kind: "question".into(),
+                project: "proj".into(),
+                area: "delivery".into(),
+                thread: id.clone(),
+                summary: format!("Deliver job {id} under a new name?"),
+                body: "q\n\nOption: A - a\nOption: B - b\nRecommended: A - a\n".into(),
+                for_owner: true,
+                extra: [
+                    (
+                        "coalesce_kind".to_string(),
+                        json!(crate::delivery::old_copy::OLD_COPY_ASK),
+                    ),
+                    ("job".to_string(), json!(id)),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .str("id");
+        let settled = || events(&s, crate::delivery::old_copy::SETTLED);
+        let questions = || {
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND project = 'proj'",
+                &[],
+            )
+        };
+
+        // The alerts still open, a merge since: the job waits on delivery.
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            &plus_hours(NOW, 2.0),
+            "daemon",
+            "land.merged",
+            "proj",
+            json!({"project": "proj", "number": 61, "merged_at": plus_hours(NOW, 2.0)}),
+        );
+        tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 3.0), "daemon", &fetch, &reg);
+        assert!(settled().is_empty());
+
+        // Closed by that merge: settled as overtaken, without a question.
+        let numbers: Vec<i64> = job
+            .str("source")
+            .rsplit_once(':')
+            .unwrap()
+            .1
+            .split(',')
+            .map(|n| n.parse().unwrap())
+            .collect();
+        open.borrow_mut()
+            .retain(|a| !numbers.contains(&a["number"].as_i64().unwrap()));
+        let asked = questions();
+        let lines =
+            tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 5.0), "daemon", &fetch, &reg);
+        assert!(
+            lines.iter().any(|l| l.starts_with(&format!(
+                "job {id} of proj settled as overtaken: Dependabot #"
+            )) && l.contains("closed after pull request #61 merged")),
+            "{lines:?}"
+        );
+        let done = settled();
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert!(
+            done[0].str("detail").contains("\"outcome\": \"overtaken\""),
+            "{done:?}"
+        );
+        assert_eq!(
+            must_rows(
+                &s.conn().unwrap(),
+                "SELECT branch FROM jobs WHERE id = ?",
+                &[&id]
+            )[0]
+            .str("branch"),
+            ""
+        );
+        assert_eq!(questions(), asked, "no question is asked");
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'answer' AND on_post = ?",
+                &[&held_ask],
+            ),
+            1,
+            "the open question about its old copy is answered"
+        );
+        // The other job's alerts are open still: it waits on delivery.
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM jobs WHERE source LIKE 'security:%' AND branch != ''",
+                &[],
+            ),
+            1
+        );
+        // Said once.
+        let lines =
+            tend_dependency_alerts_with(&s, "proj", &plus_hours(NOW, 7.0), "daemon", &fetch, &reg);
+        assert!(!lines.iter().any(|l| l.contains("overtaken")), "{lines:?}");
+        assert_eq!(settled().len(), 1);
     }
 
     #[test]

@@ -78,6 +78,7 @@ pub(crate) mod carry;
 mod experiments;
 mod landed;
 mod merge_check;
+pub(crate) mod old_copy;
 mod stale;
 
 pub(crate) use landed::lands_nothing_on_upstream;
@@ -730,7 +731,10 @@ fn held_already(
             // pull request (or failed): the task is tried on the new head.
             && (d.get("waits_fix").is_none() || fix_open(q, slug, &field_of(&d, "waits_fix")))
             && !(forge_fault(&field_of(&d, "note"))
-                && crate::failure::recover_due(at, forge_tries(&d) - 1).as_str() <= now)
+                && crate::failure::recover_due(at.clone(), forge_tries(&d) - 1).as_str() <= now)
+            // A refusal to push over an old copy on the upstream stands
+            // by what weighing the copy found (`old_copy`).
+            && old_copy::hold_stands(q, &d, &at, now)
         }),
     )
 }
@@ -1863,7 +1867,7 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                     }
                     opened += 1;
                 }
-                deliver_job(s, project, &up, job, &sha, next, top.as_ref(), now).map(|d| {
+                deliver_job(s, project, &up, job, &sha, next, top.as_ref(), None, now).map(|d| {
                     match &replayed {
                         Some(note) => format!("{} ({note})", d.line),
                         None => d.line,
@@ -1883,6 +1887,22 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                     lines.push(format!("job pr {slug} {id}: held: {note}"));
                 }
                 lines.extend(landed);
+            }
+            // A copy on the upstream the branch is not built on: weighed,
+            // and the rebuilt branch delivered under a new name, the owner
+            // asked once, or held as before (TASK-266).
+            Err(note) if rj.fix_of.is_none() && old_copy::refused(&note) => {
+                lines.extend(old_copy::settle(
+                    s,
+                    project,
+                    &up,
+                    job,
+                    &sha,
+                    top.as_ref(),
+                    &key,
+                    &note,
+                    now,
+                ));
             }
             Err(note) => {
                 hold(s, now, &slug, json!({"job": id, "work": key}), &note);
@@ -4050,11 +4070,20 @@ fn deliver_job(
     sha: &str,
     next: Next,
     top: Option<&Value>,
+    head: Option<&str>,
     now: &str,
 ) -> Result<Delivered, String> {
     let root = project.str("path");
     let id = job.str("id");
     let branch = job.str("branch");
+    // The name on the upstream: the one asked for (`old_copy`: the rebuilt
+    // branch beside an old copy), else the head of the pull request open
+    // for it, else the branch's own.
+    let head = match (head, &next) {
+        (Some(head), _) => head.to_string(),
+        (None, Next::Update(d)) if !field(d, "head").is_empty() => field_of(d, "head"),
+        _ => branch.clone(),
+    };
     let (base, tip) = stacked_tip(s, &root, up, &branch, sha, &next, top)?;
     let title = {
         let t = job.str("title");
@@ -4074,8 +4103,8 @@ fn deliver_job(
             jobs: vec![id.clone()],
             title,
             body: job_body(job),
-            local: branch.clone(),
-            head: branch,
+            local: branch,
+            head,
             sha: tip,
             base,
             open: match next {
@@ -10933,6 +10962,265 @@ mod tests {
             )]
         );
         assert_eq!(on_forge(), tip);
+    }
+
+    /// TASK-266: a finished job's first try pushed its branch and failed
+    /// on the forge; the upstream's main was then squashed to a new root,
+    /// and Hive moved the local main onto the squash, keeping the old tip
+    /// under `refs/hive/backup/main/`. `hand` adds a commit onto the copy
+    /// on the upstream before the squash. Returns (store, project, repo,
+    /// bare, job id, the copy's tip, a clock).
+    fn old_copy_fixture(hand: bool) -> (TestStore, Row, String, String, String, String, FakeGh) {
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let old_main = ref_of(&repo, "refs/heads/main");
+        let job = push_branch(&s, &proj, &repo, "hive/worker/a");
+        let id = job.str("id");
+        gh.fail_creates("HTTP 502: Bad Gateway");
+        assert_eq!(
+            tend_proj(&s, &proj, TEST_NOW),
+            [format!(
+                "job pr proj {id}: held: gh pr create failed: HTTP 502: Bad Gateway"
+            )]
+        );
+        if hand {
+            run(&repo, &["git", "branch", "hand", "hive/worker/a"]);
+            commit_on(&repo, "hand", "hand.txt");
+            run(&repo, &["git", "push", "-q", &bare, "hand:hive/worker/a"]);
+            run(&repo, &["git", "branch", "-D", "hand"]);
+        }
+        let copy = bare_ref(&bare, "refs/heads/hive/worker/a");
+        let squashed = squash_upstream(&repo, &[("squash.txt", "squash\n")]);
+        run(
+            &repo,
+            &[
+                "git",
+                "update-ref",
+                "refs/hive/backup/main/20261205T081721Z",
+                &old_main,
+            ],
+        );
+        run(&repo, &["git", "reset", "-q", "--hard", &squashed]);
+        gh.heal();
+        (s, proj, repo, bare, id, copy, gh)
+    }
+
+    fn old_copy_questions(s: &hive_store::Store) -> Vec<Row> {
+        must_rows(
+            s,
+            "SELECT * FROM posts WHERE kind = 'question' AND json_extract(extra, '$.coalesce_kind') = 'old-remote-copy' ORDER BY id",
+            &[],
+        )
+    }
+
+    /// TASK-266: the rebuilt branch cannot go out under its name, since the
+    /// upstream holds the copy an earlier try pushed, on the old history.
+    /// That copy carries nothing the rebuilt branch has not got, so the
+    /// rebuild goes out as `B-r1` with its own pull request, the copy is
+    /// not pushed over, and no hold is left: the next pass says nothing.
+    #[test]
+    fn a_rebuilt_branch_whose_old_copy_carries_nothing_new_is_delivered_under_a_new_name() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (s, proj, repo, bare, id, copy, gh) = old_copy_fixture(false);
+        let at = |minutes: i32| crate::util::plus_minutes(TEST_NOW, minutes);
+
+        let lines = tend_proj(&s, &proj, &at(20));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!(
+                "job pr proj job {id}: #7 opened https://github.com/o/r/pull/7 (delivered as hive/worker/a-r1: hive/worker/a on origin at {} carries no patch the rebuilt branch or origin/main has not got; hive/worker/a on origin is left as it is)",
+                crate::recipe::short(&copy, 12)
+            )),
+            "{lines:?}"
+        );
+        let tip = ref_of(&repo, "refs/heads/hive/worker/a");
+        assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/a-r1"), tip);
+        assert_eq!(
+            bare_ref(&bare, "refs/heads/hive/worker/a"),
+            copy,
+            "the old copy is not pushed over"
+        );
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["head"], "hive/worker/a-r1", "{pr}");
+        assert_eq!(pr["job"], id, "{pr}");
+        assert_eq!(pr["commits"], 1, "{pr}");
+        assert_eq!(
+            gh.calls()
+                .iter()
+                .filter(|c| c.starts_with("pr create"))
+                .count(),
+            2,
+            "the failed try and this one: {:?}",
+            gh.calls()
+        );
+        assert!(old_copy_questions(&s).is_empty(), "nobody is asked");
+        assert!(
+            s.conn().is_ok_and(|conn| matches!(
+                last_event(&conn, "proj", "job", &id, true).unwrap(),
+                Some((action, _)) if action == "land.pr"
+            )),
+            "the hold is cleared"
+        );
+        let lines = tend_proj(&s, &proj, &at(40));
+        assert!(!lines.iter().any(|l| l.contains(&id)), "{lines:?}");
+        assert_eq!(events(&s, "land.pr"), 1);
+    }
+
+    /// TASK-266: the old copy carries a patch found nowhere else - not on
+    /// main, not in the rebuilt branch. Nothing is pushed; the owner is
+    /// asked once with three answers, one recommended, and the hold waits
+    /// for the pick: no pass asks again. A hold written before the copy
+    /// was weighed lapses once and asks nothing new. The pick is acted on:
+    /// renamed, the rebuild goes out as `B-r1`.
+    #[test]
+    fn an_old_copy_with_a_patch_found_nowhere_else_asks_the_owner_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (s, proj, repo, bare, id, copy, _gh) = old_copy_fixture(true);
+        let at = |minutes: i32| crate::util::plus_minutes(TEST_NOW, minutes);
+
+        let lines = tend_proj(&s, &proj, &at(20));
+        let asked = old_copy_questions(&s);
+        assert_eq!(asked.len(), 1, "{lines:?}");
+        let q = &asked[0];
+        let post = q.str("id");
+        assert_eq!(
+            lines,
+            [format!(
+                "job pr proj {id}: held: hive/worker/a waits for the owner on {post}: origin's old copy at {}, on the history before origin/main was rewritten, carries 1 patch found nowhere else",
+                crate::recipe::short(&copy, 12)
+            )]
+        );
+        let options = hive_board::ask_options(&q.str("body"));
+        assert!(options.ready(), "{}", q.str("body"));
+        let labels: Vec<&str> = options.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Deliver it renamed", "Drop this job's work", "Leave it"],
+            "{}",
+            q.str("body")
+        );
+        assert!(options.options[0].recommended);
+        assert!(
+            q.str("body").contains(&format!(
+                "- {} more on hand",
+                crate::recipe::short(&copy, 7)
+            )),
+            "the patch is named: {}",
+            q.str("body")
+        );
+        assert_eq!(
+            bare_ref(&bare, "refs/heads/hive/worker/a"),
+            copy,
+            "nothing is pushed over it"
+        );
+        assert_eq!(events(&s, "land.pr"), 0);
+
+        // Not asked again, however long it waits.
+        for minutes in [40, 24 * 60, 3 * 24 * 60] {
+            let lines = tend_proj(&s, &proj, &at(minutes));
+            assert!(lines.is_empty(), "{lines:?}");
+        }
+        assert_eq!(old_copy_questions(&s).len(), 1);
+
+        // A hold from before the copy was weighed lapses once: the pass
+        // weighs it, finds the question open, and asks nothing new.
+        let key = s
+            .conn()
+            .map(|conn| {
+                last_event(&conn, "proj", "job", &id, true)
+                    .unwrap()
+                    .unwrap()
+                    .1
+            })
+            .unwrap()["work"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            &at(3 * 24 * 60 + 1),
+            ACTOR,
+            "land.pr-held",
+            "proj",
+            json!({"job": id, "work": key, "note": format!(
+                "hive/worker/a on origin is at {}, which the branch here is not built on, and a try after a failed one does not push over it",
+                crate::recipe::short(&copy, 12)
+            )}),
+        );
+        let lines = tend_proj(&s, &proj, &at(3 * 24 * 60 + 2));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(&format!("waits for the owner on {post}")),
+            "{lines:?}"
+        );
+        assert!(tend_proj(&s, &proj, &at(3 * 24 * 60 + 3)).is_empty());
+        assert_eq!(old_copy_questions(&s).len(), 1, "asked once");
+
+        // The owner picks the rename: the rebuild goes out as B-r1.
+        hive_board::decide_option(&s, &post, "Deliver it renamed", "", hive_store::HUMAN_AGENT)
+            .unwrap();
+        let lines = tend_proj(&s, &proj, &at(3 * 24 * 60 + 4));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!(
+                "job pr proj job {id}: #7 opened https://github.com/o/r/pull/7 (delivered as hive/worker/a-r1: the owner picked it on {post}"
+            )),
+            "{lines:?}"
+        );
+        assert_eq!(
+            bare_ref(&bare, "refs/heads/hive/worker/a-r1"),
+            ref_of(&repo, "refs/heads/hive/worker/a")
+        );
+        assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/a"), copy);
+        assert_eq!(old_copy_questions(&s).len(), 1);
+    }
+
+    /// TASK-266: the owner's other two picks. Dropped, the job lets its
+    /// branch go with a `land.settled` event and nothing is delivered;
+    /// left, it stays held and nobody is asked again.
+    #[test]
+    fn the_owners_drop_or_leave_on_an_old_copy_is_acted_on_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        for pick in ["Drop this job's work", "Leave it"] {
+            let (s, proj, repo, bare, id, copy, _gh) = old_copy_fixture(true);
+            let at = |minutes: i32| crate::util::plus_minutes(TEST_NOW, minutes);
+            tend_proj(&s, &proj, &at(20));
+            let post = old_copy_questions(&s)[0].str("id");
+            hive_board::decide_option(&s, &post, pick, "", hive_store::HUMAN_AGENT).unwrap();
+            let lines = tend_proj(&s, &proj, &at(40));
+            assert_eq!(lines.len(), 1, "{pick}: {lines:?}");
+            let branch = job_row(&s, &id).str("branch");
+            if pick == "Leave it" {
+                assert!(
+                    lines[0].starts_with(&format!(
+                        "job pr proj {id}: held: hive/worker/a is left as it is on the owner's word ({post})"
+                    )),
+                    "{lines:?}"
+                );
+                assert_eq!(branch, "hive/worker/a");
+                assert_eq!(events(&s, old_copy::SETTLED), 0);
+            } else {
+                assert_eq!(
+                    lines,
+                    [format!(
+                        "job pr proj {id}: dropped on the owner's word ({post}): nothing is delivered; hive/worker/a stays in the checkout and on origin as it is"
+                    )]
+                );
+                assert_eq!(branch, "");
+                assert_eq!(events(&s, old_copy::SETTLED), 1);
+                let settled = last_detail(&s, old_copy::SETTLED);
+                assert_eq!(settled["outcome"], "dropped", "{settled}");
+                assert!(!ref_of(&repo, "refs/heads/hive/worker/a").is_empty());
+            }
+            assert!(tend_proj(&s, &proj, &at(24 * 60)).is_empty(), "{pick}");
+            assert_eq!(old_copy_questions(&s).len(), 1, "{pick}");
+            assert_eq!(events(&s, "land.pr"), 0, "{pick}");
+            assert_eq!(bare_ref(&bare, "refs/heads/hive/worker/a"), copy, "{pick}");
+        }
     }
 
     /// The refusal to push over somebody's commits does not lapse however
