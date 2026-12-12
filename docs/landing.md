@@ -632,6 +632,7 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.rebase` | a task's job branch conflicted with the task's base and a job was queued to merge it over; or, with `join` true, the task's own branches conflicted with each other and one job was queued to merge them all | `project`, `task`, `job`, `branch`, `sha`, `files` (the paths left unmerged), `follow_up` (the rebase or join job), `base` (the default branch, or the branch of the pull request the task's stacks on); a join adds `join` true, `jobs`, `branches` and `shas` (every branch of the task it merges), `scope` (the base, its tip and the files: a join for a scope already joined is the owner's question), `onto` (the base's tip) and `stack_on` (the pull request below, 0 on the default branch) |
 | `land.fast-forward` | the local default branch moved to the upstream, or could not | `project`, `branch`, `upstream`, `behind`, `ok`; `from`, `to`, `how` (`checkout`, `ref`) when it moved; `why` when it could not; a diverged branch is recorded once for each pair of tips, with `why`, `from`, `to` and `ahead` |
 | `land.realigned` | the local default branch held no work of its own and was moved to an upstream whose history was rewritten | `project`, `branch`, `upstream`, `from`, `to` (the full commit ids), `backup` (the ref that keeps the old tip), `ahead`, `behind` |
+| `land.settled` | a finished job's branch was let go without a pull request: the owner dropped it on the question about an old copy on the upstream, or it was a security update whose alerts a pull request merged since closed (TASK-266) | `project`, `job`, `branch`, `outcome` (`dropped`, `overtaken`); a drop adds `post` (the question) and `remote_copy` (the copy's commit), an overtaken job `why` |
 | `land.sync-skipped` | the local default branch was left behind the upstream because the checkout is dirty and `landing.auto_stash` is off | `project`, `branch`, `upstream`, `behind`, `why`; at most once an hour per project |
 
 The reviewer's events (`review.queued`, `review.merged`, `review.changes`,
@@ -784,6 +785,28 @@ conversation's, an experiment's:
   work and stands until the work changes. A change that leaves those
   commits out is held the same way; with them in the branch, it goes out on
   top of them.
+
+A job's branch rebuilt on an upstream whose default branch was rewritten
+(the copy on origin was pushed by a failed try before the rewrite, on the
+old history) is settled instead of held for good (TASK-266). What the copy
+carries decides, patch by patch (`git rev-list --cherry-pick`):
+
+- nothing that is not on the default branch, on the old history Hive kept
+  (`refs/hive/backup/<default>/`, the job's run base) or in the rebuilt
+  branch: the rebuild goes out as `B-r1` (or the next name free) with its
+  own pull request; the copy on origin is left as it is;
+- a patch found nowhere else, on a copy that shares no commit with
+  origin's default branch: the owner is asked once (`old-remote-copy`),
+  with three answers - *Deliver it renamed* (recommended: the rebuild goes
+  out as `B-r1`), *Drop this job's work* (the job lets its branch go, a
+  `land.settled` event with `outcome` `dropped`), *Leave it* (the hold
+  stands until the branch changes) - and the next pass acts on the pick.
+  The hold waits on the question and nobody is asked again;
+- a patch found nowhere else on origin's own history: somebody pushed onto
+  the branch, and the hold stands as above.
+
+A hold written before this, which names no `old_copy` outcome, lapses once
+so the job is tried again and settled by these rules.
 
 A task's branch is built for its pull request, and what it holds does not
 say whose it is: a build stacked on a pull request that has since closed
@@ -1871,7 +1894,11 @@ RubyGems), and alerts **switched off** on GitHub or unreadable to the
 signed-in `gh` account (`security.disabled`, with the setting to turn on).
 When an alert behind a finding is closed on GitHub - fixed by hand, dismissed,
 or gone with the dependency - the watcher answers the finding itself
-(`security.closed`) so nothing stale waits for you.
+(`security.closed`) so nothing stale waits for you. A security job whose
+branch was never delivered is settled as overtaken (`land.settled`,
+`outcome` `overtaken`) once none of its alerts is open and a pull request
+merged after it finished: that merge closed them, and the branch has
+nothing left to deliver. One with a pull request open is left to it.
 `dependencies.security_updates off` stops the watcher; the watcher's memory
 per project is the `meta` row `dependabot:<slug>`.
 
