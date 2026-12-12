@@ -19,7 +19,10 @@
 //! hold asks the first tick it has stood longer than one planning pass
 //! (`daemon.pass_seconds`) while the owner's work is still queued after the
 //! tick's dispatch, and its question is answered the tick the hold lifts or
-//! the owner's work no longer waits behind it.
+//! the owner's work no longer waits behind it. A hold back within
+//! [`QUIET_AFTER_ANSWER`] of its kind's last answer (read from the store,
+//! so a restart keeps it) logs one line and asks nothing; still standing
+//! when the window ends, it asks once.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -30,6 +33,13 @@ use crate::util::Row;
 pub(crate) const EVENT: &str = "capacity.idle-hold";
 /// The area every hold's thread sits in.
 pub(crate) const AREA: &str = "runner";
+/// How long after a kind's question was answered (the hold lifted) the
+/// same hold standing again asks nothing new: a load that dips under the
+/// line and climbs back is one fault, said once. From 2026-12-05 to
+/// 2026-12-12 the machine holds asked 81 questions on one project, 57 of
+/// them within an hour of the last one closing, none answered by the
+/// owner. Once the window ends with the hold still standing it asks again.
+pub(crate) const QUIET_AFTER_ANSWER: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// One kind of daemon-wide hold: its coalesce kind (also its thread), the
 /// words the owner reads and how long the owner's oldest queued job must
@@ -331,6 +341,43 @@ pub(crate) fn answer(
     closed
 }
 
+/// When the daemon last answered (closed) a question of `ask_kind` on the
+/// brain project, from the store so a restarted daemon keeps the window;
+/// `None` when it never did, or when one of its questions is open now (that
+/// question still asks, so no window holds it back).
+fn last_answered(s: &hive_store::Store, brain: &Row, ask_kind: &str) -> Option<String> {
+    if brain.0.is_empty() {
+        return None;
+    }
+    let slug = brain.str("slug");
+    if !crate::hygiene::open_daemon_questions_of_kind(s, &slug, ask_kind).is_empty() {
+        return None;
+    }
+    let conn = s.conn().ok()?;
+    let row = crate::util::query_one(
+        &conn,
+        "SELECT MAX(a.date) AS at FROM posts a JOIN posts q ON q.id = a.on_post
+         WHERE a.project = ? AND a.kind = 'answer' AND a.agent LIKE '%daemon%'
+           AND q.project = a.project AND q.kind = 'question' AND q.agent LIKE '%daemon%'
+           AND json_valid(q.extra) AND json_extract(q.extra, '$.coalesce_kind') = ?",
+        &[&slug, &ask_kind],
+    )
+    .ok()??;
+    let at = row.str("at");
+    (!at.is_empty()).then_some(at)
+}
+
+/// The time the quiet window after `answered` ends, when it has not ended
+/// by `now`.
+fn quiet_until(answered: &str, now: &str) -> Option<String> {
+    let (answered, now) = (
+        crate::util::parse_iso(answered).ok()?,
+        crate::util::parse_iso(now).ok()?,
+    );
+    let until = answered + chrono::Duration::from_std(QUIET_AFTER_ANSWER).ok()?;
+    (now < until).then(|| crate::util::format_iso(until))
+}
+
 /// What one kind does this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -356,6 +403,9 @@ pub(crate) struct IdleHolds {
     /// When the owner's work was first seen queued behind each kind's hold.
     waited: BTreeMap<&'static str, Instant>,
     asked: BTreeMap<&'static str, bool>,
+    /// Kinds whose standing hold was logged as quiet (answered less than
+    /// [`QUIET_AFTER_ANSWER`] ago), so the line is said once per spell.
+    quiet: BTreeMap<&'static str, String>,
 }
 
 impl IdleHolds {
@@ -422,17 +472,39 @@ impl IdleHolds {
                 }
             };
             let was = self.asked.get(kind.ask_kind).copied();
+            if state == State::Clear {
+                self.quiet.remove(kind.ask_kind);
+            }
             match state {
                 State::Holding if was != Some(true) => {
                     let hold = hold.expect("a holding kind has its hold");
-                    let post = ask_hold(s, brain, kind, &hold.reason, owner, now, actor);
-                    lines.push(format!(
-                        "{} holds the owner's work: {} owner job(s) queued, {} the longest for {}; {}{}",
+                    let held = format!(
+                        "{} holds the owner's work: {} owner job(s) queued, {} the longest for {}; {}",
                         kind.label,
                         owner.queued,
                         owner.oldest,
                         hive_cli::format_duration(Duration::from_secs(owner.seconds.max(0) as u64)),
                         hold.reason,
+                    );
+                    // Answered a moment ago: the same hold back is the same
+                    // fault, said once already. Asked again only if it still
+                    // stands when the window ends.
+                    let quiet = last_answered(s, brain, kind.ask_kind)
+                        .and_then(|answered| quiet_until(&answered, now));
+                    if let Some(until) = quiet {
+                        if self.quiet.get(kind.ask_kind) != Some(&until) {
+                            lines.push(format!(
+                                "{held} (its question was answered less than {} ago; asked again at {until} if it still stands)",
+                                crate::util::format_minutes((QUIET_AFTER_ANSWER.as_secs() / 60) as i64)
+                            ));
+                            self.quiet.insert(kind.ask_kind, until);
+                        }
+                        continue;
+                    }
+                    self.quiet.remove(kind.ask_kind);
+                    let post = ask_hold(s, brain, kind, &hold.reason, owner, now, actor);
+                    lines.push(format!(
+                        "{held}{}",
                         if post.0.is_empty() {
                             String::new()
                         } else {
@@ -688,6 +760,106 @@ mod tests {
             t1 + pass,
         );
         assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
+    fn a_hold_back_inside_the_quiet_window_asks_nothing_and_asks_once_after_it() {
+        // 81 flapping hold questions in 7 days: the load dipped under the
+        // line, the question closed itself, and the next tick asked again.
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        let b = brain(&s);
+        let t0_iso = crate::test_helpers::TEST_NOW;
+        let pass = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let gov = governor(critical(), 1, 0);
+        let load = [Hold::new(
+            &LOAD,
+            "machine saturated: load 60.0 on 12 CPUs is over the line 24",
+        )];
+        let mut holds = IdleHolds::default();
+        let tend = |holds: &mut IdleHolds, held: &[Hold], iso: &str, at: Instant| {
+            holds.tend(
+                &s,
+                &b,
+                held,
+                &gov,
+                &waiting(1, 3600),
+                pass,
+                iso,
+                "daemon",
+                at,
+            )
+        };
+        let asked = |s: &hive_store::Store| {
+            crate::test_helpers::count(
+                s,
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND thread = 'idle-load'",
+                &[],
+            )
+        };
+        // The first ask keeps its bounds: one pass with the owner's work
+        // behind the hold, then one question.
+        assert!(tend(&mut holds, &load, t0_iso, t0).is_empty());
+        let lines = tend(
+            &mut holds,
+            &load,
+            &crate::util::plus_minutes(t0_iso, 1),
+            t0 + pass,
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(open(&s, &LOAD).len(), 1);
+        // The load dips under the line: answered.
+        let lifted = crate::util::plus_minutes(t0_iso, 5);
+        let lines = tend(&mut holds, &[], &lifted, t0 + pass * 5);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(open(&s, &LOAD).is_empty());
+        // Ten minutes later it stands again, the owner's work queued past
+        // every bound, for many passes: one quiet line, no question.
+        let mut quiet = Vec::new();
+        for i in 0..10u32 {
+            quiet.extend(tend(
+                &mut holds,
+                &load,
+                &crate::util::plus_minutes(&lifted, 10 + i),
+                t0 + pass * (15 + i),
+            ));
+        }
+        assert!(open(&s, &LOAD).is_empty(), "{quiet:?}");
+        assert_eq!(asked(&s), 1);
+        assert_eq!(quiet.len(), 1, "{quiet:?}");
+        assert!(
+            quiet[0].contains("its question was answered less than 2h")
+                && quiet[0].contains("asked again at 2026-09-06T12:05:00Z"),
+            "{quiet:?}"
+        );
+        // A restarted daemon reads the window from the store.
+        let mut restarted = IdleHolds::default();
+        for i in 0..3u32 {
+            tend(
+                &mut restarted,
+                &load,
+                &crate::util::plus_minutes(&lifted, 30 + i),
+                t0 + pass * (40 + i),
+            );
+        }
+        assert!(open(&s, &LOAD).is_empty());
+        assert_eq!(asked(&s), 1);
+        // The window ends with the hold still standing: asked once.
+        let mut lines = Vec::new();
+        for i in 0..3u32 {
+            lines.extend(tend(
+                &mut holds,
+                &load,
+                &crate::util::plus_minutes(&lifted, 120 + i),
+                t0 + pass * (130 + i),
+            ));
+        }
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("(asked the owner: "), "{lines:?}");
+        assert_eq!(open(&s, &LOAD).len(), 1);
+        assert_eq!(asked(&s), 2);
     }
 
     /// A run in flight of job `job`, as the runs table holds it.
