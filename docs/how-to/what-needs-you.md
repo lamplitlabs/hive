@@ -238,8 +238,9 @@ What stays yours whatever the setting says:
 **Here or away** (`owner.presence`) changes only what Hive does without
 asking. To mark yourself away, open **Settings**, **General**, and under
 **You** set **Here or away** to **I'm away: Hive adds tools and skills on
-its own**, press **Save** and confirm; the **Here** switch in the sidebar
-does the same. In a terminal:
+its own**, press **Save** and confirm; the **Here** switch at the foot of the
+sidebar (on a phone, under **More**) does the same in one press. In a
+terminal:
 
 ```bash
 hive settings set owner.presence away      # present when you are back

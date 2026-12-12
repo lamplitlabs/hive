@@ -38,8 +38,10 @@ The sidebar on the left is the same on every page.
   of Hive that plans jobs and starts agents; in a terminal it is
   `hive daemon`) or the model provider needs a sign-in, a line there says
   so and links to the fix.
-- Your own row is at the bottom: your name and **Settings**. Whether you are
-  away and the theme are in **Settings → General**.
+- Your own row is at the bottom: your name, the **Here** / **Away** switch
+  and **Settings**. The switch marks you away, or back, in one press; the
+  same choice is **Here or away** in **Settings → General**, where the theme
+  is too. ([What Away changes](what-needs-you.md#6-know-what-happens-while-you-do-not-answer).)
 
 The top bar has **Ask** (⌘J, or Ctrl-J), the bell for notifications, and
 the list of keyboard shortcuts (press `?`).
