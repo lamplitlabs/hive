@@ -187,6 +187,9 @@ const LABELS: Record<string, string> = {
   "hygiene.cargo_target_hours": "Remove old Cargo caches after (hours)",
   "daemon.min_free_mb": "Free disk to keep (MB)",
   "daemon.swap_warn_mb": "Warn about swap over (MB)",
+  "doctor.after_minutes": "Look into a queue standing still after (minutes)",
+  "doctor.session_after_minutes": "Open a doctor session after another (minutes)",
+  "doctor.per_day": "Doctor sessions a day",
   "daemon.setup_mb": "Disk each run needs to set up (MB)",
   "daemon.nice": "Runner priority, nice level (0 = leave as started)",
   "daemon.build_jobs": "Compile jobs per build (0 = half the cores)",
@@ -258,7 +261,7 @@ const LABELS: Record<string, string> = {
   "work.learn": "Keep what Work sessions learn",
 };
 
-const PREFIX = /^(compute\.(azure|aws|gcp|multipass)|compute|evolve|daemon|lead|owner|landing|push|git\.github_app|git|harness|provider|lane|baseline|board|inbox|plan|schedule|heartbeat|records|verify|dependencies|pipeline|review|voice)\./;
+const PREFIX = /^(compute\.(azure|aws|gcp|multipass)|compute|evolve|daemon|doctor|lead|owner|landing|push|git\.github_app|git|harness|provider|lane|baseline|board|inbox|plan|schedule|heartbeat|records|verify|dependencies|pipeline|review|voice)\./;
 
 const HELP: Record<string, string> = {
   stop: "Pause all agent work on this machine until you turn it back on.",
@@ -385,6 +388,9 @@ const HELP: Record<string, string> = {
   "daemon.sweep_keep_days": "How long logs and saved work of finished runs are kept.",
   "daemon.min_free_mb": "Disk space a machine must keep free. Below this, no new run starts there.",
   "daemon.swap_warn_mb": "When the system's swap files on the work disk grow past this, Hive tells you once, before the disk runs short, which program holds the memory. 0 turns the warning off.",
+  "doctor.after_minutes": "When jobs wait this long and nothing starts or finishes - with no stop, daily cap or restart in force - Hive runs its own checks (disk, swap, load, machines, holds, repeated failures, branches), writes what it found on the board and frees what is its own. 0 turns this off.",
+  "doctor.session_after_minutes": "If the queue still stands this long after those checks, Hive opens one session that looks further. It asks you, yes or no, before touching anything outside Hive: a project's checkout, another program, a rented machine.",
+  "doctor.per_day": "How many such sessions Hive may open in one day. Only one is open at a time, and none opens while the last waits on you. 0 opens none.",
   "daemon.transcript_keep_days": "How long the step-by-step record of a finished run is kept. The run itself stays listed.",
   "daemon.artifact_keep_days": "How long the files a worker left for you beside a job - screenshots, reports - stay after the job finishes. The job itself stays listed.",
   "daemon.sweep_runners": "Which agent programs on this machine (Copilot CLI, Claude Code, Codex, Gemini CLI) Hive cleans old sessions up for, by id and comma-separated; all for every one it finds, none to decline. Their settings, index and credentials are never touched.",
