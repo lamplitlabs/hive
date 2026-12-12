@@ -209,6 +209,114 @@ fn top_linux() -> Option<(String, u64)> {
     best
 }
 
+/// One program and the memory it holds, by its footprint, for the
+/// `capacity.swap` record (`swapwatch`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Program {
+    pub name: String,
+    pub pid: i64,
+    pub bytes: u64,
+}
+
+/// The `n` programs holding the most memory, largest first; empty when it
+/// cannot be read. In a test, what the thread pinned (`pin_programs`), or
+/// none.
+pub(crate) fn largest(n: usize) -> Vec<Program> {
+    #[cfg(test)]
+    {
+        PROGRAMS_PIN.with(|pin| pin.borrow().iter().take(n).cloned().collect())
+    }
+    #[cfg(not(test))]
+    {
+        largest_machine(n)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROGRAMS_PIN: std::cell::RefCell<Vec<Program>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Pins what `largest` reports on this thread until the guard drops.
+#[cfg(test)]
+pub(crate) fn pin_programs(programs: Vec<Program>) -> ProgramsPin {
+    ProgramsPin(PROGRAMS_PIN.with(|pin| pin.replace(programs)))
+}
+
+#[cfg(test)]
+#[must_use = "the pin holds only while its guard lives"]
+pub(crate) struct ProgramsPin(Vec<Program>);
+
+#[cfg(test)]
+impl Drop for ProgramsPin {
+    fn drop(&mut self) {
+        let was = std::mem::take(&mut self.0);
+        PROGRAMS_PIN.with(|pin| *pin.borrow_mut() = was);
+    }
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn largest_machine(n: usize) -> Vec<Program> {
+    let count = n.max(1).to_string();
+    output(
+        "top",
+        &[
+            "-l",
+            "1",
+            "-o",
+            "mem",
+            "-n",
+            &count,
+            "-stats",
+            "pid,mem,command",
+        ],
+    )
+    .map(|t| parse_top_rows(&t, n))
+    .unwrap_or_default()
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn largest_machine(n: usize) -> Vec<Program> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut all: Vec<Program> = entries
+        .flatten()
+        .filter_map(|e| {
+            let pid: i64 = e.file_name().to_string_lossy().parse().ok()?;
+            let text = std::fs::read_to_string(e.path().join("status")).ok()?;
+            let (name, bytes) = parse_proc_status(&text)?;
+            Some(Program { name, pid, bytes })
+        })
+        .collect();
+    all.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    all.truncate(n);
+    all
+}
+
+#[cfg(all(not(test), not(any(target_os = "macos", target_os = "linux"))))]
+fn largest_machine(_n: usize) -> Vec<Program> {
+    Vec::new()
+}
+
+/// The first `n` rows of `top -l 1 -o mem -n N -stats pid,mem,command`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_top_rows(text: &str, n: usize) -> Vec<Program> {
+    text.lines()
+        .skip_while(|l| !l.trim_start().starts_with("PID"))
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|row| {
+            let mut fields = row.split_whitespace();
+            let pid = fields.next()?.parse::<i64>().ok()?;
+            let bytes = parse_size(fields.next()?)?;
+            let name = fields.collect::<Vec<_>>().join(" ");
+            (!name.is_empty()).then_some(Program { name, pid, bytes })
+        })
+        .take(n)
+        .collect()
+}
+
 /// A size as `sysctl` and `top` write it: `41774.00M`, `43G`, `512K`,
 /// `1234B` or a bare number of bytes; a trailing `+` or `-` (top's trend)
 /// is dropped.
@@ -363,6 +471,28 @@ mod tests {
         let top = "PID    MEM   COMMAND\n93005  659M  Microsoft Edge H\n";
         assert_eq!(parse_top(top), Some(("Microsoft Edge H".into(), 659 << 20)));
         assert_eq!(parse_top("no table"), None);
+        let top = "PID    MEM   COMMAND\n361    43G+  fseventsd\n93005  659M  Microsoft Edge H\n88  12M-  launchd\n7  1M  kernel_task\n";
+        assert_eq!(
+            parse_top_rows(top, 3),
+            vec![
+                Program {
+                    name: "fseventsd".into(),
+                    pid: 361,
+                    bytes: 43 << 30
+                },
+                Program {
+                    name: "Microsoft Edge H".into(),
+                    pid: 93005,
+                    bytes: 659 << 20
+                },
+                Program {
+                    name: "launchd".into(),
+                    pid: 88,
+                    bytes: 12 << 20
+                },
+            ]
+        );
+        assert!(parse_top_rows("no table", 3).is_empty());
         let swaps = "Filename\tType\tSize\tUsed\tPriority\n/swapfile file 4194300 1048576 -2\n/dev/sda2 partition 999 10 -3\n";
         assert_eq!(
             parse_proc_swaps(swaps),
