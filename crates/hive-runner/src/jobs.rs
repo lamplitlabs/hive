@@ -183,9 +183,17 @@ pub(crate) fn try_job_row(q: &Querier, id: String) -> Result<Row> {
     one_dyn(q, "SELECT * FROM jobs WHERE id = ?", &[&id])
 }
 
-/// [`try_job_row`] for the callers that read a job as a plain row.
+/// [`try_job_row`] for the callers that read a job as a plain row. A store
+/// that cannot answer (busy, locked) reads as an empty row, as a job that is
+/// not there does, and the store's words go to the log: those callers
+/// already cope with a missing job, and a panic here ended the runner
+/// thread that asked.
 pub(crate) fn job_row(q: &Querier, id: String) -> Row {
-    try_job_row(q, id).unwrap()
+    let shown = id.clone();
+    try_job_row(q, id).unwrap_or_else(|err| {
+        eprintln!("hive: could not read job {shown}: {err:#}");
+        Row::new()
+    })
 }
 
 /// A project's share of the fleet's slots (capacity.rs): the fleet total
@@ -1315,6 +1323,7 @@ mod tests {
         let err = super::one_dyn(&conn, "SELECT * FROM jobs WHERE id = ?", &[&"x"]).unwrap_err();
         assert!(err.to_string().contains("no such table"), "{err}");
         assert!(super::try_job_row(&conn, "x".into()).is_err());
+        assert!(super::job_row(&conn, "x".into()).0.is_empty());
         conn.execute_batch("CREATE TABLE jobs (id TEXT, created_at TEXT)")
             .unwrap();
         assert!(super::try_job_row(&conn, "x".into()).unwrap().0.is_empty());
