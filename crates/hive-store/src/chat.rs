@@ -66,6 +66,12 @@ pub struct Conversation {
     /// Empty for a session in no project and for every `code` one.
     #[serde(default)]
     pub work_project: String,
+    /// The task that is this session's work (`TASK-012`), kept by the store
+    /// itself ([`Store::session_task_sync`]): the Tasks page lists it and it
+    /// follows the session. Empty for a session that has none - one in no
+    /// project, a `work` one, a sub-session.
+    #[serde(default)]
+    pub task_id: String,
 }
 
 /// The kinds of work a conversation can be; the first is the default.
@@ -108,7 +114,7 @@ pub struct ConversationMessage {
     pub extra: Value,
 }
 
-const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown, mode, folder, work_project";
+const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown, mode, folder, work_project, task_id";
 const MESSAGE_COLS: &str = "conversation_id, n, at, role, content, extra";
 /// When a conversation last moved: its newest message, else its last change.
 const CHAT_MOVED: &str = "COALESCE(NULLIF(last_at, ''), updated_at)";
@@ -151,6 +157,7 @@ fn scan_chat(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         mode: r.get(21)?,
         folder: r.get(22)?,
         work_project: r.get(23)?,
+        task_id: r.get(24)?,
     })
 }
 
@@ -276,7 +283,9 @@ impl Store {
         let now = self.now();
         let tx = self.begin()?;
         tx.execute(
-            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            // A session starts with no task: the store files one at its
+            // first message (`session_task_sync`), whatever the caller named.
+            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')"),
             params![
                 c.id,
                 c.title,
@@ -598,7 +607,10 @@ impl Store {
                 CHAT_STATUSES.join(", ")
             )));
         }
-        self.chat_update(id, "status = ?1, note = ?2", params![status, note])
+        self.chat_update(id, "status = ?1, note = ?2", params![status, note])?;
+        // The session's task follows it: asked, working again, finished.
+        self.session_task_follow(id);
+        Ok(())
     }
 
     /// Records the harness session the conversation now runs in.
@@ -628,7 +640,11 @@ impl Store {
             id,
             "project = ?1, cwd = ?2, branch = ?3",
             params![project, cwd, branch],
-        )
+        )?;
+        // A session that got its project now has a place for its task, and
+        // one that changed project takes its task along.
+        self.session_task_follow(id);
+        Ok(())
     }
 
     pub fn chat_set_auto_approve(&self, id: &str, on: bool) -> Result<()> {
@@ -645,7 +661,9 @@ impl Store {
     /// The owner names the conversation: the title is kept as written and
     /// marked theirs, so [`Store::chat_retitle`] no longer touches it.
     pub fn chat_set_title(&self, id: &str, title: &str) -> Result<()> {
-        self.chat_update(id, "title = ?1, title_owner = 1", params![title.trim()])
+        self.chat_update(id, "title = ?1, title_owner = 1", params![title.trim()])?;
+        self.session_task_follow(id);
+        Ok(())
     }
 
     /// The agent renames the conversation after what it has become, unless
@@ -662,6 +680,10 @@ impl Store {
              WHERE id = ?3 AND title_owner = 0 AND title <> ?1",
             params![title, now, id],
         )?;
+        drop(conn);
+        if changed > 0 {
+            self.session_task_follow(id);
+        }
         Ok(changed > 0)
     }
 
@@ -740,6 +762,11 @@ impl Store {
             return Err(input_err(format!("conversation {id:?} does not exist")));
         }
         tx.commit()?;
+        // The owner's first words are the brief of the session's task, so the
+        // task is filed once they are here; their later words move it.
+        if role == "user" {
+            self.session_task_touch(id);
+        }
         Ok(ConversationMessage {
             conversation_id: id.to_string(),
             n,
@@ -798,6 +825,9 @@ impl Store {
 
     /// Removes a conversation and its messages.
     pub fn chat_delete(&self, id: &str) -> Result<()> {
+        // Its task is not removed (tasks never are): one still open ends
+        // cancelled, like an archived session's.
+        self.session_task_end(id);
         let tx = self.begin()?;
         tx.execute(
             "DELETE FROM conversation_messages WHERE conversation_id = ?",
@@ -1249,7 +1279,7 @@ mod tests {
             .expect("message");
         // Give the table the shape a store made before `closed` has: no
         // `closed` in the CHECK, no `reasoning`, `parent`, `title_owner`,
-        // `lockdown`, `mode`, `folder` or `work_project` column.
+        // `lockdown`, `mode`, `folder`, `work_project` or `task_id` column.
         let narrow = crate::chat_ddl::CHAT_DDL[0]
             .replace("'closed',", "")
             .replace(
@@ -1257,7 +1287,7 @@ mod tests {
                 "",
             )
             .replace(
-                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree\n  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files\n  folder TEXT NOT NULL DEFAULT '',     -- work: the folder the owner picked; '' = a folder of the session's own\n  work_project TEXT NOT NULL DEFAULT '' -- work: the Work project (work_projects.id) the session belongs to; '' = none\n",
+                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree\n  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files\n  folder TEXT NOT NULL DEFAULT '',     -- work: the folder the owner picked; '' = a folder of the session's own\n  work_project TEXT NOT NULL DEFAULT '', -- work: the Work project (work_projects.id) the session belongs to; '' = none\n  task_id TEXT NOT NULL DEFAULT ''     -- the task that is this session's work (tasks.origin = session:<id>); '' = none\n",
                 "  note TEXT NOT NULL DEFAULT ''\n",
             )
             .replacen(
@@ -1272,6 +1302,7 @@ mod tests {
         assert!(!narrow.contains(" mode TEXT"), "{narrow}");
         assert!(!narrow.contains(" folder TEXT"), "{narrow}");
         assert!(!narrow.contains("work_project"), "{narrow}");
+        assert!(!narrow.contains("task_id"), "{narrow}");
         {
             let conn = s.conn().unwrap();
             conn.pragma_update(None, "foreign_keys", 0).unwrap();
@@ -1303,6 +1334,7 @@ mod tests {
             assert!(crate::store::has_column(&conn, "conversations", "mode").unwrap());
             assert!(crate::store::has_column(&conn, "conversations", "folder").unwrap());
             assert!(crate::store::has_column(&conn, "conversations", "work_project").unwrap());
+            assert!(crate::store::has_column(&conn, "conversations", "task_id").unwrap());
             assert!(crate::store::table_present(&conn, "work_projects").unwrap());
             assert!(!crate::store::table_present(&conn, "conversations_widened").unwrap());
             let fk: i64 = conn

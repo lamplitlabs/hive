@@ -251,8 +251,13 @@ fn session_facts(s: &hive_store::Store, id: &str) -> Result<Facts> {
             untitled(&title)
         ));
     }
-    let mut tasks =
-        conn.prepare("SELECT id, title, status FROM tasks WHERE created_by = ?1 ORDER BY id")?;
+    // The tasks its agent filed for the fleet. A session's own task (its
+    // work seen from the board, `session:<id>`) is not one it filed: a
+    // session another one started would else be listed here as a task.
+    let mut tasks = conn.prepare(&format!(
+        "SELECT id, title, status FROM tasks WHERE created_by = ?1 AND {} ORDER BY id",
+        hive_store::not_session_task("origin")
+    ))?;
     for task in tasks.query_map([id], |r| {
         Ok((
             r.get::<_, String>(0)?,

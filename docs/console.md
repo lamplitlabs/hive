@@ -593,6 +593,40 @@ tracker's filter. `GET /api/v1/tasks` and `/api/v1/tasks/{id}` carry it as
 `external` (`key`, `url`, `kind`, `kind_title`, `tracker_id`,
 `tracker_name`, `state` and the issue's own `status`).
 
+The issue trackers themselves sit on the Tasks page too, as one row above
+the filters: **Issue trackers**, then a chip per tracker with its mark, its
+name and where it stands - *3 open* (the tasks it filed that are still
+open), *Paused*, *Could not read* or *Not read yet* - and **Connect a
+tracker**, which opens the same form as **Add tracker** on Connections. A
+chip opens the tracker beside the board (`/tasks/?tracker=TRK-001`): its
+issues and the tasks they became, **Sync now**, **Pause** and **Edit**.
+With a project picked the row shows that project's trackers; with none
+connected it says what a tracker does and offers the button.
+
+**Every session is a task.** A session you start in a project has a task
+of its own, so the Tasks page lists what you asked for in a session beside
+what you gave the project's team. Its title is the session's, its brief
+your first message, and it follows the session: **In progress** while the
+session works or stands open, **Asked you** while it waits for your answer,
+**Done** once it is finished (and in progress again when you write in it
+once more), cancelled when you archive it unfinished. Its card carries
+**Session** where an imported task carries its issue, says what the session
+is doing instead of counting steps (it has none: the session is the work),
+and opens the session, not a task thread. Nobody but the session moves it:
+the project's lead never plans, holds or closes it, **Edit**, **Cancel**
+and **Finish** are not offered on it, and `POST /api/v1/tasks/{id}/amend`,
+`/cancel` and `/status` answer 409 with where to go (*Open the session and
+write, finish or archive it there*). A session in no project, a Work
+session and a sub-session have none: a task belongs to a project, and a
+sub-session is a step of its parent's work. Sessions of an older store get
+their task when the hub next starts (the ones still open) or when you take
+them up again; finished ones are left as they were. The Sessions page lists
+such a session once, as the session. `GET /api/v1/tasks` carries `origin`
+on every task (`""` yours, `chat:<session>` filed by a session's agent,
+`job:<job>`, `suggestion:<id>`, `tracker:<id>:<key>`, `session:<session>`
+the session's own) and, on a session's task, `session` (`id` and the
+session's `status` now); a session's JSON names its task as `task_id`.
+
 Your work leases before the fleet's own: a lead run, an answer, or a job
 planned from a task (`task:TASK-NNN`, or `task:TASK-NNN:<label>` when one task
 needs several jobs) goes to the next free worker ahead of improve jobs and
@@ -1729,6 +1763,8 @@ request links, the checks named in the job's `report.json`, and every file
 in the job's artifacts folder - **Open the report** opens `report.html`
 when the job wrote one. The project picker narrows the list to one project,
 and the search box matches task words, job ids, agents and release tags.
+A session's own task (see [Tasks](#tasks)) is not listed: it has no jobs,
+and what the session did is on the session's own work report.
 
 The page reads `GET /api/v1/reports[?project=SLUG][&limit=N]` (newest first,
 50 by default, at most 200): each done task with its jobs, and for each job

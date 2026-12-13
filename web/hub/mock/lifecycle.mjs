@@ -79,9 +79,13 @@ export function taskLifecycle(detail) {
   const rework = !!pr && (pr.changes_asked || (!!pr.opened_at && jobs.some((j) => j.created_at > pr.opened_at && (!pr.merged_at || j.created_at < pr.merged_at))));
   const ids = (js) => js.map((j) => j.id).join(", ");
 
+  const session = String(t.origin ?? "").startsWith("session:") ? t.origin.slice("session:".length) : "";
+
   let phase, waits, note;
   if (pr && (pr.last === "land.merged" || pr.state === "merged")) [phase, waits, note] = ["done", "nobody", `pull request #${pr.number} merged`];
   else if (t.status === "done") [phase, waits, note] = ["done", "nobody", "closed"];
+  // A session's own task has no lead and no job: the session is the work.
+  else if (session) [phase, waits, note] = ["build", "agent", "session " + session + " works on it"];
   else if (active.length) {
     const building = active.filter((j) => j.status !== "done");
     const at = building.find((j) => j.status === "leased" || j.status === "running");
@@ -114,7 +118,7 @@ export function taskLifecycle(detail) {
   const prNow = !pr ? "" : pr.last === "land.pr" ? pr.state : pr.last === "land.pr-held" && delivering ? pr.hold : "";
   if (phase !== "done" && (t.status === "review" || OWNER_STATES.has(prNow))) {
     waits = "owner";
-    if (t.status === "review") note = "the lead asked the owner";
+    if (t.status === "review") note = session ? "the session asked the owner" : "the lead asked the owner";
     else if (prNow !== "held_for_owner") note = `pull request #${pr.number} waits for the owner`;
     else note = "the pull request could not be opened; the owner decides" + (pr.note ? ": " + pr.note : "");
   }

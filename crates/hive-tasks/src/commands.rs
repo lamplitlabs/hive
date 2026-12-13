@@ -468,6 +468,13 @@ fn print_task(c: &mut Context, t: &Task) -> Result<()> {
     if !t.origin.is_empty() {
         printf(c, format_args!("  origin {}\n", t.origin))?;
     }
+    if let Some(session) = session_task(t) {
+        // No lead and no jobs to print: the session is the work.
+        printf(
+            c,
+            format_args!("  the work of a session; it follows it (hive session show {session})\n"),
+        )?;
+    }
     if !t.lead.is_empty() || !t.job_id.is_empty() {
         printf(c, format_args!("  lead {}  job {}\n", t.lead, t.job_id))?;
     }
@@ -1401,7 +1408,13 @@ pub fn run_task(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                         t.project.clone(),
                         t.status.clone(),
                         t.priority.to_string(),
-                        t.lead.clone(),
+                        // A session's own task has no lead: the column
+                        // says whose work it is instead of standing empty.
+                        if session_task(t).is_some() {
+                            "session".to_string()
+                        } else {
+                            t.lead.clone()
+                        },
                         t.updated_at.clone(),
                         t.title.clone(),
                     ]

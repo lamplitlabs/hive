@@ -186,9 +186,11 @@ pub fn suggest(
             ),
         ));
     }
+    // A session's own task is whatever the owner said first in it: its
+    // title names no slice of the team's work.
     let task: Option<String> = tx
         .query_row(
-            "SELECT id FROM tasks WHERE project = ? AND lower(title) = lower(?) AND status NOT IN ('done', 'cancelled') LIMIT 1",
+            &format!("SELECT id FROM tasks WHERE project = ? AND lower(title) = lower(?) AND status NOT IN ('done', 'cancelled') AND {} LIMIT 1", hive_store::not_session_task("origin")),
             params![project, title],
             |r| r.get(0),
         )

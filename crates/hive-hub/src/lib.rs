@@ -89,6 +89,7 @@ pub mod running;
 pub mod secrets_api;
 pub mod server;
 pub mod service;
+pub(crate) mod session_tasks;
 pub mod store_views;
 pub mod suggestions_api;
 pub mod task_list;

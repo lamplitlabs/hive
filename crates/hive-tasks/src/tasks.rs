@@ -29,6 +29,8 @@ pub struct Task {
     /// Where the task came from when an agent's work filed it: `chat:<id>`
     /// for a hub conversation, `job:<id>` for a job's run, `suggestion:<id>`
     /// for an accepted suggestion. Empty when the owner filed it by hand.
+    /// `session:<id>` is not a task somebody filed: it is that session's
+    /// own work, kept by the store ([`hive_store::Store::session_task_sync`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub origin: String,
 }
@@ -201,6 +203,29 @@ pub fn tracker_origin(origin: &str) -> Option<(&str, &str)> {
     (!id.is_empty() && !key.is_empty()).then_some((id, key))
 }
 
+/// The session a task is the work of, when it is one (`session:<id>`): the
+/// store keeps such a task in step with its session, it has no lead and no
+/// job, and nobody but the session moves it.
+pub fn session_task(t: &Task) -> Option<&str> {
+    hive_store::origin_session(&t.origin)
+}
+
+/// Refuses a write on a session's task: its title, its status and its end
+/// are the session's, and a word written on its thread would reach nobody.
+pub(crate) fn not_a_sessions(t: &Task, what: &str) -> Result<()> {
+    let Some(session) = session_task(t) else {
+        return Ok(());
+    };
+    Err(input(
+        2,
+        format!("{} is the work of session {session}; {what}", t.id),
+        "a session's task follows its session: in progress while the session is open, done when it is finished, cancelled when it is archived unfinished",
+        format!(
+            "write in the session, finish it or archive it there (the console's Sessions page, or hive session wake --id {session} '...')"
+        ),
+    ))
+}
+
 /// Files a task the owner's way: `hive task new` and the hub's form come
 /// here, with no origin to record. The guard rails of [`file`] still hold
 /// for an agent author.
@@ -276,9 +301,11 @@ pub fn file(
     // told apart by the issue each one names, not by the rails for an agent
     // that files in a loop.
     if agent && !matches!(origin, Origin::Tracker { .. }) {
+        // A session's own task is not a filed one: its title is whatever
+        // the owner said first, and it is no lead's sitting.
         let same: Option<String> = tx
             .query_row(
-                "SELECT id FROM tasks WHERE project = ? AND lower(title) = lower(?) AND status NOT IN ('done', 'cancelled') LIMIT 1",
+                &format!("SELECT id FROM tasks WHERE project = ? AND lower(title) = lower(?) AND status NOT IN ('done', 'cancelled') AND {} LIMIT 1", hive_store::not_session_task("origin")),
                 params![project, title],
                 |r| r.get(0),
             )
@@ -294,7 +321,7 @@ pub fn file(
             ));
         }
         let open: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM tasks WHERE project = ? AND created_by = ? AND status NOT IN ('done', 'cancelled')",
+            &format!("SELECT COUNT(*) FROM tasks WHERE project = ? AND created_by = ? AND status NOT IN ('done', 'cancelled') AND {}", hive_store::not_session_task("origin")),
             params![project, author],
             |r| r.get(0),
         )?;
@@ -427,6 +454,7 @@ pub fn amend(
         ));
     }
     let (cur, revs) = get(s, id)?;
+    not_a_sessions(&cur, "it is not amended")?;
     if terminal(&cur.status) {
         return Err(input(
             2,
@@ -509,6 +537,7 @@ pub fn cancel(s: &hive_store::Store, id: &str, reason: &str, actor: &str) -> Res
         ));
     }
     let (cur, _) = get(s, id)?;
+    not_a_sessions(&cur, "it is not cancelled from here")?;
     if terminal(&cur.status) {
         return Err(input(
             2,
@@ -583,6 +612,7 @@ pub fn set_status(s: &hive_store::Store, id: &str, status: &str, actor: &str) ->
         return cancel(s, id, "", actor);
     }
     let (cur, _) = get(s, id)?;
+    not_a_sessions(&cur, "its status is not set by hand")?;
     let from = status_index(&cur.status);
     if terminal(&cur.status) {
         return Err(input(
@@ -640,6 +670,7 @@ pub fn reopen(s: &hive_store::Store, id: &str, why: &str, actor: &str) -> Result
         ));
     }
     let (cur, _) = get(s, id)?;
+    not_a_sessions(&cur, "it has no plan to reopen")?;
     if cur.status != "planned" {
         return Err(input(
             2,
@@ -674,6 +705,7 @@ pub fn set_lead(
     actor: &str,
 ) -> Result<Task> {
     let (cur, _) = get(s, id)?;
+    not_a_sessions(&cur, "it has no lead")?;
     let now = s.now();
     let tx = s.begin()?;
     tx.execute("UPDATE tasks SET lead = ?, job_id = CASE WHEN ? = '' THEN job_id ELSE ? END, updated_at = ? WHERE id = ?", params![lead, job_id, job_id, now, id])?;

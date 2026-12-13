@@ -10,6 +10,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { DataTable } from "@/components/hive/data-table";
 import { PageHeader } from "@/components/hive/page-header";
+import { SidePanel, useOpenItem } from "@/components/hive/side-panel";
+import { TrackerDetails, TrackerPanelLead, useOpenTracker } from "@/components/connections/trackers";
+import { TrackerStrip } from "@/components/tasks/tracker-strip";
 import { EmptyState, ErrorNotice, SkeletonPage, SkeletonRows } from "@/components/hive/panel";
 import { SectionHeading } from "@/components/hive/section-heading";
 import { useViewMode } from "@/components/hive/view-toggle";
@@ -18,8 +21,8 @@ import { FinishedTail, useFinishedTasks, type Finished } from "@/components/task
 import { TaskCard } from "@/components/tasks/task-card";
 import { NewTaskDialog } from "@/components/tasks/task-dialogs";
 import { TASK_COLUMNS } from "@/components/tasks/task-columns";
-import { closedWord, COLUMN_LABEL, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, TASK_COLUMNS_ORDER, wantsNewTask, type TaskColumn } from "@/components/tasks/tasks-state";
-import { projectLabel, registeredProjects, taskProgress, TASK_STATUSES, tasksPath, type Org, type Task, type TasksPayload } from "@/lib/api";
+import { closedWord, COLUMN_LABEL, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, TASK_COLUMNS_ORDER, taskHref, wantsNewTask, workedOn, type TaskColumn } from "@/components/tasks/tasks-state";
+import { projectLabel, registeredProjects, TASK_STATUSES, tasksPath, type Org, type Task, type TasksPayload } from "@/lib/api";
 import { andList, plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
 import { statusWord } from "@/lib/words";
@@ -80,7 +83,7 @@ function summary(active: Task[], any: boolean): string {
   if (!any) return "";
   if (!active.length) return "No open task right now. Everything you gave the agents is done or cancelled.";
   const review = active.filter((t) => t.status === "review").length;
-  const working = active.filter((t) => taskProgress(t).working.length > 0).length;
+  const working = active.filter(workedOn).length;
   const bits = [review ? (review === 1 ? "1 waits for your decision" : review + " wait for your decision") : "", working ? (working === 1 ? "agents are working on 1 right now" : "agents are working on " + working + " right now") : ""].filter(Boolean);
   return plural(active.length, "open task") + (bits.length ? ": " + andList(bits) + "." : ".");
 }
@@ -161,7 +164,12 @@ function TasksScreen() {
   const project = sp.get("project") || "";
   const status = sp.get("status") || "active";
   // A task opens as its conversation on the Chat page; this page only lists.
-  const openTask = useCallback((id: string) => router.push(hrefs.task(id)), [router]);
+  // Opening a task means its page on the Sessions page; a session's task opens the session itself.
+  const openTask = useCallback((t: Pick<Task, "id" | "origin">) => router.push(taskHref(t)), [router]);
+  // The issue tracker open beside the page (?tracker=TRK-001), from the trackers of the page's project filter:
+  // one of another project is not open here.
+  const [trackerId, setTrackerId] = useOpenItem("tracker");
+  const openTracker = useOpenTracker(project, trackerId);
   // Older links opened the task here (`?task=`): send them on.
   const stale = sp.get("task");
   useEffect(() => {
@@ -251,7 +259,10 @@ function TasksScreen() {
   const line = q.data ? summary(open, any) : "The work you gave your agents";
   const projectName = project ? projects.find((p) => p.slug === project) : undefined;
   return (
-    <>
+    // The page's column, and the panel of an open issue tracker. The panel takes the side column (ui/panel.tsx):
+    // the shell moves the page over for it and keeps its padding, so the column asks for no room of its own.
+    <div className="flex min-w-0 items-start gap-0 lg:-mb-14">
+      <div className="min-w-0 flex-1 lg:pb-14">
       <PageHeader
         title="Tasks"
         subtitle={line}
@@ -261,7 +272,9 @@ function TasksScreen() {
           </Button>
         }
       />
-      <NewTaskDialog open={creating || wantsNew} onOpenChange={onCreatingChange} project={project || undefined} onCreated={(t) => openTask(t.id)} />
+      <NewTaskDialog open={creating || wantsNew} onOpenChange={onCreatingChange} project={project || undefined} onCreated={openTask} />
+      {/* The issue trackers Hive reads into this list: one quiet row; a chip opens its tracker beside the page. */}
+      <TrackerStrip project={project} openId={openTracker?.id ?? null} onOpen={setTrackerId} className="mb-4" />
       {/* On a phone the view switch shows its icons alone (the names stay for screen readers and in the tooltip) and the search shares its row, so the filters take two rows, not three. */}
       <div className="mb-5 flex min-w-0 flex-wrap items-center gap-2">
         <Tabs value={view} onValueChange={(v) => setView(v as View)} className="shrink-0">
@@ -345,16 +358,22 @@ function TasksScreen() {
         </EmptyState>
       ) : view === "list" ? (
         <div className="grid min-w-0 gap-3">
-          {rows.length ? <DataTable columns={TASK_COLUMNS(!project)} rows={rows} rowKey={(t) => t.id} onRow={(t) => openTask(t.id)} initialSort="updated" caption="Tasks" className={cn("rounded-lg", "[&_td]:py-2 [&_tr]:h-11")} /> : null}
+          {rows.length ? <DataTable columns={TASK_COLUMNS(!project)} rows={rows} rowKey={(t) => t.id} onRow={openTask} initialSort="updated" caption="Tasks" className={cn("rounded-lg", "[&_td]:py-2 [&_tr]:h-11")} /> : null}
           <FinishedTail finished={finished} what={status === "all" ? closedWord(counts) : undefined} />
         </div>
       ) : (
+        // `xl:` asks for a window wide enough for the board and the side column (globals.css): beside an open
+        // tracker or form the board shows two columns, not four.
         <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Task board">
           {TASK_COLUMNS_ORDER.map((c) => (
-            <BoardColumn key={c} column={c} tasks={board[c]} showProject={!project} onOpen={(t) => openTask(t.id)} {...(c === "done" ? done : {})} />
+            <BoardColumn key={c} column={c} tasks={board[c]} showProject={!project} onOpen={openTask} {...(c === "done" ? done : {})} />
           ))}
         </div>
       )}
-    </>
+      </div>
+      <SidePanel open={!!openTracker} onClose={() => setTrackerId(null)} width="detail" title={openTracker?.name ?? "Issue tracker"} subtitle={openTracker ? "Files tasks in " + openTracker.project : undefined} lead={<TrackerPanelLead t={openTracker} />}>
+        {openTracker ? <TrackerDetails t={openTracker} onClose={() => setTrackerId(null)} /> : null}
+      </SidePanel>
+    </div>
   );
 }

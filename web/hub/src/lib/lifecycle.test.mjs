@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PROOF_STATE_WORD, markView, phaseColumns, phaseLabel, phaseLine, phasesSummary, progressLine, proofView, shortJob, stepViews, waitsOnWord } from "./lifecycle.ts";
+import { PROOF_STATE_WORD, lifecycleSession, markView, phaseColumns, phaseLabel, phaseLine, phasesSummary, progressLine, proofView, shortJob, stepViews, waitsOnWord } from "./lifecycle.ts";
 
 // A task in Build, as GET tasks/{id}/lifecycle returns it.
 const building = {
@@ -57,6 +57,11 @@ test("markView makes every id a link where one exists", () => {
   assert.deepEqual(origin.link, { to: "chat", id: "c-42" });
   assert.equal(markView({ kind: "origin", id: "job:job-20261126T134608Z-abc123" }).text, "from job abc123");
   assert.equal(markView({ kind: "origin", id: "suggestion:SUG-007" }).text, "from SUG-007");
+  // A session's own task was not filed from the session: it is the session's work, and opens it.
+  const own = markView({ kind: "origin", id: "session:chat-20261018T100200-b9c0de" });
+  assert.equal(own.text, "a session's own work");
+  assert.deepEqual(own.link, { to: "chat", id: "chat-20261018T100200-b9c0de" });
+  assert.equal(markView({ kind: "origin", id: "session:" }).link, null);
   const pr = markView({ kind: "pr", id: "276", url: "https://github.com/o/r/pull/276" });
   assert.equal(pr.text, "PR #276");
   assert.deepEqual(pr.link, { to: "url", href: "https://github.com/o/r/pull/276" });
@@ -95,6 +100,22 @@ const project = {
     { task: "TASK-7", phase: "review", waits_on: "reviewer", note: "", rework: false },
   ],
 };
+
+test("a session's task: the mark that names the task opens the session", () => {
+  const own = {
+    ...building,
+    task: "TASK-015",
+    note: "session chat-20261018T100200-b9c0de works on it",
+    steps: building.steps.map((s) => (s.phase === "intake" ? { ...s, left: [{ kind: "task", id: "TASK-015" }, { kind: "origin", id: "session:chat-20261018T100200-b9c0de" }] } : s)),
+  };
+  assert.equal(lifecycleSession(own), "chat-20261018T100200-b9c0de");
+  const intake = stepViews(own).find((s) => s.phase === "intake");
+  assert.deepEqual(intake.marks.map((m) => m.link), [{ to: "chat", id: "chat-20261018T100200-b9c0de" }, { to: "chat", id: "chat-20261018T100200-b9c0de" }]);
+  assert.deepEqual(intake.marks.map((m) => m.text), ["TASK-015", "a session's own work"]);
+  // A task somebody filed from a conversation keeps its own page.
+  assert.equal(lifecycleSession(building), "");
+  assert.deepEqual(stepViews(building).find((s) => s.phase === "intake").marks[0].link, { to: "task", id: "TASK-141" });
+});
 
 test("phaseColumns groups the page's tasks by the hub's phases", () => {
   const cols = phaseColumns(project, tasks);

@@ -13,7 +13,10 @@ use std::time::Duration;
 
 pub(crate) type JsonMap = BTreeMap<String, Value>;
 pub(crate) static ADDITION_WRITES: Mutex<()> = Mutex::new(());
-pub(crate) const ADDITION_TASK_COLUMNS: &str = "t.id,t.project,t.title,t.status,t.priority,t.lead,t.job_id,t.created_by,t.created_at,t.updated_at,t.current_rev,rv.brief";
+/// `origin` says where a task came from (`hive_tasks::Task::origin`): the
+/// console tells a session's own task (`session:<id>`) from one somebody
+/// filed by it.
+pub(crate) const ADDITION_TASK_COLUMNS: &str = "t.id,t.project,t.title,t.status,t.priority,t.lead,t.job_id,t.created_by,t.created_at,t.updated_at,t.current_rev,rv.brief,t.origin";
 pub(crate) const ADDITION_TASK_FROM: &str =
     " FROM tasks t JOIN task_revisions rv ON rv.task_id=t.id AND rv.rev=t.current_rev";
 /// The message columns the hub returns; `choices` is stored as JSON text and
@@ -271,6 +274,8 @@ impl Handler {
         }
         // The issue a task was imported from, for those an issue tracker filed.
         self.addition_task_externals(rows)?;
+        // The session a task is the work of, for a session's own task.
+        self.addition_task_sessions(rows)?;
         Ok(())
     }
 
@@ -1022,6 +1027,17 @@ impl Handler {
                 }
             };
             write_json(w, 201, json!({"task": task}));
+            return;
+        }
+        // A session's own task follows its session: nothing here moves it.
+        if matches!(parts[2].as_str(), "amend" | "cancel" | "status")
+            && crate::session_tasks::refuse_session_task(
+                w,
+                store,
+                &parts[1],
+                crate::session_tasks::write_word(&parts[2], &payload),
+            )
+        {
             return;
         }
         if parts[2] == "status" {

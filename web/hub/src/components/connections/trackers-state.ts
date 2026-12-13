@@ -34,6 +34,19 @@ export function trackerState(t: Pick<Tracker, "status" | "last_sync_at" | "last_
   return { kind: "unread", status: "pending", label: "Not read yet" };
 }
 
+// A tracker as one chip on the Tasks page: the words after its name ("3
+// open", "Paused", "Could not read", "Not read yet"), the tone that picks the
+// chip's look (paused = a dashed edge, bad = red with an alert icon), and the
+// whole chip said aloud ("Shop board, Jira: 3 open").
+export type ChipTone = "ok" | "paused" | "bad" | "neutral";
+
+export function chipState(t: Pick<Tracker, "name" | "kind_title" | "status" | "last_sync_at" | "last_sync_ok" | "open_tasks">): { words: string; tone: ChipTone; label: string } {
+  const state = trackerState(t);
+  const tone: ChipTone = state.kind === "on" ? "ok" : state.kind === "paused" ? "paused" : state.kind === "failed" ? "bad" : "neutral";
+  const words = state.kind === "on" ? (t.open_tasks || 0) + " open" : state.label;
+  return { words, tone, label: t.name + ", " + t.kind_title + ": " + words };
+}
+
 // The last read in words: "Read 4 minutes ago: 3 open issues match; 1 filed",
 // "Could not read 2 hours ago: Jira answered 401 ...", "Not read yet." or
 // "Paused. Last read 3 days ago." `tone` picks the icon and the colour;

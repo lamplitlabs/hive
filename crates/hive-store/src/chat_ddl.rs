@@ -30,7 +30,8 @@ pub const CHAT_DDL: &[&str] = &[
   lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree
   mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files
   folder TEXT NOT NULL DEFAULT '',     -- work: the folder the owner picked; '' = a folder of the session's own
-  work_project TEXT NOT NULL DEFAULT '' -- work: the Work project (work_projects.id) the session belongs to; '' = none
+  work_project TEXT NOT NULL DEFAULT '', -- work: the Work project (work_projects.id) the session belongs to; '' = none
+  task_id TEXT NOT NULL DEFAULT ''     -- the task that is this session's work (tasks.origin = session:<id>); '' = none
 );"####,
     r####"CREATE TABLE IF NOT EXISTS conversation_messages (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -89,6 +90,11 @@ pub const CHAT_COLUMNS: &[Column] = &[
     Column {
         table: r####"conversations"####,
         name: r####"work_project"####,
+        ddl: r####"TEXT NOT NULL DEFAULT ''"####,
+    },
+    Column {
+        table: r####"conversations"####,
+        name: r####"task_id"####,
         ddl: r####"TEXT NOT NULL DEFAULT ''"####,
     },
 ];

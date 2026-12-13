@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 import { ActivityIcon, ArrowRightIcon, BarChart3Icon, ChevronRightIcon, ListChecksIcon, BellIcon, CheckCircle2Icon, FileDiffIcon, FolderGit2Icon, FolderIcon, FunnelIcon, LayoutGridIcon, ListIcon, MessageCircleQuestionIcon, MessageSquareIcon, MessagesSquareIcon, PencilIcon, RadioIcon, ScaleIcon, SearchIcon, ServerIcon, SettingsIcon, TargetIcon, VoteIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -47,7 +48,7 @@ import { TaskCards } from "@/components/tasks/task-card";
 import { NewTaskButton } from "@/components/tasks/task-dialogs";
 import { SuggestedWorkPanel, WorkSuggestionCard } from "@/components/tasks/suggested-work";
 import { TASK_COLUMNS } from "@/components/tasks/task-columns";
-import { closedWord, countOf, finishedScope, matchesStatus, matchesText, mergePages, stepsLine } from "@/components/tasks/tasks-state";
+import { closedWord, countOf, finishedScope, matchesStatus, matchesText, mergePages, sessionOf, stepsLine, taskHref } from "@/components/tasks/tasks-state";
 import { kindLabel, RECORD_COLUMNS, RecordCards, RecordSheet } from "@/components/records/records";
 import { hrefs, PROJECT_PAGES } from "@/lib/nav";
 import { askTitle, questionAnswers } from "@/lib/owner-questions";
@@ -219,7 +220,7 @@ function OpenTasks({ slug, tasks, total, loading }: { slug: string; tasks: Task[
                 meta={<span className="rounded-md bg-muted px-1.5 py-px font-mono text-xs">{t.id}</span>}
                 status={<StatusBadge status={t.status} size="sm" />}
                 time={<When d={t.updated_at} />}
-                href={hrefs.task(t.id)}
+                href={taskHref(t)}
                 ariaLabel={"Task " + t.title}
               >
                 {steps}
@@ -699,6 +700,9 @@ export function TasksTab({ slug, onOpen, activeId }: { slug: string; onOpen: (id
   const finished = useFinishedTasks({ project: slug, scope: finishedScope({ status, view: "list", shown: false, text }), text, limit: 30 });
   const open = q.data?.tasks ?? NONE;
   const counts = q.data?.counts;
+  // A session's own task opens its session; any other is picked in the chat beside the list.
+  const router = useRouter();
+  const openTask = (t: Task) => (sessionOf(t) ? router.push(taskHref(t)) : onOpen(t.id));
   const rows = useMemo(() => {
     if (status === "done" || status === "cancelled") return finished.rows;
     const live = open.filter((x) => matchesText(x, text));
@@ -739,7 +743,7 @@ export function TasksTab({ slug, onOpen, activeId }: { slug: string; onOpen: (id
             return rows.length ? (
               <>
                 <div className="overflow-x-auto rounded-lg border bg-card">
-                  <DataTable columns={TASK_COLUMNS(false)} rows={rows} rowKey={(t) => t.id} onRow={(t) => onOpen(t.id)} initialSort="updated" />
+                  <DataTable columns={TASK_COLUMNS(false)} rows={rows} rowKey={(t) => t.id} onRow={openTask} initialSort="updated" />
                 </div>
                 {tail}
               </>
@@ -748,7 +752,7 @@ export function TasksTab({ slug, onOpen, activeId }: { slug: string; onOpen: (id
             );
           return (
             <>
-              <TaskCards tasks={rows} onOpen={(t) => onOpen(t.id)} activeId={activeId} empty={empty} emptyTitle={status === "active" && !text ? "No open task" : undefined} emptyAction={status === "active" && !text ? <NewTaskButton project={slug} onCreated={(t: Task) => onOpen(t.id)} /> : undefined} />
+              <TaskCards tasks={rows} onOpen={openTask} activeId={activeId} empty={empty} emptyTitle={status === "active" && !text ? "No open task" : undefined} emptyAction={status === "active" && !text ? <NewTaskButton project={slug} onCreated={(t: Task) => onOpen(t.id)} /> : undefined} />
               {tail}
             </>
           );

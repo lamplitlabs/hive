@@ -93,6 +93,14 @@ A task is a piece of work you hand over. **New task** opens the form: a
 title, a brief, a project and how urgent it is. The project's lead (the agent that owns the
 project) turns the task into jobs, and other agents run them.
 
+A session you start in a project is a task too: its card says **Session**,
+moves with the session (**In progress**, **Asked you** when it waits for
+your answer, **Done** when it is finished) and opens the session.
+
+Above the board, **Issue trackers** shows the trackers Hive reads issues
+from, one chip each with its state; a chip opens the tracker's issues and
+**Connect a tracker** adds one ([Turn issues into tasks](issue-trackers.md)).
+
 The page shows your tasks as a **Board** or a **List**. The board has a
 column for each state: **Planned**, **In progress**, **Asked you** and
 **Done**. A card in **Asked you** means the lead stopped and waits for

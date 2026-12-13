@@ -515,17 +515,21 @@ pub fn review(s: &hive_store::Store, slug: &str) -> Result<Review> {
     // Tasks.
     let tasks_open = count(
         &conn,
-        "SELECT COUNT(*) FROM tasks WHERE project = ? AND status IN ('open','planned','in_progress','review')",
+        // The team's tasks, in all three counts: a session's own task
+        // (`session:<id>`) is the board's view of the session. An open one
+        // is nobody's waiting work and a finished one is no delivery of
+        // its own - what a session delivered counts when it lands.
+        "SELECT COUNT(*) FROM tasks WHERE project = ? AND status IN ('open','planned','in_progress','review') AND origin NOT LIKE 'session:%'",
         params![slug],
     );
     let tasks_waiting = count(
         &conn,
-        "SELECT COUNT(*) FROM tasks WHERE project = ? AND status IN ('open','planned','in_progress','review') AND created_at < ?",
+        "SELECT COUNT(*) FROM tasks WHERE project = ? AND status IN ('open','planned','in_progress','review') AND origin NOT LIKE 'session:%' AND created_at < ?",
         params![slug, since],
     );
     let tasks_done = count(
         &conn,
-        "SELECT COUNT(*) FROM tasks WHERE project = ? AND status = 'done' AND updated_at >= ?",
+        "SELECT COUNT(*) FROM tasks WHERE project = ? AND status = 'done' AND origin NOT LIKE 'session:%' AND updated_at >= ?",
         params![slug, since],
     );
     // Landings and failures.
@@ -1464,9 +1468,44 @@ mod tests {
             "done",
             "2026-10-18T00:00:00Z",
         );
+        // Sessions' own tasks (the board's view of a session) are not the
+        // team's backlog: one open since before the window is nobody's
+        // waiting work, and a finished one is no delivery of its own.
+        for (id, status, created) in [
+            ("TASK-004", "in_progress", "2026-08-01T00:00:00Z"),
+            ("TASK-005", "review", "2026-08-01T00:00:00Z"),
+            ("TASK-006", "done", "2026-10-12T00:00:00Z"),
+        ] {
+            // Their titles still say what the project worked on (the
+            // direction signal reads every task's title).
+            task(
+                &s,
+                id,
+                "Checkout: a faster cart for shoppers",
+                status,
+                created,
+                "2026-10-18T00:00:00Z",
+            );
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE tasks SET origin = 'session:chat-' || id WHERE id = ?",
+                    [id],
+                )
+                .unwrap();
+        }
         let r = review(&s, "shop").unwrap();
         assert!(r.scored, "{r:?}");
         assert_eq!(r.measurable, 100);
+        assert_eq!(
+            (
+                r.counts.tasks_open,
+                r.counts.tasks_waiting,
+                r.counts.tasks_done
+            ),
+            (1, 0, 2),
+            "the three tasks the team carries"
+        );
         let by = |n: &str| r.signals.iter().find(|x| x.name == n).unwrap().clone();
         assert_eq!(by("delivery").earned, 30, "{:?}", by("delivery"));
         assert_eq!(by("reliability").earned, 25);
