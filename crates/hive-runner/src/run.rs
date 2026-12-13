@@ -363,6 +363,19 @@ pub(crate) static WALL_CLOCK: LazyLock<RwLock<WallClockFn>> =
 fn is_nil(r: &Row) -> bool {
     r.0.is_empty()
 }
+/// The job's row as the store holds it now, or `None` when there is none or
+/// the read failed. The end of a run reads it to see whether the worker
+/// finished the job, was cancelled or still holds the lease; a store busy
+/// past its timeout there used to panic the run thread (`jobs::job_row`
+/// unwraps), which the daemon then gave the job as a "daemon error" reason
+/// over a run that had finished. A failed read counts as "not finished yet":
+/// no worker verdict, not cancelled, and no current lease.
+fn try_job_row(c: &rusqlite::Connection, id: &str) -> Option<Row> {
+    crate::util::query_one(c, "SELECT * FROM jobs WHERE id = ?", &[&id])
+        .ok()
+        .flatten()
+        .filter(|r| !is_nil(r))
+}
 fn conn(s: &hive_store::Store) -> hive_store::PooledConn {
     s.conn().expect("store connection")
 }
@@ -2080,9 +2093,10 @@ pub(crate) fn run_job(
         // run's lease before the worker command ended: the job's status is
         // its verdict, whatever stopped the harness afterwards.
         let finished_by_worker = |c: &rusqlite::Connection| {
-            let cur = crate::jobs::job_row(c, job.str("id"));
-            !is_nil(&cur)
-                && cur.int("generation") == job.int("generation")
+            let Some(cur) = try_job_row(c, &job.str("id")) else {
+                return false;
+            };
+            cur.int("generation") == job.int("generation")
                 && cur.str("lease_agent") == agent
                 && ["done", "failed", "cancelled"].contains(&cur.str("status").as_str())
         };
@@ -2237,7 +2251,7 @@ pub(crate) fn run_job(
             None => ex.result_text().map(|t| secret_grant.redact(&t)),
         };
         parsed = crate::brief::parse_result_text(result_raw.clone());
-        let current_job = crate::jobs::job_row(&*c, job.str("id"));
+        let current_job = try_job_row(&c, &job.str("id")).unwrap_or_default();
         if !is_nil(&current_job)
             && current_job.int("generation") == job.int("generation")
             && current_job.str("lease_agent") == agent
@@ -2339,10 +2353,9 @@ pub(crate) fn run_job(
         }
         let lease_ok = |mins: i32| -> bool {
             if !worker_reported.is_empty() {
-                let j = crate::jobs::job_row(&*c, job.str("id"));
-                !is_nil(&j)
-                    && j.int("generation") == job.int("generation")
-                    && j.str("lease_agent") == agent
+                try_job_row(&c, &job.str("id")).is_some_and(|j| {
+                    j.int("generation") == job.int("generation") && j.str("lease_agent") == agent
+                })
             } else {
                 // Renew from the store's clock at the call, not the run's
                 // start (`now`): a run longer than the lease renewed from its
@@ -3161,7 +3174,8 @@ pub(crate) fn run_job(
     // The job itself cancelled while it was leased (`hive job finish ...
     // cancelled` from another shell, the console's stop) is the same: the
     // board refuses to queue it again (hive-board finish_run_job).
-    let job_cancelled = crate::jobs::job_row(&*c, job.str("id")).str("status") == "cancelled";
+    let job_cancelled =
+        try_job_row(&c, &job.str("id")).is_some_and(|j| j.str("status") == "cancelled");
     let owner_stopped =
         owner_cancelled.load(Ordering::SeqCst) || run_task_cancelled(s, &run_id) || job_cancelled;
     if status == "lost" && check_stopped.is_some() && owner_stopped {
@@ -5356,6 +5370,24 @@ pub(crate) fn base_tree_verify(
 
 #[cfg(test)]
 mod tests {
+    /// A read the store cannot answer (here: no jobs table, as good as a
+    /// store busy past its timeout) is "no row", never a panic; a real row
+    /// comes back as it is and a missing one is `None`.
+    #[test]
+    fn try_job_row_treats_a_failed_read_as_no_row() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(super::try_job_row(&c, "job-1").is_none());
+        c.execute_batch(
+            "CREATE TABLE jobs (id TEXT, status TEXT, generation INTEGER);
+             INSERT INTO jobs VALUES ('job-1', 'done', 3);",
+        )
+        .unwrap();
+        let row = super::try_job_row(&c, "job-1").expect("the stored row");
+        assert_eq!(row.str("status"), "done");
+        assert_eq!(row.int("generation"), 3);
+        assert!(super::try_job_row(&c, "job-2").is_none());
+    }
+
     #[test]
     fn result_post_failure_message_names_job_and_error() {
         let m = super::result_post_failure_message("job-1", "result", "disk I/O error")
