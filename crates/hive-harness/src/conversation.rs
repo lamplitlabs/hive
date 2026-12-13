@@ -246,6 +246,11 @@ const UNSENT_LINE: &str =
 /// stale state with no word why.
 const STATUS_WRITE_FAILED_LINE: &str =
     "Hive could not record this session's state, so the console may show an old one";
+/// What the transcript says, once, when the store refused to withdraw a
+/// `hive harness cancel` request: the request stays set, so the next turn
+/// stops at its first step, and without this line the owner would not
+/// know why.
+const CANCEL_CLEAR_FAILED_LINE: &str = "Hive could not withdraw a `hive harness cancel` request of this session, so its next turn may stop at once. Later failures are not said again until a withdrawal succeeds";
 /// The same where the owner stopped the turn the message waited behind.
 const UNSENT_STOPPED_LINE: &str = "You stopped the turn before this message reached the agent. Send it again if you still want it.";
 /// The same where `hive harness cancel` stopped it (a parent's agent, a
@@ -1592,6 +1597,10 @@ pub struct Runtime {
     /// write of it succeeds, so a store that keeps refusing one state gives
     /// one note, not one per turn.
     status_warned: Mutex<BTreeSet<String>>,
+    /// Whether the transcript already says the store refused to withdraw
+    /// a `hive harness cancel` request ([`Runtime::clear_cancel_or_warn`]);
+    /// lowered when a withdrawal succeeds again.
+    cancel_clear_warned: AtomicBool,
 }
 
 /// The kept background processes of a conversation and whether a watcher
@@ -1630,6 +1639,7 @@ impl Runtime {
             save_failed: AtomicBool::new(false),
             save_failure: Mutex::new(None),
             status_warned: Mutex::new(BTreeSet::new()),
+            cancel_clear_warned: AtomicBool::new(false),
         })
     }
 
@@ -1693,6 +1703,33 @@ impl Runtime {
                         &json!({"status_write_failed": status}),
                     );
                 }
+            }
+        }
+    }
+
+    /// Withdraws a `hive harness cancel` request of this conversation's
+    /// session. When the store refuses, the request stays set and would
+    /// stop the next turn with no word why, so the first refusal is said
+    /// once, on the hub's log and in the transcript; later refusals stay
+    /// quiet until a withdrawal succeeds again.
+    fn clear_cancel_or_warn(&self, session_id: &str) {
+        match self.store.clear_harness_cancel(session_id) {
+            Ok(_) => {
+                self.cancel_clear_warned.store(false, Ordering::SeqCst);
+            }
+            Err(e) => {
+                if self.cancel_clear_warned.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let cause = one_line(&format!("{e:#}"));
+                // The hub's log names the conversation, never the session
+                // id: that id stays in the store and the transcript.
+                eprintln!(
+                    "conversation {}: {CANCEL_CLEAR_FAILED_LINE}: {cause}",
+                    self.id
+                );
+                let line = format!("{CANCEL_CLEAR_FAILED_LINE} ({session_id}): {cause}");
+                self.add_message("note", &line, &json!({"cancel_clear_failed": session_id}));
             }
         }
     }
@@ -2224,7 +2261,7 @@ impl Runtime {
         // conversation sat idle, or as the last turn ended) had no turn to
         // stop, so it goes; a request during the turn stops it and is
         // withdrawn once it has.
-        let _ = self.store.clear_harness_cancel(&session_id);
+        self.clear_cancel_or_warn(&session_id);
         let asked = Arc::new(AtomicBool::new(false));
         let stop_watch = self
             .started
@@ -2247,7 +2284,7 @@ impl Runtime {
             // the stop note as never sent), and the request is withdrawn,
             // so the session's next turn runs instead of stopping at its
             // first step. One stop, one note, one report.
-            let _ = self.store.clear_harness_cancel(&session_id);
+            self.clear_cancel_or_warn(&session_id);
             let mut st = self.shared.lock();
             not_sent = st.queued.len();
             Self::drop_queue(&mut st, Unsent::Stopped(StoppedBy::HarnessCancel));
@@ -10308,6 +10345,97 @@ done
             "one warning for two failed writes: {warnings:?}"
         );
         assert!(warnings[0].contains("status disk full"), "{}", warnings[0]);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A store that refuses to withdraw a `hive harness cancel` request
+    /// leaves one note in the transcript naming the failure, not none (the
+    /// next turn stopping with no word why) and not one per refused
+    /// withdrawal; once a withdrawal succeeds, a new refusal is said again.
+    #[test]
+    fn cancel_clear_failure_is_reported_once() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"content": "First."},
+                {"content": "Second."},
+                {"content": "Third."},
+                {"content": "Fourth."},
+                {"content": "Fifth."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let id = m.create("", "", true, "one", "owner").expect("create").id;
+        wait_idle(&m, &id);
+        let session = m.row(&id).unwrap().session_id;
+        assert!(!session.is_empty());
+        let refuse = || {
+            s.conn()
+                .unwrap()
+                .execute(
+                    "CREATE TRIGGER fail_cancel_clear BEFORE UPDATE OF cancel_requested_at ON harness_sessions WHEN NEW.cancel_requested_at = '' BEGIN SELECT RAISE(ABORT, 'cancel disk full'); END",
+                    [],
+                )
+                .unwrap();
+        };
+        let notes = || -> Vec<String> {
+            s.chat_messages(&id, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.role == "note" && m.content.starts_with(CANCEL_CLEAR_FAILED_LINE))
+                .map(|m| m.content)
+                .collect()
+        };
+        assert!(s.request_harness_cancel(&session).expect("cancel"));
+        refuse();
+        // Two turns, each refused the withdrawal at its start (and again
+        // after the request stopped it): one note.
+        m.send(&id, "two").expect("send two");
+        wait_idle(&m, &id);
+        m.send(&id, "three").expect("send three");
+        wait_idle(&m, &id);
+        let said = notes();
+        assert_eq!(said.len(), 1, "one note for the refused clears: {said:?}");
+        assert!(said[0].contains("cancel disk full"), "{}", said[0]);
+        assert!(said[0].contains(&session), "{}", said[0]);
+        assert!(
+            !s.harness_session_head(&session)
+                .unwrap()
+                .unwrap()
+                .cancel_requested_at
+                .is_empty(),
+            "the store kept the request"
+        );
+
+        // A withdrawal that succeeds again lowers the flag: the next
+        // refusal is a new failure and is said once more.
+        s.conn()
+            .unwrap()
+            .execute("DROP TRIGGER fail_cancel_clear", [])
+            .unwrap();
+        m.send(&id, "four").expect("send four");
+        wait_idle(&m, &id);
+        assert_eq!(
+            s.harness_session_head(&session)
+                .unwrap()
+                .unwrap()
+                .cancel_requested_at,
+            "",
+            "the request is withdrawn once the store takes the write"
+        );
+        assert_eq!(notes().len(), 1, "a successful clear says nothing");
+        assert!(s.request_harness_cancel(&session).expect("cancel again"));
+        refuse();
+        m.send(&id, "five").expect("send five");
+        wait_idle(&m, &id);
+        assert_eq!(notes().len(), 2, "a new failure after a success is said");
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
