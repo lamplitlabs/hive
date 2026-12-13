@@ -20,7 +20,9 @@
 //! once instead: the run's recipe puts Node on PATH, and a placeholder there
 //! only fails two hive-hub server tests minutes later, far from the cause.
 //! `HIVE_HUB_SKIP_BUILD=1` skips npm and embeds whatever `out/` holds, for
-//! work on the Rust side that does not touch the console.
+//! work on the Rust side that does not touch the console. A read-only
+//! `web/hub` (the frozen clone the evolve loop measures) does the same
+//! without the variable, and embeds nothing when `out/` is missing there.
 //!
 //! A built export carries a stamp, and the stamp is an input too
 //! (`build_stamp.rs`): clones that share one
@@ -83,6 +85,21 @@ fn main() {
     println!("cargo:rerun-if-env-changed={SKIP_ENV}");
 
     let out = hub.join("out");
+    if read_only(&hub) {
+        // The evolve loop measures a frozen clone: every write bit is off,
+        // so npm cannot install or build and no placeholder can be written.
+        // A card's own check there (`cargo test -p hive-hub <test>`) failed
+        // in this script on both trees and scored 0/0 (B-149, B-150). Embed
+        // whatever `out/` holds - nothing in a fresh clone, which
+        // `server::Dist` allows - and run again once the tree is writable.
+        if !out.join("index.html").is_file() {
+            println!(
+                "cargo:warning=web/hub is read-only and has no export: the Hive console is not built and this binary serves no pages"
+            );
+        }
+        println!("{}", build_stamp::rerun_line(&out));
+        return;
+    }
     if std::env::var_os(SKIP_ENV).is_some_and(|v| v == "1") {
         if !out.join("index.html").is_file() {
             placeholder(
@@ -122,6 +139,12 @@ fn main() {
         out_dir.as_deref().map(Path::new),
     )
     .unwrap_or_else(|err| panic!("stamp the console export in {}: {err}", out.display()));
+}
+
+/// Whether `web/hub` has no write bit at all, as in the read-only clone a
+/// measurement scores. A tree a person or a run checked out is writable.
+fn read_only(hub: &Path) -> bool {
+    std::fs::metadata(hub).is_ok_and(|m| m.permissions().readonly())
 }
 
 /// Whether `npm` can be started at all; a failure of any other kind is left
