@@ -33,6 +33,7 @@ pub mod report_command;
 pub mod retitle;
 pub mod rewind;
 pub mod search;
+pub mod shell;
 pub mod skills;
 pub mod tasks_tool;
 #[cfg(test)]

@@ -175,3 +175,11 @@ test("brief rounds to a compact span", () => {
   assert.equal(brief(80), "1m 20s");
   assert.equal(brief(120), "2m");
 });
+
+test("what the agent typed in the shared terminal is an action, with what the shell printed under it", () => {
+  const beats = beatsOf([step("terminal", { n: 7, command: "type npm publish", content: "type npm publish" }), step("observation", { n: 8, content: "Enter OTP:", exit_code: 0 })]);
+  assert.deepEqual(beats.map((b) => b.kind), ["actions"]);
+  assert.equal(beats[0].items.length, 1);
+  assert.equal(beats[0].items[0].step.kind, "terminal");
+  assert.equal(beats[0].items[0].result.content, "Enter OTP:");
+});

@@ -9,14 +9,14 @@
 // room widens the column, and the × on a tab puts it away. The rules (which
 // step opens what, what comes to the front) live in lib/canvas.ts.
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AppWindowIcon,
-  CircleCheckIcon,
-  CircleIcon,
+  ChevronRightIcon,
   CornerDownRightIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  EyeOffIcon,
   FileDiffIcon,
   FileTextIcon,
   FilesIcon,
@@ -26,6 +26,7 @@ import {
   ImagesIcon,
   LinkIcon,
   ListChecksIcon,
+  ListIcon,
   ListTodoIcon,
   LoaderCircleIcon,
   Maximize2Icon,
@@ -37,6 +38,7 @@ import {
   RouteIcon,
   ScrollTextIcon,
   SearchIcon,
+  SquareTerminalIcon,
   TerminalIcon,
   XIcon,
 } from "lucide-react";
@@ -74,7 +76,24 @@ import {
   jobEvidenceLabel,
   keepSelection,
 } from "@/components/chat/job-evidence-state";
-import { exitWords, planItems } from "@/components/harness/harness";
+import { Checklist, PlainLines, StepWaitContext } from "@/components/chat/checklist";
+import { Shell } from "@/components/chat/shell";
+import {
+  COMMANDS_BAR,
+  SHELL_WORDS,
+  STEP_WORDS,
+  VIEW_WORDS,
+  checklistTitle,
+  doneCount,
+  keyboardBar,
+  planItems,
+  shellView,
+  showsWho,
+  stepInShell,
+  type ShellViewName,
+} from "@/components/chat/shell-state";
+import { useChecklistFolded } from "@/components/chat/use-work-panel";
+import { exitWords } from "@/components/harness/harness";
 import { CopyIconButton } from "@/components/hive/copy";
 import { EmptyState, Notice, SkeletonRows } from "@/components/hive/panel";
 import { When } from "@/components/hive/who";
@@ -85,10 +104,12 @@ import {
   type ArtifactSource,
   type ChatArtifact,
   type ChatChanges,
+  type ChatPendingStep,
   type HarnessFileResponse,
   type HarnessStep,
   type JobArtifactsResponse,
   type TaskJob,
+  type TerminalState,
 } from "@/lib/api";
 import {
   KIND_LABEL,
@@ -287,6 +308,7 @@ export function Canvas({
   counts = {},
   picks,
   onAsk,
+  bench,
 }: {
   ctl: CanvasControl;
   label: string;
@@ -313,6 +335,8 @@ export function Canvas({
   picks?: PickSink;
   /** Puts words into the composer (the Browser tab's ask for its helper). */
   onAsk?: (text: string) => void;
+  /** The session's shared terminal, for the Terminal tab; absent where there is no session (a task's run). */
+  bench?: Bench;
 }) {
   const entries = useMemo(() => terminalEntries(steps, live), [steps, live]);
   const running = entries.some((e) => e.running);
@@ -503,7 +527,11 @@ export function Canvas({
             </EmptyState>
           </Pane>
         ) : active.kind === "terminal" ? (
-          <Terminal entries={entries} />
+          bench ? (
+            <Workbench bench={bench} entries={entries} plan={latestPlanStep(steps)} />
+          ) : (
+            <Terminal entries={entries} />
+          )
         ) : active.kind === "file" ? (
           <FileTab
             key={active.key}
@@ -737,6 +765,188 @@ function OpenMenu({
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+// ----- the workbench --------------------------------------------------------------
+
+// What the Terminal tab needs of the session to be a workbench: its shared
+// terminal and the step that waits for the owner, when one does.
+export interface Bench {
+  /** The session whose shared terminal this is. */
+  id: string;
+  /** `live.terminal`: a shell is open in the session (absent from an older hub). */
+  terminal: boolean | undefined;
+  /** The step that waits for the owner; null when none does. */
+  step: ChatPendingStep | null;
+  busy: boolean;
+  /** "Give it back": the same as the card's "Done - carry on". */
+  onDone: () => void;
+  /** The view the owner picked; null while the tab follows the session. */
+  view: ShellViewName | null;
+  onView: (view: ShellViewName) => void;
+  /** The owner asked to be put in the terminal (the card's button): it takes the keyboard. */
+  focus: boolean;
+  onFocused: () => void;
+}
+
+// The Terminal tab of a session: the checklist the two work through on top,
+// the bar that says who has the keyboard, and under it the live shell both
+// type in - or, one switch away, the list of commands the agent ran by
+// itself. The rules (which view shows, the bar's words) are shell-state.ts.
+export function Workbench({
+  bench,
+  entries,
+  plan,
+  compact = false,
+}: {
+  bench: Bench;
+  entries: TerminalEntry[];
+  plan: HarnessStep | null;
+  /** In a Work session's side: the shell alone at a fixed height, no checklist (Progress stands above) and no commands. */
+  compact?: boolean;
+}) {
+  const [state, setState] = useState<TerminalState | null>(null);
+  // "Open a shell" was pressed: the Shell view starts one when none runs.
+  const [asked, setAsked] = useState(false);
+  const view = compact ? "shell" : shellView({ terminal: bench.terminal, pending: bench.step, picked: bench.view });
+  const bar = keyboardBar({ step: bench.step !== null, typing: state?.typing, hidden: state?.hidden, open: state?.open });
+  const shell = view === "shell";
+  return (
+    <div className={cn("flex min-h-0 min-w-0 flex-col", !compact && "flex-1")} data-workbench={view}>
+      {plan && !compact ? <ChecklistBlock step={plan} /> : null}
+      <div className="@container min-w-0 shrink-0 border-b">
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-2 px-3 py-1.5 text-[13px]",
+            shell && bar.tone === "you" ? "bg-you-soft" : "bg-muted/30",
+          )}
+          data-keyboard={shell ? bar.tone : "commands"}
+        >
+          <span
+            className={cn(
+              "size-2 shrink-0 rounded-full",
+              !shell || bar.tone === "off" ? "bg-muted-foreground/40" : bar.tone === "you" ? "bg-you" : bar.tone === "agent" ? "animate-pulse bg-primary" : "bg-ok",
+            )}
+            aria-hidden
+          />
+          <p className="min-w-0 flex-1 truncate font-medium text-foreground" role="status">
+            {shell ? bar.lead : COMMANDS_BAR.lead}
+            <span className="hidden font-normal text-muted-foreground @[32rem]:inline"> · {shell ? bar.rest : COMMANDS_BAR.rest}</span>
+          </p>
+          {shell && bar.giveBack ? (
+            <Button type="button" size="xs" variant="outline" disabled={bench.busy} onClick={bench.onDone} className="shrink-0">
+              {STEP_WORDS.giveBack}
+            </Button>
+          ) : null}
+          {!shell && !bench.terminal ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="shrink-0"
+              title={SHELL_WORDS.openHint}
+              onClick={() => {
+                setAsked(true);
+                bench.onView("shell");
+              }}
+            >
+              {SHELL_WORDS.open}
+            </Button>
+          ) : null}
+          {compact ? null : (
+            <div className="flex shrink-0 items-center rounded-md border bg-background p-0.5" role="group" aria-label="What this tab shows">
+              {(["shell", "commands"] as const).map((v) => {
+                const Icon = v === "shell" ? SquareTerminalIcon : ListIcon;
+                // A step that waits in the shell marks its way back from the commands.
+                const calls = v === "shell" && !shell && stepInShell(bench.step);
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    aria-pressed={view === v}
+                    title={VIEW_WORDS[v].hint}
+                    onClick={() => bench.onView(v)}
+                    className={cn(
+                      "relative flex h-6 items-center gap-1 rounded px-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-8 pointer-coarse:px-2",
+                      view === v ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="size-3.5 shrink-0" aria-hidden />
+                    <span className="sr-only @[26rem]:not-sr-only">{VIEW_WORDS[v].name}</span>
+                    {calls ? (
+                      <>
+                        <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-you" aria-hidden />
+                        <span className="sr-only">, your step waits there</span>
+                      </>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {shell && bar.hidden ? (
+          <p className="flex min-w-0 items-center gap-1.5 border-t bg-background px-3 py-1 text-xs text-muted-foreground" role="status">
+            <EyeOffIcon className="size-3.5 shrink-0" aria-hidden /> {bar.hidden}
+          </p>
+        ) : null}
+      </div>
+      {shell ? (
+        <Shell
+          key={bench.id}
+          id={bench.id}
+          yours={bench.step !== null}
+          autoOpen={asked}
+          wantFocus={bench.focus}
+          onFocused={bench.onFocused}
+          onState={setState}
+          fill={!compact}
+        />
+      ) : (
+        <Terminal entries={entries} />
+      )}
+    </div>
+  );
+}
+
+// The plan over the shell: "Working together · 2/5 done" and its lines,
+// each with whose it is. It folds to its one line so the shell gets the
+// room; the fold is kept in this browser.
+function ChecklistBlock({ step }: { step: HarnessStep }) {
+  const items = planItems(step.content);
+  const [folded, setFolded] = useChecklistFolded();
+  const wait = useContext(StepWaitContext);
+  const lines = useId();
+  if (!items.length) return null;
+  const yours = !!wait && wait.step !== null && wait.plan === step.n;
+  return (
+    <div className="grid min-w-0 shrink-0 gap-1.5 border-b bg-muted/30 px-3 py-2.5" data-checklist>
+      <button
+        type="button"
+        aria-expanded={!folded}
+        aria-controls={lines}
+        onClick={() => setFolded(!folded)}
+        className="-mx-1 flex min-w-0 items-center gap-1.5 rounded px-1 text-left text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ChevronRightIcon
+          className={cn("size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none", !folded && "rotate-90")}
+          aria-hidden
+        />
+        <span className="min-w-0 truncate">
+          {checklistTitle(items)} ·{" "}
+          <span className="tnum">
+            {doneCount(items)}/{items.length} done
+          </span>
+          {folded && yours ? <span className="text-you-ink"> · your step waits</span> : null}
+        </span>
+      </button>
+      {folded ? null : (
+        <div id={lines} className="scroll-thin max-h-[34dvh] min-w-0 overflow-y-auto">
+          {showsWho(items) ? <Checklist items={items} plan={step.n} /> : <PlainLines items={items} />}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1154,7 +1364,7 @@ export function PlanList({
 }) {
   const items = planItems(step.content);
   if (!items.length) return null;
-  const done = items.filter((it) => it.status === "done").length;
+  const done = doneCount(items);
   return (
     <div
       className={cn(
@@ -1172,37 +1382,8 @@ export function PlanList({
           {done}/{items.length} done
         </span>
       </p>
-      <ul className="grid gap-1 text-[13px] leading-snug">
-        {items.map((it, i) => (
-          <li key={i} className="flex min-w-0 items-start gap-2">
-            {it.status === "done" ? (
-              <CircleCheckIcon
-                className="mt-0.5 size-3.5 shrink-0 text-ok"
-                aria-label="done"
-              />
-            ) : it.status === "doing" ? (
-              <LoaderCircleIcon
-                className="mt-0.5 size-3.5 shrink-0 animate-spin text-primary"
-                aria-label="in progress"
-              />
-            ) : (
-              <CircleIcon
-                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/60"
-                aria-label="to do"
-              />
-            )}
-            <span
-              className={cn(
-                "min-w-0 anywhere",
-                it.status === "done" && "text-muted-foreground line-through",
-                it.status === "doing" && "font-medium text-foreground",
-              )}
-            >
-              {it.text}
-            </span>
-          </li>
-        ))}
-      </ul>
+      {/* A plan with a step of the owner's says whose each line is; any other reads as it always did. */}
+      {showsWho(items) ? <Checklist items={items} plan={step.n} className="-mx-2" /> : <PlainLines items={items} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiError, api, apiConditional, chatAttachments, isChatImage, settle, tagToSend } from "./api.ts";
+import { ApiError, api, apiConditional, chatAttachments, isChatImage, settle, tagToSend, writeHeaders } from "./api.ts";
 
 function fakeFetch(status, body) {
   return async () =>
@@ -144,4 +144,16 @@ test("settle keeps the very same data on 304 and takes new data on 200", () => {
   // An empty cache never asks "changed since?", and a stray 304 leaves it empty.
   assert.equal(tagToSend({ data: undefined, tag: '"v1"' }), "");
   assert.deepEqual(settle({ data: undefined, tag: "" }, { same: true, tag: '"v1"' }), { data: undefined, tag: "" });
+});
+
+test("a write states its intent in a header where the hub asks for one", () => {
+  const json = { "Content-Type": "application/json" };
+  assert.deepEqual(writeHeaders("chat/c1/message"), json);
+  assert.deepEqual(writeHeaders("settings/board.model"), { ...json, "X-Hive-Settings": "yes" });
+  assert.deepEqual(writeHeaders("computer/setup"), { ...json, "X-Hive-Computer": "yes" });
+  // The shared terminal: every write to it, and nothing else of a session.
+  for (const action of ["open", "input", "resize", "close"])
+    assert.deepEqual(writeHeaders("chat/c1/terminal/" + action), { ...json, "X-Hive-Terminal": "yes" }, action);
+  assert.deepEqual(writeHeaders("chat/c1/step"), json);
+  assert.deepEqual(writeHeaders("chat/terminal/message"), json, "a session named terminal is a session");
 });

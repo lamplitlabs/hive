@@ -39,6 +39,7 @@ import {
   SearchIcon,
   SlidersHorizontalIcon,
   TelescopeIcon,
+  SquareTerminalIcon,
   TerminalIcon,
   TimerOffIcon,
   TriangleAlertIcon,
@@ -69,6 +70,8 @@ import { Avatar, When } from "@/components/hive/who";
 import type { HarnessModel, HarnessModelsResponse, HarnessSession, HarnessSessionResponse, HarnessSessionStatus, HarnessSessionsResponse, HarnessStep, JobArtifactsResponse, ProjectsPayload } from "@/lib/api";
 import { api, apiHref, enc, errorText, jobArtifactHref, jobArtifactsPath, projectLabel, query, writes } from "@/lib/api";
 import { hasReportPage, REPORT_PAGE, REPORT_WORD as SEE_REPORT, reportTip } from "@/components/chat/job-evidence-state";
+import { Checklist } from "@/components/chat/checklist";
+import { planItems, showsWho, terminalExit, terminalStep } from "@/components/chat/shell-state";
 import { copyText } from "@/lib/clipboard";
 import { num, parseDate, plural, sentence, span } from "@/lib/format";
 import { agentName, statusWord } from "@/lib/words";
@@ -218,13 +221,13 @@ export function exitWords(code: number | null): { text: string; bad: boolean } |
   return code === 0 ? { text: "Succeeded", bad: false } : { text: "Failed (exit code " + code + ")", bad: true };
 }
 
-function Observation({ s }: { s: HarnessStep }) {
+function Observation({ s, terminal = false }: { s: HarnessStep; /** What the shared terminal printed: its exit is the tool call's, not a program's. */ terminal?: boolean }) {
   const lines = (s.content || "").split("\n");
   const long = lines.length > 30;
   const [open, setOpen] = useState(lines.length <= 12);
   const [all, setAll] = useState(!long);
   const shown = all ? s.content : lines.slice(0, 30).join("\n");
-  const exit = exitWords(s.exit_code);
+  const exit = terminal ? terminalExit(s.exit_code) : exitWords(s.exit_code);
   return (
     <Disclosure
       variant="row"
@@ -267,6 +270,7 @@ const STEP_DOT: Record<string, string> = {
   task: "bg-primary/10 text-primary",
   hook: "bg-muted text-muted-foreground",
   computer: "bg-muted text-foreground",
+  terminal: "bg-muted text-foreground",
   observation: "bg-muted text-muted-foreground",
   note: "bg-muted text-muted-foreground",
   error: "bg-warn/15 text-warn",
@@ -289,6 +293,7 @@ export const STEP_LABEL: Record<string, string> = {
   task: "Worked the task board",
   hook: "Ran one of your hooks",
   computer: "Used the computer",
+  terminal: "Used the shared terminal",
   observation: "What came back",
   note: "Note from Hive",
   error: "Something went wrong",
@@ -300,11 +305,14 @@ export const STEP_LABEL: Record<string, string> = {
 // shows its line; the reply follows as an observation like any command's output.
 // A computer step (ADR-048) holds its own result: its line is the request,
 // its body what came back, and no observation follows it.
-const TOOL_STEP_KINDS: string[] = ["read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "computer"];
+// A terminal step is what the agent typed into, read from or pressed in the
+// session's shared terminal; what the shell printed follows as an observation.
+const TOOL_STEP_KINDS: string[] = ["read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "computer", "terminal"];
 
 export const STEP_ICON: Record<string, typeof InfoIcon> = {
   assistant: BotIcon,
   command: TerminalIcon,
+  terminal: SquareTerminalIcon,
   observation: TerminalIcon,
   read: FileCodeIcon,
   grep: SearchIcon,
@@ -335,16 +343,11 @@ function StepIcon({ s, session }: { s: HarnessStep; session: HarnessSession }) {
   const Icon = STEP_ICON[s.kind] ?? InfoIcon;
   return <Icon className="size-3.5" />;
 }// A plan step holds the checklist the agent keeps: "plan: 1/3 done" then
-// one "- [ ]", "- [~]" or "- [x]" line per item. It reads as a list.
-export function planItems(content: string): { text: string; status: "todo" | "doing" | "done" }[] {
-  const items: { text: string; status: "todo" | "doing" | "done" }[] = [];
-  for (const line of (content || "").split("\n")) {
-    const m = /^-\s*\[([ x~])\]\s*(.*)$/.exec(line.trim());
-    if (!m) continue;
-    items.push({ text: m[2], status: m[1] === "x" ? "done" : m[1] === "~" ? "doing" : "todo" });
-  }
-  return items;
-}
+// one "- [ ]", "- [~]" or "- [x]" line per item, an owner's step marked
+// "(owner) ". The reading lives in chat/shell-state.ts (pure, so it is
+// tested under node --test); it is handed on here for the callers that
+// take it from this file.
+export { planItems };
 
 function PlanCard({ s }: { s: HarnessStep }) {
   const items = planItems(s.content);
@@ -353,14 +356,19 @@ function PlanCard({ s }: { s: HarnessStep }) {
   return (
     <div className="grid min-w-0 gap-1.5 rounded-lg border bg-muted/30 px-4 py-3">
       <p className="text-[13px] font-medium text-muted-foreground">{head}</p>
-      <ul className="grid gap-1 text-sm leading-relaxed">
-        {items.map((it, i) => (
-          <li key={i} className="flex min-w-0 items-start gap-2">
-            {it.status === "done" ? <CircleCheckIcon className="mt-1 size-3.5 shrink-0 text-ok" aria-label="done" /> : it.status === "doing" ? <LoaderCircleIcon className="mt-1 size-3.5 shrink-0 animate-spin text-primary" aria-label="in progress" /> : <CircleIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" aria-label="to do" />}
-            <span className={cn("min-w-0 anywhere", it.status === "done" && "text-muted-foreground line-through")}>{it.text}</span>
-          </li>
-        ))}
-      </ul>
+      {/* A plan with a step of the owner's says whose each line is; any other reads as it always did. */}
+      {showsWho(items) ? (
+        <Checklist items={items} className="-mx-2" />
+      ) : (
+        <ul className="grid gap-1 text-sm leading-relaxed">
+          {items.map((it, i) => (
+            <li key={i} className="flex min-w-0 items-start gap-2">
+              {it.status === "done" ? <CircleCheckIcon className="mt-1 size-3.5 shrink-0 text-ok" aria-label="done" /> : it.status === "doing" ? <LoaderCircleIcon className="mt-1 size-3.5 shrink-0 animate-spin text-primary" aria-label="in progress" /> : <CircleIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" aria-label="to do" />}
+              <span className={cn("min-w-0 anywhere", it.status === "done" && "text-muted-foreground line-through")}>{it.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -816,10 +824,12 @@ function StepRow({ entry, session }: { entry: StepEntry; session: HarnessSession
   const tokens = (s.prompt_tokens || 0) + (s.completion_tokens || 0);
   const tip = ["Step " + s.n, depth ? "helper, depth " + depth : "", s.model ? "model " + s.model : "", tokens ? compact(tokens) + " tokens" : ""].filter(Boolean).join(", ");
   const mono = s.kind === "command" || TOOL_STEP_KINDS.includes(s.kind);
-  const label = s.kind === "exit" && depth ? "How the helper ended" : s.kind === "command" && s.title?.trim() ? s.title.trim() : (STEP_LABEL[s.kind] ?? "Step " + s.n);
-  const summary = stepSummary(s);
+  const label = s.kind === "exit" && depth ? "How the helper ended" : s.kind === "command" && s.title?.trim() ? s.title.trim() : s.kind === "terminal" ? terminalStep(s.command || s.content).words : (STEP_LABEL[s.kind] ?? "Step " + s.n);
+  // For the shared terminal the label says what was done; the line after it is what was typed or pressed.
+  const summary = s.kind === "terminal" ? terminalStep(s.command || s.content).subject : stepSummary(s);
   const took = msText(s.duration_ms || entry.output?.duration_ms || 0);
-  const exit = entry.output ? exitWords(entry.output.exit_code) : null;
+  // A terminal step's exit says whether the call was refused, never how the typed program ended.
+  const exit = !entry.output ? null : s.kind === "terminal" ? terminalExit(entry.output.exit_code) : exitWords(entry.output.exit_code);
   return (
     <li className="min-w-0" style={depth ? { marginLeft: depth * 20 } : undefined} data-depth={depth || undefined}>
       <details className="group/step min-w-0" open={openByDefault(s) || undefined}>
@@ -845,7 +855,7 @@ function StepRow({ entry, session }: { entry: StepEntry; session: HarnessSession
         </summary>
         <div className="mt-1 mb-3 ml-7 grid min-w-0 gap-2">
           <StepBody s={s} session={session} />
-          {entry.output ? <Observation s={entry.output} /> : null}
+          {entry.output ? <Observation s={entry.output} terminal={s.kind === "terminal"} /> : null}
         </div>
       </details>
     </li>

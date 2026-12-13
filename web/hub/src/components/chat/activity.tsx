@@ -27,12 +27,14 @@ import {
   SearchIcon,
   StickyNoteIcon,
   Table2Icon,
+  SquareTerminalIcon,
   TerminalIcon,
   WrenchIcon,
   type LucideIcon,
 } from "lucide-react";
 import { PlanList } from "@/components/chat/canvas";
 import { computerStep } from "@/components/chat/computer-words";
+import { terminalExit, terminalStep } from "@/components/chat/shell-state";
 import {
   groupToolCalls,
   toolDuration,
@@ -94,6 +96,12 @@ function actionWords(s: HarnessStep): { words: string; detail: string } {
         words: (s.title ?? "").trim() || "Ran a command",
         detail: s.command || firstLine(s.content),
       };
+    // The shared terminal: what the agent did there in plain words (its own
+    // sentence when it gave one), then what it typed or the key it pressed.
+    case "terminal": {
+      const t = terminalStep(s.command || s.content);
+      return { words: (s.title ?? "").trim() || t.words, detail: t.subject };
+    }
     case "subagent":
       return {
         words: STEP_LABEL.subagent,
@@ -426,6 +434,7 @@ const OUTPUT_LINES = 60;
 // decides the name; a step's kind maps straight onto a tool).
 const TOOL_ICON: Record<ToolIconName, LucideIcon> = {
   Terminal: TerminalIcon,
+  SquareTerminal: SquareTerminalIcon,
   FilePen: FilePenIcon,
   FileText: FileTextIcon,
   Globe: GlobeIcon,
@@ -466,7 +475,9 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
         ? (STEP_ICON[s.kind] ?? InfoIcon)
         : TOOL_ICON[toolIcon(s.kind)];
   const { words, detail } = actionWords(s);
-  const exit = result ? exitWords(result.exit_code) : null;
+  // A terminal step's exit says whether the call was refused, never how the
+  // program typed there ended: a live shell does not tell.
+  const exit = !result ? null : s.kind === "terminal" ? terminalExit(result.exit_code) : exitWords(result.exit_code);
   const outLines = result?.content ? result.content.split("\n") : [];
   // A computer step (ADR-048) holds its request, its result and, for a
   // screenshot, the picture's file name in the session's artifacts.
@@ -660,6 +671,10 @@ export function lastStepWords(s: HarnessStep): string {
       return "Asked a helper: " + (s.command || s.content);
     case "computer":
       return "Using the computer: " + (s.command || s.content);
+    case "terminal": {
+      const t = terminalStep(s.command || s.content);
+      return t.subject ? t.words + ": " + t.subject : t.words;
+    }
     case "assistant":
       return "Thinking…";
     case "note":

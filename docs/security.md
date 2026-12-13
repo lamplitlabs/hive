@@ -781,6 +781,52 @@ What stands between such a program and a 1Password item is whatever
 command line); what stands between it and Downloads is macOS's switch,
 which you alone turn.
 
+### The shared terminal
+
+A session in the console has one live shell that the agent and you both
+type into ([console.md](console.md#sessions)): the agent starts a program
+that asks for a code or a password, you type it, the agent carries on.
+
+What the program checks:
+
+- **It is the session's shell, not yours.** It starts in the session's
+  folder with the environment the agent's commands get (the session's own
+  `hive` and its artifacts folder), as your login shell so your PATH is
+  there. In Lockdown it runs inside the same sandbox
+  as the agent's commands, and it is ended when Lockdown is switched on or
+  off, so no shell from before the switch stays open.
+- **What the agent types is held to what a `bash` command is.** The same
+  deny rules, the same policy line and the same approval card apply to a
+  line typed with the `terminal` tool; a rule that forbids a command for
+  the session forbids typing it.
+- **The agent does not type into a prompt that hides its input.** When the
+  program in front reads without echo (a password, a one-time code), the
+  tool types nothing and presses nothing but Ctrl+C and Ctrl+D, and tells
+  the agent to hand the step to you. The brief tells it not to ask you for the secret in the
+  chat either.
+- **The console's routes for it answer on this machine only.** Typing,
+  opening, resizing, closing and the stream are refused through a front
+  (`hub.allow_remote`), also for a signed write of a member; a write
+  carries `X-Hive-Terminal: yes`, like the computer-use and credential
+  routes carry theirs, so a page of another site cannot send one.
+- **It ends with the session**: on Finish, Archive and a Lockdown switch,
+  and when the hub stops.
+
+What is a rule and not a barrier:
+
+- **The agent reads the terminal.** Everything printed there comes back to
+  it, and so goes to the model provider like any other command output. A
+  password you type at a hidden prompt is not printed, so it is not read. A
+  code or a token a program prints back in clear is. Do not paste a secret
+  at the plain shell prompt, and do not `cat` one there.
+- **What you type is yours.** Your keystrokes are not checked against the
+  session's deny rules: the shell is a terminal you opened on your own Mac.
+  Outside Lockdown a command you run there can reach anything you can.
+- **The checks on the agent's typing match text**, as the ones on `bash`
+  do. A program already running in the terminal takes its input as it
+  comes, so the deny rules see an answer the agent types to a program as a
+  line of text and nothing more.
+
 ## What is not built
 
 - **A hosted service.** Nobody runs a brain for you, and none is planned

@@ -153,3 +153,9 @@ test("the words around a Work session name files and sending, not work panels an
   assert.equal(WORK_DETAILS_KEY, "hive.work.details");
   assert.notEqual(DETAILS_ON, DETAILS_OFF);
 });
+
+test("the shared terminal reads in plain words, without what was typed", () => {
+  assert.deepEqual(plainStep(step("terminal", { command: "type npm publish", content: "type npm publish" })), { words: "Typed in the shared terminal", subject: "", icon: "step" });
+  assert.equal(plainLine(step("terminal", { command: "key ctrl+c", content: "key ctrl+c" })), "Pressed a key in the shared terminal");
+  assert.equal(plainLine(step("terminal", { command: "read", content: "read" })), "Read the shared terminal");
+});

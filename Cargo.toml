@@ -84,7 +84,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 rand = "0.10"
 # os
 libc = "0.2"
-nix = { version = "0.31", features = ["signal", "process", "fs", "user", "hostname", "term"] }
+nix = { version = "0.31", features = ["signal", "process", "fs", "user", "hostname", "term", "poll"] }
 signal-hook = "0.4"
 # line editing and history for `hive harness chat`
 rustyline = { version = "18.0", default-features = false, features = ["with-file-history"] }

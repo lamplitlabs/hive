@@ -846,6 +846,53 @@ the turn was stopped or the place went away before you pressed anything.
 What the card is worth, and what it is not, is in
 [security.md](security.md#what-macos-keeps-from-an-agent).
 
+A fourth card says **Your turn**. Some steps of a job are yours and nobody
+else's: the one-time code a publish asks for, a password, a passphrase, a
+sign-in in your browser, a key to plug in. The agent used to stop there and
+tell you to run the command in a terminal of your own. Now you do the step
+together, in the session's **shared terminal**: one live shell in the
+session's folder that the agent types into and you type into, both in the
+same window.
+
+- The agent starts the program (`npm publish`, say) in the shared terminal,
+  so it sits there waiting, and hands you the step. The card names the step,
+  says in one line why it is yours, and shows what the agent started.
+- **Show the terminal** brings the **Terminal** tab forward on its **Shell**
+  view. The bar over it reads *You have the keyboard · the agent waits*.
+  Click into it and type as in any terminal: the code, the password (the bar
+  says *What you type now is not shown* while the program hides it), `y`,
+  Ctrl+C. On a phone a row of keys under it sends Enter, Ctrl+C, Tab, Esc and
+  the arrows. The line under the terminal says it as it is: *The agent reads
+  what it prints* - a password a prompt hides is not printed, a secret you
+  paste at the plain prompt is.
+- When the program ends, the agent carries on by itself with what the
+  terminal printed; you press nothing. For a step with nothing running (plug
+  in the key, approve on your phone) press **Done - carry on**; **Give it
+  back** in the terminal's bar and the tick on your line of the checklist do
+  the same.
+- **I can't do this** takes a line on why. The agent reads it and is told
+  not to hand you the same step again.
+
+The plan shows whose each step is: a marigold **You** on yours, a quiet
+**Agent** on the rest. A session that waits on a step of yours says *Your
+turn* in the list and in its header, and the card says which one: *Your
+turn · step 3 of 5*. The transcript
+keeps each step as one line - *Your step*, then *You did it*, *The program
+ended, so the agent carried on* or *You could not do it* with your reason.
+**Auto** does not answer this card: only you can do the step.
+
+The shell is yours at any other time too. With none running, the Terminal
+tab shows what it always did - every command the agent ran, each a process
+of its own - under **Commands**, with **Open a shell** beside it; a shell you
+open is the same one the agent types into with its `terminal` tool, and the
+bar says *The agent is typing* while it does. **End shell** stops it and
+what runs in it; it also ends when the session is finished, archived or
+switched into or out of Lockdown. A Work session has no terminal. The shell
+is a shell on the Mac that runs Hive, so with the console open at your
+team's address the tab says so and offers none; the card can still be
+answered there. What the agent may type, and what the shared terminal is
+not, is in [security.md](security.md#the-shared-terminal).
+
 When what you asked for is a look - a new screen, a redesign, a layout with
 more than one good answer - the agent shows before it builds. It draws two to
 four takes that really differ, in the project's own styles, saves a picture of
@@ -1064,7 +1111,8 @@ chat, and the agent opens most of them: the file it edits or writes opens as a
 **File** tab (reloaded on each later edit, the branch's changed lines marked;
 when the worktree is gone the tab shows its edit blocks and the diff instead),
 a command opens the **Terminal** - every command of the session, its output,
-exit code and time, a dot while one runs - a page it reads, a search it makes
+exit code and time, a dot while one runs, and beside them the live shell you
+and the agent share (**Shell**, above) - a page it reads, a search it makes
 or a page it opens in its browser tool (Playwright's `browser_navigate`)
 opens a **Page** tab (what came back - the text, or the browser's snapshot of
 the page - with **Open** for the real one), and a plan it writes opens

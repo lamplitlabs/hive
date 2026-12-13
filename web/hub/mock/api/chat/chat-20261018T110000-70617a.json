@@ -1,0 +1,186 @@
+{
+ "conversation": {
+  "id": "chat-20261018T110000-70617a",
+  "title": "Publish 0.4.2 of demo-lib",
+  "project": "demo-lib",
+  "cwd": "/home/owner/.hive/work/chat/chat-20261018T110000-70617a/tree",
+  "branch": "hive/chat-70617a",
+  "status": "waiting",
+  "session_id": "run-20261018-chat-70617a-1",
+  "provider": "copilot",
+  "model": "",
+  "reasoning": "",
+  "auto_approve": true,
+  "lockdown": false,
+  "created_by": "owner",
+  "created_at": "2026-10-18T11:00:00Z",
+  "updated_at": "2026-10-18T11:03:10Z",
+  "last_at": "2026-10-18T11:03:10Z",
+  "turns": 1,
+  "cost": 0.2,
+  "note": "",
+  "parent": ""
+ },
+ "live": {
+  "status": "waiting",
+  "note": "",
+  "stream": "",
+  "pending": {
+   "kind": "step",
+   "id": 7,
+   "step": "Type the one-time code npm asks for",
+   "why": "npm wants the 6-digit code from your authenticator app, and only you have it.",
+   "command": "npm publish",
+   "until": "program"
+  },
+  "queued": [],
+  "turn_from": 1,
+  "turn_started_at": "2026-10-18T11:00:00Z",
+  "auto_approve": true,
+  "lockdown": false,
+  "version": 3,
+  "session_id": "run-20261018-chat-70617a-1",
+  "terminal": true
+ },
+ "session_id": "run-20261018-chat-70617a-1",
+ "messages": [
+  {
+   "conversation_id": "chat-20261018T110000-70617a",
+   "n": 1,
+   "at": "2026-10-18T11:00:00Z",
+   "role": "user",
+   "content": "Publish 0.4.2 of demo-lib to npm and tag the release.",
+   "extra": {}
+  },
+  {
+   "conversation_id": "chat-20261018T110000-70617a",
+   "n": 2,
+   "at": "2026-10-18T11:03:10Z",
+   "role": "note",
+   "content": "Your step: Type the one-time code npm asks for",
+   "extra": {
+    "step": {
+     "id": 7,
+     "state": "asked",
+     "step": "Type the one-time code npm asks for",
+     "why": "npm wants the 6-digit code from your authenticator app, and only you have it."
+    }
+   }
+  }
+ ],
+ "since": 0,
+ "steps": [
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 1,
+   "at": "2026-10-18T11:00:10Z",
+   "kind": "assistant",
+   "content": "I'll test and build it, then publish and tag the release.",
+   "command": "",
+   "exit_code": null,
+   "duration_ms": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": ""
+  },
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 2,
+   "at": "2026-10-18T11:00:20Z",
+   "kind": "command",
+   "content": "npm test",
+   "command": "npm test",
+   "exit_code": null,
+   "duration_ms": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": "",
+   "title": "Run the tests"
+  },
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 3,
+   "at": "2026-10-18T11:00:40Z",
+   "kind": "observation",
+   "content": " Test Files  31 passed (31)\n      Tests  212 passed (212)",
+   "command": "npm test",
+   "exit_code": 0,
+   "duration_ms": 9400,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": ""
+  },
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 4,
+   "at": "2026-10-18T11:01:00Z",
+   "kind": "command",
+   "content": "npm run build",
+   "command": "npm run build",
+   "exit_code": null,
+   "duration_ms": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": "",
+   "title": "Build the package"
+  },
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 5,
+   "at": "2026-10-18T11:01:20Z",
+   "kind": "observation",
+   "content": "dist/ written: 48 files, 212 kB",
+   "command": "npm run build",
+   "exit_code": 0,
+   "duration_ms": 6100,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": ""
+  },
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 6,
+   "at": "2026-10-18T11:02:00Z",
+   "kind": "plan",
+   "content": "plan: 2/5 done\n- [x] Run the tests\n- [x] Build the package\n- [~] (owner) Type the one-time code npm asks for\n- [ ] Check the registry shows 0.4.2\n- [ ] Tag the release and write the notes",
+   "command": "",
+   "exit_code": null,
+   "duration_ms": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": ""
+  },
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 7,
+   "at": "2026-10-18T11:02:40Z",
+   "kind": "terminal",
+   "content": "type npm publish",
+   "command": "type npm publish",
+   "exit_code": null,
+   "duration_ms": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": "",
+   "title": "Start the publish in the shared terminal"
+  },
+  {
+   "session_id": "run-20261018-chat-70617a-1",
+   "n": 8,
+   "at": "2026-10-18T11:03:00Z",
+   "kind": "observation",
+   "content": "npm notice demo-lib@0.4.2\nnpm notice total files: 48\nnpm notice Publishing to https://registry.npmjs.org/ with tag latest\nThis operation requires a one-time password.\nEnter OTP:",
+   "command": "type npm publish",
+   "exit_code": 0,
+   "duration_ms": 3100,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "model": ""
+  }
+ ],
+ "after": -1,
+ "artifacts": [],
+ "changes": null,
+ "parent_title": "",
+ "children": []
+}

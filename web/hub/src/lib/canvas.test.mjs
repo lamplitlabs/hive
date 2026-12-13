@@ -276,3 +276,26 @@ test("changedNewLines maps a file's hunks to the new line numbers added", () => 
   ];
   assert.deepEqual([...changedNewLines(lines)], [11, 12, 32]);
 });
+
+test("the agent typing in the shared terminal opens the Terminal tab; its lines stay out of the commands list", () => {
+  reset();
+  const steps = [
+    step("command", "npm test", { command: "npm test", title: "Run the tests" }),
+    step("observation", "212 passed", { exit_code: 0 }),
+    step("terminal", "type npm publish", { command: "type npm publish" }),
+    step("observation", "Enter OTP:", { command: "type npm publish", exit_code: 0 }),
+  ];
+  // The shared shell is one live process; the commands list holds what ran each in a process of its own.
+  assert.deepEqual(terminalEntries(steps, false).map((e) => e.command), ["npm test"]);
+  // A run whose only shell work was typed into the shared terminal still opens the tab.
+  reset();
+  const typed = [step("terminal", "type npm publish", { command: "type npm publish" }), step("observation", "Enter OTP:", { exit_code: 0 })];
+  assert.deepEqual(autoOpen(typed, 0).open.map((t) => t.id), ["terminal"]);
+  assert.deepEqual(terminalEntries(typed, true), []);
+});
+
+test("the newest plan is the one a waiting step is read against", () => {
+  reset();
+  const steps = [step("plan", "plan: 0/2 done\n- [~] Build\n- [ ] (owner) Type the code"), step("command", "npm run build"), step("plan", "plan: 1/2 done\n- [x] Build\n- [~] (owner) Type the code")];
+  assert.equal(latestPlanStep(steps).n, 3);
+});

@@ -156,6 +156,7 @@ fn tool_step(kind: &str) -> bool {
             | "edit"
             | "write"
             | "process"
+            | "terminal"
             | "mcp"
             | "fetch"
             | "search"

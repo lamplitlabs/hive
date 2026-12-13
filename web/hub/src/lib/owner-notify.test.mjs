@@ -267,3 +267,16 @@ test("a routine question or proposal the lead decides is no news for the owner (
   });
   assert.deepEqual(items.map((i) => i.id).filter((id) => /^(question|proposal):/.test(id)).sort(), ["proposal:P-2", "question:Q-2"]);
 });
+
+test("a step that waits for the owner is named as their turn", () => {
+  const items = notifyItems({
+    ...ALL,
+    chat: {
+      tasks: [],
+      conversations: [
+        conv("s", { status: "waiting", live: { status: "waiting", pending: { kind: "step", id: 7, step: "Type the one-time code npm asks for", why: "Only you have it.", command: "npm publish", until: "program" }, queued: [] } }),
+      ],
+    },
+  });
+  assert.deepEqual(items.map((i) => [i.id, i.group, i.title, i.body]), [["chat-ask:s:step:7", "waits", "Your turn: an agent waits for a step of yours", "Title s: Type the one-time code npm asks for"]]);
+});

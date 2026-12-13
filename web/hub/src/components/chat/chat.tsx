@@ -32,6 +32,7 @@ import {
   CornerDownRightIcon,
   FileTextIcon,
   FolderGitIcon,
+  HandIcon,
   FolderOpenIcon,
   GitBranchIcon,
   GitPullRequestIcon,
@@ -87,8 +88,22 @@ import {
   PlanList,
   revealCanvas,
   useCanvas,
+  type Bench,
   type CanvasControl,
 } from "@/components/chat/canvas";
+import { StepWaitContext, type StepWait } from "@/components/chat/checklist";
+import {
+  STEP_WORDS,
+  hidesStepRow,
+  planItems,
+  shellView,
+  stepInShell,
+  stepNote,
+  stepRow,
+  type PlanItem,
+  type ShellViewName,
+} from "@/components/chat/shell-state";
+import { StepCard } from "@/components/chat/step-card";
 import {
   ArtifactList,
   ChangeList,
@@ -341,6 +356,14 @@ function moodOf(
   // until the new commits are pushed and reviewed (session-state.ts prAsks).
   const pr = sessionPrMood(me, subs);
   if (pr && prAsks(me, subs)) return pr;
+  // A step of the plan that is the owner's to do: the agent waits on them.
+  if (status === "waiting" && pending?.kind === "step")
+    return {
+      word: STEP_WORDS.mood,
+      tone: "wait",
+      pip: "waiting",
+      dot: "bg-warn",
+    };
   if (
     status === "waiting" &&
     (pending?.kind === "approval" || pending?.kind === "access")
@@ -2134,6 +2157,18 @@ function ConversationBody({
     openCanvas("artifact", name);
     revealCanvas();
   };
+  // Working together: the step that waits for the owner (its card, the tick
+  // on the checklist and "Give it back" over the shell all say the same
+  // "done"), and the session's shared terminal on the Terminal tab.
+  const step = waiting && live.pending?.kind === "step" ? live.pending : null;
+  const planStep = useMemo(() => latestPlanStep(steps), [steps]);
+  const planLines = useMemo(() => planItems(planStep?.content ?? ""), [planStep]);
+  // The Terminal tab's view the owner picked (Shell or Commands); until
+  // then it follows the session (shell-state.ts shellView).
+  const [shellPicked, setShellPicked] = useState<ShellViewName | null>(null);
+  // "Show the terminal" was pressed: the shell takes the keyboard once it shows.
+  const [shellFocus, setShellFocus] = useState(false);
+  const shellFocused = useCallback(() => setShellFocus(false), []);
   const texts = useMemo(
     () => [
       ...d.messages.map((m) => m.content),
@@ -2194,6 +2229,44 @@ function ConversationBody({
     } finally {
       setBusy("");
     }
+  };
+
+  const stepId = step?.id ?? null;
+  const stepDone = () => {
+    if (stepId !== null) void act("step", () => writes.chatStep(c.id, stepId, "done"));
+  };
+  const stepWait: StepWait = {
+    plan: planStep?.n ?? null,
+    step: step?.step ?? null,
+    busy: !!busy,
+    done: stepDone,
+  };
+  const bench: Bench = {
+    id: c.id,
+    terminal: live.terminal,
+    step,
+    busy: !!busy,
+    onDone: stepDone,
+    view: shellPicked,
+    onView: setShellPicked,
+    focus: shellFocus,
+    onFocused: shellFocused,
+  };
+  // Whether the shared terminal is on screen: the work panel open on the
+  // Terminal tab's Shell view (in plain words, the side shows it while a
+  // step waits in it).
+  const shellShown =
+    showWork &&
+    (plain
+      ? stepInShell(step)
+      : ctl.tabs.find((t) => t.id === ctl.active)?.kind === "terminal" &&
+        shellView({ terminal: live.terminal, pending: live.pending, picked: shellPicked }) === "shell");
+  const showShell = () => {
+    setShowWork(true);
+    if (!plain) openCanvas("terminal");
+    setShellPicked("shell");
+    setShellFocus(true);
+    revealCanvas();
   };
 
   const saveTitle = () => {
@@ -2758,6 +2831,9 @@ function ConversationBody({
                 auto={live.auto_approve}
                 busy={busy}
                 act={act}
+                plan={planLines}
+                shellShown={shellShown}
+                onShowShell={showShell}
               />
             </div>
           ) : null}
@@ -2866,6 +2942,7 @@ function ConversationBody({
       texts={texts}
       picks={archived ? undefined : pickSink}
       onAsk={(text) => setAsked((a) => ({ text, n: a.n + 1 }))}
+      bench={bench}
       menu={
         workSession
           ? ["terminal", "browser", "plan", "files", "artifacts", "subs", "links"]
@@ -2949,7 +3026,8 @@ function ConversationBody({
       }
       onChanged={setFiles}
       artifacts={d.artifacts}
-      plan={latestPlanStep(steps)}
+      plan={planStep}
+      bench={bench}
       viewing={front?.kind === "artifact" ? front.key : ""}
       onBack={() => front && ctl.close(front.id)}
     >
@@ -2960,12 +3038,16 @@ function ConversationBody({
   ) : null;
 
   return (
-    <Pane
-      main={section}
-      // The column grows for a picture or a page shown in it, and only then.
-      wide={side ? front?.kind === "artifact" : ctl.wide}
-      panel={showWork ? (side ?? canvas) : undefined}
-    />
+    // The checklist's lines read the step that waits from here, in the
+    // transcript and in the panel beside it alike.
+    <StepWaitContext.Provider value={stepWait}>
+      <Pane
+        main={section}
+        // The column grows for a picture or a page shown in it, and only then.
+        wide={side ? front?.kind === "artifact" : ctl.wide}
+        panel={showWork ? (side ?? canvas) : undefined}
+      />
+    </StepWaitContext.Provider>
   );
 }
 
@@ -3012,9 +3094,11 @@ function Transcript({
       : d.messages;
   // A Work session stays open, so the "finished this session" line an older
   // hub wrote into one is left out: it would say something that is not so.
-  const rows = staysOpen(d.conversation)
+  const kept = staysOpen(d.conversation)
     ? shown.filter((m) => !(m.role === "note" && typeof m.extra?.closed === "string"))
     : shown;
+  // A step asked of the owner: while its card waits below, the card says it.
+  const rows = pending?.kind === "step" ? kept.filter((m) => !hidesStepRow(stepNote(m.extra), pending)) : kept;
   return (
     <ol className="mx-auto grid w-full max-w-3xl min-w-0 gap-6" role="list">
       {rows.map((m, i) => (
@@ -3260,6 +3344,31 @@ function MessageRow({
       </li>
     );
   }
+  // A step of the plan that was the owner's: one plain line for when it was
+  // asked and one for how it ended (they did it, could not, or the program
+  // in the shared terminal ended and the agent carried on).
+  const step = role === "note" ? stepNote(m.extra) : null;
+  if (step) {
+    const row = stepRow(step);
+    return (
+      <li className="enter grid min-w-0 gap-3" data-step-row={step.state}>
+        <TurnSteps m={m} d={d} loadSession={loadSession} />
+        <div className="flex min-w-0 items-start gap-2.5 px-1.5 text-[13px] leading-relaxed text-muted-foreground">
+          {row.tone === "done" ? (
+            <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden />
+          ) : row.tone === "cant" ? (
+            <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-bad" aria-hidden />
+          ) : (
+            <HandIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          )}
+          <span className="min-w-0 anywhere">
+            <span className="font-medium text-foreground">{row.lead}:</span> {row.step}
+            {row.reason ? <span> - {row.reason}</span> : null}
+          </span>
+        </div>
+      </li>
+    );
+  }
   // A report from a sub-conversation: its words, in a bubble on the left
   // that names it and opens it, since its agent speaks here through the
   // parent's.
@@ -3447,6 +3556,8 @@ function LiveTurn({ d, waiting }: { d: Loaded; waiting: boolean }) {
   const all = d.steps[d.sessionId];
   const question =
     waiting && live.pending?.kind === "question" ? live.pending.question : "";
+  // A step of the plan waits for the owner: the line says whose turn it is.
+  const yourStep = waiting && live.pending?.kind === "step";
   const steps = useMemo(() => {
     const base = turnSteps(all ?? [], live.turn_from, null, "");
     if (!question) return base;
@@ -3495,13 +3606,19 @@ function LiveTurn({ d, waiting }: { d: Loaded; waiting: boolean }) {
         data-testid="live-line"
       >
         {waiting ? (
-          <ShieldQuestionIcon className="size-3.5 shrink-0" />
+          yourStep ? (
+            <HandIcon className="size-3.5 shrink-0" />
+          ) : (
+            <ShieldQuestionIcon className="size-3.5 shrink-0" />
+          )
         ) : (
           <TypingDots className="shrink-0 text-primary" />
         )}
         <span className="min-w-0 truncate">
           {waiting
-            ? "Paused - it needs you (below)"
+            ? yourStep
+              ? STEP_WORDS.paused
+              : "Paused - it needs you (below)"
             : plain
               ? stream.trim()
                 ? "Writing…"
@@ -3540,6 +3657,9 @@ function PendingCard({
   auto,
   busy,
   act,
+  plan,
+  shellShown,
+  onShowShell,
 }: {
   id: string;
   pending: ChatPending;
@@ -3551,12 +3671,32 @@ function PendingCard({
     run: () => Promise<{ conversation: Conversation }>,
     done?: string,
   ) => Promise<void>;
+  /** The lines of the newest plan: a step card names its place in it. */
+  plan: readonly PlanItem[];
+  /** The shared terminal is on screen; `onShowShell` opens it there. */
+  shellShown: boolean;
+  onShowShell: () => void;
 }) {
   const [reason, setReason] = useState("");
   const [denying, setDenying] = useState(false);
   if (pending.kind === "question")
     return (
       <QuestionCard id={id} pending={pending} busy={busy} act={act} />
+    );
+  // A step of the plan that is the owner's: a card of its own, new for each
+  // step, so a reason typed on one never shows on the next.
+  if (pending.kind === "step")
+    return (
+      <StepCard
+        key={id + ":" + pending.id}
+        id={id}
+        pending={pending}
+        items={plan}
+        busy={busy}
+        act={act}
+        shown={shellShown}
+        onShow={onShowShell}
+      />
     );
   // A folder macOS keeps from the agent, or 1Password: a card of its own,
   // new for each card of each session, so nothing typed or said on one

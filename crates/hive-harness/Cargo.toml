@@ -30,6 +30,7 @@ reqwest.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 libc.workspace = true
+nix.workspace = true
 signal-hook.workspace = true
 rustyline.workspace = true
 rand.workspace = true

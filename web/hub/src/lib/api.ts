@@ -162,15 +162,26 @@ const WRITE_HEADERS: Record<string, string> = {
   computer: "X-Hive-Computer",
 };
 
-export function post<T>(path: string, payload: unknown): Promise<T> {
-  const head = path.split("/")[0] ?? "";
+// The headers a write to `path` carries: JSON, plus the intent header of the
+// routes that ask for one. A session's shared terminal asks too
+// (`chat/{id}/terminal/...`): what is typed there runs on this Mac, so the
+// press is stated like the computer-use and credential ones.
+export function writeHeaders(path: string): Record<string, string> {
+  const segs = path.replace(/^\/+/, "").split("?")[0].split("/");
+  const head = segs[0] ?? "";
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
   if (WRITE_HEADERS[head]) headers[WRITE_HEADERS[head]] = "yes";
+  if (head === "chat" && segs[2] === "terminal" && segs.length === 4)
+    headers["X-Hive-Terminal"] = "yes";
+  return headers;
+}
+
+export function post<T>(path: string, payload: unknown): Promise<T> {
   return api<T>(path, {
     method: "POST",
-    headers,
+    headers: writeHeaders(path),
     body: JSON.stringify(payload),
   });
 }
@@ -2108,6 +2119,12 @@ export type HarnessStepKind =
   | "task"
   | "hook"
   | "computer"
+  // The agent typed into, read or pressed a key in the session's shared
+  // terminal (`type npm publish`, `read`, `key ctrl+c`). An observation
+  // follows with what the shell printed. Its `exit_code` says whether the
+  // tool call worked (0) or was refused (1), never how the typed program
+  // ended: a live shell does not tell.
+  | "terminal"
   | "observation"
   | "note"
   | "error"
@@ -2214,10 +2231,86 @@ export interface ChatAccessAnswer {
    */
   opened?: boolean;
 }
+// A step of the plan that is the owner's to do (components/chat/step-card.tsx
+// draws it, shell-state.ts has its words): a one-time code, a password, a
+// click only they can make. The agent waits. Answered wherever the console
+// is open, the team's address included; never by the session's Auto switch.
+export interface ChatPendingStep {
+  kind: "step";
+  id: number;
+  /** The step, as the plan words it. */
+  step: string;
+  /** The agent's reason, in a sentence. */
+  why: string;
+  /** What the agent started in the shared terminal for this step; "" when it started nothing. */
+  command: string;
+  /**
+   * `program`: the agent carries on by itself once the program in front of
+   * the shell ends (only with a `command`). `you`: it waits for the owner
+   * to say done.
+   */
+  until: "program" | "you";
+}
+// What a transcript row keeps of such a step (role `note`, `extra.step`):
+// asked, then how it ended - the owner said done, could not do it, or the
+// program in the shell ended and the agent carried on.
+export interface ChatStepNote {
+  id: number;
+  state: "asked" | "done" | "cant" | "program";
+  step: string;
+  why?: string;
+  reason?: string;
+}
 export type ChatPending =
   | ChatPendingQuestion
   | ChatPendingApproval
-  | ChatPendingAccess;
+  | ChatPendingAccess
+  | ChatPendingStep;
+
+// The shared terminal of a session (`chat/{id}/terminal`): one live shell in
+// the session's folder that the owner and the agent both type in.
+// `available: false` with `why` (plain words, shown as they are) when there
+// is no live shell to have: through the team's address, an archived
+// session, a system without one.
+export interface ChatTerminal {
+  available: boolean;
+  open: boolean;
+  why: string;
+  cols: number;
+  rows: number;
+}
+// The terminal's stream (`chat/{id}/terminal/stream?since=N`, read with
+// fetch) sends three events. `state`: first, and again whenever it changes.
+// `open` is false while no shell runs (the stream stays connected and says
+// so when one starts); `front` is the program in front, "" at the prompt;
+// `hidden` says that program reads without showing what is typed (a
+// password); `typing` is "agent" while the agent types or waits on what it
+// typed; `at` is the offset after the last byte sent so far.
+export interface TerminalState {
+  open: boolean;
+  cols: number;
+  rows: number;
+  front: string;
+  hidden: boolean;
+  typing: "agent" | "";
+  at: number;
+}
+// `out`: raw terminal bytes in base64, starting at offset `at`. `reset`
+// (absent otherwise) means clear the screen first: earlier bytes are gone.
+export interface TerminalOut {
+  at: number;
+  data: string;
+  reset?: boolean;
+}
+// `closed`: the shell ended; `exit` may be null. Opening starts a new one.
+export interface TerminalClosed {
+  exit: number | null;
+}
+// Where the stream is read from; `since` is the offset after the last byte
+// already drawn, so a reconnect gets only what it missed.
+export function chatTerminalStreamHref(id: string, since?: number): string {
+  return apiHref("chat/" + enc(id) + "/terminal/stream" + query({ since }));
+}
 
 // A command a session's agent started in the background (`bash` with
 // `background: true`) that is still running: `title` is the agent's own
@@ -2252,6 +2345,9 @@ export interface ConversationLive {
   // turn, so a session can be `idle` (or `closed`) with some. Absent from
   // an older hub (session-state.ts `backgroundOf` reads it).
   background?: RunningCommand[];
+  // A shell is open in this session's shared terminal (`ChatTerminal`).
+  // Absent from an older hub, and from a session where none ever ran.
+  terminal?: boolean;
   turn_from: number;
   turn_started_at: string;
   auto_approve: boolean;
@@ -5427,6 +5523,38 @@ export const writes = {
       ...(extra.files?.length ? { files: extra.files } : {}),
       ...(extra.reason ? { reason: extra.reason } : {}),
     }),
+  // A step that waited for the owner, answered. `pending` is the card's id,
+  // as for chatApprove. "done": the agent carries on and ticks the line in
+  // its plan. "cant": it is told, with `reason` when there is one.
+  chatStep: (
+    id: string,
+    pending: number,
+    decision: "done" | "cant",
+    reason = "",
+  ) =>
+    post<{ conversation: Conversation }>(
+      "chat/" + enc(id) + "/step",
+      reason ? { pending, decision, reason } : { pending, decision },
+    ),
+  // The shared terminal. Open starts the shell when none runs and is
+  // harmless when one does; close ends it and what runs in it.
+  chatTerminalOpen: (id: string, cols: number, rows: number) =>
+    post<{ terminal: ChatTerminal }>("chat/" + enc(id) + "/terminal/open", {
+      cols,
+      rows,
+    }),
+  // `data` is the bytes typed, in base64. One request at a time: two in
+  // parallel can arrive out of order and swap keystrokes (shell.tsx sends
+  // what is typed meanwhile with the next one).
+  chatTerminalInput: (id: string, data: string) =>
+    post<{ ok: boolean }>("chat/" + enc(id) + "/terminal/input", { data }),
+  chatTerminalResize: (id: string, cols: number, rows: number) =>
+    post<{ ok: boolean }>("chat/" + enc(id) + "/terminal/resize", {
+      cols,
+      rows,
+    }),
+  chatTerminalClose: (id: string) =>
+    post<{ terminal: ChatTerminal }>("chat/" + enc(id) + "/terminal/close", {}),
   chatCancel: (id: string) =>
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/cancel", {}),
   chatClose: (id: string) =>
