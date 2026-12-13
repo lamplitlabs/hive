@@ -188,6 +188,12 @@ impl Handler {
         // rule (by its agent or by the owner) is open again, as it was
         // left. An older store without the column has none.
         let _ = store.chat_reopen_work();
+        // Every open session of a project has a task on the board: the
+        // sessions of a store from before that rule get theirs now, and a
+        // task a failed write left behind its session is caught up.
+        if let Err(e) = store.session_tasks_reconcile() {
+            eprintln!("sessions: their tasks were not brought in step: {e:#}");
+        }
         let cut = manager.recover();
         let carried = manager.carry_on_restarted();
         let manager = Arc::new(manager);

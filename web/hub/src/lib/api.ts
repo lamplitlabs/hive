@@ -2385,6 +2385,10 @@ export interface Conversation {
   // The conversation this one is a sub-conversation of (its agent, or the
   // owner from its page, started this one); empty for a top-level one.
   parent: string;
+  // The task that stands for this session on the Tasks page (a top-level
+  // Code session of a project has one); "" when it has none. Absent from
+  // older hubs.
+  task_id?: string;
   live?: ConversationLive;
   // Whether the branch holds commits the project's default branch lacks:
   // work finished or paused that waits for its pull request (the list's "In
@@ -3514,6 +3518,20 @@ export interface Task {
   waiting?: TaskWait;
   // Only on a task an issue tracker filed: the issue it came from.
   external?: TaskExternal;
+  // Where the task came from: "" (the owner filed it), "chat:<session id>" (a
+  // session's agent filed it for the fleet), "job:<id>", "suggestion:<id>",
+  // "tracker:<TRK id>:<key>", or "session:<session id>": the task IS that
+  // session's work (tasks-state.ts sessionOf). Absent from older hubs.
+  origin?: string;
+  // Only on a session's task: the session and its own status now. Such a
+  // task has no lead and no steps; its status follows the session, and the
+  // hub refuses to amend, cancel, move or message it.
+  session?: TaskSession;
+}
+
+export interface TaskSession {
+  id: string;
+  status: ConversationStatus;
 }
 
 // The issue a task was imported from. `status` is the tracker's own word

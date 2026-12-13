@@ -56,8 +56,10 @@ Its reference is `keychain://hive/web-jira`.
 
 ## 3. Add the tracker
 
-In the console, open **Connections** (under **More** in the sidebar),
-scroll to **Issue trackers** and press **Add tracker**. In the dialog
+In the console, open **Tasks** and press **Connect a tracker** in the
+**Issue trackers** row above the board, or open **Connections** (under
+**More** in the sidebar), scroll to **Issue trackers** and press **Add
+tracker**: both open the same form. In the dialog
 **Add an issue tracker**:
 
 1. Under **Which tracker**, pick **Jira Cloud**.

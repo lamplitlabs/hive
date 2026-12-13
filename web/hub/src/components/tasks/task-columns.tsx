@@ -2,7 +2,8 @@
 
 // The tasks table's columns (spec "Tasks" - List view): Title, Project,
 // Status, Priority, Lead, Steps, Updated. Shared by the Tasks page and a
-// project's Tasks tab; a row opens the task's conversation on the Chat page.
+// project's Tasks tab; a row opens the task's conversation on the Chat page
+// (a session's task: the session, and "Session" where a lead would stand).
 // Project and Lead hide on a narrow screen.
 
 import { ProjectAvatar } from "@/components/hive/avatar";
@@ -10,8 +11,8 @@ import { type Column } from "@/components/hive/data-table";
 import { Avatar, StatusBadge, When } from "@/components/hive/who";
 import { taskProgress, type Task } from "@/lib/api";
 import { agentName } from "@/lib/words";
-import { PriorityMark, ProgressRing } from "./task-card";
-import { stepsLine } from "./tasks-state";
+import { PriorityMark, ProgressRing, SessionMark } from "./task-card";
+import { SESSION_WORD, sessionOf, stepsLine } from "./tasks-state";
 
 export const TASK_COLUMNS = (showProject: boolean): Column<Task>[] => [
   {
@@ -52,9 +53,12 @@ export const TASK_COLUMNS = (showProject: boolean): Column<Task>[] => [
     label: "Lead",
     hide: "lg",
     nowrap: true,
-    sort: (t) => t.lead,
+    // A session's task has no lead: the session is who works on it.
+    sort: (t) => (sessionOf(t) ? SESSION_WORD : t.lead),
     render: (t) =>
-      t.lead ? (
+      sessionOf(t) ? (
+        <SessionMark className="text-sm" />
+      ) : t.lead ? (
         <span className="inline-flex items-center gap-2" title={t.lead}>
           <Avatar seed={t.lead} size={20} />
           <span className="truncate">{agentName(t.lead, t.project)}</span>
@@ -73,7 +77,8 @@ export const TASK_COLUMNS = (showProject: boolean): Column<Task>[] => [
     },
     render: (t) => {
       const p = taskProgress(t);
-      if (!p.total) return <span className="text-muted-foreground">{t.status === "done" || t.status === "cancelled" ? "\u2014" : "None yet"}</span>;
+      // A session's task has no steps, now or later: a dash, not "None yet".
+      if (!p.total) return <span className="text-muted-foreground">{t.status === "done" || t.status === "cancelled" || sessionOf(t) ? "\u2014" : "None yet"}</span>;
       return (
         <span className="inline-flex items-center gap-1.5 tnum" aria-label={p.done + " of " + p.total + " steps done" + (p.failed ? ", " + p.failed + " failed" : "")}>
           <ProgressRing done={p.done} total={p.total} size={16} />

@@ -151,6 +151,10 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     &row.session_id
                 },
             )?;
+            if !row.task_id.is_empty() {
+                // Its work as the board lists it (`hive task show`).
+                writeln!(c.out, "task {}", row.task_id)?;
+            }
             if row.is_work() {
                 // Desk work on the owner's files: the folder they picked,
                 // or the session's own (its cwd) when they picked none.

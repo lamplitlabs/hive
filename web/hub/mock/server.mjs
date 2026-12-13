@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { rosterScenarios } from "./roster.mjs";
 import { messageTasks, taskDetailScenario, taskList, taskScenarios, taskWorkFocus } from "./tasks.mjs";
 import { createJobRepairMock } from "./job-repair.mjs";
+import { followSession, messageRefusal, seedSessionTasks, servedTask, sessionOf, sessionTaskRow, taskIdOf, withoutSessionTasks, writeRefusal, writeWord } from "./session-tasks.mjs";
 import { createJobArtifactsMock } from "./job-artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
 import { createCodeDeliveryMock } from "./code-deliveries.mjs";
@@ -471,6 +472,15 @@ async function init() {
     onTask: (t) => state.tasks.push(t),
     emit,
   });
+  // A session's own task (mock/session-tasks.mjs): two sessions of the
+  // Sessions page's fixtures stand on the Tasks page too, one at work and
+  // one that asked the owner something.
+  {
+    const sessions = (await fixture("chat"))?.conversations ?? [];
+    const first = {};
+    for (const c of sessions) first[c.id] = ((await fixture("chat/" + c.id))?.messages ?? []).find((m) => m.role === "user")?.content ?? "";
+    state.tasks.push(...seedSessionTasks(sessions, (id) => first[id] ?? ""));
+  }
   for (const t of state.tasks) {
     try {
       t._detail = taskDetailScenario(
@@ -2028,6 +2038,15 @@ async function handle(req, res) {
         parent_title: "",
         children: [],
       };
+      // A Code session of a project is a task on the Tasks page from its
+      // first message on (mock/session-tasks.mjs); one in no project has none.
+      if (project) {
+        const t = sessionTaskRow({ id: nextId("TASK", state.tasks), conversation, brief: text });
+        t._detail = { task: t, revisions: [{ rev: 1, title: t.title, brief: t.brief, note: "", author: t.created_by, at: t.created_at }], messages: [], jobs: [] };
+        state.tasks.push(t);
+        emit(id, "task.created", t.id, { project, title: t.title, origin: t.origin });
+      }
+      conversation.task_id = taskIdOf(state.tasks, id);
       return send(res, 201, { conversation });
     }
     // A Work session's files (crates/hive-hub: chat/{id}/restore|open): put
@@ -2098,6 +2117,8 @@ async function handle(req, res) {
       if (body.pending !== pending.id)
         return fail(res, 409, "That step is no longer waiting", "The session moved on since this card was drawn.", "Answer the card that waits now.");
       state.chatStepped[segs[1]] = { id: pending.id, state: body.decision, step: pending.step, why: pending.why, reason: body.decision === "cant" ? String(body.reason ?? "").trim() : "", at: now() };
+      // The agent carries on either way, so the session's task is at work again.
+      sessionMoved(segs[1], "running");
       return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
     }
     // The shared terminal (mock/terminal.mjs): open starts the shell, input
@@ -2149,6 +2170,7 @@ async function handle(req, res) {
       if (body.decision === "always" && !pending.always)
         return fail(res, 400, "Nothing to allow always", "This request has no rule to keep for the session.", "Allow it once, or deny it.");
       state.chatDecided[segs[1]] = { id: pending.id, tool: pending.tool, summary: pending.summary, decision: body.decision, reason: String(body.reason ?? "").trim(), at: now() };
+      sessionMoved(segs[1], "idle");
       return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
     }
     // An access card answered (mock/access.mjs has the rules): { id,
@@ -2163,7 +2185,10 @@ async function handle(req, res) {
       const memo = (state.chatAccess[segs[1]] ??= { opened: false, uploads: [] });
       const r = answerAccess(pending, body, memo, { blocked: process.env.MOCK_ACCESS === "blocked", unopened: process.env.MOCK_ACCESS === "unopened" });
       if (r.refuse) return fail(res, r.refuse.status, r.refuse.error, r.refuse.why, r.refuse.fix);
-      if (r.answered) state.chatDecided[segs[1]] = accessDecided(pending, r.answered, now());
+      if (r.answered) {
+        state.chatDecided[segs[1]] = accessDecided(pending, r.answered, now());
+        sessionMoved(segs[1], "idle");
+      }
       return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) }, ...(r.keep ?? r.also ?? {}) });
     }
     // A question answered (crates/hive-hub/src/chat.rs): { text }, the pick
@@ -2180,6 +2205,7 @@ async function handle(req, res) {
       if (!pending || pending.kind !== "question")
         return fail(res, 409, "Nothing waits for an answer", "the agent is not waiting for an answer", "Reload the session.");
       state.chatAnswered[segs[1]] = { id: pending.id, text, at: now() };
+      sessionMoved(segs[1], "idle");
       return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
     }
     // Computer use (crates/hive-hub/src/computer.rs): setup builds the
@@ -2679,6 +2705,8 @@ async function handle(req, res) {
           segs[1] + " is not in the store",
           "open it from the Tasks page",
         );
+      // A session's task is the session's own: changed and ended there.
+      if (sessionOf(t)) return fail(res, ...writeRefusal(t, writeWord("amend", body)));
       if (t.status === "done" || t.status === "cancelled")
         return fail(
           res,
@@ -2715,6 +2743,8 @@ async function handle(req, res) {
           segs[1] + " is not in the store",
           "open it from the Tasks page",
         );
+      // A session's task is the session's own: changed and ended there.
+      if (sessionOf(t)) return fail(res, ...writeRefusal(t, writeWord("cancel", body)));
       t.status = "cancelled";
       t.updated_at = now();
       emit("human", "task.cancelled", t.id, { reason: body.reason || "" });
@@ -2733,6 +2763,8 @@ async function handle(req, res) {
           segs[1] + " is not in the store",
           "open it from the Tasks page",
         );
+      // A session's task is the session's own: changed and ended there.
+      if (sessionOf(t)) return fail(res, ...writeRefusal(t, writeWord("status", body)));
       if (t.status === "done" || t.status === "cancelled")
         return fail(
           res,
@@ -2786,6 +2818,8 @@ async function handle(req, res) {
           "the lead of that project is the reader",
           "pick a project and write something",
         );
+      const about = body.task_id && state.tasks.find((x) => x.id === body.task_id);
+      if (about && sessionOf(about)) return fail(res, ...messageRefusal(about));
       const m = {
         id: nextId("MSG", state.messages),
         project: body.project,
@@ -5536,7 +5570,9 @@ async function handle(req, res) {
       const r = workList(all, q);
       return Array.isArray(r) ? fail(res, ...r) : send(res, 200, r);
     }
-    const paged = chatList(sessionsOfMode(all, mode), mode === "work" ? [] : (d.tasks ?? []), q, now());
+    // The task groups are the tasks given to a project's team: a session's own task is the session's row above.
+    const groups = withoutSessionTasks(d.tasks ?? [], state.tasks.filter(sessionOf).map((t) => t.id));
+    const paged = chatList(sessionsOfMode(all, mode), mode === "work" ? [] : groups, q, now());
     return send(res, paged.status, paged.body);
   }
   // TASK-206: a board thread's latest 50 posts, `before=<date>~<id>` back.
@@ -5631,6 +5667,7 @@ async function programEnded(id) {
   const pending = d && liveNow(id, d.live)?.pending;
   if (pending?.kind !== "step" || pending.until !== "program") return;
   state.chatStepped[id] = { id: pending.id, state: "program", step: pending.step, why: pending.why, reason: "", at: now() };
+  sessionMoved(id, "running");
 }
 
 // A run's steps once the owner's step is done: one more plan step, with
@@ -5685,8 +5722,9 @@ function chatRow(c) {
   const live = liveNow(f.id, f.live);
   const decided = state.chatDecided[f.id] ?? state.chatAnswered[f.id];
   const stepped = state.chatStepped[f.id];
-  // Every session names its Work project: "" for a Code session and for a Work session on its own.
-  return { ...f, work_project: f.work_project ?? "", ...(decided ? { status: "idle" } : stepped ? { status: "running" } : {}), ...(f.live ? { live } : {}) };
+  // Every session names its Work project: "" for a Code session and for a Work session on its own;
+  // and the task that stands for it on the Tasks page, "" when it has none.
+  return { ...f, work_project: f.work_project ?? "", task_id: taskIdOf(state.tasks, f.id), ...(decided ? { status: "idle" } : stepped ? { status: "running" } : {}), ...(f.live ? { live } : {}) };
 }
 
 // A conversation row with the switches the owner flipped in this mock run
@@ -5703,12 +5741,23 @@ function chatWithFlips(c) {
   };
 }
 
-// A task as it is served: without the mock's own fields, and with the issue
+// A task as it is served: without the mock's own fields, with where it came
+// from (`origin`, and `session` on a session's own task), and with the issue
 // it was imported from (`external`) when an issue tracker filed it.
 const strip = (t) =>
   state.trackers.decorate(
-    Object.fromEntries(Object.entries(t).filter(([k]) => !k.startsWith("_"))),
+    Object.fromEntries(Object.entries(servedTask(t)).filter(([k]) => !k.startsWith("_"))),
   );
+
+// A session moved (the owner answered what it asked): its task follows.
+function sessionMoved(id, status) {
+  const t = state.tasks.find((x) => sessionOf(x) === id);
+  if (!t) return;
+  const at = now();
+  // The task's own page reads the row kept in its detail.
+  if (t._detail?.task && t._detail.task !== t) followSession(t._detail.task, status, at);
+  if (followSession(t, status, at)) emit(id, "task.status", t.id, { project: t.project, to: t.status, origin: t.origin });
+}
 
 // ----- MCP servers and skills (TASK-022) --------------------------------
 // The mock keeps the hub's rules: slugs, one endpoint per transport, an

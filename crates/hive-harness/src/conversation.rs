@@ -9639,6 +9639,48 @@ done
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// A step of the owner's is the session asking, like a question: the
+    /// session's own task (`hive_store::session_tasks`) is in review while
+    /// the card waits and at work again once the step is answered.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_sessions_task_is_in_review_while_a_step_of_the_owners_waits() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        project_repo(home.path(), &s, "demo");
+        let _shell = hive_testutil::setenv("SHELL", "/bin/sh");
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "owner_step", "args": {"step": "Plug in the signing key", "why": "It is on your USB stick."}},
+                {"content": "Signed."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("Sign the build", "demo", true, "sign the build", "owner")
+            .expect("create");
+        let Pending::Step { id: card, .. } = wait_pending(&m, &row.id) else {
+            panic!("not a step");
+        };
+        let task_id = s.chat_get(&row.id).unwrap().unwrap().task_id;
+        assert!(!task_id.is_empty(), "the session has a task");
+        let task = || hive_tasks::get(&s, &task_id).unwrap().0;
+        assert_eq!(task().status, "review", "the session waits on the owner");
+        m.step(&row.id, Some(card), "done", "").unwrap();
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(replies_of(&s, &row.id), vec!["Signed."]);
+        assert_eq!(task().status, "in_progress", "the step is done");
+        m.archive(&row.id).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
     /// The owner opens the session's terminal and types in it without the
     /// agent asking; a second open is the same shell; closing it ends it
     /// and the next one carries on the screen and its offsets. A session
@@ -12313,6 +12355,77 @@ done
         assert_eq!(row.note, "");
         let last = s.chat_messages(&id, 0).unwrap().pop().unwrap();
         assert_eq!(last.content, "Reopened.");
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// Every session of a project is a task on the board (the owner's
+    /// rule, 2026-12-13): filed with the first message, in review while
+    /// the session asks, done when it is finished, in progress again when
+    /// the owner writes once more. The store keeps it
+    /// (`hive_store::session_tasks`); this drives it through real turns.
+    #[test]
+    fn a_session_of_a_project_is_a_task_that_follows_it() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        project_repo(home.path(), &s, "demo");
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "question", "args": {"question": "Red or blue?", "choices": ["red", "blue"], "recommended": "red"}},
+                {"tool": "finish", "args": {"summary": "The footer is blue."}},
+                {"content": "Blue it is."},
+                {"content": "Reopened."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create(
+                "Fix the footer",
+                "demo",
+                true,
+                "the footer overlaps the page",
+                "owner",
+            )
+            .expect("create");
+        let id = row.id.clone();
+        while !matches!(wait_pending(&m, &id), Pending::Question { .. }) {
+            thread::sleep(Duration::from_millis(25));
+        }
+        let task_id = s.chat_get(&id).unwrap().unwrap().task_id;
+        assert!(!task_id.is_empty(), "the session has a task");
+        let task = || hive_tasks::get(&s, &task_id).unwrap().0;
+        let t = task();
+        assert_eq!(
+            (t.project.as_str(), t.origin.as_str(), t.created_by.as_str()),
+            ("demo", format!("session:{id}").as_str(), "owner")
+        );
+        assert_eq!(t.brief, "the footer overlaps the page");
+        assert_eq!(t.status, "review", "the session asked the owner");
+        assert!(hive_tasks::jobs(&s, &task_id).unwrap().is_empty());
+        m.answer(&id, "blue").expect("answer");
+        let row = wait_status(&m, &id, &["closed"]);
+        assert_eq!(row.task_id, task_id);
+        assert_eq!(task().status, "done", "finished in the session");
+        // The agent may have renamed the session by now; the task has the
+        // session's title either way.
+        assert_eq!(task().title, s.chat_get(&id).unwrap().unwrap().title);
+        m.send(&id, "one more").expect("send");
+        wait_idle(&m, &id);
+        assert_eq!(task().status, "in_progress", "the owner wrote again");
+        assert_eq!(
+            hive_tasks::list(&s, "demo", "").unwrap().len(),
+            1,
+            "one task, not one per turn"
+        );
+        // Archived unfinished: cancelled, by the session and not the owner.
+        m.archive(&id).expect("archive");
+        assert_eq!(task().status, "cancelled");
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }

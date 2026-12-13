@@ -179,3 +179,60 @@ export function hiddenLine(done: number, cancelled = 0): string {
   if (!done) return (cancelled === 1 ? "1 cancelled task is" : cancelled + " cancelled tasks are") + " hidden.";
   return done + " finished and " + cancelled + " cancelled tasks are hidden.";
 }
+
+// ----- a session's task --------------------------------------------------------
+// Every top-level Code session of a project has a task of its own, so the
+// Tasks page lists session work too. Its `origin` is "session:<session id>".
+// It has no lead and no steps; opening it opens the session, and nothing
+// about it is changed from here (the hub refuses).
+
+// The id of the session a task stands for; null for every other task (one
+// the owner filed, one a session's agent filed for the fleet - "chat:..." -
+// a job's, a suggestion's, an issue tracker's).
+export function sessionOf(task: { origin?: string | null } | null | undefined): string | null {
+  const o = task?.origin ?? "";
+  if (!o.startsWith("session:")) return null;
+  return o.slice("session:".length).trim() || null;
+}
+
+// Where opening a task goes: its page on the Sessions page ("/chat/?task=ID",
+// lib/nav hrefs.task), or - a session's task - the session itself
+// ("/chat/?id=...", hrefs.conversations). Written out here so this module
+// stays free of imports; the test holds it to the two hrefs.
+export function taskHref(task: { id: string; origin?: string | null }): string {
+  const session = sessionOf(task);
+  return "/chat/?" + new URLSearchParams(session ? { id: session } : { task: task.id }).toString();
+}
+
+// What a session's task says under its title, from the session's own status.
+// `asks` is the one the owner has to answer (the card's marked block); a
+// finished or archived session says nothing more than its status.
+export interface SessionLine {
+  text: string;
+  tone: "working" | "open" | "asks" | "none";
+}
+
+export function sessionLine(status: string | null | undefined): SessionLine {
+  switch (status) {
+    case "running":
+      return { text: "Working now", tone: "working" };
+    case "idle":
+    case "ended":
+      return { text: "Open. Write in the session to go on.", tone: "open" };
+    case "waiting":
+      return { text: "The session asked you something. Answer it in the session.", tone: "asks" };
+    default:
+      return { text: "", tone: "none" };
+  }
+}
+
+// What stands where a task's lead would: "Session" for a session's task.
+export const SESSION_WORD = "Session";
+
+// Whether somebody is at a task this minute: an agent at one of its steps,
+// or - a session's task - the session itself at work. The page's first line
+// counts these ("agents are working on 2 right now").
+export function workedOn(task: { origin?: string | null; working?: unknown[] | null; session?: { status?: string | null } | null }): boolean {
+  if ((task.working?.length ?? 0) > 0) return true;
+  return sessionOf(task) !== null && task.session?.status === "running";
+}

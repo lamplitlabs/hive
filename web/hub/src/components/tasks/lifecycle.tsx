@@ -22,12 +22,13 @@ import {
   phasesSummary,
   progressLine,
   stepViews,
+  WAITS_ON_WORDS,
 } from "@/lib/lifecycle";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
 import { FinishedTail, type Finished } from "./finished";
-import { hiddenLine } from "./tasks-state";
+import { hiddenLine, SESSION_WORD, sessionOf, taskHref } from "./tasks-state";
 
 const enc = encodeURIComponent;
 
@@ -249,7 +250,7 @@ export function LifecyclePanel({ id }: { id: string }) {
 // `count` is the hub's number for the phase when its tasks are not all on
 // the page (Done, Cancelled); `hidden` stands in the list's place while the
 // finished tasks stay with the hub; `action` sits at the end of the heading.
-function PhaseCard<T extends { id: string; title: string }>({ c, count, hidden, action }: { c: PhaseColumn<T>; count?: number; hidden?: React.ReactNode; action?: React.ReactNode }) {
+function PhaseCard<T extends { id: string; title: string; origin?: string }>({ c, count, hidden, action }: { c: PhaseColumn<T>; count?: number; hidden?: React.ReactNode; action?: React.ReactNode }) {
   const n = count ?? c.tasks.length;
   return (
     <section
@@ -269,15 +270,17 @@ function PhaseCard<T extends { id: string; title: string }>({ c, count, hidden, 
           c.tasks.map(({ task, waits, note, rework }) => (
             <li key={task.id}>
               <Link
-                href={hrefs.task(task.id)}
+                href={taskHref(task)}
                 className="grid min-w-0 gap-0.5 rounded-lg px-2 py-1.5 hover:bg-muted/60"
                 title={note || task.title}
               >
                 <span className="line-clamp-2 text-[13px] leading-snug text-foreground">{task.title}</span>
                 <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <span className="font-mono text-[11px]">{task.id}</span>
-                  {waits ? (
-                    <span className={cn("truncate", waits === "waits on you" && "font-medium text-you-ink")}>· {waits}</span>
+                  {/* A session's task names its session where another names who it waits on; "waits on you" stays. */}
+                  {sessionOf(task) ? <span className="shrink-0">· {SESSION_WORD}</span> : null}
+                  {waits && !(sessionOf(task) && waits !== WAITS_ON_WORDS.owner) ? (
+                    <span className={cn("truncate", waits === WAITS_ON_WORDS.owner && "font-medium text-you-ink")}>· {waits}</span>
                   ) : null}
                   {rework ? <RotateCcwIcon className="size-3 shrink-0" aria-label="sent back once" /> : null}
                 </span>
@@ -302,7 +305,7 @@ function PhaseCard<T extends { id: string; title: string }>({ c, count, hidden, 
 // how many there are and offers them (`onShowFinished`). `whole` names the
 // end phases (done, cancelled) the page's filters leave whole: their
 // headings carry the hub's count and not the number of rows loaded.
-export function PhasesView<T extends { id: string; title: string }>({
+export function PhasesView<T extends { id: string; title: string; origin?: string }>({
   project,
   tasks,
   projects = [],

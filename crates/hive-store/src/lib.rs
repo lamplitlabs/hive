@@ -30,6 +30,7 @@ pub mod pyjson;
 pub mod records;
 pub mod records_ddl;
 pub mod runner_ddl;
+pub mod session_tasks;
 pub mod settings;
 pub mod skills;
 pub mod store;
@@ -67,6 +68,10 @@ pub use pyjson::*;
 pub use records::*;
 pub use records_ddl::{RECORDS_DDL, RECORDS_VERSION};
 pub use runner_ddl::{RUNNER_COLUMNS, RUNNER_DDL};
+pub use session_tasks::{
+    SESSION_ORIGIN_PREFIX, SESSION_TASK_PRIORITY, not_session_task, origin_session, session_origin,
+    session_task_status,
+};
 pub use settings::*;
 pub use skills::*;
 pub use store::*;

@@ -147,14 +147,30 @@ pub fn check_task_source(s: &hive_store::Store, project: &str, source: &str) -> 
             fix,
         ));
     };
-    let task: Option<(String, String)> = s
+    let task: Option<(String, String, String)> = s
         .conn()?
         .query_row(
-            "SELECT project, status FROM tasks WHERE id = ?",
+            "SELECT project, status, origin FROM tasks WHERE id = ?",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
+    // A session's own task has no jobs: the session is the work, and a job
+    // under its name would make the lead tend, hold and close it.
+    if let Some(session) = task
+        .as_ref()
+        .and_then(|(_, _, origin)| hive_store::origin_session(origin))
+    {
+        return Err(refuse_fix(
+            2,
+            format!("Task {id} is the work of session {session}"),
+            "a session's task has no jobs; it follows its session",
+            format!(
+                "file the work as a task of its own (hive task new), or write in the session; {fix}"
+            ),
+        ));
+    }
+    let task = task.map(|(project, status, _)| (project, status));
     if let Some((owner, _)) = task.as_ref().filter(|(p, _)| p != project) {
         return Err(refuse_fix(
             2,
@@ -3594,6 +3610,15 @@ mod tests {
         task_row(&s, "TASK-007", "in_progress");
         task_row(&s, "TASK-008", "done");
         task_row(&s, "TASK-009", "cancelled");
+        // A session's own task: open, and still no place for a job.
+        task_row(&s, "TASK-010", "in_progress");
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET origin = 'session:chat-1' WHERE id = 'TASK-010'",
+                [],
+            )
+            .unwrap();
         let add = |source: &str| {
             run_cmd(
                 &s,
@@ -3617,6 +3642,14 @@ mod tests {
             ("task:", "'task:' names no task"),
             ("task:TASK-008", "Task TASK-008 is done"),
             ("task:TASK-009:ui", "Task TASK-009 is cancelled"),
+            (
+                "task:TASK-010",
+                "Task TASK-010 is the work of session chat-1",
+            ),
+            (
+                "task:TASK-010:ui",
+                "Task TASK-010 is the work of session chat-1",
+            ),
         ] {
             let (_, err) = add(source);
             let err = err.expect_err(source);
