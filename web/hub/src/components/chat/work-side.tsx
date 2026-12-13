@@ -12,7 +12,8 @@
 
 import type { ReactNode } from "react";
 import { ArrowLeftIcon, DownloadIcon } from "lucide-react";
-import { PlanList } from "@/components/chat/canvas";
+import { PlanList, Workbench, type Bench } from "@/components/chat/canvas";
+import { stepInShell } from "@/components/chat/shell-state";
 import { ArtifactBody, fileKind } from "@/components/chat/changes";
 import { WorkFilesPanel } from "@/components/chat/work-files";
 import { WorkArtifactRows } from "@/components/files/file-rows";
@@ -27,6 +28,7 @@ export function WorkSide({
   onChanged,
   artifacts,
   plan,
+  bench,
   viewing = "",
   onBack,
   children,
@@ -39,6 +41,8 @@ export function WorkSide({
   artifacts: ChatArtifact[];
   /** The agent's latest plan step; absent hides the Progress list. */
   plan?: HarnessStep | null;
+  /** The session's shared terminal: shown here while a step of the owner's waits in it. */
+  bench?: Bench;
   /** A file of the session's artifacts to show in the column's place (a question's picture, the report); "" for the column itself. */
   viewing?: string;
   onBack?: () => void;
@@ -89,6 +93,13 @@ export function WorkSide({
     <section className={box} style={{ animationDelay: "60ms" }} aria-label={label} data-canvas data-testid="work-side">
       <div className="scroll-thin grid max-h-[70dvh] min-h-0 min-w-0 flex-1 content-start gap-4 overflow-y-auto px-3 py-3 lg:max-h-none">
         {plan ? <PlanList step={plan} title="Progress" /> : null}
+        {bench && stepInShell(bench.step) ? (
+          // Plain words keep the terminal away, except when a step of the
+          // person's own waits in it: then it stands here to type in.
+          <div className="min-w-0 overflow-hidden rounded-xl border" data-testid="work-side-shell">
+            <Workbench bench={bench} entries={[]} plan={null} compact />
+          </div>
+        ) : null}
         <WorkFilesPanel id={id} files={files} onChanged={onChanged} />
         {artifacts.length ? (
           <div className="grid min-w-0 gap-1.5">

@@ -2749,6 +2749,7 @@ impl Sink for ProgressSink {
             | StepKind::Skill
             | StepKind::Fetch
             | StepKind::Process
+            | StepKind::Terminal
             | StepKind::Memory
             | StepKind::Task
             | StepKind::Search

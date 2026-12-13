@@ -20,6 +20,7 @@ import {
   dismissTip,
   fileIcon,
   groupToolCalls,
+  isToolCall,
   prAsks,
   sessionState,
   subSession,
@@ -383,4 +384,10 @@ test("the mock's session with commands left running reads as working in the list
   const page = JSON.parse(readFileSync(new URL("../../../mock/api/chat/chat-20261018T100200-b9c0de.json", import.meta.url), "utf8"));
   assert.deepEqual(page.live.background, row.live.background);
   assert.deepEqual(page.children.map((k) => k.id), subs.map((k) => k.id));
+});
+
+test("the shared terminal has its own icon and folds with the tool calls around it", () => {
+  assert.equal(toolIcon("terminal"), "SquareTerminal");
+  const call = (kind) => ({ step: { kind, duration_ms: 0 }, result: null });
+  assert.equal(isToolCall(call("terminal")), true);
 });

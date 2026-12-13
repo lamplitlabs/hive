@@ -246,6 +246,9 @@ impl Handler {
                     self.chat_upload(w, r, &chats, id);
                 }
             }
+            [_, id, action, rest @ ..] if action == "terminal" => {
+                self.chat_terminal(w, r, &chats, id, rest);
+            }
             [_, id, action] => {
                 if addition_method(w, r, vec!["POST".to_string()]) {
                     self.chat_action(w, r, &chats, id, action);
@@ -945,6 +948,76 @@ impl Handler {
                     return;
                 }
                 chats.approve_card(id, card, decision.trim(), &reason)
+            }
+            // The owner's answer to a step of theirs (the `owner_step`
+            // card): done, or that they cannot. Answered wherever the
+            // console is open: it says a thing was done, and opens nothing.
+            "step" => {
+                let (decision, ok) = addition_string(w, &payload, "decision", true);
+                if !ok {
+                    return;
+                }
+                let (reason, ok) = addition_string(w, &payload, "reason", false);
+                if !ok {
+                    return;
+                }
+                let card = match payload.get("pending") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()) {
+                        Some(n) => Some(n),
+                        None => {
+                            write_error(
+                                w,
+                                400,
+                                "Invalid pending".to_string(),
+                                "pending is the number of the step card the answer is for."
+                                    .to_string(),
+                                "Send the id of the card that is waiting.".to_string(),
+                            );
+                            return;
+                        }
+                    },
+                };
+                let decision = decision.trim();
+                if !matches!(decision, "done" | "cant") {
+                    write_error(
+                        w,
+                        400,
+                        "Invalid decision".to_string(),
+                        "decision must be done or cant.".to_string(),
+                        "Send one of the two.".to_string(),
+                    );
+                    return;
+                }
+                // A card that went meanwhile (the program ended, the turn
+                // was stopped, the answer came from another window) is
+                // said in words the card can show.
+                if let Err(e) = chats.step(id, card, decision, &reason) {
+                    use hive_harness::conversation::{NO_STEP_CARD, STALE_STEP_CARD};
+                    let said = e.to_string();
+                    if said == NO_STEP_CARD {
+                        write_error(
+                            w,
+                            409,
+                            "Nothing waits for you".to_string(),
+                            "This session is not waiting for a step of yours: it was answered, the program ended, or the turn was stopped."
+                                .to_string(),
+                            "Refresh the page.".to_string(),
+                        );
+                    } else if said == STALE_STEP_CARD {
+                        write_error(
+                            w,
+                            409,
+                            "That step is no longer waiting".to_string(),
+                            "The session moved on since this card was drawn.".to_string(),
+                            "Answer the card that waits now.".to_string(),
+                        );
+                    } else {
+                        addition_failure(w, e);
+                    }
+                    return;
+                }
+                Ok(())
             }
             "restore" => {
                 self.work_restore(w, r, chats, id, &payload);

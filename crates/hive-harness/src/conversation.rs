@@ -25,12 +25,13 @@ use crate::background::{Managed, ProcView, Running, fmt_dur};
 use crate::commands::{PrepareOpts, Prepared, add_agent_flags, prepare_agent_with};
 use crate::computer::ComputerDesk;
 use crate::harness::{
-    Agent, Approval, ApprovalRequest, ChatReply, ChatRequest, EXIT_ENDED, KeepResult, Sink,
-    SteerSlot, Step, StreamSink, Trajectory, Turn, Ui, trim_dangling_tool_calls,
+    Agent, Approval, ApprovalRequest, ChatReply, ChatRequest, EXIT_ENDED, KeepResult, OwnerStep,
+    Sink, SteerSlot, Step, StepAnswer, StreamSink, Trajectory, Turn, Ui, trim_dangling_tool_calls,
 };
 use crate::learn;
 use crate::repair::repair_tool_arguments;
 use crate::retitle;
+use crate::shell::{self, Shell};
 use anyhow::{Context as _, Result, anyhow, bail};
 use hive_cli::{Context, FlagSet};
 use hive_provider::{CancelToken, ImageContent};
@@ -430,6 +431,22 @@ pub enum Pending {
         #[serde(skip)]
         full: PathBuf,
     },
+    /// A step only the owner can do (the `owner_step` tool): the card says
+    /// it is their turn; the agent waits beside the shared terminal.
+    Step {
+        id: u64,
+        /// The step in a few words, as the plan says it.
+        step: String,
+        /// Why it is the owner's, in the agent's words.
+        why: String,
+        /// What the agent started in the shared terminal for it; empty
+        /// when it started nothing.
+        command: String,
+        /// `program`: the agent carries on by itself when the program in
+        /// front of the shared terminal ends; `you`: it waits for the
+        /// owner to say done.
+        until: String,
+    },
 }
 
 impl Pending {
@@ -438,10 +455,20 @@ impl Pending {
         match self {
             Pending::Question { id, .. }
             | Pending::Approval { id, .. }
-            | Pending::Access { id, .. } => *id,
+            | Pending::Access { id, .. }
+            | Pending::Step { id, .. } => *id,
         }
     }
 }
+
+/// Why a Work session has no shared terminal.
+pub const WORK_HAS_NO_TERMINAL: &str =
+    "A Work session has no terminal: it works with your files, not with commands.";
+/// What the route answers when no step of the owner's waits.
+pub const NO_STEP_CARD: &str = "the agent is not waiting for a step of yours";
+/// How the refusal starts when the answer names a step that is not the one
+/// waiting.
+pub const STALE_STEP_CARD: &str = "that step was already answered; another one waits now";
 
 /// How the owner answered an access card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -510,6 +537,9 @@ pub struct Live {
     /// listed, also before anyone has read its exit; its ending does not
     /// move `version`.
     pub background: Vec<Running>,
+    /// A shell is open in the session's shared terminal
+    /// ([`crate::shell`]); its opening and its end move `version`.
+    pub terminal: bool,
 }
 
 /// One file in the artifacts folder.
@@ -702,6 +732,7 @@ enum Answer {
     Text(String),
     Approval(Approval),
     Access(AccessAnswer),
+    Step(StepAnswer),
 }
 
 struct LiveState {
@@ -838,22 +869,43 @@ impl Shared {
                 .as_ref()
                 .map(|p| p.running(false))
                 .unwrap_or_default(),
+            // The runtime's to say ([`Runtime::live`]).
+            terminal: false,
         }
     }
 
     /// Parks the agent's thread until the owner answers pending item `id`,
     /// the turn is cancelled, or the runtime closes.
-    fn wait_answer(&self, id: u64) -> Option<Answer> {
+    /// Waits for the answer to card `id`, or until `came` holds, or until
+    /// the turn is stopped. An answer that is there wins over `came`: the
+    /// owner's word is not dropped because the program ended in the same
+    /// moment.
+    fn wait_answer_or(&self, id: u64, came: &dyn Fn() -> bool) -> Parked {
         let mut st = self.lock();
         loop {
             if let Some((for_id, _)) = &st.answer
                 && *for_id == id
             {
                 let (_, answer) = st.answer.take().expect("answer present");
-                return Some(answer);
+                return Parked::Answer(answer);
             }
             if st.closed || st.cancel.as_ref().is_none_or(CancelToken::is_cancelled) {
-                return None;
+                return Parked::Stopped;
+            }
+            // `came` asks the system about a terminal: not under the lock
+            // every reader of the live state takes.
+            drop(st);
+            let came_now = came();
+            st = self.lock();
+            if came_now {
+                if st.answer.as_ref().is_some_and(|(for_id, _)| *for_id == id) {
+                    continue;
+                }
+                // No answer can be taken for this card from here on.
+                if st.pending.as_ref().is_some_and(|p| p.id() == id) {
+                    st.pending = None;
+                }
+                return Parked::Came;
             }
             st = self
                 .cv
@@ -862,6 +914,16 @@ impl Shared {
                 .0;
         }
     }
+}
+
+/// How a wait on the owner ended ([`Shared::wait_answer_or`]).
+enum Parked {
+    /// The owner answered the card.
+    Answer(Answer),
+    /// What the wait was also for came about; nobody answered.
+    Came,
+    /// The turn was stopped or the session closed.
+    Stopped,
 }
 
 /// The reply's text as it streams in, for the page to show; a restart
@@ -937,6 +999,17 @@ impl WebUi {
         );
     }
     fn park(&self, pending: Pending, note: String) -> Option<Answer> {
+        match self.park_until(pending, note, &|| false) {
+            Parked::Answer(answer) => Some(answer),
+            Parked::Came | Parked::Stopped => None,
+        }
+    }
+
+    /// [`WebUi::park`] that also ends when `came` holds: the card is taken
+    /// down without an answer of the owner's (a step of theirs whose
+    /// program ended by itself). `came` is looked at every
+    /// [`PARK_TICK`], outside the session's lock.
+    fn park_until(&self, pending: Pending, note: String, came: &dyn Fn() -> bool) -> Parked {
         let id = pending.id();
         // The stored row says `waiting` before the question shows in the
         // live state: whoever sees the question (the console, a test that
@@ -950,7 +1023,7 @@ impl WebUi {
             st.note = note.clone();
             self.shared.bump(&mut st);
         }
-        let answer = self.shared.wait_answer(id);
+        let answer = self.shared.wait_answer_or(id, came);
         {
             let mut st = self.shared.lock();
             if st.pending.as_ref().is_some_and(|p| p.id() == id) {
@@ -1149,7 +1222,7 @@ impl WebUi {
                 why.clone(),
                 Err(format!("access: {named} cannot be read any more: {why}")),
             ),
-            Some(Answer::Text(_)) | Some(Answer::Approval(_)) | None => {
+            Some(Answer::Text(_)) | Some(Answer::Approval(_)) | Some(Answer::Step(_)) | None => {
                 let why = "the turn was stopped before an answer".to_string();
                 (
                     "deny",
@@ -1248,7 +1321,7 @@ impl Ui for WebUi {
         );
         let decision = match self.park(pending, note) {
             Some(Answer::Approval(a)) => a,
-            Some(Answer::Text(_)) | Some(Answer::Access(_)) | None => {
+            Some(Answer::Text(_)) | Some(Answer::Access(_)) | Some(Answer::Step(_)) | None => {
                 Approval::Deny("the owner stopped this turn before deciding".to_string())
             }
         };
@@ -1286,8 +1359,80 @@ impl Ui for WebUi {
             format!("waiting for your answer: {}", one_line(question)),
         ) {
             Some(Answer::Text(t)) => Some(t),
-            Some(Answer::Approval(_)) | Some(Answer::Access(_)) | None => None,
+            Some(Answer::Approval(_)) | Some(Answer::Access(_)) | Some(Answer::Step(_)) | None => {
+                None
+            }
         }
+    }
+
+    fn shell(&mut self) -> std::result::Result<Arc<Shell>, String> {
+        match self.runtime.upgrade() {
+            Some(rt) => rt.shell_or_open(0, 0),
+            None => Err("this session is closing; its terminal is gone".to_string()),
+        }
+    }
+
+    fn open_shell(&mut self) -> Option<Arc<Shell>> {
+        self.runtime.upgrade()?.open_shell()
+    }
+
+    fn owner_step(&mut self, step: &OwnerStep) -> Option<StepAnswer> {
+        let rt = self.runtime.upgrade()?;
+        // The program the wait ends with is the one in front now: when
+        // none is, the step waits for the owner's word alone.
+        let shell = rt.open_shell().filter(|_| step.until_program);
+        let id = self.next_id();
+        let place = if step.n > 0 && step.of > 0 {
+            json!({"n": step.n, "of": step.of})
+        } else {
+            Value::Null
+        };
+        let extra = |state: &str, reason: &str| {
+            json!({"step": {
+                "id": id,
+                "state": state,
+                "step": step.step,
+                "why": step.why,
+                "reason": reason,
+                "place": place,
+            }})
+        };
+        self.add_message(
+            "note",
+            &format!("Your step: {}", step.step),
+            &extra("asked", ""),
+        );
+        self.report_access(&format!(
+            "The agent waits for a step of the owner's: {}. {}",
+            step.step, step.why
+        ));
+        let pending = Pending::Step {
+            id,
+            step: step.step.clone(),
+            why: step.why.clone(),
+            command: step.command.clone(),
+            until: if shell.is_some() { "program" } else { "you" }.to_string(),
+        };
+        let note = format!("your turn: {}", one_line(&step.step));
+        let answer = match self.park_until(pending, note, &|| {
+            shell
+                .as_ref()
+                .is_some_and(|sh| sh.at_prompt() || !sh.is_open())
+        }) {
+            Parked::Answer(Answer::Step(answer)) => answer,
+            Parked::Came => StepAnswer::ProgramEnded,
+            Parked::Answer(_) | Parked::Stopped => return None,
+        };
+        // The owner's own answers are written where they are taken
+        // ([`Runtime::answer_step`]); the program's end is said here.
+        if answer == StepAnswer::ProgramEnded {
+            self.add_message(
+                "note",
+                &format!("The program ended, so the agent carried on: {}", step.step),
+                &extra("program", ""),
+            );
+        }
+        Some(answer)
     }
 
     fn access(&mut self, req: &AccessRequest) -> Option<AccessReply> {
@@ -1601,6 +1746,20 @@ pub struct Runtime {
     /// a `hive harness cancel` request ([`Runtime::clear_cancel_or_warn`]);
     /// lowered when a withdrawal succeeds again.
     cancel_clear_warned: AtomicBool,
+    /// The session's shared terminal ([`crate::shell`]): the shell that
+    /// runs, if one does, and where its output offsets stand, so the next
+    /// shell of the session carries them on.
+    terminal: Mutex<Terminal>,
+}
+
+/// A session's shared terminal: at most one live shell.
+#[derive(Default)]
+struct Terminal {
+    shell: Option<Arc<Shell>>,
+    /// The offset after the last byte the session's shells printed and
+    /// what the last one left on the screen, once it has ended.
+    at: u64,
+    scrollback: Vec<u8>,
 }
 
 /// The kept background processes of a conversation and whether a watcher
@@ -1640,6 +1799,7 @@ impl Runtime {
             save_failure: Mutex::new(None),
             status_warned: Mutex::new(BTreeSet::new()),
             cancel_clear_warned: AtomicBool::new(false),
+            terminal: Mutex::new(Terminal::default()),
         })
     }
 
@@ -1941,7 +2101,140 @@ impl Runtime {
                 b.pid,
             ))
         });
+        live.terminal = self.open_shell().is_some();
         live
+    }
+
+    /// The shared terminal's shell while one runs.
+    pub fn open_shell(&self) -> Option<Arc<Shell>> {
+        let term = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+        term.shell.clone().filter(|sh| sh.is_open())
+    }
+
+    /// The shared terminal's shell, started when none runs: in the
+    /// session's folder, with the environment the agent's commands get and
+    /// the owner's own shell, inside the sandbox when the session is in
+    /// lockdown. `cols` and `rows` size a new one (0: the default); one
+    /// that runs keeps its size.
+    pub fn shell_or_open(
+        self: &Arc<Self>,
+        cols: u16,
+        rows: u16,
+    ) -> std::result::Result<Arc<Shell>, String> {
+        let mut term = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sh) = term.shell.clone() {
+            if sh.is_open() {
+                return Ok(sh);
+            }
+            // The one that ended hands its screen and its offsets on.
+            let (start, kept) = sh.scrollback();
+            term.at = start + kept.len() as u64;
+            term.scrollback = kept;
+            term.shell = None;
+        }
+        if self.shared.lock().closed {
+            return Err("this session is closed; its terminal is gone".to_string());
+        }
+        let row = self
+            .store
+            .chat_get(&self.id)
+            .map_err(|e| format!("read the session: {e}"))?
+            .ok_or_else(|| "the session is gone".to_string())?;
+        if row.is_work() {
+            return Err(WORK_HAS_NO_TERMINAL.to_string());
+        }
+        if row.status == "archived" {
+            return Err("this session is archived; open it again to use its terminal".to_string());
+        }
+        if row.cwd.is_empty() || !Path::new(&row.cwd).is_dir() {
+            return Err(
+                "the session has no folder yet: send it a message first, so it gets one"
+                    .to_string(),
+            );
+        }
+        // What the agent's commands run with ([`Runtime::ensure_started`],
+        // `commands::prepare_agent_with`): this process's environment, the
+        // run markers, the session's own names. The markers stay: `hive`
+        // typed in this terminal is the session's, never the owner's own.
+        let mut env: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
+        env.push("HIVE_HARNESS=1".to_string());
+        if !row.session_id.is_empty() {
+            env.push(format!("HIVE_HARNESS_SESSION={}", row.session_id));
+        }
+        env.extend(self.session_env(&row));
+        let lockdown = row.lockdown.then(|| self.lockdown_for(&row));
+        if lockdown.is_some() {
+            env.retain(|kv| !kv.starts_with(&format!("{}=", crate::lockdown::LOCKDOWN_ENV)));
+            env.extend(crate::lockdown::env_lines());
+        }
+        let env = shell::terminal_env(&env);
+        let spec = shell::Spec {
+            cwd: PathBuf::from(&row.cwd),
+            program: shell::program_for(&env, lockdown.as_ref()),
+            env,
+            cols,
+            rows,
+            origin: term.at,
+            scrollback: std::mem::take(&mut term.scrollback),
+        };
+        let sh = Shell::open(spec)?;
+        term.shell = Some(sh.clone());
+        drop(term);
+        self.shared.bump(&mut self.shared.lock());
+        // The shell's end shows in the live state too: a thread of its
+        // own waits for it, so a page that only polls the session sees it.
+        let me = Arc::downgrade(self);
+        let watched = sh.clone();
+        let _ = thread::Builder::new()
+            .name(format!("chat-shell-{}", self.id))
+            .spawn(move || {
+                let mut seen = watched.version();
+                while watched.is_open() {
+                    seen = watched.wait_change(seen, Duration::from_secs(5));
+                    if me.strong_count() == 0 {
+                        return;
+                    }
+                }
+                if let Some(rt) = me.upgrade() {
+                    rt.shared.bump(&mut rt.shared.lock());
+                }
+            });
+        Ok(sh)
+    }
+
+    /// Ends the shared terminal's shell and what runs in it; true when one
+    /// was running.
+    pub fn close_shell(&self) -> bool {
+        let sh = {
+            let mut term = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(sh) = term.shell.take() else {
+                return false;
+            };
+            sh
+        };
+        let was_open = sh.is_open();
+        sh.close();
+        {
+            let mut term = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+            let (start, kept) = sh.scrollback();
+            term.at = start + kept.len() as u64;
+            term.scrollback = kept;
+        }
+        self.shared.bump(&mut self.shared.lock());
+        was_open
+    }
+
+    /// Where the session's terminal output stands when no shell runs: the
+    /// offset after the last byte and what the last shell left.
+    pub fn terminal_rest(&self) -> (u64, Vec<u8>) {
+        let term = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+        match &term.shell {
+            Some(sh) => {
+                let (start, kept) = sh.scrollback();
+                (start + kept.len() as u64, kept)
+            }
+            None => (term.at, term.scrollback.clone()),
+        }
     }
 
     /// Queues a message and makes sure a worker is running it. The owner's
@@ -2889,23 +3182,7 @@ impl Runtime {
         if !row.reasoning.is_empty() {
             fs.set("reasoning", &row.reasoning)?;
         }
-        let mut env = vec![
-            format!("{CONVERSATION_ENV}={}", row.id),
-            format!(
-                "{ARTIFACTS_ENV}={}",
-                artifacts_dir(&self.home, &row.id).display()
-            ),
-        ];
-        if !row.project.is_empty() {
-            env.push(format!("HIVE_PROJECT={}", row.project));
-        }
-        if let Some(path) = path_with_hive() {
-            env.push(format!("PATH={path}"));
-        }
-        env.extend(self.build_env(&row));
-        if let Some(tmp) = session_tmp(&self.home, &row.id) {
-            env.push(format!("TMPDIR={}", tmp.display()));
-        }
+        let mut env = self.session_env(&row);
         // A work session's folder is the owner's data: nothing in it is read
         // as an instruction, a hook, a skill or an agent. An empty folder
         // of the session's own stands in, and without it the session does
@@ -2987,6 +3264,9 @@ impl Runtime {
                         .upgrade()
                         .is_some_and(|m| m.access_tools.offered),
             );
+            // A Work session is a person and their files, with no terminal
+            // beside it; everywhere else the agent and the owner share one.
+            a.offer_together(!row.is_work() && shell::available());
             if !row.project.is_empty() {
                 a.set_computer(self.computer_desk(&row, &prepared));
             }
@@ -3054,6 +3334,31 @@ impl Runtime {
     /// refs live) and the store's SQLite files (`hive` commands write the
     /// WAL); the credential paths of the user's home and the hive home
     /// cannot be read.
+    /// The session's own lines of the environment its commands run in:
+    /// its name, its artifacts folder, its project, `hive` first on PATH,
+    /// the build settings and its temp folder. The agent's commands and
+    /// the shared terminal get the same ones.
+    fn session_env(&self, row: &Row) -> Vec<String> {
+        let mut env = vec![
+            format!("{CONVERSATION_ENV}={}", row.id),
+            format!(
+                "{ARTIFACTS_ENV}={}",
+                artifacts_dir(&self.home, &row.id).display()
+            ),
+        ];
+        if !row.project.is_empty() {
+            env.push(format!("HIVE_PROJECT={}", row.project));
+        }
+        if let Some(path) = path_with_hive() {
+            env.push(format!("PATH={path}"));
+        }
+        env.extend(self.build_env(row));
+        if let Some(tmp) = session_tmp(&self.home, &row.id) {
+            env.push(format!("TMPDIR={}", tmp.display()));
+        }
+        env
+    }
+
     fn lockdown_for(&self, row: &Row) -> crate::lockdown::Lockdown {
         let user_home = std::env::var("HOME").unwrap_or_default();
         let mut l = crate::lockdown::Lockdown::new(&row.cwd, &user_home, &self.home);
@@ -3302,6 +3607,41 @@ impl Runtime {
         Ok((*what, full.clone(), *opens))
     }
 
+    /// Answers the step card `card` (None: whichever waits) and records
+    /// the answer in the transcript first, under the lock the agent wakes
+    /// through, like [`Runtime::answer`].
+    fn answer_step(&self, card: Option<u64>, answer: StepAnswer) -> Result<()> {
+        let mut st = self.shared.lock();
+        let Some(Pending::Step { id, step, why, .. }) = &st.pending else {
+            bail!("{NO_STEP_CARD}");
+        };
+        let (id, step, why) = (*id, step.clone(), why.clone());
+        if card.is_some_and(|c| c != id) {
+            bail!("{STALE_STEP_CARD}");
+        }
+        let (state, reason, words) = match &answer {
+            StepAnswer::Done => ("done", "", format!("You did it: {step}")),
+            StepAnswer::Cant(r) if r.is_empty() => {
+                ("cant", "", format!("You could not do it: {step}"))
+            }
+            StepAnswer::Cant(r) => (
+                "cant",
+                r.as_str(),
+                format!("You could not do it: {step} ({r})"),
+            ),
+            StepAnswer::ProgramEnded => bail!("only the program's end says that"),
+        };
+        self.add_message(
+            "note",
+            &words,
+            &json!({"step": {"id": id, "state": state, "step": step, "why": why, "reason": reason}}),
+        );
+        st.answer = Some((id, Answer::Step(answer)));
+        st.pending = None;
+        self.shared.bump(&mut st);
+        Ok(())
+    }
+
     /// Answers the access card `card`. The owner's yes to 1Password is
     /// written down first, under the same lock: an agent that reads "you
     /// may" finds it so.
@@ -3356,6 +3696,13 @@ impl Runtime {
     /// Shows the new lockdown state to the hub at once; the session picks
     /// it up (restarting inside or outside the sandbox) at its next turn.
     fn set_lockdown(&self, on: bool) {
+        // A shell started before the switch runs outside the sandbox (or
+        // inside it): it goes, and the next one starts as the session now
+        // is.
+        let changed = self.shared.lock().lockdown != on;
+        if changed {
+            self.close_shell();
+        }
         let mut st = self.shared.lock();
         st.lockdown = on;
         self.shared.bump(&mut st);
@@ -3482,6 +3829,9 @@ impl Runtime {
         let _ = self
             .store
             .set_meta(&crate::access::onepassword_key(&self.id), "");
+        // So was the shared terminal: a finished session keeps no shell
+        // running; a message that reopens it can open a new one.
+        self.close_shell();
         self.add_message("note", &f.line(), &json!({"closed": f.by()}));
         let note = self.noted_save_failure(f.note());
         self.set_status_or_warn("closed", &note);
@@ -3534,8 +3884,10 @@ impl Runtime {
         thread::Builder::new()
             .name(format!("chat-close-{}", self.id))
             .spawn(move || {
-                // Kept background processes go with the conversation.
+                // Kept background processes go with the conversation, and
+                // so does the shell of its shared terminal.
                 me.stop_kept(shutdown);
+                me.close_shell();
                 // An active worker ends the session itself once its turn
                 // has returned ([`Runtime::work`]); ending it from here
                 // would cut the turn off before its note is written.
@@ -4572,6 +4924,74 @@ impl Manager {
         rt.answer(text.to_string())
     }
 
+    /// The owner's answer to a step of theirs (the `owner_step` card):
+    /// `done`, or `cant` with their reason. `card` names the card the
+    /// answer is for (None: whichever waits).
+    pub fn step(&self, id: &str, card: Option<u64>, decision: &str, reason: &str) -> Result<()> {
+        let answer = match decision {
+            "done" | "yes" => StepAnswer::Done,
+            // The whole reason on one line: a line break in the box is a
+            // space, not the end of what the owner said.
+            "cant" | "can't" | "no" => StepAnswer::Cant(crate::harness::one_line(reason, 400)),
+            other => bail!("decision {other:?} is not done or cant"),
+        };
+        let rt = self.running(id).ok_or_else(|| anyhow!("{NO_STEP_CARD}"))?;
+        rt.answer_step(card, answer)
+    }
+
+    /// Why this session has no shared terminal to open, or None when it
+    /// can have one ([`crate::shell`]).
+    pub fn terminal_refusal(&self, row: &Row) -> Option<String> {
+        if !shell::available() {
+            return Some(shell::UNAVAILABLE.to_string());
+        }
+        if row.is_work() {
+            return Some(WORK_HAS_NO_TERMINAL.to_string());
+        }
+        if row.status == "archived" {
+            return Some(
+                "This session is archived. Open it again to use its terminal.".to_string(),
+            );
+        }
+        if row.cwd.is_empty() || !Path::new(&row.cwd).is_dir() {
+            return Some(
+                "This session has no folder yet. Send it a message first; the shell opens in the folder it works in."
+                    .to_string(),
+            );
+        }
+        None
+    }
+
+    /// The session's shell while one runs.
+    pub fn terminal(&self, id: &str) -> Option<Arc<Shell>> {
+        self.running(id).and_then(|rt| rt.open_shell())
+    }
+
+    /// The session's shell, started when none runs
+    /// ([`Runtime::shell_or_open`]).
+    pub fn terminal_open(&self, id: &str, cols: u16, rows: u16) -> Result<Arc<Shell>> {
+        let row = self.row(id)?;
+        if let Some(why) = self.terminal_refusal(&row) {
+            bail!("{why}");
+        }
+        self.runtime(&row)
+            .shell_or_open(cols, rows)
+            .map_err(|e| anyhow!("{e}"))
+    }
+
+    /// Ends the session's shell and what runs in it; true when one ran.
+    pub fn terminal_close(&self, id: &str) -> bool {
+        self.running(id).is_some_and(|rt| rt.close_shell())
+    }
+
+    /// Where the session's terminal output stands with no shell running:
+    /// the offset after the last byte, and what the last shell left.
+    pub fn terminal_rest(&self, id: &str) -> (u64, Vec<u8>) {
+        self.running(id)
+            .map(|rt| rt.terminal_rest())
+            .unwrap_or_default()
+    }
+
     /// The owner's press on the access card `card` of session `id`
     /// ([`crate::access`]):
     ///
@@ -4884,6 +5304,8 @@ impl Manager {
             None => true,
         };
         if record_now {
+            // No turn to end it: the shared terminal's shell goes here.
+            self.terminal_close(id);
             self.store.chat_add_message(
                 id,
                 "note",
@@ -6478,6 +6900,14 @@ pub fn brief_text_with(
         ));
     }
     b.push_str("The `hive` command is on PATH.\n");
+    if shell::available() {
+        b.push_str(
+            "You and the owner share one live terminal in this session (the console's Terminal tab): you type into it with the terminal tool, the owner types into the same shell. \
+             When a step needs something only the owner has or can do - a one-time code, a password, a passphrase, a sign-in, a yes at a prompt - do not tell them to run a command in a terminal of their own and do not ask for the secret: \
+             start the program with the terminal tool so it waits for them, then hand them the step with the owner_step tool; they see a card that says it is their turn, do it there, and you carry on from what the terminal printed. \
+             Mark such a step in your plan with owner: true, so the checklist shows which steps are theirs. Everything else still runs with bash.\n",
+        );
+    }
     b.push_str(
         "Work that runs for hours or days (a benchmark, a soak, a long build, a job on another machine) is not waited for inside a turn. \
          Two ways to be woken when it ends. A command you started with bash background:true is handed over with process notify ID: it keeps running after your turn ends and a note with its exit code and last output starts your next turn. \
@@ -8890,6 +9320,453 @@ done
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// The text the session's shared terminal holds once `done` is true of
+    /// it, within a generous time: a loaded machine may take seconds to
+    /// start the owner's shell.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn terminal_when(m: &Manager, id: &str, what: &str, done: impl Fn(&str) -> bool) -> String {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let text = m
+                .terminal(id)
+                .map(|sh| sh.text_since(0))
+                .unwrap_or_default();
+            if done(&text) {
+                return text;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the terminal never showed {what}; it holds: {text:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// The notes about the owner's steps in a transcript: each one's state
+    /// and words.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn step_notes(s: &Store, id: &str) -> Vec<(String, String)> {
+        s.chat_messages(id, 0)
+            .unwrap()
+            .iter()
+            .filter(|m| m.role == "note" && m.extra["step"].is_object())
+            .map(|m| {
+                (
+                    m.extra["step"]["state"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    m.content.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// The whole of it: the agent starts a program that asks for a code in
+    /// the shared terminal and hands the step to the owner; the card says
+    /// it is their turn; the owner types the code into the same terminal;
+    /// the program ends and the agent carries on by itself, with what the
+    /// terminal printed. The shell runs in the session's folder, as the
+    /// session and not as the owner, and ends with the session.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_owner_types_a_code_into_the_shared_terminal_and_the_agent_carries_on() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        // A plain sh, so the test does not wait on this machine's shell
+        // setup; the session's shell is the owner's `$SHELL`.
+        let _shell = hive_testutil::setenv("SHELL", "/bin/sh");
+        let publish = "sh -c 'printf \"Enter OTP: \"; read code; echo published with $code; echo as=$HIVE_CONVERSATION in=$PWD'";
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "plan", "args": {"items": [
+                    {"text": "Build the package", "status": "done"},
+                    {"text": "Type the one-time code", "status": "todo", "owner": true},
+                    {"text": "Tag the release", "status": "todo"}
+                ]}},
+                {"tool": "terminal", "args": {"action": "type", "text": publish, "wait": 30}},
+                {"tool": "owner_step", "args": {"step": "Type the one-time code", "why": "Only you have the code.", "until": "program"}},
+                {"content": "Published."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("publish", "", true, "publish it", "owner")
+            .unwrap();
+
+        let pending = wait_pending(&m, &row.id);
+        let card = match &pending {
+            Pending::Step {
+                id,
+                step,
+                why,
+                command,
+                until,
+            } => {
+                assert_eq!(step, "Type the one-time code");
+                assert_eq!(why, "Only you have the code.");
+                assert_eq!(command, publish);
+                assert_eq!(until, "program");
+                *id
+            }
+            other => panic!("{other:?}"),
+        };
+        let live = m.live(&m.row(&row.id).unwrap());
+        assert_eq!(live.status, "waiting");
+        assert!(live.terminal, "a shell is open: {live:?}");
+        assert_eq!(m.row(&row.id).unwrap().status, "waiting");
+        // The card as the console gets it.
+        let sent = serde_json::to_value(&pending).unwrap();
+        assert_eq!(
+            sent,
+            json!({"kind": "step", "id": card, "step": "Type the one-time code", "why": "Only you have the code.", "command": publish, "until": "program"})
+        );
+        assert_eq!(
+            step_notes(&s, &row.id),
+            vec![(
+                "asked".to_string(),
+                "Your step: Type the one-time code".to_string()
+            )]
+        );
+        // Other answers do not fit this card.
+        assert!(m.answer(&row.id, "482913").is_err(), "no question waits");
+        assert!(
+            m.approve(&row.id, "allow", "").is_err(),
+            "no approval waits"
+        );
+        let stale = m.step(&row.id, Some(card + 1), "done", "").unwrap_err();
+        assert!(stale.to_string().contains(STALE_STEP_CARD), "{stale}");
+        let odd = m.step(&row.id, Some(card), "maybe", "").unwrap_err();
+        assert!(odd.to_string().contains("is not done or cant"), "{odd}");
+
+        // The owner's part, in the same terminal the agent typed into.
+        terminal_when(&m, &row.id, "the program's question", |t| {
+            t.ends_with("Enter OTP: ")
+        });
+        let shell = m.terminal(&row.id).expect("the session's shell");
+        shell.write(b"482913\r").unwrap();
+
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(replies_of(&s, &row.id), vec!["Published."]);
+        assert_eq!(
+            step_notes(&s, &row.id),
+            vec![
+                (
+                    "asked".to_string(),
+                    "Your step: Type the one-time code".to_string()
+                ),
+                (
+                    "program".to_string(),
+                    "The program ended, so the agent carried on: Type the one-time code"
+                        .to_string()
+                ),
+            ]
+        );
+        assert!(m.live(&row).pending.is_none());
+        // The program ran in the session's folder and as the session: a
+        // `hive` typed in this terminal is never the owner's own.
+        let screen = shell.text_since(0);
+        assert!(screen.contains("published with 482913"), "{screen:?}");
+        let folder = Path::new(&row.cwd).canonicalize().unwrap();
+        assert!(
+            screen.contains(&format!("as={} in={}", row.id, folder.display())),
+            "{screen:?}"
+        );
+        // What the agent read back: the terminal's words and the reminder
+        // to check, not a bare "done".
+        let sent = sent_to_model(home.path(), &row.session_id);
+        let read: Vec<&str> = sent
+            .iter()
+            .filter(|m| m.role == hive_provider::Role::Tool)
+            .map(|m| m.content.as_str())
+            .collect();
+        assert!(
+            read.iter().any(
+                |t| t.contains("The program in front of the shared terminal ended")
+                    && t.contains("published with 482913")
+            ),
+            "{read:?}"
+        );
+        // The owner's list followed: the step was theirs and is ticked.
+        let steps = s.harness_steps(&row.session_id, 0).unwrap();
+        let last_plan = steps
+            .iter()
+            .rev()
+            .find(|st| st.kind == "plan")
+            .map(|st| st.content.clone())
+            .unwrap();
+        assert!(last_plan.starts_with("plan: 2/3 done"), "{last_plan}");
+        assert!(
+            last_plan.contains("- [x] (owner) Type the one-time code"),
+            "{last_plan}"
+        );
+        assert!(
+            steps.iter().any(|st| st.kind == "terminal"),
+            "a terminal step is recorded"
+        );
+
+        // The shell outlives the turn (the owner may go on typing) and
+        // ends when the session is finished.
+        assert!(m.live(&row).terminal);
+        m.close(&row.id).unwrap();
+        for _ in 0..400 {
+            if !shell.is_open() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(!shell.is_open(), "finishing the session ends its shell");
+        assert!(!m.live(&m.row(&row.id).unwrap()).terminal);
+        assert!(m.terminal(&row.id).is_none());
+        m.archive(&row.id).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A step with nothing running waits for the owner's word: "done"
+    /// lets the agent go on, "I can't" tells it why, and each is on the
+    /// transcript in the owner's words. Stopping the turn takes the card
+    /// down.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_step_waits_for_the_owners_word_and_takes_done_or_cannot() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let _shell = hive_testutil::setenv("SHELL", "/bin/sh");
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "owner_step", "args": {"step": "Plug in the signing key", "why": "It is on your USB stick."}},
+                {"tool": "owner_step", "args": {"step": "Approve the sign-in on your phone", "why": "The prompt went to your phone."}},
+                {"content": "Signed in; the key was not there."},
+                {"tool": "owner_step", "args": {"step": "Plug in the signing key", "why": "Once more."}},
+                {"content": "unreachable"}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m.create("sign", "", true, "sign it", "owner").unwrap();
+
+        let Pending::Step {
+            id: first,
+            until,
+            command,
+            ..
+        } = wait_pending(&m, &row.id)
+        else {
+            panic!("not a step");
+        };
+        assert_eq!((until.as_str(), command.as_str()), ("you", ""));
+        // The card opened no shell by itself.
+        assert!(!m.live(&m.row(&row.id).unwrap()).terminal);
+        m.step(&row.id, Some(first), "cant", "  it is at\nthe office ")
+            .unwrap();
+
+        let second = loop {
+            match wait_pending(&m, &row.id) {
+                Pending::Step { id, step, .. } if id != first => {
+                    assert_eq!(step, "Approve the sign-in on your phone");
+                    break id;
+                }
+                _ => thread::sleep(Duration::from_millis(25)),
+            }
+        };
+        // An answer that names no card goes to the one that waits.
+        m.step(&row.id, None, "done", "").unwrap();
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(
+            replies_of(&s, &row.id),
+            vec!["Signed in; the key was not there."]
+        );
+        assert_eq!(
+            step_notes(&s, &row.id),
+            vec![
+                (
+                    "asked".to_string(),
+                    "Your step: Plug in the signing key".to_string()
+                ),
+                (
+                    "cant".to_string(),
+                    "You could not do it: Plug in the signing key (it is at the office)"
+                        .to_string()
+                ),
+                (
+                    "asked".to_string(),
+                    "Your step: Approve the sign-in on your phone".to_string()
+                ),
+                (
+                    "done".to_string(),
+                    "You did it: Approve the sign-in on your phone".to_string()
+                ),
+            ]
+        );
+        // The agent was told why, and not to hand it over again.
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert!(
+            sent.iter().any(|m| m
+                .content
+                .contains("The owner cannot do this step: it is at the office.")
+                && m.content.contains("Do not hand it over again")),
+            "{sent:?}"
+        );
+        // No card waits now: an answer has nothing to go to.
+        let none = m.step(&row.id, Some(second), "done", "").unwrap_err();
+        assert!(none.to_string().contains(NO_STEP_CARD), "{none}");
+
+        // A card that waits when the owner stops the turn is taken down,
+        // and nothing is recorded as done.
+        m.send(&row.id, "try once more").unwrap();
+        let Pending::Step { .. } = wait_pending(&m, &row.id) else {
+            panic!("not a step");
+        };
+        m.cancel(&row.id).unwrap();
+        let row = wait_idle(&m, &row.id);
+        assert!(m.live(&row).pending.is_none());
+        let notes = step_notes(&s, &row.id);
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        assert_eq!(notes[4].0, "asked");
+        assert!(!replies_of(&s, &row.id).iter().any(|r| r == "unreachable"));
+        m.archive(&row.id).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A step of the owner's is the session asking, like a question: the
+    /// session's own task (`hive_store::session_tasks`) is in review while
+    /// the card waits and at work again once the step is answered.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_sessions_task_is_in_review_while_a_step_of_the_owners_waits() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        project_repo(home.path(), &s, "demo");
+        let _shell = hive_testutil::setenv("SHELL", "/bin/sh");
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "owner_step", "args": {"step": "Plug in the signing key", "why": "It is on your USB stick."}},
+                {"content": "Signed."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("Sign the build", "demo", true, "sign the build", "owner")
+            .expect("create");
+        let Pending::Step { id: card, .. } = wait_pending(&m, &row.id) else {
+            panic!("not a step");
+        };
+        let task_id = s.chat_get(&row.id).unwrap().unwrap().task_id;
+        assert!(!task_id.is_empty(), "the session has a task");
+        let task = || hive_tasks::get(&s, &task_id).unwrap().0;
+        assert_eq!(task().status, "review", "the session waits on the owner");
+        m.step(&row.id, Some(card), "done", "").unwrap();
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(replies_of(&s, &row.id), vec!["Signed."]);
+        assert_eq!(task().status, "in_progress", "the step is done");
+        m.archive(&row.id).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The owner opens the session's terminal and types in it without the
+    /// agent asking; a second open is the same shell; closing it ends it
+    /// and the next one carries on the screen and its offsets. A session
+    /// that cannot have one says why, and a lockdown switch ends a shell
+    /// that was started outside it.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_owner_opens_types_in_and_closes_the_sessions_terminal() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let _shell = hive_testutil::setenv("SHELL", "/bin/sh");
+        let script = script(home.path(), json!([{"content": "Ready."}]));
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m.create("look around", "", true, "hello", "owner").unwrap();
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(m.terminal_refusal(&row), None);
+        assert!(m.terminal(&row.id).is_none(), "none until someone opens it");
+        assert!(!m.live(&row).terminal);
+        let before = m.live(&row).version;
+
+        let shell = m.terminal_open(&row.id, 90, 28).unwrap();
+        let status = shell.status();
+        assert_eq!((status.cols, status.rows), (90, 28));
+        let live = m.live(&row);
+        assert!(live.terminal);
+        assert!(live.version > before, "opening it moves the live state");
+        // The same shell for whoever asks next, at the size it has.
+        let again = m.terminal_open(&row.id, 200, 60).unwrap();
+        assert!(Arc::ptr_eq(&shell, &again));
+        assert_eq!(again.status().cols, 90);
+
+        shell
+            .write(b"echo typed-by-the-owner; echo \"h=$HIVE_HARNESS t=$GIT_TERMINAL_PROMPT.\"\r")
+            .unwrap();
+        let screen = terminal_when(&m, &row.id, "the owner's line", |t| {
+            t.lines().any(|l| l == "typed-by-the-owner") && t.contains("h=1 t=.")
+        });
+        // A run marker is set and git may ask its questions here.
+        assert!(screen.contains("h=1 t=."), "{screen:?}");
+
+        let end = shell.at();
+        assert!(m.terminal_close(&row.id));
+        assert!(!shell.is_open());
+        assert!(!m.terminal_close(&row.id), "nothing left to close");
+        assert!(!m.live(&row).terminal);
+        // What it left is kept for a page that opens the tab later ...
+        let (rest_at, rest) = m.terminal_rest(&row.id);
+        assert!(rest_at >= end);
+        assert!(shell::plain_text(&rest).contains("typed-by-the-owner"));
+        // ... and the next shell goes on from there.
+        let next = m.terminal_open(&row.id, 0, 0).unwrap();
+        assert!(!Arc::ptr_eq(&shell, &next));
+        assert!(next.at() >= rest_at);
+        let whole = next.read_from(None, shell::SCROLLBACK);
+        assert!(shell::plain_text(&whole.data).contains("typed-by-the-owner"));
+
+        // Switching lockdown ends a shell started outside the sandbox.
+        m.set_lockdown(&row.id, true).unwrap();
+        assert!(!next.is_open(), "the lockdown switch closed it");
+        assert!(m.terminal(&row.id).is_none());
+        m.set_lockdown(&row.id, false).unwrap();
+
+        // Archived: no terminal, in words; and none for a Work session.
+        m.archive(&row.id).unwrap();
+        let archived = m.row(&row.id).unwrap();
+        assert!(
+            m.terminal_refusal(&archived).unwrap().contains("archived"),
+            "{:?}",
+            m.terminal_refusal(&archived)
+        );
+        assert!(m.terminal_open(&row.id, 0, 0).is_err());
+        let mut work = archived.clone();
+        work.status = "idle".to_string();
+        work.mode = "work".to_string();
+        assert_eq!(
+            m.terminal_refusal(&work).as_deref(),
+            Some(WORK_HAS_NO_TERMINAL)
+        );
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
     /// A question whose choices are looks parks with one picture per
     /// choice, in the order of the choices (the recommended one first), and
     /// the stored question says the same; a question without pictures has
@@ -9923,6 +10800,27 @@ done
         ] {
             assert!(!t.contains("conversation"), "{t}");
             assert!(!t.contains("hive chat "), "{t}");
+            // A step that is the owner's is done together, in the shared
+            // terminal: every session with one is told so.
+            assert_eq!(
+                t.contains("You and the owner share one live terminal in this session"),
+                shell::available(),
+                "{t}"
+            );
+            if shell::available() {
+                assert!(
+                    t.contains("do not tell them to run a command in a terminal of their own"),
+                    "{t}"
+                );
+                assert!(
+                    t.contains("hand them the step with the owner_step tool"),
+                    "{t}"
+                );
+                assert!(
+                    t.contains("Mark such a step in your plan with owner: true"),
+                    "{t}"
+                );
+            }
         }
         // A lockdown conversation is told what the sandbox holds back.
         assert!(!text.contains("LOCKDOWN (sandbox) MODE"));

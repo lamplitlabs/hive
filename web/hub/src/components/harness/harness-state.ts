@@ -89,6 +89,7 @@ export type StepTool = "shell" | "edit" | "read" | "web" | "search" | "model";
 const TOOL_OF: Partial<Record<HarnessStepKind, StepTool>> = {
   command: "shell",
   process: "shell",
+  terminal: "shell",
   observation: "shell",
   edit: "edit",
   write: "edit",
@@ -111,7 +112,7 @@ export interface StepEntry {
   output?: HarnessStep;
 }
 
-const CALL_KINDS: readonly string[] = ["command", "read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "subagent", "computer"];
+const CALL_KINDS: readonly string[] = ["command", "read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "subagent", "computer", "terminal"];
 
 export function pairSteps(steps: readonly HarnessStep[]): StepEntry[] {
   const out: StepEntry[] = [];

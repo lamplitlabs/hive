@@ -61,3 +61,14 @@ export function useWorkDetails(): [boolean, (on: boolean) => void] {
   const set = useCallback((next: boolean) => details.write(next), []);
   return [on, set];
 }
+
+// Whether the checklist over the shared terminal is folded to its one line
+// ("Working together · 2/5 done"), so the shell gets the room. Open by
+// default; the fold stays in this browser.
+const checklist = flag("hive.chat.checklist.folded");
+
+export function useChecklistFolded(): [boolean, (folded: boolean) => void] {
+  const folded = useSyncExternalStore(checklist.subscribe, checklist.read, () => false);
+  const set = useCallback((next: boolean) => checklist.write(next), []);
+  return [folded, set];
+}

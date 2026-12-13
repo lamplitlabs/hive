@@ -1,6 +1,49 @@
 {
   "conversations": [
     {
+      "id": "chat-20261018T110000-70617a",
+      "title": "Publish 0.4.2 of demo-lib",
+      "project": "demo-lib",
+      "cwd": "/home/owner/.hive/work/chat/chat-20261018T110000-70617a/tree",
+      "branch": "hive/chat-70617a",
+      "status": "waiting",
+      "session_id": "run-20261018-chat-70617a-1",
+      "provider": "copilot",
+      "model": "",
+      "reasoning": "",
+      "auto_approve": true,
+      "lockdown": false,
+      "created_by": "owner",
+      "created_at": "2026-10-18T11:00:00Z",
+      "updated_at": "2026-10-18T11:03:10Z",
+      "last_at": "2026-10-18T11:03:10Z",
+      "turns": 1,
+      "cost": 0.2,
+      "note": "",
+      "live": {
+        "status": "waiting",
+        "note": "",
+        "stream": "",
+        "pending": {
+          "kind": "step",
+          "id": 7,
+          "step": "Type the one-time code npm asks for",
+          "why": "npm wants the 6-digit code from your authenticator app, and only you have it.",
+          "command": "npm publish",
+          "until": "program"
+        },
+        "queued": [],
+        "turn_from": 1,
+        "turn_started_at": "2026-10-18T11:00:00Z",
+        "auto_approve": true,
+        "lockdown": false,
+        "version": 3,
+        "session_id": "run-20261018-chat-70617a-1",
+        "terminal": true
+      },
+      "parent": ""
+    },
+    {
       "id": "chat-20261018T105000-0b1d55",
       "title": "Publish 0.4.2 to the registry",
       "project": "demo-app",

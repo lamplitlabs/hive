@@ -174,3 +174,10 @@ test("the Running strip reads its own running list, beyond the newest page", () 
   assert.deepEqual(liveStrip([old], page, "failed"), []);
   assert.deepEqual(liveStrip([old], page, "running").map((r) => r.id), ["S-old"]);
 });
+
+test("a terminal step pairs with what the shell printed and wears the shell's icon", () => {
+  const rows = pairSteps([step(1, "terminal", { command: "type npm publish", content: "type npm publish" }), step(2, "observation", { content: "Enter OTP:", exit_code: 0 }), step(3, "terminal", { command: "key ctrl+c", content: "key ctrl+c" })]);
+  assert.deepEqual(rows.map((r) => [r.step.kind, r.output?.content ?? null]), [["terminal", "Enter OTP:"], ["terminal", null]]);
+  assert.equal(stepSummary(rows[0].step), "type npm publish");
+  assert.equal(stepTool("terminal"), "shell");
+});

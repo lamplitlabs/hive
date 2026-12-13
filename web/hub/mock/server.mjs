@@ -22,6 +22,7 @@ import { createMeasuresMock, emptyMeasures } from "./measures.mjs";
 import { createAutomationsMock } from "./automations.mjs";
 import { createTrackersMock } from "./trackers.mjs";
 import { REMOTE_REFUSAL, checkAllow, createComputerMock, remotePending } from "./computer.mjs";
+import { createTerminalMock, planAfterStep, stepWords } from "./terminal.mjs";
 import { ACCESS_FILE_LIMIT, accessDecided, answerAccess, keptName, remoteAccess } from "./access.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { archivePage, archiveView } from "./evolution.mjs";
@@ -113,6 +114,20 @@ const state = {
   // The questions answered in this mock run (POST chat/<id>/answer), by
   // conversation id: the question that was answered and the pick.
   chatAnswered: {},
+  // The steps that waited for the owner and ended in this mock run (POST
+  // chat/<id>/step, or the program in the shared terminal ended), by
+  // conversation id: the card that went and how (done, cant, program).
+  chatStepped: {},
+  // The shared terminal of each session (mock/terminal.mjs): a scripted
+  // shell the owner types in. MOCK_COMPUTER=remote serves the console as
+  // the team's address, where there is no shell to show.
+  // MOCK_AGENT_TYPES_MS paces what the agent types by itself once the
+  // owner's step is done (0: it types nothing).
+  terminal: createTerminalMock({
+    remote: process.env.MOCK_COMPUTER === "remote",
+    ended: (id) => void programEnded(id),
+    pace: Number(process.env.MOCK_AGENT_TYPES_MS ?? 500),
+  }),
   // Conversations started from the console in this mock run (POST chat), by
   // id, each held as the whole GET chat/<id> answer; listed ahead of the
   // fixtures, gone when the mock restarts.
@@ -1666,6 +1681,39 @@ async function handle(req, res) {
     return;
   }
 
+  // The shared terminal of a session (mock/terminal.mjs): what there is to
+  // have, and the stream of what the shell prints and who is typing.
+  if (req.method === "GET" && segs[0] === "chat" && segs[2] === "terminal" && (segs.length === 3 || (segs.length === 4 && segs[3] === "stream"))) {
+    const d = await chatKnown(segs[1]);
+    if (d === null) return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a session from the list.");
+    if (segs.length === 3) {
+      const r = state.terminal.get(segs[1], { archived: d.conversation.status === "archived" });
+      return send(res, r.status, r.body);
+    }
+    // Through the team's address there is no shell to read: 403, as every write there.
+    if (REMOTE) {
+      const r = state.terminal.refusal();
+      return fail(res, r.status, r.body.error, r.body.why, r.body.fix);
+    }
+    const since = q.has("since") ? Number(q.get("since")) : null;
+    const write = (event, data) => res.write("event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n");
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      // no-transform: `next dev` proxies /api and would gzip the stream,
+      // holding each keystroke's echo back until its buffer fills.
+      "cache-control": "no-store, no-transform",
+      connection: "keep-alive",
+      "access-control-allow-origin": "*",
+    });
+    const detach = state.terminal.attach(segs[1], since, write);
+    const beat = setInterval(() => res.write(": ping\n\n"), 15000);
+    req.on("close", () => {
+      clearInterval(beat);
+      detach?.();
+    });
+    return;
+  }
+
   if (segs[0] === "voice") return voiceRoute(req, res, segs, q);
 
   // Issue trackers (mock/trackers.mjs): the list, the kinds' options, one
@@ -2051,6 +2099,38 @@ async function handle(req, res) {
       const flips = (state.chatFlips[segs[1]] ??= {});
       flips[segs[2] === "auto" ? "auto_approve" : "lockdown"] = body.on;
       return send(res, 200, { conversation: chatWithFlips(d.conversation) });
+    }
+    // A step that waited for the owner is answered: { pending, decision:
+    // "done" | "cant", reason? }. The card goes, the transcript keeps how it
+    // ended, the plan ticks the owner's line and the agent carries on.
+    if (segs[0] === "chat" && segs.length === 3 && segs[2] === "step") {
+      const d = await chatFixture(segs[1]);
+      if (d === null)
+        return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
+      if (!["done", "cant"].includes(body.decision))
+        return fail(res, 400, "Invalid decision", "decision must be done or cant.", "Send one of the two.");
+      if (!Number.isInteger(body.pending))
+        return fail(res, 400, "Invalid pending", "pending is the number of the step card the answer is for.", "Send the id of the card that is waiting.");
+      const pending = liveNow(segs[1], d.live)?.pending;
+      if (!pending || pending.kind !== "step")
+        return fail(res, 409, "Nothing waits for you", "This session is not waiting for a step of yours.", "Reload the session.");
+      if (body.pending !== pending.id)
+        return fail(res, 409, "That step is no longer waiting", "The session moved on since this card was drawn.", "Answer the card that waits now.");
+      state.chatStepped[segs[1]] = { id: pending.id, state: body.decision, step: pending.step, why: pending.why, reason: body.decision === "cant" ? String(body.reason ?? "").trim() : "", at: now() };
+      // The agent carries on either way, so the session's task is at work again.
+      sessionMoved(segs[1], "running");
+      return send(res, 200, { conversation: { ...chatRow(d.conversation), live: liveNow(segs[1], d.live) } });
+    }
+    // The shared terminal (mock/terminal.mjs): open starts the shell, input
+    // types into it, resize tells it its size, close ends it.
+    if (segs[0] === "chat" && segs.length === 4 && segs[2] === "terminal" && ["open", "input", "resize", "close"].includes(segs[3])) {
+      // Like the hub, a write to the terminal wants the intent header.
+      if (req.headers["x-hive-terminal"] !== "yes")
+        return fail(res, 403, "missing X-Hive-Terminal: yes", "An explicit confirmation header is required.", "Type in the Terminal tab of the session.");
+      if ((await chatKnown(segs[1])) === null)
+        return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a session from the list.");
+      const r = state.terminal[segs[3]](segs[1], body);
+      return r.body.error ? fail(res, r.status, r.body.error, r.body.why, r.body.fix) : send(res, r.status, r.body);
     }
     // An approval card answered (crates/hive-hub/src/chat.rs): the body names
     // the card it was drawn from, { id, decision, reason? }, and an answer
@@ -5505,7 +5585,27 @@ async function handle(req, res) {
     const flips = state.chatFlips[id];
     const decided = state.chatDecided[id];
     const answered = state.chatAnswered[id];
+    const stepped = state.chatStepped[id];
     const next = Array.isArray(d.messages) ? d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1 : 1;
+    if (stepped && Array.isArray(d.messages))
+      return send(res, 200, {
+        ...d,
+        conversation: chatRow(d.conversation),
+        live: liveNow(id, flips && d.live ? { ...d.live, ...flips } : d.live),
+        // How the step ended stays in the transcript, the way the hub writes it.
+        messages: [
+          ...d.messages,
+          {
+            conversation_id: id,
+            n: next,
+            at: stepped.at,
+            role: "note",
+            content: stepWords(stepped.state, stepped.step, stepped.reason),
+            extra: { step: { id: stepped.id, state: stepped.state, step: stepped.step, why: stepped.why, ...(stepped.reason ? { reason: stepped.reason } : {}) } },
+          },
+        ],
+        steps: stepsAfterStep(d.steps, stepped),
+      });
     return send(res, 200, {
       ...d,
       conversation: chatRow(d.conversation),
@@ -5548,8 +5648,42 @@ function liveNow(id, live) {
   const answered = state.chatAnswered[id];
   if ((decided && out.pending?.id === decided.id) || (answered && out.pending?.id === answered.id))
     out = { ...out, status: "idle", pending: null, version: (out.version || 0) + 1 };
+  // A step of the owner's that ended: the card goes and the agent carries on.
+  const stepped = state.chatStepped[id];
+  if (stepped && out.pending?.kind === "step" && out.pending.id === stepped.id)
+    out = { ...out, status: "running", pending: null, version: (out.version || 0) + 1 };
+  // Whether a shell is open in the session, as the hub says it; a session
+  // without one keeps the shape it had (an older hub sends no such field).
+  const shell = state.terminal.isOpen(id);
+  if (shell !== Boolean(out.terminal)) out = { ...out, terminal: shell };
   if (REMOTE && out.pending) out = { ...out, pending: remoteAccess(remotePending(out.pending)) };
   return out;
+}
+
+// The program in front of a session's shell ended: a step that waits "until
+// the program ends" is over, and the agent carries on by itself.
+async function programEnded(id) {
+  const d = await chatFixture(id);
+  const pending = d && liveNow(id, d.live)?.pending;
+  if (pending?.kind !== "step" || pending.until !== "program") return;
+  state.chatStepped[id] = { id: pending.id, state: "program", step: pending.step, why: pending.why, reason: "", at: now() };
+  sessionMoved(id, "running");
+}
+
+// A run's steps once the owner's step is done: one more plan step, with
+// that line ticked and the next one begun. A step the owner could not do
+// leaves the plan as it was.
+function stepsAfterStep(steps, stepped) {
+  if (!Array.isArray(steps) || stepped.state === "cant") return steps;
+  const plan = [...steps].reverse().find((x) => x.kind === "plan");
+  const content = plan && planAfterStep(plan.content, stepped.step);
+  if (!content) return steps;
+  return [...steps, { ...plan, n: steps.reduce((m, x) => Math.max(m, x.n), 0) + 1, at: stepped.at, content }];
+}
+
+// A session the mock knows, as GET chat/<id> answers it; null when there is none.
+async function chatKnown(id) {
+  return state.chatNew[id] ?? (await chatFixture(id));
 }
 
 // A session's whole answer, from the fixtures or - a Work session - from memory.
@@ -5587,9 +5721,10 @@ function chatRow(c) {
   if (!f) return f;
   const live = liveNow(f.id, f.live);
   const decided = state.chatDecided[f.id] ?? state.chatAnswered[f.id];
+  const stepped = state.chatStepped[f.id];
   // Every session names its Work project: "" for a Code session and for a Work session on its own;
   // and the task that stands for it on the Tasks page, "" when it has none.
-  return { ...f, work_project: f.work_project ?? "", task_id: taskIdOf(state.tasks, f.id), ...(decided ? { status: "idle" } : {}), ...(f.live ? { live } : {}) };
+  return { ...f, work_project: f.work_project ?? "", task_id: taskIdOf(state.tasks, f.id), ...(decided ? { status: "idle" } : stepped ? { status: "running" } : {}), ...(f.live ? { live } : {}) };
 }
 
 // A conversation row with the switches the owner flipped in this mock run

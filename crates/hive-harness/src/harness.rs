@@ -199,7 +199,8 @@ pub fn plan_tool() -> Tool {
         parameters: json!({"type":"object","properties":{
             "items":{"type":"array","items":{"type":"object","properties":{
                 "text":{"type":"string","description":"One short step."},
-                "status":{"type":"string","enum":["todo","doing","done"]}
+                "status":{"type":"string","enum":["todo","doing","done"]},
+                "owner":{"type":"boolean","description":"true for a step only the owner can do (a code from their phone, a password, a decision made in a program); the list shows it as theirs. Leave it out for your own steps."}
             },"required":["text","status"]}}
         },"required":["items"]}),
     }
@@ -449,6 +450,9 @@ pub enum StepKind {
     /// A `process` tool call (output, wait, stop, list of a background
     /// process).
     Process,
+    /// A `terminal` tool call: the agent typed into, read, or pressed a
+    /// key in the session's shared terminal ([`crate::shell`]).
+    Terminal,
     /// A `memory` tool call (remember, forget, list).
     Memory,
     /// A `task` tool call (create, list, show): work filed on the board.
@@ -513,6 +517,7 @@ impl std::fmt::Display for StepKind {
             Self::Subagent => "subagent",
             Self::Hook => "hook",
             Self::Process => "process",
+            Self::Terminal => "terminal",
             Self::Memory => "memory",
             Self::Task => "task",
             Self::Search => "search",
@@ -855,6 +860,18 @@ pub struct Agent {
     /// Whether the `access` tool is offered: the [`Ui`] can show the owner
     /// a card and take their answer (the hub's, on macOS).
     access_tool: bool,
+    /// Whether the `terminal` and `owner_step` tools are offered: the
+    /// [`Ui`] has a shared terminal the owner can type into (the hub's).
+    together_tools: bool,
+    /// The plan as the agent last wrote it, so the owner's step can be
+    /// ticked for them when they say it is done.
+    last_plan: Vec<PlanItem>,
+    /// The offset in the shared terminal's output the agent has read up
+    /// to: `terminal read` returns what came after it.
+    terminal_read: u64,
+    /// The last line the agent typed into the shared terminal, named on
+    /// the card of the step it then hands the owner.
+    terminal_typed: String,
     /// Where the text of a reply goes as it streams in, when the provider
     /// streams; the Assistant step still carries the whole text.
     stream: Option<Box<dyn StreamSink>>,
@@ -974,6 +991,54 @@ pub trait Ui: Send {
             "nothing here outlives the turn to keep it; use wait instead".to_string(),
         )))
     }
+    /// The session's shared terminal, started when none runs (`terminal`
+    /// tool). `Err` says why there is none: a Ui without one, a system
+    /// that has no pseudo-terminal.
+    fn shell(&mut self) -> std::result::Result<Arc<crate::shell::Shell>, String> {
+        Err("there is no shared terminal here; use bash".to_string())
+    }
+    /// The shared terminal's shell when one runs; none is started for the
+    /// asking (a step of the owner's that needs no terminal opens none).
+    fn open_shell(&mut self) -> Option<Arc<crate::shell::Shell>> {
+        None
+    }
+    /// The model hands the owner a step and waits (`owner_step` tool):
+    /// until they say it is done or that they cannot, or, with
+    /// [`OwnerStep::until_program`], until the program in front of the
+    /// shared terminal has ended. None where nobody can be asked.
+    fn owner_step(&mut self, _step: &OwnerStep) -> Option<StepAnswer> {
+        None
+    }
+}
+
+/// A step only the owner can do, as the `owner_step` tool hands it over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnerStep {
+    /// The step in a few words, as the plan says it.
+    pub step: String,
+    /// Why it is the owner's: what the agent cannot do or does not have.
+    pub why: String,
+    /// What the agent started in the shared terminal for it; empty when
+    /// it started nothing.
+    pub command: String,
+    /// The wait ends by itself when the program in front of the shared
+    /// terminal ends.
+    pub until_program: bool,
+    /// Which step of the plan this is and of how many, counted from one;
+    /// zero when the plan does not hold it.
+    pub n: usize,
+    pub of: usize,
+}
+
+/// How a step handed to the owner ended ([`Ui::owner_step`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepAnswer {
+    /// The owner said it is done.
+    Done,
+    /// The owner cannot do it, with their reason (may be empty).
+    Cant(String),
+    /// The program in front of the shared terminal ended.
+    ProgramEnded,
 }
 
 /// What a [`Ui::keep`] answers: the line the model reads back, or the
@@ -1060,6 +1125,15 @@ pub const CHAT_TOOL: &str = "chat";
 /// The name of the tool a hub conversation offers for asking the owner for
 /// a folder macOS keeps from the agent, or for 1Password ([`Ui::access`]).
 pub const ACCESS_TOOL: &str = "access";
+/// The name of the tool a hub conversation offers for the shared terminal:
+/// one live shell the owner types into as well ([`Ui::shell`]).
+pub const TERMINAL_TOOL: &str = "terminal";
+/// The name of the tool a hub conversation offers for handing a step to
+/// the owner and waiting until it is done ([`Ui::owner_step`]).
+pub const OWNER_STEP_TOOL: &str = "owner_step";
+/// What marks a line of the plan as the owner's to do. The model reads the
+/// rendered plan back, so the mark names the owner rather than "you".
+pub const OWNER_MARK: &str = "(owner) ";
 
 /// The status an interactive session ends with.
 pub const EXIT_ENDED: &str = "ended";
@@ -1276,6 +1350,50 @@ pub fn chat_tool() -> Tool {
 }
 
 /// The `access` tool ([`crate::access`]).
+/// How long a `terminal` call waits for what it typed to come to rest
+/// when the call names no time, and the most it may be asked to wait.
+const TERMINAL_WAIT: Duration = Duration::from_secs(10);
+/// The most a call waits for a shell that has just started to show its
+/// prompt before it types into it.
+const TERMINAL_READY: Duration = Duration::from_secs(8);
+const TERMINAL_WAIT_LIMIT: Duration = Duration::from_secs(120);
+/// How much one `terminal` call may type.
+const TERMINAL_TEXT_LIMIT: usize = 4000;
+
+pub fn terminal_tool() -> Tool {
+    Tool {
+        name: TERMINAL_TOOL.into(),
+        description: "The session's shared terminal: one live shell in your working directory that the owner sees in the console's Terminal tab and types into as well. Use it for a program that asks for something you cannot give - a one-time code, a password, a passphrase, a yes at a prompt, a sign-in in a browser - instead of asking the owner to run it in a terminal of their own; for everything else bash is faster and cleaner. action type sends text and Enter and returns what the terminal printed once it came to rest: back at the prompt, or waiting for input, or still running when `wait` seconds are over. When it waits for something only the owner has, call owner_step: never type or guess a secret yourself, and never ask the owner to tell you one. action read returns what was printed since your last call (the owner may have typed). action key presses one key: enter, tab, esc, up, down, left, right, backspace, space, or ctrl+<letter> (ctrl+c stops the program in front). A live shell does not report exit codes: read the output, or type `echo $?`. Everything typed there is checked like a bash command.".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["type", "read", "key"], "description": "type a line, read what was printed, or press one key"},
+                "text": {"type": "string", "description": "type: the line to type; Enter is pressed after it"},
+                "key": {"type": "string", "description": "key: enter, tab, esc, up, down, left, right, backspace, space, ctrl+c and other ctrl+<letter>"},
+                "wait": {"type": "integer", "description": "type, key: the most seconds to wait for the terminal to come to rest (default 10, at most 120)"},
+                "description": {"type": "string", "description": "One short plain-English sentence saying what this does, for the owner watching"}
+            },
+            "required": ["action"]
+        }),
+    }
+}
+
+pub fn owner_step_tool() -> Tool {
+    Tool {
+        name: OWNER_STEP_TOOL.into(),
+        description: "Hand the owner a step only they can do, and wait for it: typing a code or a password into the shared terminal, approving something on their phone, plugging in a key. The owner sees a card that says it is their turn, with the step and your reason, beside the shared terminal. Do your own part first: start the program with the terminal tool so that it is already waiting for them, then call this. With until program the wait ends by itself when the program in front of the terminal ends; with until done it ends when the owner says so. You get back what happened and what the terminal printed meanwhile: check that the step really worked before you go on. If the owner says they cannot do it, do not hand it over again: find another way or stop and say what is missing. Mark the step in the plan with owner: true, so the checklist shows whose it is. Not for a decision (use question) or for something you can do yourself.".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "step": {"type": "string", "description": "The step in a few plain words, as the plan says it: \"Type the one-time code npm asks for\""},
+                "why": {"type": "string", "description": "One or two sentences the owner reads on the card: what waits for them, where, and why you cannot do it"},
+                "until": {"type": "string", "enum": ["program", "done"], "description": "program: carry on when the program in front of the shared terminal ends (default when one is running); done: wait until the owner says it is done"}
+            },
+            "required": ["step", "why"]
+        }),
+    }
+}
+
 pub fn access_tool() -> Tool {
     Tool {
         name: ACCESS_TOOL.into(),
@@ -1603,6 +1721,10 @@ pub fn new_shared(
         finish_tool: false,
         chat_tool: false,
         access_tool: false,
+        together_tools: false,
+        last_plan: Vec::new(),
+        terminal_read: 0,
+        terminal_typed: String::new(),
         stream: None,
         state: LoopState::default(),
         ended: false,
@@ -1896,6 +2018,12 @@ impl Agent {
         self.access_tool = on;
     }
 
+    /// Offers the `terminal` and `owner_step` tools: the [`Ui`] has a
+    /// shared terminal and can hand the owner a step ([`crate::shell`]).
+    pub fn offer_together(&mut self, on: bool) {
+        self.together_tools = on;
+    }
+
     /// Sends the text of each reply to `f` as it streams in from a
     /// provider that streams; the Assistant step still carries it whole.
     /// When the stream breaks part way the reply is asked for again (up
@@ -2103,6 +2231,16 @@ impl Agent {
         self.access_tool && self.offers_question() && !self.locked_down()
     }
 
+    /// Not in a read-only run: what is typed into a live shell cannot be
+    /// held to that rule once a program is in front of it.
+    fn offers_together(&self) -> bool {
+        self.together_tools
+            && self.offers_question()
+            && !self.cfg.read_only
+            // A session whose rules forbid bash whole has no shell either.
+            && !self.permissions.withdraws("bash")
+    }
+
     /// Whether `bash` takes `background: true` and `process` is offered:
     /// the environment must be able to keep a process running, and a
     /// read-only run runs its commands to completion only (a change a
@@ -2160,6 +2298,10 @@ impl Agent {
         if self.offers_access() {
             out.push(access_tool());
         }
+        if self.offers_together() {
+            out.push(terminal_tool());
+            out.push(owner_step_tool());
+        }
         if !self.locked_down() {
             out.extend(self.mcp.advertised());
         }
@@ -2215,6 +2357,10 @@ impl Agent {
         }
         if self.offers_access() {
             out.push(ACCESS_TOOL.to_string());
+        }
+        if self.offers_together() {
+            out.push(TERMINAL_TOOL.to_string());
+            out.push(OWNER_STEP_TOOL.to_string());
         }
         if self.locked_down() {
             // No MCP in a lockdown: the servers are processes and sockets
@@ -3789,6 +3935,12 @@ impl Agent {
             FINISH_TOOL if self.offers_finish() => self.run_finish_tool(&call.arguments),
             CHAT_TOOL if self.offers_chat() => self.run_chat_tool(&call.arguments),
             ACCESS_TOOL if self.offers_access() => self.run_access_tool(&call.arguments),
+            TERMINAL_TOOL if self.offers_together() => {
+                self.run_terminal_tool(cancel, &call.arguments)
+            }
+            OWNER_STEP_TOOL if self.offers_together() => {
+                self.run_owner_step_tool(cancel, &call.arguments)
+            }
             MCP_SEARCH_TOOL if self.mcp.deferred() => {
                 let query = serde_json::from_str::<Value>(&call.arguments)
                     .ok()
@@ -3957,6 +4109,357 @@ impl Agent {
         };
         self.emit_observation(&format!("{FINISH_TOOL} tool"), &obs);
         ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
+    /// The `terminal` tool: the agent types into, reads, or presses a key
+    /// in the session's shared terminal ([`crate::shell`]), the one the
+    /// owner types into as well.
+    ///
+    /// What is typed is held to the rules a `bash` command is: the
+    /// session's deny rules and [`Agent::command_gates`], whatever is in
+    /// front of the shell. A prompt that hides what is typed is the
+    /// owner's: the agent is refused there, so a password is never the
+    /// agent's to type or to guess.
+    fn run_terminal_tool(&mut self, cancel: &CancelToken, arguments: &str) -> ToolOutcome {
+        let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+        let field = |name: &str| -> String {
+            args.get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let action = field("action").trim().to_ascii_lowercase();
+        let text = field("text");
+        let text = text.trim_end_matches(['\r', '\n']);
+        let key = field("key").trim().to_ascii_lowercase();
+        let shown = match action.as_str() {
+            "type" if text.trim().is_empty() => {
+                return self.tool_error(
+                    "terminal: type needs `text`, the line to type (Enter is pressed after it)"
+                        .to_string(),
+                );
+            }
+            "type" if text.len() > TERMINAL_TEXT_LIMIT => {
+                return self.tool_error(format!(
+                    "terminal: {} bytes is too much to type at once (at most {TERMINAL_TEXT_LIMIT}); put it in a file and run that",
+                    text.len()
+                ));
+            }
+            "type" if text.contains(['\n', '\r']) => {
+                return self.tool_error(
+                    "terminal: type takes one line; send the next line in another call once this one has come to rest"
+                        .to_string(),
+                );
+            }
+            "type" => format!("type {text}"),
+            "read" => "read".to_string(),
+            "key" if crate::shell::key_bytes(&key).is_none() => {
+                return self.tool_error(format!(
+                    "terminal: {key:?} is not a key; use enter, tab, esc, up, down, left, right, backspace, space or ctrl+<letter>"
+                ));
+            }
+            "key" => format!("key {key}"),
+            _ => {
+                return self.tool_error(
+                    "terminal: `action` must be type, read or key (a JSON object with a string action)"
+                        .to_string(),
+                );
+            }
+        };
+        let wait = args
+            .get("wait")
+            .and_then(Value::as_u64)
+            .map(Duration::from_secs)
+            .unwrap_or(TERMINAL_WAIT)
+            .min(TERMINAL_WAIT_LIMIT);
+        let Some(ui) = self.ui.clone() else {
+            return self.tool_error("terminal: nobody is there to share one with".to_string());
+        };
+        self.result.steps += 1;
+        self.emit(Step {
+            kind: StepKind::Terminal,
+            content: shown.clone(),
+            command: shown.clone(),
+            title: parse_title(arguments),
+            ..Step::default()
+        });
+        let start = Instant::now();
+        // What is typed is a command, or an answer to a program: either
+        // way it is held to what a bash command is. A deny rule the owner
+        // wrote for bash holds here too, under its own name.
+        if action == "type"
+            && let Some(rule) = self
+                .permissions
+                .denies_any("bash", &[text.to_string()])
+                .map(Rule::pattern)
+        {
+            let obs = Observation {
+                output: format!(
+                    "terminal: refused by permission rule `deny {rule}`. The user forbids this for the session; typing it into the terminal is the same thing another way."
+                ),
+                exit_code: 126,
+                duration: start.elapsed(),
+                ..Observation::default()
+            };
+            self.emit(Step {
+                kind: StepKind::Error,
+                content: obs.output.clone(),
+                command: shown.clone(),
+                ..Step::default()
+            });
+            self.emit_observation(&format!("{TERMINAL_TOOL} {shown}"), &obs);
+            return ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit));
+        }
+        if action == "type"
+            && let Some(obs) = self.command_gates(text)
+        {
+            return ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit));
+        }
+        let shell = ui.lock().unwrap_or_else(|e| e.into_inner()).shell();
+        let obs = match shell {
+            Err(why) => Observation {
+                output: format!("terminal: {why}"),
+                exit_code: 1,
+                duration: start.elapsed(),
+                ..Observation::default()
+            },
+            Ok(shell) => {
+                // A shell this call started is typed into once its prompt
+                // is up; one at rest costs no wait.
+                if action != "read" && shell.at_prompt() {
+                    shell.ready(TERMINAL_READY, &|| cancel.is_cancelled());
+                }
+                let from = match action.as_str() {
+                    "read" => self.terminal_read.min(shell.at()),
+                    _ => shell.at(),
+                };
+                let typed = match action.as_str() {
+                    "read" => Ok(()),
+                    // A prompt that hides what is typed asks for a secret.
+                    _ if shell.status().hidden && key != "ctrl+c" && key != "ctrl+d" => Err(
+                        "the program in front reads without showing what is typed: it asks for a password or a code. That is the owner's to type, not yours. Hand it over with owner_step, or press ctrl+c to stop the program."
+                            .to_string(),
+                    ),
+                    "type" => {
+                        let mut bytes = text.as_bytes().to_vec();
+                        bytes.push(b'\r');
+                        // What the owner's card names: the line that
+                        // started the program, not an answer typed to it.
+                        if shell.at_prompt() {
+                            self.terminal_typed = one_line(text, 200);
+                        }
+                        shell.write(&bytes)
+                    }
+                    _ => shell.write(&crate::shell::key_bytes(&key).unwrap_or_default()),
+                };
+                match typed {
+                    Err(why) => Observation {
+                        output: format!("terminal: {why}"),
+                        exit_code: 1,
+                        duration: start.elapsed(),
+                        ..Observation::default()
+                    },
+                    Ok(()) => {
+                        let settled = if action == "read" {
+                            shell.look(from)
+                        } else {
+                            let _typing = shell.agent_typing();
+                            shell.settle(from, wait, &|| cancel.is_cancelled())
+                        };
+                        self.terminal_read = settled.at;
+                        Observation {
+                            output: terminal_report(&settled),
+                            duration: start.elapsed(),
+                            ..Observation::default()
+                        }
+                    }
+                }
+            }
+        };
+        self.emit_observation(&format!("{TERMINAL_TOOL} {shown}"), &obs);
+        ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
+    /// The `owner_step` tool: the owner gets a card that says it is their
+    /// turn and the agent waits, through the session's [`Ui`], until they
+    /// say it is done or that they cannot, or until the program in front
+    /// of the shared terminal has ended. What the terminal printed
+    /// meanwhile comes back with the answer, and a step the owner did is
+    /// ticked in the plan for them.
+    fn run_owner_step_tool(&mut self, cancel: &CancelToken, arguments: &str) -> ToolOutcome {
+        let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+        let field = |name: &str| -> String {
+            args.get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let step = one_line(&field("step"), 200);
+        let why = field("why");
+        if step.is_empty() || why.is_empty() {
+            return self.tool_error(
+                "owner_step: arguments must be a JSON object with a string step and a string why"
+                    .to_string(),
+            );
+        }
+        let until = field("until").to_ascii_lowercase();
+        if !matches!(until.as_str(), "" | "program" | "done") {
+            return self.tool_error(format!(
+                "owner_step: until {until:?} is not one of program, done"
+            ));
+        }
+        let Some(ui) = self.ui.clone() else {
+            return self.tool_error("owner_step: nobody is there to hand it to".to_string());
+        };
+        self.result.steps += 1;
+        self.emit(Step {
+            kind: StepKind::Note,
+            content: format!("owner step: {step}"),
+            command: OWNER_STEP_TOOL.to_string(),
+            ..Step::default()
+        });
+        let start = Instant::now();
+        // The shell as it stands: an open one says whether a program waits
+        // in front of it. None is started for the card's sake.
+        let shell = ui
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .open_shell()
+            .filter(|sh| sh.is_open());
+        let in_front = shell
+            .as_ref()
+            .map(|sh| sh.status().front)
+            .unwrap_or_default();
+        if until == "program" && in_front.is_empty() {
+            let obs = Observation {
+                output: "owner_step: until program needs a program waiting in the shared terminal, and none is in front of the shell. Start it with the terminal tool first, or use until done.".to_string(),
+                exit_code: 1,
+                duration: start.elapsed(),
+                ..Observation::default()
+            };
+            self.emit_observation(&format!("{OWNER_STEP_TOOL} tool"), &obs);
+            return ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit));
+        }
+        let until_program = until != "done" && !in_front.is_empty();
+        // The step's place in the plan; a plan that does not hold it yet
+        // gets it, as the step being done now.
+        let at = self.plan_place(&step);
+        let request = OwnerStep {
+            step: step.clone(),
+            why,
+            command: self.terminal_typed.clone(),
+            until_program,
+            n: at + 1,
+            of: self.last_plan.len(),
+        };
+        let from = shell.as_ref().map(|sh| sh.at()).unwrap_or_default();
+        let answer = ui
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .owner_step(&request);
+        let printed = match &shell {
+            Some(sh) => {
+                let settled = sh.settle(from, Duration::from_secs(2), &|| cancel.is_cancelled());
+                self.terminal_read = settled.at;
+                terminal_report(&settled)
+            }
+            None => String::new(),
+        };
+        let (said, exit_code) = match &answer {
+            Some(StepAnswer::Done) => (
+                "The owner says the step is done. Check that it worked before you go on.".to_string(),
+                0,
+            ),
+            Some(StepAnswer::ProgramEnded) => (
+                "The program in front of the shared terminal ended. Read what it printed and check that the step worked before you go on.".to_string(),
+                0,
+            ),
+            Some(StepAnswer::Cant(reason)) if reason.trim().is_empty() => (
+                "The owner cannot do this step. Do not hand it over again: find another way, or stop and say what is missing.".to_string(),
+                1,
+            ),
+            Some(StepAnswer::Cant(reason)) => (
+                format!(
+                    "The owner cannot do this step: {}. Do not hand it over again: find another way, or stop and say what is missing.",
+                    reason.trim()
+                ),
+                1,
+            ),
+            None => (
+                "The owner did not answer (the session was stopped). The step is not done.".to_string(),
+                1,
+            ),
+        };
+        if matches!(answer, Some(StepAnswer::Done | StepAnswer::ProgramEnded)) {
+            self.tick_plan(at);
+        }
+        let obs = Observation {
+            output: if printed.is_empty() {
+                said
+            } else {
+                format!("{said}\n\n{printed}")
+            },
+            exit_code,
+            duration: start.elapsed(),
+            ..Observation::default()
+        };
+        self.emit_observation(&format!("{OWNER_STEP_TOOL} tool"), &obs);
+        ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
+    /// Where `step` stands in the plan, by its words; a plan without it
+    /// gets it at the end, as the owner's and being done now, and the
+    /// owner sees the list with it.
+    fn plan_place(&mut self, step: &str) -> usize {
+        let same = |a: &str| a.trim().eq_ignore_ascii_case(step.trim());
+        let found = self
+            .last_plan
+            .iter()
+            .position(|item| same(&item.text) && item.status != "done")
+            .or_else(|| self.last_plan.iter().position(|item| same(&item.text)));
+        let at = match found {
+            Some(at) => at,
+            None => {
+                self.last_plan.push(PlanItem {
+                    text: step.to_string(),
+                    status: "doing".to_string(),
+                    owner: true,
+                });
+                self.last_plan.len() - 1
+            }
+        };
+        let item = &mut self.last_plan[at];
+        if !item.owner || item.status != "doing" {
+            item.owner = true;
+            item.status = "doing".to_string();
+        } else if found.is_some() {
+            return at;
+        }
+        self.show_plan();
+        at
+    }
+
+    /// Ticks the plan's step `at` for the owner who did it.
+    fn tick_plan(&mut self, at: usize) {
+        if let Some(item) = self.last_plan.get_mut(at)
+            && item.status != "done"
+        {
+            item.status = "done".to_string();
+            self.show_plan();
+        }
+    }
+
+    /// Records the plan as it stands as a step of its own, the way a
+    /// `plan` call of the model's does, so the owner's list follows.
+    fn show_plan(&mut self) {
+        let content = render_plan(&self.last_plan);
+        self.emit(Step {
+            kind: StepKind::Plan,
+            content: content.clone(),
+            command: content,
+            ..Step::default()
+        });
     }
 
     /// The `chat` tool: a sub-conversation starts, hears from the model,
@@ -5635,29 +6138,12 @@ impl Agent {
         self.run_command_opts(cancel, command, None, "")
     }
 
-    /// Runs a shell command through the policy, read-only and approval
-    /// gates; `background` (the initial wait) starts it as a background
-    /// process instead of waiting for it; `title` is the agent's own
-    /// sentence about what the command does.
-    fn run_command_opts(
-        &mut self,
-        cancel: &CancelToken,
-        command: &str,
-        background: Option<Duration>,
-        title: &str,
-    ) -> (String, Observation, bool, String) {
-        self.result.steps += 1;
-        let shown = match background {
-            Some(_) => format!("{command} &"),
-            None => command.to_string(),
-        };
-        self.emit(Step {
-            kind: StepKind::Command,
-            content: shown.clone(),
-            command: shown,
-            title: title.to_string(),
-            ..Step::default()
-        });
+    /// What stands between the model and a shell command, whichever tool
+    /// carries it (`bash`, or a line typed into the shared terminal): the
+    /// kill guard, the doctor's ask, the job policy, the read-only rule and
+    /// the lockdown. Some(observation) is the refusal, already recorded as
+    /// a step; None lets the command run.
+    fn command_gates(&mut self, command: &str) -> Option<Observation> {
         // Stopping processes by name or pattern is refused in every mode,
         // with a person at the keyboard too: one `pkill -f` ended every
         // agent's worker and the owner's programs (TASK-151).
@@ -5674,12 +6160,7 @@ impl Agent {
                 ..Step::default()
             });
             self.emit_observation(command, &obs);
-            return (
-                format_observation(&obs, self.cfg.output_limit),
-                obs,
-                false,
-                String::new(),
-            );
+            return Some(obs);
         }
         // A doctor session asks before anything outside Hive, every time
         // (TASK-264); with nobody to ask it does not run.
@@ -5695,12 +6176,7 @@ impl Agent {
             };
             if let Some(obs) = obs {
                 self.emit_observation(command, &obs);
-                return (
-                    format_observation(&obs, self.cfg.output_limit),
-                    obs,
-                    false,
-                    String::new(),
-                );
+                return Some(obs);
             }
         }
         // The owner's yes above answers the doctor's gate only; the policy
@@ -5728,12 +6204,7 @@ impl Agent {
                     ..Step::default()
                 });
                 self.emit_observation(command, &obs);
-                return (
-                    format_observation(&obs, self.cfg.output_limit),
-                    obs,
-                    false,
-                    String::new(),
-                );
+                return Some(obs);
             }
             // With a person at the keyboard the policy line is theirs to
             // cross: a push or a gh call they asked for goes through them.
@@ -5744,12 +6215,7 @@ impl Agent {
                 &format!("crosses the job policy line: {description}"),
             ) {
                 self.emit_observation(command, &obs);
-                return (
-                    format_observation(&obs, self.cfg.output_limit),
-                    obs,
-                    false,
-                    String::new(),
-                );
+                return Some(obs);
             }
         } else if self.ui.is_some()
             && !self.cfg.read_only
@@ -5762,12 +6228,7 @@ impl Agent {
             )
         {
             self.emit_observation(command, &obs);
-            return (
-                format_observation(&obs, self.cfg.output_limit),
-                obs,
-                false,
-                String::new(),
-            );
+            return Some(obs);
         }
         if self.cfg.read_only
             && let Some(reason) = crate::readonly::read_only_refusal(command)
@@ -5786,12 +6247,7 @@ impl Agent {
                 ..Step::default()
             });
             self.emit_observation(command, &obs);
-            return (
-                format_observation(&obs, self.cfg.output_limit),
-                obs,
-                false,
-                String::new(),
-            );
+            return Some(obs);
         }
         if self.locked_down()
             && let Some(reason) = crate::lockdown::outside_refusal(command)
@@ -5808,6 +6264,35 @@ impl Agent {
                 ..Step::default()
             });
             self.emit_observation(command, &obs);
+            return Some(obs);
+        }
+        None
+    }
+
+    /// Runs a shell command through the policy, read-only and approval
+    /// gates; `background` (the initial wait) starts it as a background
+    /// process instead of waiting for it; `title` is the agent's own
+    /// sentence about what the command does.
+    fn run_command_opts(
+        &mut self,
+        cancel: &CancelToken,
+        command: &str,
+        background: Option<Duration>,
+        title: &str,
+    ) -> (String, Observation, bool, String) {
+        self.result.steps += 1;
+        let shown = match background {
+            Some(_) => format!("{command} &"),
+            None => command.to_string(),
+        };
+        self.emit(Step {
+            kind: StepKind::Command,
+            content: shown.clone(),
+            command: shown,
+            title: title.to_string(),
+            ..Step::default()
+        });
+        if let Some(obs) = self.command_gates(command) {
             return (
                 format_observation(&obs, self.cfg.output_limit),
                 obs,
@@ -6265,6 +6750,9 @@ impl Agent {
             && let Ok(resolved) = self.fs().resolve_action_path(path, true)
         {
             self.rewind.capture(&resolved.rel);
+        }
+        if let NativeCall::Plan(items) = call {
+            self.last_plan = items.clone();
         }
         let mut obs = self.fs().execute(call);
         self.pending_pictures.append(&mut obs.pictures);
@@ -7084,9 +7572,50 @@ fn create_parent(path: &Path) -> std::io::Result<()> {
 pub struct PlanItem {
     pub text: String,
     pub status: String,
+    /// The step is the owner's to do, not the agent's.
+    pub owner: bool,
 }
 
-/// The checklist the `plan` tool shows: `[ ]` todo, `[~]` doing, `[x]` done.
+/// What the shared terminal printed and where it stands, as the model
+/// reads it after a `terminal` call or a step of the owner's.
+fn terminal_report(settled: &crate::shell::Settled) -> String {
+    use crate::shell::Why;
+    let state = match settled.why {
+        Why::Prompt => "The shell is back at its prompt.".to_string(),
+        Why::Hidden => format!(
+            "{} waits for input it does not show: a password or a code. That is the owner's to type: hand it over with owner_step.",
+            program_name(&settled.front)
+        ),
+        Why::Asks => format!(
+            "{} is waiting, most likely for input: read its last line. If it asks for something only the owner has, hand it over with owner_step.",
+            program_name(&settled.front)
+        ),
+        Why::Running => format!(
+            "{} is still running. Call terminal read later for more, or press ctrl+c to stop it.",
+            program_name(&settled.front)
+        ),
+        Why::Ended => "The shell has ended. The next terminal call starts a new one.".to_string(),
+        Why::Cancelled => "The run was stopped while waiting.".to_string(),
+    };
+    let text = settled.text.trim_end();
+    if text.is_empty() {
+        format!("(nothing was printed)\n[{state}]")
+    } else {
+        format!("{text}\n[{state}]")
+    }
+}
+
+/// The program in front of the shell, as a sentence starts with it.
+fn program_name(front: &str) -> String {
+    if front.is_empty() {
+        "The shell".to_string()
+    } else {
+        format!("`{front}`")
+    }
+}
+
+/// The checklist the `plan` tool shows: `[ ]` todo, `[~]` doing, `[x]` done;
+/// a step that is the owner's carries [`OWNER_MARK`] before its words.
 pub fn render_plan(items: &[PlanItem]) -> String {
     let done = items.iter().filter(|i| i.status == "done").count();
     let mut out = format!("plan: {done}/{} done\n", items.len());
@@ -7096,7 +7625,11 @@ pub fn render_plan(items: &[PlanItem]) -> String {
             "doing" => "~",
             _ => " ",
         };
-        out.push_str(&format!("- [{mark}] {}\n", one_line(&item.text, 200)));
+        let whose = if item.owner { OWNER_MARK } else { "" };
+        out.push_str(&format!(
+            "- [{mark}] {whose}{}\n",
+            one_line(&item.text, 200)
+        ));
     }
     out
 }
@@ -8032,9 +8565,22 @@ impl NativeCall {
                             ));
                         }
                     };
+                    // Whose the step is: `owner: true`, or the mark the
+                    // rendered plan carries when the model sends it back.
+                    let (text, marked) = match text.trim_start().strip_prefix(OWNER_MARK.trim_end())
+                    {
+                        Some(rest) => (rest.trim_start().to_string(), true),
+                        None => (text, false),
+                    };
+                    let owner = marked
+                        || item.get("owner").and_then(Value::as_bool).unwrap_or(false)
+                        || item.get("who").and_then(Value::as_str).is_some_and(|w| {
+                            matches!(w.trim(), "owner" | "you" | "user" | "human")
+                        });
                     items.push(PlanItem {
                         text,
                         status: status.to_string(),
+                        owner,
                     });
                 }
                 if items.is_empty() {
@@ -8249,6 +8795,7 @@ fn subjects_of(tool: &str, arguments: &str, cwd: &str) -> Vec<String> {
     };
     match tool {
         "bash" => vec![str_of("command")],
+        TERMINAL_TOOL => vec![str_of("text")],
         name if NATIVE_TOOL_NAMES.contains(&name) => {
             let spec = str_of("spec");
             let call = if spec.is_empty() {
@@ -10542,19 +11089,22 @@ mod tests {
             PlanItem {
                 text: "one\nwith newline".into(),
                 status: "done".into(),
+                owner: false,
             },
             PlanItem {
                 text: "two".into(),
                 status: "doing".into(),
+                owner: true,
             },
             PlanItem {
                 text: "three".into(),
                 status: "todo".into(),
+                owner: false,
             },
         ];
         assert_eq!(
             render_plan(&items),
-            "plan: 1/3 done\n- [x] one with newline\n- [~] two\n- [ ] three\n"
+            "plan: 1/3 done\n- [x] one with newline\n- [~] (owner) two\n- [ ] three\n"
         );
         assert_eq!(render_plan(&[]), "plan: 0/0 done\n");
     }
@@ -14955,9 +15505,50 @@ mod tests {
         /// can be asked), and the asks that came.
         access_replies: Vec<Option<crate::access::AccessReply>>,
         access_asked: Vec<crate::access::AccessRequest>,
+        /// The shared terminal this Ui has (None: it has none), and what
+        /// each step handed to the owner is answered with, in order (None,
+        /// or nothing left: nobody answers), beside the steps that came.
+        /// `owner_types`, when set, is typed into the terminal before a
+        /// step is answered: the owner doing their part.
+        shell: Option<Arc<crate::shell::Shell>>,
+        step_answers: Vec<Option<StepAnswer>>,
+        steps_asked: Vec<OwnerStep>,
+        owner_types: Option<String>,
     }
 
     impl Ui for Arc<Mutex<ScriptUi>> {
+        fn shell(&mut self) -> std::result::Result<Arc<crate::shell::Shell>, String> {
+            self.lock()
+                .unwrap()
+                .shell
+                .clone()
+                .ok_or_else(|| "this script has no terminal".to_string())
+        }
+        fn open_shell(&mut self) -> Option<Arc<crate::shell::Shell>> {
+            self.lock().unwrap().shell.clone()
+        }
+        fn owner_step(&mut self, step: &OwnerStep) -> Option<StepAnswer> {
+            let (shell, typed, answer) = {
+                let mut ui = self.lock().unwrap();
+                ui.steps_asked.push(step.clone());
+                let answer = if ui.step_answers.is_empty() {
+                    None
+                } else {
+                    ui.step_answers.remove(0)
+                };
+                (ui.shell.clone(), ui.owner_types.take(), answer)
+            };
+            if let (Some(shell), Some(typed)) = (shell, typed) {
+                shell.write(typed.as_bytes()).unwrap();
+                // The owner's part is done when the program has taken it.
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !shell.at_prompt() {
+                    assert!(Instant::now() < deadline, "the program never ended");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            answer
+        }
         fn access(
             &mut self,
             request: &crate::access::AccessRequest,
@@ -17462,6 +18053,614 @@ mod tests {
             h.turn(&cancel, "more").is_err(),
             "a job agent takes no turns"
         );
+    }
+
+    /// A plain `sh` in `dir` with a prompt of its own: the shared terminal
+    /// of a scripted session, ready at its prompt.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn test_shell(dir: &Path) -> Arc<crate::shell::Shell> {
+        let shell = crate::shell::Shell::open(crate::shell::Spec {
+            cwd: dir.to_path_buf(),
+            env: vec![
+                "PATH=/usr/bin:/bin".to_string(),
+                "TERM=xterm-256color".to_string(),
+                format!("HOME={}", dir.display()),
+            ],
+            program: ["/usr/bin/env", "PS1=ready> ", "/bin/sh", "-i"]
+                .map(str::to_string)
+                .to_vec(),
+            ..crate::shell::Spec::default()
+        })
+        .unwrap();
+        let settled = shell.settle(0, Duration::from_secs(30), &|| false);
+        assert_eq!(settled.why, crate::shell::Why::Prompt, "{settled:?}");
+        shell
+    }
+
+    /// The `terminal` and `owner_step` tools are offered where a session's
+    /// Ui has a shared terminal and the run may change things; not to a
+    /// read-only run, a run whose rules forbid bash, a helper, or a run
+    /// with nobody at the other end.
+    #[test]
+    fn the_shared_terminal_tools_are_offered_to_a_session_that_may_use_a_shell() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let offered = |h: &Agent| {
+            let names = h.tool_names();
+            let both = [TERMINAL_TOOL, OWNER_STEP_TOOL]
+                .iter()
+                .filter(|t| names.iter().any(|n| n == *t))
+                .count();
+            assert!(both == 0 || both == 2, "one without the other: {names:?}");
+            // What the model is offered and what the run answers to agree.
+            assert_eq!(
+                h.tools()
+                    .iter()
+                    .filter(|t| t.name == TERMINAL_TOOL || t.name == OWNER_STEP_TOOL)
+                    .count(),
+                both
+            );
+            both == 2
+        };
+        let p = || Arc::new(FakeProvider::new(vec![resp(msg("done"))]));
+        let ui = || Some(Arc::new(Mutex::new(ScriptUi::default())));
+        let steps = || Arc::new(Mutex::new(Vec::new()));
+
+        let mut h = chat_agent(dir.path(), p(), ui(), steps());
+        assert!(!offered(&h), "not until the session says it has a terminal");
+        h.offer_together(true);
+        assert!(offered(&h));
+        // A rule that forbids bash whole takes the shell with it.
+        h.set_permissions(rules(&[(false, "bash")]));
+        assert!(!offered(&h), "{:?}", h.tool_names());
+
+        let mut read_only = chat_agent(dir.path(), p(), ui(), steps());
+        read_only.offer_together(true);
+        read_only.cfg.read_only = true;
+        assert!(!offered(&read_only));
+
+        let mut helper = chat_agent(dir.path(), p(), ui(), steps());
+        helper.offer_together(true);
+        helper.cfg.depth = 1;
+        assert!(!offered(&helper));
+
+        let mut alone = chat_agent(dir.path(), p(), None, steps());
+        alone.offer_together(true);
+        assert!(!offered(&alone));
+
+        // A call to a tool that is not offered is an unknown tool, not a
+        // way in.
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[(
+                "t1",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "echo hi"}),
+            )])),
+            resp(msg("done")),
+        ]));
+        let mut h = chat_agent(dir.path(), p, ui(), steps());
+        let turn = h.turn(&CancelToken::new(), "go").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(!replies["t1"].contains("hi\n"), "{}", replies["t1"]);
+    }
+
+    /// The agent types into the shared terminal, reads it and presses a
+    /// key; what the terminal printed comes back as text with where it
+    /// stands. A call that is not well formed types nothing.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_terminal_tool_types_reads_and_presses_keys_in_the_shared_shell() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let shell = test_shell(dir.path());
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[
+                ("bad1", TERMINAL_TOOL, json!({"action": "paste"})),
+                (
+                    "bad2",
+                    TERMINAL_TOOL,
+                    json!({"action": "type", "text": "  "}),
+                ),
+                (
+                    "bad3",
+                    TERMINAL_TOOL,
+                    json!({"action": "key", "key": "f13"}),
+                ),
+                (
+                    "bad4",
+                    TERMINAL_TOOL,
+                    json!({"action": "type", "text": "echo one\necho two"}),
+                ),
+            ])),
+            resp(calls(&[(
+                "t1",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "echo from-agent && pwd", "description": "Say hello"}),
+            )])),
+            resp(calls(&[(
+                "t2",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "sleep 600", "wait": 1}),
+            )])),
+            resp(calls(&[(
+                "t3",
+                TERMINAL_TOOL,
+                json!({"action": "key", "key": "ctrl+c"}),
+            )])),
+            resp(calls(&[("t4", TERMINAL_TOOL, json!({"action": "read"}))])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            shell: Some(shell.clone()),
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p, Some(ui), steps.clone());
+        h.offer_together(true);
+        let turn = h.turn(&CancelToken::new(), "go").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+
+        assert!(
+            replies["bad1"].contains("must be type, read or key"),
+            "{}",
+            replies["bad1"]
+        );
+        assert!(
+            replies["bad2"].contains("needs `text`"),
+            "{}",
+            replies["bad2"]
+        );
+        assert!(
+            replies["bad3"].contains("is not a key"),
+            "{}",
+            replies["bad3"]
+        );
+        assert!(
+            replies["bad4"].contains("takes one line"),
+            "{}",
+            replies["bad4"]
+        );
+
+        // What it typed ran in the session's folder, and the reply reads
+        // as the screen did, with where the terminal stands.
+        let folder = dir.path().canonicalize().unwrap();
+        assert!(replies["t1"].contains("from-agent\n"), "{}", replies["t1"]);
+        assert!(
+            replies["t1"].contains(&folder.display().to_string()),
+            "{}",
+            replies["t1"]
+        );
+        assert!(
+            replies["t1"].contains("[The shell is back at its prompt.]"),
+            "{}",
+            replies["t1"]
+        );
+        // A program that outlasts the wait is named as still running.
+        assert!(
+            replies["t2"].contains("`sleep` is still running"),
+            "{}",
+            replies["t2"]
+        );
+        // Ctrl+C ends it; a read then finds the shell at rest.
+        assert!(
+            replies["t3"].contains("[The shell is back at its prompt.]"),
+            "{}",
+            replies["t3"]
+        );
+        assert!(
+            replies["t4"].contains("[The shell is back at its prompt.]"),
+            "{}",
+            replies["t4"]
+        );
+        assert!(shell.at_prompt());
+
+        // Each well-formed call is a `terminal` step with what it did, in
+        // the agent's own words when it gave some, and an observation.
+        let steps = steps.lock().unwrap();
+        let typed: Vec<(&str, &str)> = steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Terminal)
+            .map(|s| (s.command.as_str(), s.title.as_str()))
+            .collect();
+        assert_eq!(
+            typed,
+            vec![
+                ("type echo from-agent && pwd", "Say hello"),
+                ("type sleep 600", ""),
+                ("key ctrl+c", ""),
+                ("read", ""),
+            ]
+        );
+        let after = steps
+            .iter()
+            .position(|s| s.command == "type echo from-agent && pwd")
+            .unwrap();
+        assert_eq!(steps[after + 1].kind, StepKind::Observation);
+        assert!(steps[after + 1].content.contains("from-agent"));
+    }
+
+    /// What the agent types is held to what a bash command is: the
+    /// session's deny rules, the kill guard, the job policy. A refusal
+    /// types nothing. A prompt that hides what is typed is the owner's.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_the_agent_types_is_checked_like_a_bash_command_and_secrets_are_the_owners() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let shell = test_shell(dir.path());
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[(
+                "deny",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "rm -rf build"}),
+            )])),
+            resp(calls(&[(
+                "kill",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "pkill -f node"}),
+            )])),
+            // The owner is asked about a policy line and says no.
+            resp(calls(&[(
+                "push",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "git push origin main"}),
+            )])),
+            // A program that reads a secret: starting it is fine ...
+            resp(calls(&[(
+                "start",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "sh -c 'stty -echo; printf \"Password: \"; read pw; stty echo; echo; echo got=${#pw}'"}),
+            )])),
+            // ... typing into it is not the agent's to do ...
+            resp(calls(&[(
+                "guess",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": "hunter2"}),
+            )])),
+            resp(calls(&[(
+                "enter",
+                TERMINAL_TOOL,
+                json!({"action": "key", "key": "enter"}),
+            )])),
+            // ... but stopping it is.
+            resp(calls(&[(
+                "stop",
+                TERMINAL_TOOL,
+                json!({"action": "key", "key": "ctrl+c"}),
+            )])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            shell: Some(shell.clone()),
+            approvals: vec![false],
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p, Some(ui.clone()), steps);
+        h.offer_together(true);
+        h.set_permissions(rules(&[(false, "bash(rm *)")]));
+        let turn = h.turn(&CancelToken::new(), "go").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+
+        assert!(
+            replies["deny"].contains("refused by permission rule `deny bash(rm *)`"),
+            "{}",
+            replies["deny"]
+        );
+        assert!(replies["kill"].contains("pkill"), "{}", replies["kill"]);
+        assert!(
+            !replies["kill"].contains("[The shell"),
+            "it was typed: {}",
+            replies["kill"]
+        );
+        assert!(
+            replies["push"].contains("declined by the user"),
+            "{}",
+            replies["push"]
+        );
+        // The owner saw the push as the bash command it is.
+        let seen = ui.lock().unwrap().seen.clone();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(
+            (seen[0].tool.as_str(), seen[0].summary.as_str()),
+            ("bash", "git push origin main")
+        );
+
+        assert!(
+            replies["start"].contains("waits for input it does not show"),
+            "{}",
+            replies["start"]
+        );
+        for refused in ["guess", "enter"] {
+            assert!(
+                replies[refused].contains("That is the owner's to type, not yours"),
+                "{refused}: {}",
+                replies[refused]
+            );
+        }
+        assert!(
+            replies["stop"].contains("[The shell is back at its prompt.]"),
+            "{}",
+            replies["stop"]
+        );
+        // None of the refused lines reached the terminal, and the program
+        // that asked for the secret never got one (it would have said
+        // `got=` and a length on a line of its own).
+        let screen = shell.text_since(0);
+        for typed in ["rm -rf build", "pkill", "git push", "hunter2"] {
+            assert!(
+                !screen.contains(typed),
+                "{typed:?} is on the screen: {screen:?}"
+            );
+        }
+        assert!(!screen.lines().any(|l| l.starts_with("got=")), "{screen:?}");
+    }
+
+    /// The agent starts a program that asks for a code, hands the step to
+    /// the owner and carries on when the program has ended: the card
+    /// names the step, its place in the plan and what was started; the
+    /// plan shows the step as the owner's and ticks it for them; the
+    /// agent reads what the terminal printed meanwhile.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_step_handed_to_the_owner_waits_for_the_program_and_is_ticked_in_the_plan() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let shell = test_shell(dir.path());
+        let publish = "sh -c 'printf \"Enter OTP: \"; read code; echo published with $code'";
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[(
+                "plan",
+                "plan",
+                json!({"items": [
+                    {"text": "Build the package", "status": "done"},
+                    {"text": "Type the one-time code", "status": "todo", "owner": true},
+                    {"text": "Tag the release", "status": "todo"},
+                ]}),
+            )])),
+            resp(calls(&[(
+                "start",
+                TERMINAL_TOOL,
+                json!({"action": "type", "text": publish}),
+            )])),
+            resp(calls(&[(
+                "hand",
+                OWNER_STEP_TOOL,
+                json!({"step": "Type the one-time code", "why": "Only you have the code.", "until": "program"}),
+            )])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            shell: Some(shell.clone()),
+            step_answers: vec![Some(StepAnswer::ProgramEnded)],
+            owner_types: Some("482913\r".to_string()),
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p, Some(ui.clone()), steps.clone());
+        h.offer_together(true);
+        let turn = h.turn(&CancelToken::new(), "publish it").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+
+        // The plan the model reads back marks whose the step is.
+        assert!(
+            replies["plan"].contains(
+                "plan: 1/3 done\n- [x] Build the package\n- [ ] (owner) Type the one-time code\n- [ ] Tag the release\n"
+            ),
+            "{}",
+            replies["plan"]
+        );
+        assert!(
+            replies["start"].contains("Enter OTP:")
+                && replies["start"].contains("is waiting, most likely for input"),
+            "{}",
+            replies["start"]
+        );
+        // The card: the step, why, where it stands in the plan, what was
+        // started for it, and that the program's end ends the wait.
+        let asked = ui.lock().unwrap().steps_asked.clone();
+        assert_eq!(
+            asked,
+            vec![OwnerStep {
+                step: "Type the one-time code".to_string(),
+                why: "Only you have the code.".to_string(),
+                command: publish.to_string(),
+                until_program: true,
+                n: 2,
+                of: 3,
+            }]
+        );
+        // What the owner typed and what the program said reach the agent,
+        // with the reminder to check.
+        assert!(
+            replies["hand"].contains("The program in front of the shared terminal ended"),
+            "{}",
+            replies["hand"]
+        );
+        assert!(
+            replies["hand"].contains("published with 482913"),
+            "{}",
+            replies["hand"]
+        );
+        // The owner's list followed without the model writing it: the step
+        // being done while it waited, then ticked.
+        let plans: Vec<String> = steps
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.kind == StepKind::Plan)
+            .map(|s| s.content.clone())
+            .collect();
+        assert_eq!(plans.len(), 3, "{plans:?}");
+        assert!(
+            plans[1].contains("- [~] (owner) Type the one-time code"),
+            "{plans:?}"
+        );
+        assert!(plans[2].starts_with("plan: 2/3 done"), "{plans:?}");
+        assert!(
+            plans[2].contains("- [x] (owner) Type the one-time code"),
+            "{plans:?}"
+        );
+    }
+
+    /// A step the owner cannot do is not ticked and not handed over again
+    /// by rule of the reply; one nobody answers is not done; a step the
+    /// plan does not hold joins it; `until program` with nothing in front
+    /// of the shell is refused before the owner is asked.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_step_the_owner_cannot_do_or_does_not_answer_is_not_done() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let shell = test_shell(dir.path());
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[
+                ("bad1", OWNER_STEP_TOOL, json!({"step": "Plug in the key"})),
+                (
+                    "bad2",
+                    OWNER_STEP_TOOL,
+                    json!({"step": "Plug in the key", "why": "x", "until": "tomorrow"}),
+                ),
+                (
+                    "bad3",
+                    OWNER_STEP_TOOL,
+                    json!({"step": "Plug in the key", "why": "x", "until": "program"}),
+                ),
+            ])),
+            resp(calls(&[(
+                "cant",
+                OWNER_STEP_TOOL,
+                json!({"step": "Plug in the key", "why": "The signing key is on your USB stick."}),
+            )])),
+            resp(calls(&[(
+                "done",
+                OWNER_STEP_TOOL,
+                json!({"step": "Approve the sign-in on your phone", "why": "The prompt went to your phone."}),
+            )])),
+            resp(calls(&[(
+                "silent",
+                OWNER_STEP_TOOL,
+                json!({"step": "Plug in the key", "why": "Once more."}),
+            )])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            shell: Some(shell),
+            step_answers: vec![
+                Some(StepAnswer::Cant("it is at the office".to_string())),
+                Some(StepAnswer::Done),
+                None,
+            ],
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p, Some(ui.clone()), steps.clone());
+        h.offer_together(true);
+        let turn = h.turn(&CancelToken::new(), "sign it").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+
+        assert!(
+            replies["bad1"].contains("a string step and a string why"),
+            "{}",
+            replies["bad1"]
+        );
+        assert!(
+            replies["bad2"].contains("is not one of program, done"),
+            "{}",
+            replies["bad2"]
+        );
+        assert!(
+            replies["bad3"].contains("none is in front of the shell"),
+            "{}",
+            replies["bad3"]
+        );
+        assert!(
+            replies["cant"].contains("The owner cannot do this step: it is at the office.")
+                && replies["cant"].contains("Do not hand it over again"),
+            "{}",
+            replies["cant"]
+        );
+        assert!(
+            replies["done"].contains("The owner says the step is done. Check that it worked"),
+            "{}",
+            replies["done"]
+        );
+        assert!(
+            replies["silent"].contains("The step is not done"),
+            "{}",
+            replies["silent"]
+        );
+        // Only the three well-formed asks reached the owner; with nothing
+        // in front of the shell they wait for the owner's word, and a step
+        // the plan did not hold has its place in it.
+        let asked = ui.lock().unwrap().steps_asked.clone();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(
+            asked
+                .iter()
+                .all(|a| !a.until_program && a.command.is_empty()),
+            "{asked:?}"
+        );
+        assert_eq!((asked[0].n, asked[0].of), (1, 1));
+        assert_eq!((asked[1].n, asked[1].of), (2, 2));
+        // The plan as the owner last saw it: the step they could not do is
+        // still open, the one they did is ticked.
+        let last = steps
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|s| s.kind == StepKind::Plan)
+            .map(|s| s.content.clone())
+            .unwrap();
+        assert_eq!(
+            last.trim_end(),
+            "plan: 1/2 done\n- [~] (owner) Plug in the key\n- [x] (owner) Approve the sign-in on your phone"
+        );
+    }
+
+    /// A plan step is the owner's when the model says so, in any of the
+    /// ways it may: the field, or the mark the rendered plan carries.
+    #[test]
+    fn a_plan_step_is_the_owners_by_field_or_by_mark() {
+        let plan = NativeCall::from_args(
+            "plan",
+            &json!({"items": [
+                {"text": "mine", "status": "done"},
+                {"text": "theirs", "status": "doing", "owner": true},
+                {"text": "(owner) marked", "status": "todo"},
+                {"text": "by who", "status": "todo", "who": "owner"},
+                {"text": "not theirs", "status": "todo", "owner": false},
+                "(owner) a bare line",
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let NativeCall::Plan(items) = plan else {
+            panic!("not a plan");
+        };
+        let whose: Vec<(&str, bool)> = items.iter().map(|i| (i.text.as_str(), i.owner)).collect();
+        assert_eq!(
+            whose,
+            vec![
+                ("mine", false),
+                ("theirs", true),
+                ("marked", true),
+                ("by who", true),
+                ("not theirs", false),
+                ("a bare line", true),
+            ]
+        );
+        // Rendered and read back, each step is still whose it was.
+        let again = render_plan(&items);
+        assert_eq!(again.matches(OWNER_MARK).count(), 4, "{again}");
+        assert!(again.contains("- [~] (owner) theirs\n"), "{again}");
+        assert!(again.contains("- [x] mine\n"), "{again}");
     }
 
     /// The `access` tool is offered where a session's Ui can show the

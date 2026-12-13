@@ -262,6 +262,7 @@ export function dismissTip(storage?: TipStorage | null, key: string = TIP_KEY): 
 // known. Names are lucide icons; the component resolves them.
 export type ToolIconName =
   | "Terminal"
+  | "SquareTerminal"
   | "FilePen"
   | "FileText"
   | "Globe"
@@ -279,6 +280,9 @@ export function toolIcon(name: string | null | undefined): ToolIconName {
     case "observation":
     case "process":
       return "Terminal";
+    // What the agent typed, read or pressed in the session's shared terminal.
+    case "terminal":
+      return "SquareTerminal";
     case "edit":
     case "write":
       return "FilePen";
@@ -362,6 +366,7 @@ const TOOL_KINDS = new Set([
   "task",
   "hook",
   "computer",
+  "terminal",
 ]);
 
 export function isToolCall(it: ToolCallLike): boolean {

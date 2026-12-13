@@ -50,6 +50,7 @@ pub(crate) mod build_stamp;
 pub mod chat;
 pub mod chat_background;
 pub mod chat_tasks;
+pub mod chat_terminal;
 pub mod clouds;
 pub mod code_deliveries;
 pub(crate) mod compute_list;

@@ -440,7 +440,8 @@ export function autoOpen(
       if (first && isNew && files >= FIRST_FILES) continue;
       if (isNew) files++;
       tab = makeTab("file", p);
-    } else if (s.kind === "command" || s.kind === "process") {
+    } else if (s.kind === "command" || s.kind === "process" || s.kind === "terminal") {
+      // `terminal`: the agent typed into the session's shared terminal.
       tab = makeTab("terminal");
     } else if (s.kind === "fetch" || s.kind === "search" || s.kind === "mcp") {
       const p = stepPage(s);

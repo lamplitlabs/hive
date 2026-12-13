@@ -12,6 +12,7 @@
 // registers the hub's loader for that.
 
 import { computerStep } from "./computer-words";
+import { terminalStep } from "./shell-state";
 
 // What this module reads of a step (lib/api's HarnessStep carries more).
 export interface PlainStepLike {
@@ -188,6 +189,9 @@ export function plainStep(s: PlainStepLike): PlainStep | null {
     }
     case "process":
       return { words: "Waited for a longer step", subject: "", icon: "step" };
+    // The session's shared terminal, where the agent and the person both type.
+    case "terminal":
+      return { words: terminalStep(s.command || s.content).words, subject: "", icon: "step" };
     case "read": {
       const paths = (s.content || s.command || "")
         .split("\n")
