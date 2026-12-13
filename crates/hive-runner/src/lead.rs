@@ -807,6 +807,21 @@ pub(crate) fn lead_failed_due(
     })
 }
 
+/// The project's tasks in `status` that its team carries: every task but a
+/// session's own (`session:<id>`), which has no lead and no job and follows
+/// its session. The lead never plans, holds, follows up or closes one, so
+/// every loop here that walks tasks reads them through this.
+pub(crate) fn team_tasks(
+    s: &hive_store::Store,
+    slug: &str,
+    status: &str,
+) -> anyhow::Result<Vec<hive_tasks::Task>> {
+    Ok(hive_tasks::list(s, slug, status)?
+        .into_iter()
+        .filter(|t| hive_tasks::session_task(t).is_none())
+        .collect())
+}
+
 pub(crate) fn lead_due(
     s: &hive_store::Store,
     slug: String,
@@ -821,7 +836,7 @@ pub(crate) fn lead_due(
         .filter(|m| m.author != lead && !m.is_report())
         .collect::<Vec<_>>();
     let mut due = Vec::new();
-    for t in hive_tasks::list(s, &slug, "open")? {
+    for t in team_tasks(s, &slug, "open")? {
         let conn = s.conn()?;
         let job = crate::jobs::job_row(&conn, t.job_id.clone());
         if t.job_id.is_empty() || job.0.is_empty() {
@@ -878,7 +893,7 @@ pub(crate) fn lead_due(
     // *waits for your decision* for fourteen hours. The daemon's own reviews
     // (failed jobs, landed work) carry the owner's answers and wait for
     // them; so does one the owner already answered or that has work going.
-    for t in hive_tasks::list(s, &slug, "review")? {
+    for t in team_tasks(s, &slug, "review")? {
         let (actor, held_at) = last_review_move(s, t.id.clone());
         if actor != lead || held_at.is_empty() {
             continue;
@@ -908,7 +923,7 @@ pub(crate) fn lead_due(
         }
         due.push(DueTask { detail: format!("held: you sent it to review at {held_at} and the owner has not answered. Re-check the blocker you named: when it is gone (a record merged or accepted, a branch landed, an environment ready), `hive task status {} in_progress` and plan the jobs; when only the owner can decide, say so in one message with `--choice` answers to pick and `--recommend` the one you would take.", t.id), why: HELD_WHY.into(), task: t });
     }
-    for t in hive_tasks::list(s, &slug, "in_progress")? {
+    for t in team_tasks(s, &slug, "in_progress")? {
         let jobs = task_jobs(s, &t)?;
         let mut tally = tally_jobs(jobs.clone());
         if tally.active > 0
@@ -1073,7 +1088,7 @@ fn owner_changed_due(
     )
     .int("seq") as i64;
     for status in ["planned", "in_progress", "review"] {
-        for t in hive_tasks::list(s, slug, status)? {
+        for t in team_tasks(s, slug, status)? {
             let (revs, msgs) = owner_changes_after(&*conn, &t.id, since, lead);
             if revs.is_empty() && msgs.is_empty() {
                 continue;
@@ -2092,7 +2107,7 @@ pub(crate) fn tend_tasks(
     let mut lines = Vec::new();
     let lead = lead_name(slug.clone());
     for status in ["open", "planned", "in_progress", "review"] {
-        let list = match hive_tasks::list(s, &slug, status) {
+        let list = match team_tasks(s, &slug, status) {
             Ok(v) => v,
             Err(e) => {
                 return [
@@ -3344,6 +3359,78 @@ mod tests {
     /// marked both planned; no job named the second, so tending skipped it
     /// and it sat planned for a day. Now it goes back to the lead, and to
     /// the owner in review when the lead does it again.
+    /// A session's own task (`session:<id>`) has no lead and no job, and
+    /// the session asks the owner itself. Before the lead's loops skipped
+    /// it, a session waiting on a question got *waits for your decision. I
+    /// stopped it without saying what I need from you* in the lead's name,
+    /// with a "Good enough, close it" button.
+    #[test]
+    fn a_sessions_task_is_never_the_leads() {
+        let _serial = serial();
+        let s = new_store();
+        new_repo(&s);
+        ensure_lead(&s, "proj".into()).unwrap();
+        s.chat_create(&hive_store::Conversation {
+            id: "chat-1".into(),
+            title: "Fix the footer".into(),
+            project: "proj".into(),
+            status: "idle".into(),
+            created_by: crate::util::HUMAN_AGENT.into(),
+            ..hive_store::Conversation::default()
+        })
+        .unwrap();
+        s.chat_add_message("chat-1", "user", "it overlaps", &serde_json::Value::Null)
+            .unwrap();
+        let id = s.chat_get("chat-1").unwrap().unwrap().task_id;
+        assert!(!id.is_empty(), "the session has a task");
+        let task = || hive_tasks::get(&s, &id).unwrap().0;
+        let quiet = |what: &str| {
+            let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+            assert!(lines.is_empty(), "{what}: {lines:?}");
+            let (msgs, due, _) =
+                lead_due(&s, "proj".into(), "proj-lead".into(), TEST_NOW.into()).unwrap();
+            assert!(due.is_empty(), "{what}: the lead has nothing to plan");
+            assert!(msgs.is_empty(), "{what}: and nothing to read");
+            assert!(
+                hive_tasks::messages(&s, "proj", &id, "", "")
+                    .unwrap()
+                    .is_empty(),
+                "{what}: nobody wrote on its thread"
+            );
+        };
+        assert_eq!(task().status, "in_progress");
+        quiet("in progress");
+        // The session asks: review, and the question is the session's.
+        s.chat_set_status("chat-1", "waiting", "a question waits")
+            .unwrap();
+        assert_eq!(task().status, "review");
+        quiet("asked");
+        // Answered, then finished and taken up again: the statuses a lead
+        // would otherwise have to explain.
+        s.chat_set_status("chat-1", "running", "").unwrap();
+        quiet("answered");
+        s.chat_set_status("chat-1", "closed", "finished").unwrap();
+        assert_eq!(task().status, "done");
+        quiet("finished");
+        s.chat_set_status("chat-1", "running", "").unwrap();
+        assert_eq!(task().status, "in_progress");
+        quiet("reopened");
+        assert_eq!((task().lead, task().job_id), (String::new(), String::new()));
+        // The team's tasks are read as before.
+        let filed = hive_tasks::new(&s, "proj", "By hand", "a", 50, crate::util::HUMAN_AGENT)
+            .expect("task");
+        let (_, due, _) = lead_due(&s, "proj".into(), "proj-lead".into(), TEST_NOW.into()).unwrap();
+        assert_eq!(
+            due.iter().map(|d| d.task.id.as_str()).collect::<Vec<_>>(),
+            [filed.id.as_str()]
+        );
+        assert_eq!(team_tasks(&s, "proj", "in_progress").unwrap().len(), 0);
+        assert_eq!(
+            hive_tasks::list(&s, "proj", "in_progress").unwrap().len(),
+            1
+        );
+    }
+
     #[test]
     fn a_planned_task_no_job_names_goes_back_to_the_lead() {
         let _serial = serial();

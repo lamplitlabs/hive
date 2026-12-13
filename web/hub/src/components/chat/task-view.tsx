@@ -10,6 +10,7 @@
 // task reads like a conversation that shows its work.
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
@@ -75,6 +76,7 @@ import {
   TaskProgressBar,
 } from "@/components/tasks/task-card";
 import { AmendTaskDialog } from "@/components/tasks/task-dialogs";
+import { sessionOf } from "@/components/tasks/tasks-state";
 import {
   Ago,
   TaskDeliveryLine,
@@ -146,6 +148,13 @@ export function TaskView({
   useEffect(() => {
     if (gone) goneRef.current();
   }, [gone]);
+  // A session's own task has no page of its own: the session is the work.
+  // An old link to it (`?task=`) goes on to the session.
+  const router = useRouter();
+  const session = sessionOf(t);
+  useEffect(() => {
+    if (session) router.replace(hrefs.conversations(session));
+  }, [session, router]);
 
   if (detail.error && !detail.data) {
     return (
@@ -163,7 +172,7 @@ export function TaskView({
       />
     );
   }
-  if (!detail.data) {
+  if (!detail.data || session) {
     return (
       <Pane
         main={

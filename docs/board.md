@@ -911,6 +911,22 @@ native harness's `task` tool:
 - `list` (`project?`, `status?`) and `show` (`id`) read the board, so an
   agent checks for a twin before filing and follows what it filed.
 
+A session's **own** task is something else. Every Code session of a
+project has one row in `tasks` with the origin `session:<conversation>`,
+kept by the store itself (`hive_store::session_tasks`): filed when the
+owner's first message is stored, created `in_progress` with no lead and no
+job, and moved only by the session's own status (`waiting` is `review`,
+`closed` is `done`, a message in a finished session is `in_progress` again,
+an unfinished session archived is `cancelled`). Its `task.created`,
+`task.status` and `task.cancelled` events carry the session as their actor
+and the origin in their detail - never the owner, whose task events make
+the daemon plan at once. It is the board's view of the session and not a
+task anybody filed: the lead's passes skip it, `hive task amend`, `cancel`,
+`status` and `reply` refuse it (*TASK-012 is the work of session chat-...;
+write in the session*), `hive job add --source task:TASK-012` is refused
+(it has no jobs), and it counts neither as a twin title nor against an
+agent's cap of open tasks. `hive session show` prints it (`task TASK-012`).
+
 The guard rails are the suggestion's, in the tool: an agent's task needs a
 brief (the *why*), a title at most 200 characters, a title that is no open
 task already (the twin is named: add to it), and at most `AGENT_OPEN_CAP`

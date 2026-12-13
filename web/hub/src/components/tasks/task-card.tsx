@@ -14,13 +14,12 @@ import { CardGrid, ItemCard, ItemCardActions, ItemCardTitle } from "@/components
 import { EmptyState } from "@/components/hive/panel";
 import { Avatar, StatusBadge } from "@/components/hive/who";
 import { agentName, priorityWord } from "@/lib/words";
-import { hrefs } from "@/lib/nav";
 import { taskProgress, writes, type Task } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ExternalChip } from "./external-chip";
 import { AmendTaskDialog } from "./task-dialogs";
 import { Ago, idleLine, TaskWorkingLine } from "./task-work";
-import { priorityIcon, ringDash, stepsLine } from "./tasks-state";
+import { priorityIcon, ringDash, stepsLine, SESSION_WORD, sessionLine, sessionOf, taskHref } from "./tasks-state";
 
 const isClosed = (t: Task) => t.status === "done" || t.status === "cancelled";
 
@@ -59,6 +58,16 @@ export function TaskQuickActions({ t, onOpen, size = "xs", showOpen, chat = true
   const closed = isClosed(t);
   // Two visible at most: Open takes a slot when asked for, Session the other.
   const open = Boolean(showOpen && onOpen);
+  // A session's task is the session's own: it is changed and ended there (the hub refuses an edit or a cancel
+  // here), so the one move is to open the session.
+  if (sessionOf(t))
+    return chat ? (
+      <Button size={size} variant="outline" asChild>
+        <Link href={taskHref(t)} aria-label={"Open the session of " + t.title}>
+          <MessagesSquareIcon /> Open session
+        </Link>
+      </Button>
+    ) : null;
   return (
     <>
       {open ? (
@@ -69,11 +78,11 @@ export function TaskQuickActions({ t, onOpen, size = "xs", showOpen, chat = true
       {chat ? (
         <Button size={size} variant="outline" asChild>
           {t.status === "done" ? (
-            <Link href={hrefs.task(t.id)} aria-label={"The report of " + t.title + ", beside its session"} data-report-link>
+            <Link href={taskHref(t)} aria-label={"The report of " + t.title + ", beside its session"} data-report-link>
               <Columns2Icon /> Report
             </Link>
           ) : (
-            <Link href={hrefs.task(t.id)} aria-label={"Session with the lead agent about " + t.title}>
+            <Link href={taskHref(t)} aria-label={"Session with the lead agent about " + t.title}>
               <MessagesSquareIcon /> Session
             </Link>
           )}
@@ -161,7 +170,8 @@ export function PriorityMark({ p, wordless, className }: { p: number; wordless?:
 }
 
 // The ask on a task in review: the lead got stuck and waits in the chat,
-// where its last message offers answers to tap.
+// where its last message offers answers to tap. On a session's task it is
+// the session that asked, and the answer is given there.
 // `onChat` opens the conversation in place (the task sheet) instead of
 // following the link to the task's conversation on the Chat page.
 export function TaskNeedsYou({ t, className, onChat }: { t: Task; className?: string; onChat?: () => void }) {
@@ -169,7 +179,7 @@ export function TaskNeedsYou({ t, className, onChat }: { t: Task; className?: st
     <div className={cn("surface-you flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5", className)}>
       <p className="flex min-w-0 flex-1 basis-52 items-start gap-2 text-sm leading-relaxed text-foreground">
         <MessageCircleQuestionIcon className="mt-0.5 size-4 shrink-0 text-you-ink" aria-hidden />
-        <span className="min-w-0 anywhere">The lead agent stopped and waits for your decision. Pick an answer in the session, or write one.</span>
+        <span className="min-w-0 anywhere">{sessionOf(t) ? sessionLine("waiting").text : "The lead agent stopped and waits for your decision. Pick an answer in the session, or write one."}</span>
       </p>
       {onChat ? (
         <Button size="sm" onClick={onChat}>
@@ -177,12 +187,39 @@ export function TaskNeedsYou({ t, className, onChat }: { t: Task; className?: st
         </Button>
       ) : (
         <Button size="sm" asChild>
-          <Link href={hrefs.task(t.id)}>
+          <Link href={taskHref(t)}>
             <MessagesSquareIcon /> Open the session
           </Link>
         </Button>
       )}
     </div>
+  );
+}
+
+// The mark of a session's task, where an imported task names its issue and
+// where a list names a task's lead: the task is that session's own work.
+export function SessionMark({ className }: { className?: string }) {
+  return (
+    <span className={cn("inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground", className)} data-session-task>
+      <MessagesSquareIcon className="size-3 shrink-0" aria-hidden /> {SESSION_WORD}
+    </span>
+  );
+}
+
+// What the session of a session's task does now, under the card's status: at work, or open and waiting for the
+// owner's next message. A session that asked something has the marked block instead; a finished one says nothing.
+function SessionNow({ t }: { t: Task }) {
+  const line = sessionLine(t.session?.status);
+  if (line.tone !== "working" && line.tone !== "open") return null;
+  return (
+    <p className="flex min-w-0 items-start gap-2 text-[13px] leading-relaxed text-muted-foreground" data-session-line={line.tone}>
+      {line.tone === "working" ? (
+        <span className="mt-[7px] ml-1 mr-0.5 size-1.5 shrink-0 rounded-full bg-primary motion-safe:animate-pulse" aria-hidden />
+      ) : (
+        <CircleDashedIcon className="mt-[3px] size-3.5 shrink-0" aria-hidden />
+      )}
+      <span className="min-w-0 anywhere">{line.text}</span>
+    </p>
   );
 }
 
@@ -220,16 +257,18 @@ function LeadFace({ t }: { t: Task }) {
 export function TaskCard({ t, showProject, onOpen, active, compact }: { t: Task; showProject?: boolean; onOpen?: (t: Task) => void; active?: boolean; compact?: boolean }) {
   const router = useRouter();
   const review = t.status === "review";
-  const idle = idleLine(t);
+  // A session's task has no lead and no steps: no face, no "the lead agent is starting on it".
+  const session = sessionOf(t);
+  const idle = session ? null : idleLine(t);
   // Always a button, never a link: the card carries links and buttons of its
   // own, and an anchor cannot nest them. Opening a task means its
   // conversation on the Chat page unless the page says otherwise.
-  const open = onOpen ? () => onOpen(t) : () => router.push(hrefs.task(t.id));
+  const open = onOpen ? () => onOpen(t) : () => router.push(taskHref(t));
   const p = taskProgress(t);
   return (
     <ItemCard onOpen={open} active={active} highlight={review} ariaLabel={"Task: " + t.title} className="gap-2.5 rounded-lg p-4 sm:p-4">
       <div className="flex min-w-0 items-center gap-2">
-        <LeadFace t={t} />
+        {session ? null : <LeadFace t={t} />}
         {showProject ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -252,6 +291,7 @@ export function TaskCard({ t, showProject, onOpen, active, compact }: { t: Task;
       </ItemCardTitle>
       {/* A task an issue tracker filed names its issue and links to it. */}
       {t.external ? <ExternalChip external={t.external} /> : null}
+      {session ? <SessionMark /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
         <StatusBadge status={t.status} size="sm" />
         {p.total ? <TaskProgressBar t={t} /> : null}
@@ -267,10 +307,14 @@ export function TaskCard({ t, showProject, onOpen, active, compact }: { t: Task;
           <span className="line-clamp-2 min-w-0 anywhere" title={idle}>{idle}</span>
         </p>
       ) : null}
+      {session && !review && !compact ? <SessionNow t={t} /> : null}
       {review && !compact ? <TaskNeedsYou t={t} /> : null}
-      <ItemCardActions className="justify-end pt-0.5">
-        <TaskQuickActions t={t} onOpen={open} chat={!review} />
-      </ItemCardActions>
+      {/* A session's task that asked you has its one move, Open the session, in the block above. */}
+      {session && review && !compact ? null : (
+        <ItemCardActions className="justify-end pt-0.5">
+          <TaskQuickActions t={t} onOpen={open} chat={session ? true : !review} />
+        </ItemCardActions>
+      )}
     </ItemCard>
   );
 }

@@ -11,6 +11,7 @@ const {
   SECRET_REF,
   authOf,
   canTry,
+  chipState,
   emptyTrackerForm,
   everyWords,
   externalChip,
@@ -70,6 +71,24 @@ test("trackerState: On, Paused, Could not read, Not read yet", () => {
   assert.deepEqual(trackerState(tracker({ last_sync_at: "", last_sync_ok: null })), { kind: "unread", status: "pending", label: "Not read yet" });
   // Paused wins over a failed read: the tracker is not being read at all.
   assert.equal(trackerState(tracker({ status: "disabled", last_sync_ok: false })).label, "Paused");
+});
+
+test("chipState: a tracker as one chip on the Tasks page", () => {
+  const t = tracker({ name: "shop-jira", kind_title: "Jira Cloud", open_tasks: 3 });
+  assert.deepEqual(chipState(t), { words: "3 open", tone: "ok", label: "shop-jira, Jira Cloud: 3 open" });
+  assert.equal(chipState({ ...t, open_tasks: 0 }).words, "0 open");
+  assert.equal(chipState({ ...t, open_tasks: 1 }).words, "1 open");
+  assert.deepEqual(chipState({ ...t, status: "disabled" }), { words: "Paused", tone: "paused", label: "shop-jira, Jira Cloud: Paused" });
+  assert.deepEqual(chipState({ ...t, last_sync_ok: false }), { words: "Could not read", tone: "bad", label: "shop-jira, Jira Cloud: Could not read" });
+  assert.deepEqual(chipState({ ...t, last_sync_at: "", last_sync_ok: null }), { words: "Not read yet", tone: "neutral", label: "shop-jira, Jira Cloud: Not read yet" });
+  // Paused wins over a failed read, as on the tracker's card; the count is said only for one that is read.
+  assert.equal(chipState({ ...t, status: "disabled", last_sync_ok: false }).tone, "paused");
+  // Every tracker of the demo has a chip, and none says a state the card does not.
+  for (const row of fixture.trackers) {
+    const chip = chipState(row);
+    assert.ok(chip.label.startsWith(row.name + ", " + row.kind_title + ": "), row.id);
+    assert.equal(chip.tone === "ok", trackerState(row).kind === "on", row.id);
+  }
 });
 
 test("syncLine says when it was read and what the read found", () => {

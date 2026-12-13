@@ -1,4 +1,4 @@
-use crate::tasks::{check_project, get, input};
+use crate::tasks::{check_project, get, input, not_a_sessions};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -342,6 +342,10 @@ fn send_inner(
     let mut task = None;
     if !task_id.is_empty() {
         let (t, _) = get(s, task_id)?;
+        // A session's task has no thread of its own: the lead does not
+        // read it, and the session's agent hears only what is written in
+        // the session.
+        not_a_sessions(&t, "a message on it would reach nobody")?;
         if project.is_empty() {
             project = t.project.clone();
         } else if t.project != project {

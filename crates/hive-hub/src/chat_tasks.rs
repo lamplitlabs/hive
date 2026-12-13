@@ -19,7 +19,8 @@ const KEEP_FINISHED_DAYS: i64 = 7;
 /// The tasks the Chat page groups conversations under: every task still in
 /// progress, plus those finished in the last week (all of them with
 /// `all`), newest change first. An older store without the task tables
-/// yields none.
+/// yields none. A session's own task (`session:<id>`) is not one of them:
+/// the page lists that session itself, and would show it twice.
 pub(crate) fn task_groups(store: &Store, all: bool) -> Result<Vec<Value>> {
     let conn = store.conn()?;
     if !has_task_tables(&conn)? {
@@ -33,7 +34,10 @@ pub(crate) fn task_groups(store: &Store, all: bool) -> Result<Vec<Value>> {
     groups_of(
         store,
         &conn,
-        "WHERE ?1 = '' OR status IN ('open','planned','in_progress','review') OR updated_at >= ?1",
+        &format!(
+            "WHERE {} AND (?1 = '' OR status IN ('open','planned','in_progress','review') OR updated_at >= ?1)",
+            hive_store::not_session_task("origin")
+        ),
         params![since, TASK_LIMIT],
     )
 }
@@ -50,7 +54,10 @@ pub(crate) fn finished_task_groups(store: &Store, from: &str, to: &str) -> Resul
     groups_of(
         store,
         &conn,
-        "WHERE status IN ('done','cancelled') AND (?1 = '' OR updated_at >= ?1) AND (?2 = '' OR updated_at < ?2)",
+        &format!(
+            "WHERE {} AND status IN ('done','cancelled') AND (?1 = '' OR updated_at >= ?1) AND (?2 = '' OR updated_at < ?2)",
+            hive_store::not_session_task("origin")
+        ),
         params![from, to, TASK_LIMIT],
     )
 }
