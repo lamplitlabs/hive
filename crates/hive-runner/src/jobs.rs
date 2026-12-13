@@ -32,12 +32,16 @@ fn query_rows_dyn(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Re
     Ok(out)
 }
 
-fn one_dyn(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Row {
-    query_rows_dyn(q, query, args)
-        .unwrap()
+/// The first row `query` returns, or an empty row when it returns none. A
+/// store that cannot answer (busy, locked, a broken statement) is an error
+/// for the caller to word, not a panic: on the daemon's dispatch path a
+/// panic here ended the slot's pass as a "daemon error" idle reason where a
+/// busy store only defers the lease to the next pass.
+fn one_dyn(q: &Querier, query: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Row> {
+    Ok(query_rows_dyn(q, query, args)?
         .into_iter()
         .next()
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 pub(crate) const OCCUPIED_JOB_SQL: &str = "(k.status = 'leased' OR (k.status != 'queued' AND EXISTS (SELECT 1 FROM runs r WHERE r.job_id = k.id AND r.project = k.project AND r.agent = k.lease_agent AND r.status = 'running')))";
@@ -139,7 +143,7 @@ pub(crate) fn queue_onboarding_job(
     let (rec, _) = crate::recipe::recipe_record(s, &slug);
     let (j, created) = hive_board::queue_onboarding_job(s, &slug, &created_by, rec.is_some())?;
     let conn = s.conn()?;
-    Ok((job_row(&conn, j.id), created))
+    Ok((try_job_row(&conn, j.id)?, created))
 }
 
 pub(crate) fn add_job(
@@ -170,11 +174,18 @@ pub(crate) fn add_job(
         },
     )?;
     let conn = s.conn()?;
-    Ok((job_row(&conn, j.id), created))
+    Ok((try_job_row(&conn, j.id)?, created))
 }
 
-pub(crate) fn job_row(q: &Querier, id: String) -> Row {
+/// Job `id`'s row, or an empty row when no job has that id; a store that
+/// cannot answer is an error.
+pub(crate) fn try_job_row(q: &Querier, id: String) -> Result<Row> {
     one_dyn(q, "SELECT * FROM jobs WHERE id = ?", &[&id])
+}
+
+/// [`try_job_row`] for the callers that read a job as a plain row.
+pub(crate) fn job_row(q: &Querier, id: String) -> Row {
+    try_job_row(q, id).unwrap()
 }
 
 /// A project's share of the fleet's slots (capacity.rs): the fleet total
@@ -666,30 +677,32 @@ pub(crate) fn lanes_waiting(s: &hive_store::Store) -> Vec<LaneWait> {
     let work = work_kinds_sql();
     let mut out = Vec::new();
     for (project, lanes) in narrowed {
-        let busy = i64::from(
-            one_dyn(
-                &conn,
-                &format!(
-                    "SELECT COUNT(*) AS n FROM jobs k WHERE k.project = ? AND k.kind IN ({work}) AND {OCCUPIED_JOB_SQL} AND {} = ?",
-                    machine_of_sql("k")
-                ),
-                &[&project, &local],
-            )
-            .int("n"),
-        );
+        // A store too busy to count a lane leaves that project off the
+        // line this pass, as an unreachable store leaves them all.
+        let Ok(busy) = one_dyn(
+            &conn,
+            &format!(
+                "SELECT COUNT(*) AS n FROM jobs k WHERE k.project = ? AND k.kind IN ({work}) AND {OCCUPIED_JOB_SQL} AND {} = ?",
+                machine_of_sql("k")
+            ),
+            &[&project, &local],
+        ) else {
+            continue;
+        };
+        let busy = i64::from(busy.int("n"));
         if busy < i64::from(lanes.lanes) {
             continue;
         }
-        let waiting = i64::from(
-            one_dyn(
-                &conn,
-                &format!(
-                    "SELECT COUNT(*) AS n FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.project = ? AND j.status = 'queued' AND p.status = 'active' AND j.kind IN ({work}) AND NOT {OWNER_DRIVEN_SQL}"
-                ),
-                &[&project],
-            )
-            .int("n"),
-        );
+        let Ok(waiting) = one_dyn(
+            &conn,
+            &format!(
+                "SELECT COUNT(*) AS n FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.project = ? AND j.status = 'queued' AND p.status = 'active' AND j.kind IN ({work}) AND NOT {OWNER_DRIVEN_SQL}"
+            ),
+            &[&project],
+        ) else {
+            continue;
+        };
+        let waiting = i64::from(waiting.int("n"));
         if waiting > 0 {
             out.push(LaneWait {
                 project,
@@ -767,7 +780,7 @@ pub(crate) fn occupied_work_jobs_on(s: &hive_store::Store, project: &str, execut
             ),
             &[&project],
         )
-        .int("n"),
+        .map_or(0, |r| r.int("n")),
     )
 }
 
@@ -815,7 +828,8 @@ pub(crate) fn job_wait_since(q: &Querier, job: &Row) -> String {
         "SELECT COALESCE(MAX(at), '') AS at FROM events WHERE subject = ? AND action IN ('job.add', 'job.queued', 'job.requeue')",
         &[&job.str("id")],
     )
-    .str("at");
+    .map(|r| r.str("at"))
+    .unwrap_or_default();
     if since.is_empty() {
         job.str("created_at")
     } else {
@@ -1179,7 +1193,7 @@ pub(crate) fn lease_job(
             )));
         }
         let refs: Vec<&dyn rusqlite::ToSql> = vals.iter().map(|v| &**v).collect();
-        let r = one_dyn(q, &sql, &refs);
+        let r = one_dyn(q, &sql, &refs)?;
         if r.0.is_empty() {
             return Ok(());
         }
@@ -1189,7 +1203,7 @@ pub(crate) fn lease_job(
                 "SELECT k.id FROM jobs k WHERE k.lease_agent = ? AND {OCCUPIED_JOB_SQL} LIMIT 1"
             ),
             &[&agent],
-        );
+        )?;
         if !held.0.is_empty() {
             return Err(crate::util::fail(
                 2,
@@ -1224,7 +1238,7 @@ pub(crate) fn lease_job(
                 at.with_timezone(&chrono::Utc),
             )?;
         }
-        leased = one_dyn(q, "SELECT * FROM jobs WHERE id = ?", &[&r.str("id")]);
+        leased = try_job_row(q, r.str("id"))?;
         Ok(())
     })?;
     Ok(leased)
@@ -1250,7 +1264,7 @@ pub(crate) fn finish_job(
         generation_filter,
     )?;
     let conn = s.conn()?;
-    Ok(job_row(&conn, j.id))
+    try_job_row(&conn, j.id)
 }
 
 pub(crate) fn renew_lease(
@@ -1291,6 +1305,35 @@ mod tests {
     const RECIPE_TEMPLATE: &str = "---\nrecipe: 1\ntools: []\nenv: {}\nservices: []\n---\n\n# Environment\n\nWhat a clone needs.\n";
     static PROBE_REPLY: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new(String::new()));
     static PAIR_SCRIPTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    /// A store that cannot answer the read is an error the caller words,
+    /// not a panic that ends the daemon's pass as "daemon error"; a row
+    /// that is not there is still an empty row.
+    #[test]
+    fn one_dyn_returns_a_failed_read_as_an_error() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let err = super::one_dyn(&conn, "SELECT * FROM jobs WHERE id = ?", &[&"x"]).unwrap_err();
+        assert!(err.to_string().contains("no such table"), "{err}");
+        assert!(super::try_job_row(&conn, "x".into()).is_err());
+        conn.execute_batch("CREATE TABLE jobs (id TEXT, created_at TEXT)")
+            .unwrap();
+        assert!(super::try_job_row(&conn, "x".into()).unwrap().0.is_empty());
+    }
+
+    /// The wait readers fall back to the job's creation when the events
+    /// cannot be read, instead of panicking.
+    #[test]
+    fn wait_since_falls_back_when_the_events_cannot_be_read() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let mut job = crate::util::Row::new();
+        job.insert("id", json!("j1"));
+        job.insert("created_at", json!("2026-12-12T08:00:00Z"));
+        assert_eq!(super::job_wait_since(&conn, &job), "2026-12-12T08:00:00Z");
+        assert_eq!(
+            super::job_wait_seconds(&conn, &job, "2026-12-12T08:01:00Z"),
+            60
+        );
+    }
 
     #[test]
     fn is_owner_driven_reads_the_same_jobs_as_the_sql() {
