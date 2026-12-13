@@ -270,7 +270,7 @@ function JobEvidenceSheet({ delivery, remote, onClose }: { delivery: CodeDeliver
   const job = delivery?.job ?? null;
   return (
     <Sheet open={!!delivery} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent side="right" className="flex flex-col gap-0 overflow-hidden rounded-l-xl p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
+      <SheetContent side="right" size="reading" className="flex flex-col gap-0 overflow-hidden p-0">
         {delivery && job ? <JobEvidenceBody delivery={delivery} job={job} remote={remote} /> : null}
       </SheetContent>
     </Sheet>

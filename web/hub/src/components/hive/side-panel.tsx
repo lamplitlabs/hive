@@ -1,47 +1,28 @@
 "use client";
 
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DockRoom, PanelClose, PanelDepth, PanelSlot, useDesktop } from "@/components/ui/panel";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { DockSize } from "@/lib/dock";
 import { cn } from "@/lib/utils";
 
-// The side panel (spec "Components" - Side panel, new): a thing opens beside
-// its list instead of on a new page. On a desktop (>= 1024 px) it docks to
-// the right of the list inside the page's flex row, 480 px for a detail or
-// 640 for reading, sticky and full height; below that it becomes a sheet
-// from the bottom. Esc closes it; the address bar keeps the open item
-// through useOpenItem so a reload or a shared link lands on it.
+// The side panel (spec "Components" - Side panel): a thing opens beside its
+// list instead of on a new page. From 1024px up it takes the console's side
+// column (ui/panel.tsx): it docks at the window's right edge, 480px for a
+// detail, 560 for a run or 640 for reading, and the page moves over for it,
+// so the list beside it stays whole. Below that it is a sheet from the
+// bottom. Esc closes it; the address bar keeps the open item through
+// useOpenItem so a reload or a shared link lands on it.
 //
-// The page lays out:
-//   <div className="flex items-start gap-0">
-//     <div className="min-w-0 flex-1">...list...</div>
-//     <SidePanel open={!!id} onClose={() => setId(null)} title=...>...</SidePanel>
-//   </div>
+// It may stand anywhere in the page: the column is the window's, not the
+// page's.
+//   <SidePanel open={!!id} onClose={() => setId(null)} title=...>...</SidePanel>
 
-const DESKTOP = "(min-width: 1024px)";
-function subscribeDesktop(cb: () => void) {
-  if (typeof window === "undefined" || !window.matchMedia) return () => {};
-  const mq = window.matchMedia(DESKTOP);
-  mq.addEventListener("change", cb);
-  return () => mq.removeEventListener("change", cb);
-}
-export function useDesktop(): boolean {
-  return useSyncExternalStore(
-    subscribeDesktop,
-    () => typeof window !== "undefined" && !!window.matchMedia && window.matchMedia(DESKTOP).matches,
-    () => true,
-  );
-}
-
-const WIDTH = {
-  detail: "lg:w-[480px]",
-  // A run's step timeline (spec "Runs"): wider than a detail, narrower than reading.
-  run: "lg:w-[560px]",
-  reading: "lg:w-[640px]",
-} as const;
+export { useDesktop };
 
 export function SidePanel({
   open,
@@ -54,11 +35,10 @@ export function SidePanel({
   children,
   footer,
   className,
-  top = "var(--topbar-h, 3.5rem)",
 }: {
   open: boolean;
   onClose: () => void;
-  width?: "detail" | "run" | "reading";
+  width?: DockSize;
   title: React.ReactNode;
   subtitle?: React.ReactNode;
   lead?: React.ReactNode;
@@ -66,10 +46,9 @@ export function SidePanel({
   children: React.ReactNode;
   footer?: React.ReactNode;
   className?: string;
-  // Where the docked panel's sticky top sits (under the top bar).
-  top?: string;
 }) {
   const desktop = useDesktop();
+  const depth = useContext(PanelDepth);
 
   // Esc closes the docked panel (the sheet closes itself).
   useEffect(() => {
@@ -77,7 +56,7 @@ export function SidePanel({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
-      // A field with text keeps its Esc; an open menu or dialog handles its own.
+      // A field with text keeps its Esc; an open menu or a form opened from the panel handles its own.
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA") && (t as HTMLInputElement).value) return;
       if (document.querySelector("[role=dialog][data-state=open],[role=menu][data-state=open],[role=listbox]")) return;
       e.preventDefault();
@@ -129,21 +108,26 @@ export function SidePanel({
 
   if (!open) return null;
   return (
-    <aside
-      className={cn(
-        "sticky hidden w-full shrink-0 flex-col border-l bg-card lg:flex",
-        "motion-safe:animate-in motion-safe:slide-in-from-right-4 motion-safe:fade-in motion-safe:duration-200 motion-safe:ease-out",
-        WIDTH[width],
-        className,
-      )}
-      style={{ top, height: `calc(100dvh - ${top})` }}
-      aria-label={typeof title === "string" ? title : "Details"}
-      data-side-panel
-    >
-      {header}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
-      {footer ? <div className="border-t px-4 py-3">{footer}</div> : null}
-    </aside>
+    // What opens from inside the panel (a form) lies over it; anything else that takes the column closes it.
+    <PanelClose.Provider value={onClose}>
+      <PanelDepth.Provider value={depth + 1}>
+        <aside
+          className={cn(
+            "fixed inset-y-0 right-0 z-50 hidden w-(--dock-w) flex-col border-l bg-card lg:flex",
+            "motion-safe:animate-in motion-safe:slide-in-from-right-4 motion-safe:fade-in motion-safe:duration-200 motion-safe:ease-out",
+            className,
+          )}
+          aria-label={typeof title === "string" ? title : "Details"}
+          data-side-panel
+        >
+          <PanelSlot nested={depth > 0} />
+          <DockRoom size={width} />
+          {header}
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
+          {footer ? <div className="border-t px-4 py-3">{footer}</div> : null}
+        </aside>
+      </PanelDepth.Provider>
+    </PanelClose.Provider>
   );
 }
 

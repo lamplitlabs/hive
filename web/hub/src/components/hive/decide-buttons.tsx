@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { CheckIcon, StarIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "./confirm";
+import { Confirm } from "./confirm";
 import { writes, type AskOption } from "@/lib/api";
 import type { QuestionAnswers } from "@/lib/owner-questions";
 import { cn } from "@/lib/utils";
@@ -45,10 +45,11 @@ export function DecideButtons({
           <CheckIcon /> {yesLabel}
         </Button>
       </span>
-      <ConfirmDialog
+      <Confirm
         key={key}
         {...dialog}
-        title={yes ? yesLabel + "?" : noLabel + "?"}
+        // "Say yes?" reads as a question where a bare "Yes?" does not; a label of its own ("Approve") asks by itself.
+        title={yes ? (yesLabel === "Yes" ? "Say yes?" : yesLabel + "?") : noLabel === "No" ? "Say no?" : noLabel + "?"}
         description={
           <>
             <span className="block">{summary}</span>
@@ -168,7 +169,7 @@ export function AnswerPicker({
           <AnswerButton key={o.label} ref={o.label === focusOn ? first : undefined} label={o.label} recommended={o.recommended} effect={o.effect} size={size} about={summary} onClick={() => pick(o.label)} />
         ))}
       </span>
-      <ConfirmDialog
+      <Confirm
         key={key}
         {...dialog}
         title={(picked?.label ?? "") + "?"}

@@ -2,16 +2,18 @@
 
 import { useRef } from "react";
 import { CheckIcon } from "lucide-react";
-import { Dialog as DialogPrimitive } from "radix-ui";
-import { Dialog, DialogContent, DialogDescription, DialogPortal, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import type { DockSize } from "@/lib/dock";
 import { cn } from "@/lib/utils";
 
 // The parts every "add" wizard shares (a machine, a tool, a skill, a model
 // provider): numbered steps across the top, a title with one line under
 // it, a body that scrolls, and a footer that stays put with Back on the
-// left and the next step on the right. Unlike the console's other panels a
-// wizard is modal: one focused task over a dimmed page, so a half-done
-// setup isn't lost behind a stray click.
+// left and the next step on the right. A wizard takes the side column like
+// any form (ui/dialog.tsx), so the page beside it stays readable while you
+// copy a name or a path from it. It keeps its place when something else
+// takes the column, so a half-done setup is never lost to a stray click:
+// closing the other shows the wizard again, as it was left.
 
 export interface WizardStep {
   id: string;
@@ -61,16 +63,13 @@ export function Stepper({ steps, current, reach, done, onGo }: { steps: WizardSt
   );
 }
 
-// The modal frame. The body is rendered only while open, so every opening
-// starts fresh. To keep it open while a save is in flight, the caller's
+// The frame. The body is rendered only while open, so every opening starts
+// fresh. To keep it open while a save is in flight, the caller's
 // onOpenChange ignores a close (see useWizardLock).
-export function WizardDialog({ open, onOpenChange, children, className }: { open: boolean; onOpenChange: (open: boolean) => void; children: React.ReactNode; className?: string }) {
+export function WizardDialog({ open, onOpenChange, children, className, size = "reading" }: { open: boolean; onOpenChange: (open: boolean) => void; children: React.ReactNode; className?: string; size?: DockSize }) {
   return (
-    <Dialog modal open={open} onOpenChange={onOpenChange}>
-      <DialogPortal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[oklch(0.22_0.03_262/.32)] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
-      </DialogPortal>
-      <DialogContent placement="float" className={cn("flex max-h-[min(86dvh,760px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl", className)}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size={size} layout="frame" keep className={className}>
         {open ? children : null}
       </DialogContent>
     </Dialog>
@@ -103,25 +102,20 @@ export function WizardBody({ children, className, bodyRef }: { children: React.R
 }
 
 // Back (or a quiet note) on the left, the next step on the right; `why`
-// says what is missing while the next step is disabled.
+// says what is missing while the next step is disabled. It takes its own
+// line above the buttons at every width: the side column is no wider than a
+// phone held sideways, and beside the buttons a reason of ten words pushed
+// Back onto a line of its own.
 export function WizardFooter({ left, right, why }: { left?: React.ReactNode; right: React.ReactNode; why?: string }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t bg-muted/30 px-5 py-3">
-      <div className="min-w-0">{left}</div>
-      <div className="flex min-w-0 items-center gap-3">
-        {/* On a phone the reason takes its own line above the buttons, so a grey Next always says why. */}
-        {why ? (
-          <span data-slot="wizard-why" aria-live="polite" className="text-right text-[13px] leading-snug text-muted-foreground max-sm:hidden">
-            {why}
-          </span>
-        ) : null}
-        {right}
-      </div>
       {why ? (
-        <span data-slot="wizard-why" aria-live="polite" className="order-first basis-full text-[13px] leading-snug text-muted-foreground sm:hidden">
+        <span data-slot="wizard-why" aria-live="polite" className="basis-full text-[13px] leading-snug text-muted-foreground">
           {why}
         </span>
       ) : null}
+      <div className="min-w-0">{left}</div>
+      <div className="flex min-w-0 items-center gap-3">{right}</div>
     </div>
   );
 }

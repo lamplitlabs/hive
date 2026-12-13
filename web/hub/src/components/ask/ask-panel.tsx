@@ -178,7 +178,7 @@ export function AskHost() {
 
   return (
     <Sheet open={open} onOpenChange={setAskOpen}>
-      <SheetContent side="right" className="flex flex-col gap-0 overflow-hidden rounded-l-xl p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
+      <SheetContent side="right" size="run" className="flex flex-col gap-0 overflow-hidden p-0">
         {open ? <AskConversation pageProject={pageSlug} projects={projects} commonsSlug={org?.commons?.slug ?? ""} /> : null}
       </SheetContent>
     </Sheet>

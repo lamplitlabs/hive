@@ -4,6 +4,7 @@ import Link from "next/link";
 import { createContext, useContext } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { AskProvider, AskSlot, askCard, useAskHost } from "./confirm";
 
 // Card primitives for the lists the owner reads most (tasks, requests,
 // threads, agents, records). One card = one thing with its badges, a title,
@@ -43,8 +44,13 @@ const OpenContext = createContext<{ open: () => void; label?: string } | null>(n
 export function ItemCard({ children, href, onOpen, active, highlight, className, ariaLabel }: { children: React.ReactNode; href?: string; onOpen?: () => void; active?: boolean; highlight?: boolean; className?: string; ariaLabel?: string }) {
   // `highlight` marks a card that waits for the owner: a marigold rule down
   // its left edge (the one warm colour means "you").
+  // A question asked about the card (Cancel this task?) is drawn at its foot
+  // (hive/confirm.tsx): the card wears the question's colour and puts its own
+  // buttons away until it is answered.
+  const ask = useAskHost("card");
   const cls = cn(
     "group/item surface-raised relative flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-lg border p-4 text-left sm:p-5",
+    askCard,
     (href || onOpen) && "lift cursor-pointer motion-reduce:transition-none",
     href && !onOpen && "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
     onOpen && "has-[[data-open]:focus-visible]:ring-2 has-[[data-open]:focus-visible]:ring-ring",
@@ -61,20 +67,26 @@ export function ItemCard({ children, href, onOpen, active, highlight, className,
   if (onOpen)
     return (
       <OpenContext.Provider value={{ open: onOpen, label: ariaLabel }}>
-        <article
-          className={cls}
-          onClick={(e) => {
-            if (opensCard(e)) onOpen();
-          }}
-        >
-          {children}
-        </article>
+        <AskProvider value={ask.host}>
+          <article
+            className={cls}
+            onClick={(e) => {
+              if (opensCard(e)) onOpen();
+            }}
+          >
+            {children}
+            <AskSlot slotRef={ask.slotRef} />
+          </article>
+        </AskProvider>
       </OpenContext.Provider>
     );
   return (
-    <article className={cls} aria-label={ariaLabel}>
-      {children}
-    </article>
+    <AskProvider value={ask.host}>
+      <article className={cls} aria-label={ariaLabel}>
+        {children}
+        <AskSlot slotRef={ask.slotRef} />
+      </article>
+    </AskProvider>
   );
 }
 
@@ -153,6 +165,7 @@ export function ItemCardMeta({ children, className }: { children: React.ReactNod
 export function ItemCardActions({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
     <div
+      data-card-actions
       className={cn("mt-auto flex min-w-0 flex-wrap items-center gap-2 pt-2", className)}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {

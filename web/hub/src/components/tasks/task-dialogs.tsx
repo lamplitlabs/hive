@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowLeftIcon, ArrowRightIcon, Loader2Icon, PlusIcon } from "lucide-react";
+import { useRef, useState } from "react";
+import { Loader2Icon, PlusIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -13,7 +13,6 @@ import { ReferencePicker } from "@/components/reference-picker";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { showApiError } from "@/components/hive/confirm";
 import { Markdown } from "@/components/hive/markdown";
-import { useWizardLock, WizardBody, WizardDialog, WizardFooter, WizardHeader, type WizardStep } from "@/components/hive/stepper";
 import { Avatar } from "@/components/hive/who";
 import { PRIORITIES } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -24,9 +23,9 @@ import { agentName, priorityWord } from "@/lib/words";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { reviewLine } from "./tasks-state";
 
-// "As an owner I would like to use the web UI and give a task." One dialog:
-// project, what to do (the title), the details (a Markdown brief) and how
-// urgent it is. The hub creates TASK-NNN and logs task.created; the daemon
+// "As an owner I would like to use the web UI and give a task." One form:
+// what to do (the title), the details (a Markdown brief), the project and
+// how urgent it is. The hub creates TASK-NNN and logs task.created; the daemon
 // wakes on the owner's write and plans at once, so the project's lead
 // starts on it right away, the way a chat message starts its agent.
 // The priority levels (PRIORITIES) in the words the owner thinks in.
@@ -49,33 +48,30 @@ export function NewTaskButton({ project, onCreated, size = "sm", variant = "defa
   );
 }
 
-// The New task wizard (spec "Tasks"): two steps on the shared Stepper.
-// Step 1 "What": the title and the details. Step 2 "Where and how": the
-// project, how urgent it is and who leads it, ending in one review line
-// ("A high-priority task for demo-app, led by Pip") and Create. Opening it
-// from elsewhere: <NewTaskDialog open onOpenChange project? /> or the Tasks
-// page at /tasks/?new=1. The write and its validation are unchanged.
-const NEW_TASK_STEPS: WizardStep[] = [
-  { id: "what", label: "What" },
-  { id: "where", label: "Where and how" },
-];
-type NewTaskStep = "what" | "where";
-
+// New task (spec "Tasks"): one form in the side column, read top to bottom.
+// What the agents should do and the details, then where it belongs and how
+// urgent it is, ending in one review line ("A high-priority task for
+// demo-app, led by Pip") beside Create. It was a wizard of two steps; nothing
+// in the second depended on the first, so the steps only hid half the form.
+// Opening it from elsewhere: <NewTaskDialog open onOpenChange project? /> or
+// the Tasks page at /tasks/?new=1. The write and its validation are unchanged.
+//
+// `keep`: a half-written task stays in the column under whatever opens after
+// it (a session to copy a line from, a record), and shows again as it was left.
 export function NewTaskDialog({ open, onOpenChange, project, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; project?: string; onCreated?: (t: Task) => void }) {
-  const saving = useWizardLock();
+  const saving = useRef(false);
   return (
-    <WizardDialog open={open} onOpenChange={(o) => (o || !saving.current) && onOpenChange(o)} className="sm:max-w-xl">
-      <NewTaskWizard project={project} onOpenChange={onOpenChange} onCreated={onCreated} savingRef={saving} />
-    </WizardDialog>
+    <Dialog open={open} onOpenChange={(o) => (o || !saving.current) && onOpenChange(o)}>
+      <DialogContent size="reading" keep>
+        {open ? <NewTaskForm project={project} onOpenChange={onOpenChange} onCreated={onCreated} savingRef={saving} /> : null}
+      </DialogContent>
+    </Dialog>
   );
 }
 
-// The wizard body lives only while the dialog is open, so each opening
-// starts from a clean form.
-function NewTaskWizard({ project, onOpenChange, onCreated, savingRef }: { project?: string; onOpenChange: (o: boolean) => void; onCreated?: (t: Task) => void; savingRef: React.RefObject<boolean> }) {
+// The form lives only while the dialog is open, so each opening starts clean.
+function NewTaskForm({ project, onOpenChange, onCreated, savingRef }: { project?: string; onOpenChange: (o: boolean) => void; onCreated?: (t: Task) => void; savingRef: React.RefObject<boolean> }) {
   const { data: org } = useApi<Org>("org", { refresh: false });
-  const [step, setStep] = useState<NewTaskStep>("what");
-  const [reach, setReach] = useState(0);
   const [slug, setSlug] = useState(project ?? "");
   const [title, setTitle] = useState("");
   const [brief, setBrief] = useState("");
@@ -92,10 +88,8 @@ function NewTaskWizard({ project, onOpenChange, onCreated, savingRef }: { projec
   const leadName = leadId ? agentName(leadId, chosen) : "";
   const whatDone = title.trim().length >= 3 && brief.trim().length >= 1;
   const valid = chosen && whatDone;
-  const go = (s: NewTaskStep) => {
-    setStep(s);
-    setReach((r) => Math.max(r, NEW_TASK_STEPS.findIndex((x) => x.id === s)));
-  };
+  // What Create still waits for, the first missing thing first.
+  const missing = !whatDone ? "Say what to do (3 letters or more) and add the details." : !chosen ? "Pick a project." : "";
 
   const submit = async () => {
     setBusy(true);
@@ -105,10 +99,8 @@ function NewTaskWizard({ project, onOpenChange, onCreated, savingRef }: { projec
       const r = await writes.newTask({ project: chosen, title: title.trim(), brief: brief.trim(), priority: Number(priority), references });
       toast.success("Task given. " + sentenceCase(lead(chosen)) + " is starting on it now and replies in its chat.", { id, description: r.task.id });
       invalidate((p) => p.startsWith("tasks") || p.startsWith("events") || p.startsWith("projects/"));
+      savingRef.current = false;
       onOpenChange(false);
-      setTitle("");
-      setBrief("");
-      setReferences([]);
       onCreated?.(r.task);
     } catch (e) {
       toast.dismiss(id);
@@ -121,104 +113,64 @@ function NewTaskWizard({ project, onOpenChange, onCreated, savingRef }: { projec
 
   return (
     <>
-      <WizardHeader
-        steps={NEW_TASK_STEPS}
-        current={step}
-        reach={reach}
-        onGo={(id) => go(id as NewTaskStep)}
-        title="New task"
-        description={step === "what" ? "Say what you want done. The project's lead agent turns it into steps and reports back in the task's session." : "Where it belongs and how soon it should run."}
-      />
-      <WizardBody>
-        {step === "what" ? (
-          <div className="grid gap-4">
-            <div className="grid gap-1.5">
-              <Label htmlFor="nt-title">What should the agents do?</Label>
-              <Input id="nt-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="For example: Fix the flaky checkout test" maxLength={200} autoFocus />
-              <p className="text-xs text-muted-foreground">One short line. It becomes the task&apos;s name.</p>
-            </div>
-            <BriefField id="nt-brief" value={brief} onChange={setBrief} placeholder={"What you want and why.\n\nHow you'll know it's done:\n- the check that proves it\n\nLeave alone:\n- files or behaviour that must not change"} />
-            <ReferencePicker value={references} onChange={setReferences} />
+      <DialogHeader>
+        <DialogTitle>New task</DialogTitle>
+        <DialogDescription>Say what you want done. The project&apos;s lead agent turns it into steps and reports back in the task&apos;s session.</DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-1.5">
+        <Label htmlFor="nt-title">What should the agents do?</Label>
+        <Input id="nt-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="For example: Fix the flaky checkout test" maxLength={200} autoFocus />
+        <p className="text-xs text-muted-foreground">One short line. It becomes the task&apos;s name.</p>
+      </div>
+      <BriefField id="nt-brief" value={brief} onChange={setBrief} rows={7} placeholder={"What you want and why.\n\nHow you'll know it's done:\n- the check that proves it\n\nLeave alone:\n- files or behaviour that must not change"} />
+      <ReferencePicker value={references} onChange={setReferences} />
+      <div className="grid gap-1.5">
+        <Label htmlFor="nt-project">Project</Label>
+        {project ? (
+          <div id="nt-project" className="flex h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm" aria-readonly>
+            <ProjectAvatar slug={project} size={20} name={chosenProject?.name} />
+            <span className="truncate">{chosenProject ? projectLabel(chosenProject) : project}</span>
           </div>
         ) : (
-          <div className="grid gap-5">
-            <div className="grid gap-1.5">
-              <Label htmlFor="nt-project">Project</Label>
-              {project ? (
-                <div id="nt-project" className="flex h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm" aria-readonly>
-                  <ProjectAvatar slug={project} size={20} name={chosenProject?.name} />
-                  <span className="truncate">{chosenProject ? projectLabel(chosenProject) : project}</span>
-                </div>
-              ) : (
-                <Select value={slug} onValueChange={setSlug}>
-                  <SelectTrigger id="nt-project" className="w-full">
-                    <SelectValue placeholder={projects.length ? "Pick a project" : "Loading projects…"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {projects.map((p) => (
-                      <SelectItem key={p.slug} value={p.slug}>
-                        <ProjectAvatar slug={p.slug} name={p.name} size={20} />
-                        <span className="truncate">{projectLabel(p)}</span>
-                        {p.name && p.name !== p.slug ? <span className="truncate text-xs text-muted-foreground">{p.slug}</span> : null}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            </div>
-            <UrgencyField value={priority} onChange={setPriority} />
-            <div className="grid gap-1.5">
-              <span className="text-sm font-medium">Lead</span>
-              <div className="flex min-h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 py-1.5 text-sm">
-                {leadId ? (
-                  <>
-                    <Avatar seed={leadId} size={20} />
-                    <span className="min-w-0 truncate">{leadName}</span>
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">{leadId}</span>
-                  </>
-                ) : (
-                  <span className="text-muted-foreground">Pick a project; its lead agent takes the task.</span>
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground">Each project has one lead agent. It splits the task into steps, hands them out and reports back in the task&apos;s session.</p>
-            </div>
-            <p className="rounded-lg border bg-card px-3 py-2.5 text-sm leading-relaxed text-foreground anywhere" aria-live="polite" data-testid="nt-review">
-              {reviewLine({ priorityWord: priorityWord(Number(priority)), project: chosen ? (chosenProject ? projectLabel(chosenProject) : chosen) : "", lead: leadName || undefined })}
-              {title.trim() ? <span className="text-muted-foreground">{" \u201c" + title.trim() + "\u201d"}</span> : null}
-            </p>
-          </div>
+          <Select value={slug} onValueChange={setSlug}>
+            <SelectTrigger id="nt-project" className="w-full">
+              <SelectValue placeholder={projects.length ? "Pick a project" : "Loading projects…"} />
+            </SelectTrigger>
+            <SelectContent>
+              {projects.map((p) => (
+                <SelectItem key={p.slug} value={p.slug}>
+                  <ProjectAvatar slug={p.slug} name={p.name} size={20} />
+                  <span className="truncate">{projectLabel(p)}</span>
+                  {p.name && p.name !== p.slug ? <span className="truncate text-xs text-muted-foreground">{p.slug}</span> : null}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         )}
-      </WizardBody>
-      {step === "what" ? (
-        <WizardFooter
-          left={
-            <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
-              Cancel
-            </Button>
-          }
-          why={whatDone ? undefined : "Say what to do (3 letters or more) and add the details."}
-          right={
-            <Button onClick={() => go("where")} disabled={!whatDone}>
-              Next <ArrowRightIcon data-icon="inline-end" />
-            </Button>
-          }
-        />
-      ) : (
-        <WizardFooter
-          left={
-            <Button variant="ghost" onClick={() => go("what")} disabled={busy}>
-              <ArrowLeftIcon data-icon="inline-start" /> Back
-            </Button>
-          }
-          why={valid ? undefined : "Pick a project."}
-          right={
-            <Button onClick={() => void submit()} disabled={busy || !valid}>
-              {busy ? <Loader2Icon className="animate-spin" /> : null}
-              Create
-            </Button>
-          }
-        />
-      )}
+      </div>
+      <UrgencyField value={priority} onChange={setPriority} />
+      {/* What Create will make, in one line: the urgency, the project and the lead agent that takes it. */}
+      <p className="flex min-w-0 items-start gap-2 text-[13px] leading-relaxed text-muted-foreground anywhere" aria-live="polite" data-testid="nt-review">
+        {leadId ? <Avatar seed={leadId} size={18} className="mt-px shrink-0" /> : null}
+        <span className="min-w-0">
+          <span className="text-foreground">{reviewLine({ priorityWord: priorityWord(Number(priority)), project: chosen ? (chosenProject ? projectLabel(chosenProject) : chosen) : "", lead: leadName || undefined })}</span>
+          {chosen ? " It splits the task into steps, hands them out and reports back." : " Pick a project; its lead agent takes the task."}
+        </span>
+      </p>
+      <DialogFooter className="sm:items-center">
+        {missing ? (
+          <span data-slot="form-why" aria-live="polite" className="min-w-0 text-[13px] leading-snug text-muted-foreground max-sm:order-last sm:mr-auto sm:flex-1">
+            {missing}
+          </span>
+        ) : null}
+        <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
+          Cancel
+        </Button>
+        <Button onClick={() => void submit()} disabled={busy || !valid}>
+          {busy ? <Loader2Icon className="animate-spin" /> : null}
+          Create task
+        </Button>
+      </DialogFooter>
     </>
   );
 }
@@ -255,7 +207,7 @@ export function AmendTaskDialog({ task, open, onOpenChange }: { task: Task; open
   };
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent size="reading">
         <DialogHeader>
           <DialogTitle>Edit the task</DialogTitle>
           <DialogDescription>Your changes become a new version of the task. The lead agent and any step already running read it and adapt.</DialogDescription>
@@ -272,7 +224,7 @@ export function AmendTaskDialog({ task, open, onOpenChange }: { task: Task; open
             <p className="text-xs text-muted-foreground">Needed: the lead agent reads this to know how to adapt.</p>
           </div>
         </div>
-        <DialogFooter className="items-center gap-2">
+        <DialogFooter className="gap-2 sm:items-center">
           {!changed ? <span className="mr-auto text-[13px] text-muted-foreground">Nothing changed yet.</span> : confirm ? <span className="mr-auto text-[13px] text-foreground">Save these changes and tell the lead agent?</span> : null}
           <Button variant="ghost" onClick={() => (confirm ? setConfirm(false) : onOpenChange(false))} disabled={busy}>
             {confirm ? "Back" : "Cancel"}
@@ -324,12 +276,13 @@ export function BriefField({ id, value, onChange, placeholder, rows = 9, label =
   );
 }
 
-// How urgent the task is, as a row of plain choices instead of a number.
+// How urgent the task is, as four plain choices (two by two, so each hint
+// reads on one line in the side column) instead of a number.
 export function UrgencyField({ value, onChange, id = "nt-urgency" }: { value: string; onChange: (v: string) => void; id?: string }) {
   return (
     <div className="grid gap-1.5">
       <span id={id} className="text-sm font-medium">How urgent is it?</span>
-      <div role="radiogroup" aria-labelledby={id} className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div role="radiogroup" aria-labelledby={id} className="grid grid-cols-2 gap-2">
         {PRIORITIES.map(([n]) => {
           const [word, hint] = URGENCY[n] ?? [String(n), ""];
           const on = value === String(n);

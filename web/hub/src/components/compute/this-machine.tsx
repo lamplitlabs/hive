@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { showApiError } from "@/components/hive/confirm";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { BrandLogo, logoFor } from "@/components/hive/logo";
 import { Notice } from "@/components/hive/panel";
 import { StatusBadge } from "@/components/hive/status-badge";
@@ -150,7 +150,7 @@ export function ThisMachineCard({ runner, host, local, className }: { runner: Ru
         </label>
       </div>
 
-      <ConfirmDialog
+      <Confirm
         open={pending !== null}
         onOpenChange={(o) => !o && setPending(null)}
         title={pending === "pause" ? "Pause all work?" : "Start work again?"}

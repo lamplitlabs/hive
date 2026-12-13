@@ -13,16 +13,18 @@ questions, change or cancel the task, and rule on work the agents suggest.
 
 A **task** is what you ask for: a title, a brief and a priority.
 
-1. Open **Tasks** in the sidebar and press **New task**.
+1. Open **Tasks** in the sidebar and press **New task**. The form opens
+   beside the page, which stays readable while you write.
 2. Under **What should the agents do?**, write one short line. It becomes
    the task's name.
 3. Under **Details**, write the brief. Markdown works, and **Preview**
    shows it.
-4. Press **Next**. Pick the **Project**. Under **How urgent is it?**,
-   choose **Low**, **Normal**, **High** or **Urgent**.
-5. Press **Create**.
+4. Pick the **Project**. Under **How urgent is it?**, choose **Low**,
+   **Normal**, **High** or **Urgent**. The line above the buttons says what
+   you are about to create and which lead takes it.
+5. Press **Create task**.
 
-![The New task dialog on its first step: what the agents should do, and the details](images/console-new-task.webp)
+![The New task form: what the agents should do, the details, the project and how urgent it is, with Create task at its foot](images/console-new-task.webp)
 
 The console says
 `Task given. The my-app lead agent is starting on it now and replies in its chat.`

@@ -5,10 +5,52 @@
 @custom-variant dark (&:is(.dark *));
 /* The desktop sidebar folded to a rail of icons: <html> carries the class
    (set before paint by the boot script in layout.tsx, kept by use-sidebar.ts). */
-@custom-variant collapsed (&:is(.sidebar-collapsed *));
+@custom-variant collapsed {
+  &:is(.sidebar-collapsed *) {
+    @slot;
+  }
+  /* ...and while the side column is open in a window too narrow for the wide
+     sidebar, the page and the column (lib/dock.ts DOCK_FOLDS has the same
+     two widths). */
+  @media (width >= 80rem) and (width < 104rem) {
+    &:is([data-dock] *) {
+      @slot;
+    }
+  }
+}
 /* The console's mode (lib/mode.ts): <html data-mode="work"> in Work, no attribute in Code. */
 @custom-variant in-work (&:is([data-mode="work"] *));
 @custom-variant in-code (&:is(html:not([data-mode="work"]) *));
+/* The side column is open (lib/dock.ts sets <html data-dock>): `docked:px-6`. */
+@custom-variant docked (&:is([data-dock] *));
+/* While the side column is open the page beside it is a narrower one, so the
+   two widest breakpoints ask for a window wide enough for both: a board of
+   four columns is one of two while a form is open beside it, with no rule of
+   its own. (The sidebar folds meanwhile; see "The side column" below.) */
+@custom-variant xl {
+  @media (width >= 80rem) {
+    &:not(:where([data-dock] *)) {
+      @slot;
+    }
+  }
+  @media (width >= 120rem) {
+    &:where([data-dock] *) {
+      @slot;
+    }
+  }
+}
+@custom-variant 2xl {
+  @media (width >= 96rem) {
+    &:not(:where([data-dock] *)) {
+      @slot;
+    }
+  }
+  @media (width >= 136rem) {
+    &:where([data-dock] *) {
+      @slot;
+    }
+  }
+}
 
 /*
   Hive hub design tokens - "the daily briefing".
@@ -204,6 +246,12 @@
 }
 
 :root {
+  /* The shell's measures, for what is drawn beside it: the sidebar's width
+     (264px, 64px folded) and the side column's (0 while nothing is open in
+     it; see "The side column" below). */
+  --side-w: 264px;
+  --dock-w: 0px;
+
   /* type: Geist by default; html[data-font="readable"] swaps in Atkinson Hyperlegible */
   --font-ui: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-code: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -479,6 +527,36 @@ html[data-awake="holding"] body::before {
   100% {
     transform: translateY(-5px) scaleY(1);
     opacity: 0;
+  }
+}
+
+/* The side column (ui/panel.tsx, lib/dock.ts): a form, a wizard or a thing
+   opened to read docks at the window's right edge, as wide as its size asks
+   (--dock-size) and the window allows, and the page moves over for it.
+   The page always keeps 47.5rem, which is what it has in the narrowest
+   desktop window, so every page is one of its known layouts beside the
+   column and never a squeezed one. Where the window has no room for the
+   wide sidebar, that page and the column (1280px to 1664px), the sidebar
+   folds to its rail for as long as the column is open. In a desktop window
+   narrower than 1280px the page stays where it is and the column lies over
+   its right part. Under 1024px there is no column: a form is a card under
+   the header and a thing opened to read a sheet, as before. */
+html.sidebar-collapsed {
+  --side-w: 64px;
+}
+@media (min-width: 1024px) {
+  html[data-dock] {
+    --dock-w: min(var(--dock-size, 480px), calc(100vw - var(--side-w) - 2rem));
+  }
+}
+@media (min-width: 1280px) {
+  html[data-dock] {
+    --dock-w: min(var(--dock-size, 480px), calc(100vw - var(--side-w) - 47.5rem));
+  }
+}
+@media (min-width: 1280px) and (max-width: 1663.98px) {
+  html[data-dock] {
+    --side-w: 64px;
   }
 }
 

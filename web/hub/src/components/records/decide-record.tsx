@@ -70,7 +70,7 @@ export function DecideRecordDialog({ record, action, open, onOpenChange, onDone 
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DecideBody record={record} action={action} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onDone={onDone} />
       </DialogContent>
     </Dialog>
@@ -144,7 +144,7 @@ function DecideBody({ record, action, busy, setBusy, onOpenChange, onDone }: { r
           <p className="text-[13px] leading-relaxed text-muted-foreground">{happens}</p>
         </div>
       </div>
-      <DialogFooter className="items-center gap-2">
+      <DialogFooter className="gap-2 sm:items-center">
         <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
           Cancel
         </Button>

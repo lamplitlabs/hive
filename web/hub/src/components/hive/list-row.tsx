@@ -4,6 +4,7 @@ import Link from "next/link";
 import { createContext, useCallback, useContext, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
+import { AskProvider, AskSlot, useAskHost } from "./confirm";
 import { inTextField, nextIndex, openerName, rowKey } from "./list-row-state";
 
 export { nextIndex, rowKey, opensRow } from "./list-row-state";
@@ -95,13 +96,16 @@ export function ListRow({
   expanded?: boolean;
 }) {
   const place = useContext(RowPlace);
+  // A question asked about the row (Remove this key?) is drawn under it, as
+  // wide as the row (hive/confirm.tsx).
+  const ask = useAskHost("block");
   const opener = useRef<HTMLElement | null>(null);
   const interactive = Boolean(href || onOpen);
   // --row-bg is the row's background in its current state (unset: the
   // card's); the floating actions wear the same colour, so they sit on the
   // row without a seam. The hover tint is opaque (muted mixed into the card).
   const cls = cn(
-    "group/row relative flex min-h-(--row-h) min-w-0 items-center gap-3 bg-[var(--row-bg,transparent)] px-3 py-1.5 text-left outline-none transition-colors duration-120 ease-out-soft motion-reduce:transition-none max-sm:flex-wrap @max-4xl/fit:flex-wrap",
+    "group/row relative flex min-w-0 grow items-center gap-3 bg-[var(--row-bg,transparent)] px-3 py-1.5 text-left outline-none transition-colors duration-120 ease-out-soft motion-reduce:transition-none max-sm:flex-wrap @max-4xl/fit:flex-wrap",
     // In a narrow list (a record open beside it) buttons kept in sight take a
     // line of their own under the title, so they never squeeze it to a word.
     actionsVisible && "@max-[40rem]/rows:flex-wrap",
@@ -163,9 +167,8 @@ export function ListRow({
     }
     if (!aux) el.click();
   };
-  return (
+  const row = (
     <div
-      role={place === "list" ? "listitem" : undefined}
       className={cls}
       data-row
       aria-current={!interactive && selected ? "true" : undefined}
@@ -219,6 +222,16 @@ export function ListRow({
         </span>
       ) : null}
     </div>
+  );
+  return (
+    <AskProvider value={ask.host}>
+      {/* The row and the place for its question are one item of the list. The item carries the row's
+          least height and the list's dividing line, so a row is exactly as tall as it was without the place. */}
+      <div role={place === "list" ? "listitem" : undefined} className="flex min-h-(--row-h) min-w-0 flex-col">
+        {row}
+        <AskSlot slotRef={ask.slotRef} className="px-3 pb-3" />
+      </div>
+    </AskProvider>
   );
 }
 

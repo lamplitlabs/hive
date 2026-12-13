@@ -52,7 +52,7 @@ export function McpServerDialog({ open, onOpenChange, options, server, project, 
   if (server)
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-2xl">{open ? <McpFormBody options={options} server={server} close={() => onOpenChange(false)} /> : null}</DialogContent>
+        <DialogContent size="reading">{open ? <McpFormBody options={options} server={server} close={() => onOpenChange(false)} /> : null}</DialogContent>
       </Dialog>
     );
   return (
@@ -102,7 +102,7 @@ function McpFormBody({ options, server, close }: { options: McpOptions; server: 
       </DialogHeader>
       <McpFields f={f} setF={setF} options={options} />
       {touched && errors.length ? <Problems errors={errors} /> : null}
-      <DialogFooter className="items-center gap-2">
+      <DialogFooter className="gap-2 sm:items-center">
         <Button variant="ghost" onClick={close} disabled={busy}>
           Cancel
         </Button>
@@ -1066,7 +1066,7 @@ type ConnectState = { kind: "running" } | { kind: "ok"; result: McpConnectResult
 export function ConnectDialog({ server, onOpenChange, onSignIn }: { server: McpServer | null; onOpenChange: (o: boolean) => void; onSignIn?: (s: McpServer) => void }) {
   return (
     <Dialog open={!!server} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl">{server ? <ConnectBody server={server} onSignIn={onSignIn} /> : null}</DialogContent>
+      <DialogContent size="run">{server ? <ConnectBody server={server} onSignIn={onSignIn} /> : null}</DialogContent>
     </Dialog>
   );
 }
@@ -1189,7 +1189,7 @@ const POLL_MS = 1500;
 export function SignInDialog({ server, onOpenChange, onSignedIn }: { server: McpServer | null; onOpenChange: (o: boolean) => void; onSignedIn?: (s: McpServer) => void }) {
   return (
     <Dialog open={!!server} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl">{server ? <SignInBody server={server} close={() => onOpenChange(false)} onSignedIn={onSignedIn} /> : null}</DialogContent>
+      <DialogContent size="run">{server ? <SignInBody server={server} close={() => onOpenChange(false)} onSignedIn={onSignedIn} /> : null}</DialogContent>
     </Dialog>
   );
 }

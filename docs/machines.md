@@ -127,7 +127,8 @@ seconds, and the job ends cancelled by the owner; `--requeue` puts it back in
 the queue instead, the attempt not counted. The console has the same control:
 **Stop** beside a working step of a task, on a running run's page, and in the
 list of running runs for one on another machine (`POST
-/api/v1/jobs/{id}/stop {"requeue": true|false}`). The dialog names the
+/api/v1/jobs/{id}/stop {"requeue": true|false}`). The question, asked
+in the row of the run, names the
 machine and says what happens to the commits: a stop without requeue drops
 them even when the run is already checking or landing them, and the job ends
 cancelled; with requeue, work the run was checking or landing is kept and the
@@ -310,7 +311,7 @@ taken as you: a terminal, a script, or an assistant run outside Hive (no
 `HIVE_*` run variable set) is the owner here, and so is every write the
 console takes on this machine's loopback address - the console asks no
 passkey there. Only the hosted front tells the owner's passkey from a
-member's. An approve dialog says that approving rents past a limit when the
+member's. The approve question says that approving rents past a limit when the
 request passes one, never "within the limits", and reads a lifted limit as
 `no limit`. An agent's or the daemon's request stays capped. `0` is a limit of nothing - Hive rents nothing
 by itself, your own requests still go through - and `none` (also `off` or

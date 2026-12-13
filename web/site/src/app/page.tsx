@@ -51,8 +51,8 @@ const FACTS = [
 /**
  * Where a crop starts and how wide it is, in points of the 1440 by 900 picture
  * the console's pictures are taken at. Each number below was measured in the
- * picture: 264 is where the sidebar ends, 433 and 1007 are the edges of the New
- * task dialog, and so on. The pictures are the page's own copies in
+ * picture: 264 is where the sidebar ends, 824 is the left edge of the column
+ * the New task form opens in, and so on. The pictures are the page's own copies in
  * public/console/ (console-shot.tsx), taken by `node scripts/console-pictures.mjs
  * --screens` in web/hub; a retake that moves the console needs them measured
  * again.
@@ -95,10 +95,10 @@ const STORY: readonly Step[] = [
     title: "You say what you want.",
     text: "A task is a title and a few lines in the console. From then on it is one conversation, and you can type into it at any time to steer the work.",
     shot: "console-new-task.webp",
-    alt: "The New task dialog in the console: a line for what the agents should do, and a box for the details",
-    // The dialog, edge to edge, from its top.
-    crop: { x: X(433), y: Y(91), w: X(574), ratio: 4 / 3, hard: ["left", "right", "top"] },
-    cropSmall: { x: X(433), y: Y(91), w: X(400), ratio: 5 / 4, hard: ["left", "top"] },
+    alt: "The New task form in the console: a line for what the agents should do, and a box for the details",
+    // The form's column, edge to edge, from its top: it starts at 824 and ends at the window's right edge.
+    crop: { x: X(824), y: 0, w: X(616), ratio: 4 / 3, hard: ["left"] },
+    cropSmall: { x: X(824), y: 0, w: X(400), ratio: 5 / 4, hard: ["left"] },
     more: { to: `${GUIDES_DIR}/tasks`, label: "Give a task and steer it" },
   },
   {

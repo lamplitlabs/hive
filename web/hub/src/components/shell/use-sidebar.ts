@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
+import { DOCK_FOLDS, dockIsOpen, dockSubscribe } from "@/lib/dock";
 import { applySidebarClass, readSidebarCollapsed, writeSidebarCollapsed } from "./sidebar-state";
 
 // Whether the desktop sidebar is collapsed to its rail, and the one way to
@@ -43,4 +44,32 @@ export function useSidebarCollapsed(): [boolean, (collapsed: boolean) => void] {
     listeners.forEach((l) => l());
   }, []);
   return [collapsed, set];
+}
+
+// Whether the side column has folded the sidebar for now (lib/dock.ts): a
+// form is open and the window has no room for the wide sidebar beside it.
+// The stored choice is untouched; the sidebar opens again with the column's
+// closing.
+function subscribeFold(cb: () => void) {
+  const stop = dockSubscribe(cb);
+  const media = window.matchMedia(DOCK_FOLDS);
+  media.addEventListener("change", cb);
+  return () => {
+    stop();
+    media.removeEventListener("change", cb);
+  };
+}
+function readFold(): boolean {
+  return dockIsOpen() && window.matchMedia(DOCK_FOLDS).matches;
+}
+export function useSidebarFolded(): boolean {
+  return useSyncExternalStore(subscribeFold, readFold, () => false);
+}
+
+// Whether the sidebar is drawn as a rail of icons right now, by choice or for
+// the side column: what its tooltips and its marks follow.
+export function useSidebarRail(): boolean {
+  const [collapsed] = useSidebarCollapsed();
+  const folded = useSidebarFolded();
+  return collapsed || folded;
 }

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { CirclePauseIcon, Loader2Icon, PlayIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "./confirm";
+import { Confirm } from "./confirm";
 import { daemonControlState, daemonHeadline } from "./daemon-control-state";
 import { CommandBox } from "./copy";
 import { TerminalAlternative } from "./evolve";
@@ -151,7 +151,7 @@ export function DaemonControls({ runner, service, settings }: { runner: Loaded<R
         </Disclosure>
       </div>
 
-      <ConfirmDialog
+      <Confirm
         open={resumeOpen}
         onOpenChange={setResumeOpen}
         title="Resume the runner?"

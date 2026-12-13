@@ -23,7 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProjectAvatar } from "@/components/hive/avatar";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { CardGrid, ItemCard, ItemCardActions, ItemCardTitle } from "@/components/hive/item-card";
 import { LogoTile } from "@/components/hive/logo";
 import { Disclosure, EmptyState, ErrorNotice, Kv, Notice, SkeletonRows } from "@/components/hive/panel";
@@ -130,6 +130,26 @@ export function TrackersSection({ project, openId, onOpen, className }: { projec
       <PlusIcon /> Add tracker
     </Button>
   );
+  // Asked at the foot of the tracker's own card (TrackerCard draws it there).
+  const removeQuestion = (
+    <Confirm
+      open={!!remove}
+      onOpenChange={(o) => (o ? null : setRemove(null))}
+      title={"Remove " + (remove?.name ?? "this tracker") + "?"}
+      description={remove ? removeWords(remove) : undefined}
+      action="Remove tracker"
+      dismiss="Keep it"
+      destructive
+      onConfirm={async () => {
+        if (!remove) return null;
+        const r = await writes.removeTracker(remove.id);
+        if (openId === remove.id) onOpen(null);
+        return r;
+      }}
+      success={(r) => removedText(remove?.name ?? "the tracker", (r as { tasks_kept?: number } | null)?.tasks_kept ?? 0)}
+      invalidates={(p) => p === "trackers" || p.startsWith("trackers?") || p.startsWith("trackers/") || p.startsWith("events") || p === "tasks" || p.startsWith("tasks?")}
+    />
+  );
 
   return (
     <section aria-label="Issue trackers" id="trackers" className={className}>
@@ -147,7 +167,7 @@ export function TrackersSection({ project, openId, onOpen, className }: { projec
       ) : (
         <CardGrid cols={3}>
           {rows.map((t) => (
-            <TrackerCard key={t.id} t={t} kind={kindOf(options.data, t.kind)} selected={t.id === openId} onOpen={() => onOpen(t.id)} onEdit={setEdit} onRemove={setRemove} />
+            <TrackerCard key={t.id} t={t} kind={kindOf(options.data, t.kind)} selected={t.id === openId} onOpen={() => onOpen(t.id)} onEdit={setEdit} onRemove={setRemove} question={remove?.id === t.id ? removeQuestion : null} />
           ))}
         </CardGrid>
       )}
@@ -166,23 +186,6 @@ export function TrackersSection({ project, openId, onOpen, className }: { projec
 
       <TrackerDialog open={add} onOpenChange={setAdd} options={options} project={project} />
       <TrackerDialog open={!!edit} onOpenChange={(o) => (o ? null : setEdit(null))} options={options} tracker={edit} project={project} />
-      <ConfirmDialog
-        open={!!remove}
-        onOpenChange={(o) => (o ? null : setRemove(null))}
-        title={"Remove " + (remove?.name ?? "this tracker") + "?"}
-        description={remove ? removeWords(remove) : undefined}
-        action="Remove tracker"
-        dismiss="Keep it"
-        destructive
-        onConfirm={async () => {
-          if (!remove) return null;
-          const r = await writes.removeTracker(remove.id);
-          if (openId === remove.id) onOpen(null);
-          return r;
-        }}
-        success={(r) => removedText(remove?.name ?? "the tracker", (r as { tasks_kept?: number } | null)?.tasks_kept ?? 0)}
-        invalidates={(p) => p === "trackers" || p.startsWith("trackers?") || p.startsWith("trackers/") || p.startsWith("events") || p === "tasks" || p.startsWith("tasks?")}
-      />
     </section>
   );
 }
@@ -203,7 +206,7 @@ function SyncLine({ t, clamp }: { t: Tracker; clamp?: boolean }) {
   );
 }
 
-function TrackerCard({ t, kind, selected, onOpen, onEdit, onRemove }: { t: Tracker; kind?: TrackerKind; selected: boolean; onOpen: () => void; onEdit: (t: Tracker) => void; onRemove: (t: Tracker) => void }) {
+function TrackerCard({ t, kind, selected, onOpen, onEdit, onRemove, question }: { t: Tracker; kind?: TrackerKind; selected: boolean; onOpen: () => void; onEdit: (t: Tracker) => void; onRemove: (t: Tracker) => void; question?: React.ReactNode }) {
   const w = useTrackerWrites(t);
   const state = trackerState(t);
   const open = openTasksText(t);
@@ -283,6 +286,7 @@ function TrackerCard({ t, kind, selected, onOpen, onEdit, onRemove }: { t: Track
           <ListChecksIcon /> {t.linked === 1 ? "1 issue" : t.linked + " issues"}
         </Button>
       </ItemCardActions>
+      {question}
     </ItemCard>
   );
 }
@@ -388,7 +392,7 @@ export function TrackerDetails({ t, onClose }: { t: Tracker; onClose: () => void
       </div>
 
       {edit ? <TrackerDialog open onOpenChange={(o) => (o ? null : setEdit(false))} options={options} tracker={t} project={t.project} /> : null}
-      <ConfirmDialog
+      <Confirm
         open={remove}
         onOpenChange={setRemove}
         title={"Remove " + t.name + "?"}
@@ -446,7 +450,7 @@ type Loaded<T> = { data?: T; error?: string; reload: () => Promise<unknown> | vo
 export function TrackerDialog({ open, onOpenChange, options, tracker, project }: { open: boolean; onOpenChange: (o: boolean) => void; options: Loaded<TrackerOptions>; tracker?: Tracker | null; project?: string }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-3xl">
+      <DialogContent size="reading">
         {!open ? null : options.data ? (
           <TrackerFormBody key={tracker?.id ?? "new"} options={options.data} tracker={tracker ?? null} project={project ?? ""} close={() => onOpenChange(false)} />
         ) : (
@@ -631,7 +635,7 @@ function TrackerFormBody({ options, tracker, project, close }: { options: Tracke
           <legend className="mb-1.5 text-sm font-medium">Which tracker</legend>
           {/* Each card spans two rows of this grid (title, description) and shares them with its neighbours,
               so a title that wraps does not push its description below the others'. */}
-          <div className="grid min-w-0 grid-cols-2 gap-x-2 sm:grid-cols-5">
+          <div className="grid min-w-0 grid-cols-2 gap-x-2 sm:grid-cols-3">
             {options.kinds.map((k) => (
               <label
                 key={k.kind}
@@ -795,7 +799,7 @@ function TrackerFormBody({ options, tracker, project, close }: { options: Tracke
         <div ref={end} />
 
         {/* The form is taller than a phone's screen: its buttons stay in view at the foot of the dialog, in one row. */}
-        <DialogFooter className="sticky -bottom-4 z-10 flex-row flex-wrap items-center justify-between gap-2 bg-[color-mix(in_oklab,var(--muted)_50%,var(--popover))] sm:justify-between">
+        <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2 sm:justify-between">
           <Button type="button" variant="outline" onClick={() => void tryIt()} disabled={!!busy}>
             {busy === "try" ? <Loader2Icon className="animate-spin" /> : <FlaskConicalIcon />}
             Try it

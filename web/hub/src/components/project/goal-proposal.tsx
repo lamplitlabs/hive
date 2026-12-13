@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { AnswerButton } from "@/components/hive/decide-buttons";
 import { SectionHeading } from "@/components/hive/section-heading";
 import { When } from "@/components/hive/who";
@@ -86,7 +86,7 @@ export function GoalProposalActions({ slug, g, answers, canDecide, canEdit = tru
           </Button>
         ) : null}
       </span>
-      <ConfirmDialog
+      <Confirm
         open={open === "yes" || open === "no"}
         onOpenChange={(o) => !o && setOpen(null)}
         title={yes ? L.use + "?" : L.dismiss + "?"}
@@ -139,7 +139,7 @@ function EditThenUse({ slug, g, onClose }: { slug: string; g: GoalProposal; onCl
 
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent size="run">
         <form onSubmit={(e) => { e.preventDefault(); if (!busy) void save(); }} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Edit the proposed goal, then use it</DialogTitle>

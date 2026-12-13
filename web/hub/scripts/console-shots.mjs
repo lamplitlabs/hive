@@ -6,8 +6,8 @@
 // a whole 1440 screen there has words 7 points high. Each picture is therefore
 // taken in a narrower window (1024 is the narrowest that keeps the sidebar, as
 // a rail) at twice the pixels, and cut to a region about as wide as the column:
-// shown at 1440, the console's words keep 11 points or more. A dialog is cut
-// to the dialog.
+// shown at 1440, the console's words keep 11 points or more. A form is cut to
+// the side column it opens in.
 //
 // SCREENS, at the end, are the landing page's pictures instead (--screens).
 //
@@ -109,8 +109,34 @@ const column = (to) => async (page) => {
   return region(page, ["main#main"], { left: RAIL + GUTTER - 16, right: vp.width - GUTTER + 16, top: 48, bottom });
 };
 
-// A dialog stands over the page: cut to its own box, and a little of the dimmed page round it.
-const dialog = (page) => region(page, ['[role="dialog"]'], { pad: 12, gap: false });
+// A form opens in the side column, which is as tall as the window whatever the
+// form's length. So the window is first made as tall as the form needs (found
+// in a short window, where the column's scroller says how much it holds), and
+// the picture is then cut to the column: it ends under the form's buttons. A
+// form longer than the picture's window (a long list to pick from) keeps the
+// window's height and scrolls inside, as it does for the person using it.
+const DIALOG = '[role="dialog"]';
+const dialog = async (page) => {
+  const { width, height } = page.viewportSize();
+  await page.setViewportSize({ width, height: 320 });
+  await page.waitForTimeout(150);
+  const need = await page.evaluate((sel) => {
+    const box = document.querySelector(sel);
+    const scrolls = (el) => /auto|scroll/.test(getComputedStyle(el).overflowY);
+    let more = 0;
+    for (const el of [box, ...box.querySelectorAll("*")]) {
+      if (!scrolls(el) || el.scrollHeight <= el.clientHeight) continue;
+      // The column's own scroller, not a list or a text box scrolling inside it.
+      let inner = false;
+      for (let up = el.parentElement; up && box.contains(up); up = up.parentElement) if (scrolls(up)) inner = true;
+      if (!inner) more = Math.max(more, el.scrollHeight - el.clientHeight);
+    }
+    return Math.ceil(box.getBoundingClientRect().height + more);
+  }, DIALOG);
+  await page.setViewportSize({ width, height: Math.min(height, need) });
+  await page.waitForTimeout(300);
+  return region(page, [DIALOG], { pad: 0, gap: false });
+};
 const click = (name) => async (page) => {
   await page.getByRole("button", { name, exact: true }).first().click();
   await page.locator('[role="dialog"]').first().waitFor({ state: "visible" });
@@ -276,9 +302,10 @@ export const SHOTS = [
   {
     name: "decision",
     path: "/records/?id=ADR-002",
-    viewport: { width: 1280, height: 900 },
+    // 1464 is the narrowest window in which the column has its full reading width beside the page.
+    viewport: { width: 1464, height: 900 },
     ready: "#at-a-glance",
-    clip: (page) => region(page, ["main aside:has(#at-a-glance)"], { pad: 0, top: 48, bottom: 900 }),
+    clip: (page) => region(page, ["main aside:has(#at-a-glance)"], { pad: 0, top: 0, bottom: 900 }),
   },
   // work-mode.md: Work's pages. The first keeps the sidebar open, for the Code | Work
   // switch, Work's pages and the projects and sessions under them; the others are cut
@@ -303,7 +330,8 @@ export const SHOTS = [
   { name: "new-task", path: "/tasks/", ready: "#col-done", act: click("New task"), clip: dialog },
   { name: "add-machine", path: "/compute/", ready: "text=Waiting for you", act: click("Add a machine"), clip: dialog },
   { name: "add-tool", path: "/connections/", ready: "#tools", act: click("Add connection"), clip: dialog },
-  { name: "new-automation", path: "/automations/", ready: "text=New automation", act: click("New automation"), clip: dialog },
+  // A window tall enough for the whole form: it is 910 points long.
+  { name: "new-automation", path: "/automations/", viewport: { width: 1024, height: 1000 }, ready: "text=New automation", act: click("New automation"), clip: dialog },
   // issue-trackers.md: the trackers on Connections, and the Add dialog filled in and tried.
   { name: "trackers", path: "/connections/", viewport: { width: 1024, height: 1100 }, ready: "#trackers article", act: toTrackers, clip: (page) => region(page, ["#trackers"], { pad: 16 }) },
   { name: "add-tracker", path: "/connections/", viewport: { width: 1024, height: 1300 }, ready: "#trackers article", act: tryTracker, clip: dialog },

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { GitPullRequestIcon } from "lucide-react";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { Avatar } from "@/components/hive/who";
 import { deliveryView } from "@/components/tasks/delivery-state";
 import { Button } from "@/components/ui/button";
@@ -123,7 +123,7 @@ export function TaskDeliveryLine({ delivery, taskId, className }: { delivery: Ta
           <Button type="button" size="xs" onClick={() => setMerge(true)} data-testid="task-merge">
             Merge
           </Button>
-          <ConfirmDialog
+          <Confirm
             open={merge}
             onOpenChange={setMerge}
             title={"Merge " + number + " into " + (delivery?.base || "the default branch") + "?"}

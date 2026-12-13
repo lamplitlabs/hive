@@ -1385,7 +1385,7 @@ nothing until you confirm. Then:
 
 A `hive hub` you started by hand in a terminal is not the service's: the
 release goes in and the runner restarts, but that console keeps the old
-program until you start it again, and the dialog and the banner say so.
+program until you start it again, and the question and the banner say so.
 Hive.app starts its own console again on the new program by itself.
 
 The same holds for the runner. One that a service keeps (`hive service
@@ -1394,7 +1394,7 @@ you started in a terminal with `hive daemon` exits with code 3 for the
 restart and nothing starts it again: its runs stay on hold until you run
 `hive daemon` once more, and then they carry on. The console knows which
 of the two it is (`GET /api/v1/service`), and where no service keeps the
-runner the dialog, the banner and the line after the restart say so
+runner the question, the banner and the line after the restart say so
 instead of promising that the work carries on by itself.
 
 The hub refuses, and says why, on the `source` channel, while
@@ -1406,7 +1406,7 @@ The tests: `update_apply_installs_the_release_in_the_background_and_reports_it`
 and `update_apply_restarts_nothing_unless_a_release_went_in` in
 `crates/hive-hub/src/running.rs`, the look in
 `crates/hive-runner/src/update_check.rs`, and the words of the banner and
-the dialog in `web/hub/src/lib/update-state.test.mjs`.
+the question in `web/hub/src/lib/update-state.test.mjs`.
 
 Code: scripts/install.sh (the installer), scripts/tests/install-test.sh
 (its test), scripts/brew-formula.sh (the Homebrew formulae),

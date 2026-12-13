@@ -133,7 +133,7 @@ function ReportCard({ task, onOpen }: { task: WorkReport; onOpen: () => void }) 
 function ReportSheet({ task, remote, onClose }: { task: WorkReport | null; remote?: string; onClose: () => void }) {
   return (
     <Sheet open={!!task} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent side="right" className="flex flex-col gap-0 overflow-hidden rounded-l-xl p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
+      <SheetContent side="right" size="reading" className="flex flex-col gap-0 overflow-hidden p-0">
         {task ? <ReportBody task={task} remote={remote} /> : null}
       </SheetContent>
     </Sheet>

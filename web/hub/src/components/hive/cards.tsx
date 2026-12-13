@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { CheckIcon, ChevronRightIcon, CirclePauseIcon, GitBranchIcon, MessageCircleQuestionIcon, MessageSquareTextIcon, ShieldAlertIcon, UsersIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "./confirm";
+import { Confirm } from "./confirm";
 import { AnswerPicker } from "./decide-buttons";
 import { useAnswerDialog } from "./use-answer-dialog";
 import { proposalAnswer, type YesNoAnswer } from "@/lib/answer-dialog";
@@ -177,7 +177,7 @@ export function ProposalCard({ r, slug, canDecide = true }: { r: Proposal; slug:
           <span className="ml-auto text-[13px] text-muted-foreground">{statusWord(r.status)} <When d={r.decided_date} />{decidedBy ? " by " + decidedBy : ""}</span>
         ) : null}
       </ItemCardActions>
-      <ConfirmDialog
+      <Confirm
         key={key}
         {...dialog}
         title={open === "yes" ? "Accept this proposal?" : "Decline this proposal?"}

@@ -72,7 +72,7 @@ import { SystemStatus } from "./system-status";
 import { PhoneBar, TopBar, TOPBAR_H } from "./top-bar";
 import { RunningVersion, UpdateBanner, UpdateNotice } from "./update-banner";
 import { useMoreOpen } from "./use-more";
-import { useSidebarCollapsed } from "./use-sidebar";
+import { useSidebarCollapsed, useSidebarFolded, useSidebarRail } from "./use-sidebar";
 
 const focusRing =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -82,7 +82,10 @@ const focusRing =
 // The one button that folds the sidebar to its rail and back.
 function SidebarToggle() {
   const [collapsed, setCollapsed] = useSidebarCollapsed();
-  const label = sidebarToggleLabel(collapsed);
+  // Folded for the side column and not by choice: the button has nothing to
+  // do until the column closes, and says so.
+  const held = useSidebarFolded() && !collapsed;
+  const label = held ? "The sidebar opens again when you close the side column" : sidebarToggleLabel(collapsed);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -91,9 +94,12 @@ function SidebarToggle() {
           size="icon-sm"
           className="text-muted-foreground hover:text-foreground"
           aria-label={label}
-          aria-expanded={!collapsed}
+          aria-expanded={!collapsed && !held}
           aria-controls="sidebar"
-          onClick={() => setCollapsed(!collapsed)}
+          aria-disabled={held || undefined}
+          onClick={() => {
+            if (!held) setCollapsed(!collapsed);
+          }}
         >
           {/* Both icons render and CSS picks one, so a collapsed reload shows the right arrow before React hydrates. */}
           <PanelLeftCloseIcon aria-hidden className="size-4 collapsed:hidden" />
@@ -103,7 +109,7 @@ function SidebarToggle() {
           />
         </Button>
       </TooltipTrigger>
-      <TooltipContent side={collapsed ? "right" : "bottom"} sideOffset={8}>
+      <TooltipContent side={collapsed || held ? "right" : "bottom"} sideOffset={8}>
         {label}
       </TooltipContent>
     </Tooltip>
@@ -319,7 +325,7 @@ function NavLink({
   active: boolean;
   count?: number;
 }) {
-  const [collapsed] = useSidebarCollapsed();
+  const collapsed = useSidebarRail();
   const Icon = NAV_ICON[item.icon];
   const words = shortcutWords(item);
   return (
@@ -836,8 +842,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const chat = pathname === "/chat" || pathname.startsWith("/chat/");
   return (
     <CrumbsProvider>
+      {/* The whole page, top bar included, moves over for the side column (a form, a wizard, a thing opened to read: ui/panel.tsx), so nothing lies on top of it. --dock-w is 0 while the column is closed. */}
       <div
-        className="flex min-h-dvh min-w-0 flex-1 flex-col pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pr-0 lg:pl-[264px] lg:transition-[padding-left] lg:duration-200 lg:ease-out-soft motion-reduce:transition-none collapsed:lg:pl-16"
+        className="flex min-h-dvh min-w-0 flex-1 flex-col pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pr-0 lg:pl-[264px] lg:transition-[padding] lg:duration-200 lg:ease-out-soft motion-reduce:transition-none collapsed:lg:pl-16 min-[80rem]:pr-(--dock-w)"
         style={{ "--topbar-h": TOPBAR_H } as React.CSSProperties}
       >
         <Suspense fallback={null}>
@@ -868,7 +875,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           id="main"
           tabIndex={-1}
           className={cn(
-            "mx-auto w-full min-w-0 flex-1 px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] outline-none sm:px-6 lg:px-10 lg:pb-14",
+            "mx-auto w-full min-w-0 flex-1 px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] outline-none sm:px-6 lg:px-10 lg:pb-14 docked:min-[80rem]:px-6",
             chat ? "max-w-[1680px] lg:px-6 lg:pb-4" : "max-w-[1240px]",
           )}
         >

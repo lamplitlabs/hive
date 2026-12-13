@@ -42,7 +42,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { AskProvider, AskSlot, Confirm, askCard, showApiError, useAskHost } from "@/components/hive/confirm";
 import { KindTile } from "@/components/hive/kind-tile";
 import { PageHeader } from "@/components/hive/page-header";
 import { SectionHeading } from "@/components/hive/section-heading";
@@ -510,10 +510,15 @@ function AutomationCard({
   actions: React.ReactNode;
   ariaLabel: string;
 }) {
+  // A question about the automation (End it?) is asked at the card's foot, in
+  // place of its buttons, the way every other card asks (hive/item-card.tsx).
+  const ask = useAskHost("card");
   return (
+    <AskProvider value={ask.host}>
     <article
       className={cn(
         "surface-raised relative flex min-w-0 flex-col gap-3 rounded-lg border p-4 text-left",
+        askCard,
         problem?.tone === "failed" && "border-[color-mix(in_oklch,var(--color-status-failed)_40%,var(--border))]",
       )}
       aria-label={ariaLabel}
@@ -536,6 +541,7 @@ function AutomationCard({
       ) : null}
       {children}
       <div
+        data-card-actions
         className="mt-auto flex min-w-0 flex-wrap items-center gap-2 pt-1"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
@@ -544,7 +550,9 @@ function AutomationCard({
       >
         {actions}
       </div>
+      <AskSlot slotRef={ask.slotRef} />
     </article>
+    </AskProvider>
   );
 }
 
@@ -835,41 +843,41 @@ function ScheduleCard({
             </span>
           ) : null}
         </div>
+        <Confirm
+          open={ending}
+          onOpenChange={setEnding}
+          title={"End " + s.title + "?"}
+          description={
+            fromFile && fileEntry
+              ? (inFolder(s.origin_path)
+                  ? "Its file " + s.origin_path + " is removed"
+                  : "Its entry in " + s.origin_path + " is removed") +
+                " in a commit on " +
+                (p.repo?.branch ?? "the default branch") +
+                " and the schedule stops. You can add it back any time."
+              : "The schedule stops and stays in the list as ended, with a note. Nothing that it queued is touched."
+          }
+          action="End it"
+          destructive
+          words={{
+            label: "Why (optional)",
+            placeholder: fromFile
+              ? ""
+              : "What replaces it, or why it is no longer needed",
+          }}
+          onConfirm={(note) => writes.automationAction(s.id, "end", note)}
+          success={s.title + " ended."}
+          invalidates={(path) =>
+            path.startsWith("automations") ||
+            path === "runner" ||
+            path.startsWith("events")
+          }
+        />
       </AutomationCard>
       <HistoryDialog
         open={history}
         onOpenChange={setHistory}
         s={s}
-      />
-      <ConfirmDialog
-        open={ending}
-        onOpenChange={setEnding}
-        title={"End " + s.title + "?"}
-        description={
-          fromFile && fileEntry
-            ? (inFolder(s.origin_path)
-                ? "Its file " + s.origin_path + " is removed"
-                : "Its entry in " + s.origin_path + " is removed") +
-              " in a commit on " +
-              (p.repo?.branch ?? "the default branch") +
-              " and the schedule stops. You can add it back any time."
-            : "The schedule stops and stays in the list as ended, with a note. Nothing that it queued is touched."
-        }
-        action="End it"
-        destructive
-        words={{
-          label: "Why (optional)",
-          placeholder: fromFile
-            ? ""
-            : "What replaces it, or why it is no longer needed",
-        }}
-        onConfirm={(note) => writes.automationAction(s.id, "end", note)}
-        success={s.title + " ended."}
-        invalidates={(path) =>
-          path.startsWith("automations") ||
-          path === "runner" ||
-          path.startsWith("events")
-        }
       />
     </>
   );
@@ -895,7 +903,7 @@ function HistoryDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent size="reading">
         {open ? <HistoryPanel s={s} /> : null}
       </DialogContent>
     </Dialog>
@@ -1143,7 +1151,7 @@ function AutomationDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-4xl">
+      <DialogContent size="reading">
         {open ? (
           <AutomationForm
             data={data}
@@ -1383,7 +1391,8 @@ function AutomationForm({
                 : "Saved in the store on this machine, the way hive schedule would."}
         </DialogDescription>
       </DialogHeader>
-      <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+      {/* One column, read top to bottom: the fields, then what Hive makes of them, then the buttons. */}
+      <div className="grid gap-5">
         <div className="grid content-start gap-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid content-start gap-1.5">
@@ -1757,7 +1766,7 @@ function AutomationForm({
           </Disclosure>
         </div>
 
-        <aside className="grid min-w-0 content-start gap-3 md:border-l md:pl-5">
+        <aside className="grid min-w-0 content-start gap-3 border-t pt-4">
           <p className="text-sm font-medium">Before it&apos;s saved</p>
           {!check && !checking ? <p className="text-xs text-muted-foreground">{project ? "Fill in a name and how often it runs; Hive checks it as you type." : "Pick a project first."}</p> : checking && !check ? <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2Icon className="size-3.5 animate-spin" aria-hidden /> Checking…</p> : null}
           {problems.length &&
@@ -1813,13 +1822,12 @@ function AutomationForm({
           </Disclosure>
         </aside>
       </div>
-      {/* The footer stays in sight while the form scrolls under it (the dialog
-          is the scroller), like every other dialog's closing buttons. */}
-      <DialogFooter className="sticky bottom-0 z-10 items-center gap-2 bg-[color-mix(in_oklab,var(--muted)_50%,var(--popover))] sm:justify-between">
+      <DialogFooter className="gap-2 sm:items-center sm:justify-between">
         <Button variant="ghost" onClick={close} disabled={!!busy}>
           Cancel
         </Button>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        {/* On a phone each button is as wide as the card, the main one on top; from 640px they sit in a row. */}
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
           {mode === "new" ? (
             <>
               <Button

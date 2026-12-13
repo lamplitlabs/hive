@@ -170,8 +170,6 @@ function TasksScreen() {
   // one of another project is not open here.
   const [trackerId, setTrackerId] = useOpenItem("tracker");
   const openTracker = useOpenTracker(project, trackerId);
-  // A panel docked beside the page leaves the board about half its width: two columns, not four.
-  const docked = !!openTracker;
   // Older links opened the task here (`?task=`): send them on.
   const stale = sp.get("task");
   useEffect(() => {
@@ -261,10 +259,10 @@ function TasksScreen() {
   const line = q.data ? summary(open, any) : "The work you gave your agents";
   const projectName = project ? projects.find((p) => p.slug === project) : undefined;
   return (
-    // The page's column beside the panel of an open issue tracker. The panel is as tall as the window, so the
-    // row cancels the shell's bottom padding (as on Connections) and the column gives it back.
+    // The page's column, and the panel of an open issue tracker. The panel takes the side column (ui/panel.tsx):
+    // the shell moves the page over for it and keeps its padding, so the column asks for no room of its own.
     <div className="flex min-w-0 items-start gap-0 lg:-mb-14">
-      <div className={cn("min-w-0 flex-1 lg:pb-14", docked && "lg:pr-6")}>
+      <div className="min-w-0 flex-1 lg:pb-14">
       <PageHeader
         title="Tasks"
         subtitle={line}
@@ -364,7 +362,9 @@ function TasksScreen() {
           <FinishedTail finished={finished} what={status === "all" ? closedWord(counts) : undefined} />
         </div>
       ) : (
-        <div className={cn("grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2", docked ? "2xl:grid-cols-4" : "xl:grid-cols-4")} aria-label="Task board">
+        // `xl:` asks for a window wide enough for the board and the side column (globals.css): beside an open
+        // tracker or form the board shows two columns, not four.
+        <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Task board">
           {TASK_COLUMNS_ORDER.map((c) => (
             <BoardColumn key={c} column={c} tasks={board[c]} showProject={!project} onOpen={openTask} {...(c === "done" ? done : {})} />
           ))}

@@ -11,7 +11,7 @@ import {
   type FailedJob, type FailedJobsPage, type JobRepairResponse, type JobRepairResult,
 } from "@/lib/job-repair";
 import { useApi } from "@/lib/use-api";
-import { ConfirmDialog } from "./confirm";
+import { Confirm } from "./confirm";
 import { ItemCard, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "./item-card";
 import { Disclosure, EmptyState, ErrorNotice, Notice, Panel, SkeletonRows, Stack, Toolbar } from "./panel";
 import { Mono, ProjectLink, ToneBadge, When } from "./who";
@@ -141,6 +141,21 @@ function FailedJobsContent({ project, projectFilter, folded }: { project: string
             <RotateCcwIcon /> {selectedJobs.length ? "Retry " + plural(selectedJobs.length, "job") : "Retry selected"}
           </Button>
         </Toolbar>
+        {/* Asked right under the button, at the top of a list that can be thousands of rows long. */}
+        <Confirm
+          open={!!pending}
+          onOpenChange={(open) => { if (!open) setPending(null); }}
+          title={"Retry " + plural(pending?.length ?? 0, "job") + "?"}
+          description="Hive checks each one again first. A job that failed because of its work gets one corrected copy that carries what went wrong; a temporary failure simply runs again. Some may be skipped, for example when work is stopped, a job is waiting before its next retry, or another job already carries the work. Nothing is deleted and no limits are raised."
+          action="Retry"
+          success="Sent. See what happened to each job below."
+          onConfirm={repair}
+          invalidates={(path) => /^(jobs\/failed|runner|tasks|org|events)/.test(path)}
+        >
+          <ul className="max-h-48 space-y-1.5 overflow-auto text-sm">
+            {pending?.map((job) => <li key={job.id} title={job.id}>{job.title} <span className="text-muted-foreground">({job.project})</span></li>)}
+          </ul>
+        </Confirm>
         {view.error ? <ErrorNotice error={view.error} what="failed jobs" onRetry={() => void refresh()} /> : null}
         {writeError ? <ErrorNotice>The retry didn&apos;t go through: {writeError} Refresh before trying again; anything that already went through is kept.</ErrorNotice> : null}
         {refreshing || submitting ? <p role="status" className="text-sm text-muted-foreground">{submitting ? "Sending the retry…" : "Checking which jobs can be retried…"}</p> : null}
@@ -199,20 +214,6 @@ function FailedJobsContent({ project, projectFilter, folded }: { project: string
           </div>
         </div>
       </Stack>
-      <ConfirmDialog
-        open={!!pending}
-        onOpenChange={(open) => { if (!open) setPending(null); }}
-        title={"Retry " + plural(pending?.length ?? 0, "job") + "?"}
-        description="Hive checks each one again first. A job that failed because of its work gets one corrected copy that carries what went wrong; a temporary failure simply runs again. Some may be skipped, for example when work is stopped, a job is waiting before its next retry, or another job already carries the work. Nothing is deleted and no limits are raised."
-        action="Retry"
-        success="Sent. See what happened to each job below."
-        onConfirm={repair}
-        invalidates={(path) => /^(jobs\/failed|runner|tasks|org|events)/.test(path)}
-      >
-        <ul className="max-h-48 space-y-1.5 overflow-auto text-sm">
-          {pending?.map((job) => <li key={job.id} title={job.id}>{job.title} <span className="text-muted-foreground">({job.project})</span></li>)}
-        </ul>
-      </ConfirmDialog>
     </Panel>
   );
 }

@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { When } from "@/components/hive/who";
 import {
   chatArtifactHref,
@@ -130,6 +130,40 @@ export function WorkFileRows({
   const { busy, open } = useFileOpener(id);
   const [asking, setAsking] = useState<WorkFile | null>(null);
   const words = asking ? putBackWords(asking) : null;
+  // Asked under the file's own row, not under the whole list.
+  const question = (
+    <Confirm
+      open={!!asking}
+      onOpenChange={(o) => {
+        if (!o) setAsking(null);
+      }}
+      title={words?.title ?? ""}
+      description={words?.description}
+      action="Put back"
+      destructive={asking?.state !== "removed"}
+      dismiss="Keep it as it is"
+      onConfirm={async () => {
+        if (!asking) return;
+        const r = await writes.chatRestore(id, asking.path);
+        onRestored?.(r.files);
+      }}
+      success={words?.done ?? "Put back."}
+      invalidates={(p) => p.startsWith("chat") || p.startsWith("work/files")}
+    >
+      {asking ? (
+        <p className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
+          {canOpen(asking) ? (
+            <a className="text-link underline-offset-4 hover:underline" {...checked(chatFileHref(id, asking.path), splitPath(asking.path).name)}>
+              Download the file as it is now
+            </a>
+          ) : null}
+          <a className="text-link underline-offset-4 hover:underline" {...checked(chatFileHref(id, asking.path, true), "original-" + splitPath(asking.path).name)}>
+            Download the original
+          </a>
+        </p>
+      ) : null}
+    </Confirm>
+  );
   return (
     <>
       <ul className="grid min-w-0 divide-y divide-border" role="list" aria-label="Files made or changed">
@@ -185,41 +219,11 @@ export function WorkFileRows({
                   </Button>
                 ) : null}
               </span>
+              {asking?.path === f.path ? question : null}
             </li>
           );
         })}
       </ul>
-      <ConfirmDialog
-        open={!!asking}
-        onOpenChange={(o) => {
-          if (!o) setAsking(null);
-        }}
-        title={words?.title ?? ""}
-        description={words?.description}
-        action="Put back"
-        destructive={asking?.state !== "removed"}
-        dismiss="Keep it as it is"
-        onConfirm={async () => {
-          if (!asking) return;
-          const r = await writes.chatRestore(id, asking.path);
-          onRestored?.(r.files);
-        }}
-        success={words?.done ?? "Put back."}
-        invalidates={(p) => p.startsWith("chat") || p.startsWith("work/files")}
-      >
-        {asking ? (
-          <p className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
-            {canOpen(asking) ? (
-              <a className="text-link underline-offset-4 hover:underline" {...checked(chatFileHref(id, asking.path), splitPath(asking.path).name)}>
-                Download the file as it is now
-              </a>
-            ) : null}
-            <a className="text-link underline-offset-4 hover:underline" {...checked(chatFileHref(id, asking.path, true), "original-" + splitPath(asking.path).name)}>
-              Download the original
-            </a>
-          </p>
-        ) : null}
-      </ConfirmDialog>
     </>
   );
 }
