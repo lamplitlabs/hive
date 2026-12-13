@@ -3991,12 +3991,7 @@ pub(crate) fn run_job(
             } else {
                 sg.thread.clone()
             };
-            let (card, sum, ok) = crate::brief::card_body(sg.card.clone());
-            let (card, sum) = if ok {
-                (card, sum)
-            } else {
-                (sg.card.clone(), sg.card.clone())
-            };
+            let (card, sum) = suggestion_card_and_summary(&sg.card);
             let (post_project, origin_project, body) = if shared {
                 (
                     hive_store::COMMONS_SLUG.to_string(),
@@ -4253,6 +4248,20 @@ pub(crate) fn watch_run_harness_cancel_every(
         }
         let _ = handle.join();
     })
+}
+
+/// The body text and the board summary of a `SUGGESTION:` line: a card's
+/// fields and its summary ([`crate::brief::card_body`]), else the plain line
+/// itself with its summary clipped to the board's limit like a card's. An
+/// unclipped one-liner over 240 characters was refused by the board, and the
+/// suggestion was lost ("summary is 267 chars; limit 240").
+pub(crate) fn suggestion_card_and_summary(line: &str) -> (String, String) {
+    let (card, sum, ok) = crate::brief::card_body(line.to_string());
+    if ok {
+        (card, sum)
+    } else {
+        (line.to_string(), crate::brief::clip_summary(line))
+    }
 }
 
 /// Warning text written to stderr and the run log when a job's result (or
@@ -5513,6 +5522,51 @@ mod tests {
         assert!(
             post.str("body").contains(&first),
             "the body keeps the full first line"
+        );
+    }
+
+    /// A plain `SUGGESTION:` line (no card fields) over the board's summary
+    /// limit posts with a clipped summary and the whole line in the body; it
+    /// was refused as "summary is 267 chars; limit 240" and lost.
+    #[test]
+    fn plain_suggestion_line_over_the_limit_posts_clipped() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_repo(&s);
+        join(&s, "aurora");
+        let agent = s.agent("aurora").expect("agent").map(Box::new);
+        let line = "re-vote or re-plan card harbor-213-2 with `check:grep -c 'let _ = self.store.clear_harness_cancel' crates/hive-harness/src/conversation.rs`, so the count falls from 2 to 0 and the hypothesis is measured instead of tied. Signal: crates/hive-harness/src/conversation.rs";
+        assert!(line.chars().count() > hive_board::MAX_SUMMARY_CHARS);
+        let (card, sum) = super::suggestion_card_and_summary(line);
+        assert_eq!(card, line, "the body keeps the whole line");
+        assert!(sum.ends_with("..."), "{sum}");
+        assert!(
+            sum.chars().count() <= hive_board::MAX_SUMMARY_CHARS,
+            "{sum}"
+        );
+        let post = crate::board::create_post(
+            &s,
+            TEST_NOW.into(),
+            crate::board::PostOpts {
+                kind: "suggestion".into(),
+                project: "proj".into(),
+                area: "evolution".into(),
+                thread: "job-7".into(),
+                summary: sum.clone(),
+                body: format!("One-variable improvement.\n\n{card}\n"),
+                agent,
+                session: "run-7".into(),
+                ..Default::default()
+            },
+        )
+        .expect("the clipped summary passes the board's limit");
+        assert_eq!(post.str("summary"), sum);
+        assert!(post.str("body").contains(line));
+        let short = "Cache the build step between runs";
+        assert_eq!(
+            super::suggestion_card_and_summary(short),
+            (short.to_string(), short.to_string()),
+            "a short line is its own summary"
         );
     }
 
