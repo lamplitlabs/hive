@@ -476,6 +476,7 @@ mod tests {
                     "updated_at": "2026-11-02T09:00:00Z",
                     "current_rev": 1,
                     "brief": "What two needs",
+                    "origin": "",
                     "jobs_total": 0,
                     "jobs_queued": 0,
                     "jobs_blocked": 0,

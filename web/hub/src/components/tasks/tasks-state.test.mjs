@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closedWord, columnOf, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, newestFirst, priorityIcon, reviewLine, ringDash, shownLine, stepsLine, wantsNewTask } from "./tasks-state.ts";
+import { closedWord, columnOf, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, newestFirst, priorityIcon, reviewLine, ringDash, SESSION_WORD, sessionLine, sessionOf, shownLine, stepsLine, taskHref, wantsNewTask, workedOn } from "./tasks-state.ts";
+import { hrefs } from "../../lib/nav.ts";
 
 test("every task status lands in one of the four board columns", () => {
   assert.equal(columnOf({ status: "open" }), "planned");
@@ -171,4 +172,51 @@ test("a list that is not whole says how much of it shows", () => {
   assert.equal(closedWord({ done: 3, cancelled: 2 }), "finished and cancelled tasks");
   assert.equal(closedWord({ done: 3, cancelled: 0 }), "finished tasks");
   assert.equal(closedWord(undefined), "finished tasks");
+});
+
+test("sessionOf names the session a task is the own work of, and no other origin", () => {
+  assert.equal(sessionOf({ origin: "session:chat-20261018T100200-b9c0de" }), "chat-20261018T100200-b9c0de");
+  // Filed by the owner, by a session's agent for the fleet, by a job, from a suggestion, by an issue tracker.
+  for (const origin of ["", "chat:chat-20261018T100200-b9c0de", "job:job-20261126T134608Z-abc123", "suggestion:SUG-007", "tracker:TRK-001:SHOP-51"]) assert.equal(sessionOf({ origin }), null, origin);
+  // An older hub sends no origin; a bare prefix names nothing.
+  assert.equal(sessionOf({}), null);
+  assert.equal(sessionOf({ origin: null }), null);
+  assert.equal(sessionOf(null), null);
+  assert.equal(sessionOf(undefined), null);
+  assert.equal(sessionOf({ origin: "session:" }), null);
+  assert.equal(sessionOf({ origin: "session: " }), null);
+  assert.equal(sessionOf({ origin: "a session:chat-1" }), null);
+});
+
+test("taskHref opens a session's task as its session and any other task as its page", () => {
+  const filed = { id: "TASK-002", origin: "" };
+  const own = { id: "TASK-015", origin: "session:chat-20261018T100200-b9c0de" };
+  assert.equal(taskHref(filed), "/chat/?task=TASK-002");
+  assert.equal(taskHref(own), "/chat/?id=chat-20261018T100200-b9c0de");
+  // The same addresses lib/nav gives: a task's page and a session.
+  for (const t of [filed, { id: "TASK-003" }, { id: "TASK 7&x", origin: "chat:c-1" }]) assert.equal(taskHref(t), hrefs.task(t.id));
+  for (const id of ["chat-20261018T100200-b9c0de", "c 1&x=y"]) assert.equal(taskHref({ id: "TASK-1", origin: "session:" + id }), hrefs.conversations(id));
+});
+
+test("sessionLine says what a session's task does now, and never names a lead", () => {
+  assert.deepEqual(sessionLine("running"), { text: "Working now", tone: "working" });
+  assert.deepEqual(sessionLine("idle"), { text: "Open. Write in the session to go on.", tone: "open" });
+  assert.deepEqual(sessionLine("ended"), sessionLine("idle"));
+  assert.deepEqual(sessionLine("waiting"), { text: "The session asked you something. Answer it in the session.", tone: "asks" });
+  // Finished, put away, removed (the hub sends ""), or a word this console has not met: nothing more to say.
+  for (const status of ["closed", "archived", "", undefined, null, "weird"]) assert.deepEqual(sessionLine(status), { text: "", tone: "none" }, String(status));
+  for (const status of ["running", "idle", "ended", "waiting", "closed", "archived"]) assert.doesNotMatch(sessionLine(status).text, /lead/i, status);
+  assert.equal(SESSION_WORD, "Session");
+});
+
+test("workedOn: an agent at a step, or a session's task whose session is at work", () => {
+  assert.equal(workedOn({ working: [{ job: "job-1" }] }), true);
+  assert.equal(workedOn({ working: [] }), false);
+  assert.equal(workedOn({}), false);
+  const own = (status) => ({ origin: "session:chat-1", working: [], session: { id: "chat-1", status } });
+  assert.equal(workedOn(own("running")), true);
+  for (const status of ["idle", "waiting", "ended", "closed", "archived", ""]) assert.equal(workedOn(own(status)), false, status);
+  // Only a session's own task reads its session; one without the field (an older hub) is not at work.
+  assert.equal(workedOn({ origin: "chat:chat-1", session: { status: "running" } }), false);
+  assert.equal(workedOn({ origin: "session:chat-1" }), false);
 });

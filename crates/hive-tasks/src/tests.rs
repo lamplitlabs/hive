@@ -7937,3 +7937,119 @@ fn a_branch_push_is_held_while_its_newest_delivery_event_is_a_hold_for_that_head
     );
     assert!(!held(sha));
 }
+
+/// A session of the demo project with the owner's first message stored:
+/// the store files its task (`hive_store::Store::session_task_sync`).
+fn session_with_task(s: &hive_store::Store, id: &str, title: &str) -> Task {
+    s.chat_create(&hive_store::Conversation {
+        id: id.into(),
+        title: title.into(),
+        project: "demo".into(),
+        status: "idle".into(),
+        created_by: "human".into(),
+        ..hive_store::Conversation::default()
+    })
+    .unwrap();
+    s.chat_add_message(
+        id,
+        "user",
+        "the owner's first words",
+        &serde_json::Value::Null,
+    )
+    .unwrap();
+    let task = s.chat_get(id).unwrap().unwrap().task_id;
+    get(s, &task).unwrap().0
+}
+
+#[test]
+fn a_sessions_task_is_the_sessions_and_nobody_elses_to_move() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    let t = session_with_task(&s, "chat-1", "Fix the footer");
+    assert_eq!(
+        (
+            t.status.as_str(),
+            t.origin.as_str(),
+            t.lead.as_str(),
+            t.job_id.as_str()
+        ),
+        ("in_progress", "session:chat-1", "", "")
+    );
+    assert_eq!(t.brief, "the owner's first words");
+    assert_eq!(session_task(&t), Some("chat-1"));
+    assert_eq!(
+        session_task(&new(&s, "demo", "By hand", "", 0, "human").unwrap()),
+        None
+    );
+    assert!(jobs(&s, &t.id).unwrap().is_empty());
+
+    // Every write the board offers on a task is refused with where to go.
+    let refused = |e: anyhow::Error| {
+        let text = e.to_string();
+        assert!(text.contains("is the work of session chat-1"), "{text}");
+        assert!(text.contains("hive session wake --id chat-1"), "{text}");
+    };
+    refused(amend(&s, &t.id, "Another title", "", "", "human").unwrap_err());
+    refused(cancel(&s, &t.id, "no longer needed", "human").unwrap_err());
+    refused(set_status(&s, &t.id, "done", "human").unwrap_err());
+    refused(set_status(&s, &t.id, "cancelled", "human").unwrap_err());
+    refused(set_status(&s, &t.id, "review", "demo-lead").unwrap_err());
+    refused(reopen(&s, &t.id, "no job", "daemon").unwrap_err());
+    refused(set_lead(&s, &t.id, "demo-lead", "", "daemon").unwrap_err());
+    refused(send_message(&s, "demo", &t.id, "human", "and the header").unwrap_err());
+    refused(send_message(&s, "", &t.id, "demo-lead", "shall I?").unwrap_err());
+    let after = get(&s, &t.id).unwrap().0;
+    assert_eq!(after, t, "nothing moved");
+    assert!(events(&s, "message.sent").is_empty());
+    assert!(events(&s, "task.amended").is_empty());
+
+    // The session moves it, and the events name the session, not the owner:
+    // an owner's task event makes the daemon plan at once.
+    s.chat_set_status("chat-1", "waiting", "a question waits")
+        .unwrap();
+    assert_eq!(get(&s, &t.id).unwrap().0.status, "review");
+    s.chat_set_status("chat-1", "closed", "finished").unwrap();
+    assert_eq!(get(&s, &t.id).unwrap().0.status, "done");
+    let own: Vec<hive_bus::Event> = events(&s, "task.status")
+        .into_iter()
+        .chain(events(&s, "task.created"))
+        .filter(|e| e.subject == t.id)
+        .collect();
+    assert_eq!(own.len(), 3, "created, asked, finished: {own:?}");
+    for e in &own {
+        assert_eq!(e.actor, "chat-1", "{e:?}");
+    }
+}
+
+#[test]
+fn a_sessions_task_is_no_twin_of_a_filed_one_and_fills_no_agents_cap() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    // Sessions an agent started (`hive session start`): their tasks carry
+    // its name, and are still not tasks it filed.
+    for n in 0..AGENT_OPEN_CAP {
+        s.chat_create(&hive_store::Conversation {
+            id: format!("chat-{n}"),
+            title: format!("Session {n}"),
+            project: "demo".into(),
+            status: "idle".into(),
+            created_by: "busy".into(),
+            ..hive_store::Conversation::default()
+        })
+        .unwrap();
+        s.chat_add_message(&format!("chat-{n}"), "user", "go", &serde_json::Value::Null)
+            .unwrap();
+    }
+    assert_eq!(
+        list(&s, "demo", "in_progress").unwrap().len(),
+        AGENT_OPEN_CAP as usize
+    );
+    let job = Origin::Job("job-1".into());
+    // The same title as an open session's task, and a full cap of them.
+    let filed = file(&s, "demo", "Session 3", "why", 0, "busy", &job).unwrap();
+    assert_eq!(filed.status, "open");
+    assert!(suggestions::suggest(&s, "demo", "Session 4", "why", 0, "busy").is_ok());
+    // Two filed tasks of one title are still twins.
+    let err = file(&s, "demo", "session 3", "why", 0, "other", &job).unwrap_err();
+    assert!(err.to_string().contains("Already a task"), "{err}");
+}

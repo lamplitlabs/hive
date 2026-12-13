@@ -138,7 +138,9 @@ const OWNER_ASKS_SQL: &str = "SELECT substr(date, 1, 10), COUNT(*) FROM posts \
     WHERE date >= ?1 AND json_valid(extra) AND json_extract(extra, '$.for_owner') = 1 \
     AND (?2 = '' OR project = ?2) GROUP BY 1";
 
-const TASKS_DONE_SQL: &str = "SELECT substr(at, 1, 10), COUNT(*) FROM events \
+// Tasks, not events: a session's task that was finished, taken up again and
+// finished once more the same day is one task done that day.
+const TASKS_DONE_SQL: &str = "SELECT substr(at, 1, 10), COUNT(DISTINCT subject) FROM events \
     WHERE action = 'task.status' AND at >= ?1 \
     AND json_valid(detail) AND json_extract(detail, '$.to') = 'done' \
     AND (?2 = '' OR json_extract(detail, '$.project') = ?2) GROUP BY 1";
@@ -885,18 +887,37 @@ mod tests {
             "land.landed",
             r#"{"project":"other","sha":"def"}"#,
         );
-        event(
+        // Tasks done are counted as tasks, so each event names its own.
+        event_on(
             s,
             "2026-09-06T05:00:00Z",
             "task.status",
+            "TASK-001",
             r#"{"project":"demo","from":"review","to":"done"}"#,
         );
-        event(
+        event_on(
             s,
             "2026-09-06T05:00:00Z",
             "task.status",
+            "TASK-002",
             r#"{"project":"other","from":"review","to":"done"}"#,
         );
+        // A session's task finished, taken up again and finished once more
+        // the same day is one task done that day, not two.
+        for (at, from, to) in [
+            ("2026-09-06T06:00:00Z", "done", "in_progress"),
+            ("2026-09-06T07:00:00Z", "in_progress", "done"),
+        ] {
+            event_on(
+                s,
+                at,
+                "task.status",
+                "TASK-002",
+                &format!(
+                    r#"{{"project":"other","from":"{from}","to":"{to}","origin":"session:chat-1"}}"#
+                ),
+            );
+        }
 
         let (status, body, raw) = get(s, "/api/v1/kpis?days=1&project=demo");
         assert_eq!(status, 200, "{raw}");

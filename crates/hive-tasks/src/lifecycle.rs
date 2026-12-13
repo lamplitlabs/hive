@@ -454,6 +454,14 @@ pub fn derive_lifecycle(
         )
     } else if task.status == "done" {
         (Phase::Done, WaitsOn::Nobody, "closed".to_string())
+    } else if let Some(session) = crate::tasks::session_task(task) {
+        // A session's own task has no lead and no job: the session is the
+        // work, whatever its agent is doing this minute.
+        (
+            Phase::Build,
+            WaitsOn::Agent,
+            format!("session {session} works on it"),
+        )
     } else if !active.is_empty() {
         let building: Vec<&LifecycleJob> = active
             .iter()
@@ -596,7 +604,11 @@ pub fn derive_lifecycle(
         // The phase stays where the work is (a step still at work is
         // Build); the note says what the owner is asked.
         if task.status == "review" {
-            note = "the lead asked the owner".to_string();
+            note = if crate::tasks::session_task(task).is_some() {
+                "the session asked the owner".to_string()
+            } else {
+                "the lead asked the owner".to_string()
+            };
         } else if pr_now != HELD_FOR_OWNER
             && let Some(p) = pr.as_ref()
         {
@@ -1164,6 +1176,33 @@ mod tests {
         // Intake left the task itself behind.
         assert_eq!(step(&l, Phase::Intake).left[0].id, "TASK-007");
         assert!(!l.rework);
+    }
+
+    /// A session's own task (`session:<id>`): no lead, no job. The session
+    /// is the work, so the board never says a lead plans it.
+    #[test]
+    fn a_sessions_task_is_at_work_in_its_session_and_asks_as_the_session() {
+        let of = |status: &str| crate::Task {
+            origin: "session:chat-1".into(),
+            ..task(status)
+        };
+        let l = derive_lifecycle(&of("in_progress"), &[], &[]);
+        assert_eq!((l.phase, l.waits_on), (Phase::Build, WaitsOn::Agent));
+        assert_eq!(l.note, "session chat-1 works on it");
+        let l = derive_lifecycle(&of("review"), &[], &[]);
+        assert_eq!((l.phase, l.waits_on), (Phase::Build, WaitsOn::Owner));
+        assert_eq!(l.note, "the session asked the owner");
+        let l = derive_lifecycle(&of("done"), &[], &[]);
+        assert_eq!((l.phase, l.waits_on), (Phase::Done, WaitsOn::Nobody));
+        let l = derive_lifecycle(&of("cancelled"), &[], &[]);
+        assert_eq!((l.phase, l.waits_on), (Phase::Cancelled, WaitsOn::Nobody));
+        // The same statuses on a task somebody filed still name the lead.
+        let l = derive_lifecycle(&task("in_progress"), &[], &[]);
+        assert_eq!((l.phase, l.waits_on), (Phase::Shape, WaitsOn::Lead));
+        assert_eq!(
+            derive_lifecycle(&task("review"), &[], &[]).note,
+            "the lead asked the owner"
+        );
     }
 
     #[test]

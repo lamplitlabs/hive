@@ -131,6 +131,8 @@ export function markView(m: LifecycleMark, i = 0): MarkView {
     case "origin": {
       const [from, ...rest] = m.id.split(":");
       const id = rest.join(":");
+      // "session:<id>": the task is that session's own work, not something filed from it.
+      if (from === "session") return { ...base, text: "a session's own work", mono: false, link: id ? { to: "chat", id } : null };
       const word = from === "chat" ? "a conversation" : from === "job" ? "job " + shortJob(id) : from === "suggestion" ? id || "a suggestion" : m.id;
       return { ...base, text: "from " + word, mono: false, link: from === "chat" && id ? { to: "chat", id } : null };
     }
@@ -235,7 +237,20 @@ export interface StepView {
   proof: ProofView | null;
 }
 
+// The session a lifecycle's task is the own work of (its origin mark says
+// "session:<id>"), or "".
+export function lifecycleSession(l: Pick<TaskLifecycle, "steps">): string {
+  for (const s of l.steps) for (const m of s.left) if (m.kind === "origin" && m.id.startsWith("session:")) return m.id.slice("session:".length);
+  return "";
+}
+
 export function stepViews(l: TaskLifecycle): StepView[] {
+  // A session's task opens its session: so does the mark that names the task.
+  const session = lifecycleSession(l);
+  const view = (m: LifecycleMark, i: number): MarkView => {
+    const v = markView(m, i);
+    return session && m.kind === "task" && m.id === l.task ? { ...v, link: { to: "chat", id: session } } : v;
+  };
   return l.steps.map((s: LifecycleStep) => ({
     phase: s.phase,
     label: phaseLabel(s.phase, l.phases),
@@ -243,7 +258,7 @@ export function stepViews(l: TaskLifecycle): StepView[] {
     stateWord: STEP_STATE_WORD[s.state] ?? s.state,
     at: s.at ?? "",
     gate: s.gate,
-    marks: s.left.map(markView),
+    marks: s.left.map(view),
     empty: s.left.length ? "" : s.state === "skipped" ? "Passed over." : s.state === "ahead" ? "Nothing yet." : "Nothing recorded.",
     proof: s.phase === "review" ? proofView(l) : null,
   }));

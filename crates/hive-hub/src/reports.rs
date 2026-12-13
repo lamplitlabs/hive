@@ -203,7 +203,10 @@ pub fn work_reports(
     let limit = limit.clamp(1, REPORTS_MAX_LIMIT);
     let conn = store.conn()?;
     let total: i64 = conn.query_row(
-        "SELECT count(*) FROM tasks WHERE status = 'done' AND (?1 = '' OR project = ?1)",
+        &format!(
+            "SELECT count(*) FROM tasks WHERE status = 'done' AND (?1 = '' OR project = ?1) AND {}",
+            hive_store::not_session_task("origin")
+        ),
         [project],
         |r| r.get(0),
     )?;
@@ -243,13 +246,17 @@ fn done_tasks(
     before_at: &str,
     before_id: &str,
 ) -> anyhow::Result<Vec<(TaskReport, String)>> {
-    let mut stmt = conn.prepare(
+    // A session's own task is left out: it has no jobs, so its report
+    // would be an empty card. What a session did is on the session's own
+    // work report (hive-runner work_report.rs), beside the session.
+    let mut stmt = conn.prepare(&format!(
         "SELECT t.id, t.project, t.title, rv.brief, t.priority, t.created_by, t.created_at, t.updated_at, t.job_id
          FROM tasks t LEFT JOIN task_revisions rv ON rv.task_id = t.id AND rv.rev = t.current_rev
-         WHERE t.status = 'done' AND (?1 = '' OR t.project = ?1)
+         WHERE t.status = 'done' AND (?1 = '' OR t.project = ?1) AND {}
            AND (?3 = '' OR t.updated_at < ?3 OR (t.updated_at = ?3 AND t.id < ?4))
          ORDER BY t.updated_at DESC, t.id DESC LIMIT ?2",
-    )?;
+        hive_store::not_session_task("t.origin")
+    ))?;
     let rows = stmt.query_map(params![project, limit, before_at, before_id], |r| {
         Ok((
             TaskReport {
@@ -779,6 +786,22 @@ mod tests {
             want.push((at.to_string(), t.id));
         }
         let open = hive_tasks::new(&s, "one", "open", "brief", 0, "human").unwrap();
+        // A finished session's own task is done and still no report: it has
+        // no jobs, and the session keeps its own page.
+        s.chat_create(&hive_store::Conversation {
+            id: "chat-1".into(),
+            title: "A session".into(),
+            project: "one".into(),
+            status: "idle".into(),
+            created_by: "human".into(),
+            ..hive_store::Conversation::default()
+        })
+        .unwrap();
+        s.chat_add_message("chat-1", "user", "do it", &Value::Null)
+            .unwrap();
+        s.chat_set_status("chat-1", "closed", "finished").unwrap();
+        let sessions = s.chat_get("chat-1").unwrap().unwrap().task_id;
+        assert_eq!(hive_tasks::get(&s, &sessions).unwrap().0.status, "done");
         want.sort_by(|a, b| b.cmp(a));
         let want: Vec<String> = want.into_iter().map(|(_, id)| id).collect();
 
@@ -818,6 +841,7 @@ mod tests {
         }
         assert_eq!(seen, want, "newest first, every done task once");
         assert!(!seen.contains(&open.id), "an open task is no report");
+        assert!(!seen.contains(&sessions), "nor is a session's own task");
 
         // A page that ends exactly on the last task says there is no more.
         let (_, body) = http::additions_request(
