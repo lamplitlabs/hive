@@ -5,14 +5,18 @@ import { cn } from "@/lib/utils"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
-import { PanelClose, PanelDepth, PanelSlot, panelFrame, panelTop, useFocusReturn } from "@/components/ui/panel"
+import { DockRoom, PanelClose, PanelDepth, PanelSlot, dockFrame, inQuestion, panelFrame, panelTop, useDesktop, useFocusReturn } from "@/components/ui/panel"
+import type { DockSize } from "@/lib/dock"
 import { XIcon } from "lucide-react"
 
-// A sheet is the reading panel: a task, a record, a thread. It is not modal -
-// the page behind stays readable and clickable - and a click on the page
-// closes it, as does Escape or the X. A menu sheet (the phone's More) is the
-// exception: `modal` on the Sheet and `dim` on its content shade the page so
-// what sits behind the sheet's edge doesn't read as part of it.
+// A sheet is the reading panel: a report, a record, an answer. From the right
+// it takes the side column (ui/panel.tsx): from 1024px up it docks at the
+// window's right edge and the page moves over, so it lies on nothing and
+// stays open while you click around the page; Escape or the X closes it.
+// Below that it lies over the page's right part, and a click on the page
+// closes it too. A menu sheet (the phone's More) is the exception: `modal`
+// on the Sheet and `dim` on its content shade the page so what sits behind
+// the sheet's edge doesn't read as part of it.
 function Sheet({
   modal = false,
   onOpenChange,
@@ -50,17 +54,24 @@ function SheetContent({
   side = "right",
   showCloseButton = true,
   dim = false,
+  size = "reading",
   onOpenAutoFocus,
   onCloseAutoFocus,
   onFocusCapture,
+  onInteractOutside,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
   /** Dim the page behind (a menu over the page, like the phone's More sheet). Needs a modal Sheet. */
   dim?: boolean
+  /** A right sheet's width as the side column: 480px (detail), 560px (run) or 640px (reading). */
+  size?: DockSize
 }) {
   const depth = React.useContext(PanelDepth)
+  const desktop = useDesktop()
+  const column = side === "right"
   // A sheet is for reading: it takes focus itself, keyboard users tab on from there.
   const focus = useFocusReturn(onOpenAutoFocus, onCloseAutoFocus, true)
   return (
@@ -82,15 +93,27 @@ function SheetContent({
             focus.onFocusCapture(e)
             onFocusCapture?.(e)
           }}
+          onInteractOutside={(e) => {
+            onInteractOutside?.(e)
+            // Docked, it covers nothing: a click on the page is a click on the page.
+            if (column && desktop) e.preventDefault()
+          }}
+          onEscapeKeyDown={(e) => {
+            onEscapeKeyDown?.(e)
+            // A question asked inside the sheet takes Escape itself.
+            if (inQuestion(e.target)) e.preventDefault()
+          }}
           className={cn(
             panelFrame,
-            "flex flex-col gap-4 data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:rounded-t-xl data-[side=bottom]:border-t data-[side=left]:bottom-0 data-[side=left]:left-0 data-[side=left]:w-3/4 data-[side=left]:rounded-r-xl data-[side=left]:border-r data-[side=right]:bottom-0 data-[side=right]:right-0 data-[side=right]:w-3/4 data-[side=right]:rounded-l-xl data-[side=right]:border-l data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:rounded-b-xl data-[side=top]:border-b data-[side=left]:sm:max-w-sm data-[side=right]:sm:max-w-sm",
-            (side === "left" || side === "right") && panelTop,
+            "flex flex-col gap-4 data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:rounded-t-xl data-[side=bottom]:border-t data-[side=left]:bottom-0 data-[side=left]:left-0 data-[side=left]:w-3/4 data-[side=left]:rounded-r-xl data-[side=left]:border-r data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:rounded-b-xl data-[side=top]:border-b data-[side=left]:sm:max-w-sm",
+            side === "left" && panelTop,
+            column && cn("max-lg:top-[calc(3.5rem+1px+env(safe-area-inset-top))] right-0 bottom-0 w-full rounded-l-xl border-l", SHEET_WIDTH[size], dockFrame),
             className
           )}
           {...props}
         >
           <PanelSlot nested={depth > 0} />
+          {column ? <DockRoom size={size} /> : null}
           {children}
           {showCloseButton && (
             <SheetPrimitive.Close data-slot="sheet-close" asChild>
@@ -109,6 +132,13 @@ function SheetContent({
       </PanelDepth.Provider>
     </SheetPortal>
   )
+}
+
+// A right sheet's width below 1024px, where it lies over the page.
+const SHEET_WIDTH: Record<DockSize, string> = {
+  detail: "sm:max-w-lg",
+  run: "sm:max-w-xl",
+  reading: "sm:max-w-2xl",
 }
 
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {

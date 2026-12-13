@@ -1464,8 +1464,8 @@ sits at the foot of the page, and moves to the top while work is paused.
 
 Every setting is saved the same way, on every section of the page,
 **Harness** included: change the field (pick from its list, type, or flip
-its switch), press **Save** beside it (or Enter), and a dialog says what
-changes from what to what before Hive writes it; **Undo** puts the field
+its switch), press **Save** beside it (or Enter), and a question under
+the field says what changes from what to what before Hive writes it; **Undo** puts the field
 back. Nothing saves on its own when you leave a field.
 
 ### Reaching the console from anywhere

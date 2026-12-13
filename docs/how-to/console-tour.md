@@ -46,6 +46,15 @@ The sidebar on the left is the same on every page.
 The top bar has **Ask** (⌘J, or Ctrl-J), the bell for notifications, and
 the list of keyboard shortcuts (press `?`).
 
+Nothing pops up over the page you are reading. A form (**New task**,
+**Add a project**, a setup with steps) opens in a column at the right edge
+of the window and the page moves over for it, so you can still read and
+copy from the page; in a narrower window the sidebar folds to its icons for
+as long as the column is open. A question with a yes or no to it (*Cancel
+this task?*, *Remove this key?*) is asked right where you pressed, in the
+card or the row it is about. Escape closes either. On a phone a form is a
+card under the header.
+
 ## Sessions first
 
 ![Sessions: Welcome back, a box to tell an agent what you need with Start and Options, then Needs you: the seven decisions only you can make, folded behind Review, and the sessions waiting on you: two that asked you, three that need a yes and one with a merge conflict](images/console-sessions.webp)
@@ -81,7 +90,7 @@ under **Needs you** on Sessions, with its **Merge** button.
 ![The Tasks page as a board: three tasks planned, two of them filed from Jira issues, and two in progress, each saying what it waits on, above the columns Asked you and Done](images/console-tasks.webp)
 
 A task is a piece of work you hand over. **New task** opens the form: a
-project, a title and a brief. The project's lead (the agent that owns the
+title, a brief, a project and how urgent it is. The project's lead (the agent that owns the
 project) turns the task into jobs, and other agents run them.
 
 The page shows your tasks as a **Board** or a **List**. The board has a

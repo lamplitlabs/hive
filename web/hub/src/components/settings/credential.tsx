@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { Notice } from "@/components/hive/panel";
 import { Mono, ToneBadge, When } from "@/components/hive/who";
 import { RowHead, SettingRow } from "@/components/settings/setting-row";
@@ -92,7 +92,7 @@ export function CredentialRow({ s, canEdit }: { s: Setting; canEdit: boolean }) 
         ) : null}
       </div>
       {d ? <CredentialPicker open={open} onOpenChange={setOpen} payload={d} /> : null}
-      <ConfirmDialog
+      <Confirm
         open={removing}
         onOpenChange={(o) => {
           if (!o) setAlsoToken(false);
@@ -112,7 +112,7 @@ export function CredentialRow({ s, canEdit }: { s: Setting; canEdit: boolean }) 
             Also forget the 1Password service-account token (kept in {report.token})
           </label>
         ) : null}
-      </ConfirmDialog>
+      </Confirm>
     </div>
   );
 }
@@ -135,7 +135,7 @@ interface Refused {
 export function CredentialPicker({ open, onOpenChange, payload }: { open: boolean; onOpenChange: (o: boolean) => void; payload: CredPayload }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-0 p-0 sm:max-w-xl">
+      <DialogContent size="run">
         <PickerBody payload={payload} close={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
@@ -186,7 +186,7 @@ function PickerBody({ payload, close }: { payload: CredPayload; close: () => voi
 
   return (
     <>
-      <DialogHeader className="border-b px-5 py-4 text-left">
+      <DialogHeader>
         <div className="flex items-center gap-2">
           {step.kind !== "provider" && step.kind !== "done" ? (
             <Tooltip>
@@ -206,7 +206,7 @@ function PickerBody({ payload, close }: { payload: CredPayload; close: () => voi
             : "Tell Hive where the key lives. The key itself is never copied here. Before saving, Hive checks that every project's remote accepts it."}
         </DialogDescription>
       </DialogHeader>
-      <div className="grid gap-4 px-5 py-4">
+      <div className="grid gap-4">
         {step.kind === "provider" ? <ProviderStep payload={{ ...payload, report }} onPick={(p) => setStep(p.id === "op" ? { kind: "op" } : { kind: "fields", provider: p })} onManual={() => setStep({ kind: "manual" })} /> : null}
         {step.kind === "op" ? <OpStep report={report} onReport={setReport} reference={reference} onReference={setReference} /> : null}
         {step.kind === "fields" ? <FieldsStep provider={step.provider} reference={reference} onReference={setReference} /> : null}
@@ -221,7 +221,7 @@ function PickerBody({ payload, close }: { payload: CredPayload; close: () => voi
         {refused ? <RefusedNotice r={refused} /> : null}
       </div>
       {step.kind === "fields" || step.kind === "manual" || (step.kind === "op" && report.token !== "none") ? (
-        <DialogFooter className="sticky bottom-0 flex-col gap-2 border-t bg-background px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <DialogFooter className="flex-col gap-2 sm:items-center sm:justify-between">
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <input type="checkbox" className="size-3.5 accent-primary" checked={probe} onChange={(e) => setProbe(e.target.checked)} />
             Check every remote first
@@ -236,7 +236,7 @@ function PickerBody({ payload, close }: { payload: CredPayload; close: () => voi
           </div>
         </DialogFooter>
       ) : step.kind === "done" ? (
-        <DialogFooter className="border-t px-5 py-3">
+        <DialogFooter>
           <Button size="sm" onClick={close}>
             Done
           </Button>

@@ -420,7 +420,7 @@ export function VoiceSetupDialog({
   const need = chosen ? chosen.size - chosen.have + (status?.runtime && !status.runtime.ready ? status.runtime.size : 0) : 0;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>Dictation</DialogTitle>
           <DialogDescription>

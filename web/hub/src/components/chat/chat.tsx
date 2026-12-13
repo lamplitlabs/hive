@@ -102,7 +102,7 @@ import {
 import {
   mergeSteps,
 } from "@/components/harness/harness";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { AskHere, Confirm, showApiError } from "@/components/hive/confirm";
 import { Markdown } from "@/components/hive/markdown";
 import { HiveMascot } from "@/components/hive/mascots";
 import {
@@ -1334,8 +1334,11 @@ function PrRow({ pr, project }: { pr: PrState; project: string }) {
   const tone: Tone = m ? m.tone : pr.state === "merged" ? "ok" : "neutral";
   const name = "PR #" + pr.number;
   return (
+    // The Merge question is asked on a line of its own under the row, as wide as the card.
+    <div className="border-t bg-muted/20">
+    <AskHere className="px-3 pb-2.5">
     <div
-      className="flex min-w-0 items-center gap-2 border-t bg-muted/20 px-3 py-1.5 text-xs"
+      className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs"
       data-testid="list-pr"
     >
       <GitPullRequestIcon
@@ -1369,7 +1372,7 @@ function PrRow({ pr, project }: { pr: PrState; project: string }) {
           >
             Merge
           </Button>
-          <ConfirmDialog
+          <Confirm
             open={merge}
             onOpenChange={setMerge}
             title={"Merge " + name + " into " + (pr.base || "the default branch") + "?"}
@@ -1396,6 +1399,8 @@ function PrRow({ pr, project }: { pr: PrState; project: string }) {
           />
         </>
       ) : null}
+    </div>
+    </AskHere>
     </div>
   );
 }

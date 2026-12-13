@@ -123,7 +123,7 @@ function NeedsDialog({ open, onOpenChange, slug, current }: { open: boolean; onO
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         {open ? <NeedsBody slug={slug} current={current} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} /> : null}
       </DialogContent>
     </Dialog>

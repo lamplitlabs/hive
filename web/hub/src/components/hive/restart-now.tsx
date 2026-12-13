@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "./confirm";
+import { Confirm } from "./confirm";
 import {
   restartActionLabel,
   restartButtonLabel,
@@ -42,7 +42,7 @@ export function RestartNow({ ask, inflight = 0, size = "sm", variant = "outline"
           Asked {rel(ask.at)}; the runner restarts once its runs finish (or holds them, if asked to go now).
         </span>
       ) : null}
-      <ConfirmDialog
+      <Confirm
         open={open}
         onOpenChange={setOpen}
         title={restartDialogTitle(holdNow)}
@@ -76,7 +76,7 @@ export function RestartNow({ ask, inflight = 0, size = "sm", variant = "outline"
             {restartHoldCheckboxLabel(inflight)}
           </label>
         ) : null}
-      </ConfirmDialog>
+      </Confirm>
     </span>
   );
 }

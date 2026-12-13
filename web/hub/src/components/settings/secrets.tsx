@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { ErrorNotice, Notice } from "@/components/hive/panel";
 import { Mono, When } from "@/components/hive/who";
 import { writes, type SecretEntry, type SecretsPayload } from "@/lib/api";
@@ -48,6 +48,20 @@ export function SecretsSection({ canEdit }: { canEdit: boolean }) {
                   <Trash2Icon aria-hidden /> Remove
                 </Button>
               ) : null}
+              {/* Asked under the secret's own row. */}
+              {removing?.name === s.name ? (
+                <Confirm
+                  open={!!removing}
+                  onOpenChange={(o) => (o ? null : setRemoving(null))}
+                  title={"Remove " + (removing?.name ?? "") + "?"}
+                  description="Jobs that need it start without it until you add it again. The value cannot be brought back."
+                  action="Remove"
+                  destructive
+                  onConfirm={() => writes.removeSecret(removing?.name ?? "")}
+                  success={"Removed " + (removing?.name ?? "")}
+                  invalidates={(p) => p === "secrets" || p.startsWith("events")}
+                />
+              ) : null}
             </li>
           ))}
         </ul>
@@ -65,17 +79,6 @@ export function SecretsSection({ canEdit }: { canEdit: boolean }) {
       ) : (
         <Notice tone="info">Only the owner adds or removes secrets.</Notice>
       )}
-      <ConfirmDialog
-        open={!!removing}
-        onOpenChange={(o) => (o ? null : setRemoving(null))}
-        title={"Remove " + (removing?.name ?? "") + "?"}
-        description="Jobs that need it start without it until you add it again. The value cannot be brought back."
-        action="Remove"
-        destructive
-        onConfirm={() => writes.removeSecret(removing?.name ?? "")}
-        success={"Removed " + (removing?.name ?? "")}
-        invalidates={(p) => p === "secrets" || p.startsWith("events")}
-      />
     </div>
   );
 }

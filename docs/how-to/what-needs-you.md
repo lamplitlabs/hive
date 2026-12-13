@@ -115,8 +115,8 @@ In the console the answers are on the row:
 - A question with more than two answers, such as *which provider pays?*,
   has one button per answer.
 - The recommended answer comes first and carries **Recommended**. Pressing
-  an answer opens a dialog that says what it does; a note for the agents
-  is optional.
+  an answer asks once more, right there in the row, and says what it does;
+  a note for the agents is optional.
 - *Self-improvement stopped. May it carry on?* has **Carry on** and **Keep
   paused**. When the stop followed a failed experiment, either answer lets
   the loop plan again: to keep it stopped,

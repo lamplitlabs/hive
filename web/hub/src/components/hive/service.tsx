@@ -168,7 +168,7 @@ export function ServiceDialog({ open, onOpenChange, payload, action = "install",
   const url = result?.hub_url ?? payload.hub_url;
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent size="run">
         <DialogHeader>
           <DialogTitle>{ACTION_WORD[action]}</DialogTitle>
           <DialogDescription>

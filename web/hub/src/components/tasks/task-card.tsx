@@ -9,7 +9,7 @@ import { Progress } from "@/components/ui/progress";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProjectAvatar } from "@/components/hive/avatar";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { CardGrid, ItemCard, ItemCardActions, ItemCardTitle } from "@/components/hive/item-card";
 import { EmptyState } from "@/components/hive/panel";
 import { Avatar, StatusBadge } from "@/components/hive/who";
@@ -27,7 +27,7 @@ const isClosed = (t: Task) => t.status === "done" || t.status === "cancelled";
 // The cancel confirmation, shared by the card menu and the task sheet.
 export function CancelTaskDialog({ t, open, onOpenChange }: { t: Task; open: boolean; onOpenChange: (o: boolean) => void }) {
   return (
-    <ConfirmDialog
+    <Confirm
       open={open}
       onOpenChange={onOpenChange}
       title="Cancel this task?"

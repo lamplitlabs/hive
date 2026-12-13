@@ -51,7 +51,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProjectAvatar } from "@/components/hive/avatar";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { RanCommand } from "@/components/hive/copy";
 import { DataTable, type Column } from "@/components/hive/data-table";
 import { FilterChip } from "@/components/hive/filter-chip";
@@ -435,7 +435,7 @@ function CancelRunButton({ session, onDone, iconOnly }: { session: HarnessSessio
   return (
     <>
       {button}
-      <ConfirmDialog
+      <Confirm
         open={confirm}
         onOpenChange={setConfirm}
         title={"Cancel this run?"}

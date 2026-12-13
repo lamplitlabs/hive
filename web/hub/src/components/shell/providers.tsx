@@ -7,7 +7,9 @@ import { HeldoutHost } from "@/components/hive/heldout";
 import { useEffect } from "react";
 import { installPasskeySigner } from "@/lib/passkey";
 
-const toastOffset = { bottom: "var(--hive-toast-bottom)" };
+// Notices stand clear of the side column (--dock-w is 0 while it is closed), so one never lies over a form's buttons.
+const toastOffset = { bottom: "var(--hive-toast-bottom)", right: "calc(var(--dock-w, 0px) + 24px)" };
+const toastPhoneOffset = { bottom: "var(--hive-toast-bottom)" };
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
@@ -25,7 +27,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         richColors
         className="toaster group [--hive-toast-bottom:calc(5rem+env(safe-area-inset-bottom))] lg:[--hive-toast-bottom:2rem]"
         offset={toastOffset}
-        mobileOffset={toastOffset}
+        mobileOffset={toastPhoneOffset}
       />
     </ThemeProvider>
   );

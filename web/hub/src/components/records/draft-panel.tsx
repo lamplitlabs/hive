@@ -5,7 +5,7 @@ import { useState } from "react";
 import { BookOpenIcon, CheckIcon, FileTextIcon, Loader2Icon, SparklesIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { CommandBox } from "@/components/hive/copy";
 import { amendCommand, seedName } from "@/components/hive/evolve";
 import { ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "@/components/hive/item-card";
@@ -112,7 +112,10 @@ export function DraftActions({ r, body, size = "sm", className }: { r: DraftStat
       <Button size={size} onClick={() => setOpen("adopt")} title={"Read the draft and make it your version: revision " + (r.rev + 1) + " of " + r.id + ", in your name"}>
         <CheckIcon /> Read &amp; adopt
       </Button>
-      <ConfirmDialog
+      {/* Adopting comes with the whole draft to read first: it opens in the side column, the question under the text. */}
+      <Confirm
+        place="column"
+        size="reading"
         open={open === "adopt"}
         onOpenChange={(o) => setOpen(o ? "adopt" : null)}
         title={"Adopt the drafted " + what + (slug ? " for " + slug : "") + "?"}
@@ -124,8 +127,8 @@ export function DraftActions({ r, body, size = "sm", className }: { r: DraftStat
         invalidates={CHANGES}
       >
         <DraftBody id={r.id} body={body} />
-      </ConfirmDialog>
-      <ConfirmDialog
+      </Confirm>
+      <Confirm
         open={open === "discard"}
         onOpenChange={(o) => setOpen(o ? "discard" : null)}
         title={"Discard the drafted " + what + (slug ? " for " + slug : "") + "?"}

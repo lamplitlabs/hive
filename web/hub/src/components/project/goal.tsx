@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { ErrorNotice, Panel, SkeletonRows } from "@/components/hive/panel";
 import { ToneBadge, When } from "@/components/hive/who";
 import { MAX_PROJECT_GOAL_CHARS, projectPath, writes, type ProjectGoal, type ProjectGoalPayload } from "@/lib/api";
@@ -92,7 +92,7 @@ export function ProjectGoalPanel({ slug }: { slug: string }) {
       {editing && goal && canEdit ? (
         <GoalEditor slug={slug} goal={goal} onClose={() => setEditing(false)} />
       ) : null}
-      <ConfirmDialog
+      <Confirm
         open={resetting}
         onOpenChange={setResetting}
         title="Go back to the goal Hive wrote?"
@@ -138,7 +138,7 @@ export function GoalEditor({ slug, goal, onClose }: { slug: string; goal: Projec
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent size="run">
         <form onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Edit the project goal</DialogTitle>

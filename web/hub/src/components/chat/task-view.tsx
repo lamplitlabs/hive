@@ -55,7 +55,7 @@ import {
   taskMoodOf,
 } from "@/components/chat/task-groups";
 import { mergeSteps } from "@/components/harness/harness";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { Markdown } from "@/components/hive/markdown";
 import { HiveMascot } from "@/components/hive/mascots";
 import {
@@ -444,6 +444,42 @@ function TaskBody({
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
+      {/* Finish and Cancel are asked here, right under the menu that offered them, above the conversation. */}
+      <CancelTaskDialog t={t} open={cancel} onOpenChange={setCancel} />
+      <Confirm
+        open={finish}
+        onOpenChange={setFinish}
+        title="Finish this task?"
+        description={
+          <>
+            <span className="block font-medium text-foreground anywhere">
+              {t.title}
+            </span>
+            <span className="mt-2 block">
+              {"It is marked done and " +
+                leadName +
+                " stops working on it. A step already running finishes first; nothing it made is thrown away."}
+            </span>
+          </>
+        }
+        action="Finish the task"
+        dismiss="Keep it going"
+        words={{
+          label: "A word for the lead agent (optional)",
+          placeholder:
+            "For example: good enough, thanks - or what to leave for later",
+        }}
+        success="Task finished. The lead agent has been told."
+        onConfirm={(words) =>
+          writes.setTaskStatus(t.id, "done", words || undefined)
+        }
+        invalidates={(p) =>
+          p.startsWith("tasks") ||
+          p.startsWith("chat") ||
+          p.startsWith("messages") ||
+          p.startsWith("events")
+        }
+      />
       {error ? (
         <Notice tone="warn">{"Live updates paused: " + error}</Notice>
       ) : null}
@@ -547,41 +583,6 @@ function TaskBody({
       {amend ? (
         <AmendTaskDialog task={t} open={amend} onOpenChange={setAmend} />
       ) : null}
-      <CancelTaskDialog t={t} open={cancel} onOpenChange={setCancel} />
-      <ConfirmDialog
-        open={finish}
-        onOpenChange={setFinish}
-        title="Finish this task?"
-        description={
-          <>
-            <span className="block font-medium text-foreground anywhere">
-              {t.title}
-            </span>
-            <span className="mt-2 block">
-              {"It is marked done and " +
-                leadName +
-                " stops working on it. A step already running finishes first; nothing it made is thrown away."}
-            </span>
-          </>
-        }
-        action="Finish the task"
-        dismiss="Keep it going"
-        words={{
-          label: "A word for the lead agent (optional)",
-          placeholder:
-            "For example: good enough, thanks - or what to leave for later",
-        }}
-        success="Task finished. The lead agent has been told."
-        onConfirm={(words) =>
-          writes.setTaskStatus(t.id, "done", words || undefined)
-        }
-        invalidates={(p) =>
-          p.startsWith("tasks") ||
-          p.startsWith("chat") ||
-          p.startsWith("messages") ||
-          p.startsWith("events")
-        }
-      />
     </section>
   );
 

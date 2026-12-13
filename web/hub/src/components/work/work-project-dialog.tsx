@@ -37,7 +37,7 @@ export function WorkProjectDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         {/* The form lives only while the dialog is open, so each opening starts clean. */}
         {open ? <Form key={project?.id ?? "new"} projects={projects} project={project} onClose={() => onOpenChange(false)} /> : null}
       </DialogContent>
@@ -213,7 +213,7 @@ function Form({ projects, project, onClose }: { projects: WorkProject[]; project
             </div>
           ) : null}
         </div>
-        <DialogFooter className="items-center gap-2">
+        <DialogFooter className="gap-2 sm:items-center">
           {project ? (
             <Button type="button" variant="ghost" className="mr-auto text-bad hover:text-bad" onClick={() => setRemoving(true)} disabled={busy} data-testid="work-project-remove">
               Remove

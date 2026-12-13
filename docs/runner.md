@@ -579,7 +579,7 @@ waiting** row under **Settings → This machine**;
 (**Restart when they finish**): nothing new starts, the runs in flight are
 waited out, the daemon keeps its heartbeat and exits with code 3 once they
 end or `daemon.restart_drain_minutes` is up (with nothing in flight it exits
-at once); `daemon.restart_max_minutes` bounds it the same way. The dialog's **Hold the runs and restart now instead** (a payload
+at once); `daemon.restart_max_minutes` bounds it the same way. The question's **Hold the runs and restart now instead** (a payload
 of `{"now": true}`) asks the daemon to restart at once with the
 work held rather than cut: every run in flight is asked to hold, its harness
 saves the agent's conversation and exits `held` (code 75), the run settles

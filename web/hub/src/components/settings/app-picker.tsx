@@ -131,9 +131,8 @@ export function AppPicker({
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent
-        placement="float"
-        stay={false}
-        className="flex flex-col gap-0 overflow-hidden rounded-xl! p-0 sm:max-w-xl"
+        layout="frame"
+        className="gap-0 p-0"
         data-app-picker={project}
         onOpenAutoFocus={() => {
           aimed.current = false;
@@ -160,7 +159,7 @@ export function AppPicker({
         <Command
           shouldFilter={false}
           label={"Apps for " + face.name}
-          className="h-auto rounded-none! border-0 p-0 shadow-none"
+          className="h-auto rounded-none! border-0 p-0 shadow-none lg:flex-1"
           onPointerMove={() => {
             aimed.current = true;
           }}
@@ -184,7 +183,7 @@ export function AppPicker({
             }}
           />
           {/* cmdk names its list from `label`. It marks the row the arrow keys are on with aria-selected, so a tick is said by aria-checked on the row, and the list is not called multi-select. */}
-          <CommandList label="Apps on this Mac" className="scroll-thin max-h-[min(26rem,50dvh)] scroll-py-2 px-1 pb-1">
+          <CommandList label="Apps on this Mac" className="scroll-thin max-h-[min(26rem,50dvh)] scroll-py-2 px-1 pb-1 lg:max-h-none lg:flex-1">
             {groups.length ? (
               groups.map((g) => (
                 <CommandGroup key={g.key} heading={g.heading} data-picker-group={g.key}>

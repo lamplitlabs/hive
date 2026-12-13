@@ -293,7 +293,7 @@ export function RecordSheet({ id, project, onClose }: { id: string | null; proje
   return (
     <Sheet open={!!id} onOpenChange={(o) => !o && onClose()}>
       {/* The Sheet sizes itself with data-[side] variants, so the override must use the same ones. */}
-      <SheetContent side="right" className="scroll-thin gap-0 overflow-y-auto rounded-xl p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[640px]">
+      <SheetContent side="right" size="reading" className="scroll-thin gap-0 overflow-y-auto p-0">
         {id ? <RecordSheetBody id={id} project={project} /> : null}
       </SheetContent>
     </Sheet>

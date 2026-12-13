@@ -38,7 +38,7 @@ export function SkillDialog({ open, onOpenChange, skill, project, initial }: { o
   if (skill)
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-2xl">{open ? <SkillEditLoader skill={skill} project={project ?? ""} close={() => onOpenChange(false)} /> : null}</DialogContent>
+        <DialogContent size="reading">{open ? <SkillEditLoader skill={skill} project={project ?? ""} close={() => onOpenChange(false)} /> : null}</DialogContent>
       </Dialog>
     );
   return (
@@ -427,7 +427,7 @@ function SkillFormBody({ skill, project, close }: { skill: Skill; project: strin
           </ul>
         </Notice>
       ) : null}
-      <DialogFooter className="items-center gap-2">
+      <DialogFooter className="gap-2 sm:items-center">
         <Button variant="ghost" onClick={close} disabled={busy}>
           Cancel
         </Button>
@@ -446,7 +446,7 @@ export function SkillViewDialog({ skill, onOpenChange, onEdit }: { skill: Skill 
   const file = skill ? skillFileNote(skill) : null;
   return (
     <Dialog open={!!skill} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent size="reading">
         {skill ? (
           <>
             <DialogHeader>

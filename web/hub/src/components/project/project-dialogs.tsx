@@ -78,7 +78,7 @@ export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: b
 
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>Add a project</DialogTitle>
           <DialogDescription>
@@ -146,7 +146,7 @@ export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: b
             </p>
           </Disclosure>
         </div>
-        <DialogFooter className="items-center gap-2">
+        <DialogFooter className="gap-2 sm:items-center">
           {trimmed && !valid ? <span className="mr-auto text-[13px] text-bad">Start the path with / or ~.</span> : null}
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
@@ -372,7 +372,7 @@ export function RenameDialog({ open, onOpenChange, slug, name, onRenamed }: { op
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent>
         <RenameBody slug={slug} name={name} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onRenamed={onRenamed} />
       </DialogContent>
     </Dialog>
@@ -445,7 +445,7 @@ export function MoveDialog({ open, onOpenChange, slug, name, path, present, onMo
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         {open ? <MoveBody slug={slug} name={name} path={path} present={present} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onMoved={onMoved} /> : null}
       </DialogContent>
     </Dialog>
@@ -558,7 +558,7 @@ function MoveBody({ slug, name, path, present, busy, setBusy, onOpenChange, onMo
           Run <Mono>{"hive move " + slug + " " + (valid ? next : "/path/to/the/checkout")}</Mono>. It does the same thing.
         </p>
       </Disclosure>
-      <DialogFooter className="items-center gap-2">
+      <DialogFooter className="gap-2 sm:items-center">
         {next && !valid ? <span className="mr-auto text-[13px] text-bad">Start the path with / or ~.</span> : null}
         <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
           {present ? "Keep the current folder" : "Not now"}
@@ -601,7 +601,7 @@ export function RemoveDialog({ open, onOpenChange, kind, name, onApplied }: { op
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <RemoveBody kind={kind} name={name} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onApplied={onApplied} />
       </DialogContent>
     </Dialog>

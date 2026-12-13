@@ -188,7 +188,7 @@ export function HeldoutDialog({ open, onOpenChange, projects }: { open: boolean;
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>Private tests</DialogTitle>
           <DialogDescription>
@@ -369,7 +369,7 @@ export function HeldoutDialog({ open, onOpenChange, projects }: { open: boolean;
           </div>
         ) : null}
 
-        <DialogFooter className="items-center gap-2">
+        <DialogFooter className="gap-2 sm:items-center">
           {view === "folder" && dirTrimmed && !dirValid ? <span className="mr-auto text-xs text-warn">The path must start with / or ~.</span> : null}
           {view === "fixture" && (adding || slot !== null) ? (
             <Button

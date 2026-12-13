@@ -78,7 +78,7 @@ export function matchesStatus(t: { status: string }, filter: string): boolean {
   return t.status === filter;
 }
 
-// The one-line review at the end of the New task wizard: "A high-priority
+// The one-line review at the end of the New task form: "A high-priority
 // task for demo-app, led by Pip." The lead's name is what the picker shows
 // or, when the project has no named lead yet, "its lead agent".
 export function reviewLine(input: { priorityWord: string; project: string; lead?: string }): string {

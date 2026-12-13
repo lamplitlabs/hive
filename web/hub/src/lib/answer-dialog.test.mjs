@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CLOSED_DIALOG, DENY_COMPUTE_NOTE, answerKey, closeAnswer, computeAnswer, focusAnswer, optionAnswer, pickAnswer, proposalAnswer } from "./answer-dialog.ts";
 
-// A dialog as the console mounts it: one ConfirmDialog keyed by answerKey,
+// A dialog as the console mounts it: one Confirm keyed by answerKey,
 // whose note starts at the spec's `initial` each time it mounts and whose
 // button sends the spec's write with the note (components/hive/
 // confirm-dialog.tsx keeps the note in its own state, so a new key is a new

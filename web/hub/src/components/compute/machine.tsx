@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProjectAvatar } from "@/components/hive/avatar";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { AskProvider, AskSlot, Confirm, askCard, useAskHost } from "@/components/hive/confirm";
 import { LogoTile } from "@/components/hive/logo";
 import { Disclosure, EmptyState, Kv, Notice, Panel, SkeletonRows } from "@/components/hive/panel";
 import { StatusBadge } from "@/components/hive/status-badge";
@@ -288,8 +288,11 @@ export function MachineCard({ e, provider, host, action, device, runs, onStopped
   const projects = machineProjects(e.projects);
   const reserved = Boolean(e.reserved) || /\(reserved\)/.test(e.offers || "");
   const why = e.status !== "active" ? e.probe_note?.trim() : "";
+  const ask = useAskHost("card");
   return (
-    <article className={cn("enter flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-4 text-sm", className)} aria-label={"Machine " + e.name} title={cardTip(e)}>
+    // A question about the machine (Revoke its key?) is asked at the card's foot.
+    <AskProvider value={ask.host}>
+    <article className={cn("enter flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-4 text-sm", askCard, className)} aria-label={"Machine " + e.name} title={cardTip(e)}>
       <div className="flex min-w-0 items-start gap-3">
         <LogoTile name={logoKey} size={40} title={kindWord(e)} fallback={<ServerIcon className="size-5" strokeWidth={1.75} aria-hidden />} />
         <div className="min-w-0 flex-1">
@@ -372,7 +375,9 @@ export function MachineCard({ e, provider, host, action, device, runs, onStopped
         ) : null}
       </div>
       {why ? <p className={cn("text-[13px] leading-snug anywhere", statusTone(e.status) === "bad" ? "text-bad" : "text-muted-foreground")}>{"Why: " + why}</p> : null}
+      <AskSlot slotRef={ask.slotRef} />
     </article>
+    </AskProvider>
   );
 }
 
@@ -431,7 +436,7 @@ export function RevokeDeviceButton({ device, name }: { device: HandDevice; name:
         </TooltipTrigger>
         <TooltipContent>Revoke its key…</TooltipContent>
       </Tooltip>
-      <ConfirmDialog
+      <Confirm
         open={open}
         onOpenChange={setOpen}
         title={<>Revoke {name}?</>}

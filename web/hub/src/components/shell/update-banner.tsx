@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { ArrowUpCircleIcon, CircleCheckIcon, DownloadIcon, ExternalLinkIcon, Loader2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { daemonUpdateText, pendingUpdate } from "@/components/hive/daemon-control-state";
 import { errorText, writes, type ChatListResponse, type Runner, type RunningPayload, type ServicePayload, type UpdatePayload } from "@/lib/api";
 import { hrefs } from "@/lib/nav";
@@ -86,7 +86,10 @@ const TONE = { info: "text-muted-foreground", ok: "text-ok", bad: "text-bad" } a
 // Everything the banner and the sidebar's line know about the update, and
 // the dialog both open. Each caller holds its own dialog; the data under
 // them is shared (use-api), so the two always say the same.
-function useUpdate() {
+// `place`: where "Update now?" is asked. The page's banner asks under its own
+// line; the sidebar's and the phone sheet's notice have no room for a
+// question, so theirs opens in the side column.
+function useUpdate(place: "here" | "column" = "here") {
   const [posting, setPosting] = useState(false);
   const [postError, setPostError] = useState("");
   const [fast, setFast] = useState(false);
@@ -153,7 +156,8 @@ function useUpdate() {
     runnerBack,
   });
   const dialog = (
-    <ConfirmDialog
+    <Confirm
+      place={place}
       open={confirming}
       onOpenChange={setConfirming}
       title={confirm.title}
@@ -264,7 +268,7 @@ export function useUpdateWaiting(): boolean {
 // build, a package manager's program) it leads to the page whose banner
 // says what to do.
 export function UpdateNotice({ className }: { className?: string }) {
-  const { data, view, dismissed, done, doneDetail, hideDone, ask, dialog } = useUpdate();
+  const { data, view, dismissed, done, doneDetail, hideDone, ask, dialog } = useUpdate("column");
   const n = updateNotice(data, dismissed || null, view);
   const row = "group flex w-full min-w-0 items-center gap-2.5 rounded-lg border bg-card px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring collapsed:justify-center collapsed:border-0 collapsed:bg-transparent collapsed:px-0";
   if (!n) {

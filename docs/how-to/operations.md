@@ -103,7 +103,7 @@ and says **Hive is now on v0.1.7**.
 
 All of that happens by itself when Hive runs as the two services of step 1
 (or in Hive.app, or on a hosted brain). A runner or a console you started
-in a terminal stops for the restart and waits for you: the dialog says so
+in a terminal stops for the restart and waits for you: the question says so
 before you confirm, and the work on hold carries on once you start them
 again.
 

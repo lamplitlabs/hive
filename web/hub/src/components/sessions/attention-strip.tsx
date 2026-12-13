@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { ListRow, ListRows } from "@/components/hive/list-row";
 import { ServiceDialog } from "@/components/hive/service";
 import { StatusIcon } from "@/components/hive/status-badge";
@@ -51,7 +51,7 @@ export function FixButton({ fix, label, why, service, onRetry, size = "sm", vari
         <Button size={size} variant={variant} disabled={!fix.enabled} title={why || undefined} onClick={() => setOpen(true)}>
           {label}
         </Button>
-        <ConfirmDialog
+        <Confirm
           open={open}
           onOpenChange={setOpen}
           title="Resume the runner?"

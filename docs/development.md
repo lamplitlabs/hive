@@ -347,12 +347,42 @@ check **Mac app check** on GitHub runs it on a new runner
 installs Hive on the Mac it runs on, so it does nothing without
 `--on-this-mac`, and `cargo test` pins that refusal
 (`crates/hive/tests/mac_first_launch.rs`).
-Popups are panels, not modals (`src/components/ui/panel.tsx`): every dialog
-and sheet docks at the right edge under the header without dimming or
-locking the page, so you can keep reading, scrolling and clicking while you
-decide; decision and form panels stay open until you close them, read-only
-sheets close on an outside click, and opening a second top-level panel
-closes the first (a confirm inside a sheet stacks on it).
+Nothing in the console lies over the page. What would pop up has one of two
+places instead:
+
+- **A question** (*Cancel this task?*, *Remove this key?*) is asked in the
+  page, by the card or row it is about. `Confirm`
+  (`src/components/hive/confirm.tsx`) draws it in the nearest place kept
+  for it: every `ItemCard` and `ListRow` keeps one at its foot and puts its
+  own buttons away while the question is open, `AskHere` makes any block
+  such a place, and with none around the question is drawn where the
+  `Confirm` stands, so put it beside the button that asks. A question that
+  comes with something long to read (a drafted record to adopt) or is asked
+  from the sidebar takes the side column: `place="column"`.
+- **A form, a wizard or a thing opened to read** takes the side column
+  (`src/components/ui/panel.tsx`, `src/lib/dock.ts`): `Dialog`, `Sheet`
+  (right side), `WizardDialog` and `SidePanel` all dock at the window's
+  right edge, top to bottom, and the page moves over for them. It is not
+  modal and nothing is dimmed: you keep reading, scrolling and clicking
+  beside it. A form says how wide it is with `size` (`detail` 480px, `run`
+  560px, `reading` 640px), not with a `max-w-*` class; its header and
+  footer stay put and the fields scroll between them.
+
+The column holds one thing at a time: opening another closes the first,
+except that a panel opened from inside a panel lies over it and a wizard or
+the New task form (`keep`) stays under whatever opens after it and shows
+again as it was left. Escape closes what was opened last, and the keyboard
+goes back to the button that opened it (for a menu's item, the menu's
+button). The page beside the column always keeps the width it has in the
+narrowest desktop window (760px), so it is one of its known layouts and
+never a squeezed one: in a window from 1280px to 1663px the sidebar folds
+to its rail while the column is open, and the `xl:` and `2xl:` variants
+(`globals.css`) ask for a window wide enough for the page and the column,
+so a board of four columns shows two beside a form with no rule of its own.
+In a desktop window under 1280px the column lies over the page's right
+part; under 1024px there is no column, and a form is a card under the
+header and a thing opened to read a sheet. What still floats is small and
+passing: menus, tooltips, notices and the search palette.
 When a framework record changes in the brain (a guide, skill, workflow,
 prompt or template), run `hive seed export` and commit
 `crates/hive-records/seed/bundle.json` with it: that file is what a fresh copy

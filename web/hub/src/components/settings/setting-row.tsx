@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Clamp } from "@/components/hive/clamp";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { DocText } from "@/components/hive/doc-text";
 import { StatusBadge } from "@/components/hive/status-badge";
 import { Mono, ToneBadge, When } from "@/components/hive/who";
@@ -197,7 +197,7 @@ export function SettingSaveDialog({
   onError?: (e: unknown) => boolean;
 }) {
   return (
-    <ConfirmDialog
+    <Confirm
       open={pending !== null}
       onOpenChange={(o) => !o && onClose()}
       title={<>Change &ldquo;{label}&rdquo;?</>}
@@ -399,7 +399,7 @@ export function PauseCard({ s, canEdit }: { s: Setting; canEdit: boolean }) {
           )}
         </div>
       </div>
-      <ConfirmDialog
+      <Confirm
         open={pending !== null}
         onOpenChange={(o) => !o && setPending(null)}
         title={pending === "1" ? "Pause all work?" : "Resume work?"}

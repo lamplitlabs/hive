@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ClockIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { AnswerPicker } from "@/components/hive/decide-buttons";
 import { useAnswerDialog } from "@/components/hive/use-answer-dialog";
 import { computeAnswer, proposalAnswer, type ComputeAnswer, type YesNoAnswer } from "@/lib/answer-dialog";
@@ -307,7 +307,7 @@ function ProposalActions({ p, canDecide, register }: { p: ReturnType<typeof useI
   return (
     <>
       <Pair yes={yes} no={no} yesLabel="Accept" noLabel="Decline" />
-      <ConfirmDialog
+      <Confirm
         key={key}
         {...dialog}
         title={isYes ? "Accept this proposal?" : "Decline this proposal?"}
@@ -340,7 +340,7 @@ function ComputeActions({ r, caps, register }: { r: ReturnType<typeof useInbox>[
     <>
       <Pair yes={yes} no={no} yesLabel="Approve" noLabel="Deny" />
       {/* One dialog for both answers, keyed by each opening (lib/answer-dialog.ts): the words Deny opens with are never sent with an Approve, and closing keeps the key so the exit animation plays. */}
-      <ConfirmDialog
+      <Confirm
         key={key}
         {...dialog}
         title={approve ? "Approve the extra machine?" : "Deny the extra machine?"}

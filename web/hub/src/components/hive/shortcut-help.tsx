@@ -31,7 +31,7 @@ export function ShortcutHelp({ open, onOpenChange, shortcuts = SHORTCUTS }: { op
   const groups = groupedShortcuts(shortcuts);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent placement="float" className="sm:max-w-md">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
           <DialogDescription>Press ? anywhere to see this list.</DialogDescription>

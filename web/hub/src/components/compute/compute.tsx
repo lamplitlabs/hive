@@ -7,7 +7,7 @@ import { ArrowRightIcon, CheckIcon, ServerIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnswerDialog } from "@/components/hive/use-answer-dialog";
 import { computeAnswer, type ComputeAnswer } from "@/lib/answer-dialog";
-import { ConfirmDialog } from "@/components/hive/confirm";
+import { Confirm } from "@/components/hive/confirm";
 import { ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "@/components/hive/item-card";
 import { ListRow } from "@/components/hive/list-row";
 import { StatusBadge } from "@/components/hive/status-badge";
@@ -42,7 +42,7 @@ export function ComputeDecide({ r, size = "sm" }: { r: ComputeRequest; size?: "x
       <Button size={size} onClick={() => pick("approve")} aria-label={"Approve " + r.id}>
         <CheckIcon /> Approve
       </Button>
-      <ConfirmDialog
+      <Confirm
         key={key}
         {...dialog}
         title={approve ? "Approve the extra machine?" : "Deny the extra machine?"}

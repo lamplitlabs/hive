@@ -4,7 +4,7 @@ import { useState } from "react";
 import { SquareIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ConfirmDialog } from "./confirm";
+import { Confirm } from "./confirm";
 import {
   STOP_DISMISS,
   machineName,
@@ -66,7 +66,7 @@ export function JobStopButton({
   return (
     <>
       {button}
-      <ConfirmDialog
+      <Confirm
         open={open}
         onOpenChange={(o) => {
           setOpen(o);
@@ -95,7 +95,7 @@ export function JobStopButton({
           <input type="checkbox" checked={requeue} onChange={(e) => setRequeue(e.target.checked)} data-testid="job-stop-requeue" />
           {stopRequeueLabel()}
         </label>
-      </ConfirmDialog>
+      </Confirm>
     </>
   );
 }

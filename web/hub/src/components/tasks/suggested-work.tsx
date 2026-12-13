@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import { ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle, SectionHeading, excerpt } from "@/components/hive/item-card";
 import { KindTile } from "@/components/hive/kind-tile";
 import { ListItem, ListRow, ListRows } from "@/components/hive/list-row";
@@ -298,7 +298,7 @@ export function SuggestWorkDialog({ project, open, onOpenChange }: { project: st
   };
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent size="reading">
         <DialogHeader>
           <DialogTitle>Suggest work for {project}</DialogTitle>
           <DialogDescription>Not sure it is worth doing yet? Say what and why. A different agent weighs it against what the project needs; if it agrees, the suggestion becomes a task. To start work right away, give a task instead.</DialogDescription>
@@ -312,7 +312,7 @@ export function SuggestWorkDialog({ project, open, onOpenChange }: { project: st
           <BriefField id="sw-brief" value={brief} onChange={setBrief} rows={6} label="Why" hint="A failing check, something you do by hand, a promise the README makes. The reviewing agent judges this; Markdown works." placeholder={"What you noticed and why it matters.\n\nHow you'd know it's done:\n- the check that proves it"} />
           <UrgencyField id="sw-urgency" value={priority} onChange={setPriority} />
         </div>
-        <DialogFooter className="items-center gap-2">
+        <DialogFooter className="gap-2 sm:items-center">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
@@ -356,7 +356,7 @@ export function AcceptSuggestionDialog({ s, open, onOpenChange, onAccepted }: { 
   };
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent size="run">
         <DialogHeader>
           <DialogTitle>Make it a task?</DialogTitle>
           <DialogDescription>{"Suggested by " + who(s.suggested_by) + " as " + s.id + ". The task keeps the suggestion's details and a line saying where it came from; the lead agent plans it next."}</DialogDescription>
@@ -374,7 +374,7 @@ export function AcceptSuggestionDialog({ s, open, onOpenChange, onAccepted }: { 
           </div>
           <UrgencyField id="as-urgency" value={priority} onChange={setPriority} />
         </div>
-        <DialogFooter className="items-center gap-2">
+        <DialogFooter className="gap-2 sm:items-center">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
@@ -390,7 +390,7 @@ export function AcceptSuggestionDialog({ s, open, onOpenChange, onAccepted }: { 
 
 export function DeclineSuggestionDialog({ s, open, onOpenChange }: { s: WorkSuggestion; open: boolean; onOpenChange: (o: boolean) => void }) {
   return (
-    <ConfirmDialog
+    <Confirm
       open={open}
       onOpenChange={onOpenChange}
       title="Decline this suggestion?"
@@ -412,7 +412,7 @@ export function DeclineSuggestionDialog({ s, open, onOpenChange }: { s: WorkSugg
 
 export function WithdrawSuggestionDialog({ s, open, onOpenChange }: { s: WorkSuggestion; open: boolean; onOpenChange: (o: boolean) => void }) {
   return (
-    <ConfirmDialog
+    <Confirm
       open={open}
       onOpenChange={onOpenChange}
       title="Withdraw your suggestion?"
