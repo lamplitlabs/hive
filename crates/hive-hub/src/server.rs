@@ -75,8 +75,11 @@ pub trait UiFs: Send + Sync {
     fn is_dir(&self, name: &str) -> bool;
 }
 
+/// `allow_missing`: build.rs leaves no `out/` in a read-only tree (the
+/// clone the evolve loop measures), and the crate still compiles there.
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../web/hub/out"]
+#[allow_missing = true]
 pub struct Dist;
 
 /// The hub's pages keep to their own origin, except for what the chat

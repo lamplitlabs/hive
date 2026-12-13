@@ -845,6 +845,19 @@ measurement's reach, so `check:cargo test -p demo` must spell the command. A
 card that names a check can win on a tie (the keep rule below), and the worker
 brief asks every card for one.
 
+The command runs in the measured clone, whose every write bit is off. A
+`cargo test -p hive-hub ...` check used to fail there on both trees: the
+crate's build script ran `npm ci` in `web/hub` and stopped on `EACCES`, so
+B-149 (`prs_list_etag`) and B-150 (`browser_command_picks_explorer_in_wsl`)
+scored `0/0` and their new tests never counted. Since RSI sitting 54, the
+build script sees a read-only `web/hub`, builds no console and embeds
+whatever `out/` holds. In a fresh clone `out/` holds nothing, and
+`server::Dist` allows that (`allow_missing`). The crate compiles, and its
+tests run there; only `server::tests::embedded_export` and
+`static_export_slashless_pages`, which check the console itself, fail.
+Replayed in a read-only copy of the tree, B-149's check scored `0` on the base
+(no test ran) and `1` with its patch.
+
 ### The card proof: red on main, green with the change
 
 With `evolve.require_check` on (the default since 2026-11-10) the check is
