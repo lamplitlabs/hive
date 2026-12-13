@@ -1721,11 +1721,14 @@ impl Runtime {
                 if self.cancel_clear_warned.swap(true, Ordering::SeqCst) {
                     return;
                 }
-                let line = format!(
-                    "{CANCEL_CLEAR_FAILED_LINE} ({session_id}): {}",
-                    one_line(&format!("{e:#}"))
+                let cause = one_line(&format!("{e:#}"));
+                // The hub's log names the conversation, never the session
+                // id: that id stays in the store and the transcript.
+                eprintln!(
+                    "conversation {}: {CANCEL_CLEAR_FAILED_LINE}: {cause}",
+                    self.id
                 );
-                eprintln!("conversation {}: {line}", self.id);
+                let line = format!("{CANCEL_CLEAR_FAILED_LINE} ({session_id}): {cause}");
                 self.add_message("note", &line, &json!({"cancel_clear_failed": session_id}));
             }
         }
