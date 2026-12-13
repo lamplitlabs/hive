@@ -129,13 +129,15 @@ const STORY: readonly Step[] = [
     title: "A review agent checks it.",
     text: "It runs your tests and reads the diff. Then it merges the pull request, asks for changes, or hands it to you when a person should decide.",
     shot: "console-tasks.webp",
-    alt: "The Tasks page of the console as a board: a task in progress, and one in the column Asked you",
+    alt: "The Tasks page of the console as a board: tasks in progress, and two in the column Asked you",
     // Two columns of the board, In progress and Asked you, cut in the gaps beside them (573 and 1131) and above
-    // their headings (194). Neither crop reaches past 1131, so what the Done column holds never shows here.
-    crop: { x: X(573), y: Y(194), w: X(558), ratio: 4 / 3, hard: ["left", "right", "top"] },
+    // their headings (238, in the gap between the filter row, which ends at 231, and the headings at 254; the
+    // Issue trackers row above the filters stays out whole). Neither crop reaches past 1131, so what the Done
+    // column holds never shows here.
+    crop: { x: X(573), y: Y(238), w: X(558), ratio: 4 / 3, hard: ["left", "right", "top"] },
     // On a phone: the same two columns, a little taller. A crop of one column would either fade in through the
     // other's card or be drawn larger than the picture has pixels for.
-    cropSmall: { x: X(573), y: Y(194), w: X(558), ratio: 5 / 4, hard: ["left", "right", "top"] },
+    cropSmall: { x: X(573), y: Y(238), w: X(558), ratio: 5 / 4, hard: ["left", "right", "top"] },
     more: { to: `${GUIDES_DIR}/pull-requests`, label: "Review and merge the work" },
   },
 ];
