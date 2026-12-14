@@ -12,6 +12,18 @@ test("parseRemote reads ssh and https remotes into a host and a path", () => {
   assert.deepEqual(parseRemote(undefined), { host: "local", path: "", web: "" });
 });
 
+test("a forge is its own host or a name under it, never a host that only ends in the same letters", () => {
+  assert.equal(parseRemote("https://www.github.com/owner/app").host, "github");
+  assert.equal(parseRemote("git@ssh.gitlab.com:group/app.git").host, "gitlab");
+  assert.deepEqual(parseRemote("git@bitbucket.org:team/app.git"), { host: "bitbucket", path: "team/app", web: "https://bitbucket.org/team/app" });
+  assert.equal(parseRemote("https://GitHub.com/owner/app").host, "github", "host names are case-blind");
+  // Somebody else's host: a plain git remote, with no link built as if it were the forge.
+  assert.deepEqual(parseRemote("git@notgithub.com:owner/app.git"), { host: "git", path: "owner/app", web: "" });
+  assert.deepEqual(parseRemote("https://evilgitlab.com/owner/app.git"), { host: "git", path: "owner/app", web: "https://evilgitlab.com/owner/app" });
+  assert.equal(parseRemote("https://mybitbucket.org/team/app").host, "git");
+  assert.equal(parseRemote("https://github.com.example.net/owner/app").host, "git");
+});
+
 test("repoChip prefers the remote and falls back to the folder", () => {
   assert.deepEqual(repoChip({ remote: "git@github.com:owner/demo-app.git", repo: "/home/owner/src/demo-app", branch: "main" }), { host: "github", name: "owner/demo-app", branch: "main", href: "https://github.com/owner/demo-app" });
   assert.deepEqual(repoChip({ remote: "", repo: "/home/owner/src/demo-app/", repo_name: "", branch: "main" }), { host: "local", name: "demo-app", branch: "main", href: "" });

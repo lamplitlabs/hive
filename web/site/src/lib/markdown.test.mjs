@@ -347,7 +347,8 @@ test("code blocks keep their text exactly, highlighted or not", () => {
   assert.equal(spans(pres[2]), 0);
   assert.ok(spans(pres[3]) > 0, "json is highlighted");
   assert.equal(spans(pres[4]), 0);
-  assert.equal(md.highlightCode(bash, "bash").replace(/<[^>]+>/g, "").replace(/&#x3C;|&lt;/g, "<").replace(/&#x26;|&amp;/g, "&").replace(/&gt;/g, ">"), bash);
+  // Read back the way a browser reads it, the text is the source, character for character.
+  assert.equal(toString(parse(md.highlightCode(bash, "bash"))), bash);
 });
 
 test("GitHub's flavour: tables scroll in their own box, task lists, strikethrough, autolinks", () => {

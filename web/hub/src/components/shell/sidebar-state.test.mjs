@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import { test } from "node:test";
-import {
+
+// sidebar-state.ts imports lib/inline-script extensionless, the way Next resolves it;
+// the hub's test loader resolves that for node --test.
+register("../project/tsx-test-loader.mjs", import.meta.url);
+
+const {
   SIDEBAR_BOOT_SCRIPT,
   SIDEBAR_CLASS,
   SIDEBAR_COLLAPSED,
@@ -9,7 +15,7 @@ import {
   readSidebarCollapsed,
   sidebarToggleLabel,
   writeSidebarCollapsed,
-} from "./sidebar-state.ts";
+} = await import("./sidebar-state.ts");
 
 const memory = (entries = {}) => {
   const m = new Map(Object.entries(entries));

@@ -12,6 +12,8 @@
 // sets the attributes before the first paint, the way next-themes sets the
 // theme, so a reload never shows the default for a frame and then reflows.
 
+import { scriptLiteral } from "../../lib/inline-script";
+
 export const APPEARANCE_KEYS = {
   density: "hive.density",
   font: "hive.font",
@@ -103,7 +105,7 @@ export function writeAppearance(storage: AppearanceWriteStorage, appearance: App
 // Runs inline in <head> before React: reads each choice and marks <html>.
 // Storage can throw (private mode, disabled); then the defaults stand. Only a
 // known non-default word is applied, so a stale or foreign value is ignored.
-export const APPEARANCE_BOOT_SCRIPT = `(function(){try{var d=document.documentElement.dataset;var c=${JSON.stringify(
+export const APPEARANCE_BOOT_SCRIPT = `(function(){try{var d=document.documentElement.dataset;var c=${scriptLiteral(
   CHOICES.map((choice) => [
     APPEARANCE_KEYS[choice],
     choice,

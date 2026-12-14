@@ -10,6 +10,8 @@
 // next-themes sets the theme, so a reload never shows the wide sidebar for a
 // frame and then folds it.
 
+import { scriptLiteral } from "../../lib/inline-script";
+
 export const SIDEBAR_KEY = "hive.sidebar";
 export const SIDEBAR_COLLAPSED = "collapsed";
 export const SIDEBAR_CLASS = "sidebar-collapsed";
@@ -45,7 +47,7 @@ export function applySidebarClass(classList: SidebarClassList, collapsed: boolea
 
 // Runs inline in <head> before React: reads the choice and marks <html>.
 // Storage can throw (private mode, disabled); then the sidebar starts open.
-export const SIDEBAR_BOOT_SCRIPT = `(function(){try{if(localStorage.getItem(${JSON.stringify(SIDEBAR_KEY)})===${JSON.stringify(SIDEBAR_COLLAPSED)})document.documentElement.classList.add(${JSON.stringify(SIDEBAR_CLASS)})}catch(e){}})()`;
+export const SIDEBAR_BOOT_SCRIPT = `(function(){try{if(localStorage.getItem(${scriptLiteral(SIDEBAR_KEY)})===${scriptLiteral(SIDEBAR_COLLAPSED)})document.documentElement.classList.add(${scriptLiteral(SIDEBAR_CLASS)})}catch(e){}})()`;
 
 // The toggle button says what a press does.
 export function sidebarToggleLabel(collapsed: boolean): string {
