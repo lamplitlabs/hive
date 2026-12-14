@@ -1,0 +1,39 @@
+# In the owner's GitHub accounts only collaborators open pull requests: once
+# a day the runner lists every repository of manishtiwari25,
+# leben-in-deutschland and lamplitlabs with gh and sets
+# pull_request_creation_policy to collaborators_only where a repository that
+# is not archived is still `all` (a new one starts so). The script makes the
+# change itself, with no model; a machine without gh, or not signed in, or
+# whose login is not admin, stays green and changes nothing. A check and not
+# a watch: a watch wakes an agent whenever the script prints something, and
+# this one prints the repositories it set, which needs nobody. A red run, a
+# repository GitHub would not set, is mended on GitHub and never by a
+# commit, so its job changes nothing and asks the owner once. The script's
+# own header and docs/development.md ("Pull requests from collaborators
+# only") say the rest.
+title: Only collaborators open pull requests in the owner's GitHub repositories
+every: 1d
+kind: check
+script: .hive/automations/prs-from-collaborators.sh
+job_kind: task
+brief: |
+  This check sets one GitHub setting, pull_request_creation_policy, to
+  collaborators_only in every repository of the owner's accounts that is not
+  archived. It is red because GitHub refused it for a repository, or the
+  setting read otherwise after the change. That is mended on GitHub, never
+  by a commit, so change nothing in the repository and open no pull request.
+
+  1. Do not run the script or gh yourself: a job calls no gh. The end of
+     the red run's output comes with this job, and `hive schedule log` on
+     the schedule shows the runs before it. If the last run is green
+     again, end with `SUMMARY: nothing-to-do -` and its last line.
+  2. If the script itself is wrong (a FAILED line whose GitHub answer says
+     the repository is set, or an answer it read wrongly), fix the script
+     and its test (scripts/tests/prs-from-collaborators-test.sh) instead;
+     that is a commit.
+  3. Otherwise end the run with `SUMMARY: blocked: GitHub refused
+     collaborators-only pull requests -` and the FAILED lines of the red
+     run, and copy that run's last line, the one that starts
+     `owner-question: `, as your QUESTION: line, word for word without that
+     prefix. The runner posts it for the owner; while the same question is
+     open it is not posted again.

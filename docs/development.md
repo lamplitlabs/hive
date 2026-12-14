@@ -466,6 +466,41 @@ docs/                          the reference, one file per part (the README's Do
 docs/design/                   design notes for work an ADR still gates (computer-use.md: the desktop-control tool ADR-048 decides, not built; decision-model.md: the decide role ADR-072 decides, its first slice built)
 ```
 
+## Pull requests from collaborators only
+
+In the owner's GitHub accounts - manishtiwari25, leben-in-deutschland and
+lamplitlabs - only collaborators may open a pull request. GitHub keeps
+that per repository (**Settings → General → Pull requests →
+Collaborators only**, the field `pull_request_creation_policy` in the
+REST API), with no default for an account or an organisation, and a new
+repository starts by taking pull requests from anyone. So a check
+automation, `.hive/automations/prs-from-collaborators.sh`, runs once a
+day (`.hive/automations/prs-from-collaborators.yaml`): it lists every
+repository of the three accounts with `gh`, and where one that is not
+archived reads `all` it sets `collaborators_only`, reads it back and
+prints the repository. It needs no model and wakes nobody when it set
+something.
+
+- It changes that one field and nothing else; pull requests stay switched
+  on. Archived repositories are left alone: GitHub refuses the change
+  there, and nobody can open a pull request in one.
+- A machine without `gh`, signed out, or whose login is not admin of a
+  repository changes nothing and stays green, with one line saying why.
+  The daemon's scripts run with its own `PATH` and the `gh` login of the
+  user it runs as.
+- Red means GitHub refused the change for a repository, or the setting
+  read otherwise after it: the run names the repository and GitHub's
+  answer, and its job asks the owner once. It is mended on GitHub, not by
+  a commit.
+
+The accounts are the `ACCOUNTS` line at the top of the script: another
+account is one more word there. `sh
+.hive/automations/prs-from-collaborators.sh --plan` says what a run would
+set and sets nothing. The script's test,
+`scripts/tests/prs-from-collaborators-test.sh`, puts a stand-in for `gh`
+first on `PATH` and runs with the project's check
+(`crates/hive/tests/prs_from_collaborators.rs`).
+
 ## Commands in the docs
 
 A command a reader runs goes in a fenced block marked `sh` or `bash`
