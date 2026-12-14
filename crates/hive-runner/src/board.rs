@@ -41,13 +41,34 @@ fn query_rows_dyn(
     Ok(out)
 }
 
+/// The rows a read returned, or none when the store refused it: the failure
+/// is printed to stderr with the query, so a locked or broken store is said
+/// plainly instead of a panic that ends the caller's whole pass.
+fn rows_or_warn(
+    q: &dyn crate::util::Querier,
+    query: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Vec<crate::util::Row> {
+    match query_rows_dyn(q, query, args) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("{}", read_failure_message(query, &format!("{e:#}")));
+            Vec::new()
+        }
+    }
+}
+
+/// The warning [`rows_or_warn`] prints when a board read fails.
+fn read_failure_message(query: &str, error: &str) -> String {
+    format!("warning: board read failed, treating it as no rows ({query}): {error}")
+}
+
 fn one_dyn(
     q: &dyn crate::util::Querier,
     query: &str,
     args: &[&dyn rusqlite::ToSql],
 ) -> crate::util::Row {
-    query_rows_dyn(q, query, args)
-        .unwrap()
+    rows_or_warn(q, query, args)
         .into_iter()
         .next()
         .unwrap_or_default()
@@ -91,7 +112,7 @@ pub(crate) fn project_rows(
         sql.push_str(" WHERE status = 'active'");
     }
     sql.push_str(" ORDER BY slug");
-    query_rows_dyn(q, &sql, &[]).unwrap()
+    rows_or_warn(q, &sql, &[])
 }
 
 pub(crate) fn project_by_slug(q: &dyn crate::util::Querier, slug: String) -> crate::util::Row {
@@ -116,7 +137,7 @@ pub(crate) fn project_for_path(q: &dyn crate::util::Querier, path: String) -> cr
         }
     });
     let mut best = crate::util::Row::new();
-    for r in query_rows_dyn(q, "SELECT * FROM projects", &[]).unwrap() {
+    for r in rows_or_warn(q, "SELECT * FROM projects", &[]) {
         let root = r.str("path");
         let rp = std::path::PathBuf::from(&root);
         if (target == rp || crate::util::is_inside(&target.to_string_lossy(), &root))
@@ -375,6 +396,20 @@ pub(crate) fn create_post(
 #[cfg(test)]
 mod tests {
     use super::finding_post_failure_message;
+
+    /// A store that cannot answer a board read gives empty rows and a
+    /// worded warning, not a panic that ends the daemon's pass.
+    #[test]
+    fn a_failed_board_read_is_no_rows_not_a_panic() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(super::project_rows(&conn, true).is_empty());
+        assert!(super::project_by_slug(&conn, "x".into()).0.is_empty());
+        assert!(super::project_for_path(&conn, "/tmp".into()).0.is_empty());
+        let msg = super::read_failure_message("SELECT 1", "no such table: projects");
+        assert!(msg.starts_with("warning: board read failed"), "{msg}");
+        assert!(msg.contains("(SELECT 1)"), "{msg}");
+        assert!(msg.ends_with(": no such table: projects"), "{msg}");
+    }
 
     #[test]
     fn finding_post_failure_message_names_subject_and_error() {
