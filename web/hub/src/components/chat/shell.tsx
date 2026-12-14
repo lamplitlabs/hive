@@ -13,7 +13,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import { LoaderCircleIcon, PowerIcon } from "lucide-react";
-import { ConfirmDialog, showApiError } from "@/components/hive/confirm";
+import { Confirm, showApiError } from "@/components/hive/confirm";
 import {
   PHONE_KEYS,
   SHELL_WORDS,
@@ -474,7 +474,7 @@ export function Shell({
           ) : null}
         </div>
       ) : null}
-      <ConfirmDialog
+      <Confirm
         open={ending}
         onOpenChange={setEnding}
         title="End this shell?"
