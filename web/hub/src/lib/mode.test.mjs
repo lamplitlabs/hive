@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import { test } from "node:test";
-import {
+
+// mode.ts imports ./inline-script extensionless, the way Next resolves it; the hub's
+// test loader resolves that for node --test.
+register("../components/project/tsx-test-loader.mjs", import.meta.url);
+
+const {
   MODE_ATTR,
   MODE_BOOT_SCRIPT,
   MODE_KEY,
@@ -20,7 +26,7 @@ import {
   START_WAIT_MS,
   switchWords,
   writeMode,
-} from "./mode.ts";
+} = await import("./mode.ts");
 
 const memory = (entries = {}) => {
   const m = new Map(Object.entries(entries));

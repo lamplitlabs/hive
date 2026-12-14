@@ -11,6 +11,8 @@
 // next-themes sets the theme, so a reload in Work never shows Code's sidebar
 // for a frame.
 
+import { scriptLiteral } from "./inline-script";
+
 export type Mode = "code" | "work";
 
 export const MODE_KEY = "hive.mode";
@@ -101,7 +103,7 @@ export function applyMode(el: ModeElement, mode: Mode): void {
 
 // Runs inline in <head> before React: reads the choice and marks <html>.
 // Storage can throw (private mode, disabled); then the console starts in Code.
-export const MODE_BOOT_SCRIPT = `(function(){try{if(localStorage.getItem(${JSON.stringify(MODE_KEY)})==="work")document.documentElement.setAttribute(${JSON.stringify(MODE_ATTR)},"work")}catch(e){}})()`;
+export const MODE_BOOT_SCRIPT = `(function(){try{if(localStorage.getItem(${scriptLiteral(MODE_KEY)})==="work")document.documentElement.setAttribute(${scriptLiteral(MODE_ATTR)},"work")}catch(e){}})()`;
 
 // A session's mode. A session from before Work mode (or from an older hub)
 // carries none and is a Code session.

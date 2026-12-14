@@ -149,8 +149,9 @@ test("GET computer/icon answers a drawn tile for an app with a picture and says 
   for (const site of ["same-origin", "none", ""]) assert.equal(m.icon("com.apple.Safari", site).status, 200, site);
   assert.equal(mock("remote").icon("com.apple.Safari").status, 403);
   assert.equal(mock("unsupported").icon("com.apple.Safari").status, 404);
-  // The letter is text, never markup.
-  assert.doesNotMatch(iconSvg("com.example.x", "<script>"), /<script>/);
+  // The letter is text, never markup: a character that could open a tag or
+  // an entity is drawn as "?".
+  for (const name of ["<script>", "&amp;", '"x', "'x", ">"]) assert.match(iconSvg("com.example.x", name), />\?<\/text>/, name);
   assert.match(iconSvg("com.example.x", ""), />C<\/text>/);
 });
 

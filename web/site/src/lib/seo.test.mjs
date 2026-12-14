@@ -110,7 +110,7 @@ test("JSON-LD on the landing page: the SoftwareApplication, free, MIT, with its 
   assert.equal(app.operatingSystem, "macOS, Linux");
   assert.deepEqual(app.offers, { "@type": "Offer", price: "0", priceCurrency: "USD" });
   assert.match(app.license, /opensource\.org\/license\/mit$/);
-  assert.ok(app.sameAs.includes("https://github.com/lamplitlabs/hive"));
+  assert.deepEqual(app.sameAs, ["https://github.com/lamplitlabs/hive"]);
   assert.equal(app.url, "https://hivefleet.dev/");
   assert.equal(app.installUrl, "https://hivefleet.dev/install/");
   assert.equal(app.softwareHelp.url, "https://hivefleet.dev/docs/");

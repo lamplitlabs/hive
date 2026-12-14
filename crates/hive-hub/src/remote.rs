@@ -55,11 +55,8 @@ fn forbidden(w: &mut ResponseWriter, what: &str, why: &str, fix: &str) {
 /// The headers of a passkey-signed write, decoded; None when any is missing
 /// or not base64url.
 fn assertion_of(r: &Request) -> Option<(String, webauthn::Assertion)> {
-    let nonce = r.header(webauthn::NONCE_HEADER);
-    let credential_id = r.header(webauthn::CREDENTIAL_HEADER);
-    if nonce.is_empty() || credential_id.is_empty() {
-        return None;
-    }
+    let nonce = r.header_opt(webauthn::NONCE_HEADER)?;
+    let credential_id = r.header_opt(webauthn::CREDENTIAL_HEADER)?;
     let authenticator_data = webauthn::from_b64url(&r.header(webauthn::AUTHENTICATOR_HEADER))?;
     let client_data_json = webauthn::from_b64url(&r.header(webauthn::CLIENT_DATA_HEADER))?;
     let signature = webauthn::from_b64url(&r.header(webauthn::SIGNATURE_HEADER))?;
@@ -770,6 +767,37 @@ mod tests {
                 .map(String::as_str),
             Some("90")
         );
+        // A write that names a credential and carries a signature but an
+        // empty nonce, or none: it is unsigned, and no challenge is built
+        // from the empty string.
+        let n = nonce(&srv);
+        let challenge =
+            webauthn::write_challenge(&n, "POST", "/api/v1/settings", SETTING.as_bytes());
+        let a = webauthn::assertion_for_tests(&ALICE, "alice-key", FRONT, &challenge, 1);
+        for sent in [Some(""), None] {
+            let mut req = crate::test_helpers::client()
+                .post(format!("{}/api/v1/settings", srv.url))
+                .header("Host", "team.example.com")
+                .header("Origin", FRONT)
+                .header("Content-Type", "application/json")
+                .header("X-Hive-Settings", "yes")
+                .header(webauthn::CREDENTIAL_HEADER, "alice-key")
+                .header(
+                    webauthn::AUTHENTICATOR_HEADER,
+                    b64url(&a.authenticator_data),
+                )
+                .header(webauthn::CLIENT_DATA_HEADER, b64url(&a.client_data_json))
+                .header(webauthn::SIGNATURE_HEADER, b64url(&a.signature))
+                .body(SETTING);
+            if let Some(value) = sent {
+                req = req.header(webauthn::NONCE_HEADER, value);
+            }
+            let resp = req.send().unwrap();
+            assert_eq!(resp.status().as_u16(), 403, "{sent:?}");
+            let body: Value = resp.json().unwrap();
+            assert_eq!(body["error"], "Unsigned write refused", "{sent:?}");
+        }
+        assert_eq!(s.member("alice-key").unwrap().unwrap().sign_count, 0);
         // Reads pass through the front.
         let resp = crate::test_helpers::client()
             .get(format!("{}/api/v1/settings", srv.url))

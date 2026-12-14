@@ -14,6 +14,23 @@ export interface RepoChip {
   href: string;
 }
 
+// The forge a host name belongs to: the forge's own name or a name under it
+// (www.github.com). A name that only ends in the same letters, such as
+// notgithub.com, is somebody else's host: it gets no forge logo and no link
+// built as if it were the forge.
+const FORGES: [string, RepoHost][] = [
+  ["github.com", "github"],
+  ["gitlab.com", "gitlab"],
+  ["bitbucket.org", "bitbucket"],
+];
+
+function forgeOf(hostName: string): RepoHost {
+  for (const [domain, host] of FORGES) {
+    if (hostName === domain || hostName.endsWith("." + domain)) return host;
+  }
+  return "git";
+}
+
 // Read a git remote ("git@github.com:owner/app.git", "https://github.com/owner/app")
 // into the host and the owner/name pair. Anything else is a plain git remote.
 export function parseRemote(remote: string | null | undefined): { host: RepoHost; path: string; web: string } {
@@ -23,7 +40,7 @@ export function parseRemote(remote: string | null | undefined): { host: RepoHost
   if (!m) return { host: "git", path: r, web: "" };
   const hostName = m[1].toLowerCase();
   const path = m[2];
-  const host: RepoHost = hostName.endsWith("github.com") ? "github" : hostName.endsWith("gitlab.com") ? "gitlab" : hostName.endsWith("bitbucket.org") ? "bitbucket" : "git";
+  const host = forgeOf(hostName);
   const web = host === "git" ? (/^https?:\/\//.test(r) ? r.replace(/\.git$/, "") : "") : "https://" + hostName + "/" + path;
   return { host, path, web };
 }

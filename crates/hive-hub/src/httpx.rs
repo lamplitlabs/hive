@@ -64,6 +64,17 @@ impl Request {
             .unwrap_or("")
             .to_string()
     }
+    /// A header's value when the request carries one that says something:
+    /// `None` for a header that is missing, empty or not text. For a value
+    /// that must be there (a nonce, a credential), so that "absent" is never
+    /// an empty string a later step could take for a value.
+    pub fn header_opt(&self, name: &str) -> Option<String> {
+        self.header
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    }
     pub fn host(&self) -> String {
         self.header(header::HOST.as_str())
     }
@@ -673,6 +684,31 @@ mod tests {
         let resp = c.get(format!("{url}/redirect")).send().unwrap();
         assert_eq!(resp.status(), 302);
         assert_eq!(resp.headers().get("location").unwrap(), "/json");
+        ctx.cancel();
+        join.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn header_opt_is_none_for_a_missing_or_empty_header() {
+        let handler: HandlerFn = Arc::new(|w, r| {
+            let said = match r.header_opt("X-Probe") {
+                Some(v) => format!("some:{v}"),
+                None => "none".to_string(),
+            };
+            let _ = w.write(format!("{said}|{}", r.header("X-Probe")).as_bytes());
+        });
+        let (url, ctx, join) = start(handler);
+        let c = client();
+        let ask = |value: Option<&str>| {
+            let mut req = c.get(format!("{url}/"));
+            if let Some(v) = value {
+                req = req.header("X-Probe", v);
+            }
+            req.send().unwrap().text().unwrap()
+        };
+        assert_eq!(ask(None), "none|");
+        assert_eq!(ask(Some("")), "none|");
+        assert_eq!(ask(Some("n1")), "some:n1|n1");
         ctx.cancel();
         join.join().unwrap().unwrap();
     }
