@@ -828,6 +828,24 @@ reads 4 on the base and 3 on the variant in each, which scores `0.57`
 against the base's `0.5`. On the whole tree it read 202 (raw) at
 `24da2e21`, with `--scale 202` for an unscoped run.
 
+`behaviour-hub-faint-text` (RSI sitting 55, metric, weight 2, lower is
+better, diff-scoped) counts console text too faint to read. It reads the
+changed `web/hub/src/**/*.tsx` files, or the whole tree when there is no diff
+scope or when `web/hub/src/app/globals.css` itself changed. In each file it
+counts the text colour classes that carry an opacity suffix, such as
+`text-muted-foreground/60` or `text-primary/80`. A class counts when its
+colour, blended over the card and the page background, falls under WCAG AA
+(4.5:1) in the light or the dark theme. The colours are the `oklch` tokens
+in `globals.css`, converted to sRGB. A class behind a `disabled:` variant
+does not count. The fixture prints one plus the count. Over the 20 cycles
+B-140 to B-159, `card-check` was the only fixture that moved in 5 kept rows,
+and four of those were product changes. One was B-141, an axe contrast fix in
+`canvas.tsx`, and no fixture read contrast. The source holds 18
+`text-muted-foreground/60` classes, which read about 2.6:1 on the light card.
+Changing one of them in `app/project/page.tsx` read 3 on the base and 2 on
+the variant. On the whole tree it read 29 (raw) at `c9844ba4`, with
+`--scale 30` for an unscoped run.
+
 ## Card check
 
 The card's own hypothesis, measured. A card whose `Signal:` line reads
