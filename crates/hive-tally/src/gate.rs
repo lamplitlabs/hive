@@ -686,6 +686,12 @@ pub fn card_file_gone(project_path: &str, body: &str) -> bool {
         if full.exists() {
             return false;
         }
+        // A pre-rename crate path (crates/pulse-<name>/...) whose renamed
+        // sibling crates/hive-<name>/ exists names code that moved: the
+        // card must be filed again against the new path.
+        if renamed_crate_path(project_path, &clean) {
+            continue;
+        }
         // A new file may go anywhere under a tree that exists, however deep; only a
         // path whose whole top-level tree is missing predates a move or removal.
         let Some((top, _)) = clean.split_once('/') else {
@@ -696,6 +702,23 @@ pub fn card_file_gone(project_path: &str, body: &str) -> bool {
         }
     }
     concrete > 0
+}
+
+/// True when `clean` sits under `crates/pulse-<name>/`, that crate is gone,
+/// and `crates/hive-<name>/` exists: the crates were renamed from pulse-* to
+/// hive-*, so the card predates the rename.
+fn renamed_crate_path(project_path: &str, clean: &str) -> bool {
+    let Some(rest) = clean.strip_prefix("crates/pulse-") else {
+        return false;
+    };
+    let Some((name, _)) = rest.split_once('/') else {
+        return false;
+    };
+    if name.is_empty() {
+        return false;
+    }
+    let root = Path::new(project_path).join("crates");
+    !root.join(format!("pulse-{name}")).exists() && root.join(format!("hive-{name}")).is_dir()
 }
 
 pub fn in_flight_gate(sg: &Suggestion) -> String {
@@ -929,4 +952,45 @@ fn clean_rel(p: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+#[cfg(test)]
+mod renamed_crate_tests {
+    use super::card_file_gone;
+    use std::fs;
+
+    #[test]
+    fn card_file_gone_holds_pre_rename_crate_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("crates/hive-tally/src")).unwrap();
+        fs::write(root.join("crates/hive-tally/src/gate.rs"), "").unwrap();
+        let repo = root.display().to_string();
+        let gone = |body: &str| card_file_gone(&repo, body);
+        assert!(
+            gone("File: crates/pulse-tally/src/gate.rs"),
+            "renamed crate"
+        );
+        assert!(
+            gone("File: crates/pulse-tally/src/new.rs"),
+            "new file, renamed crate"
+        );
+        assert!(
+            !gone("File: crates/pulse-tally/src/gate.rs, crates/hive-tally/src/gate.rs"),
+            "one named file exists"
+        );
+        assert!(
+            !gone("File: crates/pulse-new/src/lib.rs"),
+            "no hive sibling: a new crate"
+        );
+        assert!(
+            !gone("File: crates/pulse-tally"),
+            "the crate directory itself"
+        );
+        fs::create_dir_all(root.join("crates/pulse-tally/src")).unwrap();
+        assert!(
+            !gone("File: crates/pulse-tally/src/gate.rs"),
+            "a pulse crate that still exists takes new files"
+        );
+    }
 }
