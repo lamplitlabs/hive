@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { buildInbox, useInboxSources } from "@/components/hive/inbox";
 import type { ChatListResponse } from "@/lib/api";
+import { addToLog, readLog, writeLog } from "@/lib/notify-log";
 import {
   CHIME_GAIN,
   CHIME_NOTES,
@@ -279,6 +280,12 @@ function deliver(notices: Notice[], prefs: NotifyPrefs, open: (href: string) => 
   const focused = document.visibilityState === "visible" && document.hasFocus();
   const permission = app ? appPermission : supported ? Notification.permission : "unsupported";
   const how = delivery({ app: !!app, focused, supported, permission, sound: prefs.sound });
+  // Keep what was shown for the bell's Recent list, so a missed one can be found.
+  try {
+    writeLog(localStorage, addToLog(readLog(localStorage), notices, Date.now()));
+  } catch {
+    // No storage: the notices still go out.
+  }
   // One chime for one look, however many notices it brings.
   const chimed = how.chime ? playChime() : false;
   for (const n of notices) {
