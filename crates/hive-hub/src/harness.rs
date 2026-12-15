@@ -1085,6 +1085,7 @@ impl Handler {
                 "decide_provider",
                 "decide.mode",
                 "decide.timeout_seconds",
+                "decide.decision_model",
                 "worker_reasoning",
                 "light_reasoning",
                 "measure_reasoning",

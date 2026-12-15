@@ -1621,6 +1621,16 @@ Flags:
         the checkout whose .hive/agents, .claude/agents and .github/agents to read (default: the --project checkout the store knows, else the current directory)
 ```
 
+### agreement
+
+How the decision model measured beside the decide role's chat call (decide.decision_model) agrees with that call and with the decision that stands, per project and in total.
+
+```text
+hive agreement  how the decision model measured beside the decide role's chat call (decide.decision_model) agrees with that call and with the decision that stands, per project and in total
+
+Usage: hive agreement [--project P] [--json]
+```
+
 ### events
 
 The append-only event log, newest first.

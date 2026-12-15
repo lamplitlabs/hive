@@ -28,6 +28,7 @@ pub mod daemon_watchdog;
 pub(crate) mod daily_cap;
 pub mod db;
 pub mod decide;
+pub(crate) mod decide_report;
 pub(crate) mod delivery;
 pub mod diskroom;
 pub mod env;
