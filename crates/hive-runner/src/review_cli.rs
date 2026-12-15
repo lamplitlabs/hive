@@ -618,6 +618,9 @@ fn diff(c: &mut Context, number: i64) -> Result<()> {
 }
 
 fn checkout(c: &mut Context, number: i64) -> Result<()> {
+    if c.store.is_none() {
+        return checkout_seeded(c, number);
+    }
     let project = project_of(c)?;
     let s = store(c)?;
     let view = fetch_view(s, &project, number)?;
@@ -632,6 +635,92 @@ fn checkout(c: &mut Context, number: i64) -> Result<()> {
         review::review_branch(number),
         &sha[..sha.len().min(12)],
         view.head
+    )?;
+    Ok(())
+}
+
+/// Where a clone made without a Hive store may already hold the head of
+/// pull request `number`: the review branch itself, or the forge's
+/// `refs/pull/N/head` fetched into it. First that names a commit wins.
+fn seeded_refs(number: i64) -> [String; 3] {
+    [
+        format!("refs/heads/{}", review::review_branch(number)),
+        format!("refs/pull/{number}/head"),
+        format!("refs/remotes/origin/pr/{number}"),
+    ]
+}
+
+/// `hive review checkout N` in a worker with no store (a hand, or a home
+/// that has none): no pull request can be read and no upstream fetched, so
+/// the head must already be in the clone. The seeded head goes onto
+/// `review/pr-N` and is checked out; without one the command says what is
+/// missing instead of "store is needed".
+fn checkout_seeded(c: &mut Context, number: i64) -> Result<()> {
+    let dir = clone_dir()?;
+    let branch = review::review_branch(number);
+    let wait = std::time::Duration::from_secs(10);
+    let found = seeded_refs(number).into_iter().find_map(|r| {
+        let at = crate::util::git_timeout(
+            &dir,
+            wait,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{r}^{{commit}}"),
+            ],
+        );
+        let sha = at.stdout.trim().to_string();
+        (at.ok() && !sha.is_empty()).then_some((r, sha))
+    });
+    let Some((source, sha)) = found else {
+        return Err(hive_cli::errorf(
+            1,
+            &format!("Cannot check out pull request #{number}"),
+            &format!(
+                "no Hive store is open here, so the pull request cannot be read, and the clone holds no seeded head ({})",
+                seeded_refs(number).join(", ")
+            ),
+            "run it where the store is reachable (HIVE_HOME), or seed the head into the clone first",
+        )
+        .into());
+    };
+    if source != format!("refs/heads/{branch}") {
+        let made = crate::util::git_timeout(&dir, wait, &["branch", "--force", &branch, &sha]);
+        if !made.ok() {
+            return Err(hive_cli::errorf(
+                1,
+                &format!("Cannot check out pull request #{number}"),
+                &format!(
+                    "git could not make {branch} at {source}: {}",
+                    crate::run::squeeze(&made.stderr, 200)
+                ),
+                "run it inside the job's clone",
+            )
+            .into());
+        }
+    }
+    let co = crate::util::git_timeout(
+        &dir,
+        std::time::Duration::from_secs(60),
+        &["checkout", "--quiet", &branch],
+    );
+    if !co.ok() {
+        return Err(hive_cli::errorf(
+            1,
+            &format!("Cannot check out pull request #{number}"),
+            &format!(
+                "checkout of {branch} failed: {}",
+                crate::run::squeeze(&co.stderr, 200)
+            ),
+            "run it inside the job's clone",
+        )
+        .into());
+    }
+    writeln!(
+        c.out,
+        "{branch} at {} ({source}, seeded in the clone; no store to read the pull request from)",
+        &sha[..sha.len().min(12)]
     )?;
     Ok(())
 }
@@ -3020,5 +3109,82 @@ mod tests {
             out.contains("proj #7  PR 7 title  [task TASK-001]  waiting\n"),
             "{out}"
         );
+    }
+
+    /// `hive review checkout N` in a worker with no store: the clone was
+    /// seeded with the pull request's head (`refs/pull/N/head`), so the
+    /// checkout puts it on `review/pr-N` instead of stopping on "store is
+    /// needed"; a clone without a seeded head says what is missing.
+    #[test]
+    fn checkout_without_store_uses_seeded_head() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let clone = dir.path().join("clone").display().to_string();
+        std::fs::create_dir_all(&clone).unwrap();
+        run(&clone, &["git", "init", "-q", "-b", "main"]);
+        std::fs::write(format!("{clone}/a.txt"), "a\n").unwrap();
+        run(&clone, &["git", "add", "a.txt"]);
+        run(&clone, &["git", "commit", "-q", "-m", "base"]);
+        run(
+            &clone,
+            &["git", "checkout", "-q", "-b", "hive/worker/JOB-a"],
+        );
+        std::fs::write(format!("{clone}/b.txt"), "b\n").unwrap();
+        run(&clone, &["git", "add", "b.txt"]);
+        run(&clone, &["git", "commit", "-q", "-m", "head"]);
+        let head = run(&clone, &["git", "rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        run(&clone, &["git", "update-ref", "refs/pull/7/head", &head]);
+        run(&clone, &["git", "checkout", "-q", "main"]);
+        run(&clone, &["git", "branch", "-q", "-D", "hive/worker/JOB-a"]);
+        TEST_CLONE.with(|d| *d.borrow_mut() = clone.clone());
+        let _pin = ClonePin;
+
+        let no_store = |args: &[&str]| {
+            crate::commands::register();
+            let out = hive_cli::Buffer::default();
+            let err = hive_cli::Buffer::default();
+            let mut c = hive_cli::Context {
+                store: None,
+                home: dir.path().join("home").display().to_string(),
+                out: Box::new(out.clone()),
+                err: Box::new(err.clone()),
+                json: false,
+                quiet: false,
+                color: false,
+                agent: String::new(),
+                project: "proj".into(),
+                session: String::new(),
+                now: TEST_NOW.to_string(),
+                args: Vec::new(),
+            };
+            let mut fs = FlagSet::new("review");
+            review_flags(&mut fs);
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let result = cmd_review(&mut c, &fs, &args).map_err(|e| e.to_string());
+            (out.string(), result)
+        };
+
+        let (out, result) = no_store(&["checkout", "7"]);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(out.contains("review/pr-7 at"), "{out}");
+        assert!(out.contains("refs/pull/7/head"), "{out}");
+        assert_eq!(crate::util::git_branch(&clone), "review/pr-7");
+        let at = run(&clone, &["git", "rev-parse", "HEAD"]);
+        assert_eq!(at.trim(), head);
+
+        // Run again: the review branch itself is the seeded head now.
+        let (out, result) = no_store(&["checkout", "7"]);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(out.contains("refs/heads/review/pr-7"), "{out}");
+
+        // No seeded head for #8: the error names what is missing.
+        let (_, result) = no_store(&["checkout", "8"]);
+        let why = result.unwrap_err();
+        assert!(why.contains("Cannot check out pull request #8"), "{why}");
+        assert!(!why.contains("store is needed"), "{why}");
+        assert_eq!(crate::util::git_branch(&clone), "review/pr-7");
     }
 }
