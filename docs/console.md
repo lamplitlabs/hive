@@ -1649,6 +1649,11 @@ for permission; a browser that blocks the console still gets the note on the
 page and the chime, and the card says how to allow it. More than three things
 at once become one notification ("5 things wait for you").
 
+The bell keeps the last 30 notifications this browser showed. Its menu lists
+them under **Recent notifications**, newest first, each linking to the page it
+is about; a dot marks the ones you have not seen, and the bell shows a dot
+until you open the menu. The list lives in localStorage (`hive.notify.log`).
+
 The choices and what has been told live in this browser's localStorage
 (`hive.notify`, `hive.notify.seen`), not in Hive's settings: another
 browser, or another person on the console, decides for itself, and nothing
