@@ -13,6 +13,7 @@ pub mod commands;
 pub mod compact;
 pub mod computer;
 pub mod conversation;
+pub mod decide_command;
 pub mod fetch;
 pub mod harness;
 pub mod history;

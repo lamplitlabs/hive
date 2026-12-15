@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const HARNESS_USAGE: &str = "hive harness run (-p TEXT | --task-file F|-) [-C DIR] [--model M] [--steps-file PATH] [--resume ID] ... | chat [-C DIR] [--model M] [--yes] [--resume ID | --continue] | login [--with-token] | status | models | logout | sessions | show ID | cancel ID | prompt";
+const HARNESS_USAGE: &str = "hive harness run (-p TEXT | --task-file F|-) [-C DIR] [--model M] [--steps-file PATH] [--resume ID] ... | chat [-C DIR] [--model M] [--yes] [--resume ID | --continue] | login [--with-token] | status | models | decide (--yes-no Q | --choice Q --option V ... | --score Q --level V ... | --questions FILE) [--context-file F|-] [--model M] | logout | sessions | show ID | cancel ID | prompt";
 const LOGIN_FIX: &str =
     "sign in with GitHub in the console (Settings → Harness) or run hive harness login";
 
@@ -81,6 +81,7 @@ pub fn run_harness_command(c: &mut Context, _fs: &FlagSet, args: &[String]) -> R
         "login" => harness_login(c, rest),
         "status" => harness_status(c, rest),
         "models" => harness_models(c, rest),
+        "decide" => crate::decide_command::harness_decide(c, rest),
         "logout" => harness_logout(c, rest),
         "sessions" => harness_sessions(c, rest),
         "show" => harness_show(c, rest),
@@ -100,7 +101,7 @@ pub fn unknown_harness_verb(verb: &str) -> hive_cli::Error {
         2,
         &what,
         "",
-        "hive harness run|chat|login|status|models|logout|sessions|show|cancel|prompt",
+        "hive harness run|chat|login|status|models|decide|logout|sessions|show|cancel|prompt",
     )
 }
 
