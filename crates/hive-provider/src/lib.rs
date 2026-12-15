@@ -1,8 +1,10 @@
 //! Hive: the model-provider contract and registry.
 
 pub mod apikey;
+pub mod decision;
 pub mod device;
 pub mod http;
+pub mod responses;
 pub mod sse;
 
 use anyhow::{Result, anyhow};
@@ -524,6 +526,11 @@ pub trait Provider: Send + Sync {
     }
     /// Returns the optional logout interface, when this provider supports it.
     fn as_logouter(&self) -> Option<&dyn Logouter> {
+        None
+    }
+    /// Returns the optional decision interface, when this provider serves
+    /// decision models.
+    fn as_decider(&self) -> Option<&dyn decision::Decider> {
         None
     }
 }

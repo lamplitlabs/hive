@@ -1213,6 +1213,7 @@ rules change nothing in a job, which asks nobody.
 hive harness login                     # device flow: open the URL, type the code (GitHub for copilot and github-models, Microsoft for azure-openai); for anthropic, Anthropic's own CLI opens the browser and there is no code; --with-token reads a key or token on stdin; --provider <name> picks the provider
 hive harness status                    # harness, provider, who is signed in, the models and limits in force
 hive harness models                    # the models the provider you chose (the `provider` setting) offers this login (id, vendor, tools, premium, context); --provider NAME lists another provider's
+hive harness decide --yes-no 'Is this failure a flaky test?' --context-file job.log   # one closed question to a decision model: the answer and its probability; see Decision questions below
 hive harness run -p 'Reply with SUMMARY: ok' -C ~/src/my-app --max-steps 3   # one run by hand; --json for the result, --task-file - reads the brief from stdin, --steps-file PATH streams JSONL events (- for stdout, which implies --json), --max-cost 2 --keep-observations 3 override the budgets (--max-steps none lifts the call cap), --context-window 1000000 the window context discipline assumes, --compact-at 60 the percent of it at which the run summarises its older messages, again each time it fills back up (0 never), --no-instructions skips the clone's AGENTS.md and rules, --no-mcp offers no MCP tools, --no-skills / --no-agents / --no-hooks / --no-subagents / --no-memory leave those out, --web-search / --no-web-search offer or withhold the web_search tool whatever harness.web_search says, --fetch-allow 'docs.rs,*.rust-lang.org' offers the fetch tool for these hosts, --deny-tool 'bash(rm *),read(.env*)' refuses matching calls (a tool denied whole is withdrawn), --bare leaves out instruction files, memory, skills, custom agents, hooks and MCP, --read-only makes it a run that looks but does not touch (what answer and ballot jobs get), --reasoning high asks the model for that reasoning effort
 hive harness chat -C ~/src/my-app        # a conversation with the same agent: each line a turn, changes shown for approval (--yes approves all; y/n/a/all or a reason at each), replies stream; line editing, history and Tab completion, @PATH attaches a file, #123 attaches a GitHub issue or pull request through gh, !CMD runs a shell command the model also sees; --allow-tool 'bash(git *),edit(src/*)' runs those without asking, --deny-tool 'bash(rm *)' refuses those; --resume ID / --continue carry an earlier session on, -p TEXT sends a first message; /plan /permissions /procs /memory /rewind /diff /review /pr /export /env /init /delegate /new /sessions /help inside
 hive harness sessions --project my-app # recent sessions; hive harness show ID prints one transcript
@@ -1255,6 +1256,77 @@ run - a model that offers `low`, `high` and `max` runs an `xhigh` setting as
 `high`, and a model without `max` runs a `max` setting as its `xhigh` or
 `high` - and the run's log says so; the choice is kept for that model while
 the harness runs.
+
+Copilot serves its models on two chat APIs, and the model list names the one
+each model takes: `/chat/completions` for Anthropic's, Google's and the
+older models, `/responses` for the newer OpenAI models and for xAI's and
+Microsoft's coding models, which it serves nowhere else. The harness sends
+each call to the API of its model, so every model the list shows can be
+chosen. A call made before the list was read, or for a model the list does
+not name yet, goes to `/chat/completions`; when Copilot answers that the
+model is not served there (`unsupported_api_for_model`), the call is made
+again on the other API, the log says so (`copilot: gpt-6.3-astra is not
+served on /chat/completions; using /responses`), and that is kept for the
+model while the harness runs. On `/responses` a model that takes no
+`temperature` is asked again without one, the same way. An output cap
+counts the model's reasoning there too, and the API takes none below 16
+tokens, so a smaller cap is sent as 16. A chat model the list serves on
+neither API is left out of the list.
+
+### Decision questions
+
+A decision model answers a closed question in one pass, with a probability
+for each allowed answer and no prose: yes or no, one of a fixed set of
+options, or a place on an ordered scale. It is the model for a question
+whose answer a program acts on - is this failure a flake, which of three
+things happens next, how severe is it - where a chat model would have to be
+asked for JSON, parsed and trusted.
+
+```bash
+hive harness decide --models             # the decision models of the login, and whether each reads pictures
+hive harness decide --yes-no 'Does the standing rule already allow what is asked?' --context-file ask.txt
+hive harness decide --choice 'What should happen next?' --option 'retry=Run the same job again unchanged.' --option 'fix=The change has a defect.' --option ask_owner --context-file - < job.log
+hive harness decide --score 'How severe is this failure?' --level cosmetic --level 'blocking=This change cannot land.' --level 'main is broken' --context-file job.log
+hive harness decide --questions questions.json --context-file job.log --json   # several questions over the same context, in one request
+```
+
+```text
+QUESTION  ANSWER  PROBABILITY  OTHERS
+allowed   yes     0.64
+kind      rerun   1.00         code_change 0.00, spend 0.00
+risk      some    0.82         score 0.88; none 0.15, high 0.03
+gpt-6-luna · 505 input tokens
+```
+
+`--context-file` is what every question is about (`-` reads stdin);
+`--picture FILE`, repeatable, adds pictures to it for a model that reads
+them. An option or a level is `VALUE` or `VALUE=WHEN`, where `WHEN` tells
+the model when that answer applies; levels go lowest first. A questions
+file is a JSON list, each entry `{"name", "ask", "type"}` with `type`
+`yes_no`, `choice` (and `options`) or `score` (and `levels`), the options
+and levels as `{"value", "description"}`. `--json` prints the answers as
+they are held - every probability, the vendor's `confidence`, and for a
+scale the `score`, the probability-weighted place on it, which can fall
+between two levels; `--quiet` prints the answers alone, one per line.
+`--model` names the decision model, else the first of the list answers
+(one that reads pictures, when the request carries some); `--provider`
+names the provider, else the decide role's (`decide_provider`, then
+`provider`); `--timeout 30s` bounds the wait, one minute unless given. The
+command exits `2` for a question that cannot be asked (no
+question, a choice with one option, two questions under one name) or a
+provider without decision models, `3` when the provider refused, `4` when
+not signed in.
+
+GitHub Copilot serves two decision models, which speak different
+dialects; the harness speaks both and reports answers in one shape:
+`gpt-6-luna-decisions` on `/v1/decisions` (OpenAI's Decisions API; reads
+pictures) and `microsoft-decision-1-1` on `/v1/systemone` (Microsoft's
+System One shape; text only - a request with pictures is refused before it
+is sent). Copilot takes 32 questions in one request, so a longer list goes
+out as several requests over the same context and comes back as one
+answer list. A rate limit or a server failure is retried like a chat
+call. The other providers have no decision models in Hive yet; `hive
+harness decide --provider NAME` says so.
 
 ### Only harness
 

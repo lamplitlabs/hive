@@ -2,6 +2,8 @@
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use hive_provider::decision::{self, Decider, Decision, DecisionModel, DecisionRequest, Dialect};
+use hive_provider::responses;
 use hive_provider::sse::{StreamMode, stream_chat_completion, stream_mode_after};
 use hive_provider::{
     BodyReadError, CancelToken, DEVICE_COMPLETE, DEVICE_DENIED, DEVICE_EXPIRED, DEVICE_PENDING,
@@ -19,7 +21,7 @@ use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -59,6 +61,63 @@ const HEADER_X_REQUEST_ID: &str = "X-Request-Id";
 const STATUS_CACHE_TTL: ChronoDuration = ChronoDuration::minutes(10);
 const MODELS_CACHE_TTL: ChronoDuration = ChronoDuration::minutes(10);
 const TOKEN_SKEW: ChronoDuration = ChronoDuration::seconds(60);
+
+/// The error code Copilot answers a call with when the model is served on
+/// the other chat API (`model "gpt-6.3-astra" is not accessible via the
+/// /chat/completions endpoint`, `model kimi-k3 does not support Responses
+/// API.`).
+const UNSUPPORTED_API: &str = "unsupported_api_for_model";
+
+/// The most questions one decision request carries on Copilot; more go
+/// out as several requests over the same context.
+const MAX_DECISION_QUESTIONS: usize = 32;
+
+/// The chat API a model is served on.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ChatApi {
+    /// `POST /chat/completions`: Anthropic's, Google's and the older
+    /// models.
+    #[default]
+    Completions,
+    /// `POST /responses`: the newer OpenAI models, and xAI's and
+    /// Microsoft's coding models, which Copilot serves nowhere else.
+    Responses,
+}
+
+impl ChatApi {
+    fn path(self) -> &'static str {
+        match self {
+            ChatApi::Completions => "/chat/completions",
+            ChatApi::Responses => "/responses",
+        }
+    }
+
+    fn other(self) -> ChatApi {
+        match self {
+            ChatApi::Completions => ChatApi::Responses,
+            ChatApi::Responses => ChatApi::Completions,
+        }
+    }
+
+    /// The API of a model whose list entry names `endpoints`: chat
+    /// completions wherever it is offered (a list that names no endpoint
+    /// is an older one, from before the split), else Responses.
+    fn of_endpoints(endpoints: &[String]) -> Option<ChatApi> {
+        if endpoints.is_empty() || endpoints.iter().any(|e| e == ChatApi::Completions.path()) {
+            Some(ChatApi::Completions)
+        } else if endpoints.iter().any(|e| e == ChatApi::Responses.path()) {
+            Some(ChatApi::Responses)
+        } else {
+            None
+        }
+    }
+}
+
+/// One chat request ready to send: the API it goes to and its JSON body.
+struct ChatCall {
+    api: ChatApi,
+    body: Vec<u8>,
+}
 
 /// How a call streams: the mode in force and where the text goes.
 type Streaming<'a> = (StreamMode, &'a mut dyn FnMut(&str));
@@ -130,6 +189,16 @@ struct Inner {
     /// The effort a model took in place of the one asked for, by
     /// `model\nasked`, once the API refused the asked one.
     reasoning: BTreeMap<String, String>,
+    /// The chat API each model is served on, as the model list names it.
+    apis: BTreeMap<String, ChatApi>,
+    /// The chat API a model turned out to be served on when Copilot
+    /// refused the other one for it; wins over the list, which can lag
+    /// behind a new model.
+    learned_apis: BTreeMap<String, ChatApi>,
+    /// The models that refused a temperature.
+    no_temperature: BTreeSet<String>,
+    /// The decision models of the last model list, with their dialect.
+    decisions: Vec<(DecisionModel, Dialect)>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -403,7 +472,9 @@ impl Copilot {
     }
 
     /// One chat call with the retry loop; `stream` carries the mode and
-    /// the text sink of a streamed call.
+    /// the text sink of a streamed call. The call goes to the API that
+    /// serves the model: the one its model-list entry names, or the other
+    /// one once Copilot refused this one for it.
     fn chat_impl(
         &self,
         cancel: &CancelToken,
@@ -415,25 +486,31 @@ impl Copilot {
         if src.token.is_empty() {
             return Err(err_not_logged_in().into());
         }
-        let mut wire = open_ai_request(req);
-        if let Some((mode, _)) = &stream {
-            wire.stream = true;
-            wire.stream_options = (*mode == StreamMode::WithUsage).then_some(StreamOptions {
-                include_usage: true,
-            });
-        }
+        let mode = stream.as_ref().map(|(mode, _)| *mode);
         let reasoning_key = format!("{}\n{}", req.model, req.reasoning);
-        if !req.reasoning.is_empty()
-            && let Some(effort) = self
-                .inner
-                .lock()
-                .expect("copilot provider poisoned")
-                .reasoning
-                .get(&reasoning_key)
-        {
-            wire.reasoning_effort = effort.clone();
-        }
-        let mut body = hive_store::gojson::to_vec(&wire)?;
+        let (mut api, mut effort, mut temperature) = {
+            let inner = self.inner.lock().expect("copilot provider poisoned");
+            (
+                inner
+                    .learned_apis
+                    .get(&req.model)
+                    .or_else(|| inner.apis.get(&req.model))
+                    .copied()
+                    .unwrap_or_default(),
+                inner
+                    .reasoning
+                    .get(&reasoning_key)
+                    .cloned()
+                    .unwrap_or_else(|| req.reasoning.clone()),
+                req.temperature
+                    .filter(|_| !inner.no_temperature.contains(&req.model)),
+            )
+        };
+        let mut call = ChatCall {
+            api,
+            body: chat_body(req, api, &effort, temperature, mode)?,
+        };
+        let mut switched_api = false;
         let mut stepped_reasoning = false;
         let mut refreshed_for_401 = false;
         let mut attempt = 0usize;
@@ -468,35 +545,77 @@ impl Copilot {
                 Some((_, f)) => Some(*f),
                 None => None,
             };
-            match self.chat_once(cancel, &base, &token, &body, req, on_text) {
+            match self.chat_once(cancel, &base, &token, &call, req, on_text) {
                 Ok(resp) => return Ok(resp),
                 Err(err) => {
+                    // A model served on the other API is asked there, once,
+                    // and that is kept for the model: the model list names
+                    // each model's API, but a call can come before the list
+                    // was read, and the list can lag behind a new model.
+                    if !switched_api && provider_error(&err).is_some_and(refuses_api) {
+                        let other = api.other();
+                        self.log_redacted(&format!(
+                            "copilot: {} is not served on {}; using {}",
+                            req.model,
+                            api.path(),
+                            other.path()
+                        ));
+                        self.inner
+                            .lock()
+                            .expect("copilot provider poisoned")
+                            .learned_apis
+                            .insert(req.model.clone(), other);
+                        api = other;
+                        call = ChatCall {
+                            api,
+                            body: chat_body(req, api, &effort, temperature, mode)?,
+                        };
+                        switched_api = true;
+                        continue;
+                    }
                     // A model that does not take the asked effort gets the
                     // nearest it offers, once, and that choice is kept for
                     // the model so later calls do not pay the refusal.
                     if !stepped_reasoning
-                        && !wire.reasoning_effort.is_empty()
+                        && !effort.is_empty()
                         && let Some(perr) = provider_error(&err).filter(|perr| perr.status == 400)
-                        && let Some(offered) =
-                            hive_provider::refused_reasoning(perr, &wire.reasoning_effort)
-                        && let Some(effort) =
-                            hive_provider::nearest_reasoning(&wire.reasoning_effort, &offered)
+                        && let Some(offered) = hive_provider::refused_reasoning(perr, &effort)
+                        && let Some(next) = hive_provider::nearest_reasoning(&effort, &offered)
                     {
                         self.log_redacted(&format!(
                             "copilot: {} does not take reasoning_effort {}; using {} (it offers {})",
                             req.model,
-                            wire.reasoning_effort,
                             effort,
+                            next,
                             offered.join(", ")
                         ));
                         self.inner
                             .lock()
                             .expect("copilot provider poisoned")
                             .reasoning
-                            .insert(reasoning_key.clone(), effort.clone());
-                        wire.reasoning_effort = effort;
-                        body = hive_store::gojson::to_vec(&wire)?;
+                            .insert(reasoning_key.clone(), next.clone());
+                        effort = next;
+                        call.body = chat_body(req, api, &effort, temperature, mode)?;
                         stepped_reasoning = true;
+                        continue;
+                    }
+                    // A model that takes no temperature is asked without
+                    // one, and that is kept for the model too.
+                    if temperature.is_some()
+                        && provider_error(&err)
+                            .is_some_and(|perr| responses::refused_parameter(perr, "temperature"))
+                    {
+                        self.log_redacted(&format!(
+                            "copilot: {} does not take a temperature; asking without one",
+                            req.model
+                        ));
+                        self.inner
+                            .lock()
+                            .expect("copilot provider poisoned")
+                            .no_temperature
+                            .insert(req.model.clone());
+                        temperature = None;
+                        call.body = chat_body(req, api, &effort, temperature, mode)?;
                         continue;
                     }
                     if provider_error(&err).is_some_and(|perr| perr.status == 401)
@@ -561,38 +680,24 @@ impl Copilot {
         let data = self.read_success_body(res)?;
         let body: ModelsResponse = serde_json::from_slice(&data)
             .map_err(|err| provider_error_new(0, "decode", &err.to_string(), false))?;
-        let models = map_models(body);
+        let listed = map_models(body);
         let mut inner = self.inner.lock().expect("copilot provider poisoned");
-        inner.models = models.clone();
+        inner.models = listed.models.clone();
         inner.models_at = Some(Utc::now());
-        Ok(models)
+        inner.apis.extend(listed.apis);
+        inner.decisions = listed.decisions;
+        Ok(listed.models)
     }
 
-    fn chat_once(
-        &self,
-        cancel: &CancelToken,
-        base: &str,
-        token: &str,
-        body: &[u8],
-        req: &Request,
-        on_text: Option<&mut dyn FnMut(&str)>,
-    ) -> Result<Response> {
-        cancel.check()?;
-        let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    /// The headers of a model call: the login, the integration, a fresh
+    /// request id and who started the call.
+    fn call_headers(&self, token: &str, initiator: &str) -> HeaderMap {
         let mut headers = self.copilot_headers(token);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        if on_text.is_some() {
-            headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
-        }
         headers.insert(
             HeaderName::from_bytes(HEADER_COPILOT_INTEGRATION_ID.as_bytes())
                 .expect("copilot integration header name"),
             HeaderValue::from_static(INTEGRATION_ID),
-        );
-        headers.insert(
-            HeaderName::from_bytes(HEADER_OPENAI_INTENT.as_bytes())
-                .expect("openai intent header name"),
-            HeaderValue::from_static(INTENT_CONVERSATION),
         );
         headers.insert(
             HeaderName::from_bytes(HEADER_X_REQUEST_ID.as_bytes()).expect("request id header name"),
@@ -600,12 +705,35 @@ impl Copilot {
         );
         headers.insert(
             HeaderName::from_static("x-initiator"),
-            HeaderValue::from_str(&initiator(req)).expect("initiator is a valid header"),
+            HeaderValue::from_str(initiator).expect("initiator is a valid header"),
+        );
+        headers
+    }
+
+    fn chat_once(
+        &self,
+        cancel: &CancelToken,
+        base: &str,
+        token: &str,
+        call: &ChatCall,
+        req: &Request,
+        on_text: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<Response> {
+        cancel.check()?;
+        let url = format!("{}{}", base.trim_end_matches('/'), call.api.path());
+        let mut headers = self.call_headers(token, &initiator(req));
+        if on_text.is_some() {
+            headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+        }
+        headers.insert(
+            HeaderName::from_bytes(HEADER_OPENAI_INTENT.as_bytes())
+                .expect("openai intent header name"),
+            HeaderValue::from_static(INTENT_CONVERSATION),
         );
         // The caller's deadline bounds the call itself, as it does the
         // model-list and token requests: a stalled answer is cut when the
         // caller stops waiting, not at the client's own (longer) timeout.
-        let mut post = self.http.post(url).headers(headers).body(body.to_vec());
+        let mut post = self.http.post(url).headers(headers).body(call.body.clone());
         if let Some(left) = request_timeout(cancel) {
             post = post.timeout(left);
         }
@@ -618,25 +746,188 @@ impl Copilot {
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.contains("event-stream"));
-        if let Some(on_text) = on_text {
-            if streamed {
-                return stream_chat_completion(NAME, cancel, res, self.max_body_bytes, on_text);
+        let Some(on_text) = on_text else {
+            return self.whole_reply(call.api, res);
+        };
+        if streamed {
+            return match call.api {
+                ChatApi::Completions => {
+                    stream_chat_completion(NAME, cancel, res, self.max_body_bytes, on_text)
+                }
+                ChatApi::Responses => {
+                    responses::stream_response(NAME, cancel, res, self.max_body_bytes, on_text)
+                }
+            };
+        }
+        // Asked to stream, answered whole: the text is shown in one piece.
+        let resp = self.whole_reply(call.api, res)?;
+        if let Some(text) = resp.message.as_ref().map(|m| m.content.as_str())
+            && !text.is_empty()
+        {
+            on_text(text);
+        }
+        Ok(resp)
+    }
+
+    /// A reply that arrived as one JSON body, read in the API's shape.
+    fn whole_reply(&self, api: ChatApi, res: reqwest::blocking::Response) -> Result<Response> {
+        let data = self.read_success_body(res)?;
+        let decode =
+            |err: serde_json::Error| provider_error_new(0, "decode", &err.to_string(), false);
+        match api {
+            ChatApi::Completions => {
+                let out: ChatResponse = serde_json::from_slice(&data).map_err(decode)?;
+                Ok(out.provider_response())
             }
-            let data = self.read_success_body(res)?;
-            let out: ChatResponse = serde_json::from_slice(&data)
-                .map_err(|err| provider_error_new(0, "decode", &err.to_string(), false))?;
-            let resp = out.provider_response();
-            if let Some(text) = resp.message.as_ref().map(|m| m.content.as_str())
-                && !text.is_empty()
-            {
-                on_text(text);
+            ChatApi::Responses => {
+                let out: Value = serde_json::from_slice(&data).map_err(decode)?;
+                responses::response_from_value(NAME, &out)
             }
-            return Ok(resp);
+        }
+    }
+
+    /// The decision models of this login with the dialect each speaks,
+    /// from the model list (read again when the kept one is stale).
+    fn decision_list(&self, cancel: &CancelToken) -> Result<Vec<(DecisionModel, Dialect)>> {
+        self.models_impl(cancel)?;
+        Ok(self
+            .inner
+            .lock()
+            .expect("copilot provider poisoned")
+            .decisions
+            .clone())
+    }
+
+    /// Asks a decision model the questions of `req` and returns the
+    /// answers in the order asked. With no model named, the first of the
+    /// list that can take the request answers: one that reads pictures
+    /// when the request carries some. More questions than one request
+    /// takes go out as several requests over the same context.
+    fn decide_impl(&self, cancel: &CancelToken, req: &DecisionRequest) -> Result<Decision> {
+        cancel.check()?;
+        decision::check(NAME, req)?;
+        let src = self.token_source()?;
+        if src.token.is_empty() {
+            return Err(err_not_logged_in().into());
+        }
+        let offered = self.decision_list(cancel)?;
+        let names = || {
+            offered
+                .iter()
+                .map(|(m, _)| m.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let wanted = req.model.trim();
+        let picked = if wanted.is_empty() {
+            offered
+                .iter()
+                .find(|(m, _)| req.images.is_empty() || m.pictures)
+        } else {
+            offered.iter().find(|(m, _)| m.id == wanted)
+        };
+        let Some((model, dialect)) = picked else {
+            let why = if offered.is_empty() {
+                "this Copilot login lists no decision model".to_string()
+            } else if wanted.is_empty() {
+                format!(
+                    "no decision model of this login reads pictures; it lists {}",
+                    names()
+                )
+            } else {
+                format!("no decision model {wanted:?}; this login lists {}", names())
+            };
+            return Err(provider_error_new(0, "no_decision_model", &why, false).into());
+        };
+        let mut out = Decision {
+            model: model.id.clone(),
+            ..Decision::default()
+        };
+        for questions in req.questions.chunks(MAX_DECISION_QUESTIONS) {
+            let part = DecisionRequest {
+                model: model.id.clone(),
+                context: req.context.clone(),
+                images: req.images.clone(),
+                questions: questions.to_vec(),
+            };
+            let body = hive_store::gojson::to_vec(&dialect.request_body(NAME, &model.id, &part)?)?;
+            let answered = self.decision_call(cancel, &src.token, dialect.path(), &body)?;
+            let decided = dialect.decision(NAME, &part, &answered)?;
+            if !decided.model.is_empty() {
+                out.model = decided.model;
+            }
+            out.answers.extend(decided.answers);
+            out.usage.add(decided.usage);
+        }
+        Ok(out)
+    }
+
+    /// One decision request with a chat call's retries: a refused session
+    /// token is refreshed once, a rate limit or a server failure waits and
+    /// asks again.
+    fn decision_call(
+        &self,
+        cancel: &CancelToken,
+        github_token: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<Value> {
+        let backoffs = chat_retry_backoffs();
+        let mut refreshed = false;
+        let mut attempt = 0usize;
+        loop {
+            cancel.check()?;
+            let asked = self
+                .session_token(cancel, github_token, false)
+                .and_then(|(token, base)| self.decision_once(cancel, &base, &token, path, body));
+            let err = match asked {
+                Ok(answered) => return Ok(answered),
+                Err(err) => err,
+            };
+            if !refreshed && provider_error(&err).is_some_and(|perr| perr.status == 401) {
+                refreshed = true;
+                self.log_redacted("copilot token was refused; refreshing once");
+                self.session_token(cancel, github_token, true)?;
+                continue;
+            }
+            if is_not_logged_in(&err) || !is_retryable(&err) || attempt == backoffs.len() {
+                return Err(err);
+            }
+            let wait = retry_wait(&err, backoffs[attempt]);
+            self.log_redacted(&format!(
+                "copilot decision retry in {} after {}",
+                format_duration(wait.duration),
+                err
+            ));
+            sleep(cancel, wait.duration)?;
+            attempt += 1;
+        }
+    }
+
+    fn decision_once(
+        &self,
+        cancel: &CancelToken,
+        base: &str,
+        token: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<Value> {
+        cancel.check()?;
+        let url = format!("{}{}", base.trim_end_matches('/'), path);
+        // A decision is a call Hive makes for itself, never the owner's
+        // own turn.
+        let headers = self.call_headers(token, "agent");
+        let mut post = self.http.post(url).headers(headers).body(body.to_vec());
+        if let Some(left) = request_timeout(cancel) {
+            post = post.timeout(left);
+        }
+        let res = post.send().map_err(|err| send_error(cancel, &err))?;
+        if !res.status().is_success() {
+            return Err(self.http_provider_error(res, false).into());
         }
         let data = self.read_success_body(res)?;
-        let out: ChatResponse = serde_json::from_slice(&data)
-            .map_err(|err| provider_error_new(0, "decode", &err.to_string(), false))?;
-        Ok(out.provider_response())
+        serde_json::from_slice(&data)
+            .map_err(|err| provider_error_new(0, "decode", &err.to_string(), false).into())
     }
 
     fn session_token(
@@ -1082,6 +1373,10 @@ impl Provider for Copilot {
     fn as_logouter(&self) -> Option<&dyn Logouter> {
         Some(self)
     }
+
+    fn as_decider(&self) -> Option<&dyn Decider> {
+        Some(self)
+    }
 }
 
 impl DeviceLogin for Copilot {
@@ -1113,6 +1408,20 @@ impl LoginExporter for Copilot {
 impl Logouter for Copilot {
     fn logout(&self) -> Result<()> {
         self.logout_impl()
+    }
+}
+
+impl Decider for Copilot {
+    fn decision_models(&self, cancel: &CancelToken) -> Result<Vec<DecisionModel>> {
+        Ok(self
+            .decision_list(cancel)?
+            .into_iter()
+            .map(|(model, _)| model)
+            .collect())
+    }
+
+    fn decide(&self, cancel: &CancelToken, req: DecisionRequest) -> Result<Decision> {
+        self.decide_impl(cancel, &req)
     }
 }
 
@@ -1318,6 +1627,47 @@ fn is_zero_i32(v: &i32) -> bool {
     *v == 0
 }
 
+/// Whether Copilot refused a call because the model is served on the
+/// other chat API.
+fn refuses_api(err: &ProviderError) -> bool {
+    err.status == 400
+        && (err.code.contains(UNSUPPORTED_API) || err.message.contains("not accessible via the"))
+}
+
+/// The JSON body of a chat call in the shape `api` takes, with the effort
+/// and temperature that go on the wire (what the request asks for, less
+/// what the model refused) and, for a streamed call, the stream mode.
+fn chat_body(
+    req: &Request,
+    api: ChatApi,
+    effort: &str,
+    temperature: Option<f64>,
+    stream: Option<StreamMode>,
+) -> Result<Vec<u8>> {
+    Ok(match api {
+        ChatApi::Completions => {
+            let mut wire = open_ai_request(req);
+            wire.reasoning_effort = effort.to_string();
+            wire.temperature = temperature;
+            if let Some(mode) = stream {
+                wire.stream = true;
+                wire.stream_options = (mode == StreamMode::WithUsage).then_some(StreamOptions {
+                    include_usage: true,
+                });
+            }
+            hive_store::gojson::to_vec(&wire)?
+        }
+        ChatApi::Responses => hive_store::gojson::to_vec(&responses::request_body(
+            req,
+            &responses::Wire {
+                stream: stream.is_some(),
+                effort,
+                temperature,
+            },
+        ))?,
+    })
+}
+
 fn open_ai_request(req: &Request) -> OpenAIChatRequest {
     let mut out = OpenAIChatRequest {
         model: req.model.clone(),
@@ -1490,6 +1840,10 @@ struct ModelEntry {
     capabilities: ModelCapabilities,
     #[serde(default)]
     billing: ModelBilling,
+    /// The paths the model is served on (`/chat/completions`,
+    /// `/responses`, `/v1/decisions`, ...); absent in older lists.
+    #[serde(default)]
+    supported_endpoints: Option<Vec<String>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1530,15 +1884,48 @@ struct ModelBilling {
     multiplier: f64,
 }
 
-fn map_models(body: ModelsResponse) -> Vec<Model> {
+/// What a model list holds for Hive: the chat models a person may pick,
+/// the chat API each is served on, and the decision models.
+#[derive(Default)]
+struct Listed {
+    models: Vec<Model>,
+    apis: BTreeMap<String, ChatApi>,
+    decisions: Vec<(DecisionModel, Dialect)>,
+}
+
+fn map_models(body: ModelsResponse) -> Listed {
+    let mut listed = Listed::default();
     let mut out = Vec::new();
     for m in body.data {
+        let endpoints = m.supported_endpoints.unwrap_or_default();
+        // Decision models are not in the picker, so they are read before
+        // the picker's filter.
+        if m.capabilities.typ == "decisions" {
+            if let Some(dialect) = Dialect::of_endpoints(&endpoints) {
+                listed.decisions.push((
+                    DecisionModel {
+                        id: m.id,
+                        name: m.name,
+                        vendor: m.vendor,
+                        // The System One models take no picture here.
+                        pictures: dialect == Dialect::Decisions,
+                    },
+                    dialect,
+                ));
+            }
+            continue;
+        }
         if m.model_picker_enabled.is_some_and(|enabled| !enabled) {
             continue;
         }
         if m.capabilities.typ != "chat" {
             continue;
         }
+        // A chat model served on neither API cannot be asked by Hive.
+        let Some(api) = ChatApi::of_endpoints(&endpoints) else {
+            continue;
+        };
+        listed.apis.insert(m.id.clone(), api);
         out.push(Model {
             id: m.id,
             name: m.name,
@@ -1554,7 +1941,9 @@ fn map_models(body: ModelsResponse) -> Vec<Model> {
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
-    out
+    listed.models = out;
+    listed.decisions.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    listed
 }
 
 fn http_provider_error(
@@ -3401,7 +3790,7 @@ mod tests {
             }
         ]}))
         .unwrap();
-        let models = map_models(body);
+        let models = map_models(body).models;
         let vision: Vec<(&str, bool)> = models.iter().map(|m| (m.id.as_str(), m.vision)).collect();
         assert_eq!(
             vision,
@@ -3461,6 +3850,726 @@ mod tests {
         move || {
             *CHAT_RETRY_BACKOFFS.write().unwrap() = old;
         }
+    }
+
+    /// Every request a test API saw: its path and its JSON body.
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// A Copilot API that answers the token exchange itself and hands
+    /// every other request to `api`, keeping each one's path and JSON body.
+    fn api_test_server<F>(api: F) -> (Server, Seen)
+    where
+        F: Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+    {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let holder = Arc::new(Mutex::new(String::new()));
+        let holder2 = holder.clone();
+        let srv = Server::new(move |req| {
+            if req.path() == "/copilot_internal/v2/token" {
+                return HttpResponse::json(
+                    200,
+                    &json!({
+                        "token": "tid=test;exp=999;",
+                        "expires_at": (Utc::now() + ChronoDuration::hours(1)).timestamp(),
+                        "endpoints": {"api": holder2.lock().unwrap().clone()}
+                    }),
+                );
+            }
+            seen2
+                .lock()
+                .unwrap()
+                .push((req.path().to_string(), req.json().unwrap_or(Value::Null)));
+            api(req)
+        });
+        *holder.lock().unwrap() = srv.url();
+        *GITHUB_BASE.write().unwrap() = srv.url();
+        *OAUTH_BASE.write().unwrap() = srv.url();
+        *API_BASE.write().unwrap() = srv.url();
+        (srv, seen)
+    }
+
+    fn signed_in_provider() -> Copilot {
+        new_test_provider(
+            tempfile::tempdir()
+                .unwrap()
+                .path()
+                .to_string_lossy()
+                .as_ref(),
+            Some(env_token()),
+        )
+    }
+
+    fn paths(seen: &Seen) -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
+    /// A model-list entry as Copilot sends it since the endpoints split.
+    fn listed(id: &str, typ: &str, picker: bool, endpoints: Option<&[&str]>) -> Value {
+        let mut entry = json!({
+            "id": id,
+            "name": id.to_uppercase(),
+            "vendor": "Vendor",
+            "model_picker_enabled": picker,
+            "capabilities": {"type": typ, "supports": {"tool_calls": true}},
+        });
+        if let Some(endpoints) = endpoints {
+            entry["supported_endpoints"] = json!(endpoints);
+        }
+        entry
+    }
+
+    /// The model list of 2026-12-15, cut to one model of each kind.
+    fn split_model_list() -> Value {
+        json!({"data": [
+            listed("gpt-6.3-astra", "chat", true, Some(&["/responses", "ws:/responses"])),
+            listed("claude-opus-5.5", "chat", true, Some(&["/v1/messages", "/chat/completions"])),
+            listed("kimi-k3", "chat", true, Some(&["/chat/completions"])),
+            listed("old-list-model", "chat", true, None),
+            listed("messages-only", "chat", true, Some(&["/v1/messages"])),
+            listed("gpt-image-2", "image", false, Some(&["/v1/images/generations"])),
+            listed("microsoft-decision-1-1", "decisions", false, Some(&["/v1/systemone"])),
+            listed("gpt-6-luna-decisions", "decisions", false, Some(&["/v1/decisions"])),
+            listed("decision-elsewhere", "decisions", false, Some(&["/v2/other"])),
+        ]})
+    }
+
+    /// A whole reply of the Responses API with one line of text.
+    fn responses_content(model: &str, text: &str) -> Value {
+        json!({
+            "id": "resp_1",
+            "model": model,
+            "status": "completed",
+            "incomplete_details": null,
+            "output": [{"type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": text, "annotations": []}]}],
+            "usage": {"input_tokens": 9, "output_tokens": 5, "total_tokens": 14},
+        })
+    }
+
+    /// Copilot's refusal of a model on the other chat API, as it arrives:
+    /// JSON under a text/plain content type.
+    fn unsupported_api(message: &str) -> HttpResponse {
+        HttpResponse::text(
+            400,
+            json!({"error": {"message": message, "code": "unsupported_api_for_model"}}).to_string(),
+        )
+    }
+
+    #[test]
+    fn a_model_the_list_serves_on_responses_alone_is_asked_there() {
+        let _serial = test_serial();
+        let (srv, seen) = api_test_server(|req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            "/responses" => HttpResponse::json(200, &responses_content("gpt-6.3-astra", "ok")),
+            "/chat/completions" => {
+                HttpResponse::json(200, &chat_content("chatcmpl-1", "claude-opus-5.5", "fine"))
+            }
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let ids: Vec<String> = p
+            .models(&cancel())
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "claude-opus-5.5",
+                "gpt-6.3-astra",
+                "kimi-k3",
+                "old-list-model"
+            ],
+            "decision and image models, and a chat model Hive cannot ask, stay out of the picker"
+        );
+
+        let ask = |model: &str| Request {
+            model: model.to_string(),
+            messages: vec![msg(Role::System, "Be terse."), msg(Role::User, "hi")],
+            tools: vec![Tool {
+                name: "bash".to_string(),
+                description: "Run a command.".to_string(),
+                parameters: json!({"type": "object"}),
+            }],
+            max_tokens: 64,
+            reasoning: "high".to_string(),
+            ..Request::default()
+        };
+        let resp = p.chat(&cancel(), ask("gpt-6.3-astra")).unwrap();
+        assert_eq!(resp.message.unwrap().content, "ok");
+        assert_eq!(resp.finish_reason, "stop");
+        assert_eq!(
+            (resp.usage.prompt_tokens, resp.usage.completion_tokens),
+            (9, 5)
+        );
+        assert_eq!(resp.model, "gpt-6.3-astra");
+
+        let resp = p.chat(&cancel(), ask("claude-opus-5.5")).unwrap();
+        assert_eq!(resp.message.unwrap().content, "fine");
+        p.chat(&cancel(), ask("old-list-model")).unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            [
+                "/models",
+                "/responses",
+                "/chat/completions",
+                "/chat/completions"
+            ],
+            "no call is spent on an API the list rules out"
+        );
+        let body = &seen[1].1;
+        assert_eq!(body["model"], "gpt-6.3-astra");
+        assert_eq!(body["instructions"], "Be terse.");
+        assert_eq!(
+            body["input"],
+            json!([{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}])
+        );
+        assert_eq!(body["tools"][0]["name"], "bash");
+        assert_eq!(body["max_output_tokens"], 64);
+        assert_eq!(body["reasoning"], json!({"effort": "high"}));
+        assert_eq!(body["stream"], false);
+        assert!(body.get("messages").is_none(), "{body}");
+        assert_eq!(seen[2].1["messages"][0]["role"], "system");
+        assert_eq!(seen[2].1["reasoning_effort"], "high");
+        drop(srv);
+    }
+
+    #[test]
+    fn a_model_refused_on_chat_completions_is_asked_on_responses_and_remembered() {
+        let _serial = test_serial();
+        // The owner's case: the turn starts before the model list was read,
+        // so the call goes to chat completions, which refuses the model.
+        let (srv, seen) = api_test_server(|req| match req.path() {
+            "/chat/completions" => unsupported_api(
+                "model \"gpt-6.3-astra\" is not accessible via the /chat/completions endpoint",
+            ),
+            "/responses" => HttpResponse::json(200, &responses_content("gpt-6.3-astra", "ok")),
+            "/models" => HttpResponse::json(
+                200,
+                &json!({"data": [
+                    // A list that lags behind: it still names the old API.
+                    listed("gpt-6.3-astra", "chat", true, Some(&["/chat/completions"])),
+                ]}),
+            ),
+            path => panic!("unexpected path {path}"),
+        });
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logs2 = logs.clone();
+        let mut p = signed_in_provider();
+        p.options.log = Some(Arc::new(move |line| {
+            logs2.lock().unwrap().push(line.to_string())
+        }));
+        let ask = || Request {
+            model: "gpt-6.3-astra".to_string(),
+            messages: vec![msg(Role::User, "hi")],
+            ..Request::default()
+        };
+        let resp = p.chat(&cancel(), ask()).unwrap();
+        assert_eq!(resp.message.unwrap().content, "ok");
+        assert_eq!(paths(&seen), ["/chat/completions", "/responses"]);
+        assert!(
+            logs.lock().unwrap().iter().any(|l| l
+                == "copilot: gpt-6.3-astra is not served on /chat/completions; using /responses"),
+            "{:?}",
+            logs.lock().unwrap()
+        );
+        // The next call goes to the right API at once, also after a model
+        // list that still names the other one was read.
+        p.chat(&cancel(), ask()).unwrap();
+        p.models(&cancel()).unwrap();
+        p.chat(&cancel(), ask()).unwrap();
+        assert_eq!(
+            paths(&seen),
+            [
+                "/chat/completions",
+                "/responses",
+                "/responses",
+                "/models",
+                "/responses"
+            ]
+        );
+        drop(srv);
+    }
+
+    #[test]
+    fn a_model_refused_on_both_chat_apis_reports_the_refusal_after_one_switch() {
+        let _serial = test_serial();
+        let (srv, seen) = api_test_server(|req| match req.path() {
+            "/chat/completions" => unsupported_api(
+                "model \"gone\" is not accessible via the /chat/completions endpoint",
+            ),
+            "/responses" => unsupported_api("model gone does not support Responses API."),
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let err = p
+            .chat(
+                &cancel(),
+                Request {
+                    model: "gone".to_string(),
+                    messages: vec![msg(Role::User, "hi")],
+                    ..Request::default()
+                },
+            )
+            .unwrap_err();
+        let perr = provider_error(&err).unwrap();
+        assert_eq!(perr.status, 400);
+        assert_eq!(perr.message, "model gone does not support Responses API.");
+        assert_eq!(paths(&seen), ["/chat/completions", "/responses"]);
+        drop(srv);
+    }
+
+    #[test]
+    fn a_streamed_responses_call_shows_text_and_returns_the_tool_call() {
+        let _serial = test_serial();
+        let event = |v: Value| format!("event: {}\ndata: {}\n\n", v["type"].as_str().unwrap(), v);
+        let stream = [
+            event(json!({"type": "response.created", "sequence_number": 0, "response": {"status": "in_progress", "output": []}})),
+            event(json!({"type": "response.output_text.delta", "sequence_number": 1, "delta": "Listing", "content_index": 0, "output_index": 0})),
+            event(json!({"type": "response.output_text.delta", "sequence_number": 2, "delta": " now.", "content_index": 0, "output_index": 0})),
+            event(json!({"type": "response.function_call_arguments.delta", "sequence_number": 3, "delta": "{\"command\"", "output_index": 1})),
+            event(json!({"type": "response.completed", "sequence_number": 4, "response": {
+                "id": "resp_2", "model": "gpt-6.3-astra", "status": "completed",
+                "output": [
+                    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Listing now."}]},
+                    {"type": "function_call", "call_id": "call_3f7b", "name": "bash", "arguments": "{\"command\":\"ls -A\"}", "status": "completed"},
+                ],
+                "usage": {"input_tokens": 65, "output_tokens": 20},
+            }})),
+        ]
+        .concat();
+        let (srv, seen) = api_test_server(move |req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            "/responses" => {
+                assert_eq!(req.header("accept"), Some("text/event-stream"));
+                HttpResponse::new(200)
+                    .header("Content-Type", "text/event-stream")
+                    .body(stream.clone().into_bytes())
+            }
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        p.models(&cancel()).unwrap();
+        let mut shown = String::new();
+        let resp = p
+            .chat_stream(
+                &cancel(),
+                Request {
+                    model: "gpt-6.3-astra".to_string(),
+                    messages: vec![msg(Role::User, "List the files.")],
+                    ..Request::default()
+                },
+                &mut |t| shown.push_str(t),
+            )
+            .unwrap();
+        assert_eq!(shown, "Listing now.");
+        let message = resp.message.unwrap();
+        assert_eq!(message.content, "Listing now.");
+        assert_eq!(
+            message.tool_calls,
+            vec![ToolCall {
+                id: "call_3f7b".to_string(),
+                name: "bash".to_string(),
+                arguments: "{\"command\":\"ls -A\"}".to_string(),
+            }]
+        );
+        assert_eq!(resp.finish_reason, "tool_calls");
+        assert_eq!(
+            (resp.usage.prompt_tokens, resp.usage.completion_tokens),
+            (65, 20)
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[1].1["stream"], true);
+        assert!(seen[1].1.get("stream_options").is_none(), "{}", seen[1].1);
+        drop(srv);
+    }
+
+    #[test]
+    fn a_refused_temperature_and_effort_on_responses_are_dropped_and_stepped_once() {
+        let _serial = test_serial();
+        // The live wording of both refusals (gpt-6.3-astra, 2026-12-15).
+        let (srv, seen) = api_test_server(|req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            "/responses" => {
+                let body: Value = req.json().unwrap();
+                if body.get("temperature").is_some() {
+                    return HttpResponse::text(
+                        400,
+                        r#"{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model.","code":"invalid_request_body"}}"#,
+                    );
+                }
+                if body["reasoning"]["effort"] == "minimal" {
+                    return HttpResponse::text(
+                        400,
+                        r#"{"error":{"message":"Unsupported value: 'minimal' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'.","code":"invalid_request_body"}}"#,
+                    );
+                }
+                HttpResponse::json(200, &responses_content("gpt-6.3-astra", "ok"))
+            }
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        p.models(&cancel()).unwrap();
+        let ask = || Request {
+            model: "gpt-6.3-astra".to_string(),
+            messages: vec![msg(Role::User, "hi")],
+            temperature: Some(0.2),
+            reasoning: "minimal".to_string(),
+            ..Request::default()
+        };
+        assert_eq!(
+            p.chat(&cancel(), ask()).unwrap().message.unwrap().content,
+            "ok"
+        );
+        let sent = |seen: &Seen| -> Vec<(bool, String)> {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|(path, _)| path == "/responses")
+                .map(|(_, b)| {
+                    (
+                        b.get("temperature").is_some(),
+                        b["reasoning"]["effort"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            sent(&seen),
+            [
+                (true, "minimal".to_string()),
+                (false, "minimal".to_string()),
+                (false, "low".to_string()),
+            ]
+        );
+        // Both are kept for the model: the next call pays no refusal.
+        p.chat(&cancel(), ask()).unwrap();
+        assert_eq!(sent(&seen).len(), 4);
+        assert_eq!(sent(&seen)[3], (false, "low".to_string()));
+        drop(srv);
+    }
+
+    #[test]
+    fn decision_models_come_from_the_list_with_their_dialect() {
+        let _serial = test_serial();
+        let (srv, _seen) = api_test_server(|req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let decider = p.as_decider().expect("copilot serves decision models");
+        assert_eq!(
+            decider.decision_models(&cancel()).unwrap(),
+            vec![
+                DecisionModel {
+                    id: "gpt-6-luna-decisions".to_string(),
+                    name: "GPT-6-LUNA-DECISIONS".to_string(),
+                    vendor: "Vendor".to_string(),
+                    pictures: true,
+                },
+                DecisionModel {
+                    id: "microsoft-decision-1-1".to_string(),
+                    name: "MICROSOFT-DECISION-1-1".to_string(),
+                    vendor: "Vendor".to_string(),
+                    pictures: false,
+                },
+            ],
+            "a decision model on an endpoint Hive does not speak is left out"
+        );
+        drop(srv);
+    }
+
+    fn three_questions() -> Vec<decision::Question> {
+        use decision::{DecisionOption, Question};
+        vec![
+            Question::yes_no("is_flake", "Is this failure a flaky test?"),
+            Question::choice(
+                "next",
+                "What should happen next?",
+                vec![
+                    DecisionOption::new("retry", "Run the same job again unchanged."),
+                    DecisionOption::new("fix", "The change has a defect."),
+                ],
+            ),
+            Question::score(
+                "severity",
+                "How severe is this failure?",
+                vec![
+                    DecisionOption::new("cosmetic", ""),
+                    DecisionOption::new("blocking", ""),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_decision_is_asked_on_the_models_endpoint_in_its_dialect() {
+        let _serial = test_serial();
+        let (srv, seen) = api_test_server(|req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            "/v1/decisions" => {
+                assert_eq!(req.header("x-initiator"), Some("agent"));
+                assert_eq!(req.header("copilot-integration-id"), Some(INTEGRATION_ID));
+                assert_eq!(
+                    req.header("authorization"),
+                    Some("Bearer tid=test;exp=999;")
+                );
+                HttpResponse::json(
+                    200,
+                    &json!({"model": "gpt-6-luna", "answers": [
+                    {"type": "predicate", "name": "is_flake", "probability": 0.09},
+                    {"type": "choice", "name": "next", "choice": "fix", "confidence": 0.97,
+                     "probabilities": [{"value": "retry", "probability": 0.02}, {"value": "fix", "probability": 0.98}]},
+                    {"type": "score", "name": "severity", "score": 0.9, "confidence": 0.8,
+                     "probabilities": [{"value": 0, "label": "cosmetic", "probability": 0.1}, {"value": 1, "label": "blocking", "probability": 0.9}]},
+                ], "usage": {"input_tokens": 445, "output_tokens": 0}}),
+                )
+            }
+            "/v1/systemone" => HttpResponse::json(
+                200,
+                &json!({"model": "microsoft-decision-1.1", "answers": {
+                "is_flake": {"type": "noul", "noul": 0.0066},
+                "next": {"type": "choice", "choice": "fix", "confidence": 0.98, "probabilities": {"fix": 0.99, "retry": 0.01}},
+                "severity": {"type": "score", "score": 1.0, "confidence": 0.6, "legend": {"0": "cosmetic", "1": "blocking"}, "probabilities": {"0": 0.05, "1": 0.95}},
+            }, "usage": {"input_tokens": 145, "output_tokens": 3}}),
+            ),
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let decider = p.as_decider().unwrap();
+        let ask = |model: &str| DecisionRequest {
+            model: model.to_string(),
+            context: "cargo test failed".to_string(),
+            images: Vec::new(),
+            questions: three_questions(),
+        };
+
+        // No model named: the first of the list answers.
+        let d = decider.decide(&cancel(), ask("")).unwrap();
+        assert_eq!(d.model, "gpt-6-luna");
+        assert_eq!(
+            d.answers.iter().map(|a| a.word()).collect::<Vec<_>>(),
+            ["no", "fix", "blocking"]
+        );
+        assert_eq!(d.answer("next").unwrap().probability(), Some(0.98));
+        assert_eq!((d.usage.prompt_tokens, d.usage.completion_tokens), (445, 0));
+
+        let d = decider
+            .decide(&cancel(), ask("microsoft-decision-1-1"))
+            .unwrap();
+        assert_eq!(d.model, "microsoft-decision-1.1");
+        assert_eq!(
+            d.answers.iter().map(|a| a.word()).collect::<Vec<_>>(),
+            ["no", "fix", "blocking"]
+        );
+        assert_eq!(d.usage.completion_tokens, 3);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            ["/models", "/v1/decisions", "/v1/systemone"]
+        );
+        assert_eq!(seen[1].1["model"], "gpt-6-luna-decisions");
+        assert_eq!(seen[1].1["input"], "cargo test failed");
+        assert_eq!(seen[1].1["questions"][0]["type"], "predicate");
+        assert_eq!(seen[2].1["model"], "microsoft-decision-1-1");
+        assert_eq!(seen[2].1["state"], "cargo test failed");
+        assert_eq!(seen[2].1["questions"]["is_flake"]["type"], "noul");
+        drop(srv);
+    }
+
+    #[test]
+    fn more_questions_than_one_request_takes_go_out_in_parts_over_the_same_context() {
+        let _serial = test_serial();
+        let (srv, seen) = api_test_server(|req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            "/v1/decisions" => {
+                let body: Value = req.json().unwrap();
+                let answers: Vec<Value> = body["questions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|q| json!({"type": "predicate", "name": q["name"], "probability": 1.0}))
+                    .collect();
+                HttpResponse::json(
+                    200,
+                    &json!({"model": "gpt-6-luna", "answers": answers, "usage": {"input_tokens": 100}}),
+                )
+            }
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let questions: Vec<decision::Question> = (0..40)
+            .map(|i| decision::Question::yes_no(format!("q{i}"), "Is it about bees?"))
+            .collect();
+        let d = p
+            .as_decider()
+            .unwrap()
+            .decide(
+                &cancel(),
+                DecisionRequest {
+                    context: "Bees make honey.".to_string(),
+                    questions,
+                    ..DecisionRequest::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(d.answers.len(), 40);
+        assert_eq!(d.answers[0].name, "q0");
+        assert_eq!(d.answers[39].name, "q39");
+        assert_eq!(d.usage.prompt_tokens, 200);
+        let seen = seen.lock().unwrap();
+        let sizes: Vec<usize> = seen
+            .iter()
+            .filter(|(path, _)| path == "/v1/decisions")
+            .map(|(_, b)| b["questions"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(sizes, [32, 8]);
+        assert!(
+            seen.iter()
+                .filter(|(path, _)| path == "/v1/decisions")
+                .all(|(_, b)| b["input"] == "Bees make honey.")
+        );
+        drop(srv);
+    }
+
+    #[test]
+    fn a_decision_that_cannot_be_asked_says_why_before_anything_is_sent() {
+        let _serial = test_serial();
+        let (srv, seen) = api_test_server(|req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let decider = p.as_decider().unwrap();
+        let ask = |model: &str, images: Vec<ImageContent>| DecisionRequest {
+            model: model.to_string(),
+            context: "x".to_string(),
+            images,
+            questions: three_questions(),
+        };
+        let picture = || {
+            vec![ImageContent {
+                media_type: "image/png".to_string(),
+                data: "QUJD".to_string(),
+            }]
+        };
+        let refused = |req: DecisionRequest| {
+            let err = decider.decide(&cancel(), req).unwrap_err();
+            let perr = provider_error(&err).unwrap();
+            (perr.code.clone(), perr.message.clone())
+        };
+
+        let (code, message) = refused(ask("gpt-7-decisions", Vec::new()));
+        assert_eq!(code, "no_decision_model");
+        assert_eq!(
+            message,
+            "no decision model \"gpt-7-decisions\"; this login lists gpt-6-luna-decisions, microsoft-decision-1-1"
+        );
+        let (code, _) = refused(ask("microsoft-decision-1-1", picture()));
+        assert_eq!(code, "no_pictures");
+        let (code, _) = refused(DecisionRequest {
+            questions: Vec::new(),
+            ..ask("", Vec::new())
+        });
+        assert_eq!(code, "invalid_decision");
+        assert!(
+            paths(&seen).iter().all(|path| path == "/models"),
+            "nothing but the model list was asked: {:?}",
+            paths(&seen)
+        );
+        drop(srv);
+
+        // A login whose list has no decision model.
+        let (srv, _seen) = api_test_server(|req| match req.path() {
+            "/models" => HttpResponse::json(
+                200,
+                &json!({"data": [
+                    listed("kimi-k3", "chat", true, Some(&["/chat/completions"])),
+                ]}),
+            ),
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let err = p
+            .as_decider()
+            .unwrap()
+            .decide(&cancel(), ask("", Vec::new()))
+            .unwrap_err();
+        assert_eq!(
+            provider_error(&err).unwrap().message,
+            "this Copilot login lists no decision model"
+        );
+        drop(srv);
+    }
+
+    #[test]
+    fn a_rate_limited_decision_is_asked_again_and_a_refused_one_is_not() {
+        let _serial = test_serial();
+        let restore = shorten_chat_retry_backoffs(vec![Duration::from_millis(1); 2]);
+        let calls = Arc::new(AtomicI32::new(0));
+        let calls2 = calls.clone();
+        let (srv, seen) = api_test_server(move |req| match req.path() {
+            "/models" => HttpResponse::json(200, &split_model_list()),
+            "/v1/decisions" => {
+                if calls2.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return HttpResponse::json(
+                        429,
+                        &json!({"error": {"message": "slow down", "code": "rate_limited"}}),
+                    );
+                }
+                HttpResponse::json(
+                    200,
+                    &json!({"model": "gpt-6-luna", "answers": [
+                        {"type": "predicate", "name": "ok", "probability": 0.75},
+                    ]}),
+                )
+            }
+            // What the Microsoft model answers a question it will not take.
+            "/v1/systemone" => HttpResponse::text(
+                400,
+                r#"{"error":{"message":"The model provider rejected the request.","code":"upstream_request_rejected"}}"#,
+            ),
+            path => panic!("unexpected path {path}"),
+        });
+        let p = signed_in_provider();
+        let ask = |model: &str| DecisionRequest {
+            model: model.to_string(),
+            context: "x".to_string(),
+            questions: vec![decision::Question::yes_no("ok", "Is it fine?")],
+            ..DecisionRequest::default()
+        };
+        let d = p.as_decider().unwrap().decide(&cancel(), ask("")).unwrap();
+        assert_eq!(d.answers[0].word(), "yes");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        let err = p
+            .as_decider()
+            .unwrap()
+            .decide(&cancel(), ask("microsoft-decision-1-1"))
+            .unwrap_err();
+        let perr = provider_error(&err).unwrap();
+        assert_eq!(perr.code, "upstream_request_rejected");
+        assert_eq!(
+            paths(&seen)
+                .iter()
+                .filter(|path| *path == "/v1/systemone")
+                .count(),
+            1
+        );
+        restore();
+        drop(srv);
     }
 
     fn env_token() -> BTreeMap<String, String> {
