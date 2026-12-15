@@ -15423,6 +15423,130 @@ done
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 
+    /// A session that works on a branch of a git project, split: the new
+    /// session gets a worktree and a branch of its own cut from the
+    /// project's default branch, so the first session's commit is not in
+    /// its files, and its agent is told which branch holds that work.
+    /// Named another project it works there; a project switched off since
+    /// refuses the split and leaves nothing behind.
+    #[test]
+    fn a_split_of_a_project_session_works_on_a_branch_of_its_own() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let checkout = project_repo(home.path(), &s, "demo");
+        project_repo(home.path(), &s, "other");
+        // Every session plays the script from its start: each one adds a
+        // line to the README of the tree it stands in and commits it.
+        let script = script(
+            home.path(),
+            json!([
+                {"command": "printf 'more\\n' >> README.md && git add README.md && git -c user.email=a@b.c -c user.name=a commit -q -m 'chat change' && echo done"},
+                {"content": "Committed on my branch."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let source = m
+            .create("readme", "demo", true, "add a line to the readme", "owner")
+            .unwrap();
+        let source = wait_idle(&m, &source.id);
+        assert_eq!(source.branch, format!("hive/chat-{}", source.id));
+        let readme = |row: &Row| std::fs::read_to_string(Path::new(&row.cwd).join("README.md"));
+        assert_eq!(readme(&source).unwrap(), "hello\nmore\n");
+
+        let split = m
+            .split(&source.id, "", "", 0, "now the changelog", "owner")
+            .expect("split");
+        assert_eq!(split.parent, "");
+        assert_eq!(
+            split.project, "demo",
+            "the source's project when none is named"
+        );
+        let split = wait_idle(&m, &split.id);
+        assert_eq!(split.branch, format!("hive/chat-{}", split.id));
+        assert_ne!(split.branch, source.branch);
+        assert_ne!(split.cwd, source.cwd, "a worktree of its own");
+        assert!(split.cwd.ends_with("/demo"), "{}", split.cwd);
+        assert!(Path::new(&split.cwd).join(".git").exists(), "a worktree");
+        // Cut from the default branch: it began without the first
+        // session's line, and added its own once.
+        assert_eq!(readme(&split).unwrap(), "hello\nmore\n");
+        assert_eq!(m.changes(&split).expect("changes").commits, 1);
+        // The first session and the owner's checkout are as they were.
+        assert_eq!(readme(&source).unwrap(), "hello\nmore\n");
+        assert_eq!(m.changes(&source).expect("changes").commits, 1);
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("README.md")).unwrap(),
+            "hello\n"
+        );
+        // Its agent read the conversation, and where that work is.
+        let sent = sent_to_model(home.path(), &split.session_id);
+        assert!(
+            sent.iter().any(|x| x.content == "add a line to the readme")
+                && sent.iter().any(|x| x.content == "Committed on my branch."),
+            "{sent:?}"
+        );
+        let line = sent
+            .iter()
+            .find(|x| {
+                x.content.starts_with(&format!(
+                    "(This session was split from session {} (",
+                    source.id
+                ))
+            })
+            .expect("the line that closes what is carried");
+        assert!(
+            line.content.contains("a workspace of its own")
+                && line
+                    .content
+                    .contains(&format!("that work is on its branch `{}`", source.branch)),
+            "{}",
+            line.content
+        );
+
+        // Named another project, the new session works there.
+        let moved = m
+            .split(
+                &source.id,
+                "Elsewhere",
+                "other",
+                0,
+                "the same there",
+                "owner",
+            )
+            .expect("split");
+        assert_eq!(moved.project, "other");
+        let moved = wait_idle(&m, &moved.id);
+        assert!(moved.cwd.ends_with("/other"), "{}", moved.cwd);
+        assert_eq!(moved.branch, format!("hive/chat-{}", moved.id));
+        assert_eq!(readme(&moved).unwrap(), "hello\nmore\n");
+
+        // The source's project switched off since: no session is made and
+        // the source hears nothing of it.
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE projects SET status = 'inactive' WHERE slug = 'demo'",
+                [],
+            )
+            .unwrap();
+        let sessions = s.chat_list(true, i64::MAX).unwrap().len();
+        let said = s.chat_messages(&source.id, 0).unwrap().len();
+        let e = m
+            .split(&source.id, "", "", 0, "once more", "owner")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "project demo is inactive");
+        assert_eq!(s.chat_list(true, i64::MAX).unwrap().len(), sessions);
+        assert_eq!(s.chat_messages(&source.id, 0).unwrap().len(), said);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
     /// What the first start of a split session reads: the source's rows up
     /// to the split point as messages, closed by a line that says whose
     /// they are and where that session's work is; nothing for a session
