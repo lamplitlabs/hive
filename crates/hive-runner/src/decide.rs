@@ -482,6 +482,9 @@ fn decide_pass_over(
             .unwrap_or(30)
             .max(1),
     );
+    // The decision model measured beside the chat call
+    // (`decide.decision_model`); empty, the default, asks nothing.
+    let decision_model = s.decide_decision_model();
     let mut lines = Vec::new();
     let provider: std::sync::Arc<dyn hive_provider::Provider> = match open_role(s, &mut by, timeout)
     {
@@ -502,7 +505,9 @@ fn decide_pass_over(
         }
         let picks = listed_answers(&ask.body);
         let prompt = decide_prompt(s, &ask);
+        let asked_at = std::time::Instant::now();
         let called = call_role(&provider, &by, prompt, timeout);
+        let chat_ms = asked_at.elapsed().as_millis() as u64;
         let out = called.is_err();
         // Only the provider refusing the call for good (a provider error
         // that is not retryable, such as a model it no longer serves) says
@@ -545,94 +550,121 @@ fn decide_pass_over(
                 continue;
             }
         };
-        recovered(s, now, &by);
-        // The answer may have taken `timeout`: read the mode and the ask
-        // again before anything is recorded.
-        if !role_due(s) {
-            lines.push(format!(
-                "decide {slug}: {} not recorded: decide.mode is off",
-                ask.id
-            ));
-            break;
-        }
-        let mode = s.decide_mode();
-        if let Some(why) = gone(s, &ask.id) {
-            lines.push(format!("decide {slug}: {} not recorded: {why}", ask.id));
-            continue;
-        }
-        let detail = json!({
-            "project": slug,
-            "answer": answer.answer,
-            "reason": answer.reason,
-            "decided_model": by.model,
-            "decided_provider": by.provider,
-        });
-        if mode == "shadow" {
-            event(s, now, &lead, "decide.shadow", &ask.id, detail);
-            lines.push(format!(
-                "decide {slug}: {} would be {} (shadow): {}",
-                ask.id, answer.answer, answer.reason
-            ));
-            continue;
-        }
-        if answer.answer == "pass" {
-            event(s, now, &lead, "decide.pass", &ask.id, detail);
-            lines.push(format!(
-                "decide {slug}: {} passed to the lead: {}",
-                ask.id, answer.reason
-            ));
-            continue;
-        }
-        // An ask that lists its answers is decided with the one the model
-        // picked, recorded as that pick (`decide_option`), never as a bare
-        // yes or no.
-        let decided = if picks.is_some() {
-            hive_board::decide_option_with(
-                s,
-                &ask.id,
-                &answer.answer,
-                &answer.reason,
-                &lead,
-                by.clone(),
-            )
-        } else {
-            hive_board::decide_with(
-                s,
-                &ask.id,
-                &answer.answer,
-                &answer.reason,
-                &lead,
-                by.clone(),
-            )
-        };
-        match decided {
-            Ok(d) => lines.push(format!(
-                "decide {slug}: {} {} by {lead} with {} on {}: {}",
-                d.post_id,
-                d.answer,
-                if d.decided_model.is_empty() {
-                    "the default model"
-                } else {
-                    &d.decided_model
-                },
-                d.decided_provider,
-                answer.reason
-            )),
-            Err(e) => {
-                let why = crate::run::err_message(&e);
-                // A refusal because the role was turned off, or the mode
-                // moved, between the check and the write is not the ask's:
-                // it is not recorded, so the role may answer it on a later
-                // pass.
-                if !role_due(s) || s.decide_mode() != "on" {
-                    lines.push(format!("decide {slug}: {} not decided: {why}", ask.id));
-                    break;
-                }
-                let mut detail = detail;
-                detail["refused"] = json!(why);
-                event(s, now, &lead, "decide.refused", &ask.id, detail);
-                lines.push(format!("decide {slug}: {} refused: {why}", ask.id));
+        // What the chat call made of the ask is written first, as without
+        // the measure; the decision model is asked after it, so its call
+        // (up to `timeout`) delays nothing the pass records.
+        let flow = 'record: {
+            recovered(s, now, &by);
+            // The answer may have taken `timeout`: read the mode and the ask
+            // again before anything is recorded.
+            if !role_due(s) {
+                lines.push(format!(
+                    "decide {slug}: {} not recorded: decide.mode is off",
+                    ask.id
+                ));
+                break 'record Flow::Stop;
             }
+            let mode = s.decide_mode();
+            if let Some(why) = gone(s, &ask.id) {
+                lines.push(format!("decide {slug}: {} not recorded: {why}", ask.id));
+                break 'record Flow::Next;
+            }
+            let detail = json!({
+                "project": slug,
+                "answer": answer.answer,
+                "reason": answer.reason,
+                "decided_model": by.model,
+                "decided_provider": by.provider,
+            });
+            if mode == "shadow" {
+                event(s, now, &lead, "decide.shadow", &ask.id, detail);
+                lines.push(format!(
+                    "decide {slug}: {} would be {} (shadow): {}",
+                    ask.id, answer.answer, answer.reason
+                ));
+                break 'record Flow::Next;
+            }
+            if answer.answer == "pass" {
+                event(s, now, &lead, "decide.pass", &ask.id, detail);
+                lines.push(format!(
+                    "decide {slug}: {} passed to the lead: {}",
+                    ask.id, answer.reason
+                ));
+                break 'record Flow::Next;
+            }
+            // An ask that lists its answers is decided with the one the model
+            // picked, recorded as that pick (`decide_option`), never as a bare
+            // yes or no.
+            let decided = if picks.is_some() {
+                hive_board::decide_option_with(
+                    s,
+                    &ask.id,
+                    &answer.answer,
+                    &answer.reason,
+                    &lead,
+                    by.clone(),
+                )
+            } else {
+                hive_board::decide_with(
+                    s,
+                    &ask.id,
+                    &answer.answer,
+                    &answer.reason,
+                    &lead,
+                    by.clone(),
+                )
+            };
+            match decided {
+                Ok(d) => lines.push(format!(
+                    "decide {slug}: {} {} by {lead} with {} on {}: {}",
+                    d.post_id,
+                    d.answer,
+                    if d.decided_model.is_empty() {
+                        "the default model"
+                    } else {
+                        &d.decided_model
+                    },
+                    d.decided_provider,
+                    answer.reason
+                )),
+                Err(e) => {
+                    let why = crate::run::err_message(&e);
+                    // A refusal because the role was turned off, or the mode
+                    // moved, between the check and the write is not the ask's:
+                    // it is not recorded, so the role may answer it on a later
+                    // pass.
+                    if !role_due(s) || s.decide_mode() != "on" {
+                        lines.push(format!("decide {slug}: {} not decided: {why}", ask.id));
+                        break 'record Flow::Stop;
+                    }
+                    let mut detail = detail;
+                    detail["refused"] = json!(why);
+                    event(s, now, &lead, "decide.refused", &ask.id, detail);
+                    lines.push(format!("decide {slug}: {} refused: {why}", ask.id));
+                }
+            }
+            Flow::Next
+        };
+        if !decision_model.is_empty() && role_due(s) {
+            measure(
+                s,
+                now,
+                slug,
+                &lead,
+                &provider,
+                Measured {
+                    ask: &ask,
+                    picks: picks.as_ref(),
+                    chat: &answer,
+                    chat_ms,
+                    by: &by,
+                    decision_model: &decision_model,
+                    timeout,
+                },
+            );
+        }
+        if flow == Flow::Stop {
+            break;
         }
     }
     lines
@@ -817,11 +849,23 @@ pub(crate) fn decide_prompt(s: &hive_store::Store, ask: &DecideAsk) -> String {
     } else {
         b.push_str("Reply with one JSON object and nothing else: {\"answer\":\"yes\"|\"no\"|\"pass\",\"reason\":\"one sentence\"}\n\n");
     }
+    b.push_str(&ask_context(s, ask, picks.as_ref()));
+    b
+}
+
+/// The ask as both calls read it: its post with the answers it lists (or
+/// what a yes and a no mean), its body and its thread so far.
+fn ask_context(
+    s: &hive_store::Store,
+    ask: &DecideAsk,
+    picks: Option<&hive_board::AskOptions>,
+) -> String {
+    let mut b = String::new();
     b.push_str(&format!(
         "## The ask\n\n{} {} on {}/{} by {}\nSummary: {}\n",
         ask.kind, ask.id, ask.area, ask.thread, ask.agent, ask.summary
     ));
-    if let Some(options) = &picks {
+    if let Some(options) = picks {
         b.push_str("The answers it lists (label - what picking it does):\n");
         for o in &options.options {
             b.push_str(&format!("- {}", o.label));
@@ -882,6 +926,210 @@ pub(crate) fn decide_prompt(s: &hive_store::Store, ask: &DecideAsk) -> String {
         b.push_str(&said);
     }
     b
+}
+
+/// What the pass leaves to the next ask: go on, or stop the pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Next,
+    Stop,
+}
+
+/// The event of one measured ask: the chat call's answer beside the
+/// decision model's (`decide.decision_model`).
+pub(crate) const MEASURED_ACTION: &str = "decide.measured";
+/// The one question of a measuring decision call.
+const MEASURED_QUESTION: &str = "decide";
+
+/// One ask the chat call answered, to put to the decision model.
+struct Measured<'a> {
+    ask: &'a DecideAsk,
+    picks: Option<&'a hive_board::AskOptions>,
+    chat: &'a DecideAnswer,
+    chat_ms: u64,
+    by: &'a hive_board::DecidedBy,
+    decision_model: &'a str,
+    timeout: Duration,
+}
+
+/// Puts the ask the chat call answered to the decision model on the role's
+/// provider and records both answers in one `decide.measured` event. The
+/// decision model's answer acts on nothing: nothing here decides, passes,
+/// fails or retries the ask, and the pass's lines are not touched. A call
+/// that fails, is late, is refused or answers another kind than was asked
+/// is recorded as that (`decision_outcome`), and the pass goes on.
+fn measure(
+    s: &hive_store::Store,
+    now: &str,
+    slug: &str,
+    lead: &str,
+    provider: &std::sync::Arc<dyn hive_provider::Provider>,
+    m: Measured<'_>,
+) {
+    let req = measured_request(s, m.ask, m.picks, m.decision_model);
+    let asked_at = std::time::Instant::now();
+    let called = call_decision(provider, req, m.timeout);
+    let decision_ms = asked_at.elapsed().as_millis() as u64;
+    let mut detail = json!({
+        "project": slug,
+        "question": if m.picks.is_some() { "choice" } else { "yes_no" },
+        "chat_answer": m.chat.answer,
+        "chat_model": m.by.model,
+        "chat_provider": m.by.provider,
+        "chat_ms": m.chat_ms,
+        "decision_model": m.decision_model,
+        "decision_provider": m.by.provider,
+        "decision_ms": decision_ms,
+    });
+    match called.and_then(|d| read_decision(&d, m.picks)) {
+        Ok((word, probability)) => {
+            detail["decision_outcome"] = json!("answered");
+            detail["agree"] = json!(word.eq_ignore_ascii_case(&m.chat.answer));
+            detail["decision_answer"] = json!(word);
+            detail["decision_probability"] = json!(probability);
+        }
+        Err((outcome, why)) => {
+            detail["decision_outcome"] = json!(outcome);
+            detail["decision_error"] = json!(clip(&why, REASON_CHARS));
+        }
+    }
+    event(s, now, lead, MEASURED_ACTION, &m.ask.id, detail);
+}
+
+/// The ask as a decision question: a yes-or-no question, or a choice over
+/// the answers it lists, with the rubric, the post and its thread as the
+/// context the chat call is given.
+fn measured_request(
+    s: &hive_store::Store,
+    ask: &DecideAsk,
+    picks: Option<&hive_board::AskOptions>,
+    model: &str,
+) -> hive_provider::decision::DecisionRequest {
+    use hive_provider::decision::{DecisionOption, Question};
+    let mut context = String::from(
+        "A routine ask addressed to the owner of a software project, which the project's lead may decide: nothing waits on the owner but a hard stop.\n\nRubric: ",
+    );
+    context.push_str(crate::lead::ROUTINE_ASK_RUBRIC);
+    context.push_str("\n\n");
+    context.push_str(&ask_context(s, ask, picks));
+    let question = match picks {
+        Some(options) => Question::choice(
+            MEASURED_QUESTION,
+            "Which of the answers the ask lists should the project's lead pick?",
+            options
+                .options
+                .iter()
+                .map(|o| DecisionOption::new(o.label.clone(), o.effect.clone()))
+                .collect(),
+        ),
+        None => Question::yes_no(
+            MEASURED_QUESTION,
+            "Should the project's lead answer yes to this ask?",
+        ),
+    };
+    hive_provider::decision::DecisionRequest {
+        model: model.to_string(),
+        context,
+        images: vec![],
+        questions: vec![question],
+    }
+}
+
+/// The decision call, bounded by `timeout` as the chat call is. The error
+/// is the outcome to record and why: `unsupported` (the provider serves no
+/// decision model), `timeout` or `failed`.
+fn call_decision(
+    p: &std::sync::Arc<dyn hive_provider::Provider>,
+    req: hive_provider::decision::DecisionRequest,
+    timeout: Duration,
+) -> Result<hive_provider::decision::Decision, (&'static str, String)> {
+    if p.as_decider().is_none() {
+        return Err((
+            "unsupported",
+            format!("{} serves no decision models", p.name()),
+        ));
+    }
+    let cancel = hive_provider::CancelToken::new().with_timeout(timeout);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let token = cancel.clone();
+    let p = p.clone();
+    std::thread::spawn(move || {
+        if let Some(d) = p.as_decider() {
+            let _ = tx.send(d.decide(&token, req));
+        }
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(d)) => Ok(d),
+        Ok(Err(e)) => {
+            let why = crate::run::err_message(&e);
+            // The vendor's reply read as another kind than was asked.
+            if why.contains("not the kind that was asked") || why.contains("has no answer for") {
+                Err(("wrong_kind", why))
+            } else {
+                Err(("failed", why))
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            cancel.cancel();
+            Err((
+                "timeout",
+                format!("no answer within {}s", timeout.as_secs()),
+            ))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err((
+            "failed",
+            "the provider's call ended without an answer".into(),
+        )),
+    }
+}
+
+/// The decision model's answer in a word (`yes`, `no` or the label of a
+/// listed answer, as the ask writes it) and the probability it gave that
+/// word. A refusal, a missing answer, another kind than was asked or an
+/// option the ask does not list is the outcome to record and why.
+fn read_decision(
+    d: &hive_provider::decision::Decision,
+    picks: Option<&hive_board::AskOptions>,
+) -> Result<(String, f64), (&'static str, String)> {
+    use hive_provider::decision::AnswerKind;
+    let Some(a) = d.answer(MEASURED_QUESTION) else {
+        return Err((
+            "wrong_kind",
+            "the reply has no answer to the question".into(),
+        ));
+    };
+    let word = match (&a.kind, picks) {
+        (AnswerKind::Refused, _) => {
+            return Err(("refused", "the model declined to answer".into()));
+        }
+        (AnswerKind::YesNo { .. }, None) => a.word().to_string(),
+        (AnswerKind::Choice { choice, .. }, Some(options)) => options
+            .options
+            .iter()
+            .find(|o| o.label.eq_ignore_ascii_case(choice))
+            .map(|o| o.label.clone())
+            .ok_or_else(|| {
+                (
+                    "wrong_kind",
+                    format!("{choice:?} is none of the answers the ask lists"),
+                )
+            })?,
+        (kind, _) => {
+            let got = match kind {
+                AnswerKind::YesNo { .. } => "yes_no",
+                AnswerKind::Choice { .. } => "choice",
+                AnswerKind::Score { .. } => "score",
+                AnswerKind::Refused => "refusal",
+            };
+            let asked = if picks.is_some() { "choice" } else { "yes_no" };
+            return Err((
+                "wrong_kind",
+                format!("asked a {asked} question, the answer is a {got}"),
+            ));
+        }
+    };
+    let probability = a.probability().unwrap_or(0.0);
+    Ok((word, probability))
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -1097,6 +1345,19 @@ mod tests {
         withdrawn: Vec<String>,
         /// Every call is refused with a rate limit (HTTP 429, retryable).
         limited: bool,
+        /// Decision calls (`Decider::decide`) and what each asked.
+        decision_calls: usize,
+        decision_asks: Vec<hive_provider::decision::DecisionRequest>,
+        /// The probability of yes the fake's decision model gives a
+        /// yes-or-no question, and the option it picks of a choice.
+        decision_p: f64,
+        decision_pick: usize,
+        /// An answer of this kind instead, whatever was asked.
+        decision_kind: Option<hive_provider::decision::AnswerKind>,
+        decision_err: String,
+        decision_stall_ms: u64,
+        /// The provider serves no decision model (`as_decider` is None).
+        no_decider: bool,
     }
 
     /// Store homes whose pass thread cannot be started (`spawn_pass`).
@@ -1237,6 +1498,74 @@ mod tests {
                 ..Default::default()
             })
         }
+        fn as_decider(&self) -> Option<&dyn hive_provider::decision::Decider> {
+            let none = FAKES
+                .lock()
+                .unwrap()
+                .get(&self.home)
+                .is_some_and(|f| f.no_decider);
+            (!none).then_some(self as &dyn hive_provider::decision::Decider)
+        }
+    }
+
+    impl hive_provider::decision::Decider for DecideFake {
+        fn decision_models(
+            &self,
+            _cancel: &hive_provider::CancelToken,
+        ) -> anyhow::Result<Vec<hive_provider::decision::DecisionModel>> {
+            Ok(vec![])
+        }
+        fn decide(
+            &self,
+            _cancel: &hive_provider::CancelToken,
+            req: hive_provider::decision::DecisionRequest,
+        ) -> anyhow::Result<hive_provider::decision::Decision> {
+            use hive_provider::decision::{
+                Answer, AnswerKind, Decision, OptionProbability, QuestionKind,
+            };
+            let f = {
+                let mut fakes = FAKES.lock().unwrap();
+                let f = fakes.entry(self.home.clone()).or_default();
+                f.decision_calls += 1;
+                f.decision_asks.push(req.clone());
+                f.clone()
+            };
+            if f.decision_stall_ms > 0 {
+                std::thread::sleep(Duration::from_millis(f.decision_stall_ms));
+            }
+            if !f.decision_err.is_empty() {
+                anyhow::bail!("{}", f.decision_err);
+            }
+            let answers = req
+                .questions
+                .iter()
+                .map(|q| Answer {
+                    name: q.name.clone(),
+                    kind: f.decision_kind.clone().unwrap_or_else(|| match &q.kind {
+                        QuestionKind::Choice { options } => AnswerKind::Choice {
+                            choice: options[f.decision_pick].value.clone(),
+                            confidence: 0.5,
+                            probabilities: options
+                                .iter()
+                                .enumerate()
+                                .map(|(i, o)| OptionProbability {
+                                    value: o.value.clone(),
+                                    probability: if i == f.decision_pick { 0.8 } else { 0.2 },
+                                })
+                                .collect(),
+                        },
+                        _ => AnswerKind::YesNo {
+                            probability: f.decision_p,
+                        },
+                    }),
+                })
+                .collect();
+            Ok(Decision {
+                model: req.model.clone(),
+                answers,
+                ..Default::default()
+            })
+        }
     }
 
     fn set(s: &hive_store::Store, key: &str, value: &str) {
@@ -1363,6 +1692,280 @@ mod tests {
 
     fn is_nil_row(r: &crate::util::Row) -> bool {
         crate::util::is_nil(r)
+    }
+
+    /// An ask that lists its answers (`Option:` lines) on `thread`.
+    fn listed_ask(s: &hive_store::Store, thread: &str) -> String {
+        crate::board::create_post(
+            s,
+            TEST_NOW.into(),
+            crate::board::PostOpts {
+                kind: "suggestion".into(),
+                project: "proj".into(),
+                area: "build".into(),
+                thread: thread.into(),
+                summary: format!("Which fixtures for {thread}?"),
+                body: "The fixtures call the network.\n\nOption: Stripe test mode - the fixtures call Stripe's sandbox\nOption: A local fake - no network; the fixtures replay recorded answers\nRecommended: A local fake - the checks stay offline and deterministic\n".into(),
+                agent: crate::board::actor_agent(s, "daemon".into()),
+                for_owner: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .str("id")
+    }
+
+    /// The role's record of a store: the decisions, the role's events but
+    /// the measure, and the result posts, with nothing that names the
+    /// store's own home.
+    fn role_record(s: &hive_store::Store) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let conn = s.conn().unwrap();
+        let rows = |sql: &str| {
+            crate::util::must_rows(&conn, sql, &[])
+                .iter()
+                .map(|r| format!("{:?}", r.0))
+                .collect::<Vec<_>>()
+        };
+        (
+            rows("SELECT * FROM decisions ORDER BY post_id"),
+            // A queued job's id ends in random hex: its prefix is kept.
+            rows(
+                "SELECT at, actor, action, \
+                   CASE WHEN subject LIKE 'job-%' THEN substr(subject, 1, 20) ELSE subject END AS subject, detail \
+                 FROM events \
+                 WHERE (action = 'decide' OR action LIKE 'decide.%') AND action <> 'decide.measured' ORDER BY seq",
+            ),
+            rows("SELECT id, kind, agent, summary, body FROM posts ORDER BY id"),
+        )
+    }
+
+    /// A store with the role on, a yes-or-no ask the chat call answers yes
+    /// and a listed ask it answers with a pick; `decision_model` set by
+    /// the owner when not empty.
+    fn measured_store(mode: &str, decision_model: &str) -> (TestStore, String, String) {
+        let s = decide_store(r#"{"answer":"yes","reason":"Tier 1 work inside the checks"}"#);
+        set(&s, "decide.mode", mode);
+        if !decision_model.is_empty() {
+            set(&s, "decide.decision_model", decision_model);
+        }
+        fake(&s, |f| {
+            f.replies = vec![(
+                "fixtures".into(),
+                r#"{"answer":"a local fake","reason":"the checks stay offline"}"#.into(),
+            )];
+            f.decision_p = 0.93;
+            f.decision_pick = 0;
+        });
+        let yes_no = ask(&s, "measured-yes");
+        let listed = listed_ask(&s, "measured-pick");
+        (s, yes_no, listed)
+    }
+
+    /// With `decide.decision_model` naming a model, each ask the chat call
+    /// answered is put to that decision model too: a yes-or-no ask as a
+    /// yes_no question, a listed ask as a choice over its answers, with the
+    /// post as the context; one `decide.measured` event each carries both
+    /// answers, the probability, the models and the times. Nothing else
+    /// moves: the decisions, the pass's lines, the role's other events and
+    /// the posts are what the same pass records with the setting empty, in
+    /// decide.mode on and shadow alike.
+    #[test]
+    fn the_decision_model_is_measured_beside_the_chat_call_and_acts_on_nothing() {
+        let _serial = serial();
+        for mode in ["on", "shadow"] {
+            let (plain, _, _) = measured_store(mode, "");
+            let plain_lines = decide_pass(&plain, "proj", TEST_NOW);
+            assert_eq!(calls(&plain).decision_calls, 0);
+            assert!(events(&plain, MEASURED_ACTION).is_empty());
+
+            let (s, yes_no, listed) = measured_store(mode, "sys-one");
+            let lines = decide_pass(&s, "proj", TEST_NOW);
+            assert_eq!(lines, plain_lines, "{mode}: the pass says the same");
+            assert_eq!(
+                role_record(&s),
+                role_record(&plain),
+                "{mode}: the decisions, the role's events and the posts are the same"
+            );
+            if mode == "on" {
+                assert_decided(&s, &yes_no, "yes");
+                assert_eq!(decision(&s, &listed).str("answer"), "A local fake");
+            } else {
+                assert_eq!(events(&s, "decide.shadow").len(), 2);
+            }
+
+            let f = calls(&s);
+            assert_eq!(f.decision_calls, 2, "{mode}: one decision call per ask");
+            assert_eq!(f.calls, 2, "{mode}: one chat call per ask");
+            let yes_req = &f.decision_asks[0];
+            assert_eq!(yes_req.model, "sys-one");
+            assert_eq!(yes_req.questions.len(), 1);
+            assert_eq!(
+                yes_req.questions[0].kind,
+                hive_provider::decision::QuestionKind::YesNo
+            );
+            assert!(yes_req.context.contains(crate::lead::ROUTINE_ASK_RUBRIC));
+            assert!(yes_req.context.contains("Cache the measured-yes step"));
+            assert!(yes_req.context.contains("Yes means: Queue the cache work"));
+            let pick_req = &f.decision_asks[1];
+            match &pick_req.questions[0].kind {
+                hive_provider::decision::QuestionKind::Choice { options } => {
+                    let values: Vec<&str> = options.iter().map(|o| o.value.as_str()).collect();
+                    assert_eq!(
+                        values,
+                        ["A local fake", "Stripe test mode"],
+                        "recommended first"
+                    );
+                    assert_eq!(
+                        options[0].description,
+                        "no network; the fixtures replay recorded answers"
+                    );
+                }
+                other => panic!("a listed ask is a choice question, not {other:?}"),
+            }
+            assert!(pick_req.context.contains("The answers it lists"));
+            assert!(
+                pick_req
+                    .context
+                    .contains("Which fixtures for measured-pick?")
+            );
+
+            let ev = events(&s, MEASURED_ACTION);
+            assert_eq!(ev.len(), 2, "{mode}: one measure per ask");
+            assert_eq!(ev[0].str("subject"), yes_no);
+            assert_eq!(ev[0].str("actor"), "proj-lead");
+            let v = detail(&ev[0]);
+            assert_eq!(v["project"], "proj");
+            assert_eq!(v["question"], "yes_no");
+            assert_eq!(v["chat_answer"], "yes");
+            assert_eq!(v["chat_model"], "decide-small");
+            assert_eq!(v["chat_provider"], "decidefake");
+            assert_eq!(v["decision_model"], "sys-one");
+            assert_eq!(v["decision_provider"], "decidefake");
+            assert_eq!(v["decision_outcome"], "answered");
+            assert_eq!(v["decision_answer"], "yes");
+            assert_eq!(v["decision_probability"], 0.93);
+            assert_eq!(v["agree"], true);
+            assert!(v["chat_ms"].is_u64() && v["decision_ms"].is_u64(), "{v}");
+            assert_eq!(ev[1].str("subject"), listed);
+            let v = detail(&ev[1]);
+            assert_eq!(v["question"], "choice");
+            assert_eq!(v["chat_answer"], "A local fake");
+            assert_eq!(v["decision_answer"], "A local fake");
+            assert_eq!(v["decision_probability"], 0.8);
+            assert_eq!(v["agree"], true);
+        }
+    }
+
+    /// A decision call that fails, is late, is refused, answers another
+    /// kind than was asked or cannot be made leaves the ask as the chat
+    /// call decided it; the event says what went wrong and the pass goes on
+    /// to the next ask.
+    #[test]
+    fn a_decision_call_that_goes_wrong_leaves_the_ask_as_the_chat_call_decided_it() {
+        let _serial = serial();
+        use hive_provider::decision::AnswerKind;
+        type Edit = fn(&mut Fake);
+        let cases: [(&str, Edit, &str); 6] = [
+            (
+                "failed",
+                |f| f.decision_err = "decidefake: 500 boom".into(),
+                "boom",
+            ),
+            (
+                "timeout",
+                |f| f.decision_stall_ms = 1500,
+                "no answer within 1s",
+            ),
+            (
+                "refused",
+                |f| f.decision_kind = Some(AnswerKind::Refused),
+                "declined",
+            ),
+            (
+                "wrong_kind",
+                |f| {
+                    f.decision_kind = Some(AnswerKind::Score {
+                        score: 1.0,
+                        level: "high".into(),
+                        confidence: 0.5,
+                        probabilities: vec![],
+                    })
+                },
+                "asked a yes_no question, the answer is a score",
+            ),
+            (
+                "failed",
+                |f| f.decision_err = "the answer for \"x\" is wrong".into(),
+                "wrong",
+            ),
+            (
+                "unsupported",
+                |f| f.no_decider = true,
+                "serves no decision models",
+            ),
+        ];
+        for (outcome, edit, said) in cases {
+            let s = decide_store(r#"{"answer":"yes","reason":"Tier 1 work inside the checks"}"#);
+            set(&s, "decide.decision_model", "sys-one");
+            fake(&s, edit);
+            let first = ask(&s, "first-ask");
+            let second = ask(&s, "second-ask");
+            let lines = decide_pass(&s, "proj", TEST_NOW);
+            assert_decided(&s, &first, "yes");
+            assert_decided(&s, &second, "yes");
+            assert_eq!(lines.len(), 2, "{outcome}: {lines:?}");
+            assert!(events(&s, "decide.failed").is_empty(), "{outcome}");
+            assert!(events(&s, "decide.fallback").is_empty(), "{outcome}");
+            let ev = events(&s, MEASURED_ACTION);
+            assert_eq!(ev.len(), 2, "{outcome}: the pass goes on");
+            let v = detail(&ev[0]);
+            assert_eq!(v["decision_outcome"], outcome, "{v}");
+            assert_eq!(v["chat_answer"], "yes");
+            assert!(
+                v["decision_error"].as_str().unwrap().contains(said),
+                "{outcome}: {v}"
+            );
+            assert!(v.get("decision_answer").is_none(), "{v}");
+        }
+        // A pick that is none of the listed answers is another kind too.
+        let s = decide_store(r#"{"answer":"a local fake","reason":"the checks stay offline"}"#);
+        set(&s, "decide.decision_model", "sys-one");
+        fake(&s, |f| {
+            f.decision_kind = Some(AnswerKind::Choice {
+                choice: "Something else".into(),
+                confidence: 0.9,
+                probabilities: vec![],
+            })
+        });
+        let post = listed_ask(&s, "pick-other");
+        decide_pass(&s, "proj", TEST_NOW);
+        assert_eq!(decision(&s, &post).str("answer"), "A local fake");
+        let v = detail(&events(&s, MEASURED_ACTION)[0]);
+        assert_eq!(v["decision_outcome"], "wrong_kind", "{v}");
+    }
+
+    /// The shipped default asks no decision model, and neither does a
+    /// model an agent set: the call spends the owner's plan.
+    #[test]
+    fn an_empty_decision_model_makes_no_decision_call() {
+        let _serial = serial();
+        let s = decide_store(r#"{"answer":"yes","reason":"Tier 1 work inside the checks"}"#);
+        assert_eq!(s.decide_decision_model(), "", "the shipped default");
+        let post = ask(&s, "plain-ask");
+        decide_pass(&s, "proj", TEST_NOW);
+        assert_decided(&s, &post, "yes");
+        assert_eq!(calls(&s).decision_calls, 0);
+        s.set_setting("proj-lead", "decide.decision_model", "sys-one")
+            .unwrap();
+        let other = ask(&s, "agent-set");
+        decide_pass(&s, "proj", TEST_NOW);
+        assert_decided(&s, &other, "yes");
+        assert_eq!(
+            calls(&s).decision_calls,
+            0,
+            "an agent's value spends nothing"
+        );
+        assert!(events(&s, MEASURED_ACTION).is_empty());
     }
 
     #[test]
