@@ -162,7 +162,10 @@ fn queuing_event(s: &hive_store::Store, slug: &str, job_id: &str) -> Value {
         }
     }
     ids.iter()
-        .map(|id| pipeline_base(&conn, slug, id))
+        .map(|id| match pipeline_base(&conn, slug, id) {
+            Value::Null => crate::review_check::head_base(&conn, slug, id),
+            v => v,
+        })
         .find(|v| !v.is_null())
         .unwrap_or(Value::Null)
 }
