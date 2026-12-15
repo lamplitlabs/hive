@@ -804,6 +804,15 @@ html.sidebar-collapsed {
     transform: translateX(100%);
   }
 }
+/* The thin line under the Browser tab's toolbar while its page loads. */
+@keyframes browser-load {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
 /* Edge fades driven by scrolling (scroll-strip): at the start
    only the far edge fades, at the end only the near one. The lengths are
    registered so they animate; unscrolled or unscrollable, both stay 0. */

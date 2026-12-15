@@ -112,7 +112,7 @@ export interface StepEntry {
   output?: HarnessStep;
 }
 
-const CALL_KINDS: readonly string[] = ["command", "read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "subagent", "computer", "terminal"];
+const CALL_KINDS: readonly string[] = ["command", "read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "subagent", "computer", "terminal", "browser"];
 
 export function pairSteps(steps: readonly HarnessStep[]): StepEntry[] {
   const out: StepEntry[] = [];

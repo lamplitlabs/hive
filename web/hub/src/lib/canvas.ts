@@ -27,7 +27,7 @@ export type CanvasKind =
   | "evidence";
 
 export interface CanvasTab {
-  /** `kind` alone, or `kind:key` for a file, a page, a browser, an artifact or a job's evidence. */
+  /** `kind` alone, or `kind:key` for a file, a page, a browser, an artifact or a job's evidence (the one shared browser of a session is `browser` alone, with its address in `key`). */
   id: string;
   kind: CanvasKind;
   /** The path, URL, query, artifact name or job id; empty for the one-of-a-kind tabs (and a blank browser). */
@@ -233,6 +233,20 @@ export function devServerUrl(text: string, consoleOrigin = ""): string {
   return "";
 }
 
+// The address a step of kind `browser` went to: the agent's own browser
+// tool reads `open http://localhost:3000/` (its other actions - click,
+// type, read, screenshot - name no address).
+export function browserStepUrl(s: HarnessStep): string {
+  if (s.kind !== "browser") return "";
+  const m = /^open\s+(\S+)/.exec((s.command || "").trim());
+  if (!m) return "";
+  try {
+    return /^https?:$/.test(new URL(m[1]).protocol) ? m[1] : "";
+  } catch {
+    return "";
+  }
+}
+
 // The live page a step points at: a browser tool sent to a local page, or
 // a command whose output announced a server. `prev` is the step before;
 // `consoleOrigin` is the console's own origin, which is never a live page.
@@ -241,8 +255,8 @@ export function stepBrowser(
   prev: HarnessStep | null,
   consoleOrigin = "",
 ): string {
-  if (s.kind === "mcp") {
-    const p = browserPage(s);
+  if (s.kind === "mcp" || s.kind === "browser") {
+    const p = s.kind === "mcp" ? browserPage(s) : browserStepUrl(s);
     if (!p || !isLocalUrl(p)) return "";
     const url = browserAddress(p);
     return isConsoleUrl(url, consoleOrigin) ? "" : url;
@@ -409,10 +423,16 @@ const FIRST_PAGES = 1;
 // front. On the first pass over a run (`after` 0) only the last few files
 // and pages open, so an old run does not greet you with twenty tabs. An
 // address on `consoleOrigin`, the console's own, opens no Browser tab.
+//
+// `shared`: the session has one browser that the agent and the owner both
+// use (sharedBrowserTab). Every live page then goes to that one tab, the
+// newest address is the one it keeps, and each step of the agent's own
+// browser tool brings it forward, the way a command does the Terminal.
 export function autoOpen(
   steps: HarnessStep[],
   after: number,
   consoleOrigin = "",
+  shared = false,
 ): AutoOpen {
   const own = steps.filter(ownStep);
   const fresh = own.filter((s) => s.n > after);
@@ -428,7 +448,16 @@ export function autoOpen(
     const s = fresh[i];
     let tab: CanvasTab | null = null;
     const live = stepBrowser(s, own[own.indexOf(s) - 1] ?? null, consoleOrigin);
-    if (live) {
+    if (shared && (live || s.kind === "browser")) {
+      tab = sharedBrowserTab(live);
+      // An older step's address never replaces a newer one's; a step that
+      // names none (a click) leaves the address to the one that does.
+      const held = open.findIndex((o) => o.id === tab!.id);
+      if (held >= 0 && !open[held].key && live) open[held] = tab;
+    } else if (s.kind === "browser" && !live) {
+      // The agent's browser on a page this console cannot frame: no tab.
+      continue;
+    } else if (live) {
       const isNew = !open.some((o) => o.id === tabId("browser", live));
       if (first && isNew && pages >= FIRST_PAGES) continue;
       if (isNew) pages++;
@@ -510,11 +539,68 @@ export function extractLinks(texts: string[], ownHost = ""): CanvasLink[] {
 // ----- the tab list ---------------------------------------------------------
 
 // Adds the tabs that are not there yet, in place of nothing else: a tab the
-// owner closed and the agent touches again comes back at the end.
+// owner closed and the agent touches again comes back at the end. The one
+// shared Browser tab that is there already takes a new address.
 export function addTabs(cur: CanvasTab[], add: CanvasTab[]): CanvasTab[] {
   const next = [...cur];
-  for (const t of add) if (!next.some((o) => o.id === t.id)) next.push(t);
+  for (const t of add) {
+    const at = next.findIndex((o) => o.id === t.id);
+    if (at < 0) next.push(t);
+    else if (t.id === SHARED_BROWSER && t.key && t.key !== next[at].key) next[at] = t;
+  }
   return next;
+}
+
+// ----- one browser for the session ---------------------------------------------
+
+// Where the hub runs a browser for the session, the agent and the owner use
+// the same one, so there is one Browser tab, whatever page it is on: its id
+// has no address in it. `key` is the address the tab opens when no browser
+// runs yet ("" for none); its label follows the page the browser is on.
+export const SHARED_BROWSER = tabId("browser");
+
+export function sharedBrowserTab(url = ""): CanvasTab {
+  return { id: SHARED_BROWSER, kind: "browser", key: url, label: browserLabel(url) };
+}
+
+/** Whether a Browser tab stands in the list that is not the shared one (one per address, from before). */
+export function hasFramedBrowser(tabs: CanvasTab[]): boolean {
+  return tabs.some((t) => t.kind === "browser" && t.id !== SHARED_BROWSER);
+}
+
+// Folds every Browser tab into the one shared tab, where the first of them
+// stood. It keeps the address of the tab in front when that is a Browser
+// tab, else of the newest that has one. `active` follows: a Browser tab in
+// front stays in front.
+export function oneBrowser(
+  tabs: CanvasTab[],
+  active: string,
+): { tabs: CanvasTab[]; active: string } {
+  const browsers = tabs.filter((t) => t.kind === "browser");
+  if (!browsers.length) return { tabs, active };
+  const front = browsers.find((t) => t.id === active);
+  const url =
+    front?.key || [...browsers].reverse().find((t) => t.key)?.key || "";
+  const one = sharedBrowserTab(url);
+  const next: CanvasTab[] = [];
+  let placed = false;
+  for (const t of tabs) {
+    if (t.kind !== "browser") next.push(t);
+    else if (!placed) {
+      next.push(one);
+      placed = true;
+    }
+  }
+  return { tabs: next, active: front ? one.id : active };
+}
+
+/** The tabs with the shared Browser tab named after `page`, the address its browser is on ("": after its own). */
+export function namedAfterPage(tabs: CanvasTab[], page: string): CanvasTab[] {
+  if (!page) return tabs;
+  const label = browserLabel(page);
+  return tabs.some((t) => t.id === SHARED_BROWSER && t.label !== label)
+    ? tabs.map((t) => (t.id === SHARED_BROWSER ? { ...t, label } : t))
+    : tabs;
 }
 
 // Which tab is in front after one closes: the neighbour on the left, or the

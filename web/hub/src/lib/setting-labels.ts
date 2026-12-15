@@ -244,6 +244,8 @@ const LABELS: Record<string, string> = {
   "harness.web_search": "Where the model may search the web",
   "harness.subagents": "Let a run start a bounded helper on a sub-task",
   "harness.tasks": "Let an agent file tasks on the board for the lead to plan",
+  "harness.browser": "Give a session a browser you and its agent share",
+  "harness.browser_path": "Browser program a session's browser runs (empty = Hive finds one)",
   "harness.fetch_allow": "Hosts the fetch tool may read web pages from",
   "harness.deny_tools": "Tool calls a run refuses outright",
   "harness.allow_tools": "Tool calls a session runs without asking",
@@ -455,6 +457,10 @@ const HELP: Record<string, string> = {
     "On: a run can hand a self-contained sub-task to a helper that works in the same clone with the same budget and returns a report; its steps show indented in the session. Off: the tool is not offered.",
   "harness.tasks":
     "On: a session's agent, a job's worker or an RSI run can file a task on the board under its own name, the way you do - with the session or job it came from as its origin - and the project's lead plans it on its next pass. An agent's task needs a brief, cannot repeat an open title, and each agent may have 10 open per project; a read-only run can list and read tasks but files none. Off: the tool is not offered.",
+  "harness.browser":
+    "On: the agent of a Code session gets the browser tool - one browser without a window per session, in which it opens pages, reads them, clicks, types and takes pictures. The session's Browser tab shows the same page live, and your mouse and keys reach it too, for a sign-in or a password. Pages on this machine open freely; a page on another host asks you first, unless the fetch tool's hosts name it. The browser closes after 30 minutes unused; what it was signed in to is kept for the session. Off: the tool is not offered and the Browser tab shows local pages in a frame.",
+  "harness.browser_path":
+    "The full path of the browser program to run for a session's browser. Empty: Hive finds one itself - a Chromium that Playwright installed, Chrome, Chromium, Edge or Brave. Name one here when none is found or another one should be used.",
   "harness.fetch_allow":
     "The hosts a run may read web pages from, comma-separated - docs.rs, *.rust-lang.org, or * for any. Pages come back as text (2 MB, 30 s). Empty turns the fetch tool off.",
   "harness.deny_tools":

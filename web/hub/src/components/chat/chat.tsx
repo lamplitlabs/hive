@@ -2143,6 +2143,7 @@ function ConversationBody({
         ],
     ensure: workSession ? [makeTab("files")] : d.changes ? [makeTab("changes")] : [],
     auto: !plain,
+    browserOf: c.id,
   });
   // A finished session shows its report (Hive builds it as the session is
   // shown finished): it opens in the canvas on the way in and the moment the

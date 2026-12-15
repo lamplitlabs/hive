@@ -63,11 +63,14 @@ async function readJson<T>(r: Response): Promise<T> {
   }
   if (!r.ok) {
     const e = (data ?? {}) as Partial<ErrorBody>;
+    // The browser routes say what to do in one line, `hint`, where the
+    // others give `why` and `fix`: it is shown in the same place.
+    const hint = (data as { hint?: unknown } | null)?.hint;
     throw new ApiError(
       e.error || "HTTP " + r.status,
       r.status,
       e.why || "",
-      e.fix || "",
+      e.fix || (typeof hint === "string" ? hint : ""),
       typeof data === "object" && data ? (data as Record<string, unknown>) : {},
     );
   }
@@ -175,6 +178,10 @@ export function writeHeaders(path: string): Record<string, string> {
   if (WRITE_HEADERS[head]) headers[WRITE_HEADERS[head]] = "yes";
   if (head === "chat" && segs[2] === "terminal" && segs.length === 4)
     headers["X-Hive-Terminal"] = "yes";
+  // A session's shared browser asks as well (`chat/{id}/browser/...`): what
+  // is clicked and typed there acts on a real page, signed in as the owner.
+  if (head === "chat" && segs[2] === "browser" && segs.length === 4)
+    headers["X-Hive-Browser"] = "yes";
   return headers;
 }
 
@@ -2125,6 +2132,12 @@ export type HarnessStepKind =
   // tool call worked (0) or was refused (1), never how the typed program
   // ended: a live shell does not tell.
   | "terminal"
+  // The agent used the session's shared browser (`open http://localhost:
+  // 3000/`, `click e12`, `type e6 "a@b.c"`, `read`, `screenshot
+  // after.png`, `key Enter`). The step carries its own result: `content`
+  // is what came back, `exit_code` 0 or the refusal's code, `image` the
+  // artifact's file name when a screenshot was saved.
+  | "browser"
   | "observation"
   | "note"
   | "error"
@@ -2312,6 +2325,148 @@ export function chatTerminalStreamHref(id: string, since?: number): string {
   return apiHref("chat/" + enc(id) + "/terminal/stream" + query({ since }));
 }
 
+// The shared browser of a session (`chat/{id}/browser`): one real browser,
+// without a window, that the hub runs for the session. The agent reads and
+// drives it with its `browser` tool; the Browser tab shows the same page
+// live and passes the owner's mouse and keys to it. Coordinates are CSS
+// pixels of the page's viewport, (0,0) the top left of the picture.
+export interface ChatBrowser {
+  /** false: this machine cannot run one; `why` says it in plain words and the tab frames the page as before. */
+  available: boolean;
+  why: string;
+  /** A browser runs for this session. */
+  open: boolean;
+  url: string;
+  title: string;
+  loading: boolean;
+  can_back: boolean;
+  can_forward: boolean;
+  /** The viewport's CSS size. */
+  width: number;
+  height: number;
+  /** The viewport follows the panel; false: a fixed size was chosen. */
+  fit: boolean;
+  /** The agent is acting on the page right now. */
+  agent: boolean;
+  /** The page waits on this and nothing else works until it is answered. */
+  dialog: BrowserDialog | null;
+  /** The pages open in this browser; one is the usual case. */
+  tabs: BrowserPage[];
+  /** "Chromium 159", for a tooltip. */
+  engine: string;
+  /** What the page sees as the system's colour scheme. Absent from an older hub. */
+  scheme?: BrowserScheme;
+  /** Grows on every change of this state. */
+  version: number;
+}
+export type BrowserScheme = "auto" | "light" | "dark";
+export interface BrowserDialog {
+  kind: "alert" | "confirm" | "prompt" | "beforeunload";
+  message: string;
+  default: string;
+}
+export interface BrowserPage {
+  id: string;
+  title: string;
+  url: string;
+  current: boolean;
+}
+// The picture of the page: `width` x `height` is the CSS size of the
+// viewport it shows (the image has more pixels on a sharp screen); `data`
+// is the image in base64, shown as a `data:` address.
+export interface BrowserFrame {
+  seq: number;
+  width: number;
+  height: number;
+  mime: string;
+  data: string;
+}
+// What the one long-poll answers: the state, and a picture when a newer one
+// exists (null when only the state changed, nothing changed in time, or no
+// browser runs).
+export interface BrowserPoll {
+  browser: ChatBrowser;
+  frame: BrowserFrame | null;
+}
+// What the owner does on the page. `modifiers` is a bit mask: Alt 1, Ctrl
+// 2, Meta 4, Shift 8.
+export type BrowserInputEvent =
+  | {
+      type: "mouse";
+      action: "move" | "down" | "up";
+      x: number;
+      y: number;
+      button: "left" | "right" | "middle" | "none";
+      clicks: number;
+      modifiers: number;
+    }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
+  | {
+      type: "key";
+      action: "down" | "up";
+      key: string;
+      code: string;
+      /** The DOM keyCode. */
+      key_code: number;
+      /** What the key types; "" for one that types nothing, or with Ctrl/Meta held. */
+      text: string;
+      modifiers: number;
+      repeat: boolean;
+    }
+  /** Pasted or composed text. */
+  | { type: "text"; text: string };
+// A list (`<select>`) the owner pressed: the page gets no click, the console
+// draws the choices at this box and posts the one chosen with `ref`, which
+// is the hub's to read (sent back as it came).
+export interface BrowserSelect {
+  ref: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  options: { value: string; label: string; selected: boolean; disabled: boolean }[];
+}
+export interface BrowserInputAnswer {
+  ok: boolean;
+  /** The CSS cursor under the last mouse position of the batch. */
+  cursor?: string;
+  select?: BrowserSelect;
+  /** The page's selection after a copy or a cut: for the owner's clipboard. */
+  copied?: string;
+}
+export interface BrowserBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+/** What is under the pointer while picking: its box and a name such as `button.primary`. */
+export interface BrowserProbe {
+  rect: BrowserBox | null;
+  label: string;
+}
+// Where the long-poll is read from: `version` and `seq` are what the tab
+// holds (0: the newest), `wait` how long the hub may hold the answer.
+export function chatBrowserPollPath(
+  id: string,
+  version: number,
+  seq: number,
+  wait = 20,
+): string {
+  return (
+    "chat/" + enc(id) + "/browser/poll?version=" + version + "&seq=" + seq + "&wait=" + wait
+  );
+}
+export const chatBrowser = (id: string) =>
+  api<{ browser: ChatBrowser }>("chat/" + enc(id) + "/browser");
+export const chatBrowserPoll = (
+  id: string,
+  version: number,
+  seq: number,
+  signal?: AbortSignal,
+  wait = 20,
+) => api<BrowserPoll>(chatBrowserPollPath(id, version, seq, wait), { signal });
+
 // A command a session's agent started in the background (`bash` with
 // `background: true`) that is still running: `title` is the agent's own
 // sentence about it ("" when it gave none), `kept` says it was handed over
@@ -2348,6 +2503,9 @@ export interface ConversationLive {
   // A shell is open in this session's shared terminal (`ChatTerminal`).
   // Absent from an older hub, and from a session where none ever ran.
   terminal?: boolean;
+  // A browser runs for this session (`ChatBrowser`): the agent opened a
+  // page, or the owner did in the Browser tab. Absent from an older hub.
+  browser?: boolean;
   turn_from: number;
   turn_started_at: string;
   auto_approve: boolean;
@@ -5573,6 +5731,43 @@ export const writes = {
     }),
   chatTerminalClose: (id: string) =>
     post<{ terminal: ChatTerminal }>("chat/" + enc(id) + "/terminal/close", {}),
+  // The shared browser. Open starts it when none runs and goes to `url`
+  // when one is given; with a size the page is as large as the tab's panel.
+  chatBrowserOpen: (
+    id: string,
+    body: { url?: string; width?: number; height?: number; fit?: boolean } = {},
+  ) => post<{ browser: ChatBrowser }>("chat/" + enc(id) + "/browser/open", body),
+  chatBrowserNav: (id: string, action: "back" | "forward" | "reload" | "stop") =>
+    post<{ browser: ChatBrowser }>("chat/" + enc(id) + "/browser/nav", { action }),
+  // One request at a time: two in flight can arrive swapped (browser-live.tsx
+  // sends what happens meanwhile with the next one).
+  chatBrowserInput: (id: string, events: BrowserInputEvent[]) =>
+    post<BrowserInputAnswer>("chat/" + enc(id) + "/browser/input", { events }),
+  chatBrowserSelect: (id: string, ref: string, value: string) =>
+    post<{ ok: boolean }>("chat/" + enc(id) + "/browser/select", { ref, value }),
+  chatBrowserResize: (
+    id: string,
+    body: { width: number; height: number; fit: boolean; scheme?: BrowserScheme },
+  ) => post<{ browser: ChatBrowser }>("chat/" + enc(id) + "/browser/resize", body),
+  chatBrowserDialog: (id: string, accept: boolean, text?: string) =>
+    post<{ browser: ChatBrowser }>(
+      "chat/" + enc(id) + "/browser/dialog",
+      text === undefined ? { accept } : { accept, text },
+    ),
+  chatBrowserTab: (id: string, tab: string, close = false) =>
+    post<{ browser: ChatBrowser }>(
+      "chat/" + enc(id) + "/browser/tab",
+      close ? { id: tab, close: true } : { id: tab },
+    ),
+  chatBrowserProbe: (id: string, x: number, y: number) =>
+    post<BrowserProbe>("chat/" + enc(id) + "/browser/probe", { x, y }),
+  // The element at a point, in the shape of lib/pick's ElementPick without
+  // its `key`; 404 when nothing is there.
+  chatBrowserPick: (id: string, x: number, y: number) =>
+    post<{ pick: Record<string, unknown> }>("chat/" + enc(id) + "/browser/pick", { x, y }),
+  // Ends the browser; what it was signed in to is kept for the session.
+  chatBrowserClose: (id: string) =>
+    post<{ browser: ChatBrowser }>("chat/" + enc(id) + "/browser/close", {}),
   chatCancel: (id: string) =>
     post<{ conversation: Conversation }>("chat/" + enc(id) + "/cancel", {}),
   chatClose: (id: string) =>

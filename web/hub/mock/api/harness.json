@@ -255,6 +255,30 @@
       "secret": false
     },
     {
+      "name": "harness.browser",
+      "value": "on",
+      "default": "on",
+      "kind": "choice",
+      "min": null,
+      "choices": ["on", "off"],
+      "description": "on: a hub Code session offers the browser tool: one headless browser per session that the agent drives and the console's Browser tab shows live; off: the tool is not offered",
+      "updated_at": "",
+      "updated_by": "default",
+      "secret": false
+    },
+    {
+      "name": "harness.browser_path",
+      "value": "",
+      "default": "",
+      "kind": "text",
+      "min": null,
+      "choices": null,
+      "description": "the browser program a session's browser runs; empty finds one (a Playwright Chromium, Chrome, Chromium, Edge, Brave)",
+      "updated_at": "",
+      "updated_by": "default",
+      "secret": false
+    },
+    {
       "name": "harness.fetch_allow",
       "value": "docs.rs, *.rust-lang.org",
       "default": "",

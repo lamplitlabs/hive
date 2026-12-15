@@ -154,6 +154,10 @@ test("a write states its intent in a header where the hub asks for one", () => {
   // The shared terminal: every write to it, and nothing else of a session.
   for (const action of ["open", "input", "resize", "close"])
     assert.deepEqual(writeHeaders("chat/c1/terminal/" + action), { ...json, "X-Hive-Terminal": "yes" }, action);
+  // The shared browser: the same for every write to it.
+  for (const action of ["open", "nav", "input", "select", "resize", "dialog", "tab", "probe", "pick", "close"])
+    assert.deepEqual(writeHeaders("chat/c1/browser/" + action), { ...json, "X-Hive-Browser": "yes" }, action);
+  assert.deepEqual(writeHeaders("chat/browser/message"), json, "a session named browser is a session");
   assert.deepEqual(writeHeaders("chat/c1/step"), json);
   assert.deepEqual(writeHeaders("chat/terminal/message"), json, "a session named terminal is a session");
 });
