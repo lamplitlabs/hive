@@ -73,6 +73,7 @@ impl Handler {
             "git-app" => self.addition_git_app(w, r, parts),
             "projects" => return self.addition_projects(w, r, parts),
             "folders" => self.addition_folders(w, r, parts),
+            "new-project" => self.addition_new_project(w, r, parts),
             "heldout" => self.addition_heldout(w, r, parts),
             "cred" => self.addition_cred(w, r, parts),
             "harness" => self.addition_harness(w, r, parts),

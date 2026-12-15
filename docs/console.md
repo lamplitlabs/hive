@@ -230,7 +230,9 @@ Everything else happens in the console. On a new machine Sessions shows the card
    and `hive status` carries the same `harness` line.
 2. **Add a project.** **Add project** registers a checkout and queues its
    onboarding (`hive init --name my-app --verify 'npm test'` in the checkout
-   is the same step from a terminal).
+   is the same step from a terminal). With no checkout yet, **Start a new
+   one** in the same dialog makes one (`hive new "My app" --about "..."`):
+   see [Projects](#projects).
 3. **Keep Hive running.** `hive hub` serves the console only. The runner
    (the console's word for the daemon) plans jobs and starts agents, and
    until it runs a task waits in the queue. **Keep Hive running** previews
@@ -524,7 +526,8 @@ alternative. An owner-written fixture is never overwritten or renewed by generat
 
 Add a checkout as a project (the same registration, recipe import and
 onboarding job as `hive init`), typing its path or browsing the machine's
-folders with checkouts and registered projects marked; rename one from the
+folders with checkouts and registered projects marked; start one from
+nothing (below); rename one from the
 project page's menu (`POST /api/v1/projects/<slug>/rename` with `{"name":
 ...}` - the display name the console shows, while the slug in every link, job
 and post stays); point one at the folder it now lives in (**Change folder…** in
@@ -544,6 +547,48 @@ refreshes it instead of duplicating it: a name given with it (`hive init PATH
 --name N` from a terminal) renames the project, while its slug - what posts,
 jobs and records point at - stays. The brain is never removable from the
 console.
+
+**Start a new one**, the dialog's second way, makes a project where there is
+no checkout yet. It is the same function as `hive new NAME`
+([commands.md](commands.md#new)), and it works in this order:
+
+1. It makes the folder, named after the project (`Recipe box` gives
+   `recipe-box`), inside the folder picked under **Where it lives**.
+2. It starts git on `main` and makes a first commit: a `README.md` with the
+   owner's description and a `.gitignore`. The commit carries the owner's git
+   name and address when git knows them, and it is never signed: a signing
+   key that asks would stop the request on a prompt nobody sees.
+3. With **Make a private repository on GitHub** on, it runs
+   `gh repo create OWNER/NAME --private` and pushes that commit with the
+   credential the daemon pushes with. The switch is offered when `gh` is
+   installed and signed in.
+4. It registers the project. From **What should it be?** it writes the goal
+   and files a first task, **Build the first version of NAME**.
+
+Such a project gets no onboarding job, since an empty folder holds nothing to
+read. The first task carries the setup instead: a stack, a check command with
+a first test, the environment recipe and a README. Choosing a stack and adding
+dependencies is otherwise the owner's decision. For the jobs of this one task
+the owner took it by starting the project, and the worker's, the lead's and
+the reviewer's briefs say so while that task is open. Every later dependency
+change is the owner's again
+([landing.md](landing.md#dependencies-security-alerts-and-the-release-age-rule)).
+
+What is refused is refused before anything is made: a name with no letter or
+digit, a place that is no folder, a place inside a repository, a project or
+`HIVE_HOME`, a folder that exists already, and a store that takes no write
+at that moment. A step that fails after the folder is there does not undo the
+project. The answer's `notes` hold one line for each such step with the
+command that finishes it by hand, and the dialog stays open on them.
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/v1/new-project` | Answers `where` (the folder the form starts in: the one that holds the newest project, else the home folder), `home`, and `github` with `available`, `login` and `why`. |
+| `POST /api/v1/new-project` | Takes `{"name": ..., "where": ..., "about"?: ..., "github"?: bool, "repo"?: "OWNER/NAME", "verify"?: ...}` and answers what `hive init` answers plus `folder`, `github`, `goal`, `task` and `notes`. It needs the header `X-Hive-New-Project: yes`. |
+
+Both answer on loopback only, like the folder browser, because they name
+folders of this machine. The making is recorded as the event
+`project.started` on the project.
 
 Each project card shows its self-improvement state - constitution revision (and
 whether it is still the seeded text), enabled fixtures, baseline (measured by

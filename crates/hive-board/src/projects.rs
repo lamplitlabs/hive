@@ -60,6 +60,13 @@ const INIT_LOCK_WAIT_MS: u64 = 1_500;
 /// now (held lock, read-only or unwritable HIVE_HOME) instead of blocking for
 /// the full busy timeout and surfacing a bare SQLite error.
 fn probe_store_writable(s: &hive_store::Store) -> Result<()> {
+    store_writable(s, "hive init")
+}
+
+/// The probe behind `hive init`, for a caller that is about to make what it
+/// cannot take back (`hive new`: a folder, a repository on GitHub) and wants
+/// the store's refusal first. `again` is the command the refusal names.
+pub fn store_writable(s: &hive_store::Store, again: &str) -> Result<()> {
     let conn = s.conn().map_err(|e| {
         refuse(
             2,
@@ -84,7 +91,7 @@ fn probe_store_writable(s: &hive_store::Store) -> Result<()> {
             Err(refuse(
                 2,
                 format!(
-                    "The store {} is locked by another hive process; wait for it to finish or stop it, then run hive init again",
+                    "The store {} is locked by another hive process; wait for it to finish or stop it, then run {again} again",
                     s.path
                 ),
             ))

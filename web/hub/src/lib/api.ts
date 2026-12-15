@@ -160,6 +160,9 @@ const WRITE_HEADERS: Record<string, string> = {
   // Computer use (ADR-048): building the helper and asking macOS for a
   // permission happen on the owner's click only, so they state it too.
   computer: "X-Hive-Computer",
+  // A project from nothing makes a folder on this machine and may make a
+  // repository on GitHub, so the press is stated too.
+  "new-project": "X-Hive-New-Project",
 };
 
 // The headers a write to `path` carries: JSON, plus the intent header of the
@@ -1161,6 +1164,39 @@ export interface InitResult {
   job_queued: boolean;
   environment_record: string;
   store: string;
+}
+
+// A project started from nothing (`hive new`): what the form starts with.
+// `where` is the folder Hive would make the project's folder in; `github`
+// says whether a private repository can be made here, and when it cannot,
+// `why` is the sentence to show.
+export interface NewProjectOptions {
+  where: string;
+  home: string;
+  github: { available: boolean; login: string; why: string };
+}
+
+// What the form sends. `about` becomes the goal and the first task; `repo`
+// (OWNER/NAME) goes only with `github: true`.
+export interface NewProjectInput {
+  name: string;
+  where: string;
+  about?: string;
+  github?: boolean;
+  repo?: string;
+}
+
+// What `hive new` did: the registration, plus the folder it made, the
+// repository (null when none was asked for or made), whether the goal was
+// written, the first task, and one sentence per step that did not go through.
+export interface NewProjectResult extends InitResult {
+  folder: string;
+  /** The first commit, short. */
+  commit: string;
+  github: { repo: string; url: string; pushed: boolean } | null;
+  goal: boolean;
+  task: { id: string; title: string } | null;
+  notes: string[];
 }
 
 export interface RemoveItem {
@@ -5316,6 +5352,9 @@ export const writes = {
   // Project lifecycle (ADR-027) - the same functions `hive init` and `hive remove` run.
   registerProject: (input: RegisterProjectInput) =>
     post<InitResult>("projects", input),
+  // The same thing `hive new` does: folder, git, repository, goal, task.
+  newProject: (input: NewProjectInput) =>
+    post<NewProjectResult>("new-project", input),
   setProjectGoal: (slug: string, text: string) =>
     post<ProjectGoalPayload>(projectPath(slug, "goal"), { text }),
   resetProjectGoal: (slug: string) =>

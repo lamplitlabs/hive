@@ -233,7 +233,7 @@ function NewMenu({ onAddProject }: { onAddProject: () => void }) {
             <span className="min-w-0">
               <span className="block font-medium">Add project</span>
               <span className="block truncate text-xs text-muted-foreground">
-                A repository on this machine
+                A folder you have, or a new one
               </span>
             </span>
           </DropdownMenuItem>

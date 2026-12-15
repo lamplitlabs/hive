@@ -127,6 +127,9 @@ pub(crate) struct LeadBriefExtra {
     // The "## Goal review" section from hive_goals::review::lead_brief, or
     // empty when the review could not be read.
     pub goal_review: String,
+    /// The section about the first task of a project started from nothing
+    /// (`new_project::lead_note`); empty for every other project.
+    pub first_task: String,
     /// Workers' reports on the tasks' finished jobs since the lead last
     /// sat, one line each ([`report_lines`]).
     pub report_lines: Vec<String>,
@@ -261,6 +264,7 @@ pub(crate) fn lead_brief(
     }
     write_owner_away_section(&mut b, slug.clone(), away.clone());
     write_owner_pace_section(&mut b, slug.clone());
+    b.push_str(&extra.first_task);
     if !extra.goal_review.is_empty() {
         b.push_str(&extra.goal_review);
         if !extra.goal_review.ends_with("\n\n") {
@@ -1836,6 +1840,7 @@ pub(crate) fn tend_lead_with(
         mention_lines: mentions,
         answered_ask_lines: answered,
         goal_review: goal_review_section(s, &slug),
+        first_task: crate::new_project::lead_note(s, &slug),
         report_lines: report_lines(s, &reports),
     };
     let add = crate::jobs::add_job(
