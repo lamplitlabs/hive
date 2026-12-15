@@ -94,6 +94,9 @@ pub(crate) fn plan_for_job(
         None => add(text(detail.get("branch")), text(detail.get("sha"))),
     }
     let remotes = remote_refs(root);
+    // A review follow-up's brief works on `review/pr-N`: carried beside the
+    // head at the same commit, it is there without `hive review checkout`.
+    let alias = text(detail.get("review_branch"));
     for (name, sha) in wanted {
         let at_ref = ref_of(root, &remotes, &name);
         let rev = if !sha.is_empty() && has_commit(root, &sha) {
@@ -112,10 +115,14 @@ pub(crate) fn plan_for_job(
         };
         match rev {
             Some(rev) => {
-                if name == base {
+                let start = name == base;
+                if start {
                     plan.start = name.clone();
                 }
-                plan.branches.push((name, rev));
+                plan.branches.push((name, rev.clone()));
+                if start && !alias.is_empty() && alias != base && alias != default_branch {
+                    plan.branches.push((alias.clone(), rev));
+                }
             }
             None => plan.notes.push(if sha.is_empty() {
                 format!("{name}: the checkout has no branch of that name, here or as an upstream's")
@@ -161,6 +168,13 @@ fn queuing_event(s: &hive_store::Store, slug: &str, job_id: &str) -> Value {
             return serde_json::from_str(&row.str("detail")).unwrap_or(Value::Null);
         }
     }
+    if let Some(v) = ids
+        .iter()
+        .map(|id| review_follow_up(&conn, slug, id))
+        .find(|v| !v.is_null())
+    {
+        return v;
+    }
     ids.iter()
         .map(|id| match pipeline_base(&conn, slug, id) {
             Value::Null => crate::review_check::head_base(&conn, slug, id),
@@ -196,6 +210,46 @@ pub(crate) fn pipeline_base(conn: &rusqlite::Connection, slug: &str, job_id: &st
         return Value::Null;
     }
     serde_json::json!({"base": text("pr_head"), "base_sha": text("sha"), "number": number})
+}
+
+/// The base of the job a reviewer's `changes` verdict queued
+/// (`review.changes` with `follow_up`, "Address the review of PR #N"):
+/// `{"base": HEAD, "base_sha": SHA, "number": N, "review_branch":
+/// "review/pr-N"}` while the pull request is still open, so its clone
+/// starts on the head and holds `review/pr-N` beside it - a worker on a
+/// hand with no store or credentials cannot run `hive review checkout N`,
+/// and the newest state event of such a pull request is `review.changes`,
+/// which [`crate::review_check::head_base`] does not read. Null otherwise.
+fn review_follow_up(conn: &rusqlite::Connection, slug: &str, job_id: &str) -> Value {
+    let row = crate::util::query_one(
+        conn,
+        "SELECT detail FROM events WHERE subject = ? AND action = 'review.changes' AND json_valid(detail)
+         AND json_extract(detail, '$.follow_up') = ? ORDER BY seq DESC LIMIT 1",
+        &[&slug, &job_id],
+    )
+    .ok()
+    .flatten();
+    let Some(row) = row else {
+        return Value::Null;
+    };
+    let d: Value = serde_json::from_str(&row.str("detail")).unwrap_or(Value::Null);
+    let number = d.get("number").and_then(Value::as_i64).unwrap_or(0);
+    if number <= 0 {
+        return Value::Null;
+    }
+    match crate::review::pr_state(conn, slug, number) {
+        Some((pr, action))
+            if matches!(action.as_str(), "land.pr" | "review.changes") && !pr.head.is_empty() =>
+        {
+            serde_json::json!({
+                "base": pr.head,
+                "base_sha": pr.sha,
+                "number": number,
+                "review_branch": crate::review::review_branch(number),
+            })
+        }
+        _ => Value::Null,
+    }
 }
 
 /// Whether the checkout holds commit `sha`.
@@ -240,4 +294,113 @@ fn ref_of(root: &str, remotes: &[String], name: &str) -> Option<String> {
                 .is_some_and(|(_, branch)| branch == name)
         })
         .cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_helpers::{new_repo, new_store, run};
+
+    fn git(dir: &str, args: &[&str]) -> String {
+        let mut argv = vec![
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@x",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        argv.extend_from_slice(args);
+        run(dir, &argv).trim().to_string()
+    }
+
+    fn event(s: &hive_store::Store, action: &str, detail: serde_json::Value) {
+        let c = s.conn().unwrap();
+        crate::util::event_at(&c, &s.now(), "daemon", action, "proj", detail);
+    }
+
+    /// A reviewer's `changes` verdict queues "Address the review of PR #N",
+    /// whose brief works on `review/pr-N` after `hive review checkout N`. A
+    /// worker on a hand with no store or credentials cannot run that, and
+    /// once `review.changes` is the pull request's newest state the head was
+    /// not carried either: the clone held the default branch alone. Its
+    /// clone now starts on the head and carries `review/pr-N` at the same
+    /// commit; a merged pull request carries nothing.
+    #[test]
+    fn review_follow_up_carries_the_head() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (_proj, root) = new_repo(&s);
+        let head = "hive/worker/job-a";
+        git(&root, &["checkout", "-q", "-b", head, "main"]);
+        std::fs::write(std::path::Path::new(&root).join("pr.txt"), "pr\n").unwrap();
+        git(&root, &["add", "pr.txt"]);
+        git(&root, &["commit", "-q", "-m", "pr work"]);
+        let sha = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-q", "main"]);
+        event(
+            &s,
+            "land.pr",
+            serde_json::json!({"project": "proj", "kind": "job", "job": "job-a", "number": 7,
+                "url": "https://github.com/o/r/pull/7", "head": head, "base": "main",
+                "to": sha, "opened": true, "title": "t"}),
+        );
+        let (fix, _) = crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "improve".into(),
+            "Address the review of PR #7: t".into(),
+            "b".into(),
+            1,
+            0,
+            "pr-fix:proj:7".into(),
+            "daemon".into(),
+            true,
+        )
+        .unwrap();
+        let fix = fix.str("id");
+        event(
+            &s,
+            "review.changes",
+            serde_json::json!({"project": "proj", "number": 7,
+                "url": "https://github.com/o/r/pull/7", "note": "fix it", "follow_up": fix}),
+        );
+
+        let plan = super::plan_for_job(&s, "proj", &fix, &root, "main");
+        assert_eq!(
+            plan.branches,
+            vec![
+                (head.to_string(), sha.clone()),
+                ("review/pr-7".to_string(), sha.clone()),
+            ],
+            "{plan:?}"
+        );
+        assert_eq!(plan.start, head);
+
+        // A clone of the default branch alone, its origin removed as a
+        // hand's is, gets both branches and starts on the head.
+        let clone = std::path::Path::new(&s.home).join("clone-review-7");
+        let clone = clone.display().to_string();
+        git(".", &["clone", "-q", "-b", "main", &root, &clone]);
+        git(&clone, &["remote", "remove", "origin"]);
+        let (made, failed) = hive_hand_core::local::fetch_branches(&clone, &root, &plan.branches);
+        assert_eq!(
+            made,
+            vec![head.to_string(), "review/pr-7".to_string()],
+            "{failed:?}"
+        );
+        git(&clone, &["checkout", "-q", &plan.start]);
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), sha);
+        assert_eq!(git(&clone, &["rev-parse", "refs/heads/review/pr-7"]), sha);
+
+        // Once the pull request is merged nothing is carried.
+        event(
+            &s,
+            "land.merged",
+            serde_json::json!({"project": "proj", "number": 7}),
+        );
+        let gone = super::plan_for_job(&s, "proj", &fix, &root, "main");
+        assert!(gone.is_empty(), "{gone:?}");
+    }
 }
