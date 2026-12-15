@@ -12,8 +12,9 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Textarea } from "@/components/ui/textarea";
 import { Markdown } from "@/components/hive/markdown";
 import { Kbd } from "@/components/hive/shortcut-help";
+import { AskWorkForm, AskWorkStrip, type AskWorkProject } from "@/components/ask/ask-work";
 import { errorText, writes, type AskSource, type AskStatus, type Org } from "@/lib/api";
-import { ASK_MAX_QUESTION, ASK_STARTERS, type AskMessage, answerMessage, elapsedWord, factsOnlyHint, historyForRequest, readHistory, trimHistory, writeHistory } from "@/lib/ask";
+import { ASK_MAX_QUESTION, ASK_STARTERS, type AskMessage, type AskWork, answerMessage, askAnswers, elapsedWord, factsOnlyHint, historyForRequest, readHistory, trimHistory, writeHistory } from "@/lib/ask";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
@@ -148,6 +149,8 @@ export function AskHost() {
   const pageSlug = pathname.startsWith("/project") ? params.get("slug") || "" : "";
   const { data: org } = useApi<Org>("org", { refresh: 60000 });
   const projects = useMemo(() => [...(org?.projects ?? []), ...(org?.commons ? [org.commons] : [])], [org]);
+  // Where a session or a task can start: the projects on this machine, not the shared board.
+  const workProjects = useMemo(() => (org?.projects ?? []).filter((p) => p.present).map((p) => ({ slug: p.slug, name: p.name })), [org]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -179,7 +182,7 @@ export function AskHost() {
   return (
     <Sheet open={open} onOpenChange={setAskOpen}>
       <SheetContent side="right" size="run" className="flex flex-col gap-0 overflow-hidden p-0">
-        {open ? <AskConversation pageProject={pageSlug} projects={projects} commonsSlug={org?.commons?.slug ?? ""} /> : null}
+        {open ? <AskConversation pageProject={pageSlug} projects={projects} workProjects={workProjects} commonsSlug={org?.commons?.slug ?? ""} /> : null}
       </SheetContent>
     </Sheet>
   );
@@ -188,7 +191,7 @@ export function AskHost() {
 // Mounted fresh each time the panel opens: the project starts as the page's
 // project ("" means every project) and the question box holds whatever the
 // palette passed in.
-function AskConversation({ pageProject, projects, commonsSlug }: { pageProject: string; projects: { slug: string }[]; commonsSlug: string }) {
+function AskConversation({ pageProject, projects, workProjects, commonsSlug }: { pageProject: string; projects: { slug: string }[]; workProjects: AskWorkProject[]; commonsSlug: string }) {
   const [project, setProject] = useState(pageProject);
   const [draft, setDraft] = useState(() => prefill);
   const { data: status } = useApi<AskStatus>("ask", { refresh: false });
@@ -232,18 +235,36 @@ function AskConversation({ pageProject, projects, commonsSlug }: { pageProject: 
           ) : null}
         </div>
       </SheetHeader>
-      <AskThread key={project} project={project} scope={scope} signedOut={signedOut} draft={draft} setDraft={setDraft} />
+      <AskThread key={project} project={project} scope={scope} signedOut={signedOut} draft={draft} setDraft={setDraft} workProjects={workProjects} />
     </>
   );
 }
 
 // One conversation per project in this tab; a new project mounts a new thread.
-function AskThread({ project, scope, signedOut, draft, setDraft }: { project: string; scope: string; signedOut: boolean; draft: string; setDraft: (d: string) => void }) {
+function AskThread({
+  project,
+  scope,
+  signedOut,
+  draft,
+  setDraft,
+  workProjects,
+}: {
+  project: string;
+  scope: string;
+  signedOut: boolean;
+  draft: string;
+  setDraft: (d: string) => void;
+  workProjects: AskWorkProject[];
+}) {
   const coarse = useCoarsePointer();
   const hintId = useId();
   const [messages, setMessages] = useState<AskMessage[]>(() => readHistory(typeof window !== "undefined" ? window.sessionStorage : null, project));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // From Ask into work: the form that starts a session or gives a task
+  // takes the question box's place while it is open (ask-work.tsx).
+  const [work, setWork] = useState<AskWork | null>(null);
+  const answers = askAnswers(messages);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const busyRef = useRef(false);
@@ -355,6 +376,27 @@ function AskThread({ project, scope, signedOut, draft, setDraft }: { project: st
         )}
       </div>
 
+      {work ? (
+        <div className="shrink-0 border-t bg-card p-3">
+          <AskWorkForm
+            kind={work}
+            messages={messages}
+            scope={scope}
+            project={workProjects.some((p) => p.slug === project) ? project : ""}
+            projects={workProjects}
+            signedOut={signedOut}
+            initial={draft}
+            onClose={() => {
+              setWork(null);
+              requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+            }}
+            onStarted={() => {
+              setDraft("");
+              setAskOpen(false);
+            }}
+          />
+        </div>
+      ) : (
       <form
         className="shrink-0 border-t bg-card p-3"
         onSubmit={(e) => {
@@ -367,6 +409,8 @@ function AskThread({ project, scope, signedOut, draft, setDraft }: { project: st
             {error}
           </p>
         ) : null}
+        {/* An answer that shows there is something to do: start it from here. */}
+        {answers ? <AskWorkStrip onPick={setWork} disabled={busy} /> : null}
         <div className="flex items-end gap-2 rounded-xl border bg-background/40 p-1.5 pl-3 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
           <Textarea
             ref={inputRef}
@@ -396,6 +440,7 @@ function AskThread({ project, scope, signedOut, draft, setDraft }: { project: st
           {coarse ? "Tap Ask when your question is ready." : "Enter asks, Shift+Enter starts a new line."} Only you see this conversation; it clears when the tab closes.
         </p>
       </form>
+      )}
     </>
   );
 }

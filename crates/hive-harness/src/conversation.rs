@@ -73,8 +73,9 @@ pub const WORK_MEMORY_KEY: &str = crate::memory::WORK_KEY;
 const WORK_STAYS_OPEN: &str = "A Work session stays open";
 
 /// How much of a Work session's transcript is carried into a new harness
-/// session when the saved one is gone ([`transcript_messages`]): the
-/// newest messages within about this many characters.
+/// session when the saved one is gone ([`transcript_messages`]), and how
+/// much of its source's a split session starts with ([`split_carry`]):
+/// the newest messages within about this many characters.
 const TRANSCRIPT_CARRY_CHARS: usize = 120_000;
 
 /// How many of a Work project's other sessions the brief of one names.
@@ -3152,6 +3153,19 @@ impl Runtime {
         } else {
             None
         };
+        // The first start of a session split off another one: its agent
+        // reads that session's conversation before its own first message.
+        // "First" is no turn of its own ended and nothing saved to resume
+        // from, so a first turn a crash cut starts with the carry again.
+        // A Work session picked up from its transcript reads it again too:
+        // what it was split from went with the saved session.
+        let split = if from_transcript.is_some()
+            || (row.turns == 0 && resume.as_ref().is_none_or(|t| t.messages.is_empty()))
+        {
+            split_carry(&self.store, &row.id)
+        } else {
+            None
+        };
         let mut ctx = Context {
             store: Some(self.store.clone()),
             home: self.home.clone(),
@@ -3232,7 +3246,42 @@ impl Runtime {
         let agent = prepared.shared.clone();
         {
             let mut a = agent.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(msgs) = from_transcript {
+            if let Some(carry) = split {
+                a.note_at_start(carry.note);
+                let mut msgs = carry.messages;
+                // A Work session picked up from its transcript: what was
+                // said here comes after what it carries, the roles still
+                // taking turns.
+                let own_task = from_transcript.as_ref().and_then(|own| {
+                    own.iter()
+                        .find(|m| matches!(m.role, hive_provider::Role::User))
+                        .map(|m| m.content.clone())
+                });
+                if let Some(own) = from_transcript {
+                    a.note_at_start(format!(
+                        "the conversation was carried over from its transcript ({} messages): the saved session it ran in is no longer on this machine, so what the agent did step by step is not with it; `hive session show {}` prints the whole transcript",
+                        own.len(),
+                        row.id
+                    ));
+                    for m in own {
+                        match msgs.last_mut() {
+                            Some(last) if last.role == m.role => {
+                                last.content.push_str("\n\n");
+                                last.content.push_str(&m.content);
+                            }
+                            _ => msgs.push(m),
+                        }
+                    }
+                }
+                if !msgs.is_empty() {
+                    a.resume_messages(msgs)?;
+                    // What the session is asked is its own first message,
+                    // not the first one of the conversation it carries:
+                    // the one its transcript opens with, or the turn that
+                    // starts now, which names the task as in any session.
+                    a.cfg.task = own_task.unwrap_or_default();
+                }
+            } else if let Some(msgs) = from_transcript {
                 a.note_at_start(format!(
                     "the conversation was carried over from its transcript ({} messages): the saved session it ran in is no longer on this machine, so what the agent did step by step is not with it; `hive session show {}` prints the whole transcript",
                     msgs.len(),
@@ -4398,6 +4447,166 @@ impl Manager {
             }
         }
         self.send(&row.id, text)?;
+        self.row(&row.id)
+    }
+
+    /// Splits a new session off `source`: a session of its own at the top
+    /// level, whose agent starts with `source`'s conversation in front of
+    /// it ([`split_carry`]) and `text` as its own first message. It is not
+    /// a sub-session - it has no parent and reports to no one - and it gets
+    /// a workspace like any new session: a code session its own worktree
+    /// and branch of `project` (empty: the source's project), a work
+    /// session the folder the owner picked for the source, or a folder of
+    /// its own when the source had its own. Model, effort, approval and
+    /// lockdown are the source's. `upto` is the last row of the source's
+    /// transcript to carry (`ConversationMessage.n`); 0 carries all of it.
+    /// A source in any state will do, also a closed or archived one: only
+    /// its transcript is read, and a note in it names the new session.
+    /// The new session is `by`'s own, whoever started the source: split
+    /// off a doctor session it is no doctor session (it does not count as
+    /// the doctor's open one, and carries no outside gate), and it keeps
+    /// the source's approval setting, which a doctor session has off, so
+    /// every command still waits for the owner until they switch Auto on.
+    pub fn split(
+        &self,
+        source: &str,
+        title: &str,
+        project: &str,
+        upto: i64,
+        text: &str,
+        by: &str,
+    ) -> Result<Row> {
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("the first message is empty");
+        }
+        let src = self.row(source)?;
+        let rows = self.store.chat_messages(source, 0)?;
+        let newest = rows.last().map_or(0, |m| m.n);
+        if upto < 0 || upto > newest {
+            return Err(refusal(
+                "That message is not in the session",
+                &format!(
+                    "Session {source} has no message {upto}: its transcript ends at {newest}."
+                ),
+                "Name a message of the session, or 0 to carry the whole conversation.",
+            ));
+        }
+        let carried: Vec<&hive_store::ConversationMessage> =
+            rows.iter().filter(|m| upto == 0 || m.n <= upto).collect();
+        let carried_upto = carried.last().map_or(0, |m| m.n);
+        let said: Vec<usize> = carried
+            .iter()
+            .filter_map(|m| transcript_line(m))
+            .map(|(_, text)| text.chars().count())
+            .collect();
+        let lines = said.len();
+        // More than the agent is handed ([`split_carry`] keeps the newest
+        // within the cap): the note says so, so that nobody reads the count
+        // as what the agent read.
+        let long = said.iter().sum::<usize>() > TRANSCRIPT_CARRY_CHARS;
+        let project = project.trim();
+        let (project, folder, work_project) = if src.is_work() {
+            if !project.is_empty() {
+                return Err(refusal(
+                    "A work session has no project",
+                    &format!(
+                        "Session {source} is a work session, and the request names project {project}."
+                    ),
+                    "Leave the project out: the new session is a work session like the one it is split from.",
+                ));
+            }
+            // A Work project removed since: the new session is in none.
+            let work_project = if src.work_project.is_empty() {
+                String::new()
+            } else {
+                match self.store.work_project(&src.work_project) {
+                    Ok(Some(p)) => p.id,
+                    _ => String::new(),
+                }
+            };
+            (String::new(), src.folder.clone(), work_project)
+        } else {
+            let project = if project.is_empty() {
+                src.project.clone()
+            } else {
+                project.to_string()
+            };
+            if !project.is_empty() {
+                let p = self
+                    .store
+                    .project(&project)?
+                    .ok_or_else(|| anyhow!("no such project: {project}"))?;
+                if p.status != "active" {
+                    bail!("project {project} is {}", p.status);
+                }
+            }
+            (project, String::new(), String::new())
+        };
+        let title = if title.trim().is_empty() {
+            title_from(text)
+        } else {
+            title.trim().to_string()
+        };
+        let row = self.store.chat_create(&Row {
+            id: new_conversation_id(),
+            title,
+            project,
+            model: src.model.clone(),
+            reasoning: src.reasoning.clone(),
+            status: "idle".into(),
+            auto_approve: src.auto_approve,
+            lockdown: src.lockdown,
+            created_by: by.to_string(),
+            mode: src.mode.clone(),
+            folder,
+            work_project,
+            ..Row::default()
+        })?;
+        // The note that opens the new transcript is what its first turn
+        // reads the carry from ([`split_carry`]): without it the session
+        // would be a plain new one, so it is not left behind half made.
+        let mut carries = json!({
+            "split_from": src.id,
+            "title": src.title,
+            "upto": carried_upto,
+            "messages": lines,
+        });
+        if long {
+            carries["long"] = json!(true);
+        }
+        if let Err(e) = self.store.chat_add_message(
+            &row.id,
+            "note",
+            &format!("Split from: {}", src.title),
+            &carries,
+        ) {
+            let _ = self.store.chat_delete(&row.id);
+            return Err(e.context(format!("split session {source}")));
+        }
+        // Its first message starts its first turn. A session that cannot
+        // take it has nothing to do: it goes again, and the source hears
+        // nothing of a session that never started.
+        if let Err(e) = self.send(&row.id, text) {
+            let _ = self.store.chat_delete(&row.id);
+            return Err(e);
+        }
+        // The source's note of the session split off it is not dropped
+        // without a word, like a parent's note of its sub-session.
+        if let Err(e) = self.store.chat_add_message(
+            source,
+            "note",
+            &format!("Split off a new session: {}", row.title),
+            &json!({"split": row.id, "title": row.title}),
+        ) {
+            match self.running(source) {
+                Some(rt) => rt.save_failed("note", &e),
+                None => eprintln!(
+                    "conversation {source}: {SAVE_FAILED_LINE} (a note row: {})",
+                    one_line(&format!("{e:#}"))
+                ),
+            }
+        }
         self.row(&row.id)
     }
 
@@ -6291,6 +6500,100 @@ pub fn transcript_messages(
         }
     }
     out
+}
+
+/// What a session split off another one ([`Manager::split`]) starts its
+/// agent with.
+struct SplitCarry {
+    /// The source session's conversation as the model reads it
+    /// ([`transcript_messages`]), closed by a line that says whose it is
+    /// and where this session works; empty when there is nothing to carry.
+    messages: Vec<hive_provider::Message>,
+    /// What the session's first step says of it, for whoever reads the
+    /// steps: the model does not read a start note.
+    note: String,
+}
+
+/// The conversation session `id` carries from the session it was split
+/// from. The split note that opens its transcript names that session and
+/// the last of its rows to carry, so what was said there after the split
+/// stays there. None for a session that was not split off another. A
+/// source that is gone by now carries nothing, and the note says so.
+fn split_carry(store: &Store, id: &str) -> Option<SplitCarry> {
+    let first = store.chat_message(id, 1).ok().flatten()?;
+    if first.role != "note" {
+        return None;
+    }
+    let source = first
+        .extra
+        .get("split_from")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let upto = first.extra.get("upto").and_then(Value::as_i64).unwrap_or(0);
+    let Ok(Some(src)) = store.chat_get(&source) else {
+        return Some(SplitCarry {
+            messages: Vec::new(),
+            note: format!(
+                "this session was split from session {source}, and that session is no longer on this machine: its conversation was not carried over, so the agent knows only what is said here"
+            ),
+        });
+    };
+    let rows: Vec<hive_store::ConversationMessage> = store
+        .chat_messages(&source, 0)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.n <= upto)
+        .collect();
+    let mut messages = transcript_messages(&rows, "", &source, TRANSCRIPT_CARRY_CHARS);
+    // Where the source's work is, seen from the new session's workspace.
+    let place = if src.is_work() {
+        if src.folder.is_empty() {
+            "this is a new session with a folder of its own, so the files that session made are not in it".to_string()
+        } else {
+            format!(
+                "this is a new session on the same folder ({}), so the files are as that session left them",
+                src.folder
+            )
+        }
+    } else if src.branch.is_empty() {
+        "this is a new session with a workspace of its own, so nothing that session changed and did not land is in these files".to_string()
+    } else {
+        format!(
+            "this is a new session with a workspace of its own, so nothing that session changed and did not land is in these files: that work is on its branch `{}`",
+            src.branch
+        )
+    };
+    let title = &src.title;
+    if messages.is_empty() {
+        return Some(SplitCarry {
+            messages,
+            note: format!(
+                "this session was split from session {source} (\"{title}\"), where nothing was said yet that could be carried over; {place}"
+            ),
+        });
+    }
+    let n = messages.len();
+    let note = format!(
+        "this session was split from session {source} (\"{title}\"): that session's conversation was carried over ({n} message{}), so the agent knows what was said and decided; {place}; `hive session show {source}` prints its whole transcript",
+        if n == 1 { "" } else { "s" },
+    );
+    let line = format!(
+        "(This session was split from session {source} (\"{title}\"). The messages above are that session's conversation, carried over so that you know what was said and decided; {place}. `hive session show {source}` prints its whole transcript.)"
+    );
+    // Roles alternate in what is carried ([`transcript_messages`]): the
+    // line joins the owner's last words when the conversation ends on them.
+    match messages.last_mut() {
+        Some(last) if matches!(last.role, hive_provider::Role::User) => {
+            last.content.push_str("\n\n");
+            last.content.push_str(&line);
+        }
+        _ => messages.push(hive_provider::Message {
+            content: line,
+            ..hive_provider::Message::new(hive_provider::Role::User)
+        }),
+    }
+    Some(SplitCarry { messages, note })
 }
 
 /// What the brief of a Work session says about the Work project it
@@ -14637,6 +14940,597 @@ done
         m.archive(&id).expect("archive");
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// The owner splits a session: the new one stands at the top level
+    /// with the source's kind and model, both transcripts say so, and its
+    /// agent's first request carries what was said in the source before
+    /// the new session's own first message. `upto` cuts what is carried.
+    #[test]
+    fn a_split_session_starts_with_the_conversation_it_was_split_from() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"content": "Sorted into 12 folders, one per month."},
+                {"content": "March, with 41 receipts."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let id = m
+            .create_work(
+                "",
+                "",
+                "",
+                "",
+                true,
+                false,
+                "sort the receipts by month",
+                "owner",
+            )
+            .expect("create")
+            .id;
+        let source = wait_idle(&m, &id);
+        let newest = s.chat_messages(&id, 0).unwrap().last().unwrap().n;
+
+        let split = m
+            .split(&id, "By vendor", "", 0, "now sort them by vendor", "owner")
+            .expect("split");
+        assert_eq!(split.parent, "", "a split session is no sub-session");
+        assert_eq!(split.created_by, "owner");
+        assert_eq!(split.title, "By vendor");
+        assert_eq!(split.mode, "work");
+        assert_eq!(split.folder, source.folder);
+        assert_eq!(split.project, "");
+        assert_eq!(split.auto_approve, source.auto_approve);
+        assert_eq!(split.lockdown, source.lockdown);
+        let row = wait_idle(&m, &split.id);
+        assert_eq!(row.model, source.model);
+        assert_eq!(row.reasoning, source.reasoning);
+        assert_ne!(row.cwd, source.cwd, "a folder of its own: {row:?}");
+        assert!(
+            s.chat_children(&id, true).unwrap().is_empty(),
+            "the source has no sub-session"
+        );
+
+        // Both transcripts say what happened.
+        let first = s.chat_message(&split.id, 1).unwrap().expect("first row");
+        assert_eq!(first.role, "note");
+        assert_eq!(first.extra["split_from"], id.as_str());
+        assert_eq!(first.extra["upto"], newest);
+        assert_eq!(first.extra["messages"], 2);
+        assert_eq!(
+            first.content,
+            format!("Split from: {}", first.extra["title"].as_str().unwrap())
+        );
+        let said_there = s.chat_messages(&id, newest).unwrap();
+        assert_eq!(said_there.len(), 1, "{said_there:?}");
+        assert_eq!(said_there[0].role, "note");
+        assert_eq!(said_there[0].content, "Split off a new session: By vendor");
+        assert_eq!(
+            said_there[0].extra,
+            json!({"split": split.id, "title": "By vendor"})
+        );
+
+        // What the model was sent: the source's exchange, whose it is, and
+        // then the new session's own first message, once, with its brief.
+        let sent = sent_to_model(home.path(), &row.session_id);
+        let said: Vec<(&hive_provider::Role, &str)> = sent
+            .iter()
+            .skip(1)
+            .map(|x| (&x.role, x.content.as_str()))
+            .collect();
+        assert_eq!(
+            said[0],
+            (&hive_provider::Role::User, "sort the receipts by month"),
+            "{said:?}"
+        );
+        assert_eq!(
+            said[1],
+            (
+                &hive_provider::Role::Assistant,
+                "Sorted into 12 folders, one per month."
+            ),
+            "{said:?}"
+        );
+        assert_eq!(said[2].0, &hive_provider::Role::User, "{said:?}");
+        assert!(
+            said[2]
+                .1
+                .starts_with(&format!("(This session was split from session {id} ("))
+                && said[2]
+                    .1
+                    .contains("The messages above are that session's conversation")
+                && said[2].1.contains("a folder of its own")
+                && said[2].1.contains(&format!("`hive session show {id}`")),
+            "{said:?}"
+        );
+        assert!(
+            said[3]
+                .1
+                .starts_with("Note: resumed an earlier session: 3 messages carried over"),
+            "{said:?}"
+        );
+        let asked: Vec<&str> = said
+            .iter()
+            .filter(|(_, text)| text.contains("now sort them by vendor"))
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(asked.len(), 1, "{said:?}");
+        assert!(
+            asked[0].starts_with("You are working with the owner of Hive in a work session"),
+            "{}",
+            asked[0]
+        );
+        assert_eq!(said.last().unwrap().0, &hive_provider::Role::Assistant);
+        // The session's task is what it was asked itself, not the first
+        // message of the conversation it carries.
+        let rt = m.running(&split.id).expect("runtime");
+        let agent = rt
+            .started
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("started")
+            .agent
+            .clone();
+        let task = agent.lock().unwrap().cfg.task.clone();
+        assert!(task.contains("now sort them by vendor"), "{task}");
+        assert!(!task.starts_with("sort the receipts by month"), "{task}");
+        let notes: Vec<String> = s
+            .harness_steps(&row.session_id, -1)
+            .unwrap()
+            .into_iter()
+            .filter(|st| st.kind == "note")
+            .map(|st| st.content)
+            .collect();
+        assert!(
+            notes.iter().any(|n| n
+                .starts_with(&format!("this session was split from session {id} ("))
+                && n.contains("that session's conversation was carried over (2 messages)")
+                && n.contains(&format!("`hive session show {id}`"))),
+            "{notes:?}"
+        );
+        assert_eq!(
+            replies_of(&s, &split.id),
+            vec!["Sorted into 12 folders, one per month.".to_string()],
+            "the new session ran a turn of its own"
+        );
+        assert_eq!(
+            replies_of(&s, &id).len(),
+            1,
+            "and nothing came back to the source"
+        );
+
+        // The source goes on; a split at an earlier message leaves what
+        // was said after it behind.
+        let upto = s
+            .chat_messages(&id, 0)
+            .unwrap()
+            .into_iter()
+            .find(|x| x.role == "assistant")
+            .expect("the first reply")
+            .n;
+        m.send(&id, "which folder has the most?").expect("send");
+        wait_idle(&m, &id);
+        assert_eq!(replies_of(&s, &id).len(), 2);
+        let early = m
+            .split(&id, "", "", upto, "and by amount", "owner")
+            .expect("split");
+        assert_eq!(early.title, "and by amount");
+        let first = s.chat_message(&early.id, 1).unwrap().expect("first row");
+        assert_eq!(first.extra["upto"], upto);
+        assert_eq!(first.extra["messages"], 2);
+        let row = wait_idle(&m, &early.id);
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert!(
+            sent.iter()
+                .any(|x| x.content == "Sorted into 12 folders, one per month."),
+            "{sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|x| x.content.contains("which folder has the most?")
+                    || x.content.contains("March, with 41 receipts.")),
+            "what came after the split point stayed behind: {sent:?}"
+        );
+        // A first turn that a crash cut before anything was saved: the
+        // row names a session with no file, no turn of its own ended, and
+        // the next start carries the conversation again.
+        s.chat_create(&Row {
+            id: "chat-cut".into(),
+            title: "Cut".into(),
+            status: "idle".into(),
+            created_by: "owner".into(),
+            ..Row::default()
+        })
+        .unwrap();
+        s.chat_add_message(
+            "chat-cut",
+            "note",
+            "Split from: Receipts",
+            &json!({"split_from": id, "title": "Receipts", "upto": upto, "messages": 2}),
+        )
+        .unwrap();
+        s.chat_set_session("chat-cut", "chat-cut-session-gone", "fake", "fake-1")
+            .unwrap();
+        m.send("chat-cut", "carry on with the vendors")
+            .expect("send");
+        let row = wait_idle(&m, "chat-cut");
+        assert_ne!(row.session_id, "chat-cut-session-gone");
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert_eq!(sent[1].content, "sort the receipts by month", "{sent:?}");
+        assert_eq!(
+            sent[2].content, "Sorted into 12 folders, one per month.",
+            "{sent:?}"
+        );
+        // Let go and taken up again, it resumes what it saved and carries
+        // nothing a second time.
+        let rt = m.running("chat-cut").expect("runtime");
+        for _ in 0..400 {
+            if !rt.shared.lock().worker {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            m.release_idle(Duration::ZERO)
+                .contains(&"chat-cut".to_string())
+        );
+        m.send("chat-cut", "and the totals").expect("send");
+        let row = wait_idle(&m, "chat-cut");
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert_eq!(
+            sent.iter()
+                .filter(|x| x.content == "sort the receipts by month")
+                .count(),
+            1,
+            "{sent:?}"
+        );
+        // And the whole of it, a closed source's too.
+        m.archive(&id).expect("archive");
+        let whole = m
+            .split(&id, "", "", 0, "and by day", "owner")
+            .expect("split an archived session");
+        let first = s.chat_message(&whole.id, 1).unwrap().expect("first row");
+        assert_eq!(first.extra["messages"], 4);
+        let row = wait_idle(&m, &whole.id);
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert!(
+            sent.iter()
+                .any(|x| x.content.contains("March, with 41 receipts.")),
+            "{sent:?}"
+        );
+        // Months later the split session's saved session is gone: it is
+        // picked up from the conversation it carries and from its own
+        // transcript, in that order.
+        let first_session = m.row(&split.id).unwrap().session_id;
+        let rt = m.running(&split.id).expect("runtime");
+        for _ in 0..400 {
+            if !rt.shared.lock().worker {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        // (Let go already when the cut session above was, or now.)
+        m.release_idle(Duration::ZERO);
+        let saved = home
+            .path()
+            .join("harness")
+            .join(format!("{first_session}.json"));
+        assert!(saved.is_file(), "the session was saved when it was let go");
+        std::fs::remove_file(&saved).unwrap();
+        m.send(&split.id, "and the totals per vendor?")
+            .expect("send");
+        let row = wait_idle(&m, &split.id);
+        assert_ne!(row.session_id, first_session, "a new session was opened");
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert_eq!(sent[1].content, "sort the receipts by month", "{sent:?}");
+        assert_eq!(
+            sent[2].content, "Sorted into 12 folders, one per month.",
+            "{sent:?}"
+        );
+        assert!(
+            sent[3]
+                .content
+                .starts_with(&format!("(This session was split from session {id} ("))
+                && sent[3].content.ends_with("now sort them by vendor"),
+            "its own first message follows what it carries: {sent:?}"
+        );
+        assert_eq!(sent[4].role, hive_provider::Role::Assistant, "{sent:?}");
+        let agent = m
+            .running(&split.id)
+            .expect("runtime")
+            .started
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("started")
+            .agent
+            .clone();
+        assert_eq!(
+            agent.lock().unwrap().cfg.task,
+            "now sort them by vendor",
+            "its task is still its own first message"
+        );
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// What a split refuses, each in plain words and with nothing made.
+    #[test]
+    fn a_split_refuses_what_it_cannot_carry() {
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let m = Manager::new(&home.path().display().to_string(), s.clone());
+        s.chat_create(&Row {
+            id: "chat-desk".into(),
+            title: "Receipts".into(),
+            status: "idle".into(),
+            created_by: "owner".into(),
+            mode: "work".into(),
+            ..Row::default()
+        })
+        .unwrap();
+        s.chat_add_message("chat-desk", "user", "sort the receipts", &Value::Null)
+            .unwrap();
+        s.chat_add_message("chat-desk", "assistant", "Sorted.", &Value::Null)
+            .unwrap();
+        s.chat_create(&Row {
+            id: "chat-code".into(),
+            title: "Queue".into(),
+            status: "idle".into(),
+            created_by: "owner".into(),
+            ..Row::default()
+        })
+        .unwrap();
+        let before = s.chat_list(true, i64::MAX).unwrap().len();
+
+        let e = m
+            .split("chat-desk", "", "", 0, "  \n ", "owner")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "the first message is empty");
+        let e = m
+            .split("chat-gone", "", "", 0, "carry on", "owner")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "no such session: chat-gone");
+        let e = m
+            .split("chat-desk", "", "", 3, "carry on", "owner")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.starts_with("That message is not in the session")
+                && e.contains("Session chat-desk has no message 3: its transcript ends at 2."),
+            "{e}"
+        );
+        let e = m
+            .split("chat-desk", "", "", -1, "carry on", "owner")
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("That message is not in the session"), "{e}");
+        let e = m
+            .split("chat-desk", "", "demo", 0, "carry on", "owner")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.starts_with("A work session has no project")
+                && e.contains("Session chat-desk is a work session")
+                && e.contains("project demo"),
+            "{e}"
+        );
+        let e = m
+            .split("chat-code", "", "nowhere", 0, "carry on", "owner")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "no such project: nowhere");
+        assert_eq!(
+            s.chat_list(true, i64::MAX).unwrap().len(),
+            before,
+            "a refused split makes no session"
+        );
+        assert_eq!(
+            s.chat_messages("chat-desk", 0).unwrap().len(),
+            2,
+            "and writes nothing into the source"
+        );
+    }
+
+    /// A conversation longer than what an agent is handed at the start:
+    /// the note that opens the split session counts all of it and says
+    /// that it is long, and the agent reads the newest part under a line
+    /// that names how to read the rest. A short one carries no such mark.
+    #[test]
+    fn a_split_of_a_very_long_conversation_says_its_agent_read_the_newest_part() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(home.path(), json!([{"content": "On it."}]));
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let source = |id: &str, said: &[(&str, String)]| {
+            s.chat_create(&Row {
+                id: id.into(),
+                title: "Receipts".into(),
+                status: "idle".into(),
+                created_by: "owner".into(),
+                mode: "work".into(),
+                ..Row::default()
+            })
+            .unwrap();
+            for (role, text) in said {
+                s.chat_add_message(id, role, text, &Value::Null).unwrap();
+            }
+        };
+        let page = |word: &str| format!("{word} {}", "x".repeat(TRANSCRIPT_CARRY_CHARS / 2 - 100));
+        source(
+            "chat-long",
+            &[
+                ("user", page("the oldest words")),
+                ("assistant", page("a long answer")),
+                ("user", page("a long question")),
+                ("assistant", "Done.".to_string()),
+            ],
+        );
+        source(
+            "chat-short",
+            &[
+                ("user", "sort the receipts".to_string()),
+                ("assistant", "Sorted.".to_string()),
+            ],
+        );
+
+        let long = m
+            .split("chat-long", "Next", "", 0, "carry on", "owner")
+            .expect("split");
+        let first = s.chat_message(&long.id, 1).unwrap().expect("first row");
+        assert_eq!(
+            first.extra["messages"], 4,
+            "the count is the conversation's"
+        );
+        assert_eq!(first.extra["long"], true, "{:?}", first.extra);
+        let row = wait_idle(&m, &long.id);
+        let sent = sent_to_model(home.path(), &row.session_id);
+        assert!(
+            sent.iter().any(|x| x.content.starts_with(
+                "(This session goes back further than what follows: 1 earlier message is left out here. `hive session show chat-long` prints the whole transcript.)"
+            )),
+            "the agent is told what it was not handed"
+        );
+        assert!(
+            sent.iter().any(|x| x.content.starts_with("a long answer"))
+                && !sent.iter().any(|x| x.content.contains("the oldest words")),
+            "it reads the newest part"
+        );
+
+        let short = m
+            .split("chat-short", "Next", "", 0, "carry on", "owner")
+            .expect("split");
+        let first = s.chat_message(&short.id, 1).unwrap().expect("first row");
+        assert_eq!(first.extra["messages"], 2);
+        assert!(first.extra.get("long").is_none(), "{:?}", first.extra);
+        wait_idle(&m, &short.id);
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// What the first start of a split session reads: the source's rows up
+    /// to the split point as messages, closed by a line that says whose
+    /// they are and where that session's work is; nothing for a session
+    /// that was not split off another, and a plain line when the source
+    /// is gone.
+    #[test]
+    fn a_split_carry_names_its_source_and_where_that_work_is() {
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        s.chat_create(&Row {
+            id: "chat-queue".into(),
+            title: "Fix the queue".into(),
+            branch: "hive/chat-chat-queue".into(),
+            status: "closed".into(),
+            created_by: "owner".into(),
+            ..Row::default()
+        })
+        .unwrap();
+        for (role, text) in [
+            ("user", "the queue stands still"),
+            ("note", "Agent session started"),
+            (
+                "assistant",
+                "The lease was never released; fixed on the branch.",
+            ),
+            ("user", "and the retry?"),
+        ] {
+            s.chat_add_message("chat-queue", role, text, &Value::Null)
+                .unwrap();
+        }
+        let new = |id: &str, extra: Value| {
+            s.chat_create(&Row {
+                id: id.into(),
+                title: "Retry".into(),
+                status: "idle".into(),
+                created_by: "owner".into(),
+                ..Row::default()
+            })
+            .unwrap();
+            if !extra.is_null() {
+                s.chat_add_message(id, "note", "Split from: Fix the queue", &extra)
+                    .unwrap();
+            }
+            s.chat_add_message(id, "user", "look at the retry", &Value::Null)
+                .unwrap();
+        };
+        new("chat-plain", Value::Null);
+        assert!(split_carry(&s, "chat-plain").is_none());
+        assert!(split_carry(&s, "chat-nowhere").is_none());
+
+        new(
+            "chat-retry",
+            json!({"split_from": "chat-queue", "title": "Fix the queue", "upto": 3, "messages": 2}),
+        );
+        let carry = split_carry(&s, "chat-retry").expect("carry");
+        let said: Vec<(&hive_provider::Role, &str)> = carry
+            .messages
+            .iter()
+            .map(|x| (&x.role, x.content.as_str()))
+            .collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(
+            said[0],
+            (&hive_provider::Role::User, "the queue stands still")
+        );
+        assert_eq!(
+            said[1],
+            (
+                &hive_provider::Role::Assistant,
+                "The lease was never released; fixed on the branch."
+            )
+        );
+        assert_eq!(
+            said[2],
+            (
+                &hive_provider::Role::User,
+                "(This session was split from session chat-queue (\"Fix the queue\"). The messages above are that session's conversation, carried over so that you know what was said and decided; this is a new session with a workspace of its own, so nothing that session changed and did not land is in these files: that work is on its branch `hive/chat-chat-queue`. `hive session show chat-queue` prints its whole transcript.)"
+            )
+        );
+        assert_eq!(
+            carry.note,
+            "this session was split from session chat-queue (\"Fix the queue\"): that session's conversation was carried over (2 messages), so the agent knows what was said and decided; this is a new session with a workspace of its own, so nothing that session changed and did not land is in these files: that work is on its branch `hive/chat-chat-queue`; `hive session show chat-queue` prints its whole transcript"
+        );
+
+        // A source the owner's last word stands in: the line joins it, so
+        // two user messages never stand side by side in what is carried.
+        new(
+            "chat-all",
+            json!({"split_from": "chat-queue", "title": "Fix the queue", "upto": 4, "messages": 3}),
+        );
+        let carry = split_carry(&s, "chat-all").expect("carry");
+        assert_eq!(carry.messages.len(), 3, "{:?}", carry.messages);
+        assert!(
+            carry.messages[2]
+                .content
+                .starts_with("and the retry?\n\n(This session was split from session chat-queue"),
+            "{:?}",
+            carry.messages[2]
+        );
+
+        // The source was removed before the new session's first turn.
+        s.chat_delete("chat-queue").unwrap();
+        let carry = split_carry(&s, "chat-retry").expect("carry");
+        assert!(carry.messages.is_empty(), "{:?}", carry.messages);
+        assert_eq!(
+            carry.note,
+            "this session was split from session chat-queue, and that session is no longer on this machine: its conversation was not carried over, so the agent knows only what is said here"
+        );
     }
 
     /// The owner comes back to a Work session after months: the saved

@@ -12,7 +12,7 @@ use std::sync::Once;
 
 static REGISTER: Once = Once::new();
 
-const USAGE: &str = "hive session list [--all] [--json]\n       hive session show ID [--json]\n       hive session attach SLUG [--id ID]\n       hive session wake [--id ID] MESSAGE...\n       hive session start --project P [--title T] --brief-file F";
+const USAGE: &str = "hive session list [--all] [--json]\n       hive session show ID [--json]\n       hive session attach SLUG [--id ID]\n       hive session wake [--id ID] MESSAGE...\n       hive session start --project P [--title T] --brief-file F\n       hive session start --from ID [--project P] [--title T] --brief-file F";
 
 pub fn register() {
     REGISTER.call_once(|| {
@@ -20,7 +20,7 @@ pub fn register() {
             name: "session".into(),
             group: "human".into(),
             summary:
-                "the hub's sessions: list them, read one, start one from a brief, attach a project from inside one, wake one's agent from a script"
+                "the hub's sessions: list them, read one, start one from a brief or split one off another, attach a project from inside one, wake one's agent from a script"
                     .into(),
             usage: USAGE.into(),
             aliases: vec!["chat".into()],
@@ -44,6 +44,11 @@ fn flags(fs: &mut FlagSet) {
         "brief-file",
         "",
         "start: the file holding the new session's first message (- reads standard input)",
+    );
+    fs.string_var(
+        "from",
+        "",
+        "start: split the new session off session ID: it carries that session's conversation",
     );
     fs.string_var(
         "id",
@@ -235,35 +240,76 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             Ok(())
         }
         ("start", 1) => {
-            let project = c.project.trim().to_string();
-            if project.is_empty() {
+            // `--from ID`: the new session is split off that one and
+            // carries its conversation.
+            let from = fs.get_string("from").trim().to_string();
+            let source = if from.is_empty() {
+                None
+            } else {
+                match s.chat_get(&from)? {
+                    Some(row) => Some(row),
+                    None => {
+                        return Err(errorf(
+                            2,
+                            &format!("hive session start: no session {from}"),
+                            "--from names the session the new one is split off.",
+                            "hive session list --all",
+                        )
+                        .into());
+                    }
+                }
+            };
+            // A split works in its source's project unless one is named:
+            // the project of the shell the command runs in ($HIVE_PROJECT,
+            // the checkout) is not a choice made for the new session.
+            let project = match &source {
+                Some(_) if !fs.is_set("project") => String::new(),
+                _ => c.project.trim().to_string(),
+            };
+            if project.is_empty() && source.is_none() {
                 return Err(errorf(
                     2,
                     "hive session start: which project?",
-                    "A session works in one project; name it.",
+                    "A session works in one project; name it, or split the session off another with --from ID.",
                     "hive session start --project P --title T --brief-file F",
                 )
                 .into());
             }
-            match s.project(&project)? {
-                Some(p) if p.status == "active" => {}
-                Some(p) => {
-                    return Err(errorf(
-                        2,
-                        &format!("hive session start: project {project} is {}", p.status),
-                        "",
-                        "hive project list",
-                    )
-                    .into());
-                }
-                None => {
-                    return Err(errorf(
-                        2,
-                        &format!("hive session start: no project {project}"),
-                        "",
-                        "hive project list",
-                    )
-                    .into());
+            if !project.is_empty()
+                && let Some(src) = &source
+                && src.is_work()
+            {
+                return Err(errorf(
+                    2,
+                    &format!(
+                        "hive session start: session {from} is a work session and has no project"
+                    ),
+                    "A session split off a work session is a work session too.",
+                    &format!("hive session start --from {from} --brief-file F"),
+                )
+                .into());
+            }
+            if !project.is_empty() {
+                match s.project(&project)? {
+                    Some(p) if p.status == "active" => {}
+                    Some(p) => {
+                        return Err(errorf(
+                            2,
+                            &format!("hive session start: project {project} is {}", p.status),
+                            "",
+                            "hive project list",
+                        )
+                        .into());
+                    }
+                    None => {
+                        return Err(errorf(
+                            2,
+                            &format!("hive session start: no project {project}"),
+                            "",
+                            "hive project list",
+                        )
+                        .into());
+                    }
                 }
             }
             let file = fs.get_string("brief-file");
@@ -294,6 +340,43 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             }
             let title = fs.get_string("title").trim().to_string();
             let actor = crate::commands::actor_of(c);
+            let titled = if title.is_empty() {
+                String::new()
+            } else {
+                format!(" titled {title:?}")
+            };
+            if let Some(src) = &source {
+                // The event's subject is the project the session will work
+                // in, as for a plain start; the hub reads the project to
+                // use from the detail (empty: the source's).
+                let subject = if project.is_empty() {
+                    src.project.clone()
+                } else {
+                    project.clone()
+                };
+                s.event(
+                    &actor,
+                    START_ACTION,
+                    &subject,
+                    json!({"title": title, "project": project, "text": text, "split_from": from}),
+                )?;
+                if c.json {
+                    return write_json(
+                        c.out.as_mut(),
+                        &json!({"project": subject, "title": title, "split_from": from}),
+                    );
+                }
+                writeln!(
+                    c.out,
+                    "Asked the hub to start a session split off {from}{}{titled}: it carries that session's conversation and has a workspace of its own, and it opens in the console's Sessions within seconds while a hub runs, or when the next one starts.",
+                    if subject.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" on {subject}")
+                    }
+                )?;
+                return Ok(());
+            }
             s.event(
                 &actor,
                 START_ACTION,
@@ -305,12 +388,7 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             }
             writeln!(
                 c.out,
-                "Asked the hub to start a session on {project}{}: it opens in the console's Sessions within seconds while a hub runs, or when the next one starts.",
-                if title.is_empty() {
-                    String::new()
-                } else {
-                    format!(" titled {title:?}")
-                }
+                "Asked the hub to start a session on {project}{titled}: it opens in the console's Sessions within seconds while a hub runs, or when the next one starts."
             )?;
             Ok(())
         }
@@ -384,12 +462,18 @@ mod tests {
         let cmd = hive_cli::lookup("session").unwrap();
         let mut fs = FlagSet::new("session");
         (cmd.flags.unwrap())(&mut fs);
+        fs.string_var("project", "", "the CLI's global flag");
         for (name, value) in flags {
             // --project is the CLI's global flag: it reaches a command as
-            // the context's project.
-            if *name == "project" {
+            // the context's project, and as a set flag when it was written
+            // out. `ambient-project` is the one of the shell the command
+            // runs in ($HIVE_PROJECT): the context's project alone.
+            if *name == "ambient-project" {
                 c.project = (*value).to_string();
                 continue;
+            }
+            if *name == "project" {
+                c.project = (*value).to_string();
             }
             fs.set(name, value).expect("flag");
         }
@@ -474,6 +558,177 @@ mod tests {
         let (_, err, code) = invoke(&s, &[("brief-file", &brief)], &["start"]);
         assert_eq!(code, 2, "{err}");
         assert!(err.contains("which project"), "{err}");
+    }
+
+    /// `start --from ID` asks the hub for a session split off ID: the
+    /// event names the source, and the project is the source's unless one
+    /// is written out - the project of the shell the command runs in is
+    /// not taken for a choice.
+    #[test]
+    fn start_from_publishes_a_split_and_needs_no_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        for slug in ["demo", "other"] {
+            s.conn()
+                .unwrap()
+                .execute(
+                    "INSERT INTO projects (slug, name, path, added_at) VALUES (?, ?, ?, ?)",
+                    rusqlite::params![
+                        slug,
+                        slug,
+                        dir.path().join(slug).display().to_string(),
+                        s.now()
+                    ],
+                )
+                .unwrap();
+        }
+        s.chat_create(&hive_store::Conversation {
+            id: "chat-queue".into(),
+            title: "Fix the queue".into(),
+            project: "demo".into(),
+            status: "closed".into(),
+            created_by: "owner".into(),
+            ..Default::default()
+        })
+        .expect("conversation");
+        s.chat_create(&hive_store::Conversation {
+            id: "chat-desk".into(),
+            title: "Receipts".into(),
+            status: "idle".into(),
+            created_by: "owner".into(),
+            mode: "work".into(),
+            ..Default::default()
+        })
+        .expect("conversation");
+        let brief = dir.path().join("brief.md");
+        std::fs::write(&brief, "Now look at the retry.\n").unwrap();
+        let brief = brief.display().to_string();
+        let starts = |s: &Store| -> Vec<serde_json::Value> {
+            hive_bus::since(
+                s,
+                0,
+                hive_bus::Filter {
+                    actions: vec![START_ACTION.to_string()],
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let mut d: serde_json::Value = serde_json::from_str(&e.detail).unwrap();
+                d["subject"] = json!(e.subject);
+                d["actor"] = json!(e.actor);
+                d
+            })
+            .collect()
+        };
+
+        // No project named: the source's, also from a shell that stands
+        // in another project.
+        let (out, err, code) = invoke(
+            &s,
+            &[
+                ("from", "chat-queue"),
+                ("ambient-project", "other"),
+                ("title", "Retry"),
+                ("brief-file", &brief),
+            ],
+            &["start"],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(
+            out.contains("start a session split off chat-queue on demo titled \"Retry\"")
+                && out.contains("it carries that session's conversation"),
+            "{out}"
+        );
+        let d = starts(&s);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0]["split_from"], "chat-queue");
+        assert_eq!(d[0]["project"], "", "the hub takes the source's project");
+        assert_eq!(d[0]["subject"], "demo");
+        assert_eq!(d[0]["title"], "Retry");
+        assert_eq!(d[0]["actor"], "build.sh");
+        assert!(
+            d[0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Now look at the retry.")
+        );
+
+        // A project written out is the new session's.
+        let (out, err, code) = invoke(
+            &s,
+            &[
+                ("from", "chat-queue"),
+                ("project", "other"),
+                ("brief-file", &brief),
+            ],
+            &["start"],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(
+            out.contains("start a session split off chat-queue on other:"),
+            "{out}"
+        );
+        let d = starts(&s);
+        assert_eq!(d[1]["split_from"], "chat-queue");
+        assert_eq!(d[1]["project"], "other");
+
+        // A work session has no project, and its split needs none.
+        let (out, err, code) = invoke(
+            &s,
+            &[("from", "chat-desk"), ("brief-file", &brief)],
+            &["start"],
+        );
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(
+            out.contains("start a session split off chat-desk:"),
+            "{out}"
+        );
+        let d = starts(&s);
+        assert_eq!(d[2]["split_from"], "chat-desk");
+        assert_eq!(d[2]["project"], "");
+        assert_eq!(d[2]["subject"], "");
+
+        // What it refuses: a source that does not exist, a project for a
+        // work session, a project that does not exist, an empty brief.
+        let (_, err, code) = invoke(
+            &s,
+            &[("from", "chat-gone"), ("brief-file", &brief)],
+            &["start"],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("no session chat-gone"), "{err}");
+        let (_, err, code) = invoke(
+            &s,
+            &[
+                ("from", "chat-desk"),
+                ("project", "demo"),
+                ("brief-file", &brief),
+            ],
+            &["start"],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(
+            err.contains("is a work session and has no project"),
+            "{err}"
+        );
+        let (_, err, code) = invoke(
+            &s,
+            &[
+                ("from", "chat-queue"),
+                ("project", "nope"),
+                ("brief-file", &brief),
+            ],
+            &["start"],
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("no project nope"), "{err}");
+        let (_, err, code) = invoke(&s, &[("from", "chat-queue")], &["start"]);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("the brief is empty"), "{err}");
+        assert_eq!(starts(&s).len(), 3, "a refused start publishes nothing");
     }
 
     fn wakes(s: &Store) -> Vec<hive_bus::Event> {
