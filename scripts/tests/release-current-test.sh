@@ -279,6 +279,29 @@ check "the same tag past the grace period is red and names the build" 1 \
   'question | grep -q "Run them - \`gh workflow run release.yml -f tag=v0.1.15\`"'
 clock=
 
+# A checkout need not have fetched the tags cut-release.yml pushes: then
+# the commit `release: vX.Y.Z` it writes on main says a release was cut.
+# On 15 December main held "release: v0.1.27" and "release: v0.1.28"
+# without their tags, and the check called it "no release was cut".
+fresh
+commit 30 "release: v0.1.15"
+clock=$((t0 + 31 * 3600))
+run
+check "a cut without its tag in the checkout, 1 hour old: may still be building, not red" 0 \
+  "tag v0.1.15: main holds it and the latest release is v0.1.14; its commit is 60 minutes old" \
+  "$no_question" \
+  '! printf "%s\n" "$out" | grep -q "no release was cut"' \
+  'printf "%s\n" "$out" | grep -q "^ok .*main: nothing after v0.1.15"'
+commit 31 "a fix after the cut"
+clock=$((t0 + 40 * 3600))
+run
+check "the same cut past the grace period is red and names the build, not a cut" 1 \
+  "tag v0.1.15: main holds it, but the latest release is v0.1.14, so release.yml did not publish it" \
+  "$asks_once" \
+  '! printf "%s\n" "$out" | grep -q "no release was cut"' \
+  'question | grep -q "Run them - \`gh workflow run release.yml -f tag=v0.1.15\`"'
+clock=
+
 fresh
 rm "$web/releases/download/v0.1.14/hand-v0.1.14-x86_64-apple-darwin.tar.gz"
 run

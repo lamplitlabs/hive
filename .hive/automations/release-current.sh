@@ -28,7 +28,8 @@
 # When the tree has scripts/release-check.sh, the release and the tap are
 # read by `sh scripts/release-check.sh --quick latest`; without it, by this
 # script. Main is read from this checkout's history: the tag, or the commit
-# `release: vX.Y.Z` that cut-release.yml writes.
+# `release: vX.Y.Z` that cut-release.yml writes (a checkout that has not
+# fetched a tag still holds that commit, so a cut is never taken for none).
 #
 #   whole and current   exit 0.
 #   cannot tell         a server did not answer, answered with an error or
@@ -249,16 +250,19 @@ case $? in
   *) unsure "SHA256SUMS: the latest release could not be read: $why_not" ;;
 esac
 
-# Where main holds the tag: the tag itself, or the commit cut-release.yml
-# writes for it.
-tag_commit=
-if [ -n "$tag" ]; then
-  tag_commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" 2> /dev/null)
-  if [ -z "$tag_commit" ]; then
-    pattern=$(printf '%s' "$tag" | sed 's/\./\\./g')
-    tag_commit=$(git log -1 --format=%H --extended-regexp --grep="^release: $pattern\$" HEAD 2> /dev/null)
+# cut_commit TAG: where main holds release TAG: the tag itself, or the
+# commit `release: TAG` cut-release.yml writes for it (a checkout need not
+# have fetched the tag); nothing when it holds neither.
+cut_commit() {
+  found=$(git rev-parse --verify --quiet "refs/tags/$1^{commit}" 2> /dev/null)
+  if [ -z "$found" ]; then
+    pattern=$(printf '%s' "$1" | sed 's/\./\\./g')
+    found=$(git log -1 --format=%H --extended-regexp --grep="^release: $pattern\$" HEAD 2> /dev/null)
   fi
-fi
+  printf '%s' "$found"
+}
+tag_commit=
+[ -n "$tag" ] && tag_commit=$(cut_commit "$tag")
 
 # ---- its files and the tap -----------------------------------------------------
 
@@ -411,13 +415,22 @@ fi
 # release.yml builds a tag for up to about 2.5 hours (Apple's notary
 # service is the slow part), so while the tag's commit is younger than
 # the grace period the release may still be building: a note, not red.
-newest_tag=$(git tag --merged HEAD --list 'v[0-9]*' 2> /dev/null |
+# The newest release main holds is read from its tags and from the commits
+# `release: vX.Y.Z` cut-release.yml writes, so a checkout without the tag
+# does not take a cut that was not published for one that was never cut.
+newest_tag=$({
+  git tag --merged HEAD --list 'v[0-9]*' 2> /dev/null
+  git log --format=%s --extended-regexp --grep='^release: v[0-9]+\.[0-9]+\.[0-9]+$' HEAD 2> /dev/null |
+    sed -n 's/^release: //p'
+} |
   grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' |
   sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
 newest_tag=${newest_tag:+v$newest_tag}
 building=
 if [ -n "$tag" ] && [ -n "$newest_tag" ] && later "$newest_tag" "$tag"; then
-  tag_time=$(git log -1 --format=%ct "refs/tags/$newest_tag^{commit}" 2> /dev/null)
+  newest_commit=$(cut_commit "$newest_tag")
+  tag_time=
+  [ -n "$newest_commit" ] && tag_time=$(git log -1 --format=%ct "$newest_commit" 2> /dev/null)
   age=$((now - ${tag_time:-0}))
   [ "$age" -lt 0 ] && age=0
   if [ -n "$tag_time" ] && [ "$age" -lt $((grace_hours * 3600)) ]; then
@@ -438,7 +451,7 @@ since=$tag
 since_commit=$tag_commit
 if [ -n "$publish_bad$building" ]; then
   since=${publish_bad:-$building}
-  since_commit=$(git rev-parse --verify --quiet "refs/tags/$since^{commit}" 2> /dev/null)
+  since_commit=$(cut_commit "$since")
 fi
 if [ -z "$since" ]; then
   :
