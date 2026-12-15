@@ -56,6 +56,7 @@ import {
   ShieldQuestionIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  SplitIcon,
   SquareDashedMousePointerIcon,
   Undo2Icon,
   UsersIcon,
@@ -153,6 +154,10 @@ import { MicButton, useDictation } from "@/components/chat/mic";
 import { EffortPicker, ModelPicker, effortName } from "@/components/chat/pickers";
 import { NewSessionTip } from "@/components/chat/session-tip";
 import { WorkBox } from "@/components/chat/work-box";
+import { SPLIT_HINT, SplitButton, SplitDialog, SplitNote } from "@/components/chat/split-session";
+import { splitFromOf, splitToOf } from "@/lib/split";
+import { AskCarried } from "@/components/ask/ask-work";
+import { splitAskContext } from "@/lib/ask";
 import { BringBack, MoveToProject, RememberedIcon, RememberedNote, SessionProjectLink } from "@/components/work/session-project";
 import { WorkPageList } from "@/components/work/work-list";
 import { WorkProjectPage } from "@/components/work/work-project-page";
@@ -2098,6 +2103,8 @@ function ConversationBody({
   const left = unfinished(d.children);
   const [busy, setBusy] = useState("");
   const [editing, setEditing] = useState(false);
+  // The panel that splits this session into a new one (split-session.tsx).
+  const [splitting, setSplitting] = useState(false);
   const [title, setTitle] = useState(c.title);
   const [showWork, setShowWork] = useWorkPanel();
   // A Work session left for weeks or months says so, and that it is still
@@ -2581,6 +2588,10 @@ function ConversationBody({
             ) : null}
           </p>
         </div>
+        {/* A new session that starts with this conversation; any session can
+            be split, also a finished or an archived one. On a phone it is
+            the first line of the menu beside it. */}
+        <SplitButton onOpen={() => setSplitting(true)} disabled={!!busy} />
         <Button
           type="button"
           size="sm"
@@ -2633,6 +2644,14 @@ function ConversationBody({
                 <DropdownMenuSeparator />
               </>
             ) : null}
+            <DropdownMenuItem
+              className="sm:hidden"
+              onSelect={() => setSplitting(true)}
+              title={SPLIT_HINT}
+              data-testid="split-open-menu"
+            >
+              <SplitIcon /> Split into a new session
+            </DropdownMenuItem>
             {!archived ? (
               <DropdownMenuItem onSelect={() => setEditing(true)}>
                 <PencilIcon /> Rename
@@ -2704,6 +2723,13 @@ function ConversationBody({
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
+      <SplitDialog
+        open={splitting}
+        onOpenChange={setSplitting}
+        c={c}
+        messages={d.messages}
+        projects={projects}
+      />
       {error ? (
         <Notice tone="warn">{"Live updates paused: " + error}</Notice>
       ) : null}
@@ -3215,6 +3241,9 @@ function MessageRow({
     // Picks made in the Browser tab travel as blocks in the text; the
     // row shows them as the chips they were.
     const said = splitPicks(m.content);
+    // A session started from Ask carries that conversation under the
+    // owner's words; the row shows the words and folds the rest.
+    const asked = splitAskContext(said.text);
     return (
       <li className="enter group/msg grid min-w-0 justify-items-end gap-1">
         <div
@@ -3231,8 +3260,9 @@ function MessageRow({
                 You answered:
               </span>
             ) : null}
-            {said.text}
+            {asked.text}
           </div>
+          <AskCarried ask={asked.ask} answers={asked.answers} />
           <PickChips picks={said.picks} />
           <AttachmentChips id={d.conversation.id} list={files} onUser={false} />
         </div>
@@ -3461,6 +3491,18 @@ function MessageRow({
             ) : null}
           </span>
         </div>
+      </li>
+    );
+  }
+  // A split: in the new session where it came from, in the first one the
+  // session that was split off it. Either line opens the other session.
+  const splitFrom = splitFromOf(m.extra);
+  const splitTo = splitFrom ? null : splitToOf(m.extra);
+  if (splitFrom || splitTo) {
+    return (
+      <li className="enter grid min-w-0 gap-3">
+        <TurnSteps m={m} d={d} loadSession={loadSession} />
+        <SplitNote from={splitFrom} to={splitTo} />
       </li>
     );
   }

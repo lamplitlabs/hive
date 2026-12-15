@@ -998,10 +998,10 @@ Flags:
 
 ### session
 
-The hub's sessions: list them, read one, start one from a brief, attach a project from inside one, wake one's agent from a script.
+The hub's sessions: list them, read one, start one from a brief or split one off another, attach a project from inside one, wake one's agent from a script.
 
 ```text
-hive session  the hub's sessions: list them, read one, start one from a brief, attach a project from inside one, wake one's agent from a script
+hive session  the hub's sessions: list them, read one, start one from a brief or split one off another, attach a project from inside one, wake one's agent from a script
 aliases: chat
 
 Usage: hive session list [--all] [--json]
@@ -1009,12 +1009,15 @@ Usage: hive session list [--all] [--json]
        hive session attach SLUG [--id ID]
        hive session wake [--id ID] MESSAGE...
        hive session start --project P [--title T] --brief-file F
+       hive session start --from ID [--project P] [--title T] --brief-file F
 
 Flags:
   -all
         list archived sessions too
   -brief-file string
         start: the file holding the new session's first message (- reads standard input)
+  -from string
+        start: split the new session off session ID: it carries that session's conversation
   -id string
         the session to attach or wake (default: $HIVE_CONVERSATION, set inside a session's agent and in the shells it starts)
   -title string

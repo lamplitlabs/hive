@@ -16,6 +16,7 @@ import { createJobArtifactsMock } from "./job-artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
 import { createCodeDeliveryMock } from "./code-deliveries.mjs";
 import { computeList } from "./compute.mjs";
+import { splitSession, withSplitNotes } from "./split.mjs";
 import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createMeasuresMock, emptyMeasures } from "./measures.mjs";
@@ -132,6 +133,9 @@ const state = {
   // id, each held as the whole GET chat/<id> answer; listed ahead of the
   // fixtures, gone when the mock restarts.
   chatNew: {},
+  // The note a split leaves in the session it was split from, by that
+  // session's id, for the sessions that are fixtures (mock/split.mjs).
+  chatSplits: {},
   // Settings → Secrets (crates/hive-hub/src/secrets_api.rs): names only.
   secrets: [
     { name: "GITHUB_TOKEN", created_by: "human", created_at: "2026-11-08T09:12:00Z", updated_by: "human", updated_at: "2026-11-08T09:12:00Z", sealed_bytes: 56 },
@@ -1971,6 +1975,29 @@ async function handle(req, res) {
         return fail(res, 400, "Empty message", "text must not be empty.", "Say what the agent should do.");
       const at = now();
       const id = "chat-" + at.replace(/[-:]/g, "").replace(/Z$/, "") + "-" + Math.random().toString(16).slice(2, 8);
+      // A split: a new top-level session that starts with another one's
+      // conversation. What it is comes from the source, not from the request.
+      const splitFrom = typeof body.split_from === "string" ? body.split_from.trim() : "";
+      if (splitFrom) {
+        const source = await chatKnown(splitFrom);
+        const r = splitSession({ source, sourceId: splitFrom, id, at, text, body, projects: state.projects.map((p) => p.slug), home: HOME });
+        if (Array.isArray(r)) return fail(res, ...r);
+        const { conversation } = r.started;
+        state.chatNew[id] = r.started;
+        // The source keeps a line that opens the new session: in memory for
+        // a session this run holds, beside the fixture for one it reads.
+        const held = state.chatNew[splitFrom] ?? state.work.sessions[splitFrom];
+        if (held) held.messages = withSplitNotes(held.messages, [r.note]);
+        else state.chatSplits[splitFrom] = [...(state.chatSplits[splitFrom] ?? []), r.note];
+        if (conversation.project) {
+          const t = sessionTaskRow({ id: nextId("TASK", state.tasks), conversation, brief: text });
+          t._detail = { task: t, revisions: [{ rev: 1, title: t.title, brief: t.brief, note: "", author: t.created_by, at: t.created_at }], messages: [], jobs: [] };
+          state.tasks.push(t);
+          emit(id, "task.created", t.id, { project: conversation.project, title: t.title, origin: t.origin });
+        }
+        conversation.task_id = taskIdOf(state.tasks, id);
+        return send(res, 201, { conversation });
+      }
       // A Work session: no project, and the folder the owner picked (or one
       // of its own). The hub refuses a folder that is not there, a
       // project's checkout and the home folder itself.
@@ -5587,13 +5614,16 @@ async function handle(req, res) {
     const answered = state.chatAnswered[id];
     const stepped = state.chatStepped[id];
     const next = Array.isArray(d.messages) ? d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1 : 1;
+    // A session split off this one left a line here; it follows whatever
+    // else this run added.
+    const split = (rows) => withSplitNotes(rows, state.chatSplits[id]);
     if (stepped && Array.isArray(d.messages))
       return send(res, 200, {
         ...d,
         conversation: chatRow(d.conversation),
         live: liveNow(id, flips && d.live ? { ...d.live, ...flips } : d.live),
         // How the step ended stays in the transcript, the way the hub writes it.
-        messages: [
+        messages: split([
           ...d.messages,
           {
             conversation_id: id,
@@ -5603,7 +5633,7 @@ async function handle(req, res) {
             content: stepWords(stepped.state, stepped.step, stepped.reason),
             extra: { step: { id: stepped.id, state: stepped.state, step: stepped.step, why: stepped.why, ...(stepped.reason ? { reason: stepped.reason } : {}) } },
           },
-        ],
+        ]),
         steps: stepsAfterStep(d.steps, stepped),
       });
     return send(res, 200, {
@@ -5611,7 +5641,7 @@ async function handle(req, res) {
       conversation: chatRow(d.conversation),
       live: liveNow(id, flips && d.live ? { ...d.live, ...flips } : d.live),
       // The answer stays in the transcript, the way the hub writes it.
-      messages:
+      messages: split(
         decided && Array.isArray(d.messages)
           ? [
               ...d.messages,
@@ -5627,6 +5657,7 @@ async function handle(req, res) {
           : answered && Array.isArray(d.messages)
             ? [...d.messages, { conversation_id: id, n: next, at: answered.at, role: "answer", content: answered.text, extra: {} }]
             : d.messages,
+      ),
       children: Array.isArray(d.children)
         ? d.children.map(chatRow)
         : d.children,

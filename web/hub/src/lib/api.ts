@@ -2808,6 +2808,13 @@ export interface ChatCreateInput {
   // model, effort and approval setting (project, model, reasoning and
   // auto_approve are ignored).
   parent?: string;
+  // Split a new top-level session off this one: it starts with that
+  // session's conversation as its history and has no parent. Its mode,
+  // model, effort, approval setting and lockdown are the source's; `project`
+  // names another project for a Code session ("" keeps the source's).
+  // `upto` carries the source's rows up to that `n` only (0: all of them).
+  split_from?: string;
+  upto?: number;
 }
 
 // The report a sub-conversation sent its parent, on a `note` row in the

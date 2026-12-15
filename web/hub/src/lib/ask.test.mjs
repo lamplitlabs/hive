@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ASK_HISTORY_CAP, ASK_SEND_TURNS, answerMessage, askStorageKey, factsOnlyHint, elapsedWord, historyForRequest, readHistory, trimHistory, writeHistory } from "./ask.ts";
+import { ASK_HISTORY_CAP, ASK_SEND_TURNS, ASK_STRIP, ASK_WORK, answerMessage, askAnswers, askCarryWord, askContext, askStorageKey, askWorkLine, askWorkMissing, factsOnlyHint, elapsedWord, historyForRequest, readHistory, splitAskContext, trimHistory, withAskContext, writeHistory } from "./ask.ts";
 
 function memoryStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
@@ -62,4 +62,53 @@ test("history survives a round trip through storage and ignores junk", () => {
   assert.equal(storage.map.has("hive.ask.demo"), false, "an empty history removes the key");
   assert.deepEqual(readHistory(memoryStorage({ "hive.ask.all": "{not json" }), ""), []);
   assert.deepEqual(readHistory(null, "demo"), []);
+});
+
+// ----- from Ask into work ------------------------------------------------------
+
+const said = [
+  user("What is blocked, and on whom?"),
+  answerMessage({ ...answer, sources: [{ id: "job-1", source: "job", kind: "", summary: "Sign-up form\n check fails in Safari", date: "2026-10-12", project: "demo", thread: "" }] }, "2026-10-12T10:01:00Z"),
+  user("Who can unblock it?"),
+  answerMessage({ ...answer, answer: "The owner.", facts_only: true, sources: [] }, "2026-10-12T10:02:00Z"),
+];
+
+test("the strip and the form say what rides along, where, and what is missing", () => {
+  assert.equal(askAnswers(said), 2);
+  assert.equal(askAnswers([user("hi")]), 0);
+  assert.equal(askCarryWord(1), "this Ask conversation (1 answer)");
+  assert.equal(askCarryWord(2), "this Ask conversation (2 answers)");
+  assert.equal(ASK_STRIP, "Take it from here");
+  assert.equal(askWorkLine("session", 2), "Starts with this Ask conversation (2 answers). One agent starts on it now, in a session of its own.");
+  assert.equal(askWorkLine("task", 1), "Starts with this Ask conversation (1 answer). The project's lead agent plans it into steps and hands them out.");
+  assert.equal(askWorkMissing("session", "  ", "demo"), "Say what the agent should do.");
+  assert.equal(askWorkMissing("session", "Fix it", ""), "", "a session's agent may pick the project");
+  assert.equal(askWorkMissing("task", "", "demo"), "Say what the team should do.");
+  assert.match(askWorkMissing("task", "ab", "demo"), /first line names the task/);
+  assert.match(askWorkMissing("task", "- a\nand a long second line", "demo", "a"), /first line names the task/, "the name is what counts, not the whole text");
+  assert.match(askWorkMissing("task", "Fix it", ""), /^Pick a project/);
+  assert.equal(askWorkMissing("task", "Fix it", "demo"), "");
+  assert.equal(ASK_WORK.session.go, "Start session");
+  assert.equal(ASK_WORK.task.go, "Give task");
+});
+
+test("the Ask conversation rides along under the owner's words and folds back out", () => {
+  const block = askContext(said, "demo");
+  assert.match(block, /^Before starting this, the owner put the questions below to Hive's Ask panel about demo\./);
+  assert.match(block, /\*\*Asked:\*\* What is blocked, and on whom\?/);
+  assert.match(block, /\*\*Answered:\*\*\n\nOne job is blocked \[job-1\]\.\n\nBased on:\n- job job-1 \(demo\): Sign-up form check fails in Safari/);
+  assert.match(block, /\*\*Answered \(matching facts only, no model spoke\):\*\*\n\nThe owner\./);
+  assert.ok(block.indexOf("What is blocked") < block.indexOf("Who can unblock"), "oldest first");
+  assert.equal(askContext([user("no answer yet")], "demo"), "", "a question alone carries nothing");
+  assert.equal(askContext([], "demo"), "");
+
+  const sent = withAskContext("  Unblock the sign-up form check.  ", said, "demo");
+  assert.ok(sent.startsWith("Unblock the sign-up form check.\n\n---\n## From Ask\n"), "the owner's words lead, so they name the session");
+  assert.equal(withAskContext(" Just do it ", [], "all projects"), "Just do it");
+
+  const back = splitAskContext(sent);
+  assert.equal(back.text, "Unblock the sign-up form check.");
+  assert.equal(back.ask, block);
+  assert.equal(back.answers, 2);
+  assert.deepEqual(splitAskContext("A plain message"), { text: "A plain message", ask: "", answers: 0 });
 });

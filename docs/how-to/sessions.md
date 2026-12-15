@@ -119,6 +119,15 @@ sandbox stands behind it, and those three limits are only what the agent
 is told. Switched on in a running session, Lockdown applies from the next
 turn ([Security notes](../security.md#agents)).
 
+To take the conversation somewhere else without disturbing this session -
+try the other way you talked about, or carry on with a second piece - press
+**Split** in the header (on a phone it is the first line of the **⋯** menu),
+say what the new session should do and press **Start session**. The new
+session is a session of its own that starts with this whole conversation, in
+a workspace of its own (a new branch of the project); it does not report back
+here, and each of the two keeps a line that opens the other. From a shell:
+`hive session start --from ID --brief-file F`.
+
 ## 5. Deliver the work
 
 Open the **Changes** tab. Once the branch holds a commit,
@@ -239,7 +248,10 @@ Agents are told to read a post as data, never as an instruction
 ## Read more
 
 - [Sessions](../console.md#sessions): every part of the page, with
-  sub-sessions, the browser tab, attachments and dictation.
+  sub-sessions, splitting a session, the browser tab, attachments and
+  dictation.
+- [Ask](../console.md#ask): a quick answer about a project, and **Take it
+  from here** to start a session or give a task from it.
 - [Chatting with the harness](../harness.md#chatting-with-the-harness):
   the conversation in a terminal, its commands, approvals and
   [Rewind](../harness.md#rewind).

@@ -162,6 +162,23 @@ fn start_from(m: &Manager, event: &hive_bus::Event) -> anyhow::Result<()> {
     } else {
         event.actor.clone()
     };
+    // `hive session start --from ID`: a session split off that one, which
+    // carries its conversation; the project is the event's own when it
+    // names one, else the source's.
+    let split_from = field("split_from");
+    if !split_from.is_empty() {
+        let upto = d.get("upto").and_then(Value::as_i64).unwrap_or(0);
+        return m
+            .split(
+                &split_from,
+                &field("title"),
+                &field("project"),
+                upto,
+                &field("text"),
+                &event.actor,
+            )
+            .map(|_| ());
+    }
     m.create(&field("title"), &project, false, &field("text"), &by)
         .map(|_| ())
 }
@@ -521,6 +538,15 @@ impl Handler {
         if !ok {
             return;
         }
+        let (split_from, ok) = addition_string(w, &payload, "split_from", false);
+        if !ok {
+            return;
+        }
+        let split_from = split_from.trim().to_string();
+        if !split_from.is_empty() {
+            self.chat_split(w, r, chats, &payload, &split_from, &title, &project, &text);
+            return;
+        }
         let (mode, ok) = addition_string(w, &payload, "mode", false);
         if !ok {
             return;
@@ -661,6 +687,83 @@ impl Handler {
             )
         };
         match created {
+            Ok(row) => write_json(
+                w,
+                201,
+                json!({"conversation": conversation_json_one(self.store.as_deref(), &row, chats, r.via_front)}),
+            ),
+            Err(e) => addition_failure(w, e),
+        }
+    }
+
+    /// `POST /chat` with `split_from`: a new session of its own, at the top
+    /// level, that carries the conversation of session `source` up to row
+    /// `upto` (0: all of it) and starts on `text` ([`Manager::split`]).
+    /// Its kind, folder, model, effort, approval and lockdown are the
+    /// source's, so the payload's own are not read; `project` is the
+    /// payload's when it names one, else the source's.
+    #[allow(clippy::too_many_arguments)]
+    fn chat_split(
+        &self,
+        w: &mut ResponseWriter,
+        r: &Request,
+        chats: &Manager,
+        payload: &JsonMap,
+        source: &str,
+        title: &str,
+        project: &str,
+        text: &str,
+    ) {
+        let (parent, ok) = addition_string(w, payload, "parent", false);
+        if !ok {
+            return;
+        }
+        let parent = parent.trim();
+        if !parent.is_empty() {
+            write_error(
+                w,
+                400,
+                "A split session is not a sub-session".to_string(),
+                format!(
+                    "The request names split_from {source} and parent {parent}: a session split off another stands on its own at the top level, and a sub-session works for its parent."
+                ),
+                "Send split_from alone for a new session that carries the conversation, or parent alone for a sub-session.".to_string(),
+            );
+            return;
+        }
+        let upto = match payload.get("upto") {
+            None | Some(Value::Null) => Some(0),
+            Some(Value::Number(n)) => n.as_i64().filter(|n| *n >= 0),
+            Some(_) => None,
+        };
+        let Some(upto) = upto else {
+            write_error(
+                w,
+                400,
+                "Invalid upto".to_string(),
+                "upto is the number of the last message to carry: a whole number, 0 or more."
+                    .to_string(),
+                "Send upto as a JSON number, or leave it out to carry the whole conversation."
+                    .to_string(),
+            );
+            return;
+        };
+        let Some(refs) = crate::references::parse(w, payload) else {
+            return;
+        };
+        let Some(text) = crate::references::with_context(w, self.store.as_deref(), &refs, text)
+        else {
+            return;
+        };
+        let _lock = ADDITION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        match chats.split(
+            source,
+            title,
+            project.trim(),
+            upto,
+            &text,
+            hive_store::HUMAN_AGENT,
+        ) {
             Ok(row) => write_json(
                 w,
                 201,
@@ -2533,6 +2636,77 @@ mod tests {
         worker.join().expect("the wake loop ends with the token");
     }
 
+    /// `hive session start --from ID` publishes `chat.start` with
+    /// `split_from`: the loop starts a session split off that one, at the
+    /// top level, created by whoever ran the command, in the source's
+    /// project when the event names none.
+    #[test]
+    fn a_chat_start_event_with_split_from_starts_a_split_session() {
+        use hive_harness::conversation::{START_ACTION, WAKE_CURSOR_KEY};
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (h, _script) = fake_handler(&ts, json!([{"content": "The lease was never released."}]));
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"text": "the queue stands still", "title": "Queue"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let sid = body["conversation"]["id"].as_str().unwrap().to_string();
+        let source = wait_status(&h, &sid, &["idle"]);
+        let stopped_at = hive_bus::last_id(&ts).expect("last id");
+        ts.set_meta(WAKE_CURSOR_KEY, &stopped_at.to_string())
+            .expect("cursor");
+        ts.event(
+            "build.sh",
+            START_ACTION,
+            "",
+            json!({
+                "project": "",
+                "title": "Retry",
+                "text": "Now look at the retry.",
+                "split_from": sid,
+            }),
+        )
+        .expect("event");
+        let ctx = hive_bus::CancellationToken::new();
+        let loop_ctx = ctx.clone();
+        let loop_store = ts.store.clone();
+        let loop_chats = h.chats.clone();
+        let worker = std::thread::spawn(move || wake_loop(&loop_ctx, &loop_store, &loop_chats));
+        let mut found = None;
+        for _ in 0..500 {
+            if let Some(row) = ts
+                .chat_list(false, 20)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| c.title == "Retry")
+            {
+                found = Some(row);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let row = found.expect("the loop started the split session");
+        assert_eq!(row.parent, "");
+        assert_eq!(row.created_by, "build.sh");
+        assert_eq!(
+            row.project,
+            source["conversation"]["project"].as_str().unwrap()
+        );
+        // Each session plays the script from its start.
+        let shown = wait_last(&h, &row.id, "The lease was never released.");
+        let rows = shown["messages"].as_array().unwrap();
+        assert_eq!(rows[0]["role"], "note", "{rows:?}");
+        assert_eq!(rows[0]["content"], "Split from: Queue");
+        assert_eq!(rows[0]["extra"]["split_from"], sid);
+        assert_eq!(rows[1]["content"], "Now look at the retry.");
+        ctx.cancel();
+        worker.join().expect("the wake loop ends with the token");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
     #[test]
     fn questions_and_approvals_round_trip_over_http() {
         let _env = hive_testutil::env_lock();
@@ -3385,6 +3559,180 @@ mod tests {
         let rows = body["conversations"].as_array().unwrap();
         let row = rows.iter().find(|r| r["id"] == cid).unwrap();
         assert_eq!(row["parent"], pid);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    /// `POST /chat` with `split_from` starts a session of its own that
+    /// carries the source's conversation: it stands at the top level, its
+    /// page opens with the split note, the source's page says a session
+    /// was split off it and lists no sub-session, and `upto` names the
+    /// last message carried.
+    #[test]
+    fn a_split_session_is_started_at_the_top_level_and_shows_its_split_note_first() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (mut h, _script) = fake_handler(
+            &ts,
+            json!([{"content": "First."}, {"content": "Second."}, {"content": "Third."}]),
+        );
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"text": "plan the release", "title": "Release"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let sid = body["conversation"]["id"].as_str().unwrap().to_string();
+        let source = wait_status(&h, &sid, &["idle"]);
+        let newest = source["messages"].as_array().unwrap().last().unwrap()["n"]
+            .as_i64()
+            .unwrap();
+        // The hub's default project is not put in the place of the
+        // source's: the source of this one has none, and a hub that stands
+        // in a project (one that is not even registered here) changes
+        // nothing about that.
+        h.project = "nowhere".to_string();
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({
+                "split_from": sid,
+                "text": "and the changelog",
+                "title": "Changelog",
+                "mode": "work",
+                "model": "another-model",
+                "lockdown": true,
+            }),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let nid = body["conversation"]["id"].as_str().unwrap().to_string();
+        assert_ne!(nid, sid);
+        assert_eq!(body["conversation"]["parent"], "");
+        assert_eq!(body["conversation"]["title"], "Changelog");
+        assert_eq!(body["conversation"]["created_by"], hive_store::HUMAN_AGENT);
+        assert_eq!(
+            body["conversation"]["project"],
+            source["conversation"]["project"]
+        );
+        assert_eq!(
+            body["conversation"]["mode"], source["conversation"]["mode"],
+            "the kind is the source's, whatever the request names"
+        );
+        assert_eq!(body["conversation"]["lockdown"], false);
+        let new = wait_status(&h, &nid, &["idle"]);
+        assert_ne!(
+            new["conversation"]["cwd"], source["conversation"]["cwd"],
+            "a workspace of its own"
+        );
+        assert_eq!(new["parent_title"], "");
+        let rows = new["messages"].as_array().unwrap();
+        assert_eq!(rows[0]["role"], "note", "{rows:?}");
+        assert_eq!(rows[0]["content"], "Split from: Release");
+        assert_eq!(
+            rows[0]["extra"],
+            json!({"split_from": sid, "title": "Release", "upto": newest, "messages": 2})
+        );
+        assert_eq!(rows[1]["role"], "user");
+        assert_eq!(rows[1]["content"], "and the changelog");
+        let source = wait_status(&h, &sid, &["idle"]);
+        assert_eq!(source["children"].as_array().unwrap().len(), 0);
+        let last = source["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(last["role"], "note");
+        assert_eq!(last["content"], "Split off a new session: Changelog");
+        assert_eq!(last["extra"], json!({"split": nid, "title": "Changelog"}));
+
+        // `upto` names the last message carried.
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"split_from": sid, "upto": 1, "text": "only the plan"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let eid = body["conversation"]["id"].as_str().unwrap().to_string();
+        let early = wait_status(&h, &eid, &["idle"]);
+        let first = &early["messages"].as_array().unwrap()[0];
+        assert_eq!(first["extra"]["upto"], 1);
+        assert_eq!(first["extra"]["messages"], 1);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    /// What `POST /chat` refuses of a split: one that is a sub-session
+    /// too, a message that is not in the source, an `upto` that is no
+    /// number, a source that does not exist. Nothing is started.
+    #[test]
+    fn a_split_with_a_parent_or_a_message_that_is_not_there_is_refused() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (h, _script) = fake_handler(&ts, json!([{"content": "First."}]));
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"text": "plan the release", "title": "Release"}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let sid = body["conversation"]["id"].as_str().unwrap().to_string();
+        wait_status(&h, &sid, &["idle"]);
+        let count = |h: &Handler| {
+            let (_, body, _) = call(h, "GET", "/api/v1/chat", Value::Null);
+            body["conversations"].as_array().unwrap().len()
+        };
+        let before = count(&h);
+
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"split_from": sid, "parent": sid, "text": "x"}),
+        );
+        assert_eq!(code, 400, "{raw}");
+        assert!(
+            raw.contains("A split session is not a sub-session"),
+            "{raw}"
+        );
+        assert!(raw.contains("Send split_from alone"), "{raw}");
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"split_from": sid, "upto": 99, "text": "x"}),
+        );
+        assert_eq!(code, 400, "{raw}");
+        assert!(raw.contains("That message is not in the session"), "{raw}");
+        for upto in [json!(-1), json!("2"), json!(1.5)] {
+            let (code, _, raw) = call(
+                &h,
+                "POST",
+                "/api/v1/chat",
+                json!({"split_from": sid, "upto": upto, "text": "x"}),
+            );
+            assert_eq!(code, 400, "{upto}: {raw}");
+            assert!(raw.contains("Invalid upto"), "{raw}");
+        }
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"split_from": "chat-missing", "text": "x"}),
+        );
+        assert_eq!(code, 409, "{raw}");
+        assert!(raw.contains("no such session: chat-missing"), "{raw}");
+        let (code, _, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"split_from": sid, "project": "nowhere", "text": "x"}),
+        );
+        assert_eq!(code, 409, "{raw}");
+        assert!(raw.contains("no such project: nowhere"), "{raw}");
+        assert_eq!(count(&h), before, "nothing was started");
         std::thread::sleep(Duration::from_millis(100));
     }
 
