@@ -960,6 +960,28 @@ Flags:
         use a checkout that tracks another remote, which the project then adopts
 ```
 
+### new
+
+Start a project from nothing: make its folder, git with a first commit, a private GitHub repository when asked, and from your words its goal and first task.
+
+```text
+hive new  start a project from nothing: make its folder, git with a first commit, a private GitHub repository when asked, and from your words its goal and first task
+
+Usage: hive new NAME [--in DIR] [--about TEXT] [--github] [--repo OWNER/NAME] [--verify CMD]
+
+Flags:
+  -about string
+        what the project should be, in your words: it becomes the goal and the first task, whose jobs may choose the stack and add the first dependencies
+  -github
+        make a private GitHub repository with gh and push the first commit, so that work arrives as pull requests
+  -in string
+        the folder the project's folder is made in (default: the current directory)
+  -repo string
+        the repository to make, as OWNER/NAME (default: your gh login and the folder's name); asks for --github by itself
+  -verify string
+        the project's own check command, when you already know it
+```
+
 ### proposals
 
 What waits for the human's yes or no, across every project.

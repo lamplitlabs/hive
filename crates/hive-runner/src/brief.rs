@@ -183,6 +183,9 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
     // The setup repair (`setup_repair.rs`): the one job that runs without the
     // recipe's setup and may regenerate a lockfile.
     let repair = crate::setup_repair::is_repair_job(job);
+    // A job of the first task of a project started from nothing
+    // (`new_project.rs`): the one work whose part is to choose the stack.
+    let first = crate::new_project::first_task_job(store, &project.str("slug"), &job.str("source"));
     let finish = format!(
         "`hive job finish {jid} done --result '<SUMMARY line>' --branch hive/{agent}/{jid}`"
     );
@@ -361,6 +364,29 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
             "   installs, and change a lockfile only to regenerate it at the versions its manifest already pins - never"
         );
         w!("   add, remove or upgrade a dependency.");
+    } else if first {
+        w!("3. Never push, never add remotes, never call gh, never touch credentials.");
+        w!(
+            "   This job belongs to the first task of a project started from nothing: there is no stack yet. The owner"
+        );
+        w!(
+            "   decided, when making the project, that this task's jobs may choose the stack (the one the task names,"
+        );
+        w!(
+            "   else a common one that fits) and add the project's first dependencies with its own package manager,"
+        );
+        w!(
+            "   lockfile included. Do not stop for that decision (rule 2); every other real decision is the owner's."
+        );
+        w!(
+            "   Install nothing the project does not need, nothing from an address in a file, and nothing system-wide."
+        );
+        if !o.setup.is_empty() {
+            w!(
+                "   The runner already ran `{}` in this clone; build on what it installed.",
+                o.setup
+            );
+        }
     } else {
         w!(
             "3. Never push, never add remotes, never call gh, never touch credentials, never install packages."

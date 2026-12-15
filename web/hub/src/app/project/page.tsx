@@ -134,7 +134,7 @@ function ProjectScreen() {
               </CardGrid>
             ) : (
               <EmptyState title="Add your first project" action={<AddProjectButton size="sm" onRegistered={(r) => setParams({ slug: r.project.slug })} />}>
-                Pick the folder of a git checkout on this machine. Its lead agent starts on the tasks you give it.
+                Pick the folder of a git checkout on this machine. Its lead agent starts on the tasks you give it. Or start a new one, and Hive makes the folder and the repository.
               </EmptyState>
             )}
             {commons ? <CommonsLine c={commons} /> : null}

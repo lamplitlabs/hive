@@ -288,7 +288,10 @@ Hive.app…**.
    runs that check, posts the first findings and writes the environment
    recipe a fresh machine needs
    (`hive init --name my-app --verify 'npm test'` in the checkout does the
-   same).
+   same). With no repository yet, pick **Start a new one**: Hive makes the
+   folder, starts git with a first commit, makes a private GitHub
+   repository when you ask for one, and writes the goal and a first task
+   from your description (`hive new "My app" --about "..."` does the same).
 4. **Keep Hive running.** `hive hub` serves the console only. The runner
    (`hive daemon`) plans jobs and starts agents; until it runs, the
    onboarding and every task wait in the queue. The card's third step,

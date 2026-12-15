@@ -60,6 +60,7 @@ pub fn register() {
         cli_register(Command { name:"hands".into(), group:"runner".into(), summary:"the forced command on a paired machine (probe, prepare, key, run, ...)".into(), usage:"hive hands VERB [ARGS]  (or via SSH_ORIGINAL_COMMAND)".into(), aliases:vec![], no_store:true, read_only:false, raw:true, run:cmd_hands, flags:None });
         cli_register(Command { name:"pair".into(), group:"runner".into(), summary:"pair a Linux machine as hands over its admin ssh session: inspect it, apply as root (sudo -n), register and probe the executor; --dry-run only prints the scripts".into(), usage:"hive pair ADMIN@HOST[:PORT] --name N [--workdir D] [--workers N] [--projects P] [--dry-run | --inspect]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_pair, flags:Some(pair_flags) });
         cli_register(Command { name:"update".into(), group:"runner".into(), summary:"install the newer Hive release update.latest_url names - Hive's own releases unless you changed it, and also while it is off (checksum-verified); --check only says whether one exists. A hive that a package manager such as Homebrew installed is left to it: the command names that manager's upgrade command".into(), usage:"hive update [--check] [--json]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:crate::release_update::cmd_update, flags:Some(crate::release_update::update_flags) });
+        cli_register(Command { name:"new".into(), group:"human".into(), summary:"start a project from nothing: make its folder, git with a first commit, a private GitHub repository when asked, and from your words its goal and first task".into(), usage:"hive new NAME [--in DIR] [--about TEXT] [--github] [--repo OWNER/NAME] [--verify CMD]".into(), aliases:vec![], no_store:true, read_only:false, raw:false, run:cmd_new, flags:Some(new_flags) });
         cli_register(Command { name:"onboard".into(), group:"runner".into(), summary:"register a project (init) and queue its onboarding job; prints what stays human".into(), usage:"hive onboard [PATH] [--name N] [--remote URL] [--verify CMD] [--brain] [--now T]".into(), aliases:vec![], no_store:true, read_only:false, raw:false, run:cmd_onboard, flags:Some(onboard_flags) });
     });
 }
@@ -268,6 +269,34 @@ fn pair_flags(fs: &mut FlagSet) {
         "inspect and print the apply, undo and commit scripts; change nothing here or there",
     );
     fs.bool_var("inspect", false, "alias for --dry-run");
+}
+
+fn new_flags(fs: &mut FlagSet) {
+    fs.string_var(
+        "in",
+        "",
+        "the folder the project's folder is made in (default: the current directory)",
+    );
+    fs.string_var(
+        "about",
+        "",
+        "what the project should be, in your words: it becomes the goal and the first task, whose jobs may choose the stack and add the first dependencies",
+    );
+    fs.bool_var(
+        "github",
+        false,
+        "make a private GitHub repository with gh and push the first commit, so that work arrives as pull requests",
+    );
+    fs.string_var(
+        "repo",
+        "",
+        "the repository to make, as OWNER/NAME (default: your gh login and the folder's name); asks for --github by itself",
+    );
+    fs.string_var(
+        "verify",
+        "",
+        "the project's own check command, when you already know it",
+    );
 }
 
 fn onboard_flags(fs: &mut FlagSet) {
@@ -1935,6 +1964,90 @@ pub(crate) fn cmd_pair(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result
     c.println(rep.lines.join("\n"))?;
     if !rep.ok {
         return Err(hive_cli::errorf(1, "", "", "").into());
+    }
+    Ok(())
+}
+
+/// `hive new NAME`: a project started from nothing (`new_project.rs`). The
+/// owner's alone: it makes a folder on this machine and may publish a
+/// repository under the owner's GitHub account.
+pub(crate) fn cmd_new(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
+    let [name] = args else {
+        return Err(hive_cli::errorf(
+            2,
+            "hive new takes one NAME",
+            "the name is what the project is called; quote it when it has spaces",
+            "hive new \"Recipe box\" --in ~/src --about \"...\" --github",
+        )
+        .into());
+    };
+    if let Some(marker) = hive_store::run_marker() {
+        return Err(hive_cli::errorf(
+            2,
+            "hive: new is the owner's",
+            &format!(
+                "only the owner starts a project, from a terminal of their own; this shell was started by Hive ({marker} is set), so it would be an agent's"
+            ),
+            "ask the owner: Add project > Start a new one in the console, or hive new in their terminal",
+        )
+        .into());
+    }
+    let s = hive_store::Store::open(hive_store::Options {
+        home: c.home.clone(),
+        create: true,
+        now: c.now.clone(),
+        ..Default::default()
+    })?;
+    let place = str_flag(fs, "in");
+    let repo = str_flag(fs, "repo");
+    let made = crate::new_project::create(
+        &s,
+        &crate::new_project::NewProjectInput {
+            name: name.clone(),
+            place: if place.is_empty() { ".".into() } else { place },
+            about: str_flag(fs, "about"),
+            github: bool_flag(fs, "github") || !repo.trim().is_empty(),
+            repo,
+            verify: str_flag(fs, "verify"),
+            actor: actor_of(c),
+        },
+    )?;
+    if c.json {
+        hive_cli::write_json(&mut c.out, &made)?;
+        return Ok(());
+    }
+    c.println(format!(
+        "made {} (branch {}, first commit {})",
+        made.folder, made.project.default_branch, made.commit
+    ))?;
+    if let Some(g) = &made.github {
+        c.println(format!(
+            "made the private repository {}{}: {}",
+            g.repo,
+            if g.pushed {
+                " and pushed the first commit"
+            } else {
+                ""
+            },
+            g.url
+        ))?;
+    }
+    c.println(format!("registered project {}", made.project.slug))?;
+    if made.goal {
+        c.println("set the goal from your words")?;
+    }
+    match &made.task {
+        Some(t) => c.println(format!(
+            "filed {}: {} - its lead plans it as soon as the runner is on",
+            t.id, t.title
+        ))?,
+        None => c.println(format!(
+            "no task yet: hive task new --project {} --title '...'",
+            made.project.slug
+        ))?,
+    }
+    for note in &made.notes {
+        c.println(format!("note: {note}"))?;
     }
     Ok(())
 }

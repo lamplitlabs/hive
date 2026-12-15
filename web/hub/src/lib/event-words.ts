@@ -226,6 +226,10 @@ export const VERB: Record<string, string> = {
   "project.renamed": "renamed the project",
   "project.forgotten": "forgot the project and everything kept about it",
   "project.hook_failed": "could not finish setting up the project",
+  // The hub's new-project route (`hive new`): Hive made the folder, started
+  // git and wrote the first commit, where project.add takes a checkout that
+  // was there.
+  "project.started": "started the project from nothing",
   // Agents (hive-board agents.rs): the actor is the agent itself, except
   // for a prune, whose subject is the agent let go.
   "agent.join": "joined as a new agent",

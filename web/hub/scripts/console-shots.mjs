@@ -187,6 +187,17 @@ const tryTracker = async (page) => {
   await page.locator('[data-try="ok"]').waitFor({ state: "visible" });
 };
 
+// The Add a project dialog on its second way, "Start a new one", as the
+// guide's reader fills it in: a name and what the project should be. The
+// repository field shows once the mock has said who is signed in to GitHub.
+const startNew = async (page) => {
+  await click("Add a project")(page);
+  await page.getByRole("radio", { name: "Start a new one", exact: true }).click();
+  await page.fill("#np-name", "Recipe box");
+  await page.fill("#np-about", "A web app where a family keeps its recipes: add one with a photo, search by ingredient, and print a shopping list for the week.");
+  await page.locator("#np-repo").waitFor({ state: "visible" });
+};
+
 // The Connect a provider wizard is opened by the Settings address: `connect=1`
 // on its first step, `connect=<name>` on that provider's Connect step
 // (components/settings/harness.tsx). `step` is the wizard showing that title.
@@ -336,6 +347,8 @@ export const SHOTS = [
   { name: "trackers", path: "/connections/", viewport: { width: 1024, height: 1100 }, ready: "#trackers article", act: toTrackers, clip: (page) => region(page, ["#trackers"], { pad: 16 }) },
   { name: "add-tracker", path: "/connections/", viewport: { width: 1024, height: 1300 }, ready: "#trackers article", act: tryTracker, clip: dialog },
   { name: "add-project", path: "/chat/", sidebar: "open", ready: "#hard-stops", act: click("Add a project"), clip: dialog },
+  // A window tall enough for the whole form: started from nothing, it is about 950 points long.
+  { name: "new-project", path: "/chat/", sidebar: "open", viewport: { width: 1024, height: 1100 }, ready: "#hard-stops", act: startNew, clip: dialog },
   // provider-key.md, provider-sign-in.md, provider-local.md: the steps of the
   // Connect a provider wizard, each cut to the dialog. Only OpenAI is given a
   // key here, and after the picture of its empty key field.

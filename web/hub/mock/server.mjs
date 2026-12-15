@@ -30,6 +30,7 @@ import { archivePage, archiveView } from "./evolution.mjs";
 import { chatList, pageMessages, pageThread, windowActivity } from "./feeds.mjs";
 import { cappedOverview, claimList, suggestionList, threadList } from "./board.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
+import { NEW_PROJECT_REMOTE, firstTaskTitle, githubResult, newProjectOptions, readNewProject } from "./new-project.mjs";
 import { skillsFor } from "./skills.mjs";
 import { advanceBackground, backgroundDetail, backgroundList, stopBackground } from "./background.mjs";
 import { backgroundFixtures } from "./background-fixtures.mjs";
@@ -1464,6 +1465,72 @@ function taskActivity(detail, messages) {
   };
 }
 
+// A task the owner gives a project, as POST tasks stores it: the lead plans
+// it a moment later and answers in its thread. A project started from
+// nothing (POST new-project) gets its first task the same way.
+function createTask(project, title, brief, priority = 10) {
+  const t = {
+    id: nextId("TASK", state.tasks),
+    project,
+    title,
+    status: "open",
+    priority,
+    lead: "",
+    job_id: "",
+    created_by: "human",
+    created_at: now(),
+    updated_at: now(),
+    current_rev: 1,
+    brief,
+    jobs_total: 0,
+    jobs_queued: 0,
+    jobs_blocked: 0,
+    jobs_running: 0,
+    jobs_done: 0,
+    jobs_failed: 0,
+    working: [],
+  };
+  t._detail = {
+    task: t,
+    revisions: [
+      {
+        rev: 1,
+        title: t.title,
+        brief: t.brief,
+        note: "",
+        author: "human",
+        at: t.created_at,
+      },
+    ],
+    messages: [],
+    jobs: [],
+  };
+  state.tasks.push(t);
+  emit("human", "task.created", t.id, {
+    project: t.project,
+    title: t.title,
+  });
+  setTimeout(() => {
+    t.lead = t.project + "-lead";
+    t.status = "planned";
+    t.updated_at = now();
+    t.jobs_total = 1;
+    t.jobs_done = 1;
+    t._detail.jobs.push({
+      id: "job-" + Date.now(),
+      kind: "plan",
+      title: "Plan " + t.id + " into jobs",
+      status: "done",
+      agent: t.lead,
+      branch: "",
+      project: t.project,
+    });
+    emit(t.lead, "task.planned", t.id, { project: t.project });
+  }, 4000);
+  leadReplies(t.project, t.id, t.title);
+  return t;
+}
+
 // A canned lead reply so the chat pane can be exercised end to end.
 function leadReplies(project, taskId, body) {
   const lead = project + "-lead";
@@ -2661,65 +2728,7 @@ async function handle(req, res) {
           "the lead is woken per project and plans from the title + brief",
           "pick a project and write a title",
         );
-      const t = {
-        id: nextId("TASK", state.tasks),
-        project: body.project,
-        title: body.title.trim(),
-        status: "open",
-        priority: Number(body.priority ?? 10),
-        lead: "",
-        job_id: "",
-        created_by: "human",
-        created_at: now(),
-        updated_at: now(),
-        current_rev: 1,
-        brief: body.brief || "",
-        jobs_total: 0,
-        jobs_queued: 0,
-        jobs_blocked: 0,
-        jobs_running: 0,
-        jobs_done: 0,
-        jobs_failed: 0,
-        working: [],
-      };
-      t._detail = {
-        task: t,
-        revisions: [
-          {
-            rev: 1,
-            title: t.title,
-            brief: t.brief,
-            note: "",
-            author: "human",
-            at: t.created_at,
-          },
-        ],
-        messages: [],
-        jobs: [],
-      };
-      state.tasks.push(t);
-      emit("human", "task.created", t.id, {
-        project: t.project,
-        title: t.title,
-      });
-      setTimeout(() => {
-        t.lead = t.project + "-lead";
-        t.status = "planned";
-        t.updated_at = now();
-        t.jobs_total = 1;
-        t.jobs_done = 1;
-        t._detail.jobs.push({
-          id: "job-" + Date.now(),
-          kind: "plan",
-          title: "Plan " + t.id + " into jobs",
-          status: "done",
-          agent: t.lead,
-          branch: "",
-          project: t.project,
-        });
-        emit(t.lead, "task.planned", t.id, { project: t.project });
-      }, 4000);
-      leadReplies(t.project, t.id, t.title);
+      const t = createTask(body.project, body.title.trim(), body.brief || "", Number(body.priority ?? 10));
       return send(res, 201, { task: strip(t) });
     }
     if (segs[0] === "tasks" && segs[2] === "amend") {
@@ -3413,6 +3422,76 @@ async function handle(req, res) {
         job_queued: created,
         environment_record: "",
         store: "/home/owner/.hive/hive.sqlite",
+      });
+    }
+    // A project from nothing (`hive new`): Hive makes the folder, starts git
+    // with a first commit, makes the private repository when asked, and
+    // turns the owner's words into the goal and a first task. No setup job:
+    // the first task carries the setup. MOCK_GH (new-project.mjs) says what
+    // gh is like on the fake machine.
+    if (segs[0] === "new-project" && segs.length === 1) {
+      if (REMOTE) return fail(res, ...NEW_PROJECT_REMOTE);
+      if (req.headers["x-hive-new-project"] !== "yes")
+        return fail(
+          res,
+          403,
+          "missing X-Hive-New-Project: yes",
+          "An explicit confirmation header is required.",
+          "Confirm the change in the hub.",
+        );
+      const gh = process.env.MOCK_GH || "";
+      const ask = readNewProject(body, { home: HOME, tree: TREE, checkouts: CHECKOUTS }, state.projects, gh);
+      if (ask.refusal) return fail(res, ...ask.refusal);
+      // The fake disk gets the folder, as a checkout: the picker shows it.
+      TREE[ask.where] = [...(TREE[ask.where] ?? []), ask.folder].sort();
+      TREE[ask.target] = [];
+      CHECKOUTS.add(ask.target);
+      let slug = ask.folder;
+      for (let n = 2; state.projects.some((x) => x.slug === slug); n++)
+        slug = ask.folder + "-" + n;
+      const { github, notes } = githubResult(ask.repo, ask.target, gh);
+      const p = {
+        slug,
+        name: ask.name,
+        path: ask.target,
+        remote: github ? github.url + ".git" : "",
+        brain: false,
+        status: "active",
+        verify_cmd: "",
+        default_branch: "main",
+        added_at: now(),
+        added_by: "human",
+        last_seen: now(),
+        present: true,
+        fixtures_enabled: 0,
+        baseline: false,
+        evolve_level: "A",
+        evolve_next: "none - the project has no test command yet",
+        baseline_job: null,
+        baseline_failed_at: "",
+        baseline_retry_at: "",
+      };
+      state.projects.push(p);
+      fresh.projects.add(p.slug);
+      emit("human", "project.started", p.slug, { project: p.slug, folder: ask.target, repo: github ? github.repo : "" });
+      if (ask.about) {
+        state.goals.set(p.slug, { text: ask.about, source: "owner", updated_at: now(), updated_by: "human" });
+        emit("human", "project.goal", p.slug, { project: p.slug, source: "owner" });
+      }
+      const task = ask.about ? createTask(p.slug, firstTaskTitle(ask.name), ask.about) : null;
+      return send(res, 200, {
+        project: p,
+        created: true,
+        job: null,
+        job_queued: false,
+        environment_record: "",
+        store: "/home/owner/.hive/hive.sqlite",
+        folder: ask.target,
+        commit: "3c7d1ba",
+        github,
+        goal: !!ask.about,
+        task: task ? { id: task.id, title: task.title } : null,
+        notes,
       });
     }
     if (
@@ -5218,6 +5297,11 @@ async function handle(req, res) {
       projects: state.projects.map((p) => ({ ...p, ...goalFields(p) })),
       brain: state.projects.find((p) => p.brain)?.slug || "",
     });
+  // What "Start a new one" starts with: the place and whether gh is there.
+  if (segs[0] === "new-project" && segs.length === 1) {
+    if (REMOTE) return fail(res, ...NEW_PROJECT_REMOTE);
+    return send(res, 200, newProjectOptions(HOME, process.env.MOCK_GH || ""));
+  }
   if (segs[0] === "folders" && segs.length === 1) {
     const f = folders(q.get("path") || "");
     if (f.error)

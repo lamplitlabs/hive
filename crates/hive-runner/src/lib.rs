@@ -73,6 +73,7 @@ pub mod login_gate;
 pub mod machines;
 pub mod manifest;
 pub mod multipass;
+pub mod new_project;
 pub mod onboard;
 pub mod owner_wait;
 pub mod p256;
