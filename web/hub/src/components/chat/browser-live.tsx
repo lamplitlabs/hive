@@ -826,26 +826,36 @@ export function LiveBrowser({
             ) : null}
           </div>
         ) : null}
-        {view === "page" && stage && !state.fit ? (
-          <span className="pointer-events-none absolute right-2 bottom-2 rounded-md border bg-card/90 px-1.5 py-0.5 text-[11px] text-muted-foreground tnum">{scaleWords(state, stage.scale)}</span>
+        {view === "page" ? (
+          // One row along the foot of the page, so nothing of Hive's lies over the page's own head:
+          // the keyboard button (touch), who is using the page, and the size it is drawn at.
+          <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-end gap-2">
+            <span className="flex flex-1 justify-start">
+              {!dialog ? (
+                <button
+                  type="button"
+                  onClick={() => keys.current?.focus({ preventScroll: true })}
+                  className="pointer-events-auto hidden items-center gap-1 rounded-md border bg-card/95 px-2 py-1 text-xs text-foreground shadow-card pointer-coarse:flex"
+                >
+                  <KeyboardIcon className="size-3.5" aria-hidden /> Keyboard
+                </button>
+              ) : null}
+            </span>
+            <span className="flex min-w-0" aria-live="polite">
+              {state.agent ? (
+                <span className="flex min-w-0 items-center gap-1.5 rounded-full border bg-card/95 px-2.5 py-1 text-xs text-muted-foreground shadow-card" data-browser-agent>
+                  <BotIcon className="size-3.5 shrink-0 text-foreground" aria-hidden /> <span className="truncate">{LIVE_WORDS.agent}</span>
+                </span>
+              ) : null}
+            </span>
+            <span className="flex flex-1 justify-end">
+              {stage && !state.fit ? <span className="rounded-md border bg-card/90 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-muted-foreground tnum">{scaleWords(state, stage.scale)}</span> : null}
+            </span>
+          </div>
         ) : null}
-        {view === "page" && !dialog ? (
-          <button
-            type="button"
-            onClick={() => keys.current?.focus({ preventScroll: true })}
-            className="absolute bottom-2 left-2 hidden items-center gap-1 rounded-md border bg-card/95 px-2 py-1 text-xs text-foreground shadow-card pointer-coarse:flex"
-          >
-            <KeyboardIcon className="size-3.5" aria-hidden /> Keyboard
-          </button>
-        ) : null}
-        {view === "page" && (state.agent || picking) ? (
-          <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center gap-1.5 px-2 pt-2" aria-live="polite">
-            {picking ? <span className="pop rounded-full border border-primary/40 bg-card/95 px-3 py-1 text-xs font-medium text-foreground shadow-pop">{LIVE_WORDS.picking}</span> : null}
-            {state.agent ? (
-              <span className="flex items-center gap-1.5 rounded-full border bg-card/95 px-2.5 py-1 text-xs text-muted-foreground shadow-card" data-browser-agent>
-                <BotIcon className="size-3.5 text-foreground" aria-hidden /> {LIVE_WORDS.agent}
-              </span>
-            ) : null}
+        {view === "page" && picking ? (
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-center px-2 pt-2" aria-live="polite">
+            <span className="pop rounded-full border border-primary/40 bg-card/95 px-3 py-1 text-xs font-medium text-foreground shadow-pop">{LIVE_WORDS.picking}</span>
           </div>
         ) : null}
         {view === "wait" || view === "opening" ? (
