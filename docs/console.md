@@ -1147,7 +1147,7 @@ when the worktree is gone the tab shows its edit blocks and the diff instead),
 a command opens the **Terminal** - every command of the session, its output,
 exit code and time, a dot while one runs, and beside them the live shell you
 and the agent share (**Shell**, above) - a page it reads, a search it makes
-or a page it opens in its browser tool (Playwright's `browser_navigate`)
+or a page it opens with an MCP browser tool (Playwright's `browser_navigate`)
 opens a **Page** tab (what came back - the text, or the browser's snapshot of
 the page - with **Open** for the real one), and a plan it writes opens
 **Plan** with its items ticked as they finish; while the agent works the newest
@@ -1168,28 +1168,64 @@ the session's worktree through `GET
 (no `..`, nothing under `.git` or the hub's private folder, symlinks that
 leave it refused), the first 512 KiB as text, binaries named as such.
 
-The **Browser** tab is the page itself, live, the way the Copilot app's
-browser panel shows the app an agent is building: a dev server the agent
-starts (a command whose output announces a local address - `localhost:3000`,
-`127.0.0.1:5173`, a `*.localhost` host) or a local page it drives with its
-browser tool opens there by itself, **+ → Browser** opens it for the newest
-local page it saw (or lists them when there are several), and the address bar
-takes any other address served on this machine - web addresses are refused,
-since most sites will not be framed and the hub's frame policy allows only
-local origins. Reload, open in a new tab, and **Pick**: press it, point at
-an element on the page and click, and the element becomes a chip in the
-composer - `button#save.btn.primary “Save changes”` - that goes with your next
-message, so "make this teal" names exactly which this (**Polish**). Several
-picks stack; × takes one back; a message of picks and no words asks the
-agent to polish them. Each pick travels inside the message as a fenced
-```` ```pick ```` block - the page's URL, the element as a selector-shaped
-name, its text, label and role, the nearest React components in a dev build,
-a CSS path that finds it again, its box and its outer HTML - which the agent
-reads as it is and the transcript folds back into chips. The frame is another
-origin, so picking needs a one-line helper in the app's development pages:
-`<script src="http://HUB/pick.js"></script>` (the hub serves it; plain
-script, no dependencies, it only speaks to the window framing it, inert when
-not framed - keep it out of production). Press Pick on a page without it and
+The **Browser** tab is the session's own browser, live: one real browser
+without a window that runs on the machine Hive runs on, which the agent
+drives with its `browser` tool ([harness.md](harness.md#the-sessions-browser))
+and which you see and use in the same moment. A page the agent opens comes
+up there by itself, as does a dev server it starts (a command whose output
+announces a local address - `localhost:3000`, `127.0.0.1:5173`, a
+`*.localhost` host); **+ → Browser** opens it for the newest local page the
+session saw (or lists them when there are several). What you see is the
+page the agent sees, and your mouse, wheel and keys reach it: click a
+link, type into a field, paste, copy out of it, pick from a list, answer
+a message the page shows. While the agent is acting a line at the foot of
+the page says *The agent is using this page*.
+
+The bar above the page has back, forward and reload (stop while it loads),
+the address - type any address and press Enter; a web site you go to
+yourself is allowed for the agent from then on - **Pick**, open in a new
+tab of your own browser, the size menu and close. The size menu sets how
+large the page is - **Fit the panel**, **Phone** 390 × 844, **Tablet**
+820 × 1180, **Desktop** 1440 × 900 - and which colours the page is told the
+system has (**Auto**, **Light**, **Dark**); a page larger than the panel is
+scaled down to fit and your clicks still land. A link that opens a new tab
+adds a row of the pages open in this browser, each with its own ×. Closing
+the browser asks first: the page goes away, what it was signed in to is
+kept for the session, and you or the agent can open it again at any time.
+It also closes by itself after 30 minutes in which nobody used or watched
+it.
+
+**A sign-in is yours to do there.** The browser starts signed in to nothing
+(it has a profile of its own, not your browser's), so when a page wants a
+password or a one-time code, the agent asks you to type it in the Browser
+tab and reads the page again afterwards. What a password
+field holds is never read out to the agent.
+
+**Pick** names an element for the agent: press it, point at an element on
+the page - its outline and name follow the pointer - and click, and the
+element becomes a chip in the composer - `button#save.btn.primary “Save
+changes”` - that goes with your next message, so "make this teal" names
+exactly which this (**Polish**). Several picks stack; × takes one back; a
+message of picks and no words asks the agent to polish them. Each pick
+travels inside the message as a fenced ```` ```pick ```` block - the page's
+URL, the element as a selector-shaped name, its text, label and role, the
+nearest React components in a dev build, a CSS path that finds it again,
+its box and its outer HTML - which the agent reads as it is and the
+transcript folds back into chips. In the session's browser this needs
+nothing from the page.
+
+Where there is no such browser the tab shows local pages in a frame, as it
+did before there was one: on a machine with no Chrome, Chromium, Edge or
+Brave to run (the tab says so; `harness.browser_path` names one), with
+`harness.browser` off, in a Work session, and in a console opened through
+your team's address, since the browser is on the Mac that runs Hive. The
+frame takes addresses served on this machine only - most sites will not be
+framed and the hub's frame policy allows only local origins - with reload,
+open in a new tab and Pick. The frame is another origin, so picking there
+needs a one-line helper in the app's development pages: `<script
+src="http://HUB/pick.js"></script>` (the hub serves it; plain script, no
+dependencies, it only speaks to the window framing it, inert when not
+framed - keep it out of production). Press Pick on a page without it and
 the tab shows the line with **Copy** and **Ask the agent to add it**, which
 puts the ask into the composer.
 

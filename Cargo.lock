@@ -932,6 +932,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-browser"
+version = "0.1.27"
+dependencies = [
+ "base64 0.23.1",
+ "nix",
+ "serde_json",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "hive-bus"
 version = "0.1.27"
 dependencies = [
@@ -1152,6 +1163,7 @@ dependencies = [
  "chrono",
  "hex",
  "hive-board",
+ "hive-browser",
  "hive-bus",
  "hive-cli",
  "hive-computer",
@@ -1178,6 +1190,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "tempfile",
+ "url",
  "uuid",
 ]
 
@@ -1217,6 +1230,7 @@ dependencies = [
  "futures",
  "hive-ask",
  "hive-board",
+ "hive-browser",
  "hive-bus",
  "hive-cli",
  "hive-codedelivery",

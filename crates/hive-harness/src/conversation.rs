@@ -22,6 +22,7 @@
 //! which the hub serves beside the conversation.
 use crate::access::{AccessReply, AccessRequest, AccessTools, Opens, Probe, What};
 use crate::background::{Managed, ProcView, Running, fmt_dur};
+use crate::browser::{BROWSER_PATH_SETTING, BROWSER_SETTING};
 use crate::commands::{PrepareOpts, Prepared, add_agent_flags, prepare_agent_with};
 use crate::computer::ComputerDesk;
 use crate::harness::{
@@ -33,6 +34,7 @@ use crate::repair::repair_tool_arguments;
 use crate::retitle;
 use crate::shell::{self, Shell};
 use anyhow::{Context as _, Result, anyhow, bail};
+use hive_browser::Browser;
 use hive_cli::{Context, FlagSet};
 use hive_provider::{CancelToken, ImageContent};
 use hive_store::{Conversation as Row, Project, Store};
@@ -461,6 +463,16 @@ impl Pending {
     }
 }
 
+/// Why a Work session has no browser of its own.
+const WORK_HAS_NO_BROWSER: &str =
+    "A Work session has no browser: it works with your files, not with pages.";
+/// Why a session has no browser while the setting is off.
+const BROWSER_SWITCHED_OFF: &str = "The setting harness.browser is off, so sessions have no browser of their own. Switch it on in Settings.";
+/// What the first message of a session with a browser says about it.
+const BROWSER_BRIEF: &str = "This session has a browser of its own that you share with the owner: with the browser tool you open a page, read it, click, type and take pictures, and the console's Browser tab shows the same page live, where the owner can use it too. \
+Look at what you build in it (start the dev server with bash background:true, then open its address), and take the before and after pictures of a change with it: resize sets the page's size and the dark scheme, and screenshot saves the picture in the artifacts folder under the name you give. \
+When a page needs a sign-in, a password or a code only the owner has, ask them to do that in the Browser tab and read the page again afterwards; never ask for the secret.\n";
+
 /// Why a Work session has no shared terminal.
 pub const WORK_HAS_NO_TERMINAL: &str =
     "A Work session has no terminal: it works with your files, not with commands.";
@@ -540,6 +552,9 @@ pub struct Live {
     /// A shell is open in the session's shared terminal
     /// ([`crate::shell`]); its opening and its end move `version`.
     pub terminal: bool,
+    /// The session's browser runs ([`crate::browser`]); its start and its
+    /// end move `version`.
+    pub browser: bool,
 }
 
 /// One file in the artifacts folder.
@@ -871,6 +886,7 @@ impl Shared {
                 .unwrap_or_default(),
             // The runtime's to say ([`Runtime::live`]).
             terminal: false,
+            browser: false,
         }
     }
 
@@ -1372,6 +1388,27 @@ impl Ui for WebUi {
         }
     }
 
+    fn browser_open(&mut self) -> std::result::Result<Arc<Browser>, String> {
+        match self.runtime.upgrade() {
+            Some(rt) => rt.browser_or_open(None),
+            None => Err("this session is closing; its browser is gone".to_string()),
+        }
+    }
+
+    fn browser_running(&mut self) -> Option<Arc<Browser>> {
+        self.runtime.upgrade().and_then(|rt| rt.open_browser())
+    }
+
+    fn browser_close(&mut self) -> bool {
+        self.runtime.upgrade().is_some_and(|rt| rt.close_browser())
+    }
+
+    fn browser_allows(&mut self, host: &str) -> bool {
+        self.runtime
+            .upgrade()
+            .is_some_and(|rt| rt.browser_allows(host))
+    }
+
     fn open_shell(&mut self) -> Option<Arc<Shell>> {
         self.runtime.upgrade()?.open_shell()
     }
@@ -1750,6 +1787,60 @@ pub struct Runtime {
     /// runs, if one does, and where its output offsets stand, so the next
     /// shell of the session carries them on.
     terminal: Mutex<Terminal>,
+    /// The session's browser, if one runs, and what the next one carries
+    /// on from the last.
+    browser: Mutex<BrowserSlot>,
+}
+
+/// A session's browser: at most one.
+#[derive(Default)]
+struct BrowserSlot {
+    browser: Option<Arc<Browser>>,
+    /// The state version the last browser ended at: the next starts past
+    /// it, so the console never sees the count go back.
+    version: u64,
+    /// The web sites allowed as pages in this session so far.
+    allowed: BTreeSet<String>,
+    /// The size the last browser had and whether it followed the
+    /// console's panel; zero before the first.
+    width: u32,
+    height: u32,
+    fit: bool,
+}
+
+impl BrowserSlot {
+    /// Takes over what a browser that has ended leaves behind.
+    fn settle(&mut self) {
+        let Some(browser) = self.browser.take_if(|b| !b.is_open()) else {
+            return;
+        };
+        self.version = self.version.max(browser.version());
+        self.allowed.extend(browser.allowed_hosts());
+        (self.width, self.height, self.fit) = browser.size();
+    }
+
+    fn size(&self) -> (u32, u32) {
+        if self.width == 0 || self.height == 0 {
+            hive_browser::session::DEFAULT_SIZE
+        } else {
+            (self.width, self.height)
+        }
+    }
+}
+
+/// Why a session has no browser of its own to open, or None when it can
+/// have one ([`crate::browser`]).
+fn browser_refusal(store: &Store, row: &Row) -> Option<String> {
+    if row.is_work() {
+        return Some(WORK_HAS_NO_BROWSER.to_string());
+    }
+    if row.status == "archived" {
+        return Some("This session is archived. Open it again to use its browser.".to_string());
+    }
+    if store.setting(BROWSER_SETTING, "on") == "off" {
+        return Some(BROWSER_SWITCHED_OFF.to_string());
+    }
+    hive_browser::chrome::find(&store.setting(BROWSER_PATH_SETTING, "")).err()
 }
 
 /// A session's shared terminal: at most one live shell.
@@ -1800,6 +1891,10 @@ impl Runtime {
             status_warned: Mutex::new(BTreeSet::new()),
             cancel_clear_warned: AtomicBool::new(false),
             terminal: Mutex::new(Terminal::default()),
+            browser: Mutex::new(BrowserSlot {
+                fit: true,
+                ..BrowserSlot::default()
+            }),
         })
     }
 
@@ -2102,7 +2197,167 @@ impl Runtime {
             ))
         });
         live.terminal = self.open_shell().is_some();
+        live.browser = self.open_browser().is_some();
         live
+    }
+
+    /// The session's browser while one runs.
+    pub fn open_browser(&self) -> Option<Arc<Browser>> {
+        let slot = self.browser.lock().unwrap_or_else(|e| e.into_inner());
+        slot.browser.clone().filter(|b| b.is_open())
+    }
+
+    /// Where the session's browser stands for the console: the running
+    /// one's state, or the shape of a closed one. `refusal` is why the
+    /// session can have none.
+    pub fn browser_state(&self, refusal: Option<String>) -> Value {
+        if refusal.is_none()
+            && let Some(browser) = self.open_browser()
+        {
+            return browser.state();
+        }
+        let mut slot = self.browser.lock().unwrap_or_else(|e| e.into_inner());
+        slot.settle();
+        hive_browser::session::closed_state(
+            refusal.is_none(),
+            refusal.as_deref().unwrap_or_default(),
+            slot.size(),
+            slot.version,
+        )
+    }
+
+    /// Whether the web site `host` opens as a page without asking: the
+    /// browser that runs holds it as allowed, or the one that will start
+    /// would (a site allowed earlier in the session, a host the owner
+    /// named for the fetch tool).
+    pub fn browser_allows(&self, host: &str) -> bool {
+        let mut slot = self.browser.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(browser) = slot.browser.as_ref().filter(|b| b.is_open()) {
+            return browser.host_allowed(host);
+        }
+        slot.settle();
+        self.browser_policy(&slot, false).host_allowed(host)
+    }
+
+    /// The web sites a browser of this session starts with as allowed:
+    /// what was allowed in the session so far and what the owner named
+    /// for the fetch tool.
+    fn browser_policy(&self, slot: &BrowserSlot, local_only: bool) -> hive_browser::guard::Policy {
+        let mut policy = hive_browser::guard::Policy {
+            local_only,
+            // The owner is there to ask (or the session's Auto answers).
+            ask_sites: true,
+            file_roots: Vec::new(),
+            allowed: crate::fetch::FetchPolicy::parse(
+                &self.store.setting("harness.fetch_allow", ""),
+            )
+            .patterns
+            .into_iter()
+            .collect(),
+        };
+        policy.allowed.extend(slot.allowed.iter().cloned());
+        policy
+    }
+
+    /// The session's browser, started when none runs: with a profile of
+    /// the session's own (kept while the session lives, so a sign-in
+    /// outlives a closed browser), reaching this machine's pages freely,
+    /// a web site once it was allowed, and nothing but this machine in a
+    /// lockdown. `size` is what a new one starts at, and whether it then
+    /// follows the console's panel; one that runs keeps its own.
+    pub fn browser_or_open(
+        self: &Arc<Self>,
+        size: Option<(u32, u32, bool)>,
+    ) -> std::result::Result<Arc<Browser>, String> {
+        let mut slot = self.browser.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(browser) = slot.browser.clone().filter(|b| b.is_open()) {
+            return Ok(browser);
+        }
+        slot.settle();
+        if self.shared.lock().closed {
+            return Err("this session is closed; its browser is gone".to_string());
+        }
+        let row = self
+            .store
+            .chat_get(&self.id)
+            .map_err(|e| format!("read the session: {e}"))?
+            .ok_or_else(|| "the session is gone".to_string())?;
+        if let Some(why) = browser_refusal(&self.store, &row) {
+            return Err(why);
+        }
+        let found = hive_browser::chrome::find(&self.store.setting(BROWSER_PATH_SETTING, ""))?;
+        let home = chat_dir(&self.home, &row.id);
+        let profile = home.join("browser").join("profile");
+        let downloads = tmp_dir(&self.home, &row.id).join("downloads");
+        for dir in [&profile, &downloads] {
+            std::fs::create_dir_all(dir).map_err(|e| {
+                format!("the browser's folder {} cannot be made: {e}", dir.display())
+            })?;
+        }
+        let mut policy = self.browser_policy(&slot, row.lockdown);
+        if !row.cwd.is_empty() {
+            policy.file_roots.push(PathBuf::from(&row.cwd));
+        }
+        policy.file_roots.push(artifacts_dir(&self.home, &row.id));
+        policy.file_roots.push(tmp_dir(&self.home, &row.id));
+        let (width, height, fit) = size.unwrap_or((slot.size().0, slot.size().1, slot.fit));
+        let browser = Arc::new(Browser::start(&hive_browser::Config {
+            found,
+            profile,
+            downloads,
+            width,
+            height,
+            fit,
+            policy,
+            version: slot.version + 1,
+        })?);
+        slot.browser = Some(browser.clone());
+        drop(slot);
+        self.shared.bump(&mut self.shared.lock());
+        // Its end shows in the live state too (it closes by itself when
+        // nobody used it for a while): a thread of its own waits for it.
+        let me = Arc::downgrade(self);
+        let watched = browser.clone();
+        let _ = thread::Builder::new()
+            .name(format!("chat-browser-{}", self.id))
+            .spawn(move || {
+                while !watched.wait_closed(Duration::from_secs(2)) {
+                    // The session went: so does this hold on its browser.
+                    if me.upgrade().is_none() {
+                        return;
+                    }
+                }
+                drop(watched);
+                if let Some(rt) = me.upgrade() {
+                    rt.browser
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .settle();
+                    rt.shared.bump(&mut rt.shared.lock());
+                }
+            });
+        Ok(browser)
+    }
+
+    /// Ends the session's browser; true when one was running. Its profile
+    /// stays, so the next one is still signed in.
+    pub fn close_browser(&self) -> bool {
+        let browser = {
+            let slot = self.browser.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(browser) = slot.browser.clone() else {
+                return false;
+            };
+            browser
+        };
+        let was_open = browser.is_open();
+        // Outside the lock: it waits for the browser to write its profile.
+        browser.close();
+        self.browser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settle();
+        self.shared.bump(&mut self.shared.lock());
+        was_open
     }
 
     /// The shared terminal's shell while one runs.
@@ -3267,6 +3522,8 @@ impl Runtime {
             // A Work session is a person and their files, with no terminal
             // beside it; everywhere else the agent and the owner share one.
             a.offer_together(!row.is_work() && shell::available());
+            // And a browser, where this machine has one to run.
+            a.offer_browser(browser_refusal(&self.store, &row).is_none());
             if !row.project.is_empty() {
                 a.set_computer(self.computer_desk(&row, &prepared));
             }
@@ -3531,12 +3788,16 @@ impl Runtime {
             return brief;
         }
         let projects = self.store.projects(true).unwrap_or_default();
-        brief_text_with(
+        let mut brief = brief_text_with(
             row,
             &projects,
             &artifacts_dir(&self.home, &row.id),
             &self.store.ui_report_mode(&row.project),
-        )
+        );
+        if browser_refusal(&self.store, row).is_none() {
+            brief.push_str(BROWSER_BRIEF);
+        }
+        brief
     }
 
     /// Hands the owner's answer to the parked agent and records it in the
@@ -3702,6 +3963,9 @@ impl Runtime {
         let changed = self.shared.lock().lockdown != on;
         if changed {
             self.close_shell();
+            // So does the browser: one started outside a lockdown reaches
+            // the web.
+            self.close_browser();
         }
         let mut st = self.shared.lock();
         st.lockdown = on;
@@ -3832,6 +4096,8 @@ impl Runtime {
         // So was the shared terminal: a finished session keeps no shell
         // running; a message that reopens it can open a new one.
         self.close_shell();
+        // Nor a browser.
+        self.close_browser();
         self.add_message("note", &f.line(), &json!({"closed": f.by()}));
         let note = self.noted_save_failure(f.note());
         self.set_status_or_warn("closed", &note);
@@ -3888,6 +4154,7 @@ impl Runtime {
                 // so does the shell of its shared terminal.
                 me.stop_kept(shutdown);
                 me.close_shell();
+                me.close_browser();
                 // An active worker ends the session itself once its turn
                 // has returned ([`Runtime::work`]); ending it from here
                 // would cut the turn off before its note is written.
@@ -4984,6 +5251,48 @@ impl Manager {
         self.running(id).is_some_and(|rt| rt.close_shell())
     }
 
+    /// Why this session has no browser of its own to open, or None when
+    /// it can have one ([`crate::browser`]).
+    pub fn browser_refusal(&self, row: &Row) -> Option<String> {
+        browser_refusal(&self.store, row)
+    }
+
+    /// The session's browser while one runs.
+    pub fn browser(&self, id: &str) -> Option<Arc<Browser>> {
+        self.running(id).and_then(|rt| rt.open_browser())
+    }
+
+    /// The session's browser, started when none runs
+    /// ([`Runtime::browser_or_open`]).
+    pub fn browser_open(&self, id: &str, size: Option<(u32, u32, bool)>) -> Result<Arc<Browser>> {
+        let row = self.row(id)?;
+        if let Some(why) = self.browser_refusal(&row) {
+            bail!("{why}");
+        }
+        self.runtime(&row)
+            .browser_or_open(size)
+            .map_err(|e| anyhow!("{e}"))
+    }
+
+    /// Ends the session's browser; true when one ran.
+    pub fn browser_close(&self, id: &str) -> bool {
+        self.running(id).is_some_and(|rt| rt.close_browser())
+    }
+
+    /// Where the session's browser stands, as the console reads it
+    /// ([`Runtime::browser_state`]). `refusal` is why it can have none.
+    pub fn browser_state(&self, row: &Row, refusal: Option<String>) -> Value {
+        match self.running(&row.id) {
+            Some(rt) => rt.browser_state(refusal),
+            None => hive_browser::session::closed_state(
+                refusal.is_none(),
+                refusal.as_deref().unwrap_or_default(),
+                hive_browser::session::DEFAULT_SIZE,
+                0,
+            ),
+        }
+    }
+
     /// Where the session's terminal output stands with no shell running:
     /// the offset after the last byte, and what the last shell left.
     pub fn terminal_rest(&self, id: &str) -> (u64, Vec<u8>) {
@@ -5267,10 +5576,14 @@ impl Manager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
         if let Some(rt) = rt {
+            // Before its profile is removed below, not beside it.
+            rt.close_browser();
             let _ = rt.close();
         }
         // The session's temp folder goes with it; its artifacts stay.
         let _ = std::fs::remove_dir_all(tmp_dir(&self.home, id));
+        // And its browser's profile: what it was signed in to.
+        let _ = std::fs::remove_dir_all(chat_dir(&self.home, id).join("browser"));
         // So does the owner's yes to 1Password in it.
         let _ = self.end_onepassword(id);
         self.store.chat_set_status(id, "archived", "")
@@ -15192,6 +15505,233 @@ done
         for id in [&id, &off, &no_memory, &code, &loose] {
             m.archive(id).expect("archive");
         }
+        thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A session's browser is one browser for the agent and the owner: the
+    /// agent's `browser` tool opens a page in it and takes a picture, the
+    /// owner gets the same browser at the same page, and each call is on
+    /// the record as a step the console draws. It ends when someone closes
+    /// it, when the lockdown switch moves and when the session is
+    /// archived, which takes its profile along; the next one carries on
+    /// where the last stood. Skipped where no browser a test may start is
+    /// installed.
+    #[test]
+    fn the_agent_and_the_owner_share_the_sessions_browser() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        if let Err(why) = hive_browser::chrome::find_for_tests() {
+            eprintln!("skipped: {why}");
+            return;
+        }
+        let server = hive_testutil::httptest::Server::new(|_| {
+            hive_testutil::httptest::Response::new(200)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(
+                    b"<!doctype html><title>Shop</title><h1>Shop</h1><a href='/two'>More</a>"
+                        .to_vec(),
+                )
+        });
+        let script = script(
+            home.path(),
+            json!([
+                {"tool": "browser", "args": {"action": "open", "url": server.url(), "description": "Open the shop"}},
+                {"tool": "browser", "args": {"action": "screenshot", "name": "shop.png"}},
+                {"content": "Looked."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let row = m
+            .create("look", "", true, "look at the shop", "owner")
+            .unwrap();
+        let row = wait_idle(&m, &row.id);
+        assert_eq!(replies_of(&s, &row.id), ["Looked."]);
+        assert_eq!(m.browser_refusal(&row), None);
+
+        // The session was told it has a browser, and the agent used it.
+        let brief = &sent_to_model(home.path(), &row.session_id)
+            .into_iter()
+            .find(|msg| msg.role == hive_provider::Role::User)
+            .unwrap()
+            .content;
+        assert!(
+            brief.contains("This session has a browser of its own that you share with the owner"),
+            "{brief}"
+        );
+        let address = format!("{}/", server.url());
+        let steps: Vec<_> = s
+            .harness_steps(&row.session_id, -1)
+            .unwrap()
+            .into_iter()
+            .filter(|st| st.kind == "browser")
+            .map(|st| (st.command, st.title, st.exit_code, st.image))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (
+                    format!("open {address}"),
+                    "Open the shop".to_string(),
+                    Some(0),
+                    String::new()
+                ),
+                (
+                    "screenshot shop.png".to_string(),
+                    String::new(),
+                    Some(0),
+                    "shop.png".to_string()
+                ),
+            ]
+        );
+        assert!(
+            m.artifacts(&row.id).iter().any(|a| a.name == "shop.png"),
+            "{:?}",
+            m.artifacts(&row.id)
+        );
+
+        // It runs on after the turn, and the owner gets the same one.
+        let live = m.live(&row);
+        assert!(live.browser, "{live:?}");
+        let theirs = m.browser(&row.id).expect("it runs");
+        let state = m.browser_state(&row, None);
+        assert_eq!(
+            (
+                &state["available"],
+                &state["open"],
+                &state["url"],
+                &state["title"]
+            ),
+            (&json!(true), &json!(true), &json!(address), &json!("Shop")),
+            "{state}"
+        );
+        let mine = m.browser_open(&row.id, Some((500, 400, false))).unwrap();
+        assert!(Arc::ptr_eq(&theirs, &mine), "one browser per session");
+        assert_eq!(
+            mine.size(),
+            (1280, 800, true),
+            "one that runs keeps its size"
+        );
+        // A profile of the session's own, under its folder.
+        let profile = chat_dir(&m.home, &row.id).join("browser").join("profile");
+        assert!(profile.is_dir(), "{}", profile.display());
+
+        // Closed: the live state moves, and what the console holds stays
+        // behind what the next browser says.
+        let before = live.version;
+        let stood = state["version"].as_u64().unwrap();
+        assert!(m.browser_close(&row.id));
+        assert!(!mine.is_open());
+        assert!(!m.browser_close(&row.id), "nothing left to close");
+        let live = m.live(&row);
+        assert!(!live.browser && live.version > before, "{live:?}");
+        assert!(m.browser(&row.id).is_none());
+        let closed = m.browser_state(&row, None);
+        assert_eq!(
+            (&closed["available"], &closed["open"]),
+            (&json!(true), &json!(false)),
+            "{closed}"
+        );
+        assert!(closed["version"].as_u64().unwrap() >= stood, "{closed}");
+        assert!(profile.is_dir(), "the profile outlives a closed browser");
+        // The next one starts at the size asked for, past that count.
+        let next = m.browser_open(&row.id, Some((640, 480, false))).unwrap();
+        assert!(!Arc::ptr_eq(&mine, &next));
+        assert_eq!(next.size(), (640, 480, false));
+        assert!(next.version() > closed["version"].as_u64().unwrap());
+        assert!(m.live(&row).browser);
+
+        // The lockdown switch ends a browser that could reach the web; the
+        // one started after it opens this machine's pages only.
+        m.set_lockdown(&row.id, true).unwrap();
+        assert!(!next.is_open(), "the lockdown switch closed it");
+        let locked = m.browser_open(&row.id, None).unwrap();
+        assert_eq!(locked.size(), (640, 480, false), "the size carries over");
+        let refused = locked
+            .check(
+                &url::Url::parse("https://example.com/").unwrap(),
+                hive_browser::guard::Actor::Owner,
+            )
+            .unwrap_err();
+        assert!(refused.contains("this session is in lockdown"), "{refused}");
+        assert!(
+            locked
+                .check(
+                    &url::Url::parse(&address).unwrap(),
+                    hive_browser::guard::Actor::Owner
+                )
+                .is_ok()
+        );
+        m.set_lockdown(&row.id, false).unwrap();
+        assert!(!locked.is_open());
+
+        // Which web sites open without a question, also before a browser
+        // runs: what the owner allowed in the session (the yes they gave
+        // the agent, a site they went to themself) and the hosts named
+        // for the fetch tool.
+        let rt = m.running(&row.id).expect("the session's runtime");
+        assert!(!rt.browser_allows("docs.example") && !rt.browser_allows("shop.example"));
+        assert!(rt.browser_allows("localhost"));
+        s.set_setting(
+            "human",
+            "harness.fetch_allow",
+            "docs.example, *.rust-lang.org",
+        )
+        .unwrap();
+        assert!(rt.browser_allows("docs.example") && rt.browser_allows("doc.rust-lang.org"));
+        let open = m.browser_open(&row.id, None).unwrap();
+        assert!(open.host_allowed("docs.example") && !open.host_allowed("shop.example"));
+        open.allow_host("shop.example");
+        assert!(rt.browser_allows("www.shop.example"));
+        assert!(m.browser_close(&row.id));
+        assert!(
+            rt.browser_allows("shop.example"),
+            "a yes outlives the browser it was given to"
+        );
+        assert!(
+            m.browser_open(&row.id, None)
+                .unwrap()
+                .host_allowed("shop.example")
+        );
+        assert!(m.browser_close(&row.id));
+        drop(rt);
+
+        // Switched off in the settings: no browser, said in words.
+        s.set_setting("human", BROWSER_SETTING, "off").unwrap();
+        assert_eq!(
+            m.browser_refusal(&row).as_deref(),
+            Some(BROWSER_SWITCHED_OFF)
+        );
+        let words = m.browser_open(&row.id, None).unwrap_err().to_string();
+        assert_eq!(words, BROWSER_SWITCHED_OFF);
+        let off = m.browser_state(&row, m.browser_refusal(&row));
+        assert_eq!(
+            (&off["available"], &off["open"], &off["why"]),
+            (&json!(false), &json!(false), &json!(BROWSER_SWITCHED_OFF)),
+            "{off}"
+        );
+        s.set_setting("human", BROWSER_SETTING, "on").unwrap();
+
+        // Archived: its browser ends and its profile goes with it; none
+        // for an archived session, and none for a Work session.
+        let last = m.browser_open(&row.id, None).unwrap();
+        m.archive(&row.id).unwrap();
+        assert!(!last.is_open(), "archiving ends the browser");
+        assert!(!profile.exists(), "and removes what it was signed in to");
+        let archived = m.row(&row.id).unwrap();
+        assert!(m.browser_refusal(&archived).unwrap().contains("archived"));
+        assert!(m.browser_open(&row.id, None).is_err());
+        let mut work = archived.clone();
+        work.status = "idle".to_string();
+        work.mode = "work".to_string();
+        assert_eq!(
+            m.browser_refusal(&work).as_deref(),
+            Some(WORK_HAS_NO_BROWSER)
+        );
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }

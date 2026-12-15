@@ -68,6 +68,7 @@ as its working directory, and the deny rules match the text of the command
 | `access` | in a hub session on macOS only (not a Work session): asks the owner for what macOS keeps from everything Hive starts. `what: folder` with the `path` that answered `Operation not permitted` (absolute or `~/...`), or `what: 1password`; `why` is the line the owner reads on the card. It waits for the owner - **Auto** does not answer it - and a no is final ([security.md](security.md#what-macos-keeps-from-an-agent)) |
 | `terminal` | in a hub session on macOS or Linux only (not a Work session, not a read-only run): the session's shared terminal, one live shell in the working directory that the owner sees in the console's **Terminal** tab and types into as well. For a program that asks for what the agent cannot give (a one-time code, a password, a yes at a prompt); everything else stays with `bash`. `action: type` sends one line of `text` and Enter, `key` presses one key (`enter`, `tab`, `esc`, the arrows, `backspace`, `space`, `ctrl+<letter>`), `read` returns what was printed since the last call. Each answer ends with where the terminal stands: back at its prompt, waiting for input, waiting for input it does not show, or still running after `wait` seconds (10 by default, 120 at most). What is typed passes the checks of a `bash` command (deny rules, policy, approval), and nothing is typed into a prompt that hides its input ([security.md](security.md#the-shared-terminal)) |
 | `owner_step` | offered with `terminal`: hands the owner a step only they can do. `step` names it in one line, `why` says why it is theirs; `until: program` (the default when a program is in front of the shared terminal) ends the wait when that program ends, `until: you` when the owner presses **Done**. The answer says how it ended - the program ended, the owner said done, or the owner cannot with their reason - with what the terminal printed meanwhile; a step the owner did is ticked in the plan. **Auto** does not answer it |
+| `browser` | in a hub Code session on macOS or Linux with a Chromium, Chrome, Edge or Brave to run (not a Work session): the session's own browser, which the owner watches live in the console's **Browser** tab and can use too. `open` a `url`, `read` the page as an outline with a name on everything that can be acted on, `click`, `hover`, `type`, `select`, `key`, `scroll`, `wait`, `screenshot`, `console`, `eval`, `back`, `forward`, `reload`, `tab`, `dialog`, `resize`, `close` (**The session's browser**, below) |
 
 A reply may carry **several calls**, and every one gets its own
 observation, so a model reads three files in one turn instead of three.
@@ -548,6 +549,108 @@ engine (`web search: duckduckgo`, `brave` or `off`). To read a result the
 model needs `fetch`, so its host has to be in `harness.fetch_allow`;
 `HIVE_WEB_SEARCH_URL` points the engine at another endpoint (tests and
 proxies).
+
+### The session's browser
+
+In a hub session the agent has a browser of its own, and the owner sees
+it: one Chromium without a window per session, started by the first
+`browser` call that opens a page, shown live in the console's **Browser**
+tab, where the owner's mouse and keys reach the same page
+([console.md](console.md#sessions)). It is how the agent looks at what it
+builds - start the dev server with `bash background:true`, open its
+address - and how it takes the before and after pictures of a change.
+
+`open` goes to `url` (`localhost:3000`, a full address, or a file under the
+working folder or the artifacts folder) and answers with the page as an
+**outline**: its title, address and size, then one line per thing on it,
+read from the browser's accessibility tree, with a name in brackets on
+everything that can be acted on:
+
+```text
+Page: Shop
+Address: http://localhost:5173/
+Size: 1280x800
+
+- heading "Shop" [level=1]
+- textbox "Email" [e1]
+- combobox "Size" [e2]: Small
+- button "Buy" [e3]
+```
+
+The name is the `ref` of the actions that follow: `click` (`double`,
+`right`), `hover`, `type` (`text`; it replaces what the field holds unless
+`append`; `submit` presses Enter after), `select` (`value`: the choice's
+label), `scroll` (`to`: down, up, top, bottom, or a `ref`) and `screenshot`
+(only that element). An action that changes the page answers with what
+changed - `- heading "Shop"`, `+ heading "Bought"` - so the model reads
+again only when it needs the whole page: `read` returns the outline, one
+part of it (`ref`), the lines that hold some words (`find`), or the page's
+words as text (`plain`). A long page is cut at 12,000 characters with the
+number of lines left out. A name belongs to its page: after the page moved
+the old names are refused in words, and the new outline carries new ones.
+What a password field holds is never read out; the outline shows a dot per
+letter.
+
+`key` presses a key or chord where the focus is (`Enter`, `Escape`,
+`cmd+a`); `wait` waits up to `seconds` (10, at most 60) for `text` to show;
+`console` returns what the page logged and the errors it threw; `eval` runs
+a `script` in the page and returns its value; `back`, `forward` and
+`reload` move through the history; `tab` brings another open page to the
+front or closes it (a link that opens a new tab is followed there);
+`dialog` answers an alert, a confirm or a prompt the page shows, which
+holds everything else until it is answered; `resize` sets the page's size
+(`width`, `height`; 390 by 844 is a phone) and the colour `scheme` the page
+is told the system has (`light`, `dark`, `auto`); `close` ends the browser.
+`screenshot` saves a PNG in the session's artifacts folder under `name`
+(`page-0001.png` and so on without one; `full: true` for the whole page,
+up to 8,000 pixels tall) and shows it to the model like a picture it
+`read` (**Pictures**, above).
+
+Each call is one `browser` step: the call as a line (`open
+http://localhost:5173/`, `click e3`, `type e1 "a@b.c"`), what came back,
+the exit code (0; 1 when it could not be done, with the reason in words;
+126 when the owner declined) and the picture's file name when one was
+saved.
+
+Where it may go:
+
+- **This machine** (`localhost`, names under it, loopback addresses) opens
+  without a question, except the console's own address: a page there would
+  be the console itself, with the owner's rights, so it is refused on
+  every host name.
+- **A web site** asks the owner first, once per site: the approval card
+  names the site, and a yes holds for it and its subdomains for the rest
+  of the session (**Always** also writes the session rule
+  `browser(example.com)`). A session on Auto is not asked. Hosts in
+  `harness.fetch_allow` are allowed from the start. `--deny-tool 'browser(ads.example)'` refuses one site,
+  `--deny-tool browser` withdraws the tool. The question is about the page
+  the agent goes to: what an allowed page loads from other hosts - fonts,
+  pictures, an API - is not asked about, and a link the page follows to a
+  site that was not allowed is stopped and named in the next answer. Where
+  the owner goes in the Browser tab is theirs to decide and allows that
+  site for the agent too.
+- **Files** open from the session's working folder, its artifacts and its
+  temp folder, and from nowhere else.
+- **In Lockdown** it reaches this machine only: every other request goes to
+  a proxy that does not exist, and no outside name is looked up.
+
+The browser has a profile of its own under the session's folder, so it
+starts signed in to nothing, and what the owner signs in to there stays
+for the session - through a closed browser, until the session is archived.
+A sign-in, a password or a code is the owner's to type, in the Browser
+tab; the brief tells the agent to ask for that and never for the secret.
+It is given none of this process's tokens: its environment is the home
+folder, the language, the temp folder and a proxy the machine is behind.
+It closes after 30 minutes in which nobody used or watched it, when the
+session finishes or is archived, and when Lockdown is switched on or off.
+
+`harness.browser` (`on`; Settings → Harness) switches it off, and
+`harness.browser_path` names the program when Hive should not find one
+itself: it looks for a Chromium that Playwright downloaded (its headless
+shell first), then an installed Chrome, Chromium, Edge or Brave, and
+`HIVE_BROWSER` names one for a single hub. A read-only session keeps the
+tool: looking at a page changes no file. Helpers, jobs and `hive harness
+chat` in a terminal have none - there is no console beside them to show it.
 
 ### Read-only runs
 

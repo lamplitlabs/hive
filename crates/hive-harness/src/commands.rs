@@ -2755,6 +2755,7 @@ impl Sink for ProgressSink {
             | StepKind::Task
             | StepKind::Search
             | StepKind::Computer
+            | StepKind::Browser
             | StepKind::Hook => {
                 let _ = writeln!(
                     self.w,
