@@ -342,6 +342,18 @@ decided it (`a_decision_call_that_goes_wrong_leaves_the_ask_as_the_chat_call_dec
 and no call with the setting empty
 (`an_empty_decision_model_makes_no_decision_call`);
 `decide_report::tests` covers `hive agreement`.
+
+A real pass by hand, on a throwaway home: `hive --home H init --store-only`,
+`hive --home H init PATH --name trial`, `hive --home H settings set
+decide.decision_model ID` (an id `hive harness decide --models` lists),
+then a routine ask the role takes: a finding, handoff or suggestion posted
+`--for-owner` that names its answers (`Yes:`/`No:` or `Option:` lines and
+`Recommended:`). A question is the lead's, never the role's. Then
+`hive --home H daemon --max-loops 2 --max-jobs 0` and `hive --home H
+agreement`. The home needs its own Copilot login (`hive --home H harness
+login`); the editor login is used only while GitHub still accepts it.
+Without a login the pass writes `decide.fallback` ("the role cannot run")
+and the report says no ask was measured.
 `decide_settings_fall_back_to_measure_light_and_the_hub_provider`
 (`hive-store`) covers the settings and their fallbacks.
 
