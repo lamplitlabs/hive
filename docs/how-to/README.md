@@ -9,6 +9,8 @@ runs inside WSL: the guide for that is under "Keep it running".
 
 ## Start here
 
+Want a small example first? [Try a real task on a fork](try-on-a-fork.md): fix two failing tests with a reviewed pull request.
+
 1. [Install Hive](install.md): every way to get `hive` onto your machine,
    how to check it and open the console, and the Mac app after that.
 2. [Set up your first project](first-project.md): connect a model

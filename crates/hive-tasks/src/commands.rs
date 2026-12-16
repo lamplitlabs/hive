@@ -22,6 +22,7 @@ struct TaskOut<'a> {
 
 #[derive(Serialize)]
 struct ShowOut<'a> {
+    receipt: crate::receipt::Receipt,
     jobs: &'a [Job],
     messages: &'a [Message],
     revisions: &'a [Revision],
@@ -102,7 +103,7 @@ pub fn set_stdin_for_tests(data: Option<Vec<u8>>) {
 
 pub fn register() {
     REGISTER.call_once(|| {
-        hive_cli::register(Command { name:"task".into(), group:"agents".into(), summary:"the owner's tasks for a project: new, list, show, amend, cancel, status, reply; and suggested work any agent proposes and another reviews: suggest, suggestions, review, withdraw".into(), usage:"hive task new --project P --title T [--brief-file F | --brief TEXT | stdin] [--priority N]\nhive task list [--project P] [--status S] [--json]\nhive task show TASK-NNN|SUG-NNN [--json]\nhive task amend TASK-NNN [--title T] [--brief-file F | --brief TEXT | stdin] [--note WHY]\nhive task cancel TASK-NNN [--reason WHY]\nhive task status TASK-NNN <open|planned|in_progress|review|done|cancelled>\nhive task reply TASK-NNN <text> | --file F [--choice LABEL[=reply|done|amend]]...\nhive task suggest --project P --title T [--brief-file F | --brief TEXT | stdin] [--priority N]   (any agent; another one reviews it)\nhive task suggestions [--project P] [--status open|suggested|reviewing|accepted|declined|owner|withdrawn] [--json]\nhive task review SUG-NNN <accept|decline|owner> --reason WHY [--title T] [--brief-file F | --brief TEXT] [--priority N]   (not your own)\nhive task withdraw SUG-NNN [--reason WHY]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_task, flags:Some(task_flags) });
+        hive_cli::register(Command { name:"task".into(), group:"agents".into(), summary:"the owner's tasks for a project: new, list, show, latency, amend, cancel, status, reply; and suggested work any agent proposes and another reviews: suggest, suggestions, review, withdraw".into(), usage:"hive task new --project P --title T [--brief-file F | --brief TEXT | stdin] [--priority N]\nhive task list [--project P] [--status S] [--json]\nhive task show TASK-NNN|SUG-NNN [--json]\nhive task latency [--project P] [--days N] [--json]\nhive task amend TASK-NNN [--title T] [--brief-file F | --brief TEXT | stdin] [--note WHY]\nhive task cancel TASK-NNN [--reason WHY]\nhive task status TASK-NNN <open|planned|in_progress|review|done|cancelled>\nhive task reply TASK-NNN <text> | --file F [--choice LABEL[=reply|done|amend]]...\nhive task suggest --project P --title T [--brief-file F | --brief TEXT | stdin] [--priority N]   (any agent; another one reviews it)\nhive task suggestions [--project P] [--status open|suggested|reviewing|accepted|declined|owner|withdrawn] [--json]\nhive task review SUG-NNN <accept|decline|owner> --reason WHY [--title T] [--brief-file F | --brief TEXT] [--priority N]   (not your own)\nhive task withdraw SUG-NNN [--reason WHY]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_task, flags:Some(task_flags) });
         hive_cli::register(Command { name:"msg".into(), group:"agents".into(), summary:"the messages between the owner and a project's lead: send, list, read".into(), usage:"hive msg send --project P [--task TASK-NNN] <text> | --file F [--choice LABEL[=reply|done|amend]]...\nhive msg list [--project P] [--task TASK-NNN] [--since MSG-ID] [--unread] [--json]\nhive msg read MSG-ID... (mark read for --agent)".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_msg, flags:Some(msg_flags) });
         hive_cli::register(Command { name:"compute".into(), group:"agents".into(), summary:"more machines for agents: request (agents), list, approve|deny (the owner)".into(), usage:"hive compute request --project P [--size S] --hours N --reason WHY   (--project commons: a machine every project can use)\nhive compute list [--project P] [--status S] [--json]\nhive compute approve CR-NNN [--words WHY]   (owner)\nhive compute deny CR-NNN [--words WHY]      (owner)\nhive compute providers [--json]             (the providers this binary can provision with)".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_compute, flags:Some(compute_flags) });
         hive_cli::register(Command { name:"schedule".into(), group:"agents".into(), summary:"a standing job for a project - queued again every cadence - or a check/watch script the daemon runs without an LLM: add, list, show, log, pause, resume, end, run".into(), usage:"hive schedule add --project P --title T --every 30m|6h|1d|2w [--at HH:MM] [--kind task|improve|clean|reflect] [--brief TEXT | --brief-file F | stdin] [--tier 0|1] [--priority N] [--times N] [--run-as AGENT] [--skill NAME]\nhive schedule add --project P --title T --every ... [--at HH:MM] --kind check|watch --script REL_PATH [--job-kind task|improve] [--brief TEXT | --brief-file F] [--tier 0|1] [--priority N] [--times N] [--run-as AGENT]\n    check: the script (committed on the default branch) exits 0 = green; anything else = red, one job to make it pass\n    watch: exit 0 and print nothing = nothing to do; print something = one job to handle it; non-zero = the watcher is broken\nhive schedule list [--project P] [--status active|paused|ended] [--json]\nhive schedule show SCHED-NNN [--json]\nhive schedule log SCHED-NNN                (the last output of a check or watch script)\nhive schedule pause SCHED-NNN [--note WHY]\nhive schedule resume SCHED-NNN\nhive schedule end SCHED-NNN [--note WHY]\nhive schedule run SCHED-NNN               (due now; the daemon queues its job, or runs its script, on the next tick)\n    --skill NAME: every job loads that hive skill first and follows it; with no --brief the skill is the brief\n    a project's own .hive/hive.yaml keeps schedules too (hive manifest); those show their origin and the file, not this command, changes them".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_schedule, flags:Some(schedule_flags) });
@@ -158,6 +159,7 @@ fn schedule_flags(fs: &mut FlagSet) {
 }
 
 fn task_flags(fs: &mut FlagSet) {
+    fs.int_var("days", 7, "days of queue latency, by first start (latency)");
     fs.string_var(
         "title",
         "",
@@ -1443,10 +1445,12 @@ pub fn run_task(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             let (t, revs) = get(store(c)?, &rest[0])?;
             let msgs = messages(store(c)?, "", &t.id, "", "")?;
             let js = jobs(store(c)?, &t.id)?;
+            let receipt = crate::receipt::receipt(store(c)?, &t, &js)?;
             if c.json {
                 return hive_cli::write_json(
                     &mut c.out,
                     &ShowOut {
+                        receipt,
                         jobs: &js,
                         messages: &msgs,
                         revisions: &revs,
@@ -1455,6 +1459,7 @@ pub fn run_task(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                 );
             }
             print_task(c, &t)?;
+            c.println(receipt.line())?;
             c.println("")?;
             c.println(t.brief.trim_end_matches('\n'))?;
             c.println("")?;
@@ -1518,6 +1523,27 @@ pub fn run_task(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     Some(&["ID", "KIND", "STATUS", "AGENT", "BRANCH", "TITLE"]),
                     &rows,
                 )?;
+            }
+            Ok(())
+        }
+        "latency" => {
+            let s = store(c)?;
+            if !c.project.is_empty() {
+                check_project(s, &c.project)?;
+            }
+            let rows = crate::receipt::latency(s, &c.project, fs.get_int("days").into())?;
+            if c.json {
+                return hive_cli::write_json(&mut c.out, &rows);
+            }
+            c.println(format!(
+                "Queue p90, created to first start ({} days)",
+                fs.get_int("days")
+            ))?;
+            for row in rows {
+                let wait = row
+                    .p90_seconds
+                    .map_or_else(|| "—".into(), |n| format!("{n}s"));
+                c.println(format!("  {}: {} (n={})", row.group, wait, row.jobs))?;
             }
             Ok(())
         }

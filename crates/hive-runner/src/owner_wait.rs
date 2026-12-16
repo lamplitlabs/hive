@@ -326,7 +326,31 @@ pub fn status_lines(s: &hive_store::Store) -> Vec<String> {
             } else {
                 format!(" ({})", crate::util::trunc(&w.title, 60))
             };
-            format!("{} {}{title} {}", w.project, w.job, w.line(&now))
+            let age = crate::util::parse_iso(&w.since)
+                .ok()
+                .zip(crate::util::parse_iso(&now).ok())
+                .map(|(since, now)| format!("; {} min queued", (now - since).num_minutes().max(0)))
+                .unwrap_or_default();
+            let next =
+                if w.reasons.iter().any(|r| r == "bulk disk away") {
+                    "reconnect the bulk disk"
+                } else if w.reasons.iter().any(|r| r == "disk floor") {
+                    "free disk space"
+                } else if w.reasons.iter().any(|r| r == "daily cap reached") {
+                    "check the daily cap or wait for it to reset"
+                } else if w.reasons.iter().any(|r| {
+                    r == "lanes full" || r.starts_with("load ") || r.starts_with("memory ")
+                }) {
+                    "automatic retry when a compatible slot opens and load permits"
+                } else {
+                    "check hive job list --status queued"
+                };
+            format!(
+                "{} {}{title} {}{age}; next: {next}",
+                w.project,
+                w.job,
+                w.line(&now)
+            )
         })
         .collect()
 }

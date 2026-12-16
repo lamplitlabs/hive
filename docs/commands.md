@@ -546,14 +546,15 @@ Flags:
 
 ### task
 
-The owner's tasks for a project: new, list, show, amend, cancel, status, reply; and suggested work any agent proposes and another reviews: suggest, suggestions, review, withdraw.
+The owner's tasks for a project: new, list, show, latency, amend, cancel, status, reply; and suggested work any agent proposes and another reviews: suggest, suggestions, review, withdraw.
 
 ```text
-hive task  the owner's tasks for a project: new, list, show, amend, cancel, status, reply; and suggested work any agent proposes and another reviews: suggest, suggestions, review, withdraw
+hive task  the owner's tasks for a project: new, list, show, latency, amend, cancel, status, reply; and suggested work any agent proposes and another reviews: suggest, suggestions, review, withdraw
 
 Usage: hive task new --project P --title T [--brief-file F | --brief TEXT | stdin] [--priority N]
 hive task list [--project P] [--status S] [--json]
 hive task show TASK-NNN|SUG-NNN [--json]
+hive task latency [--project P] [--days N] [--json]
 hive task amend TASK-NNN [--title T] [--brief-file F | --brief TEXT | stdin] [--note WHY]
 hive task cancel TASK-NNN [--reason WHY]
 hive task status TASK-NNN <open|planned|in_progress|review|done|cancelled>
@@ -570,6 +571,8 @@ Flags:
         file holding the brief; - for stdin
   -choice string
         an answer the owner can pick, repeatable (two or more): LABEL, 'LABEL - what it does' or LABEL=reply|done|amend; a leading * marks the recommended one (reply)
+  -days int
+        days of queue latency, by first start (latency) (default 7)
   -file string
         file holding the reply text (reply)
   -note string

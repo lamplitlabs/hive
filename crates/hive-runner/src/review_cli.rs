@@ -1210,6 +1210,17 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
         .into());
     }
     let owner = by_owner(fs);
+    // The owner may arrive before review maintenance sees recovery's hold.
+    // Keep the normal verdict gate: only a real handoff opens it.
+    if owner
+        && let Some((pr, action)) = s
+            .conn()
+            .ok()
+            .and_then(|q| review::pr_state(&q, &slug, number))
+        && action == "review.changes"
+    {
+        review::reconcile_failed_fix(s, &project, &pr, &crate::commands::now_of(c));
+    }
     need_undecided(
         s,
         &slug,
@@ -1225,6 +1236,15 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
     let pr = known_pr(s, &slug, number, &view);
     let actor = crate::commands::actor_of(c);
     let now = crate::commands::now_of(c);
+    if owner && !review::repair_handoff_current(s, &slug, &pr, &view)? {
+        return Err(hive_cli::errorf(
+            2,
+            &format!("Pull request #{number} has moved on since the repair failed"),
+            "the head changed or a replacement now carries the repair",
+            &format!("hive review show {number} --project {slug}"),
+        )
+        .into());
+    }
     // The checks that are not met go into the note: it is the follow-up
     // job's brief.
     let (asked, checked) = proof_named(s, &slug, number, fs)?;
@@ -1695,6 +1715,138 @@ mod tests {
         );
         assert!(events(&s, "review.merged").is_empty());
         assert!(!calls(&log).iter().any(|c| c.starts_with("pr merge")));
+    }
+
+    #[test]
+    fn held_review_fix_hands_back_once_for_corrected_changes() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (project, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        let head = view_json(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)], "OPEN");
+        std::fs::write(&view, &head).unwrap();
+        let changes = |note| invoke(&s, "review", "proj", &["changes", "7", "--note", note]);
+        assert_eq!(changes("incomplete request").2, 0);
+        let id = job_by_source(&s, "pr-fix:proj:7")[0].str("id");
+        let why = "blocked: the only fix rewrites package-lock.json, which rule 3 forbids as Tier 2; no files changed, no commit";
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'failed', result = ?, finished_at = ? WHERE id = ?",
+            &[&why, &TEST_NOW, &id],
+        );
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "worker",
+            "job.failed",
+            &id,
+            json!({"result": why}),
+        );
+        assert_eq!(changes("before recovery").2, 2);
+        let lines = crate::recover::recover_failed_jobs(
+            &s,
+            project.clone(),
+            TEST_NOW.into(),
+            "daemon".into(),
+        );
+        assert!(lines.iter().any(|l| l.contains("held")), "{lines:?}");
+        let maintain = || review::tend_reviews(&s, std::slice::from_ref(&project), TEST_NOW);
+        std::fs::write(&view, head.replace("abc123", "def456")).unwrap();
+        maintain();
+        assert_eq!(changes("another head").2, 2);
+        assert!(events(&s, "review.owner").is_empty());
+        std::fs::write(&view, &head).unwrap();
+        maintain();
+        maintain();
+        let handoff = events(&s, "review.owner");
+        assert_eq!(handoff.len(), 1, "{handoff:?}");
+        assert_eq!(handoff[0]["failed_fix"], id);
+        let posts = crate::util::must_rows(
+            &s.conn().unwrap(),
+            "SELECT body FROM posts WHERE kind = 'question'",
+            &[],
+        );
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].str("body").contains("hive review changes 7"));
+        {
+            let _job = hive_testutil::setenv("HIVE_JOB", "job-review-7");
+            assert_eq!(changes("not the owner").2, 2);
+        }
+        std::fs::write(&view, head.replace("abc123", "def456")).unwrap();
+        assert_eq!(changes("an outdated retry").2, 2);
+        std::fs::write(&view, &head).unwrap();
+        assert_eq!(changes("keep the existing dependency").2, 0);
+        assert_eq!(changes("again").2, 2);
+        maintain();
+        assert_eq!(events(&s, "review.owner").len(), 1);
+        let jobs = job_by_source(&s, "pr-fix:proj:7");
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().any(|j| j.str("status") == "queued"
+            && j.str("brief").contains("keep the existing dependency")));
+    }
+
+    #[test]
+    fn held_review_fix_with_a_replacement_never_hands_back() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (project, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        std::fs::write(&view, view_json(7, "hive/worker/JOB-a", &[], "OPEN")).unwrap();
+        let changes = || {
+            invoke(
+                &s,
+                "review",
+                "proj",
+                &["changes", "7", "--note", "fix", "--by", "owner"],
+            )
+        };
+        let (pr, _) = review::pr_state(&s.conn().unwrap(), "proj", 7).unwrap();
+        let head = fetch_view(&s, &project, 7).unwrap();
+        let queue = |note| {
+            review::queue_follow_up(&s, &project, &pr, &head, note, "human")
+                .unwrap()
+                .str("id")
+        };
+        let id = queue("original");
+        // A legacy changes verdict has no head; the preceding land.pr identifies it.
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "human",
+            "review.changes",
+            "proj",
+            json!({"number": 7, "project": "proj", "url": pr.url, "follow_up": id, "note": "original"}),
+        );
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'failed', finished_at = ? WHERE id = ?",
+            &[&TEST_NOW, &id],
+        );
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            hive_board::JOB_RECOVER_ACTION,
+            &id,
+            json!({"root": id, "outcome": "held", "class": "structural", "why": "no permission"}),
+        );
+        let other = queue("replacement");
+        assert_ne!(other, id);
+        for status in ["queued", "leased", "blocked", "done"] {
+            exec1(
+                &s,
+                "UPDATE jobs SET status = ?, created_at = ? WHERE id = ?",
+                &[&status, &TEST_NOW, &other],
+            );
+            review::tend_reviews(&s, std::slice::from_ref(&project), TEST_NOW);
+            assert_eq!(changes().2, 2, "{status}");
+            assert!(events(&s, "review.owner").is_empty());
+        }
+        assert_eq!(job_by_source(&s, "pr-fix:proj:7").len(), 2);
     }
 
     /// TASK-147: one verdict per push binds the reviewer only. After the

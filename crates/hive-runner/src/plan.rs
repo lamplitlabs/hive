@@ -1010,8 +1010,14 @@ pub(crate) fn plan_jobs_with_tally(
             } else {
                 " or already done. Product scope is off on this project, so an operating-layer card is in scope when its Hypothesis names the check, count or flake it moves."
             };
+            let proof_rule =
+                if !listing.cards.is_empty() && s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK) {
+                    crate::brief::BALLOT_PROOF
+                } else {
+                    ""
+                };
             let brief = format!(
-                "{} on this project's board have waited more than {} without quorum deciding, and nothing else is queued. Read each listed card in full (its body is in the Ballot section; check the path or post it names in the clone when it names one) and cast one `VOTE: <id> up|down <reason>` line per card in your report: up when the change is one measurable product defect, correctness, reliability or user-experience improvement, down when its Hypothesis names no check or user-visible behaviour that will move, or when it is a guess, a duplicate (vote on the older same File+Variable), owner-only{}{} Never vote on your own cards. A card leaves the ballot once quorum decides it. Change no files and make no commits; a ballot job lands nothing. Write `SUMMARY:` with how many votes you cast and the one pattern you saw across the cards.\n\nWaiting below quorum:\n{}",
+                "{} on this project's board have waited more than {} without quorum deciding, and nothing else is queued. Read each listed card in full (its body is in the Ballot section; check the path or post it names in the clone when it names one) and cast one `VOTE: <id> up|down <reason>` line per card in your report: up when the change is one measurable product defect, correctness, reliability or user-experience improvement, down when its Hypothesis names no check or user-visible behaviour that will move, or when it is a guess, a duplicate (vote on the older same File+Variable), owner-only{}{}{proof_rule} Never vote on your own cards. A card leaves the ballot once quorum decides it. Change no files and make no commits; a ballot job lands nothing. Write `SUMMARY:` with how many votes you cast and the one pattern you saw across the cards.\n\nWaiting below quorum:\n{}",
                 waiting,
                 crate::util::format_minutes(wait),
                 scope_rule,
@@ -2835,6 +2841,8 @@ mod tests {
         assert!(brief.contains(SCOPE_OFF), "{brief}");
         assert!(!brief.contains(OPERATING_RULE), "{brief}");
         assert!(brief.contains("owner-only or already done."), "{brief}");
+        assert!(!brief.contains(crate::brief::BALLOT_PROOF));
+        set_setting(&s, hive_store::EVOLVE_REQUIRE_CHECK, "on");
 
         crate::util::exec1(
             &s.conn().expect("conn"),
@@ -2845,6 +2853,7 @@ mod tests {
         let brief = ballot_brief();
         assert!(brief.contains(HYPOTHESIS_RULE), "{brief}");
         assert!(brief.contains(OPERATING_RULE), "{brief}");
+        assert!(brief.contains(crate::brief::BALLOT_PROOF));
         assert!(!brief.contains(SCOPE_OFF), "{brief}");
     }
 
