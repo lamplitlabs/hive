@@ -375,7 +375,9 @@ impl Handler {
                 w,
                 404,
                 "That folder is not there".to_string(),
-                format!("no folder at {dir:?}: it was moved, removed or is on a disk that is not connected"),
+                format!(
+                    "no folder at {dir:?}: it was moved, removed or is on a disk that is not connected"
+                ),
                 "Check the path, or move the project to where it lives now.".to_string(),
             );
             return;
@@ -1127,9 +1129,17 @@ mod tests {
         let (code, body, raw) = call(&h, "POST", &format!("/api/v1/chat/{id}/folder"), json!({}));
         assert_eq!(code, 200, "{raw}");
         assert_eq!(body["path"], folder.display().to_string());
-        let (code, body, raw) = call(&h, "POST", &format!("/api/v1/chat/{id}/folder"), json!({"which": "artifacts"}));
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/folder"),
+            json!({"which": "artifacts"}),
+        );
         assert_eq!(code, 200, "{raw}");
-        assert!(body["path"].as_str().unwrap().ends_with("artifacts"), "{raw}");
+        assert!(
+            body["path"].as_str().unwrap().ends_with("artifacts"),
+            "{raw}"
+        );
         opened.lock().unwrap().truncate(4);
         {
             let opened = opened.lock().unwrap();

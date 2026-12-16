@@ -63,7 +63,13 @@ impl Handler {
                     Ok(Some(p)) => self.open_folder(w, r, &p.path),
                     Ok(None) => crate::addition_failure(
                         w,
-                        hive_cli::errorf(2, &format!("No project {}", parts[1]), "only a registered project has a checkout", "hive projects").to_string(),
+                        hive_cli::errorf(
+                            2,
+                            &format!("No project {}", parts[1]),
+                            "only a registered project has a checkout",
+                            "hive projects",
+                        )
+                        .to_string(),
                     ),
                     Err(err) => crate::addition_failure(w, err.to_string()),
                 }
