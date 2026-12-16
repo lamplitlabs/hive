@@ -339,6 +339,14 @@ pub fn always_pattern(kind: &str, subject: &str) -> String {
                 format!("fetch({})", escape_glob(subject))
             }
         }
+        // A web site the session's browser may open: the host.
+        "browser" => {
+            if subject.is_empty() {
+                "browser".to_string()
+            } else {
+                format!("browser({})", escape_glob(subject))
+            }
+        }
         _ => kind.to_string(),
     }
 }
@@ -513,6 +521,8 @@ mod tests {
         assert_eq!(always_pattern("bash", ""), "bash");
         assert_eq!(always_pattern("edit", "src/x.rs"), "edit");
         assert_eq!(always_pattern("fetch", "docs.rs"), "fetch(docs.rs)");
+        assert_eq!(always_pattern("browser", "docs.rs"), "browser(docs.rs)");
+        assert_eq!(always_pattern("browser", ""), "browser");
         assert_eq!(
             always_pattern("mcp__github__create_issue", "{}"),
             "mcp__github__create_issue"

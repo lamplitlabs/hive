@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 // cap one run, and - folded away - the system prompt, the tool switches and
 // the transcript sizes. These controls save as soon as they change.
 
-export const HARNESS_SETTING_KEYS = ["provider", "harness.max_steps", "harness.task_max_steps", "harness.step_timeout", "harness.output_limit", "harness.max_cost", "harness.keep_observations", "harness.context_window", "harness.compact_at", "harness.trim_keep_recent", "harness.trim_over", "harness.reasoning", "harness.system_prompt", "harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.memory", "work.learn", "harness.tasks", "harness.teach", "harness.web_search", "harness.fetch_allow", "harness.allow_tools", "harness.deny_tools", "worker_model", "light_model", "measure_model", "ask.model", "worker_reasoning", "light_reasoning", "measure_reasoning"];
+export const HARNESS_SETTING_KEYS = ["provider", "harness.max_steps", "harness.task_max_steps", "harness.step_timeout", "harness.output_limit", "harness.max_cost", "harness.keep_observations", "harness.context_window", "harness.compact_at", "harness.trim_keep_recent", "harness.trim_over", "harness.reasoning", "harness.system_prompt", "harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.memory", "work.learn", "harness.tasks", "harness.teach", "harness.browser", "harness.browser_path", "harness.web_search", "harness.fetch_allow", "harness.allow_tools", "harness.deny_tools", "worker_model", "light_model", "measure_model", "ask.model", "worker_reasoning", "light_reasoning", "measure_reasoning"];
 const SAME_MODEL = "__same__";
 
 // How the chosen provider signs in: who stands behind its device code
@@ -654,6 +654,8 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
   // Settings page reads that anyway.
   const catalogue = useApi<SettingsPayload>("settings", { refresh: 30000 });
   const toggles = settingsNamed(HARNESS_TOGGLES, rows, catalogue.data?.settings);
+  // The browser's program: from the card's own list, else from the whole catalogue, like the switches.
+  const browserPath = settingsNamed(["harness.browser_path"], rows, catalogue.data?.settings)[0];
   const fetchAllow = setting(rows, "harness.fetch_allow");
   const webSearch = setting(rows, "harness.web_search");
   const allowTools = setting(rows, "harness.allow_tools");
@@ -739,6 +741,7 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
                   ))}
                 </div>
               ) : null}
+              {browserPath ? <TextInput s={browserPath} placeholder="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" /> : null}
               {fetchAllow ? <TextInput s={fetchAllow} placeholder="docs.rs, *.rust-lang.org" /> : null}
               {webSearch ? <ChoiceSelect s={webSearch} labels={WEB_SEARCH_LABELS} /> : null}
               {denyTools ? <TextInput s={denyTools} placeholder="bash(rm -rf *), read(.env*), write(*.lock)" /> : null}

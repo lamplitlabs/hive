@@ -1287,6 +1287,7 @@ impl Sink for ChatSink {
             | StepKind::Task
             | StepKind::Search
             | StepKind::Computer
+            | StepKind::Browser
             | StepKind::Hook => {
                 format!("{indent}{}: {}", step.kind, one_line(&step.command, 160))
             }

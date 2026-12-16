@@ -1067,6 +1067,8 @@ impl Handler {
                 "harness.memory",
                 "harness.tasks",
                 "harness.web_search",
+                "harness.browser",
+                "harness.browser_path",
                 "harness.fetch_allow",
                 "harness.allow_tools",
                 "harness.deny_tools",

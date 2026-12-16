@@ -4,6 +4,7 @@ use crate::background::{
     PROCESS_WAIT_DEFAULT, ProcView, Process, ProcessAction, Procs, dropped_marker, fmt_dur,
     process_tool,
 };
+use crate::browser::{BROWSER_FAILED_EXIT, BROWSER_TOOL, BrowserAction, browser_tool};
 use crate::compact::{
     COMPACT_KEEP_RECENT, COMPACT_MARKER, COMPACT_MIN_GAP_CALLS, DEFAULT_COMPACT_AT,
     apply_compaction, compaction_cut, estimate_request_bytes, over_request_budget,
@@ -463,6 +464,10 @@ pub enum StepKind {
     /// owner's screen, or its refusal. It carries its own result; no
     /// observation step follows it.
     Computer,
+    /// A `browser` tool call: a page opened, read, clicked or typed into
+    /// in the session's browser, a picture of it, or its refusal. Like
+    /// `Computer` it carries its own result.
+    Browser,
     Observation,
     Note,
     FormatRetry,
@@ -522,6 +527,7 @@ impl std::fmt::Display for StepKind {
             Self::Task => "task",
             Self::Search => "search",
             Self::Computer => "computer",
+            Self::Browser => "browser",
             Self::Observation => "observation",
             Self::Note => "note",
             Self::FormatRetry => "format_retry",
@@ -863,6 +869,9 @@ pub struct Agent {
     /// Whether the `terminal` and `owner_step` tools are offered: the
     /// [`Ui`] has a shared terminal the owner can type into (the hub's).
     together_tools: bool,
+    /// Whether the `browser` tool is offered: the [`Ui`] has a browser the
+    /// owner watches ([`Ui::browser_open`]).
+    browser_tool: bool,
     /// The plan as the agent last wrote it, so the owner's step can be
     /// ticked for them when they say it is done.
     last_plan: Vec<PlanItem>,
@@ -1001,6 +1010,26 @@ pub trait Ui: Send {
     /// asking (a step of the owner's that needs no terminal opens none).
     fn open_shell(&mut self) -> Option<Arc<crate::shell::Shell>> {
         None
+    }
+    /// The session's browser, started when none runs (`browser` tool,
+    /// action open). `Err` says why there is none: a Ui without one, no
+    /// browser program on this machine, the setting switched off.
+    fn browser_open(&mut self) -> std::result::Result<Arc<hive_browser::Browser>, String> {
+        Err("there is no browser here".to_string())
+    }
+    /// The session's browser when one runs; none is started for the asking.
+    fn browser_running(&mut self) -> Option<Arc<hive_browser::Browser>> {
+        None
+    }
+    /// Ends the session's browser; true when one ran.
+    fn browser_close(&mut self) -> bool {
+        false
+    }
+    /// Whether the web site `host` opens in the session's browser without
+    /// asking: the owner allowed it earlier in the session, or named it
+    /// for the fetch tool.
+    fn browser_allows(&mut self, _host: &str) -> bool {
+        false
     }
     /// The model hands the owner a step and waits (`owner_step` tool):
     /// until they say it is done or that they cannot, or, with
@@ -1722,6 +1751,7 @@ pub fn new_shared(
         chat_tool: false,
         access_tool: false,
         together_tools: false,
+        browser_tool: false,
         last_plan: Vec::new(),
         terminal_read: 0,
         terminal_typed: String::new(),
@@ -2024,6 +2054,12 @@ impl Agent {
         self.together_tools = on;
     }
 
+    /// Offers the `browser` tool: the [`Ui`] has a browser of the
+    /// session's own that the owner watches ([`crate::browser`]).
+    pub fn offer_browser(&mut self, on: bool) {
+        self.browser_tool = on;
+    }
+
     /// Sends the text of each reply to `f` as it streams in from a
     /// provider that streams; the Assistant step still carries it whole.
     /// When the stream breaks part way the reply is asked for again (up
@@ -2208,6 +2244,12 @@ impl Agent {
         out
     }
 
+    /// Also in a read-only run: looking at a page changes nothing in the
+    /// working folder. In a lockdown it opens pages on this machine only.
+    fn offers_browser(&self) -> bool {
+        self.browser_tool && self.offers_question()
+    }
+
     fn offers_subagents(&self) -> bool {
         self.cfg.subagents && self.cfg.depth == 0 && self.cfg.max_subagents != Some(0)
     }
@@ -2302,6 +2344,9 @@ impl Agent {
             out.push(terminal_tool());
             out.push(owner_step_tool());
         }
+        if self.offers_browser() {
+            out.push(browser_tool());
+        }
         if !self.locked_down() {
             out.extend(self.mcp.advertised());
         }
@@ -2361,6 +2406,9 @@ impl Agent {
         if self.offers_together() {
             out.push(TERMINAL_TOOL.to_string());
             out.push(OWNER_STEP_TOOL.to_string());
+        }
+        if self.offers_browser() {
+            out.push(BROWSER_TOOL.to_string());
         }
         if self.locked_down() {
             // No MCP in a lockdown: the servers are processes and sockets
@@ -3941,6 +3989,9 @@ impl Agent {
             OWNER_STEP_TOOL if self.offers_together() => {
                 self.run_owner_step_tool(cancel, &call.arguments)
             }
+            BROWSER_TOOL if self.offers_browser() => {
+                self.run_browser_tool(cancel, &call.arguments)
+            }
             MCP_SEARCH_TOOL if self.mcp.deferred() => {
                 let query = serde_json::from_str::<Value>(&call.arguments)
                     .ok()
@@ -4929,6 +4980,159 @@ impl Agent {
             output: why.told,
             exit_code: why.exit_code,
             duration: since.elapsed(),
+            ..Observation::default()
+        };
+        ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
+    /// One `browser` call: a page of the session's browser opened, read or
+    /// acted on. A web site (anything not on this machine) is the owner's
+    /// to allow, once per site; everything else runs as asked. The call is
+    /// one step that carries its own result.
+    fn run_browser_tool(&mut self, cancel: &CancelToken, arguments: &str) -> ToolOutcome {
+        let action = match BrowserAction::parse(arguments) {
+            Ok(a) => a,
+            Err(e) => return self.tool_error(format!("{BROWSER_TOOL}: {e}")),
+        };
+        let mut shown = action.shown();
+        let title = parse_title(arguments);
+        self.result.steps += 1;
+        let start = Instant::now();
+        let Some(ui) = self.ui.clone() else {
+            return self.browser_done(
+                &shown,
+                &title,
+                start,
+                Err("there is no browser here".to_string()),
+            );
+        };
+        if action == BrowserAction::Close {
+            let ran = ui.lock().unwrap_or_else(|e| e.into_inner()).browser_close();
+            let text = if ran {
+                "The browser is closed. What it was signed in to is kept for this session."
+            } else {
+                "No browser was open."
+            };
+            return self.browser_done(
+                &shown,
+                &title,
+                start,
+                Ok(crate::browser::Done {
+                    text: text.to_string(),
+                    ..Default::default()
+                }),
+            );
+        }
+        // Where an `open` goes is settled before a browser starts for it.
+        let mut allow: Option<String> = None;
+        if let BrowserAction::Open { url } = &action {
+            let site = match crate::browser::destination(url) {
+                Ok((address, site)) => {
+                    // The line names the address the browser goes to
+                    // (`localhost:3000` is `http://localhost:3000/`): the
+                    // owner reads where it went, and the console opens its
+                    // Browser tab from it.
+                    shown = format!("open {address}");
+                    site
+                }
+                Err(e) => return self.browser_done(&shown, &title, start, Err(e)),
+            };
+            if let Some(site) = site {
+                if self.locked_down() {
+                    let why = hive_browser::guard::Refusal::Lockdown(site).words();
+                    return self.browser_done(&shown, &title, start, Err(why));
+                }
+                let known = ui
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .browser_allows(&site);
+                if !known
+                    && let Some(declined) = self.approval(
+                        BROWSER_TOOL,
+                        &shown,
+                        "",
+                        &format!("opens the web site {site} in the session's browser"),
+                    )
+                {
+                    self.emit(Step {
+                        kind: StepKind::Browser,
+                        content: declined.output.clone(),
+                        command: shown.clone(),
+                        title: title.clone(),
+                        exit_code: Some(declined.exit_code),
+                        duration_ms: start.elapsed().as_millis() as i64,
+                        ..Step::default()
+                    });
+                    return ToolOutcome::clean(format_observation(
+                        &declined,
+                        self.cfg.output_limit,
+                    ));
+                }
+                allow = Some(site);
+            }
+        }
+        if cancel.is_cancelled() {
+            return self.browser_done(
+                &shown,
+                &title,
+                start,
+                Err("the turn was stopped before it ran".to_string()),
+            );
+        }
+        let browser = {
+            let mut ui = ui.lock().unwrap_or_else(|e| e.into_inner());
+            match &action {
+                // Only `open` starts a browser: there is nothing to read
+                // or click on before a page is open.
+                BrowserAction::Open { .. } => ui.browser_open(),
+                _ => ui.browser_running().ok_or_else(|| {
+                    "no page is open in this session's browser: open one first (action open, with url)".to_string()
+                }),
+            }
+        };
+        let browser = match browser {
+            Ok(b) => b,
+            Err(e) => return self.browser_done(&shown, &title, start, Err(e)),
+        };
+        if let Some(site) = allow {
+            browser.allow_host(&site);
+        }
+        let artifacts = artifacts_root(&self.cfg.env);
+        let stop = cancel.clone();
+        let done = crate::browser::perform(&action, &browser, artifacts.as_deref(), &move || {
+            stop.is_cancelled()
+        });
+        self.browser_done(&shown, &title, start, done)
+    }
+
+    /// The step of a `browser` call and what the model reads back; a
+    /// picture goes to the model after the reply's results.
+    fn browser_done(
+        &mut self,
+        shown: &str,
+        title: &str,
+        start: Instant,
+        done: std::result::Result<crate::browser::Done, String>,
+    ) -> ToolOutcome {
+        let (text, exit_code, image, picture) = match done {
+            Ok(done) => (done.text, 0, done.image, done.picture),
+            Err(why) => (why, BROWSER_FAILED_EXIT, String::new(), None),
+        };
+        self.emit(Step {
+            kind: StepKind::Browser,
+            content: stored_observation(&text, self.cfg.output_limit),
+            command: shown.to_string(),
+            title: title.to_string(),
+            exit_code: Some(exit_code),
+            duration_ms: start.elapsed().as_millis() as i64,
+            image,
+            ..Step::default()
+        });
+        self.pending_pictures.extend(picture);
+        let obs = Observation {
+            output: text,
+            exit_code,
+            duration: start.elapsed(),
             ..Observation::default()
         };
         ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
@@ -8830,6 +9034,7 @@ fn subjects_of(tool: &str, arguments: &str, cwd: &str) -> Vec<String> {
                 .unwrap_or_default(),
         ],
         COMPUTER_TOOL => vec![computer_subject_of(arguments)],
+        BROWSER_TOOL => vec![crate::browser::subject_of(arguments)],
         name if name.starts_with(MCP_TOOL_PREFIX) => {
             vec![if args.is_object() {
                 compact_json(&args, 2000)
@@ -15514,9 +15719,41 @@ mod tests {
         step_answers: Vec<Option<StepAnswer>>,
         steps_asked: Vec<OwnerStep>,
         owner_types: Option<String>,
+        /// The browser this Ui has (None: it has none). It counts as
+        /// running once a call asked for it to be opened.
+        browser: Option<Arc<hive_browser::Browser>>,
+        browser_opened: bool,
     }
 
     impl Ui for Arc<Mutex<ScriptUi>> {
+        fn browser_open(&mut self) -> std::result::Result<Arc<hive_browser::Browser>, String> {
+            let mut ui = self.lock().unwrap();
+            let browser = ui
+                .browser
+                .clone()
+                .ok_or_else(|| "this script has no browser".to_string())?;
+            ui.browser_opened = true;
+            Ok(browser)
+        }
+        fn browser_running(&mut self) -> Option<Arc<hive_browser::Browser>> {
+            let ui = self.lock().unwrap();
+            ui.browser
+                .clone()
+                .filter(|b| ui.browser_opened && b.is_open())
+        }
+        fn browser_allows(&mut self, host: &str) -> bool {
+            let ui = self.lock().unwrap();
+            ui.browser.as_ref().is_some_and(|b| b.host_allowed(host))
+        }
+        fn browser_close(&mut self) -> bool {
+            let mut ui = self.lock().unwrap();
+            let ran = ui.browser_opened && ui.browser.as_ref().is_some_and(|b| b.is_open());
+            if let Some(browser) = &ui.browser {
+                browser.close();
+            }
+            ui.browser_opened = false;
+            ran
+        }
         fn shell(&mut self) -> std::result::Result<Arc<crate::shell::Shell>, String> {
             self.lock()
                 .unwrap()
@@ -19700,6 +19937,482 @@ mod tests {
                     rows: None
                 },
             ]
+        );
+    }
+
+    /// The steps of kind `browser` a run left: the call as a line, what
+    /// came back, how it ended and the picture it saved.
+    fn browser_steps(steps: &Arc<Mutex<Vec<Step>>>) -> Vec<(String, String, Option<i32>, String)> {
+        steps
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.kind == StepKind::Browser)
+            .map(|s| {
+                (
+                    s.command.clone(),
+                    s.content.clone(),
+                    s.exit_code,
+                    s.image.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// The `browser` tool is offered where a session's Ui has a browser,
+    /// also to a read-only run (looking at a page changes no file); not to
+    /// a helper, a run with nobody at the other end, or a run whose rules
+    /// forbid it whole.
+    #[test]
+    fn the_browser_tool_is_offered_to_a_session_that_has_a_browser() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let offered = |h: &Agent| {
+            let named = h.tool_names().iter().any(|n| n == BROWSER_TOOL);
+            // What the model is offered and what the run answers to agree.
+            assert_eq!(h.tools().iter().any(|t| t.name == BROWSER_TOOL), named);
+            named
+        };
+        let p = || Arc::new(FakeProvider::new(vec![resp(msg("done"))]));
+        let ui = || Some(Arc::new(Mutex::new(ScriptUi::default())));
+        let steps = || Arc::new(Mutex::new(Vec::new()));
+
+        let mut h = chat_agent(dir.path(), p(), ui(), steps());
+        assert!(!offered(&h), "not until the session says it has a browser");
+        h.offer_browser(true);
+        assert!(offered(&h));
+        // A rule for one site leaves the tool; a rule against it whole takes it.
+        h.set_permissions(rules(&[(false, "browser(ads.example)")]));
+        assert!(offered(&h));
+        h.set_permissions(rules(&[(false, "browser")]));
+        assert!(!offered(&h), "{:?}", h.tool_names());
+
+        let mut read_only = chat_agent(dir.path(), p(), ui(), steps());
+        read_only.offer_browser(true);
+        read_only.cfg.read_only = true;
+        assert!(offered(&read_only), "reading a page changes no file");
+
+        let mut helper = chat_agent(dir.path(), p(), ui(), steps());
+        helper.offer_browser(true);
+        helper.cfg.depth = 1;
+        assert!(!offered(&helper));
+
+        let mut alone = chat_agent(dir.path(), p(), None, steps());
+        alone.offer_browser(true);
+        assert!(!offered(&alone));
+
+        // A call to a tool that is not offered is an unknown tool, not a way in.
+        let recorded = steps();
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[(
+                "b1",
+                BROWSER_TOOL,
+                json!({"action": "open", "url": "localhost:3000"}),
+            )])),
+            resp(msg("done")),
+        ]));
+        let mut h = chat_agent(dir.path(), p, ui(), recorded.clone());
+        let turn = h.turn(&CancelToken::new(), "go").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        assert!(browser_steps(&recorded).is_empty());
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(replies["b1"].contains("browser"), "{}", replies["b1"]);
+        assert!(
+            !replies["b1"].contains("<returncode>0"),
+            "{}",
+            replies["b1"]
+        );
+    }
+
+    /// What is settled before a browser starts: a call that says too
+    /// little, an address no page lives at, a web site the owner declines
+    /// or a rule forbids, a web site in a lockdown, and an action with no
+    /// page open. Each is one `browser` step that says what happened, and
+    /// none of them starts a browser.
+    #[test]
+    fn a_browser_call_is_refused_in_words_before_any_browser_starts() {
+        let _serial = crate::test_helpers::serial();
+        let dir = chat_dir();
+        let open =
+            |id: &'static str, url: &str| (id, BROWSER_TOOL, json!({"action": "open", "url": url}));
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[
+                ("bad", BROWSER_TOOL, json!({"action": "click"})),
+                (
+                    "none",
+                    BROWSER_TOOL,
+                    json!({"action": "click", "ref": "e1", "description": "Press Buy"}),
+                ),
+                (
+                    "js",
+                    BROWSER_TOOL,
+                    json!({"action": "open", "url": "javascript:alert(1)"}),
+                ),
+                open("site", "https://shop.example/cart"),
+                open("ads", "ads.example"),
+                open("here", "localhost:3000"),
+                ("end", BROWSER_TOOL, json!({"action": "close"})),
+            ])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            approvals: vec![false],
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p, Some(ui.clone()), steps.clone());
+        h.offer_browser(true);
+        h.set_permissions(rules(&[(false, "browser(ads.example)")]));
+        let turn = h.turn(&CancelToken::new(), "go").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        assert!(
+            replies["bad"].contains("browser: click needs ref: the name of an element from the page's outline, such as e12"),
+            "{}",
+            replies["bad"]
+        );
+        // The owner was asked about the one web site, in words that name it.
+        let seen = ui.lock().unwrap().seen.clone();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].tool, BROWSER_TOOL);
+        assert_eq!(seen[0].summary, "open https://shop.example/cart");
+        assert_eq!(
+            seen[0].reason,
+            "opens the web site shop.example in the session's browser"
+        );
+        assert_eq!(seen[0].always, "browser(shop.example)");
+        assert!(
+            !ui.lock().unwrap().browser_opened,
+            "no browser was asked for a refused call"
+        );
+        let recorded = browser_steps(&steps);
+        let lines: Vec<(&str, Option<i32>)> =
+            recorded.iter().map(|s| (s.0.as_str(), s.2)).collect();
+        assert_eq!(
+            lines,
+            [
+                ("click e1", Some(1)),
+                ("open javascript:alert(1)", Some(1)),
+                ("open https://shop.example/cart", Some(126)),
+                // The rule refused `ads.example` at the gate: no step of the tool's own.
+                ("open http://localhost:3000/", Some(1)),
+                ("close", Some(0)),
+            ]
+        );
+        assert_eq!(
+            recorded[0].1,
+            "no page is open in this session's browser: open one first (action open, with url)"
+        );
+        assert_eq!(
+            steps
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|s| s.kind == StepKind::Browser)
+                .unwrap()
+                .title,
+            "Press Buy"
+        );
+        assert!(
+            recorded[1]
+                .1
+                .contains("a javascript: address is not a page the browser opens"),
+            "{}",
+            recorded[1].1
+        );
+        assert!(
+            recorded[2]
+                .1
+                .contains("browser: declined by the user: not that"),
+            "{}",
+            recorded[2].1
+        );
+        assert_eq!(recorded[3].1, "this script has no browser");
+        assert_eq!(recorded[4].1, "No browser was open.");
+        assert!(
+            replies["none"].starts_with("<returncode>1</returncode>"),
+            "{}",
+            replies["none"]
+        );
+        assert!(
+            replies["site"].starts_with("<returncode>126</returncode>"),
+            "{}",
+            replies["site"]
+        );
+        assert!(
+            replies["ads"].contains("refused by permission rule `deny browser(ads.example)`"),
+            "{}",
+            replies["ads"]
+        );
+        assert!(
+            replies["end"].contains("No browser was open."),
+            "{}",
+            replies["end"]
+        );
+
+        // In a lockdown a web site is refused without asking anybody.
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[open("site", "https://shop.example/cart")])),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi::default()));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p, Some(ui.clone()), steps.clone());
+        h.offer_browser(true);
+        h.cfg.lockdown = Some(crate::lockdown::Lockdown::new(dir.path(), "", ""));
+        h.turn(&CancelToken::new(), "go").unwrap();
+        assert!(ui.lock().unwrap().seen.is_empty());
+        assert_eq!(
+            browser_steps(&steps),
+            [(
+                "open https://shop.example/cart".to_string(),
+                "shop.example is not on this machine, and this session is in lockdown: its browser opens pages on this machine only".to_string(),
+                Some(1),
+                String::new()
+            )]
+        );
+    }
+
+    /// The agent opens a page of this machine in the session's browser,
+    /// reads it, types and clicks by the names the outline gave, and takes
+    /// a picture: each call is one `browser` step with what came back, the
+    /// picture lands in the session's artifacts under the name asked for
+    /// and reaches the model. A web site waits for the owner's yes, which
+    /// then holds for that site. Skipped where no browser a test may
+    /// start is installed.
+    #[test]
+    fn the_agent_opens_reads_and_uses_a_page_and_takes_its_picture() {
+        let _serial = crate::test_helpers::serial();
+        let found = match hive_browser::chrome::find_for_tests() {
+            Ok(found) => found,
+            Err(why) => {
+                eprintln!("skipped: {why}");
+                return;
+            }
+        };
+        let dir = chat_dir();
+        let art = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let browser = Arc::new(
+            hive_browser::Browser::start(&hive_browser::Config {
+                found,
+                profile: scratch.path().join("profile"),
+                downloads: scratch.path().join("downloads"),
+                width: 900,
+                height: 600,
+                fit: true,
+                policy: hive_browser::guard::Policy {
+                    ask_sites: true,
+                    ..Default::default()
+                },
+                version: 0,
+            })
+            .expect("the browser starts"),
+        );
+        let server = hive_testutil::httptest::Server::new(|_| {
+            hive_testutil::httptest::Response::new(200)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(
+                    "<!doctype html><title>Shop</title><h1 id=h>Shop</h1>\
+                     <label>Email <input id=e type=email></label>\
+                     <button onclick=\"document.getElementById('h').textContent='Bought for '+document.getElementById('e').value\">Buy</button>"
+                        .as_bytes()
+                        .to_vec(),
+                )
+        });
+        let home = format!("{}/", server.url());
+        let one = |id: &'static str, args: Value| resp(calls(&[(id, BROWSER_TOOL, args)]));
+        let p = Arc::new(FakeProvider::new(vec![
+            one(
+                "o1",
+                json!({"action": "open", "url": server.url(), "description": "Open the shop"}),
+            ),
+            one(
+                "t1",
+                json!({"action": "type", "ref": "e1", "text": "ada@example.com"}),
+            ),
+            one("c1", json!({"action": "click", "ref": "e2"})),
+            one("r1", json!({"action": "read", "find": "Bought"})),
+            one("s1", json!({"action": "screenshot", "name": "after-shop"})),
+            one(
+                "s2",
+                json!({"action": "screenshot", "name": "../outside.png"}),
+            ),
+            one(
+                "w1",
+                json!({"action": "open", "url": "https://nowhere.invalid/a"}),
+            ),
+            one(
+                "w2",
+                json!({"action": "open", "url": "www.nowhere.invalid/b"}),
+            ),
+            one("x1", json!({"action": "close"})),
+            one("r2", json!({"action": "read"})),
+            resp(msg("done")),
+        ]));
+        let ui = Arc::new(Mutex::new(ScriptUi {
+            decisions: vec![Approval::Always],
+            browser: Some(browser.clone()),
+            ..ScriptUi::default()
+        }));
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut h = chat_agent(dir.path(), p.clone(), Some(ui.clone()), steps.clone());
+        h.offer_browser(true);
+        h.cfg
+            .env
+            .push(format!("HIVE_ARTIFACTS={}", art.path().display()));
+        let turn = h.turn(&CancelToken::new(), "look at the shop").unwrap();
+        assert!(matches!(&turn, Turn::Reply(t) if t == "done"), "{turn:?}");
+
+        let replies: BTreeMap<String, String> = tool_replies(&h).into_iter().collect();
+        let recorded = browser_steps(&steps);
+        // How the two opens of a web site end is the network's to say (the
+        // name is one that never resolves, but a resolver may lie): only
+        // that they ran is checked.
+        let lines: Vec<(&str, Option<i32>, &str)> = recorded
+            .iter()
+            .map(|s| {
+                let code = if s.0.contains("nowhere.invalid") {
+                    Some(1)
+                } else {
+                    s.2
+                };
+                (s.0.as_str(), code, s.3.as_str())
+            })
+            .collect();
+        let opened = format!("open {home}");
+        assert_eq!(
+            lines,
+            [
+                (opened.as_str(), Some(0), ""),
+                ("type e1 \"ada@example.com\"", Some(0), ""),
+                ("click e2", Some(0), ""),
+                ("read find \"Bought\"", Some(0), ""),
+                ("screenshot after-shop", Some(0), "after-shop.png"),
+                ("screenshot ../outside.png", Some(1), ""),
+                ("open https://nowhere.invalid/a", Some(1), ""),
+                ("open https://www.nowhere.invalid/b", Some(1), ""),
+                ("close", Some(0), ""),
+                ("read", Some(1), ""),
+            ],
+            "{recorded:#?}"
+        );
+        // The page as an outline, with a name on what can be acted on.
+        assert_eq!(
+            recorded[0].1,
+            format!(
+                "Page: Shop\nAddress: {home}\nSize: 900x600\n\n- heading \"Shop\" [level=1]\n- text: Email\n- textbox \"Email\" [e1]\n- button \"Buy\" [e2]"
+            )
+        );
+        assert_eq!(
+            replies["o1"],
+            format!(
+                "<returncode>0</returncode>\n<output>\n{}\n</output>",
+                recorded[0].1
+            )
+        );
+        assert_eq!(
+            steps
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|s| s.kind == StepKind::Browser)
+                .unwrap()
+                .title,
+            "Open the shop"
+        );
+        // The click answers with what it changed, so no read is needed.
+        assert!(
+            recorded[2].1.contains(
+                "- heading \"Shop\" [level=1]\n+ heading \"Bought for ada@example.com\" [level=1]"
+            ),
+            "{}",
+            recorded[2].1
+        );
+        assert!(
+            recorded[3]
+                .1
+                .contains("heading \"Bought for ada@example.com\""),
+            "{}",
+            recorded[3].1
+        );
+        // The picture: in the artifacts under the name asked for, and on
+        // its way to the model after the result of the call that took it.
+        let saved = art.path().join("after-shop.png");
+        let png = fs::read(&saved).expect("the picture is saved");
+        assert_eq!(picture::inspect(&png).unwrap(), ("image/png", (900, 600)));
+        assert_eq!(
+            recorded[4].1,
+            format!(
+                "Saved after-shop.png (900x600) in the session's artifacts, at {}: a message after these results shows it to you, or says why not",
+                saved.display()
+            )
+        );
+        let reqs = p.requests();
+        let shown: Vec<&Message> = reqs[5]
+            .messages
+            .iter()
+            .filter(|m| !m.images.is_empty())
+            .collect();
+        assert_eq!(
+            shown.len(),
+            1,
+            "the request after the screenshot carries it"
+        );
+        assert!(
+            shown[0]
+                .content
+                .starts_with("[picture] after-shop.png, 900x600 pixels, "),
+            "{}",
+            shown[0].content
+        );
+        assert_eq!(shown[0].images[0].media_type, "image/png");
+        assert!(reqs[4].messages.iter().all(|m| m.images.is_empty()));
+        // A name that would leave the artifacts folder takes no picture.
+        assert!(
+            recorded[5]
+                .1
+                .contains("\"../outside.png\" is not a file name"),
+            "{}",
+            recorded[5].1
+        );
+        assert!(!art.path().parent().unwrap().join("outside.png").exists());
+        // The web site: asked once, and the owner's "always" holds for the
+        // site's other names for the rest of the session.
+        let seen = ui.lock().unwrap().seen.clone();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].summary, "open https://nowhere.invalid/a");
+        assert_eq!(seen[0].always, "browser(nowhere.invalid)");
+        assert!(
+            browser.host_allowed("nowhere.invalid") && browser.host_allowed("www.nowhere.invalid")
+        );
+        assert!(!browser.host_allowed("elsewhere.invalid"));
+        assert!(
+            steps.lock().unwrap().iter().any(|s| s.kind == StepKind::Note
+                && s.content == "permission: allow browser(nowhere.invalid) for the rest of the session"),
+        );
+        // Where there is no such site that is said as what happened.
+        if recorded[6].2 == Some(1) {
+            assert!(
+                recorded[6]
+                    .1
+                    .starts_with("https://nowhere.invalid/a did not open: "),
+                "{}",
+                recorded[6].1
+            );
+        }
+        // Closed by the agent; after that there is no page to read.
+        assert_eq!(
+            recorded[8].1,
+            "The browser is closed. What it was signed in to is kept for this session."
+        );
+        assert!(!browser.is_open());
+        assert!(
+            recorded[9]
+                .1
+                .starts_with("no page is open in this session's browser"),
+            "{}",
+            recorded[9].1
         );
     }
 }

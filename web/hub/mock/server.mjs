@@ -24,6 +24,7 @@ import { createAutomationsMock } from "./automations.mjs";
 import { createTrackersMock } from "./trackers.mjs";
 import { REMOTE_REFUSAL, checkAllow, createComputerMock, remotePending } from "./computer.mjs";
 import { createTerminalMock, planAfterStep, stepWords } from "./terminal.mjs";
+import { createBrowserMock } from "./browser.mjs";
 import { ACCESS_FILE_LIMIT, accessDecided, answerAccess, keptName, remoteAccess } from "./access.mjs";
 import { funnelOf } from "./funnel.mjs";
 import { archivePage, archiveView } from "./evolution.mjs";
@@ -129,6 +130,17 @@ const state = {
     remote: process.env.MOCK_COMPUTER === "remote",
     ended: (id) => void programEnded(id),
     pace: Number(process.env.MOCK_AGENT_TYPES_MS ?? 500),
+  }),
+  // The shared browser of each session (mock/browser.mjs): a small fake
+  // page the Browser tab shows live and the owner clicks and types in.
+  // MOCK_BROWSER=off serves a machine with no browser to run (the tab then
+  // frames the page as it always did); MOCK_COMPUTER=remote the team's
+  // address. MOCK_AGENT_BROWSES_MS paces what the agent does on the page by
+  // itself in the session that has one open from the start (0: nothing).
+  browser: createBrowserMock({
+    remote: process.env.MOCK_COMPUTER === "remote",
+    off: process.env.MOCK_BROWSER === "off",
+    pace: Number(process.env.MOCK_AGENT_BROWSES_MS ?? 160),
   }),
   // Conversations started from the console in this mock run (POST chat), by
   // id, each held as the whole GET chat/<id> answer; listed ahead of the
@@ -1785,6 +1797,23 @@ async function handle(req, res) {
     return;
   }
 
+  // The shared browser of a session (mock/browser.mjs): what there is to
+  // have, and the one long-poll that brings its state and its picture.
+  if (req.method === "GET" && segs[0] === "chat" && segs[2] === "browser" && (segs.length === 3 || (segs.length === 4 && segs[3] === "poll"))) {
+    if ((await chatKnown(segs[1])) === null) return send(res, 404, { error: "No such session", hint: "Pick a session from the list." });
+    if (segs.length === 3) {
+      const r = state.browser.get(segs[1]);
+      return send(res, r.status, r.body);
+    }
+    const num = (name, fallback) => (q.has(name) && Number.isFinite(Number(q.get(name))) ? Number(q.get(name)) : fallback);
+    const wait = state.browser.poll(segs[1], { version: num("version", 0), seq: num("seq", 0), wait: num("wait", 20) });
+    // The console hung up (the tab was hidden): nothing waits on its behalf.
+    req.on("close", () => wait.cancel());
+    const r = await wait.done;
+    if (res.writableEnded || res.destroyed) return;
+    return send(res, r.status, r.body);
+  }
+
   if (segs[0] === "voice") return voiceRoute(req, res, segs, q);
 
   // Issue trackers (mock/trackers.mjs): the list, the kinds' options, one
@@ -2225,6 +2254,18 @@ async function handle(req, res) {
         return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a session from the list.");
       const r = state.terminal[segs[3]](segs[1], body);
       return r.body.error ? fail(res, r.status, r.body.error, r.body.why, r.body.fix) : send(res, r.status, r.body);
+    }
+    // The shared browser (mock/browser.mjs): open starts it, input passes
+    // the owner's mouse and keys to the page, the rest steer it.
+    if (segs[0] === "chat" && segs.length === 4 && segs[2] === "browser" && ["open", "nav", "input", "select", "resize", "dialog", "tab", "probe", "pick", "close"].includes(segs[3])) {
+      // Like the hub, a write to the browser wants the intent header.
+      if (req.headers["x-hive-browser"] !== "yes") return send(res, 403, { error: "missing X-Hive-Browser: yes", hint: "Use the Browser tab of the session." });
+      if ((await chatKnown(segs[1])) === null) return send(res, 404, { error: "No such session", hint: "Pick a session from the list." });
+      // The console's own address is never opened: where this request came
+      // from (next dev in front of the mock) and the mock itself.
+      const own = [req.headers.origin, req.headers.host ? "http://" + req.headers.host : ""].filter(Boolean);
+      const r = segs[3] === "open" ? state.browser.open(segs[1], body, own) : state.browser[segs[3]](segs[1], body);
+      return send(res, r.status, r.body);
     }
     // An approval card answered (crates/hive-hub/src/chat.rs): the body names
     // the card it was drawn from, { id, decision, reason? }, and an answer
@@ -5771,6 +5812,9 @@ function liveNow(id, live) {
   // without one keeps the shape it had (an older hub sends no such field).
   const shell = state.terminal.isOpen(id);
   if (shell !== Boolean(out.terminal)) out = { ...out, terminal: shell };
+  // The same for the session's browser.
+  const page = state.browser.isOpen(id);
+  if (page !== Boolean(out.browser)) out = { ...out, browser: page };
   if (REMOTE && out.pending) out = { ...out, pending: remoteAccess(remotePending(out.pending)) };
   return out;
 }

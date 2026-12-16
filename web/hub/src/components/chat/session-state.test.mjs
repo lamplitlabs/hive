@@ -391,3 +391,11 @@ test("the shared terminal has its own icon and folds with the tool calls around 
   const call = (kind) => ({ step: { kind, duration_ms: 0 }, result: null });
   assert.equal(isToolCall(call("terminal")), true);
 });
+
+test("the shared browser has the globe and folds with the tool calls around it", () => {
+  assert.equal(toolIcon("browser"), "Globe");
+  const call = (kind, ms = 0) => ({ step: { kind, duration_ms: ms }, result: null });
+  assert.equal(isToolCall(call("browser")), true);
+  const g = groupToolCalls([call("browser", 900), call("browser", 300), call("command", 100)]);
+  assert.deepEqual(g.map((x) => (x.kind === "many" ? [x.items.length, x.ms] : 1)), [[3, 1300]]);
+});

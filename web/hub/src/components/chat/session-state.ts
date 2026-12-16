@@ -367,6 +367,7 @@ const TOOL_KINDS = new Set([
   "hook",
   "computer",
   "terminal",
+  "browser",
 ]);
 
 export function isToolCall(it: ToolCallLike): boolean {

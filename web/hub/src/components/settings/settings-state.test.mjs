@@ -53,6 +53,8 @@ test("the Harness card's switches hold work.learn right after the memory switch"
   assert.equal(HARNESS_TOGGLES[at - 1], "harness.memory");
   assert.equal(new Set(HARNESS_TOGGLES).size, HARNESS_TOGGLES.length);
   assert.ok(HARNESS_TOGGLES.includes("harness.teach"));
+  // A session's shared browser is one of the tools an agent may use.
+  assert.ok(HARNESS_TOGGLES.includes("harness.browser"));
 });
 
 test("a switch shows from whichever list carries it, the card's own first", () => {
