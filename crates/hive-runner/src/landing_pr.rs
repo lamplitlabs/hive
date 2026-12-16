@@ -191,7 +191,9 @@ fn run_gh_env(
 ) -> Result<String, String> {
     let mut argv = vec!["gh".to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
-    if !repo.is_empty() {
+    // `gh api` takes no `--repo` (the path names the repository); `repo`
+    // still picks the account and the App token above.
+    if !repo.is_empty() && args.first() != Some(&"api") {
         argv.push("--repo".into());
         argv.push(repo.to_string());
     }
@@ -407,11 +409,27 @@ pub(crate) struct PrState {
     /// The names of the checks on the head that failed, were cancelled,
     /// timed out or want action, from `statusCheckRollup`.
     pub(crate) failing_checks: Vec<String>,
+    /// The same checks as [`PrState::failing_checks`], in the same order,
+    /// with how each ended and the page that shows it: what tells a check
+    /// GitHub cancelled for want of a runner from one the code failed.
+    pub(crate) failed: Vec<FailedCheck>,
     /// The names of the checks on the head still queued or running, from
     /// `statusCheckRollup`.
     pub(crate) pending_checks: Vec<String>,
     /// A draft pull request (`isDraft`): the forge refuses to merge it.
     pub(crate) is_draft: bool,
+}
+
+/// One check of a `statusCheckRollup` that did not pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FailedCheck {
+    pub(crate) name: String,
+    /// A check run's `conclusion` (`FAILURE`, `CANCELLED`, ...), else a
+    /// commit status's `state` (`ERROR`, `FAILURE`).
+    pub(crate) conclusion: String,
+    /// A check run's `detailsUrl` (the Actions job's page), else a commit
+    /// status's `targetUrl`; empty when the answer has neither.
+    pub(crate) url: String,
 }
 
 impl PrState {
@@ -431,6 +449,7 @@ pub(crate) fn pr_state(v: &serde_json::Value) -> PrState {
             .unwrap_or_default()
             .to_string()
     };
+    let failed = failing_checks(v.get("statusCheckRollup"));
     PrState {
         number: v.get("number").and_then(|n| n.as_i64()).unwrap_or(0),
         state: field("state"),
@@ -441,7 +460,8 @@ pub(crate) fn pr_state(v: &serde_json::Value) -> PrState {
         base: field("baseRefName"),
         mergeable: field("mergeable"),
         merge_state: field("mergeStateStatus"),
-        failing_checks: failing_checks(v.get("statusCheckRollup")),
+        failing_checks: failed.iter().map(|c| c.name.clone()).collect(),
+        failed,
         pending_checks: pending_checks(v.get("statusCheckRollup")),
         is_draft: v.get("isDraft").and_then(|d| d.as_bool()).unwrap_or(false),
     }
@@ -467,8 +487,9 @@ fn rollup_name(e: &serde_json::Value) -> String {
 
 /// The checks of a `statusCheckRollup` that did not pass: a check run
 /// (`name`, `conclusion`) or a commit status (`context`, `state`). A check
-/// still running, skipped or neutral is not failing.
-fn failing_checks(rollup: Option<&serde_json::Value>) -> Vec<String> {
+/// still running, skipped or neutral is not failing; a cancelled one is,
+/// whatever cancelled it.
+fn failing_checks(rollup: Option<&serde_json::Value>) -> Vec<FailedCheck> {
     let Some(list) = rollup.and_then(|r| r.as_array()) else {
         return Vec::new();
     };
@@ -479,8 +500,24 @@ fn failing_checks(rollup: Option<&serde_json::Value>) -> Vec<String> {
                 "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
             ) || matches!(rollup_text(e, "state").as_str(), "ERROR" | "FAILURE")
         })
-        .map(rollup_name)
-        .filter(|n| !n.is_empty())
+        .map(|e| {
+            let conclusion = rollup_text(e, "conclusion");
+            let url = rollup_text(e, "detailsUrl");
+            FailedCheck {
+                name: rollup_name(e),
+                conclusion: if conclusion.is_empty() {
+                    rollup_text(e, "state")
+                } else {
+                    conclusion
+                },
+                url: if url.is_empty() {
+                    rollup_text(e, "targetUrl")
+                } else {
+                    url
+                },
+            }
+        })
+        .filter(|c| !c.name.is_empty())
         .collect()
 }
 
@@ -552,6 +589,32 @@ pub(crate) fn view_pr(
         st.number = number;
     }
     Ok(st)
+}
+
+/// The annotations GitHub wrote on one check run
+/// (`repos/OWNER/REPO/check-runs/ID/annotations`), as the JSON array the
+/// API answers: where Actions says why it cancelled a job before any of
+/// its steps ran ("The job was not acquired by Runner of type hosted even
+/// after multiple attempts").
+pub(crate) fn check_run_annotations(
+    s: &hive_store::Store,
+    root: &str,
+    repo: &str,
+    check_run: u64,
+) -> Result<serde_json::Value, String> {
+    let segs: Vec<&str> = repo.split('/').collect();
+    let (host, owner_repo) = match segs.as_slice() {
+        [owner, name] => (None, format!("{owner}/{name}")),
+        [host, owner, name] => (Some(*host), format!("{owner}/{name}")),
+        _ => return Err("no repository to ask GitHub about".into()),
+    };
+    let path = format!("repos/{owner_repo}/check-runs/{check_run}/annotations");
+    let mut args = vec!["api", path.as_str()];
+    if let Some(host) = host {
+        args.extend(["--hostname", host]);
+    }
+    let out = gh(s, root, repo, &args, Duration::from_secs(30))?;
+    serde_json::from_str(out.trim()).map_err(|e| format!("gh api {path} answered oddly: {e}"))
 }
 
 fn gh_failure(what: &str, why: &str) -> String {

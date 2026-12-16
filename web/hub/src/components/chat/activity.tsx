@@ -33,6 +33,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { PlanList } from "@/components/chat/canvas";
+import { browserStep } from "@/components/chat/browser-words";
 import { computerStep } from "@/components/chat/computer-words";
 import { terminalExit, terminalStep } from "@/components/chat/shell-state";
 import {
@@ -90,6 +91,12 @@ function actionWords(s: HarnessStep): { words: string; detail: string } {
     case "computer": {
       const c = computerStep(s);
       return { words: c.label, detail: c.request };
+    }
+    // The session's shared browser: what the agent did on the page, then
+    // the action as it wrote it (`click e12`).
+    case "browser": {
+      const b = browserStep(s);
+      return { words: b.label, detail: b.request };
     }
     case "command":
       return {
@@ -342,9 +349,10 @@ function ActionRunRows({
             tailRunning &&
             i === groups.length - 1 &&
             ACTION_KINDS.has(g.step.kind) &&
-            // A computer step is written once the action is over and holds
-            // its own result: there is no observation to wait for.
+            // A computer or browser step is written once the action is over
+            // and holds its own result: there is no observation to wait for.
             g.step.kind !== "computer" &&
+            g.step.kind !== "browser" &&
             !g.result
           }
         />
@@ -479,14 +487,15 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
   // program typed there ended: a live shell does not tell.
   const exit = !result ? null : s.kind === "terminal" ? terminalExit(result.exit_code) : exitWords(result.exit_code);
   const outLines = result?.content ? result.content.split("\n") : [];
-  // A computer step (ADR-048) holds its request, its result and, for a
+  // A computer step (ADR-048) and a step in the session's shared browser
+  // hold their request, their result and, for a
   // screenshot, the picture's file name in the session's artifacts.
-  const computer = s.kind === "computer" ? computerStep(s) : null;
+  const own = s.kind === "computer" ? computerStep(s) : s.kind === "browser" ? browserStep(s) : null;
   const shot =
-    computer?.image && sessionId
-      ? chatArtifactHref(sessionId, computer.image)
+    own?.image && sessionId
+      ? chatArtifactHref(sessionId, own.image)
       : "";
-  const bad = !!exit?.bad || s.kind === "error" || !!computer?.bad;
+  const bad = !!exit?.bad || s.kind === "error" || !!own?.bad;
   const took = quiet ? "" : toolDuration(result?.duration_ms || s.duration_ms);
   const foldable = !quiet || (s.content || "").trim().length > words.length;
   const head = (
@@ -525,15 +534,15 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
         <span
           className="ml-auto flex shrink-0 items-center gap-1 text-xs text-status-failed"
           title={
-            computer
-              ? computer.result
+            own
+              ? own.result
               : result
                 ? exitWords(result.exit_code)?.text
                 : undefined
           }
         >
           <CircleAlertIcon className="size-3.5" aria-hidden />{" "}
-          {computer ? "Not done" : "Failed"}
+          {own ? "Not done" : "Failed"}
         </span>
       ) : took ? (
         <span className="ml-auto shrink-0 text-xs text-muted-foreground tnum">
@@ -568,19 +577,19 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
           {head}
         </summary>
         <div className="mt-1 mb-2 ml-6 grid min-w-0 gap-1.5">
-          {computer ? (
+          {own ? (
             <>
               <pre className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground/90 anywhere">
-                {computer.request}
+                {own.request}
               </pre>
-              {computer.result ? (
+              {own.result ? (
                 <pre
                   className={cn(
                     "max-h-72 min-w-0 overflow-auto rounded-lg border bg-background/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap anywhere",
-                    computer.bad ? "text-status-failed" : "text-foreground/80",
+                    own.bad ? "text-status-failed" : "text-foreground/80",
                   )}
                 >
-                  {computer.result}
+                  {own.result}
                 </pre>
               ) : null}
             </>
@@ -621,7 +630,7 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
           ) : null}
         </div>
       </details>
-      {shot && computer ? (
+      {shot && own ? (
         // What the agent saw stays in view without unfolding the row; a
         // click opens the full picture in a new tab, like an attachment.
         <a
@@ -629,13 +638,13 @@ function ActionRow({ item, running }: { item: ActionItem; running: boolean }) {
           target="_blank"
           rel="noreferrer"
           className="mt-1 mb-2 ml-6 block w-fit overflow-hidden rounded-lg border border-border transition-colors hover:border-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          title={"Open " + computer.image}
+          title={"Open " + own.image}
         >
           {/* plain img: the hub serves the file itself, no next/image loader involved */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={shot}
-            alt={"Screenshot " + computer.image}
+            alt={"Screenshot " + own.image}
             loading="lazy"
             className="h-28 w-auto max-w-56 object-cover"
           />
@@ -671,6 +680,10 @@ export function lastStepWords(s: HarnessStep): string {
       return "Asked a helper: " + (s.command || s.content);
     case "computer":
       return "Using the computer: " + (s.command || s.content);
+    case "browser": {
+      const b = browserStep(s);
+      return b.subject ? b.label + ": " + b.subject : b.label;
+    }
     case "terminal": {
       const t = terminalStep(s.command || s.content);
       return t.subject ? t.words + ": " + t.subject : t.words;

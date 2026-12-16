@@ -159,6 +159,12 @@ as a reviewer's *changes* does, and closing it on GitHub ends it when the
 landing poll records `land.pr-closed`. A reviewer that tries a second verdict
 after the hand-over is still refused.
 
+If a requested repair fails and recovery holds it with no replacement, the
+runner checks the open pull request and its head again. It hands the stopped
+repair back to the owner once, so the owner can request changes with a
+corrected note or close the pull request. A running repair, a replacement
+or a newer push is not a reason to start a duplicate.
+
 A review that cannot check the pull request out (`hive review checkout`
 fails: the head is not in the project's repository and the upstream refuses
 or cannot be reached) is not the owner's problem. Run inside its own review

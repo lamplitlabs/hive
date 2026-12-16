@@ -6965,6 +6965,112 @@ fn an_owner_wait_names_its_holds_until_the_job_is_leased() {
 /// branch a landing emptied read back from its run, the lead's
 /// `task.lead` event and the task's pull request with its review.
 #[test]
+fn task_cli_receipt_requires_task_merge_and_distinguishes_unchanged_base() {
+    let s = new_store();
+    let t = new(&s, "demo", "Change", "Proof:\n- Works", 0, "human").unwrap();
+    let show = || {
+        let (mut c, out) = ctx_for(&s, "", "", true);
+        run_cmd(&mut c, "task", &["show", &t.id]).unwrap();
+        let data: serde_json::Value = serde_json::from_str(&out.string()).unwrap();
+        data["receipt"].clone()
+    };
+    s.conn()
+        .unwrap()
+        .execute("UPDATE tasks SET status='done' WHERE id=?", [&t.id])
+        .unwrap();
+    let emit = |action: &str, detail| hive_bus::emit(&s, "r1", action, "demo", detail).unwrap();
+    emit(
+        "land.merged",
+        serde_json::json!({"number":8,"task":"TASK-999"}),
+    );
+    assert_eq!(show()["outcome"], "unknown");
+    emit(
+        "land.pr",
+        serde_json::json!({"number":7,"task":t.id,"url":"https://example.org/7"}),
+    );
+    emit(
+        "review.proof",
+        serde_json::json!({"number":7,"verdict":"merge","proof":[{"n":1,"text":"Works","state":"met"}]}),
+    );
+    let event = emit(
+        "land.merged",
+        serde_json::json!({"number":7,"task":t.id,"head_sha":"not-a-merge"}),
+    );
+    let receipt = show();
+    assert_eq!(receipt["outcome"], "delivered");
+    assert_eq!(receipt["reviewer"], "r1");
+    assert_eq!(receipt["proof"]["items"][0]["state"], "met");
+    assert_eq!(receipt["url"], "https://example.org/7");
+    assert!(receipt.get("sha").is_none());
+    emit(
+        "land.evidence",
+        serde_json::json!({"merged_seq":event.id,"sha":"abc"}),
+    );
+    assert_eq!(show()["sha"], "abc");
+    emit(
+        "land.merged",
+        serde_json::json!({"number":9,"task":t.id,"landed":"base unchanged","sha":"def"}),
+    );
+    let (mut c, out) = ctx_for(&s, "", "", false);
+    run_cmd(&mut c, "task", &["show", &t.id]).unwrap();
+    assert!(out.string().contains("Delivery: already present"));
+    assert!(out.string().contains("sha def"));
+    assert!(show().get("reviewer").is_none());
+}
+
+#[test]
+fn task_cli_receipt_names_the_blocker_and_distinguishes_running_work() {
+    let s = new_store();
+    let t = new(&s, "demo", "Steps", "", 0, "human").unwrap();
+    s.conn().unwrap().execute("INSERT INTO jobs(id,project,kind,title,source,created_at,status,result) VALUES ('j','demo','task','T',?,?,'blocked','needs input')", params![format!("task:{}:step",t.id),s.now()]).unwrap();
+    let show = || {
+        let (mut c, out) = ctx_for(&s, "", "", false);
+        run_cmd(&mut c, "task", &["show", &t.id]).unwrap();
+        out.string()
+    };
+    assert!(show().contains("Delivery: blocked · j is blocked: needs input"));
+    s.conn()
+        .unwrap()
+        .execute("UPDATE jobs SET status='leased' WHERE id='j'", [])
+        .unwrap();
+    assert!(show().contains("Delivery: running"));
+}
+
+#[test]
+fn task_cli_latency_counts_first_starts_once_and_uses_nearest_rank() {
+    let s = new_store();
+    let conn = s.conn().unwrap();
+    for n in 1..=10 {
+        conn.execute("INSERT INTO jobs(id, project, kind, title, created_at) VALUES (?, 'demo', 'task', 'T', '2026-09-06T20:00:00Z')", [format!("j{n}")]).unwrap();
+        conn.execute("INSERT INTO runs(id, job_id, agent, project, started_at, status) VALUES (?, ?, 'w', 'demo', ?, 'done')", [format!("r{n}"), format!("j{n}"), format!("2026-09-06T20:00:{n:02}Z")]).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO jobs(id,project,kind,title,source,created_at) VALUES
+        ('rev','demo','review','R','task:TASK-001','2026-09-06T20:00:00Z'),
+        ('bg','demo','lead','L','','2026-08-06T20:00:00Z'),
+        ('bg2','demo','lead','L','','2026-09-06T20:00:00Z');
+        INSERT INTO runs(id,job_id,agent,project,started_at,status) VALUES
+        ('later','j1','w','demo','2026-09-06T20:20:00Z','running'),
+        ('review','rev','w','demo','2026-09-06T20:02:00Z','running'),
+        ('old','bg','w','demo','2026-08-06T20:01:00Z','failed'),
+        ('retry','bg','w','demo','2026-09-06T20:01:00Z','done'),
+        ('invalid','bg2','w','demo','2026-09-06T19:00:00Z','done')",
+    )
+    .unwrap();
+    let (mut c, out) = ctx_for(&s, "", "demo", true);
+    run_cmd(&mut c, "task", &["latency", "--days", "1"]).unwrap();
+    let rows: serde_json::Value = serde_json::from_str(&out.string()).unwrap();
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            {"group":"task","jobs":10,"p90_seconds":9},
+            {"group":"review","jobs":1,"p90_seconds":120},
+            {"group":"background","jobs":0,"p90_seconds":null}
+        ])
+    );
+}
+
+#[test]
 fn lifecycle_for_reads_the_tasks_rows() {
     let s = new_store();
     let t = new(&s, "demo", "Footer", "", 0, "human").unwrap();

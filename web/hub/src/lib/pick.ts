@@ -63,35 +63,55 @@ export function readPickMessage(data: unknown): PickMessage | null {
   if (d.type === PREFIX + "-cancel") return { type: "cancel" };
   if (d.type !== PREFIX + "-picked" || !d.element || typeof d.element !== "object")
     return null;
-  const e = d.element as Record<string, unknown>;
+  const pick = cleanPick(
+    d.element as Record<string, unknown>,
+    str(d.url, 2000),
+    str(d.title, 200),
+  );
+  return pick ? { type: "picked", pick } : null;
+}
+
+// One picked element, every field checked and cut, with the key the
+// composer tells picks apart by. Nothing for an element without a tag.
+function cleanPick(
+  e: Record<string, unknown>,
+  url: string,
+  title: string,
+): ElementPick | null {
   const r = (e.rect && typeof e.rect === "object" ? e.rect : {}) as Record<
     string,
     unknown
   >;
-  const url = str(d.url, 2000);
   const selector = str(e.selector, 500);
   const tag = str(e.tag, 40).toLowerCase();
   if (!tag) return null;
   return {
-    type: "picked",
-    pick: {
-      key: url + "|" + selector + "|" + Date.now(),
-      url,
-      title: str(d.title, 200),
-      selector,
-      tag,
-      id: str(e.id, 120),
-      classes: strs(e.classes).map((c) => c.slice(0, 80)),
-      text: oneLine(str(e.text, 400), 160),
-      html: oneLine(str(e.html, 2000), 600),
-      role: str(e.role, 40),
-      label: oneLine(str(e.label, 200), 120),
-      href: str(e.href, 500),
-      src: str(e.src, 500),
-      components: strs(e.components, 6).map((c) => c.slice(0, 60)),
-      rect: { x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h) },
-    },
+    key: url + "|" + selector + "|" + Date.now(),
+    url,
+    title,
+    selector,
+    tag,
+    id: str(e.id, 120),
+    classes: strs(e.classes).map((c) => c.slice(0, 80)),
+    text: oneLine(str(e.text, 400), 160),
+    html: oneLine(str(e.html, 2000), 600),
+    role: str(e.role, 40),
+    label: oneLine(str(e.label, 200), 120),
+    href: str(e.href, 500),
+    src: str(e.src, 500),
+    components: strs(e.components, 6).map((c) => c.slice(0, 60)),
+    rect: { x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h) },
   };
+}
+
+// The element the hub found at a point of a session's shared browser
+// (`chat/{id}/browser/pick`): the same shape without `key`, with the page's
+// address and title beside it. Checked and cut like a helper's message: the
+// page is the agent's work in progress, not something to trust.
+export function readBrowserPick(data: unknown): ElementPick | null {
+  if (!data || typeof data !== "object") return null;
+  const e = data as Record<string, unknown>;
+  return cleanPick(e, str(e.url, 2000), str(e.title, 200));
 }
 
 function oneLine(s: string, max: number): string {

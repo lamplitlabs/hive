@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 
-// work-steps.ts imports computer-words extensionless, the way Next resolves
-// it; the hub's test loader resolves it here.
+// work-steps.ts imports computer-words and browser-words extensionless, the
+// way Next resolves them; the hub's test loader resolves them here.
 register("../project/tsx-test-loader.mjs", import.meta.url);
 
 const {
@@ -158,4 +158,24 @@ test("the shared terminal reads in plain words, without what was typed", () => {
   assert.deepEqual(plainStep(step("terminal", { command: "type npm publish", content: "type npm publish" })), { words: "Typed in the shared terminal", subject: "", icon: "step" });
   assert.equal(plainLine(step("terminal", { command: "key ctrl+c", content: "key ctrl+c" })), "Pressed a key in the shared terminal");
   assert.equal(plainLine(step("terminal", { command: "read", content: "read" })), "Read the shared terminal");
+});
+
+test("the shared browser reads in plain words: what was done, and where a page was opened", () => {
+  assert.deepEqual(plainStep(step("browser", { command: "open http://localhost:5173/help?x=1", content: "http://localhost:5173/help?x=1\nHelp", exit_code: 0 })), { words: "Opened a page", subject: "localhost:5173/help", icon: "globe" });
+  // No element name, no typed words, no script.
+  assert.equal(plainLine(step("browser", { command: 'type e6 "hunter2"', content: 'Typed into textbox "Password" [e6].', exit_code: 0 })), "Typed on the page");
+  assert.equal(plainLine(step("browser", { command: "click e12", content: 'Clicked button "Search" [e12].', exit_code: 0 })), "Clicked on the page");
+  assert.equal(plainLine(step("browser", { command: "eval document.cookie", content: "a=1", exit_code: 0 })), "Ran a script on the page");
+  assert.equal(plainLive(step("browser", { command: "open http://localhost:5173/", content: "", exit_code: 0 })), "Opened a page · localhost:5173…");
+  // It carries its own result: a refusal marks the row, with no observation after it.
+  const rows = plainRows([
+    { step: { ...step("browser", { command: "click e5", content: "Clicked.", exit_code: 0 }), n: 1 }, result: null },
+    { step: { ...step("browser", { command: "open https://example.com/", content: "refused: not a page on this machine", exit_code: 1 }), n: 2 }, result: null },
+    { step: { ...step("browser", { command: "click e9", content: "Denied by the owner.", exit_code: null }), n: 3 }, result: null },
+  ]);
+  assert.deepEqual(rows.map((r) => [r.words, r.subject, r.failed]), [
+    ["Clicked on the page", "", false],
+    ["Could not open a page", "example.com", true],
+    ["Could not click on the page", "", true],
+  ]);
 });

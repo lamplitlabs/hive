@@ -164,6 +164,14 @@ test("a computer step is an action that holds its own result", () => {
   assert.deepEqual(beats[0].items.map((it) => [it.step.kind, it.result?.content ?? null]), [["computer", null], ["command", "a"]]);
 });
 
+test("a browser step is an action that holds its own result, counted as what it is", () => {
+  const s = (n, kind, content = "") => ({ n, at: "2026-10-18T09:50:00Z", kind, content, command: kind === "browser" ? "click e5" : "ls", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "" });
+  const beats = beatsOf([s(1, "browser", "Clicked."), s(2, "browser", "Typed."), s(3, "command"), s(4, "observation", "a")]);
+  assert.equal(beats.length, 1);
+  assert.deepEqual(beats[0].items.map((it) => [it.step.kind, it.result?.content ?? null]), [["browser", null], ["browser", null], ["command", "a"]]);
+  assert.equal(countWords(beats[0].items), "2 browser actions, 1 command");
+});
+
 test("countWords falls back to notes when nothing was an action", () => {
   const items = [{ step: step("note"), result: null }, { step: step("note"), result: null }];
   assert.equal(countWords(items), "2 notes");

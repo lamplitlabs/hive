@@ -44,19 +44,15 @@ fn the_helper_this_crate_builds_answers_and_refuses_without_a_consent() {
     assert!(paths.binary.is_file());
 
     // The same sources give the same program: macOS grants to its hash.
-    let other = dir.path().join("second");
-    fs::create_dir_all(&other).unwrap();
-    let app = helper::build(&other).expect("a second build");
-    let second = app.join("Contents/MacOS/hive-computer-use");
-    assert_eq!(
-        sha256_hex(&fs::read(&second).unwrap()),
-        sha256_hex(&fs::read(&paths.binary).unwrap()),
-        "two builds of the same sources differ, so a rebuilt helper would lose its permissions"
-    );
+    // `ensure_current` builds again and compares that build with what is
+    // installed, file for file (program, plist, signature), so one build
+    // proves both.
+    let real = sha256_hex(&fs::read(&paths.binary).unwrap());
     assert!(
         !ensure_current(&home).expect("ensure_current built again"),
-        "the installed helper was replaced though nothing changed"
+        "two builds of the same sources differ, so a rebuilt helper would lose its permissions"
     );
+    assert_eq!(sha256_hex(&fs::read(&paths.binary).unwrap()), real);
     assert_eq!(inspect(&home).state, HelperState::Ready);
 
     // It carries Hive's icon under the name its plist gives, inside what
@@ -193,7 +189,6 @@ fn the_helper_this_crate_builds_answers_and_refuses_without_a_consent() {
 
     // The compared start: what setup installed is what this Hive builds,
     // and comparing it writes nothing under the home.
-    let real = sha256_hex(&fs::read(&paths.binary).unwrap());
     let record = fs::read_to_string(&paths.built).unwrap();
     assert!(
         verified(&home).unwrap(),
@@ -242,7 +237,13 @@ fn the_helper_this_crate_builds_answers_and_refuses_without_a_consent() {
     );
     let seen = inspect(&home);
     assert_eq!(seen.state, HelperState::Differs, "{}", seen.detail);
+    let before = Instant::now();
     assert!(!verified(&home).unwrap());
+    assert!(
+        before.elapsed() < Duration::from_secs(3),
+        "the planted program, already found to be another, was built against again ({:?})",
+        before.elapsed()
+    );
     let refused = HelperDesktop::start_verified(&home).unwrap_err();
     assert_eq!(refused.code, code::NO_HELPER, "{refused}");
 

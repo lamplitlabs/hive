@@ -71,6 +71,7 @@ import type { HarnessModel, HarnessModelsResponse, HarnessSession, HarnessSessio
 import { api, apiHref, enc, errorText, jobArtifactHref, jobArtifactsPath, projectLabel, query, writes } from "@/lib/api";
 import { hasReportPage, REPORT_PAGE, REPORT_WORD as SEE_REPORT, reportTip } from "@/components/chat/job-evidence-state";
 import { Checklist } from "@/components/chat/checklist";
+import { browserStep } from "@/components/chat/browser-words";
 import { planItems, showsWho, terminalExit, terminalStep } from "@/components/chat/shell-state";
 import { copyText } from "@/lib/clipboard";
 import { num, parseDate, plural, sentence, span } from "@/lib/format";
@@ -271,6 +272,7 @@ const STEP_DOT: Record<string, string> = {
   hook: "bg-muted text-muted-foreground",
   computer: "bg-muted text-foreground",
   terminal: "bg-muted text-foreground",
+  browser: "bg-muted text-foreground",
   observation: "bg-muted text-muted-foreground",
   note: "bg-muted text-muted-foreground",
   error: "bg-warn/15 text-warn",
@@ -294,6 +296,7 @@ export const STEP_LABEL: Record<string, string> = {
   hook: "Ran one of your hooks",
   computer: "Used the computer",
   terminal: "Used the shared terminal",
+  browser: "Used the browser",
   observation: "What came back",
   note: "Note from Hive",
   error: "Something went wrong",
@@ -307,7 +310,9 @@ export const STEP_LABEL: Record<string, string> = {
 // its body what came back, and no observation follows it.
 // A terminal step is what the agent typed into, read from or pressed in the
 // session's shared terminal; what the shell printed follows as an observation.
-const TOOL_STEP_KINDS: string[] = ["read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "computer", "terminal"];
+// A browser step is what the agent did in the session's shared browser; like
+// a computer step it holds its own result.
+const TOOL_STEP_KINDS: string[] = ["read", "grep", "glob", "edit", "write", "mcp", "skill", "fetch", "search", "process", "memory", "task", "hook", "computer", "terminal", "browser"];
 
 export const STEP_ICON: Record<string, typeof InfoIcon> = {
   assistant: BotIcon,
@@ -330,6 +335,7 @@ export const STEP_ICON: Record<string, typeof InfoIcon> = {
   task: ClipboardListIcon,
   hook: WebhookIcon,
   computer: MousePointerClickIcon,
+  browser: GlobeIcon,
   error: TriangleAlertIcon,
 };
 
@@ -824,7 +830,7 @@ function StepRow({ entry, session }: { entry: StepEntry; session: HarnessSession
   const tokens = (s.prompt_tokens || 0) + (s.completion_tokens || 0);
   const tip = ["Step " + s.n, depth ? "helper, depth " + depth : "", s.model ? "model " + s.model : "", tokens ? compact(tokens) + " tokens" : ""].filter(Boolean).join(", ");
   const mono = s.kind === "command" || TOOL_STEP_KINDS.includes(s.kind);
-  const label = s.kind === "exit" && depth ? "How the helper ended" : s.kind === "command" && s.title?.trim() ? s.title.trim() : s.kind === "terminal" ? terminalStep(s.command || s.content).words : (STEP_LABEL[s.kind] ?? "Step " + s.n);
+  const label = s.kind === "exit" && depth ? "How the helper ended" : s.kind === "command" && s.title?.trim() ? s.title.trim() : s.kind === "terminal" ? terminalStep(s.command || s.content).words : s.kind === "browser" ? browserStep(s).label : (STEP_LABEL[s.kind] ?? "Step " + s.n);
   // For the shared terminal the label says what was done; the line after it is what was typed or pressed.
   const summary = s.kind === "terminal" ? terminalStep(s.command || s.content).subject : stepSummary(s);
   const took = msText(s.duration_ms || entry.output?.duration_ms || 0);

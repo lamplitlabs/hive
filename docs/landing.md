@@ -503,6 +503,19 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   the reviewer queues no review of it. A review whose merge was refused for
   that red is no `review.failed`, and changes the reviewer asks for go to
   the fix job in place of a second one.
+  A check GitHub **cancelled because no hosted runner took its job** (its
+  check run's annotation says "The job was not acquired by Runner of type
+  hosted", or "No hosted runner") is GitHub's capacity, not the code: the
+  `land.pr-checks` lists it under `capacity` with its job's page, and when
+  that is all that is red the origin gets a capacity notice naming each job
+  with its link and saying no check shows the work broken, and no fix job
+  is queued. Beside a check that really failed, the code-fix wake and its
+  job go out as before and name the cancelled one as capacity. Only a
+  `CANCELLED` check whose page is an Actions job is asked about (`gh api
+  repos/O/R/check-runs/ID/annotations`); one whose annotations cannot be
+  read is the code's. A cancelled check still counts as failed everywhere:
+  the merge gate refuses it until it runs again and passes, and nothing is
+  rerun or retried on its account.
 - **Anything else open** - nothing; where the review stands is the
   reviewer's ([The reviewer](review.md)).
 
@@ -620,7 +633,7 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.pr` | a pull request opened, updated or moved onto another base | `project`, `kind` (`task`, `job`, `experiment`, `proposed`), `number`, `url`, `title`, `head`, `base`, `remote`, `from`, `to`, `commits`, `jobs`, `opened`; the ids: `task`, `job`, `experiment` with `archive` and `run_id`, `conversation`; `stack_on` (the pull request `base` is the head of) when it is stacked; `fix` (the follow-up job) when a follow-up was pushed onto it; `refreshed` true when the pass merged the base into the head; `retargeted_from` (the old base) when the pull request below merged or closed; `forge_base` true when the forge had already moved it off a closed stack (rebuilt by hand) and the pass recorded that |
 | `land.pr-refreshed` | an open pull request conflicted with its base, or inherited a red check from the pull request below that is green now, and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base`; for an inherited red `reason` (`checks`) and `below` |
 | `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged), `job` (the fix job queued for it, when one was) |
-| `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is) |
+| `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is), `capacity` (the failing checks GitHub cancelled because no hosted runner took their jobs, each `name` and `url`) |
 | `land.merged` | the poll found the pull request merged | `project`, `kind`, `number`, `url`, `head`, `base`, `jobs`, `merged_at`, the same ids |
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |

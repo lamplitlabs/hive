@@ -101,10 +101,95 @@
       "completion_tokens": 0,
       "model": "",
       "title": "Compare the old and the new search on the 500 saved queries"
+    },
+    {
+      "session_id": "run-20261018-chat-5ea4c4-1",
+      "n": 5,
+      "at": "2026-10-18T10:06:05Z",
+      "kind": "observation",
+      "content": "500 queries, old and new search\n497 return the same products\n3 differ: \"desk lamp\", \"floor lamp\", \"lamp shade\"",
+      "command": "node bench/compare.mjs --queries bench/queries.json",
+      "exit_code": 0,
+      "duration_ms": 24800,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "model": ""
+    },
+    {
+      "session_id": "run-20261018-chat-5ea4c4-1",
+      "n": 6,
+      "at": "2026-10-18T10:06:20Z",
+      "kind": "assistant",
+      "content": "Three queries differ, and all three have the word lamp in them. I'll look at one of them in the shop itself.",
+      "command": "",
+      "exit_code": null,
+      "duration_ms": 2100,
+      "prompt_tokens": 3900,
+      "completion_tokens": 38,
+      "model": "claude-sonnet-4.5"
+    },
+    {
+      "session_id": "run-20261018-chat-5ea4c4-1",
+      "n": 7,
+      "at": "2026-10-18T10:06:28Z",
+      "kind": "browser",
+      "content": "http://localhost:5173/\nDemo shop\n\nheading \"Find a product\"\ntextbox \"Search\" [e3]\ncombobox \"Sort by\" [e4]: Best match\nbutton \"Search\" [e5]\nlink \"Clear the search\" [e6]\nlink \"Rename the shop\" [e7]\nlink \"Open the help page\" [e8]",
+      "command": "open http://localhost:5173/",
+      "exit_code": 0,
+      "duration_ms": 940,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "model": ""
+    },
+    {
+      "session_id": "run-20261018-chat-5ea4c4-1",
+      "n": 8,
+      "at": "2026-10-18T10:06:34Z",
+      "kind": "browser",
+      "content": "Typed into textbox \"Search\" [e3].",
+      "command": "type e3 \"desk lamp\"",
+      "exit_code": 0,
+      "duration_ms": 310,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "model": ""
+    },
+    {
+      "session_id": "run-20261018-chat-5ea4c4-1",
+      "n": 9,
+      "at": "2026-10-18T10:06:38Z",
+      "kind": "browser",
+      "content": "Clicked button \"Search\" [e5].\nhttp://localhost:5173/\nDemo shop\n\nNew on the page:\ntext \"Searched 1 time\"\nlist: \"Desk lamp, brass\", \"Desk lamp with clamp\"",
+      "command": "click e5",
+      "exit_code": 0,
+      "duration_ms": 420,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "model": ""
+    },
+    {
+      "session_id": "run-20261018-chat-5ea4c4-1",
+      "n": 10,
+      "at": "2026-10-18T10:06:44Z",
+      "kind": "browser",
+      "content": "Saved search-desk-lamp.png (1280x800).",
+      "command": "screenshot search-desk-lamp.png",
+      "exit_code": 0,
+      "duration_ms": 380,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "model": "",
+      "image": "search-desk-lamp.png"
     }
   ],
-  "after": 4,
-  "artifacts": [],
+  "after": 10,
+  "artifacts": [
+    {
+      "name": "search-desk-lamp.png",
+      "size": 35665,
+      "modified": "2026-10-18T10:06:44Z"
+    }
+  ],
   "changes": null,
   "parent_title": "Speed up the product search",
   "children": []

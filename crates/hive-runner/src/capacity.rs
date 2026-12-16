@@ -165,6 +165,115 @@ pub fn slots_of(s: &hive_store::Store, name: &str) -> i32 {
         .clamp(0, i64::from(i32::MAX)) as i32
 }
 
+/// The machine-level filters shared by the project-share count and status.
+/// Cache capabilities once per machine, not once per job in the queue.
+struct MachineFit<'a> {
+    row: &'a crate::util::Row,
+    remote: bool,
+    caps: std::collections::BTreeSet<String>,
+    reserved: bool,
+}
+
+impl<'a> MachineFit<'a> {
+    fn new(row: &'a crate::util::Row) -> Self {
+        Self {
+            row,
+            remote: row.str("name") != crate::executor::LOCAL_EXECUTOR,
+            caps: crate::executor::caps(row),
+            reserved: crate::executor::reserved(row),
+        }
+    }
+
+    fn refusal(&self, project: &str, kind: &str, needs: &str) -> Option<String> {
+        if self.remote && crate::jobs::STORE_KINDS.contains(&kind) {
+            return Some("require the local store".into());
+        }
+        if !crate::executor::executor_allows(self.row, project) {
+            return Some("outside project list".into());
+        }
+        if self.reserved && needs.trim().is_empty() {
+            return Some("excluded by reservation".into());
+        }
+        let missing = hive_store::needs::missing(needs, &self.caps);
+        (!missing.is_empty()).then(|| format!("need {}", missing.join(", ")))
+    }
+}
+
+/// Idle nominal slots whose machine matches *some* queued work. This is an
+/// upper bound, not a dry-run lease: lanes, load, agents and checks can still
+/// hold work. Read the queue once, collapsing equivalent jobs before matching.
+pub fn queue_fit_line(s: &hive_store::Store) -> anyhow::Result<String> {
+    let groups = crate::util::query_rows(
+        &*s.conn()?,
+        "SELECT j.project, j.kind, j.needs, COUNT(*) AS n FROM jobs j \
+         JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' \
+         AND p.status = 'active' AND j.kind != 'experiment' GROUP BY j.project, j.kind, j.needs",
+        &[],
+    )?;
+    if groups.is_empty() {
+        return Ok(String::new());
+    }
+    let now = s.now();
+    let expired = crate::compute::rentals_past_hours(s, &now);
+    let no_code = crate::jobs::brain_code_none(s);
+    let mut idle = 0;
+    let mut matching = 0;
+    let mut details = Vec::new();
+    for row in crate::executor::executor_rows(s, true) {
+        let name = row.str("name");
+        // Do not count the owner's conditional express lane as a fleet slot.
+        let free = crate::executor::executor_free_slots(s, &row, &now, 0);
+        let free = if name == crate::executor::LOCAL_EXECUTOR {
+            (free - 1).max(0)
+        } else {
+            free
+        };
+        if free == 0 {
+            continue;
+        }
+        idle += free;
+        if expired.contains(&name) {
+            details.push(format!("{name}: rental hours up"));
+            continue;
+        }
+        let machine = MachineFit::new(&row);
+        let mut reasons = std::collections::BTreeMap::new();
+        let fits = groups.iter().any(|g| {
+            let kind = g.str("kind");
+            let reason = if !machine.remote
+                && no_code
+                && !crate::jobs::NO_CODE_KINDS.contains(&kind.as_str())
+            {
+                Some("need a checkout (brain.code none)".into())
+            } else {
+                machine.refusal(&g.str("project"), &kind, &g.str("needs"))
+            };
+            if let Some(reason) = reason {
+                *reasons.entry(reason).or_insert(0) += g.int("n");
+                false
+            } else {
+                true
+            }
+        });
+        if fits {
+            matching += free;
+        } else {
+            let why = reasons
+                .into_iter()
+                .map(|(why, n)| format!("{n} {why}"))
+                .collect::<Vec<_>>();
+            details.push(format!("{name}: {}", why.join(", ")));
+        }
+    }
+    let mut line =
+        format!("{matching} of {idle} idle slot(s) match queued work before scheduling limits");
+    if !details.is_empty() {
+        line.push_str("; ");
+        line.push_str(&details.join("; "));
+    }
+    Ok(line)
+}
+
 /// The projects with work machine `name` could take: a queued or leased
 /// job (not an experiment) of a project the machine serves, needing only
 /// what the machine offers - and something, on a machine kept for the work
@@ -177,9 +286,7 @@ pub fn busy_projects_on(s: &hive_store::Store, name: &str) -> i32 {
     if crate::util::is_nil(&ex) {
         return 0;
     }
-    let remote = !(name.is_empty() || name == crate::executor::LOCAL_EXECUTOR);
-    let caps = crate::executor::caps(&ex);
-    let reserved = crate::executor::reserved(&ex);
+    let machine = MachineFit::new(&ex);
     let Ok(conn) = s.conn() else {
         return 0;
     };
@@ -199,12 +306,7 @@ pub fn busy_projects_on(s: &hive_store::Store, name: &str) -> i32 {
     };
     let mut busy = std::collections::BTreeSet::new();
     for (project, kind, needs) in rows.flatten() {
-        if busy.contains(&project)
-            || !crate::executor::executor_allows(&ex, &project)
-            || !hive_store::needs::met(&needs, &caps)
-            || (reserved && needs.trim().is_empty())
-            || (remote && crate::jobs::STORE_KINDS.contains(&kind.as_str()))
-        {
+        if busy.contains(&project) || machine.refusal(&project, &kind, &needs).is_some() {
             continue;
         }
         busy.insert(project);

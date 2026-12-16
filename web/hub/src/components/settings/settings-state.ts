@@ -50,8 +50,9 @@ export function choiceWords(name: string): Record<string, string> | undefined {
 
 // The on/off switches of the Harness card, in the order it shows them:
 // what an agent may use while it works. `work.learn` (Hive keeps what Work
-// sessions learn) sits right after the memory switch it depends on.
-export const HARNESS_TOGGLES = ["harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.memory", "work.learn", "harness.tasks", "harness.teach"];
+// sessions learn) sits right after the memory switch it depends on, and
+// `harness.browser` (a session's shared browser) among the tools.
+export const HARNESS_TOGGLES = ["harness.instructions", "harness.mcp_tools", "harness.skills", "harness.hooks", "harness.subagents", "harness.browser", "harness.memory", "work.learn", "harness.tasks", "harness.teach"];
 
 // The settings among `names` that one of the lists carries, in the order of
 // `names`; an earlier list wins. The Harness card reads its own list first

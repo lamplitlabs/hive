@@ -69,9 +69,9 @@ export type SitePage = {
 export const PAGES = {
   home: {
     path: "/",
-    title: "Hive: a team of coding agents on your own machine",
+    title: "Hive: give it a task, get a reviewed pull request",
     description:
-      "Hive runs a team of coding agents on your own machine. Give it a task and get back a pull request a review agent has read. Open source, under your rules.",
+      "Run Hive on your machine. One coding agent writes a patch and runs your tests. Another checks the exact commit. Try a real task on a GitHub fork.",
     nav: "Home",
     summary: "What Hive is, how a task goes, automations, role leads, the self-improvement loop, pairing machines and the questions people ask first.",
   },

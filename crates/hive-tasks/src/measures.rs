@@ -547,7 +547,7 @@ fn median(sorted: &[i64]) -> i64 {
 }
 
 /// The 90th percentile of a sorted list: the value at `ceil(0.9 n) - 1`.
-fn p90(sorted: &[i64]) -> i64 {
+pub(crate) fn p90(sorted: &[i64]) -> i64 {
     match sorted.len() {
         0 => 0,
         n => sorted[(9 * n).div_ceil(10) - 1],
