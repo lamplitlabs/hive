@@ -5058,7 +5058,10 @@ mod tests {
         let lines = crate::owner_wait::status_lines(&s);
         assert_eq!(
             lines,
-            vec!["proj job-owner (Owner step) waiting since 09:40 UTC: load 60 > 24".to_string()]
+            vec![
+                "proj job-owner (Owner step) waiting since 09:40 UTC: load 60 > 24; 20 min queued; next: automatic retry when a compatible slot opens and load permits"
+                    .to_string()
+            ]
         );
     }
 
