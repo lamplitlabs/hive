@@ -599,8 +599,11 @@ fn tree_hash(root: &Path) -> Option<String> {
 /// The first call in a process builds the helper in a temporary folder to
 /// compare with (some fifteen seconds). Later calls compare the installed
 /// app with that build, and build again only when the two differ, since a
-/// new compiler builds another program from the same sources. Called
-/// before a session, the console or `hive computer` starts the helper.
+/// new compiler builds another program from the same sources. An app this
+/// process already compared and found to be another one, still there as it
+/// was, is answered at once: building again cannot make it Hive's own, as
+/// [`inspect`] already says. Called before a session, the console or
+/// `hive computer` starts the helper.
 pub fn verified(home: &str) -> Result<bool> {
     if !supported() {
         bail!(NEEDS_MACOS);
@@ -613,6 +616,9 @@ pub fn verified(home: &str) -> Result<bool> {
     if known().built.as_deref() == Some(installed.as_str()) {
         known().other.remove(home);
         return Ok(true);
+    }
+    if known().other.get(home) == Some(&installed) {
+        return Ok(false);
     }
     if toolchain().is_none() {
         bail!(NO_TOOLCHAIN);
@@ -737,6 +743,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().display().to_string();
         (dir, home)
+    }
+
+    #[test]
+    fn an_app_already_found_to_be_another_is_not_built_against_again() {
+        if !supported() {
+            return;
+        }
+        let (_dir, home) = home();
+        let paths = paths(&home);
+        install_fake(&paths, b"#!/bin/sh\necho planted\n", &source_hash());
+        let installed = tree_hash(&paths.app).unwrap();
+        // What `verified` remembers after one build found this app another.
+        known().other.insert(home.clone(), installed);
+        let before = std::time::Instant::now();
+        assert!(!verified(&home).unwrap());
+        assert!(
+            before.elapsed() < Duration::from_secs(3),
+            "the helper was built again to compare an app already found another ({:?})",
+            before.elapsed()
+        );
+        assert_eq!(inspect(&home).state, HelperState::Differs);
+        // Once the app there changes, it is compared again: not answered
+        // from what was learned about the one before.
+        fs::write(&paths.binary, b"#!/bin/sh\necho changed\n").unwrap();
+        assert!(!found_other(&home, &paths));
+        known().other.remove(&home);
     }
 
     /// An app folder with `program` as its binary and a `built.json` that

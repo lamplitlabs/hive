@@ -6,6 +6,7 @@ pub mod agents;
 pub mod agents_command;
 pub mod artifacts;
 pub mod background;
+pub mod browser;
 pub(crate) mod buildenv;
 pub mod chat;
 pub mod chat_command;

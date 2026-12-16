@@ -1,6 +1,7 @@
 "use client";
 
-// The Browser tab of the canvas: the agent's dev server live in a frame,
+// The Browser tab of the canvas. Its first face (the rest is at BrowserTab
+// below and in browser-live.tsx): the agent's dev server live in a frame,
 // with an address bar, reload, open-in-a-tab and Pick - point at an element
 // on the page and it goes into your message as a chip, so "make this
 // teal" names exactly which this; the way the GitHub Copilot app's browser
@@ -22,7 +23,6 @@ import {
   SquareDashedMousePointerIcon,
   UnplugIcon,
   WandSparklesIcon,
-  XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -36,19 +36,23 @@ import {
   frameWords,
   type FrameHost,
 } from "@/components/chat/browser-state";
+import { LiveBrowser } from "@/components/chat/browser-live";
+import { LIVE_WORDS } from "@/components/chat/browser-live-state";
+import { PickedList, type PickSink } from "@/components/chat/browser-picks";
+import { chatBrowser, type ChatBrowser } from "@/lib/api";
 import { browserAddress, isConsoleUrl, isLocalUrl } from "@/lib/canvas";
 import {
   askForHelper,
   pickLabel,
-  pickPlace,
   pickRequest,
   pickSnippet,
   readPickMessage,
-  type ElementPick,
 } from "@/lib/pick";
 import { copyText } from "@/lib/clipboard";
 import { docUrl } from "@/lib/site";
 import { cn } from "@/lib/utils";
+
+export type { PickSink };
 
 // Where the console is shown. The static export renders "browser"; the
 // page says the rest after hydration (Hive.app's handlers never change
@@ -66,17 +70,71 @@ function useFrameHost(): FrameHost {
   );
 }
 
-/** What the composer offers the Browser tab: the picks it holds. */
-export interface PickSink {
-  picks: ElementPick[];
-  add: (p: ElementPick) => void;
-  remove: (key: string) => void;
+
+// The Browser tab has two faces. Where the hub can run a browser for the
+// session (`ChatBrowser.available`), the tab shows that one browser live
+// and the owner and the agent both use it (browser-live.tsx). Where it
+// cannot - no browser program on this machine, the console opened through
+// the team's address, the setting off, an older hub, a task's run - the tab
+// frames a page served on this machine, as it always did (FramedBrowser
+// below). Which one is asked once, when the tab opens.
+export function BrowserTab({
+  session,
+  url,
+  sink,
+  onNavigate,
+  onAsk,
+  goTo,
+  onWent,
+  onPage,
+}: {
+  /** The session whose shared browser this is; absent where there is none (a task's run). */
+  session?: string;
+  url: string;
+  sink?: PickSink;
+  /** The address the owner typed, so the tab can be re-keyed. */
+  onNavigate?: (url: string) => void;
+  /** Puts words into the composer (the ask for the helper). */
+  onAsk?: (text: string) => void;
+  /** Live: an address asked for from outside the tab (the + menu, a link). */
+  goTo?: { url: string; n: number } | null;
+  onWent?: () => void;
+  /** Live: the page the browser is on, for the tab's label. */
+  onPage?: (url: string) => void;
+}) {
+  // null: not asked yet; false: no shared browser here.
+  const [found, setFound] = useState<{ of: string; browser: ChatBrowser | false } | null>(null);
+  useEffect(() => {
+    if (!session) return;
+    let gone = false;
+    chatBrowser(session)
+      .then((r) => {
+        if (!gone) setFound({ of: session, browser: r.browser?.available ? r.browser : false });
+      })
+      // An older hub has no such route, and a session that is gone has no
+      // browser: the frame it is.
+      .catch(() => {
+        if (!gone) setFound({ of: session, browser: false });
+      });
+    return () => {
+      gone = true;
+    };
+  }, [session]);
+  const here = session && found?.of === session ? found.browser : session ? null : false;
+  if (here === null)
+    return (
+      <p className="flex min-h-[20rem] flex-1 items-center justify-center gap-2 px-6 text-center text-[13px] text-muted-foreground" role="status">
+        <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden /> {LIVE_WORDS.wait}
+      </p>
+    );
+  if (here && session) return <LiveBrowser id={session} first={here} url={url} goTo={goTo} onWent={onWent} onPage={onPage} sink={sink} />;
+  return <FramedBrowser url={url} sink={sink} onNavigate={onNavigate} onAsk={onAsk} />;
 }
 
 // The frame's host is the one from `url`; the owner may type another
 // local address into the bar. A web address is refused (a site rarely
 // lets itself be framed, and the hub's policy does not allow it).
-export function BrowserTab({
+function FramedBrowser({
   url,
   sink,
   onNavigate,
@@ -227,7 +285,6 @@ export function BrowserTab({
   const hubOrigin =
     typeof window !== "undefined" ? window.location.origin : "";
   const snippet = pickSnippet(hubOrigin);
-  const picks = sink?.picks ?? [];
   const blank = !src;
 
   return (
@@ -348,42 +405,7 @@ export function BrowserTab({
           </Notice>
         </div>
       ) : null}
-      {picks.length && sink ? (
-        <ul
-          className="flex min-w-0 flex-wrap items-center gap-1.5 border-b bg-primary/[0.04] px-3 py-1.5"
-          aria-label="Picked elements"
-        >
-          {picks.map((p) => (
-            <li
-              key={p.key}
-              className="pop flex min-w-0 max-w-72 items-center gap-1.5 rounded-lg border border-primary/30 bg-card py-0.5 pr-0.5 pl-2 text-xs"
-              title={p.selector + "\n" + p.url}
-            >
-              <SquareDashedMousePointerIcon
-                className="size-3.5 shrink-0 text-primary"
-                aria-hidden
-              />
-              <span className="min-w-0 truncate font-mono text-foreground">
-                {pickLabel(p)}
-              </span>
-              <span className="hidden shrink-0 text-muted-foreground sm:inline">
-                {pickPlace(p.url)}
-              </span>
-              <button
-                type="button"
-                onClick={() => sink.remove(p.key)}
-                className="rounded-md p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                aria-label={"Remove " + pickLabel(p)}
-              >
-                <XIcon className="size-3" />
-              </button>
-            </li>
-          ))}
-          <li className="text-xs text-muted-foreground">
-            In your next message.
-          </li>
-        </ul>
-      ) : null}
+      <PickedList sink={sink} />
       {blank ? (
         <div className="grid min-h-[20rem] flex-1 content-center justify-items-center gap-2 px-6 py-8 text-center">
           <GlobeIcon

@@ -1042,10 +1042,18 @@ impl ProjectRows {
 /// Where one task stands in the lifecycle, read from the store.
 pub fn lifecycle_for(s: &hive_store::Store, task_id: &str) -> Result<TaskLifecycle> {
     let (task, _) = crate::get(s, task_id)?;
+    Ok(lifecycle_with_events(s, &task)?.0)
+}
+
+/// Keep the same task-scoped PR history for the CLI receipt and the lifecycle.
+pub(crate) fn lifecycle_with_events(
+    s: &hive_store::Store,
+    task: &crate::Task,
+) -> Result<(TaskLifecycle, Vec<LandEvent>)> {
     let conn = s.conn()?;
-    let rows = ProjectRows::read(&conn, &task.project, std::slice::from_ref(&task))?;
+    let rows = ProjectRows::read(&conn, &task.project, std::slice::from_ref(task))?;
     let (jobs, events) = rows.of(&task.id);
-    let mut lifecycle = derive_lifecycle(&task, &jobs, &events);
+    let mut lifecycle = derive_lifecycle(task, &jobs, &events);
     // The proof: the brief's own items, or its steps' when it names none,
     // each as the last review of the task's pull request left it.
     let pr = task_pr(&task.id, &events);
@@ -1056,7 +1064,7 @@ pub fn lifecycle_for(s: &hive_store::Store, task_id: &str) -> Result<TaskLifecyc
         let merged = pr.is_some_and(|p| !p.merged_at.is_empty());
         lifecycle.proof = crate::proof::task_proof(&asked.items, checked.as_ref(), merged);
     }
-    Ok(lifecycle)
+    Ok((lifecycle, events))
 }
 
 /// Where every task of a project stands, newest task first; group them

@@ -425,6 +425,12 @@ fn run_command(name: &str, c: &mut hive_cli::Context, fs: &FlagSet, args: &[Stri
         None
     };
     h.port = i64::from(listener.local_addr()?.port());
+    // No session's browser opens the console itself: an agent that could
+    // would press its own approval cards. The front's relay port neither.
+    hive_browser::guard::close_port(listener.local_addr()?.port());
+    if let Some(front) = &front_listener {
+        hive_browser::guard::close_port(front.local_addr()?.port());
+    }
     let address = format!("http://{}", listener.local_addr()?);
     writeln!(
         c.out,

@@ -618,6 +618,9 @@ fn diff(c: &mut Context, number: i64) -> Result<()> {
 }
 
 fn checkout(c: &mut Context, number: i64) -> Result<()> {
+    if c.store.is_none() {
+        return checkout_seeded(c, number);
+    }
     let project = project_of(c)?;
     let s = store(c)?;
     let view = fetch_view(s, &project, number)?;
@@ -632,6 +635,92 @@ fn checkout(c: &mut Context, number: i64) -> Result<()> {
         review::review_branch(number),
         &sha[..sha.len().min(12)],
         view.head
+    )?;
+    Ok(())
+}
+
+/// Where a clone made without a Hive store may already hold the head of
+/// pull request `number`: the review branch itself, or the forge's
+/// `refs/pull/N/head` fetched into it. First that names a commit wins.
+fn seeded_refs(number: i64) -> [String; 3] {
+    [
+        format!("refs/heads/{}", review::review_branch(number)),
+        format!("refs/pull/{number}/head"),
+        format!("refs/remotes/origin/pr/{number}"),
+    ]
+}
+
+/// `hive review checkout N` in a worker with no store (a hand, or a home
+/// that has none): no pull request can be read and no upstream fetched, so
+/// the head must already be in the clone. The seeded head goes onto
+/// `review/pr-N` and is checked out; without one the command says what is
+/// missing instead of "store is needed".
+fn checkout_seeded(c: &mut Context, number: i64) -> Result<()> {
+    let dir = clone_dir()?;
+    let branch = review::review_branch(number);
+    let wait = std::time::Duration::from_secs(10);
+    let found = seeded_refs(number).into_iter().find_map(|r| {
+        let at = crate::util::git_timeout(
+            &dir,
+            wait,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{r}^{{commit}}"),
+            ],
+        );
+        let sha = at.stdout.trim().to_string();
+        (at.ok() && !sha.is_empty()).then_some((r, sha))
+    });
+    let Some((source, sha)) = found else {
+        return Err(hive_cli::errorf(
+            1,
+            &format!("Cannot check out pull request #{number}"),
+            &format!(
+                "no Hive store is open here, so the pull request cannot be read, and the clone holds no seeded head ({})",
+                seeded_refs(number).join(", ")
+            ),
+            "run it where the store is reachable (HIVE_HOME), or seed the head into the clone first",
+        )
+        .into());
+    };
+    if source != format!("refs/heads/{branch}") {
+        let made = crate::util::git_timeout(&dir, wait, &["branch", "--force", &branch, &sha]);
+        if !made.ok() {
+            return Err(hive_cli::errorf(
+                1,
+                &format!("Cannot check out pull request #{number}"),
+                &format!(
+                    "git could not make {branch} at {source}: {}",
+                    crate::run::squeeze(&made.stderr, 200)
+                ),
+                "run it inside the job's clone",
+            )
+            .into());
+        }
+    }
+    let co = crate::util::git_timeout(
+        &dir,
+        std::time::Duration::from_secs(60),
+        &["checkout", "--quiet", &branch],
+    );
+    if !co.ok() {
+        return Err(hive_cli::errorf(
+            1,
+            &format!("Cannot check out pull request #{number}"),
+            &format!(
+                "checkout of {branch} failed: {}",
+                crate::run::squeeze(&co.stderr, 200)
+            ),
+            "run it inside the job's clone",
+        )
+        .into());
+    }
+    writeln!(
+        c.out,
+        "{branch} at {} ({source}, seeded in the clone; no store to read the pull request from)",
+        &sha[..sha.len().min(12)]
     )?;
     Ok(())
 }
@@ -1121,6 +1210,17 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
         .into());
     }
     let owner = by_owner(fs);
+    // The owner may arrive before review maintenance sees recovery's hold.
+    // Keep the normal verdict gate: only a real handoff opens it.
+    if owner
+        && let Some((pr, action)) = s
+            .conn()
+            .ok()
+            .and_then(|q| review::pr_state(&q, &slug, number))
+        && action == "review.changes"
+    {
+        review::reconcile_failed_fix(s, &project, &pr, &crate::commands::now_of(c));
+    }
     need_undecided(
         s,
         &slug,
@@ -1136,6 +1236,15 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
     let pr = known_pr(s, &slug, number, &view);
     let actor = crate::commands::actor_of(c);
     let now = crate::commands::now_of(c);
+    if owner && !review::repair_handoff_current(s, &slug, &pr, &view)? {
+        return Err(hive_cli::errorf(
+            2,
+            &format!("Pull request #{number} has moved on since the repair failed"),
+            "the head changed or a replacement now carries the repair",
+            &format!("hive review show {number} --project {slug}"),
+        )
+        .into());
+    }
     // The checks that are not met go into the note: it is the follow-up
     // job's brief.
     let (asked, checked) = proof_named(s, &slug, number, fs)?;
@@ -1606,6 +1715,138 @@ mod tests {
         );
         assert!(events(&s, "review.merged").is_empty());
         assert!(!calls(&log).iter().any(|c| c.starts_with("pr merge")));
+    }
+
+    #[test]
+    fn held_review_fix_hands_back_once_for_corrected_changes() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (project, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        let head = view_json(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)], "OPEN");
+        std::fs::write(&view, &head).unwrap();
+        let changes = |note| invoke(&s, "review", "proj", &["changes", "7", "--note", note]);
+        assert_eq!(changes("incomplete request").2, 0);
+        let id = job_by_source(&s, "pr-fix:proj:7")[0].str("id");
+        let why = "blocked: the only fix rewrites package-lock.json, which rule 3 forbids as Tier 2; no files changed, no commit";
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'failed', result = ?, finished_at = ? WHERE id = ?",
+            &[&why, &TEST_NOW, &id],
+        );
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "worker",
+            "job.failed",
+            &id,
+            json!({"result": why}),
+        );
+        assert_eq!(changes("before recovery").2, 2);
+        let lines = crate::recover::recover_failed_jobs(
+            &s,
+            project.clone(),
+            TEST_NOW.into(),
+            "daemon".into(),
+        );
+        assert!(lines.iter().any(|l| l.contains("held")), "{lines:?}");
+        let maintain = || review::tend_reviews(&s, std::slice::from_ref(&project), TEST_NOW);
+        std::fs::write(&view, head.replace("abc123", "def456")).unwrap();
+        maintain();
+        assert_eq!(changes("another head").2, 2);
+        assert!(events(&s, "review.owner").is_empty());
+        std::fs::write(&view, &head).unwrap();
+        maintain();
+        maintain();
+        let handoff = events(&s, "review.owner");
+        assert_eq!(handoff.len(), 1, "{handoff:?}");
+        assert_eq!(handoff[0]["failed_fix"], id);
+        let posts = crate::util::must_rows(
+            &s.conn().unwrap(),
+            "SELECT body FROM posts WHERE kind = 'question'",
+            &[],
+        );
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].str("body").contains("hive review changes 7"));
+        {
+            let _job = hive_testutil::setenv("HIVE_JOB", "job-review-7");
+            assert_eq!(changes("not the owner").2, 2);
+        }
+        std::fs::write(&view, head.replace("abc123", "def456")).unwrap();
+        assert_eq!(changes("an outdated retry").2, 2);
+        std::fs::write(&view, &head).unwrap();
+        assert_eq!(changes("keep the existing dependency").2, 0);
+        assert_eq!(changes("again").2, 2);
+        maintain();
+        assert_eq!(events(&s, "review.owner").len(), 1);
+        let jobs = job_by_source(&s, "pr-fix:proj:7");
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().any(|j| j.str("status") == "queued"
+            && j.str("brief").contains("keep the existing dependency")));
+    }
+
+    #[test]
+    fn held_review_fix_with_a_replacement_never_hands_back() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (project, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        std::fs::write(&view, view_json(7, "hive/worker/JOB-a", &[], "OPEN")).unwrap();
+        let changes = || {
+            invoke(
+                &s,
+                "review",
+                "proj",
+                &["changes", "7", "--note", "fix", "--by", "owner"],
+            )
+        };
+        let (pr, _) = review::pr_state(&s.conn().unwrap(), "proj", 7).unwrap();
+        let head = fetch_view(&s, &project, 7).unwrap();
+        let queue = |note| {
+            review::queue_follow_up(&s, &project, &pr, &head, note, "human")
+                .unwrap()
+                .str("id")
+        };
+        let id = queue("original");
+        // A legacy changes verdict has no head; the preceding land.pr identifies it.
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "human",
+            "review.changes",
+            "proj",
+            json!({"number": 7, "project": "proj", "url": pr.url, "follow_up": id, "note": "original"}),
+        );
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'failed', finished_at = ? WHERE id = ?",
+            &[&TEST_NOW, &id],
+        );
+        crate::util::event_at(
+            &s.conn().unwrap(),
+            TEST_NOW,
+            "daemon",
+            hive_board::JOB_RECOVER_ACTION,
+            &id,
+            json!({"root": id, "outcome": "held", "class": "structural", "why": "no permission"}),
+        );
+        let other = queue("replacement");
+        assert_ne!(other, id);
+        for status in ["queued", "leased", "blocked", "done"] {
+            exec1(
+                &s,
+                "UPDATE jobs SET status = ?, created_at = ? WHERE id = ?",
+                &[&status, &TEST_NOW, &other],
+            );
+            review::tend_reviews(&s, std::slice::from_ref(&project), TEST_NOW);
+            assert_eq!(changes().2, 2, "{status}");
+            assert!(events(&s, "review.owner").is_empty());
+        }
+        assert_eq!(job_by_source(&s, "pr-fix:proj:7").len(), 2);
     }
 
     /// TASK-147: one verdict per push binds the reviewer only. After the
@@ -3020,5 +3261,82 @@ mod tests {
             out.contains("proj #7  PR 7 title  [task TASK-001]  waiting\n"),
             "{out}"
         );
+    }
+
+    /// `hive review checkout N` in a worker with no store: the clone was
+    /// seeded with the pull request's head (`refs/pull/N/head`), so the
+    /// checkout puts it on `review/pr-N` instead of stopping on "store is
+    /// needed"; a clone without a seeded head says what is missing.
+    #[test]
+    fn checkout_without_store_uses_seeded_head() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let clone = dir.path().join("clone").display().to_string();
+        std::fs::create_dir_all(&clone).unwrap();
+        run(&clone, &["git", "init", "-q", "-b", "main"]);
+        std::fs::write(format!("{clone}/a.txt"), "a\n").unwrap();
+        run(&clone, &["git", "add", "a.txt"]);
+        run(&clone, &["git", "commit", "-q", "-m", "base"]);
+        run(
+            &clone,
+            &["git", "checkout", "-q", "-b", "hive/worker/JOB-a"],
+        );
+        std::fs::write(format!("{clone}/b.txt"), "b\n").unwrap();
+        run(&clone, &["git", "add", "b.txt"]);
+        run(&clone, &["git", "commit", "-q", "-m", "head"]);
+        let head = run(&clone, &["git", "rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        run(&clone, &["git", "update-ref", "refs/pull/7/head", &head]);
+        run(&clone, &["git", "checkout", "-q", "main"]);
+        run(&clone, &["git", "branch", "-q", "-D", "hive/worker/JOB-a"]);
+        TEST_CLONE.with(|d| *d.borrow_mut() = clone.clone());
+        let _pin = ClonePin;
+
+        let no_store = |args: &[&str]| {
+            crate::commands::register();
+            let out = hive_cli::Buffer::default();
+            let err = hive_cli::Buffer::default();
+            let mut c = hive_cli::Context {
+                store: None,
+                home: dir.path().join("home").display().to_string(),
+                out: Box::new(out.clone()),
+                err: Box::new(err.clone()),
+                json: false,
+                quiet: false,
+                color: false,
+                agent: String::new(),
+                project: "proj".into(),
+                session: String::new(),
+                now: TEST_NOW.to_string(),
+                args: Vec::new(),
+            };
+            let mut fs = FlagSet::new("review");
+            review_flags(&mut fs);
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let result = cmd_review(&mut c, &fs, &args).map_err(|e| e.to_string());
+            (out.string(), result)
+        };
+
+        let (out, result) = no_store(&["checkout", "7"]);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(out.contains("review/pr-7 at"), "{out}");
+        assert!(out.contains("refs/pull/7/head"), "{out}");
+        assert_eq!(crate::util::git_branch(&clone), "review/pr-7");
+        let at = run(&clone, &["git", "rev-parse", "HEAD"]);
+        assert_eq!(at.trim(), head);
+
+        // Run again: the review branch itself is the seeded head now.
+        let (out, result) = no_store(&["checkout", "7"]);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(out.contains("refs/heads/review/pr-7"), "{out}");
+
+        // No seeded head for #8: the error names what is missing.
+        let (_, result) = no_store(&["checkout", "8"]);
+        let why = result.unwrap_err();
+        assert!(why.contains("Cannot check out pull request #8"), "{why}");
+        assert!(!why.contains("store is needed"), "{why}");
+        assert_eq!(crate::util::git_branch(&clone), "review/pr-7");
     }
 }

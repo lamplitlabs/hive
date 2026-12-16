@@ -266,6 +266,9 @@ impl Handler {
             [_, id, action, rest @ ..] if action == "terminal" => {
                 self.chat_terminal(w, r, &chats, id, rest);
             }
+            [_, id, action, rest @ ..] if action == "browser" => {
+                self.chat_browser(w, r, &chats, id, rest);
+            }
             [_, id, action] => {
                 if addition_method(w, r, vec!["POST".to_string()]) {
                     self.chat_action(w, r, &chats, id, action);

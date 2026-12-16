@@ -971,7 +971,11 @@ cards nothing and asks nothing, because no experiment could run. `hive evolve
 report --project P [--days N]` prints the week from the store - suggestions
 and where the vote left them, card jobs, jobs done with and without a change,
 landings, experiments, and the questions still waiting for the owner - so
-"is anything improving" is a table anyone can recompute, not an essay. Its
+"is anything improving" is a table anyone can recompute, not an essay.
+Work already on the base branch counts as a settlement, not a new landing.
+The report separates capacity notices from owner asks, historical stops
+from decisions still open, and aggregate improvements from experiments
+kept on the strength of the card's own check inside tolerance. Its
 last three rows measure the improver itself: landings per worker-hour,
 first-pass share of landing attempts, median lead time from job to landing,
 owner asks per landing, how many landings changed the improver's own crates
@@ -993,6 +997,31 @@ request from the `land.evidence` the runner writes once it has read the pull
 request's changed files; a merge whose evidence is not written yet counts as
 landed but as neither code nor docs. A system that is getting better at improving
 moves those numbers; one that is only busy does not.
+
+**Kept after 7d** (`experiments.seven_day`) follows delivery, not the scoring
+date. It includes kept runs whose first seven days on base ended in the
+report window, plus those still maturing. Thus the default weekly report can
+show outcomes for last week's merges. A local landing or forge merge must
+name the project, experiment job, run and archive; settlements, open PRs and
+unlinked archives don't count. Only mature runs contribute follow-up counts.
+
+A `land.reverted` receipt for the same project and landed SHA counts as a
+revert signal (including a change no longer reachable on base). To record
+other evidence, post a finding during the first week, replacing `RUN_ID`
+with the archive's exact `run_id` and describing what happened:
+
+```sh
+hive post finding --project P --area evolution --thread seven-day \
+  --summary 'RUN_ID repair: PR #42 fixed the retry regression'
+```
+
+Use one of `repair:`, `revert:`, `recurrence:` or `owner-intervention:` after
+the run ID. Include a reference or explanation. The store's recording time
+must fall from delivery up to, but not including, seven days later. Each
+category counts a run once; categories can overlap. These are recorded
+observations, not a success rate. No follow-up means unknown, not a clean
+week. Owner intervention is unknown unless explicitly recorded; questions,
+wall time and worker time do not measure owner effort.
 
 Landing outcomes close the self-change loop after each improver landing. For
 brain projects, the daemon waits `evolve.outcome_hours` (default `24`) after a

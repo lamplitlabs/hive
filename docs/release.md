@@ -777,10 +777,26 @@ was not cut or not built. A new tag gets a grace period first:
 service is slow, so while the tag's commit is younger than 3 hours
 (`RELEASE_GRACE_HOURS`) the check prints an `ok` line saying the release
 may still be building and when the tag counts as not published, and is
-not red for it; after that it is red and names `gh workflow run
-release.yml -f tag=vX.Y.Z`. The check runs in a worktree of the local
-`main`, so it sees a tag once that `main` holds the commit `release:
-vX.Y.Z`. With `scripts/release-check.sh` in the tree it reads the
+not red for it.
+
+The online check reads GitHub's public tags with `jq` and compares each
+candidate's commit SHA (the peeled tag, not the tag object) with remote
+`main`. It skips tags on other branches. It never runs `git fetch` or
+changes local refs, so a missing local tag cannot trigger a new cut.
+
+After the grace period, the check matches `release.yml` runs to the cut
+commit. A queued or running build gets time to finish. If GitHub cannot
+answer, or a manual run might be rebuilding that tag, the check reports
+uncertainty rather than recommending a second build. For a confirmed
+publication failure, the owner can rebuild the **existing tag** with
+`gh workflow run release.yml -f tag=vX.Y.Z`. Do not cut another version.
+
+A local `HIVE_RELEASE_BASE` folder selects local Git history and skips
+GitHub's tag and workflow lookups. Point `HIVE_TAP_BASE` at a local tap
+folder too for a fully offline check. `RELEASE_LOCAL_ONLY=1` selects local
+history even with online downloads; it does not redirect those downloads.
+
+With `scripts/release-check.sh` in the tree it reads the
 release and the tap with `sh scripts/release-check.sh --quick latest`. It
 is red only for what it read and found wrong; a server that does not
 answer or a rate limit is a note. The steps that mend it are the owner's

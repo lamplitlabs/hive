@@ -21,6 +21,7 @@ hive-evolve.workspace = true
 hive-gitenv.workspace = true
 hive-ask.workspace = true
 hive-goals.workspace = true
+hive-browser.workspace = true
 hive-harness.workspace = true
 hive-inspect.workspace = true
 hive-mcp.workspace = true

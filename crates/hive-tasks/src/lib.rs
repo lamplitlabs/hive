@@ -12,6 +12,7 @@ pub mod measures;
 pub mod messages;
 pub mod owner_wait;
 pub mod proof;
+mod receipt;
 pub mod reports;
 pub mod schedules;
 pub mod suggestions;

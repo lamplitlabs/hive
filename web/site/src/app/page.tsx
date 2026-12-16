@@ -246,15 +246,27 @@ export default function Home() {
 
       <section className="night night-field border-b border-border" aria-labelledby="hero-title">
         <div className="mx-auto max-w-6xl px-5 pt-14 sm:px-8 md:pt-20">
+          <div className="mx-auto grid max-w-2xl items-center gap-8 lg:max-w-none lg:grid-cols-[1.1fr_1fr]">
+            <div>
+              <Eyebrow>Open source · MIT · macOS, Linux, WSL</Eyebrow>
+              <h1 id="hero-title" className="mt-5 text-[2.5rem] leading-[1.06] font-semibold tracking-tight text-balance sm:text-[3.5rem]">
+                Give Hive a task.<br />Get a <span className="text-brand">reviewed PR.</span>
+              </h1>
+              <p className="mt-6 text-lg leading-relaxed text-pretty text-muted-foreground">
+                Hive runs coding agents on your machine. One writes the patch and runs your tests. Another checks the exact commit. You choose who merges.
+              </p>
+            </div>
+            <div className="rounded-[1.25rem] border border-border bg-card p-6 sm:p-7">
+              <h2 className="text-xl font-semibold tracking-tight">Try a real task on a fork</h2>
+              <p className="mt-3 mb-6 leading-relaxed text-pretty text-muted-foreground">
+                Fix a failing import test. Check the diff, see what the reviewer ran and make the final call.
+              </p>
+              <Link href="/docs/how-to/try-on-a-fork/" className="btn btn-primary">
+                Try on a fork <ArrowRightIcon className="size-4" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
           <div className="mx-auto max-w-4xl text-center">
-            <Eyebrow>Open source · MIT · macOS, Linux, WSL</Eyebrow>
-            <h1 id="hero-title" className="mt-5 text-[2.5rem] leading-[1.06] font-semibold tracking-tight text-balance sm:text-6xl lg:text-[4.25rem]">
-              A team of <span className="text-brand">coding agents</span> on your own machine.
-            </h1>
-            <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-pretty text-muted-foreground">
-              Give Hive a task in plain words. Its agents split it into steps, write the code and run your tests. You get back a pull request that a review
-              agent has checked. Between tasks they keep the project&apos;s routine work going and suggest improvements, all under rules you write.
-            </p>
             <CopyLine command={INSTALL.script} what="the install command" primary className="mx-auto mt-9 max-w-xl text-left" />
             <div className="mt-5 flex flex-wrap justify-center gap-3">
               <Link href={PAGES.install.path} className="btn btn-quiet">
