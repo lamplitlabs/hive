@@ -4,6 +4,9 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod outcomes;
+pub use outcomes::SevenDayOutcomes;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Report {
     pub project: String,
@@ -103,7 +106,11 @@ pub struct JobCount {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Landings {
+    /// New deliveries only, including actual forge merges.
     pub landed: i64,
+    /// Branches retired because their work was already on the base.
+    #[serde(default)]
+    pub settlements: i64,
     pub code_files: i64,
     pub docs_only: i64,
     pub pushed: i64,
@@ -116,6 +123,15 @@ pub struct Landings {
 pub struct Experiments {
     pub planned: i64,
     pub kept: i64,
+    /// Disjoint subsets of kept; old rows without evidence need not be either.
+    #[serde(default)]
+    pub aggregate_wins: i64,
+    #[serde(default)]
+    pub card_only_wins: i64,
+    /// Absent in older snapshots, not evidence of zero follow-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_day: Option<SevenDayOutcomes>,
+    /// Historical name: all rows not kept, including ties.
     pub discarded: i64,
     #[serde(rename = "cycles_total")]
     pub cycles: i64,
@@ -123,8 +139,16 @@ pub struct Experiments {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct OwnerInbox {
+    /// Open stops now, not the number posted in the report window.
     pub stop_questions: i64,
+    /// Other open owner-addressed questions, including those the lead can settle.
     pub questions: i64,
+    /// Open measurements of unmet machine demand, not requests for a decision.
+    #[serde(default)]
+    pub capacity_notices: i64,
+    /// Across all ask kinds, how many still need the owner's own decision.
+    #[serde(default)]
+    pub actionable: i64,
 }
 
 /// One window of the improver's productivity: what the loop delivered per
@@ -138,6 +162,9 @@ pub struct ImproverWindow {
     /// Hours of finished runs that started in the window.
     pub worker_hours: f64,
     pub landed: i64,
+    /// Already delivered; not a landing or an attempt in this window.
+    #[serde(default)]
+    pub settlements: i64,
     /// Landings plus failed verifies plus conflicts: every time the daemon
     /// tried to land a branch.
     pub attempts: i64,
@@ -146,8 +173,14 @@ pub struct ImproverWindow {
     pub first_pass_pct: f64,
     /// Median minutes from a job's creation to its landing.
     pub lead_minutes_median: f64,
-    /// Questions marked for the owner that were posted in the window.
+    /// Owner questions raised in the window, even if answered since. Excludes
+    /// capacity measurements and missing-card stops, not owner decisions.
     pub owner_asks: i64,
+    #[serde(default)]
+    pub capacity_notices: i64,
+    /// All stops posted, including superseded and missing-card stops.
+    #[serde(default)]
+    pub stops_posted: i64,
     /// Landings whose code paths touch the improver (`IMPROVER_PREFIXES`).
     pub improver_landings: i64,
     /// Daemon rebuilds from the brain's commits; 0 for other projects.
@@ -202,7 +235,7 @@ pub fn build_report(s: &hive_store::Store, project: &str, days: i64) -> Result<R
         jobs: job_counts(s, project, &since)?,
         research: research_counts(s, project, &since)?,
         landings: landing_counts(s, project, &since)?,
-        experiments: experiment_counts(s, project, &since, &status)?,
+        experiments: experiment_counts(s, project, &since, &now, &status, &archive)?,
         owner: owner_inbox(s, project)?,
         lineage: crate::lineage::summary(&archive),
         improver: Improver {
@@ -431,6 +464,17 @@ fn code_delivery(
         .and_then(|d| d.get("code_delivery").cloned()))
 }
 
+/// The runner also uses `land.merged` to retire stale branches and no-op
+/// PRs (delivery/stale.rs and delivery/landed.rs). A real merge may have
+/// no file evidence yet, so identify only explicit settlement markers.
+fn settlement(detail: &serde_json::Value) -> bool {
+    detail["landed"].as_str().is_some_and(|why| {
+        why == "base unchanged"
+            || why.starts_with("already in ")
+            || why.starts_with("the forge finds no commits beyond ")
+    })
+}
+
 pub(crate) fn landing_counts(
     s: &hive_store::Store,
     project: &str,
@@ -458,6 +502,7 @@ pub(crate) fn landing_counts(
             continue;
         }
         match action.as_str() {
+            "land.merged" if settlement(&d) => l.settlements += 1,
             "land.landed" | "land.merged" => {
                 l.landed += 1;
                 if let Some(cd) = code_delivery(&conn, seq, &d)? {
@@ -489,7 +534,9 @@ pub(crate) fn experiment_counts(
     s: &hive_store::Store,
     project: &str,
     since: &str,
+    now: &str,
     status: &crate::status::LoopStatus,
+    archive: &[crate::archive::Archived],
 ) -> Result<Experiments> {
     let mut e = Experiments {
         cycles: status.cycles,
@@ -501,16 +548,22 @@ pub(crate) fn experiment_counts(
         params![project, since],
         |r| r.get(0),
     )?;
-    for a in crate::archive::list_archive(s, project)? {
+    for a in archive {
         if a.at.as_str() < since || a.hypothesis == crate::api::BASELINE_HYPOTHESIS {
             continue;
         }
         if a.kept {
             e.kept += 1;
+            if a.delta() >= a.tolerance {
+                e.aggregate_wins += 1;
+            } else if a.card_check_rose() {
+                e.card_only_wins += 1;
+            }
         } else {
             e.discarded += 1;
         }
     }
+    e.seven_day = Some(outcomes::measure(&conn, project, since, now, archive)?);
     Ok(e)
 }
 
@@ -566,6 +619,11 @@ fn improver_window_for(
         let detail: String = row.get(2)?;
         let created: Option<String> = row.get(3)?;
         let seq: i64 = row.get(4)?;
+        let d: serde_json::Value = serde_json::from_str(&detail).unwrap_or_default();
+        if action == "land.merged" && settlement(&d) {
+            w.settlements += 1;
+            continue;
+        }
         w.attempts += 1;
         if action != "land.landed" && action != "land.merged" {
             continue;
@@ -580,7 +638,6 @@ fn improver_window_for(
                 leads.push(minutes);
             }
         }
-        let d: serde_json::Value = serde_json::from_str(&detail).unwrap_or_default();
         let touches_improver = code_delivery(&conn, seq, &d)?
             .as_ref()
             .and_then(|cd| cd.get("code_paths"))
@@ -628,12 +685,26 @@ fn improver_window_for(
         w.first_pass_pct = 100.0 * w.landed as f64 / w.attempts as f64;
     }
     let mut asks = conn.prepare(
-        "SELECT extra FROM posts WHERE (?1 IS NULL OR project = ?1) AND kind = 'question' AND date >= ?2 AND date < ?3",
+        "SELECT extra, summary, body, area, thread FROM posts WHERE (?1 IS NULL OR project = ?1)
+         AND kind = 'question' AND area != 'jobs' AND date >= ?2 AND date < ?3",
     )?;
     let mut rows = asks.query(params![project, since, until])?;
     while let Some(row) = rows.next()? {
         let extra: String = row.get(0)?;
-        if hive_store::post_for_owner(&extra).unwrap_or(false) {
+        let summary: String = row.get(1)?;
+        if summary == crate::cycle::STOP_SUMMARY {
+            w.stops_posted += 1;
+            if !row.get::<_, String>(2)?.contains(crate::CARD_NEEDED) {
+                w.owner_asks += 1;
+            }
+        } else if capacity_notice(
+            &extra,
+            &summary,
+            &row.get::<_, String>(3)?,
+            &row.get::<_, String>(4)?,
+        ) {
+            w.capacity_notices += 1;
+        } else if hive_store::post_for_owner(&extra).unwrap_or(false) {
             w.owner_asks += 1;
         }
     }
@@ -688,7 +759,7 @@ fn improver_line(w: &ImproverWindow) -> String {
         "no landing".to_string()
     };
     format!(
-        "{} landed in {:.1} worker-hour(s) = {}; {}; {}; {} owner ask(s) = {}; {} landing(s) changed the improver; {} self-update(s)",
+        "{} landed in {:.1} worker-hour(s) = {}; {}; {}; {} owner ask(s) = {}; {} landing(s) changed the improver; {} self-update(s); {} already delivered; {} capacity notice(s); {} stop(s) posted (including missing cards)",
         w.landed,
         w.worker_hours,
         per_hour,
@@ -697,7 +768,10 @@ fn improver_line(w: &ImproverWindow) -> String {
         w.owner_asks,
         asks_per_landing,
         w.improver_landings,
-        w.self_updates
+        w.self_updates,
+        w.settlements,
+        w.capacity_notices,
+        w.stops_posted
     )
 }
 
@@ -745,26 +819,101 @@ fn asks_per_landing(w: &ImproverWindow) -> f64 {
     w.owner_asks as f64 / w.landed as f64
 }
 
+/// The runner labels these measurements `hands` and `needs`; older posts
+/// have only the daemon's thread and summary. Do not match real capacity
+/// decisions (e.g. buying a machine) by keyword.
+fn capacity_notice(extra: &str, summary: &str, area: &str, thread: &str) -> bool {
+    if area != "runner" {
+        return false;
+    }
+    (thread.starts_with("idle-") && summary.contains(" holds the owner's work:"))
+        || (thread == "hands-wanted" && summary.starts_with("hands wanted:"))
+        || (thread == "machines" && summary.starts_with("machine wanted:"))
+        || serde_json::from_str::<serde_json::Value>(extra)
+            .is_ok_and(|v| matches!(v["coalesce_kind"].as_str(), Some("hands" | "needs")))
+}
+
+/// Mirror the Hub's collect_owner_questions: a direct reply can have the
+/// same timestamp, only questions take later thread answers, and old gate
+/// resolutions must not hide a new pause. Ordinary agent answers cannot
+/// lift the flat-fixture pause. The inbox is independent of the date range.
 pub(crate) fn owner_inbox(s: &hive_store::Store, project: &str) -> Result<OwnerInbox> {
     let mut o = OwnerInbox::default();
+    let major_auto = s.setting("dependencies.major_updates", "ask") == "auto";
     let conn = s.conn()?;
+    let majors = hive_board::security_major_findings(&conn, Some(project))?;
     let mut stmt = conn.prepare(
-        r#"SELECT q.summary, q.extra FROM posts q WHERE q.project = ? AND q.kind = 'question'
-		AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.post_id = q.id)
-		AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.project = q.project AND a.kind = 'answer'
-			AND a.area = q.area AND a.thread = q.thread AND a.date > q.date)"#,
+        r#"SELECT q.id, q.kind, q.summary, q.body, q.extra, q.agent, q.area, q.thread
+        FROM posts q WHERE q.project = ?1 AND q.area != 'jobs'
+        AND q.kind IN ('question', 'finding', 'handoff', 'suggestion')
+        AND (q.extra LIKE '%for_owner%' OR (q.kind = 'question' AND q.summary = ?2))
+        AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.project = q.project AND d.post_id = q.id)
+        AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.project = q.project AND a.kind = 'answer'
+            AND a.on_post = q.id AND NOT (q.kind = 'question' AND q.summary = ?3))
+        AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.project = q.project
+            AND a.area = q.area AND a.thread = q.thread AND a.kind = 'answer'
+            AND q.kind = 'question' AND (a.date, a.id) > (q.date, q.id)
+            AND (a.date > q.date OR a.on_post = q.id)
+            AND (q.summary != ?3 OR a.agent = 'human' OR a.agent LIKE 'human:%'
+                OR a.summary LIKE 'Evolution healed:%' OR a.summary LIKE 'Evolution resumed:%'
+                OR a.summary LIKE 'Reviewed by the loop:%'))
+        AND NOT EXISTS (SELECT 1 FROM posts r WHERE r.project = q.project
+            AND r.area = q.area AND r.thread = q.thread AND r.resolution != ''
+            AND CASE WHEN q.kind != 'question' THEN r.on_post IN ('', q.id)
+                     WHEN q.summary IN (?2, ?3) THEN (r.date, r.id) > (q.date, q.id)
+                     ELSE 1 END)"#,
     )?;
-    let mut rows = stmt.query([project])?;
+    let mut rows = stmt.query(params![
+        project,
+        crate::cycle::STOP_SUMMARY,
+        hive_store::EVOLUTION_FLAT_SUMMARY
+    ])?;
     while let Some(row) = rows.next()? {
-        let summary: String = row.get(0)?;
-        let extra: String = row.get(1)?;
+        let kind: String = row.get(1)?;
+        let summary: String = row.get(2)?;
+        let body: String = row.get(3)?;
+        if kind == "question" && summary == crate::cycle::STOP_SUMMARY {
+            if !body.contains(crate::CARD_NEEDED) {
+                o.stop_questions += 1;
+                o.actionable += 1;
+            }
+            continue;
+        }
+        let extra: String = row.get(4)?;
         if !hive_store::post_for_owner(&extra).unwrap_or(false) {
             continue;
         }
-        if summary == crate::cycle::STOP_SUMMARY {
-            o.stop_questions += 1;
-        } else {
+        if kind == "question" {
+            if capacity_notice(
+                &extra,
+                &summary,
+                &row.get::<_, String>(6)?,
+                &row.get::<_, String>(7)?,
+            ) {
+                o.capacity_notices += 1;
+                continue;
+            }
             o.questions += 1;
+        }
+        let agent: String = row.get(5)?;
+        let major = majors.contains(&row.get::<_, String>(0)?);
+        let needs_owner = if major {
+            !major_auto
+        } else {
+            hive_board::daemon_owner_question(&kind, &agent, &summary)
+                || !hive_board::hard_stop_ask(&kind, &summary, &body).is_empty()
+        };
+        if needs_owner
+            && hive_board::ask_options(&hive_board::with_default_owner_answers(
+                &kind,
+                &agent,
+                &summary,
+                body.trim_matches('\n'),
+                major,
+            ))
+            .ready()
+        {
+            o.actionable += 1;
         }
     }
     Ok(o)
@@ -865,22 +1014,27 @@ pub(crate) fn report_rows(r: &Report) -> Vec<Vec<String>> {
         vec![
             "Landings".to_string(),
             format!(
-                "{} landed ({} with code files, {} docs only); {} pushed; {} held, {} conflicts, {} failed verify",
-                l.landed, l.code_files, l.docs_only, l.pushed, l.held, l.conflict, l.failed_verify
+                "{} landed ({} with code files, {} docs only); {} already delivered; {} pushed; {} held, {} conflicts, {} failed verify",
+                l.landed, l.code_files, l.docs_only, l.settlements, l.pushed, l.held, l.conflict, l.failed_verify
             ),
         ],
         vec![
             "Experiments".to_string(),
             format!(
-                "{} planned; {} kept, {} discarded; {} cycles since the loop was enabled",
-                r.experiments.planned, r.experiments.kept, r.experiments.discarded, r.experiments.cycles
+                "{} planned; {} kept ({} aggregate wins, {} card-check only), {} not kept; {} cycles since the loop was enabled",
+                r.experiments.planned, r.experiments.kept, r.experiments.aggregate_wins, r.experiments.card_only_wins, r.experiments.discarded, r.experiments.cycles
             ),
         ],
+    ]);
+    if let Some(outcomes) = &r.experiments.seven_day {
+        rows.push(vec!["Kept after 7d".to_string(), outcomes.line()]);
+    }
+    rows.extend([
         vec![
             "Owner inbox".to_string(),
             format!(
-                "{} undecided stop question(s), {} other open question(s)",
-                r.owner.stop_questions, r.owner.questions
+                "{} need your decision now (including {} open stop(s)); {} other open question(s) including those the lead can settle; {} capacity notice(s)",
+                r.owner.actionable, r.owner.stop_questions, r.owner.questions, r.owner.capacity_notices
             ),
         ],
         vec![
@@ -1081,7 +1235,7 @@ mod tests {
         let empty = ImproverWindow::default();
         assert_eq!(
             improver_line(&empty),
-            "0 landed in 0.0 worker-hour(s) = no finished runs; no landing attempts; no lead time; 0 owner ask(s) = no landing; 0 landing(s) changed the improver; 0 self-update(s)"
+            "0 landed in 0.0 worker-hour(s) = no finished runs; no landing attempts; no lead time; 0 owner ask(s) = no landing; 0 landing(s) changed the improver; 0 self-update(s); 0 already delivered; 0 capacity notice(s); 0 stop(s) posted (including missing cards)"
         );
         let now = ImproverWindow {
             landed: 2,
@@ -1264,6 +1418,132 @@ mod tests {
         assert!(is_improver_path("crates/hive-provider-copilot/src/lib.rs"));
         assert!(!is_improver_path("crates/hive-hub/src/board.rs"));
     }
+    #[test]
+    fn settlements_do_not_improve_delivery_or_first_pass() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = cycle_guard();
+        let s = cycle_ready();
+        let now = s.now();
+        let conn = s.conn().unwrap();
+        for why in [
+            "already in origin/main",
+            "base unchanged",
+            "the forge finds no commits beyond origin/trunk",
+        ] {
+            let detail = serde_json::json!({"project":"demo", "landed":why, "code_delivery":{
+                "code_files":1, "code_paths":["crates/hive-evolve/src/report.rs"]
+            }});
+            conn.execute("INSERT INTO events (at, actor, action, subject, detail) VALUES (?, 'daemon', 'land.merged', 'demo', ?)", params![now, detail.to_string()]).unwrap();
+        }
+        drop(conn);
+        let l = landing_counts(&s, "demo", &now).unwrap();
+        assert_eq!((l.landed, l.code_files, l.settlements), (0, 0, 3));
+        let w = improver_window(&s, "demo", &now, None).unwrap();
+        assert_eq!(
+            (w.landed, w.attempts, w.improver_landings, w.settlements),
+            (0, 0, 0, 3)
+        );
+    }
+
+    #[test]
+    fn active_inbox_is_not_the_history_of_stops_and_machine_notices() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = cycle_guard();
+        let s = cycle_ready();
+        let now = s.now();
+        let conn = s.conn().unwrap();
+        let stop = crate::cycle::STOP_SUMMARY;
+        for (id, thread, summary, body) in [
+            ("q1", "old", stop, ""),
+            ("q2", "missing", stop, crate::CARD_NEEDED),
+            ("q3", "loop", stop, ""),
+            ("q4", "hands-wanted", "hands wanted: slots busy", ""),
+            ("q5", "machines", "machine wanted: Linux", ""),
+            ("q6", "login", "Sign in?", ""),
+            ("q7", "closed", stop, ""),
+            (
+                "q8",
+                "idle-load",
+                "machine load holds the owner's work: 1 job",
+                "",
+            ),
+            (
+                "q9",
+                "idle-disk-floor",
+                "the disk floor holds the owner's work: 2 jobs",
+                "",
+            ),
+        ] {
+            conn.execute(r#"INSERT INTO posts (id, project, area, thread, kind, agent, date, summary, body, extra, created_at)
+                VALUES (?, 'demo', 'runner', ?, 'question', 'daemon', ?, ?, ?, '{"for_owner":true}', ?)"#,
+                params![id, thread, now, summary, body, now]).unwrap();
+        }
+        // Same date, different thread; only the explicit reply settles q1.
+        conn.execute(
+            "INSERT INTO posts (id, project, area, thread, kind, agent, date, on_post, created_at)
+            VALUES ('a', 'demo', 'runner', 'another', 'answer', 'human', ?1, 'q1', ?1)",
+            [&now],
+        )
+        .unwrap();
+        // Old resolution before q3 and a later one after q7 (order by date, id).
+        conn.execute("INSERT INTO posts (id, project, area, thread, kind, agent, date, resolution, created_at) VALUES
+            ('b', 'demo', 'runner', 'loop', 'result', 'human', ?1, 'done', ?1),
+            ('z', 'demo', 'runner', 'closed', 'result', 'human', ?1, 'done', ?1)", [&now]).unwrap();
+        drop(conn);
+        let o = owner_inbox(&s, "demo").unwrap();
+        assert_eq!(
+            (
+                o.stop_questions,
+                o.questions,
+                o.capacity_notices,
+                o.actionable
+            ),
+            (1, 1, 4, 2)
+        );
+        let w = improver_window(&s, "demo", &now, None).unwrap();
+        assert_eq!(
+            (w.stops_posted, w.owner_asks, w.capacity_notices),
+            (4, 4, 4)
+        );
+    }
+
+    #[test]
+    fn aggregate_and_card_only_wins_are_disjoint_even_when_both_checks_rise() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = cycle_guard();
+        let s = cycle_ready();
+        let now = s.now();
+        let mut tie = crate::archive::Archived {
+            at: now.clone(),
+            baseline_score: 0.5,
+            variant_score: 0.51,
+            tolerance: 0.02,
+            kept: true,
+            ..Default::default()
+        };
+        let unknown = tie.clone();
+        let score = |check| crate::api::Scores {
+            card_check: Some(check),
+            ..Default::default()
+        };
+        tie.fixtures.baseline = Some(score(0.0));
+        tie.fixtures.variant = Some(score(1.0));
+        let aggregate = crate::archive::Archived {
+            variant_score: 0.6,
+            ..tie.clone()
+        };
+        let e = experiment_counts(
+            &s,
+            "demo",
+            &now,
+            &now,
+            &Default::default(),
+            &[unknown, tie, aggregate],
+        )
+        .unwrap();
+        assert_eq!((e.kept, e.aggregate_wins, e.card_only_wins), (3, 1, 1));
+    }
+
     #[test]
     fn a_merged_pull_request_is_a_landing() {
         // Work delivered as a pull request lands when the forge merges it

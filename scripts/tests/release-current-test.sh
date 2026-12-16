@@ -4,7 +4,7 @@
 # PATH that serves them: what the check calls whole and current, red and
 # "cannot tell", the one question it ends a red run with, and that it hands
 # the release and the tap to scripts/release-check.sh when the tree has
-# one. Nothing leaves the machine; it needs git and takes some seconds.
+# one. Nothing leaves the machine; it needs git and jq and takes some seconds.
 #
 #   sh scripts/tests/release-current-test.sh
 #   HIVE_TEST_SHELL=/bin/dash sh scripts/tests/release-current-test.sh    the shell the script runs under (default: sh)
@@ -67,6 +67,11 @@ fi
 case "$url" in
   https://releases.test/*) file="$WEB/releases/${url#https://releases.test/}" ;;
   https://tap.test/*) file="$WEB/tap/${url#https://tap.test/}" ;;
+  https://api.github.com/repos/lamplitlabs/hive/*)
+    file="$WEB/api/${url#https://api.github.com/repos/lamplitlabs/hive/}"
+    file=${file%%\?*}
+    if [ -f "$STUB/api-status" ]; then cat "$STUB/api-status"; exit 0; fi
+    ;;
   *) printf 000; exit 0 ;;
 esac
 if [ -f "$file" ]; then
@@ -140,14 +145,16 @@ fresh() {
 out=
 code=
 # clock: what the check reads as now (RELEASE_NOW), in seconds since 1970;
-# empty, the machine's clock, which is long past every commit here.
+# default to four days past the first release, independent of the real clock.
 clock=
+local_only=1
 # run [ARGS]: runs the check in the scratch repository.
 run() {
   out=$(cd "$repo" && unset RELEASE_REPOSITORY RELEASE_REMOTE RELEASE_ANY_REMOTE &&
     env PATH="$bin:$PATH" STUB="$stub" WEB="$web" \
       HIVE_RELEASE_BASE=https://releases.test HIVE_TAP_BASE=https://tap.test \
-      RELEASE_RETRY_SECONDS=0 RELEASE_STALE_HOURS=36 RELEASE_GRACE_HOURS=3 RELEASE_NOW="$clock" \
+      RELEASE_RETRY_SECONDS=0 RELEASE_STALE_HOURS=36 RELEASE_GRACE_HOURS=3 \
+      RELEASE_LOCAL_ONLY="$local_only" RELEASE_NOW="${clock:-$((t0 + 96 * 3600))}" \
       "$test_shell" "$script" "$@" 2>&1)
   code=$?
 }
@@ -278,6 +285,91 @@ check "the same tag past the grace period is red and names the build" 1 \
   "$asks_once" "$answers" \
   'question | grep -q "Run them - \`gh workflow run release.yml -f tag=v0.1.15\`"'
 clock=
+
+# A runner can see a cut commit but no local tag. Simulate SCHED-027:
+# v0.1.27 failed, although main moved far enough to suggest another cut.
+fresh
+g tag -d v0.1.14 > /dev/null
+commit 40 'release: v0.1.27'
+commit 80 'another change'
+release v0.1.26
+tap v0.1.26
+published=3f04081a00000000000000000000000000000000
+cut=1787cb9d00000000000000000000000000000000
+other=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+api=$web/api
+runs=$api/actions/workflows/release.yml/runs
+mkdir -p "$api/compare" "$(dirname "$runs")"
+cat > "$api/tags" <<EOF
+[{"name":"v0.1.26","commit":{"sha":"$published"}},
+ {"name":"v0.1.27","commit":{"sha":"$cut"}},
+ {"name":"v0.1.99","commit":{"sha":"$other"}}]
+EOF
+echo "{\"base_commit\":{\"sha\":\"$other\"},\"status\":\"diverged\"}" > "$api/compare/$other...main"
+comparison() {
+  cat > "$api/compare/$1...main" <<EOF
+{"base_commit":{"sha":"$1","commit":{"committer":{"date":"$2"}}},
+ "status":"ahead","ahead_by":1,
+ "commits":[{"commit":{"committer":{"date":"2025-12-04T20:00:00Z"}}}]}
+EOF
+}
+comparison "$cut" 2025-12-03T04:00:00Z
+comparison "$published" 2025-12-01T12:00:00Z
+local_only=0
+clock=$((t0 + 41 * 3600))
+run
+check 'a fresh remote cut has grace with no local tags' 0 'release.yml may still be building' \
+  "$no_question" '! grep -q /runs "$stub/calls"'
+clock=
+echo "{\"workflow_runs\":[{\"head_sha\":\"$cut\",\"status\":\"queued\"}]}" > "$runs"
+run
+check 'release.yml still waiting past grace is not a missing cut' 0 'queued or in progress' "$no_question"
+cat > "$runs" <<EOF
+{"workflow_runs":[{"head_sha":"$other","status":"completed","conclusion":"success"},
+                  {"head_sha":"$cut","status":"completed","conclusion":"failure"}]}
+EOF
+run
+check 'a remote cut failed past grace: ask only for the existing tag, even after 40 more hours' 1 \
+  'release.yml: failure' "$asks_once" "$answers" \
+  'question | grep -q "gh workflow run release.yml -f tag=v0.1.27"' \
+  '! printf "%s\n" "$out" | grep -q cut-release.yml' '[ -z "$(g tag)" ]'
+echo "{\"workflow_runs\":[{\"head_sha\":\"$other\",\"event\":\"workflow_dispatch\",\"status\":\"in_progress\"}]}" > "$runs"
+run
+check 'an active manual rebuild cannot be attributed by HEAD alone' 0 'cannot tell' "$no_question"
+echo "{\"workflow_runs\":[{\"head_sha\":\"$cut\",\"status\":\"completed\",\"conclusion\":\"success\"}]}" > "$runs"
+run
+check 'a successful run and stale latest download do not trigger another build' 0 'reports success' "$no_question"
+rm "$runs"
+run
+check 'unavailable workflow status is not a failed run' 0 'cannot tell' "$no_question"
+rm "$api/compare/$cut...main"
+run
+check 'unreadable remote ancestry is not a missing cut' 0 'cannot tell' "$no_question"
+echo "[{\"name\":\"v0.1.26\",\"commit\":{\"sha\":\"$published\"}}]" > "$api/tags"
+run
+check 'remote main advanced without a newer tag: only now request a cut' 1 'no release was cut' \
+  "$asks_once" 'question | grep -q "gh workflow run cut-release.yml"'
+
+cat > "$api/compare/$published...main" <<EOF
+{"base_commit":{"sha":"$published","commit":{"committer":{"date":"2025-12-01T12:00:00Z"}}},
+ "status":"identical","ahead_by":0,"commits":[]}
+EOF
+run
+check 'published tag at remote main is current despite a different checkout' 0 'main: nothing after v0.1.26' "$no_question"
+echo '[]' > "$api/tags"
+run
+check 'absence of even the published tag is not evidence that no newer tag exists' 0 'cannot tell' "$no_question"
+
+fresh
+commit 48 'old enough to cut locally'
+echo 429 > "$stub/api-status"
+run
+check 'rate-limited tag lookup does not fall back to stale local history' 0 'a refusal or a rate limit' "$no_question"
+rm "$stub/api-status" "$stub/calls"
+local_only=1
+run
+check 'local-only explicitly uses checkout tags and never asks GitHub' 1 'no release was cut' \
+  '! grep -q api.github.com "$stub/calls"'
 
 fresh
 rm "$web/releases/download/v0.1.14/hand-v0.1.14-x86_64-apple-darwin.tar.gz"

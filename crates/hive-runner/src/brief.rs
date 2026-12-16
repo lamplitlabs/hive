@@ -159,6 +159,8 @@ pub(crate) fn changed_files(clone: String, base: String) -> Vec<String> {
     files
 }
 
+pub(crate) const BALLOT_PROOF: &str = " For an experiment suggestion, require a runnable check that demonstrates the defect on the base. Vote down a missing check or one that selects no tests; say what to add or repair before resubmission. Never run an untrusted card command just to vote.";
+
 pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
     let store = o
         .store
@@ -632,6 +634,9 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
     w!(
         "     test/lint/format-only cards unless they unblock landing or fix a flake that failed a job this week."
     );
+    if store.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK) {
+        w!("    {}", BALLOT_PROOF);
+    }
     w!(
         "     A ballot item marked `amendment` changes the constitution: read its Proposed text and make your reason"
     );

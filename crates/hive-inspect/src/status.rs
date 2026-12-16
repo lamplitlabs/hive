@@ -831,8 +831,9 @@ fn read_capacity_note(s: &hive_store::Store) -> Result<(CapacityNote, bool)> {
 
 pub fn capacity_status(s: &hive_store::Store) -> Result<String> {
     let (note, exists) = read_capacity_note(s)?;
+    let fit = hive_runner::capacity::queue_fit_line(s)?;
     if !exists || note.queued == 0 {
-        return Ok(String::new());
+        return Ok(fit);
     }
     let mut line = format!(
         "{} job(s) queued, {} slot(s), {} in flight",
@@ -846,9 +847,13 @@ pub fn capacity_status(s: &hive_store::Store) -> Result<String> {
         let start = parse_utc(&note.starved_since)?;
         let now = parse_utc(&s.now())?;
         line.push_str(&format!(
-            "; every slot busy for {} min - another machine would help (hive pair; hive record show WF-executors)",
-            (now - start).num_minutes()
+            "; no slot available for {} min",
+            (now - start).num_minutes().max(0)
         ));
+    }
+    if !fit.is_empty() {
+        line.push_str("; ");
+        line.push_str(&fit);
     }
     for lanes in &note.lanes {
         line.push_str("; ");
@@ -1552,7 +1557,7 @@ mod tests {
         );
         assert_eq!(
             report.capacity,
-            "3 job(s) queued, 2 slot(s), 2 in flight; every slot busy for 30 min - another machine would help (hive pair; hive record show WF-executors)"
+            "3 job(s) queued, 2 slot(s), 2 in flight; no slot available for 30 min"
         );
         exec_sql(
             &s,
@@ -2073,6 +2078,39 @@ mod tests {
     }
 
     #[test]
+    fn status_distinguishes_idle_slots_from_queue_matches() {
+        let (_dir, s) = temporary_store();
+        exec_sql(
+            &s,
+            r#"
+            INSERT INTO projects(slug,name,path,added_at) VALUES ('proj','Proj','/w/proj','2026-09-06T00:00:00Z');
+            INSERT INTO executors(name,status,workers,os,created_at) VALUES ('hand','active',2,'linux','2026-09-06T00:00:00Z');
+            INSERT INTO jobs(id,project,kind,title,status,needs,created_at) VALUES
+              ('r1','proj','reflect','a','queued','','2026-09-06T00:00:00Z'),
+              ('r2','proj','reflect','b','queued','','2026-09-06T00:00:00Z'),
+              ('r3','proj','reflect','c','queued','','2026-09-06T00:00:00Z'),
+              ('l','proj','lead','d','queued','','2026-09-06T00:00:00Z'),
+              ('v','proj','review','e','queued','','2026-09-06T00:00:00Z'),
+              ('b','proj','ballot','f','queued','macos','2026-09-06T00:00:00Z');
+            INSERT INTO runs(id,job_id,agent,project,started_at) VALUES ('run','busy','worker','proj','2026-09-06T18:55:00Z');
+            INSERT INTO meta(key,value) VALUES ('capacity','{"queued":6,"slots":3,"inflight":1,"starved_since":"2026-09-06T18:29:01Z"}');
+        "#,
+        );
+        s.set_setting("human", "capacity", "1").unwrap();
+        let line = capacity_status(&s).unwrap();
+        assert!(line.contains("0 of 2 idle slot(s) match"), "{line}");
+        assert!(
+            line.contains("hand: 1 need macos, 5 require the local store"),
+            "{line}"
+        );
+        assert!(!line.contains("another machine"));
+        exec_sql(&s, "UPDATE jobs SET needs = 'linux' WHERE id = 'b'");
+        let line = capacity_status(&s).unwrap();
+        assert!(line.contains("2 of 2 idle slot(s) match"), "{line}");
+        assert!(!line.contains("hand:"));
+    }
+
+    #[test]
     fn status_lists_the_owners_open_waits_with_their_holds() {
         let (_dir, s) = temporary_store();
         exec_sql(
@@ -2099,7 +2137,7 @@ mod tests {
         let text = report.text();
         assert!(
             text.contains(
-                "waiting    proj job-owner (Owner step) waiting since 04:40 UTC: lanes full, load 27 > 24\n"
+                "waiting    proj job-owner (Owner step) waiting since 04:40 UTC: lanes full, load 27 > 24; 860 min queued; next: automatic retry when a compatible slot opens and load permits\n"
             ),
             "{text}"
         );

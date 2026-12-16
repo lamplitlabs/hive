@@ -1538,8 +1538,9 @@ pub(crate) fn say(o: &DaemonOpts, line: impl AsRef<str>) {
 /// behind slots already full. A tick inside the spacing reaps, watches the
 /// stop switch and the restart drain, starts approved compute and refills
 /// free slots; the planning pass waits for the spacing, however often the
-/// loop wakes. Zero plans on every tick as before; the loop caps the spacing
-/// at its interval, so `--interval 30` still plans every half minute.
+/// loop wakes. Count from completion: a slow pass must not immediately
+/// make another one due. Zero plans on every tick as before; the loop caps
+/// the spacing at its interval.
 pub(crate) fn pass_spacing(s: &hive_store::Store) -> Duration {
     Duration::from_secs(s.setting_int("daemon.pass_seconds").max(0) as u64)
 }
@@ -1744,14 +1745,15 @@ fn worker_lease_possible(
 fn active_queued_count(s: &hive_store::Store) -> i32 {
     s.conn()
         .ok()
-        .map(|c| {
-            crate::util::must_one(
+        .and_then(|c| {
+            crate::util::query_one(
                 &c,
                 "SELECT COUNT(*) AS n FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active'",
                 &[],
             )
-            .int("n")
+            .ok()?
         })
+        .map(|row| row.int("n"))
         .unwrap_or(0)
 }
 
@@ -1801,6 +1803,35 @@ pub(crate) fn daemon(
     s: &hive_store::Store,
     o: DaemonOpts,
 ) -> String {
+    daemon_with_cadence(
+        cancel,
+        s,
+        o,
+        Duration::from_secs(DISPATCH_TICK_SECONDS as u64),
+    )
+}
+
+/// Only IDs and counts survive a dispatch break. Project records, STOP,
+/// machine pressure and the clock must all be read again on resumption.
+#[derive(Default)]
+struct PlanningProgress {
+    tended: BTreeSet<String>,
+    scheduled: bool,
+    planned: BTreeMap<String, i32>,
+}
+
+impl PlanningProgress {
+    fn continuing(&self) -> bool {
+        !self.tended.is_empty() || self.scheduled
+    }
+}
+
+fn daemon_with_cadence(
+    cancel: &hive_bus::CancellationToken,
+    s: &hive_store::Store,
+    o: DaemonOpts,
+    tick_bound: Duration,
+) -> String {
     let mut interval = o.interval;
     if interval <= 0 {
         interval = DEFAULT_DAEMON_INTERVAL_SECONDS;
@@ -1823,9 +1854,11 @@ pub(crate) fn daemon(
     let mut loops = 0;
     let mut passes = 0;
     let mut last_prune_day = String::new();
-    // When the last planning pass began (`pass_spacing`); None before the
-    // first, which plans at once.
-    let mut last_pass: Option<std::time::Instant> = None;
+    // A due pass may yield to exactly one ordinary refill tick. Even a
+    // queue the governor cannot admit must not keep deferring planning.
+    let mut pass_pending = false;
+    let mut progress = PlanningProgress::default();
+    let mut pass_finished: Option<std::time::Instant> = None;
     // The bus position the last planning pass read up to: an owner's write
     // (OWNER_WAKE) after it makes the next tick a planning pass whatever
     // the spacing says, so a task the owner files is planned at once.
@@ -2173,7 +2206,7 @@ pub(crate) fn daemon(
     // The loop body's timing; the heartbeat written at the top of a loop
     // carries the body before it.
     let mut tick_timing = TickTiming::default();
-    let tick_bound = Duration::from_secs(DISPATCH_TICK_SECONDS as u64);
+    let mut refill_due = false;
     loop {
         loops += 1;
         loops_shared.store(loops, std::sync::atomic::Ordering::SeqCst);
@@ -2368,17 +2401,34 @@ pub(crate) fn daemon(
         // leave the task "waiting for the lead" for up to a minute.
         let bus_now = hive_bus::last_id(s).unwrap_or(planned_through);
         let owner_wrote = bus_now > planned_through && owner_wrote_after(s, planned_through);
-        let full_pass = o.max_loops > 0
+        let split_allowed = o.max_loops <= 0 && !o.dry_run && !spacing.is_zero();
+        let due = o.max_loops > 0
             || owner_wrote
-            || last_pass.is_none_or(|began| began.elapsed() >= spacing);
-        if full_pass {
-            last_pass = Some(std::time::Instant::now());
+            || pass_pending
+            || progress.continuing()
+            || pass_finished.is_none_or(|end| end.elapsed() >= spacing);
+        // Give already queued work the same guarded dispatch it gets on a
+        // bus wake, *before* spending minutes in planning. Never delay an
+        // owner wake or change a bounded run, dry run or plan-every-tick.
+        // After an overrun always finish the interrupted dispatch first:
+        // even a stream of owner writes must leave a chance to lease. An
+        // owner write in that window still gets an immediate pass next.
+        pass_pending = due
+            && (refill_due
+                || (split_allowed && !pass_pending && !owner_wrote && active_queued_count(s) > 0));
+        let full_pass = due && !pass_pending;
+        refill_due = false;
+        if full_pass && !progress.continuing() {
             passes += 1;
             passes_shared.store(passes, std::sync::atomic::Ordering::SeqCst);
         }
         // Read up to here either way: a range with no owner write in it is
         // not read again next tick.
-        planned_through = bus_now;
+        // A task posted for an already visited project still gets a new
+        // pass immediately after this one, not after the normal spacing.
+        if !progress.continuing() {
+            planned_through = bus_now;
+        }
         heartbeat(
             loops,
             passes,
@@ -2502,7 +2552,8 @@ pub(crate) fn daemon(
                     say(&o, line);
                 }
                 stages.mark("probes");
-                if maintenance.done.is_none()
+                if !progress.continuing()
+                    && maintenance.done.is_none()
                     && (!only_maintenance_wake || maintenance.has_new_pending(s, projects.clone()))
                 {
                     let mut binary = self_env.clone();
@@ -2542,10 +2593,19 @@ pub(crate) fn daemon(
                 }
                 stages.mark("adopt");
                 let slugs = projects.iter().map(|p| p.str("slug")).collect::<Vec<_>>();
-                chore_projects = Some(slugs.clone());
+                // Yield *between* projects, never halfway through a write.
+                // Always allow one unit per slice, even with a slow probe.
+                let mut advanced = false;
                 let environment_now = crate::recover::live_environment(s);
                 for project in &projects {
                     let slug = project.str("slug");
+                    if progress.scheduled || progress.tended.contains(&slug) {
+                        continue;
+                    }
+                    if advanced && split_allowed && tick_began.elapsed() >= tick_bound {
+                        refill_due = true;
+                        return;
+                    }
                     for line in crate::amend::auto_apply_amendments(
                         s,
                         slug.clone(),
@@ -2639,8 +2699,10 @@ pub(crate) fn daemon(
                         say(&o, line);
                     }
                     stages.mark("lessons");
+                    progress.tended.insert(project.str("slug"));
+                    advanced = true;
                 }
-                if !o.dry_run {
+                if !o.dry_run && !progress.scheduled {
                     for line in crate::evolve_plan::tend_evolve(
                         s,
                         now.clone(),
@@ -2700,8 +2762,15 @@ pub(crate) fn daemon(
                     }
                     stages.mark("schedules");
                 }
-                let mut planned = BTreeMap::new();
+                progress.scheduled = true;
                 for slug in &slugs {
+                    if progress.planned.contains_key(slug) || !progress.tended.contains(slug) {
+                        continue;
+                    }
+                    if advanced && split_allowed && tick_began.elapsed() >= tick_bound {
+                        refill_due = true;
+                        return;
+                    }
                     let before_plan = crate::plan::last_event_seq(s);
                     let snapshot = planner_snapshot(s, &mut planner_cache, slug, &now);
                     let jobs = match crate::plan::plan_jobs_with_tally(
@@ -2723,7 +2792,8 @@ pub(crate) fn daemon(
                     for l in crate::plan::plan_deferred_lines_since(s, before_plan) {
                         say(&o, l);
                     }
-                    planned.insert(slug.clone(), jobs.len() as i32);
+                    progress.planned.insert(slug.clone(), jobs.len() as i32);
+                    advanced = true;
                     for job in jobs {
                         say(
                             &o,
@@ -2737,6 +2807,8 @@ pub(crate) fn daemon(
                     }
                 }
                 stages.mark("plan");
+                chore_projects = Some(slugs.clone());
+                let planned = std::mem::take(&mut progress).planned;
                 let mut cur_idle = BTreeMap::new();
                 if let Some(c) = conn.as_ref() {
                     for slug in &slugs {
@@ -2803,6 +2875,13 @@ pub(crate) fn daemon(
                 projects: chore_projects.take(),
             });
             stages.mark("chores");
+            // A slow plan leaves stale lease timestamps and a stale picture
+            // of running jobs. Go straight back through reap, STOP, restart
+            // and the governors instead of leasing twice or sleeping first.
+            if full_pass && split_allowed && tick_began.elapsed() >= tick_bound {
+                refill_due = true;
+                return;
+            }
             let busy = slots_busy(s, &inflight);
             // The login gate: with the native harness and no sign-in here, this machine's slots stay
             // closed rather than launching workers that die at once (see `login_gate`).
@@ -3909,6 +3988,17 @@ pub(crate) fn daemon(
         {
             say(&o, line);
         }
+        if full_pass && !progress.continuing() {
+            pass_finished = Some(std::time::Instant::now());
+        }
+        if pass_pending {
+            // This is the same wake, including the maintenance-only guard.
+            maintenance_wake = only_maintenance_wake;
+            continue;
+        }
+        if refill_due {
+            continue;
+        }
         if o.max_loops > 0 && loops >= o.max_loops {
             leave = ("done", "loop limit reached");
             break;
@@ -3976,8 +4066,8 @@ pub(crate) fn daemon(
             // alone: sleep until the planning pass is due, not a whole
             // interval, so what woke the loop is planned for in time.
             let mut wait = Duration::from_secs(interval as u64);
-            if !full_pass && let Some(began) = last_pass {
-                wait = wait.min(spacing.saturating_sub(began.elapsed()));
+            if !full_pass && let Some(end) = pass_finished {
+                wait = wait.min(spacing.saturating_sub(end.elapsed()));
             }
             let held = load_held > 0 && active_queued_count(s) > 0;
             if !sleep_idle_wait(&mut wake_events, wait, held) {
@@ -6772,6 +6862,10 @@ mod tests {
         /// [`Self::start`] with `seed` run on the store before the daemon's
         /// first tick.
         fn start_with(seed: impl FnOnce(&hive_store::Store)) -> Self {
+            Self::start_with_cadence(seed, Duration::from_secs(DISPATCH_TICK_SECONDS as u64))
+        }
+
+        fn start_with_cadence(seed: impl FnOnce(&hive_store::Store), cadence: Duration) -> Self {
             hive_bus::reset_default();
             let s = new_store();
             new_bare_repo(&s);
@@ -6811,7 +6905,12 @@ mod tests {
             let cancel_daemon = cancel.clone();
             let (done_tx, done) = crossbeam_channel::bounded(1);
             std::thread::spawn(move || {
-                let _ = done_tx.send(daemon(&cancel_daemon, &s_daemon, opts));
+                let _ = done_tx.send(daemon_with_cadence(
+                    &cancel_daemon,
+                    &s_daemon,
+                    opts,
+                    cadence,
+                ));
             });
             Self {
                 s,
@@ -6877,6 +6976,38 @@ mod tests {
                 panic!("{}\n{}", panic_message(&panic), self.out.string());
             }
         }
+    }
+
+    #[test]
+    fn daemon_refills_before_a_due_pass_and_immediately_after_an_overrun() {
+        let _serial = crate::test_helpers::serial();
+        let _calm = crate::daemon_load::pin_pressure(crate::daemon_load::CALM);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let _login = crate::login_gate::swap_login_gate(Box::new(move |s| {
+            let raw = s.meta("daemon").unwrap().0;
+            let beat: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let _ = tx.send((beat["loops"].as_i64(), beat["passes"].as_i64()));
+            String::new()
+        }));
+        // Force the real first pass to overrun without a 15-second sleep.
+        let mut first = String::new();
+        let live = LiveGovernor::start_with_cadence(
+            |s| {
+                first = add_kind(s, "task", "Already queued", "test");
+            },
+            Duration::ZERO,
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dispatch = || rx.recv_timeout(test_wait(Duration::from_secs(30))).unwrap();
+            assert_eq!(dispatch(), (Some(1), Some(0)), "planned before leasing");
+            live.wait_for(&|t| t.contains(&format!("leased {first}")), "first lease");
+            assert_eq!(dispatch(), (Some(3), Some(1)), "no fresh post-pass tick");
+            let second = live.add("Second free slot", "another");
+            let text = live.wait_for(&|t| t.contains(&format!("leased {second}")), "second lease");
+            assert_eq!(text.matches(&format!("leased {first}")).count(), 1);
+            assert_eq!(text.matches(&format!("leased {second}")).count(), 1);
+        }));
+        live.finish(result);
     }
 
     #[test]

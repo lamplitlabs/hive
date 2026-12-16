@@ -27,8 +27,11 @@
 #
 # When the tree has scripts/release-check.sh, the release and the tap are
 # read by `sh scripts/release-check.sh --quick latest`; without it, by this
-# script. Main is read from this checkout's history: the tag, or the commit
-# `release: vX.Y.Z` that cut-release.yml writes.
+# script. Main and its tags come from the public GitHub API (jq): runner
+# worktrees can have the cut commit but no local tag. No refs are fetched
+# into the checkout. With a release folder or RELEASE_LOCAL_ONLY=1, read
+# tags and history here instead (the latter still checks the configured
+# release and tap addresses).
 #
 #   whole and current   exit 0.
 #   cannot tell         a server did not answer, answered with an error or
@@ -311,7 +314,7 @@ elif [ -n "$tag" ]; then
     listed=$(awk -v n="$name" '$2 == n' "$tmp/sums" | wc -l | tr -d ' ')
     if [ "$listed" -eq 0 ]; then
       if [ "$name" = Hive.dmg ] && [ -n "$app_later" ]; then
-        bad "Hive.dmg: release $tag has none: it was cut before release.yml published the Mac app, so the next release brings it. Cut one: $CUT"
+        bad "Hive.dmg: release $tag has none: it was cut before release.yml published the Mac app, so the next release brings it"
       else
         bad "$name: SHA256SUMS of $tag does not list it"
       fi
@@ -407,55 +410,136 @@ fi
 
 # ---- main ----------------------------------------------------------------------
 
-# A tag on main that is later than the latest release: cut, not published.
-# release.yml builds a tag for up to about 2.5 hours (Apple's notary
-# service is the slow part), so while the tag's commit is younger than
-# the grace period the release may still be building: a note, not red.
-newest_tag=$(git tag --merged HEAD --list 'v[0-9]*' 2> /dev/null |
-  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' |
-  sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
-newest_tag=${newest_tag:+v$newest_tag}
-building=
-if [ -n "$tag" ] && [ -n "$newest_tag" ] && later "$newest_tag" "$tag"; then
-  tag_time=$(git log -1 --format=%ct "refs/tags/$newest_tag^{commit}" 2> /dev/null)
-  age=$((now - ${tag_time:-0}))
-  [ "$age" -lt 0 ] && age=0
-  if [ -n "$tag_time" ] && [ "$age" -lt $((grace_hours * 3600)) ]; then
-    left=$(((grace_hours * 3600 - age + 59) / 60))
-    line ok "tag $newest_tag: main holds it and the latest release is $tag; its commit is $((age / 60)) minutes old, so release.yml may still be building it. It counts as not published $grace_hours hours after its commit, in $left minutes"
-    building=$newest_tag
-  else
-    bad "tag $newest_tag: main holds it, but the latest release is $tag, so release.yml did not publish it. Build it: gh workflow run release.yml -f tag=$newest_tag (docs/release.md, \"How a release is cut\")"
-    publish_bad=$newest_tag
+# Both readers return the newest cut on main and the commits since it.
+# Only the local reader can use the published release's commit as a stand-in
+# for a missing tag. A release commit by itself is not proof of a pushed tag.
+local_main() {
+  since=$tag
+  since_commit=$tag_commit
+  latest_local=$(git tag --merged HEAD --list 'v[0-9]*' 2> /dev/null |
+    grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' |
+    sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
+  if [ -n "$latest_local" ] && later "v$latest_local" "$tag"; then
+    since=v$latest_local
+    since_commit=$(git rev-parse --verify --quiet "refs/tags/$since^{commit}")
   fi
-fi
+  why_not="this checkout knows no tag $since and no commit \"release: $since\""
+  [ -n "$since_commit" ] || return 1
+  why_not="this checkout's HEAD does not hold $since"
+  git merge-base --is-ancestor "$since_commit" HEAD 2> /dev/null || return 1
+  since_time=$(git log -1 --format=%ct "$since_commit") || return 1
+  count=$(git rev-list --count "$since_commit..HEAD") || return 1
+  newest=$(git log --format=%ct "$since_commit..HEAD" | sort -n | tail -n 1)
+}
 
-# How long main has moved past the newest release tag it holds: the
-# latest release's, or a later one that was cut and not published or is
-# still building (then cut-release.yml did its part, and the build is what
-# is missing or pending).
-since=$tag
-since_commit=$tag_commit
-if [ -n "$publish_bad$building" ]; then
-  since=${publish_bad:-$building}
-  since_commit=$(git rev-parse --verify --quiet "refs/tags/$since^{commit}" 2> /dev/null)
+api="https://api.github.com/repos/${repository#github.com/}"
+remote_main() {
+  why_not="jq is needed to read GitHub's main and release tags"
+  command -v jq > /dev/null || return 1
+  # The tags endpoint returns commit SHAs even for annotated tags. Require
+  # the published tag as a marker: a partial/stale list is not 'no cut'.
+  fetch "$api/tags?per_page=100" "$tmp/tags" || return 1
+  why_not="GitHub's recent tags are unreadable or do not include $tag"
+  jq -er --arg tag "$tag" '
+    if type != "array" or any(.[]; (.name | type) != "string") then error("tags") else . end |
+    map(select(.name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) |
+    sort_by(.name[1:] | split(".") | map(tonumber)) | reverse |
+    if any(.[]; .name == $tag) then .[] else error("no marker") end |
+    if .commit.sha | test("^[0-9a-f]{40}$") then [.name, .commit.sha] | @tsv else error("sha") end
+  ' "$tmp/tags" > "$tmp/candidates" 2>/dev/null || return 1
+  while read -r since since_commit; do
+    # A higher version on another branch is not a cut on main. Compare
+    # with the remote, not HEAD: a runner worktree can itself be behind.
+    fetch "$api/compare/$since_commit...main" "$tmp/compare" || return 1
+    why_not="could not compare GitHub's tag $since with main"
+    comparison=$(jq -er --arg sha "$since_commit" '
+      if .base_commit.sha != $sha then error("wrong base")
+      elif .status == "diverged" or .status == "behind" then "off-main"
+      elif .status == "ahead" or .status == "identical" then
+        (.base_commit.commit.committer.date | fromdateiso8601) as $time |
+        if .ahead_by == 0 and .status == "identical" then [0, $time, $time]
+        elif (.ahead_by | type) == "number" and .ahead_by > 0 and .status == "ahead" then
+          [.ahead_by, $time, (.commits[-1].commit.committer.date | fromdateiso8601)]
+        else error("count") end | @tsv
+      else error("status") end
+    ' "$tmp/compare" 2>/dev/null) || return 1
+    if [ "$comparison" = off-main ]; then
+      [ "$since" != "$tag" ] || return 1
+      continue
+    fi
+    read -r count since_time newest <<EOF
+$comparison
+EOF
+    return 0
+  done < "$tmp/candidates"
+  return 1
+}
+
+# cut-release.yml dispatches release.yml on main immediately after pushing
+# the cut. Match the SHA, not just the latest workflow run. A manual rebuild
+# can have a later HEAD; GitHub does not expose its tag input here, so do
+# not recommend a competing dispatch while one could be in flight.
+release_run() {
+  fetch "$api/actions/workflows/release.yml/runs?per_page=100" "$tmp/runs" || return 1
+  why_not="could not read release.yml runs for $since"
+  run_state=$(jq -er --arg sha "$since_commit" '
+    .workflow_runs |
+    if type != "array" or any(.[]; (.head_sha | type) != "string" or (.status | type) != "string") then error("runs")
+    elif any(.[]; .head_sha == $sha and .status != "completed") then "building"
+    elif any(.[]; .event == "workflow_dispatch" and .status != "completed") then "ambiguous"
+    else map(select(.head_sha == $sha)) | first |
+      if . == null then "no matching run"
+      elif .conclusion | test("^[a-z_]+$") then .conclusion else error("conclusion") end
+    end
+  ' "$tmp/runs" 2>/dev/null) || return 1
+  case "$run_state" in
+    ambiguous) why_not="another release.yml dispatch is active; cannot tell whether it is for $since" ;;
+    success) why_not="release.yml reports success for the cut commit; check whether the latest download has caught up" ;;
+    *) return 0 ;;
+  esac
+  return 1
+}
+
+main_reader=remote_main
+if [ -n "$(local_path "$base")" ] || [ "${RELEASE_LOCAL_ONLY:-}" = 1 ]; then
+  main_reader=local_main
 fi
-if [ -z "$since" ]; then
+building=
+main_unknown=
+if [ -z "$tag" ]; then
   :
-elif [ -z "$since_commit" ]; then
-  unsure "main: this checkout knows no tag $since and no commit \"release: $since\", so whether a release is due cannot be told"
-elif ! git merge-base --is-ancestor "$since_commit" HEAD 2> /dev/null; then
-  unsure "main: it does not hold $since ($(printf '%.12s' "$since_commit")), so whether a release is due cannot be told"
+elif ! "$main_reader"; then
+  unsure "main: $why_not; whether a release is due cannot be told"
+  main_unknown=1
 else
-  since_time=$(git log -1 --format=%ct "$since_commit")
-  count=$(git rev-list --count "$since_commit..HEAD")
+  if [ "$since" != "$tag" ]; then
+    age=$((now - since_time))
+    [ "$age" -lt 0 ] && age=0
+    run_state=
+    if [ "$age" -lt $((grace_hours * 3600)) ]; then
+      left=$(((grace_hours * 3600 - age + 59) / 60))
+      line ok "tag $since: main holds it and the latest release is $tag; its commit is $((age / 60)) minutes old, so release.yml may still be building it. It counts as not published $grace_hours hours after its commit, in $left minutes"
+      building=$since
+    elif [ "$main_reader" = remote_main ] && ! release_run; then
+      unsure "tag $since: main holds it but the latest release is $tag; $why_not"
+      main_unknown=1
+    elif [ "$run_state" = building ]; then
+      line ok "tag $since: release.yml is still queued or in progress past the $grace_hours hour grace period; the latest release is $tag"
+      building=$since
+    else
+      bad "tag $since: main holds it, but the latest release is $tag, so release.yml did not publish it${run_state:+ as latest (release.yml: $run_state)}. Build it: gh workflow run release.yml -f tag=$since (docs/release.md, \"How a release is cut\")"
+      publish_bad=$since
+    fi
+  fi
   if [ "$count" -eq 0 ]; then
     line ok "main: nothing after $since"
   else
-    newest=$(git log --format=%ct "$since_commit..HEAD" | sort -n | tail -n 1)
     gap=$((newest - since_time))
     hours=$((gap / 3600))
-    if [ "$gap" -gt $((stale_hours * 3600)) ]; then
+    # Resolve an outstanding build first, even if main moved again.
+    if [ "$since" != "$tag" ]; then
+      line ok "main: $count commits since $since, the newest $hours hours after it; check publication of $since before another cut"
+    elif [ "$gap" -gt $((stale_hours * 3600)) ]; then
       bad "main: $count commits since $since, the newest $hours hours after it, and no release was cut: the nightly cut-release.yml did not cut one. Cut one: $CUT (docs/release.md, \"How a release is cut\")"
       cut_bad=1
       cut_hours=$hours
@@ -502,10 +586,14 @@ fi
 [ -n "$publish_bad" ] && add_what "tag $publish_bad was not published"
 [ -n "$cut_bad" ] && add_what "no release cut though main moved $cut_hours hours after $since"
 [ -n "$tap_bad" ] && add_step "$TOKEN_STEP"
-if [ -n "$cut_bad" ] || [ -n "$app_later" ]; then
-  add_step "\`$CUT\`"
-elif [ -n "$publish_bad" ]; then
+if [ -n "$publish_bad" ]; then
   add_step "\`gh workflow run release.yml -f tag=$publish_bad\`"
+elif [ -n "$building" ]; then
+  add_step "wait for release.yml for $building and check again"
+elif [ -n "$main_unknown" ]; then
+  add_step "check GitHub's main and release.yml again before starting a workflow"
+elif [ -n "$cut_bad$app_later" ]; then
+  add_step "\`$CUT\`"
 elif [ -n "$tag" ]; then
   add_step "\`gh workflow run release.yml -f tag=$tag\`"
 fi

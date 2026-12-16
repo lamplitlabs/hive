@@ -15,6 +15,8 @@ hive thread resolve api/rate-limits --as answered --summary "429s fixed; measure
 hive queue                                  # work wanted across every active project
 hive job retry JOB_ID --brief "cause fixed" # by-hand recovery for a failed job
 hive task list --project my-app             # the owner's tasks and their status
+hive task show TASK-012 [--json]            # delivery receipt, revisions, messages and jobs
+hive task latency [--project my-app] [--days 7] [--json]  # queue p90 and sample sizes
 hive task suggest --project my-app --title "Pin the Node version in CI" --brief-file why.md   # propose the next task; another agent reviews it
 hive schedule add --project my-app --title "Weekly dependency audit" --every 1w --at 09:00 --brief-file audit.md   # a standing job, queued again every cadence
 hive manifest check                         # the automations and skills a repository keeps under .hive/ (automations/<name>.yaml, hive.yaml, SKILL.md folders), before the commit
@@ -791,6 +793,25 @@ roles, each with its `source`, `builtin` or `store`, and `default`) and
 `POST /api/v1/leads`
 (`{project, role, title?, brief?, every?}`),
 `POST /api/v1/leads/<id>/pause|resume|end|run`.
+
+## Delivery receipts and queue latency
+
+`hive task show TASK-012` adds a delivery line. `--json` keeps the existing
+fields and adds `receipt`, including the current wait and the proof checklist
+when one exists. A numbered task merge is **delivered**; a recorded
+`base unchanged` is **already present**. A task marked done without a
+recorded task merge is **unknown**. A branch, a step's merge or a review
+alone is not a delivery. A merge SHA is shown only when recorded. Cancellation
+is not a decline; `hive task show SUG-003` shows the suggestion's own verdict.
+
+`hive task latency` shows the fleet's 90th percentile queue wait in seconds
+and job count by group. Use `--project my-app` to narrow it and `--days N`
+to change the rolling seven-day window. Each job counts once, from creation
+to its first recorded run start, if that start falls in the window. Retries,
+not-yet-started jobs and invalid intervals do not add samples. Review jobs
+count as review first; jobs of kind `task` or with a task source count as
+task; the rest are background. The nearest rank is `ceil(0.9 × count)` in
+ascending order. No samples means `—` (`null` in JSON), not zero seconds.
 
 ## Suggested work: `hive task suggest`
 

@@ -1411,6 +1411,7 @@ pub(crate) fn tend_reviews(s: &hive_store::Store, projects: &[Row], now: &str) -
         lines.extend(answer_lapses(s, p, now));
         lines.extend(honour_asks(s, p, now));
         lines.extend(reopen_unrun_handovers(s, p, now));
+        lines.extend(reconcile_failed_fixes(s, p, now));
         lines.extend(retry_merges(s, p, now));
         lines.extend(tend_project(s, p, now));
     }
@@ -3374,6 +3375,124 @@ fn settle_finished(
     ))
 }
 
+fn latest_verdict(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+) -> anyhow::Result<Option<Row>> {
+    crate::util::query_one(
+        q,
+        &format!(
+            "SELECT seq, action, detail FROM events WHERE subject = ? AND action IN {STATE_ACTIONS}
+         AND json_extract(detail, '$.number') = ? ORDER BY seq DESC LIMIT 1"
+        ),
+        &[&slug, &number],
+    )
+}
+
+/// Only the current changes verdict can hand back its fix. Older verdicts
+/// did not store a head: they belong to the preceding push. Recheck both
+/// the verdict and the recovery chain under the writer lock after the
+/// forge read so a retry, push or concurrent pass wins over a stale read.
+fn held_fix(
+    q: &(impl crate::util::Querier + 'static),
+    slug: &str,
+    pr: &OpenPr,
+) -> anyhow::Result<Option<(i64, String, String)>> {
+    let Some(event) = latest_verdict(q, slug, pr.number)? else {
+        return Ok(None);
+    };
+    if event.str("action") != "review.changes" || pr.sha.is_empty() {
+        return Ok(None);
+    }
+    let changes: Value = serde_json::from_str(&event.str("detail"))?;
+    let seq = i64::from(event.int("seq"));
+    let Some(id) = changes["follow_up"].as_str() else {
+        return Ok(None);
+    };
+    let head = changes["head_sha"].as_str().unwrap_or(&pr.sha);
+    if head != pr.sha || ask_outrun(q, slug, pr.number, seq, head).is_some() {
+        return Ok(None);
+    }
+    Ok(crate::recover::held_review_fix(q, slug, pr.number, id)?.map(|(job, why)| (seq, job, why)))
+}
+
+/// Revisit holds made before this pass (including before an upgrade). No
+/// repair is queued automatically: the owner must supply a corrected note.
+fn reconcile_failed_fixes(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
+    let slug = project.str("slug");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let states = pr_states(&conn, &slug);
+    drop(conn);
+    states
+        .into_iter()
+        .filter(|(action, _)| action == "review.changes")
+        .filter_map(|(_, pr)| reconcile_failed_fix(s, project, &pr, now))
+        .collect()
+}
+
+pub(crate) fn reconcile_failed_fix(
+    s: &hive_store::Store,
+    project: &Row,
+    pr: &OpenPr,
+    now: &str,
+) -> Option<String> {
+    let slug = project.str("slug");
+    let n = pr.number;
+    let candidate = held_fix(&s.conn().ok()?, &slug, pr).ok()??;
+    let view = pr_view(s, &slug, &repo_of(project, &pr.url), n).ok()?;
+    if view.state != "OPEN" || view.head_sha != pr.sha {
+        return None;
+    }
+    let (_, job, why) = &candidate;
+    let reasons = [format!("Repair {job} failed and recovery stopped: {why}")];
+    let note = format!(
+        "To retry with corrected instructions, run `hive review changes {n} --project {slug} --by owner --note \"...\"`."
+    );
+    crate::db::immediate(s, |q| {
+        anyhow::ensure!(held_fix(q, &slug, pr)?.as_ref() == Some(&candidate), "repair changed");
+        let detail = json!({"project": slug, "number": n, "url": pr.url, "head_sha": pr.sha,
+            "failed_fix": job, "reasons": reasons, "note": note});
+        q.execute("INSERT INTO events (at, actor, action, subject, detail) VALUES (?, ?, 'review.owner', ?, ?)",
+            &[&now, &ACTOR, &slug, &detail.to_string()])?;
+        Ok(())
+    }).ok()?;
+    notify_owner(s, project, pr, &reasons, &note, ACTOR, now);
+    Some(format!(
+        "review {slug}: #{n} repair {job} failed; handed to owner"
+    ))
+}
+
+/// A retry or a push can also arrive *after* the handoff, before the
+/// owner answers. Such a handoff is no longer permission to queue a fix.
+pub(crate) fn repair_handoff_current(
+    s: &hive_store::Store,
+    slug: &str,
+    pr: &OpenPr,
+    view: &PrView,
+) -> anyhow::Result<bool> {
+    let conn = s.conn()?;
+    let Some(row) = latest_verdict(&conn, slug, pr.number)? else {
+        return Ok(true);
+    };
+    // Repeat the owner verdict gate after the forge read in case another
+    // answer has already replaced the handoff.
+    if row.str("action") != "review.owner" {
+        return Ok(matches!(
+            row.str("action").as_str(),
+            "land.pr" | AGAIN_ACTION | "review.failed"
+        ));
+    }
+    let detail: Value = serde_json::from_str(&row.str("detail"))?;
+    let Some(id) = detail["failed_fix"].as_str() else {
+        return Ok(true);
+    };
+    Ok(detail["head_sha"] == view.head_sha
+        && crate::recover::held_review_fix(&conn, slug, pr.number, id)?.is_some())
+}
+
 /// Hands a pull request to the owner: `review.owner`, a question on the
 /// project's board marked for the owner, and a message on the task's
 /// conversation when it is a task pull request.
@@ -3396,6 +3515,20 @@ pub(crate) fn hand_to_owner(
         &slug,
         json!({"project": slug, "number": n, "url": pr.url, "reasons": reasons, "note": note}),
     );
+    notify_owner(s, project, pr, reasons, note, actor, now)
+}
+
+fn notify_owner(
+    s: &hive_store::Store,
+    project: &Row,
+    pr: &OpenPr,
+    reasons: &[String],
+    note: &str,
+    actor: &str,
+    now: &str,
+) -> String {
+    let slug = project.str("slug");
+    let n = pr.number;
     let title = if pr.title.is_empty() {
         String::new()
     } else {
@@ -3612,7 +3745,8 @@ pub(crate) fn request_changes(
         actor,
         "review.changes",
         &slug,
-        json!({"project": slug, "number": pr.number, "url": pr.url, "note": note.trim(), "follow_up": job.str("id")}),
+        json!({"project": slug, "number": pr.number, "url": pr.url, "head_sha": view.head_sha,
+            "note": note.trim(), "follow_up": job.str("id")}),
     );
     if !pr.task.is_empty() {
         let _ = hive_tasks::send_message(

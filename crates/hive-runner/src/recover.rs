@@ -454,6 +454,50 @@ pub(crate) fn recovery_decision(q: &Querier, id: String, finished: String) -> Re
     )
 }
 
+/// A failed review repair is not abandoned until recovery has decided to
+/// hold it. A replan moves that decision to the replacement, not the parent.
+/// Use the same carrier check as recovery: a successful fix awaiting delivery
+/// also owns the work, even though it is no longer in the queue.
+pub(crate) fn held_review_fix(
+    q: &Querier,
+    slug: &str,
+    number: i64,
+    follow_up: &str,
+) -> Result<Option<(String, String)>> {
+    let source = format!("{}{slug}:{number}", crate::review::FIX_SOURCE_PREFIX);
+    let mut id = follow_up.to_string();
+    let mut seen = std::collections::HashSet::new();
+    while !id.is_empty() && seen.insert(id.clone()) {
+        let job = query_one(q,
+            "SELECT * FROM jobs WHERE id = ? AND project = ? AND source = ? AND status = 'failed'
+             AND finished_at != '' AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id = jobs.id AND status = 'running')",
+            &[&id, &slug, &source],
+        )?;
+        if job.0.is_empty() {
+            break;
+        }
+        let decision = recovery_decision(q, id.clone(), job.str("finished_at"))?;
+        if decision.0.is_empty() {
+            break;
+        }
+        let detail: Value = serde_json::from_str(&decision.str("detail"))?;
+        let next = detail["job"].as_str().unwrap_or_default();
+        match detail["outcome"].as_str() {
+            Some("replanned") => id = next.to_string(),
+            Some("held") if next.is_empty() => {
+                let root = detail["root"].as_str().unwrap_or(follow_up);
+                if recovery_carrier(q, job, root.into())?.is_empty() {
+                    let why = detail["why"].as_str().unwrap_or("recovery stopped");
+                    return Ok(Some((id, hive_cred::redact(why, &[]))));
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn last_recovery_run(q: &Querier, job_id: String) -> Result<Row> {
     query_one(
         q,
