@@ -9,7 +9,8 @@
 # console while it reloads, has to come back by itself, and clicks a web
 # link (an https address: not the console's, and the mock cannot serve it)
 # that must open in the browser panel beside the console, not in the
-# default browser, before the panel is put away. In between it puts two
+# default browser, before the panel is put away. Finally, notifications open
+# a session and a task without reloading the console. In between it puts two
 # frames in the page, the way a session's Browser tab frames the agent's dev
 # server: a page served on another local port must be fetched (the page's own
 # request log says so), and a site on the web must be refused. The app's own
@@ -241,9 +242,13 @@ done
 say "== run against the mock on $console"
 start_mock
 since=$(date '+%Y-%m-%d %H:%M:%S')
-# The commands' clock starts when the first page has loaded.
+chat_id=chat-20261018T100200-b9c0de
+# The clock starts when the first page loads. Allow for the first menu to
+# close after the snapshot, and for log show to catch up before the restart.
 "$app/Contents/MacOS/Hive" -EphemeralRun YES -HubURL "$console" -QuitAfter 60 \
-  -Commands "1:go /records/;2:clicklink /tasks/;3:snapshot $scratch/tasks.png;4:rightclicklink /tasks/;6:rightclick 1100 700;8:reload;16:snapshot $scratch/back.png;16.4:addframe $framed;16.7:addframe $web_frame;17:addlink $beside blank;18:clicklink $beside;21:beside;23:quit" >/dev/null 2>&1 &
+  -Commands "1:go /records/;2:clicklink /tasks/;3:snapshot $scratch/tasks.png;4:rightclicklink /tasks/;8:rightclick 1100 700;10:reload;\
+30:snapshot $scratch/back.png;30.4:addframe $framed;30.7:addframe $web_frame;31:addlink $beside blank;32:clicklink $beside;35:beside;\
+36:notification /chat/?id=$chat_id;38:notification /chat/?task=TASK-002;40:quit" >/dev/null 2>&1 &
 pid=$!
 note "app started (pid $pid)"
 i=0
@@ -305,6 +310,13 @@ expect "test hook: click lands on ConsoleWebView"
 expect "beside $beside"
 expect_prefix "load failed"
 expect "beside away"
+# The task has no sidebar link. Both notifications must land in the same
+# document: page logs a route change, showing logs a document commit.
+if grep -qF "showing $console" "$scratch/remaining.log"; then
+  fail "a notification reloaded the console"
+fi
+expect "page /chat?id=$chat_id"
+expect "page /chat?task=TASK-002"
 
 for shot in tasks back; do
   size=$(wc -c < "$scratch/$shot.png" 2>/dev/null || echo 0)

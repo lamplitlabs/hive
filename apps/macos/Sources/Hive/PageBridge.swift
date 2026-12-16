@@ -98,14 +98,17 @@ enum PageBridge {
         WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
     }
 
-    /// Clicks the sidebar's own link, so the page navigates the way it does
-    /// for a click (keeping its data and live stream); false when the link
-    /// is not there.
-    static func clickSidebarLink(_ path: String) -> String {
-        let quoted = jsString(path)
-        return """
+    /// A notification often names a session or task that has no sidebar link.
+    /// OwnerNotifier cancels the event when it takes over navigation. Older
+    /// consoles still get the sidebar click or, failing that, a normal load.
+    static func navigate(_ path: String, fromNotification: Bool) -> String {
+        """
         (() => {
-          const link = document.querySelector('aside[aria-label="Sidebar"] a[href=' + JSON.stringify(\(quoted)) + ']');
+          const path = \(jsString(path));
+          if (\(fromNotification) && !window.dispatchEvent(new CustomEvent('hive-open-notification', {
+            detail: path, cancelable: true
+          }))) return true;
+          const link = document.querySelector('aside[aria-label="Sidebar"] a[href=' + JSON.stringify(path) + ']');
           if (!link) return false;
           link.click();
           return true;

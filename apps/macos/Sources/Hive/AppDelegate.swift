@@ -69,15 +69,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Fonts.register()
         NSApp.mainMenu = MainMenu.build()
         NSWindow.allowsAutomaticWindowTabbing = true
-        // Before launch finishes, so a click on a notification that starts
-        // Hive finds its page.
-        notifications.open = { [weak self] path in self?.openFromNotification(path) }
-        notifications.start()
+        // Before launch finishes, so a click that starts Hive finds its page.
+        // A test window takes only the test hook's clicks, not the owner's.
+        if !ephemeral {
+            notifications.open = { [weak self] path in self?.openFromNotification(path) }
+            notifications.start()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let start = defaults.string(forKey: "OpenPath") ?? rememberedPage
-        openWindow(path: start)
+        // An early notification click may already have opened its destination.
+        if windows.isEmpty {
+            openWindow(path: defaults.string(forKey: "OpenPath") ?? rememberedPage)
+        }
         supervisor.start()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -162,10 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             ?? windows.first
         if let target {
             target.showWindow(nil)
-            target.navigate(to: path)
+            target.navigate(to: path, fromNotification: true)
         } else {
             openWindow(path: path)
         }
+        guard !ephemeral else { return } // The test click must not take focus.
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
@@ -707,6 +712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         item.representedObject = argument
         switch verb {
         case "go": window.navigate(to: argument)
+        case "notification": openFromNotification(PageNotification.consolePath(argument))
         case "foryou": window.showForYou(nil)
         case "back": window.consoleGoBack(nil)
         case "reload": window.reloadConsole(nil)
