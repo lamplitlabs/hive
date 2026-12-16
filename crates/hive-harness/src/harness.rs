@@ -31,6 +31,7 @@ use crate::search::{SEARCH_TIMEOUT, WEB_SEARCH_TOOL, WebSearch, web_search_tool}
 use crate::skills::{SKILL_TOOL, Skill, load_skill, skill_tool};
 use crate::tasks_tool::{TASK_TOOL, TaskAction, TaskDesk, task_tool};
 use crate::trim::{result_chars, trim_for_request};
+use crate::work_automation::{self, TOOL as AUTOMATION_TOOL};
 use anyhow::anyhow;
 use hive_provider::{
     CancelToken, ImageContent, Message, Provider, Request, Role, Tool, ToolCall, Usage,
@@ -458,6 +459,8 @@ pub enum StepKind {
     Memory,
     /// A `task` tool call (create, list, show): work filed on the board.
     Task,
+    /// A Work session's `automation` tool call.
+    Automation,
     /// A `web_search` tool call.
     Search,
     /// A `computer` tool call: a screenshot, a click, a keystroke on the
@@ -525,6 +528,7 @@ impl std::fmt::Display for StepKind {
             Self::Terminal => "terminal",
             Self::Memory => "memory",
             Self::Task => "task",
+            Self::Automation => "automation",
             Self::Search => "search",
             Self::Computer => "computer",
             Self::Browser => "browser",
@@ -817,6 +821,8 @@ pub struct Agent {
     /// The board the `task` tool files on, when the run has a store and
     /// the owner lets agents file tasks.
     tasks: Option<TaskDesk>,
+    /// Present only on an owner turn in a top-level Work session.
+    automations: Option<(hive_store::Store, String)>,
     /// What each turn of a session changed, for `/rewind`.
     rewind: Rewind,
     /// Instruction files that wait for the paths they speak of; None
@@ -1732,6 +1738,7 @@ pub fn new_shared(
         hooks: HookSet::default(),
         memory: None,
         tasks: None,
+        automations: None,
         rewind,
         path_rules: None,
         agents: Vec::new(),
@@ -1871,6 +1878,14 @@ impl Agent {
     /// create is refused there instead of the tool withheld).
     pub fn offers_tasks(&self) -> bool {
         self.tasks.is_some() && self.cfg.depth == 0
+    }
+
+    pub(crate) fn set_automations(&mut self, session: Option<(hive_store::Store, String)>) {
+        self.automations = session;
+    }
+
+    fn offers_automations(&self) -> bool {
+        self.automations.is_some() && self.cfg.depth == 0 && !self.cfg.read_only
     }
 
     /// Hands the model the instruction files that name paths (see
@@ -2311,6 +2326,9 @@ impl Agent {
         if self.offers_tasks() {
             out.push(task_tool(self.tasks.as_ref().map_or("", TaskDesk::project)));
         }
+        if self.offers_automations() {
+            out.push(work_automation::tool());
+        }
         if !self.skills.is_empty() {
             out.push(skill_tool(&self.skills));
         }
@@ -2375,6 +2393,9 @@ impl Agent {
         }
         if self.offers_tasks() {
             out.push(TASK_TOOL.to_string());
+        }
+        if self.offers_automations() {
+            out.push(AUTOMATION_TOOL.to_string());
         }
         if !self.skills.is_empty() {
             out.push(SKILL_TOOL.to_string());
@@ -3952,6 +3973,7 @@ impl Agent {
             }
             MEMORY_TOOL if self.offers_memory() => self.run_memory_tool(&call.arguments),
             TASK_TOOL if self.offers_tasks() => self.run_task_tool(&call.arguments),
+            AUTOMATION_TOOL if self.offers_automations() => self.run_automation_tool(&call.arguments),
             SKILL_TOOL if !self.skills.is_empty() => self.run_skill_tool(&call.arguments),
             FETCH_TOOL | WEB_SEARCH_TOOL | MCP_SEARCH_TOOL if self.locked_down() => {
                 self.tool_error(format!(
@@ -5359,6 +5381,44 @@ impl Agent {
             Err(text) => action_error(format!("task: {text}"), start, 1),
         };
         self.emit_observation("task tool", &obs);
+        ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
+    fn run_automation_tool(&mut self, arguments: &str) -> ToolOutcome {
+        let action = match serde_json::from_str::<work_automation::Action>(arguments) {
+            Ok(action) => action,
+            Err(e) => return self.tool_error(format!("automation: {e}")),
+        };
+        let summary = action.summary();
+        self.result.steps += 1;
+        self.emit(Step {
+            kind: StepKind::Automation,
+            content: summary.clone(),
+            command: summary.clone(),
+            ..Step::default()
+        });
+        let start = Instant::now();
+        let declined = match action {
+            work_automation::Action::List {} => None,
+            _ => self.approval(
+                AUTOMATION_TOOL,
+                &summary,
+                arguments,
+                "changes scheduled work in this session",
+            ),
+        };
+        let obs = declined.unwrap_or_else(|| {
+            let (store, id) = self.automations.as_ref().expect("offered automation tool");
+            match action.run(store, id, chrono::Utc::now()) {
+                Ok(output) => Observation {
+                    output,
+                    duration: start.elapsed(),
+                    ..Observation::default()
+                },
+                Err(e) => action_error(format!("automation: {e:#}"), start, 1),
+            }
+        });
+        self.emit_observation("automation tool", &obs);
         ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
     }
 
@@ -9028,6 +9088,7 @@ fn subjects_of(tool: &str, arguments: &str, cwd: &str) -> Vec<String> {
                 .map(|a| a.subject())
                 .unwrap_or_default(),
         ],
+        AUTOMATION_TOOL => vec![str_of("action")],
         TASK_TOOL => vec![
             TaskAction::parse(arguments)
                 .map(|a| a.subject())

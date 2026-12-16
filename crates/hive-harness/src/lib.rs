@@ -42,6 +42,7 @@ pub mod tasks_tool;
 pub(crate) mod test_helpers;
 pub mod trim;
 pub mod work;
+pub mod work_automation;
 
 pub use commands::*;
 pub use compact::*;

@@ -2753,6 +2753,7 @@ impl Sink for ProgressSink {
             | StepKind::Terminal
             | StepKind::Memory
             | StepKind::Task
+            | StepKind::Automation
             | StepKind::Search
             | StepKind::Computer
             | StepKind::Browser

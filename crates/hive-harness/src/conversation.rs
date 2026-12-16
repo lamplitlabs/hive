@@ -224,6 +224,11 @@ fn stopped_to_restart(messages: &[hive_store::ConversationMessage]) -> Option<Ve
             text: text.to_string(),
             images: Vec::new(),
             row: None,
+            owner_request: m
+                .extra
+                .get("owner_request")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             report: m
                 .extra
                 .get("report")
@@ -1644,6 +1649,9 @@ struct Queued {
     /// The owner's words and the row's extra (attachments, images); None
     /// for the runtime's own prompts, which leave no row.
     row: Option<(String, Value)>,
+    /// Kept even after enqueue takes the row to write it immediately.
+    /// A wake, report or internal resume prompt is not an owner request.
+    owner_request: bool,
     /// A report from a sub-conversation rather than the owner's words: the
     /// row is a note (the page shows who it is from), not a message of
     /// the owner's.
@@ -1664,10 +1672,7 @@ impl From<String> for Queued {
         Queued {
             text,
             images: Vec::new(),
-            row: None,
-            report: false,
-            from_child: false,
-            steered: None,
+            ..Self::default()
         }
     }
 }
@@ -2117,6 +2122,7 @@ impl Runtime {
             text,
             images: Vec::new(),
             row: Some((shown, extra)),
+            owner_request: false,
             report: true,
             from_child: false,
             steered: None,
@@ -2680,6 +2686,7 @@ impl Runtime {
             text,
             images: Vec::new(),
             row: None,
+            owner_request: false,
             report: true,
             from_child: true,
             steered: None,
@@ -2714,6 +2721,10 @@ impl Runtime {
             }
         }
         let row_role = message.role();
+        // An automatic turn (including an automation's own wake) must
+        // never be able to schedule more turns, even on a reused agent.
+        let work_session = work_stays_open(&row);
+        let can_schedule = work_session && message.owner_request;
         let Queued {
             text,
             images,
@@ -2776,7 +2787,8 @@ impl Runtime {
         };
         let cancel = CancelToken::new();
         let (steer, procs) = {
-            let agent = agent.lock().unwrap_or_else(|e| e.into_inner());
+            let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
+            agent.set_automations(can_schedule.then(|| (self.store.clone(), self.id.clone())));
             (agent.steer_slot(), agent.proc_view())
         };
         {
@@ -2785,7 +2797,9 @@ impl Runtime {
             st.note.clear();
             st.stream.clear();
             st.cancel = Some(cancel.clone());
-            st.steer = Some(steer.clone());
+            // During an automatic Work turn, queue owner messages for
+            // their own turn with the full set of owner tools.
+            st.steer = (!work_session || can_schedule).then(|| steer.clone());
             st.procs = Some(procs);
             st.steered.clear();
             st.turn_from = st.last_step;
@@ -2864,6 +2878,7 @@ impl Runtime {
                     text,
                     images,
                     steered: shown,
+                    owner_request: true,
                     ..Queued::default()
                 })
                 .collect();
@@ -4064,6 +4079,7 @@ impl Runtime {
                     "unsent": true,
                     "text": message.text,
                     "report": message.report,
+                    "owner_request": message.owner_request,
                     "images": message.images.len(),
                 })
             } else {
@@ -4912,6 +4928,7 @@ impl Manager {
             text: format!("Message from the session that started you ({parent}):\n{text}"),
             images: Vec::new(),
             row: Some((text.to_string(), json!({"from": parent}))),
+            owner_request: false,
             report: true,
             from_child: false,
             steered: None,
@@ -5013,6 +5030,7 @@ impl Manager {
                 text.to_string(),
                 json!({"report": {"child": child.id, "title": child.title, "kind": kind, "at": at}}),
             )),
+            owner_request: false,
             report: true,
             from_child: true,
             steered: None,
@@ -5240,9 +5258,8 @@ impl Manager {
                 text: message_with_attachments(&text, &files, &inline),
                 images: shown,
                 row: Some((text, extra)),
-                report: false,
-                from_child: false,
-                steered: None,
+                owner_request: true,
+                ..Queued::default()
             },
         ))
     }
@@ -5268,6 +5285,7 @@ impl Manager {
             text: line.clone(),
             images: Vec::new(),
             row: Some((line, json!({"wake": {"from": from}}))),
+            owner_request: false,
             report: true,
             from_child: false,
             steered: None,

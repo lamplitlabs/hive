@@ -51,6 +51,20 @@ pub const CHAT_DDL: &[&str] = &[
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );"####,
+    r####"CREATE TABLE IF NOT EXISTS work_automations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reuse an id a cancellation or a wake could still name
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  schedule TEXT NOT NULL,              -- canonical JSON from the harness
+  next_at INTEGER NOT NULL,            -- UTC epoch seconds
+  UNIQUE (conversation_id, prompt, schedule)
+);"####,
+    "CREATE INDEX IF NOT EXISTS idx_work_automations_due ON work_automations(next_at);",
+    r####"CREATE TRIGGER IF NOT EXISTS work_automations_archive AFTER UPDATE OF status ON conversations
+WHEN NEW.status = 'archived' BEGIN
+  DELETE FROM work_automations WHERE conversation_id = NEW.id;
+END;"####,
 ];
 
 /// Columns added after the first cut; `ensure_records` adds them to an

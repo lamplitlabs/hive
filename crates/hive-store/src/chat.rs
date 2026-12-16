@@ -1254,6 +1254,114 @@ mod tests {
         );
     }
 
+    fn work_chat(id: &str) -> Conversation {
+        Conversation {
+            mode: "work".into(),
+            ..chat(id)
+        }
+    }
+
+    #[test]
+    fn work_automations_are_idempotent_and_scoped_to_top_level_work() -> Result<()> {
+        let (s, _dir) = new_store();
+        s.chat_create(&work_chat("a"))?;
+        s.chat_create(&work_chat("b"))?;
+        s.chat_create(&chat("code"))?;
+        s.chat_create(&Conversation {
+            parent: "a".into(),
+            ..work_chat("child")
+        })?;
+        let create = |id| s.work_automation_create(id, "title", "prompt", "{}", 10);
+        for id in ["code", "child", "missing"] {
+            assert!(create(id).is_err());
+        }
+        s.chat_set_status("a", "running", "")?;
+        s.set_setting("human", "schedule.max_per_project", "1")?;
+        let a = create("a")?;
+        let b = create("b")?;
+        let another = || s.work_automation_create("a", "title", "different", "{}", 10);
+        assert!(another().is_err());
+        assert_eq!(s.work_automation_create("a", "new", "prompt", "{}", 25)?, a);
+        assert_eq!(s.work_automations("a")?, std::slice::from_ref(&a));
+        assert!(!s.work_automation_cancel("b", a.id)?);
+        assert!(s.work_automation_cancel("a", a.id)?);
+        assert_eq!(s.work_automations("b")?, [b]);
+        s.set_setting("human", "schedule.max_per_project", "0")?;
+        create("a")?;
+        another()?;
+        assert_eq!(s.work_automations("a")?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn work_automations_only_claim_each_idle_occurrence_once() -> Result<()> {
+        let (s, _dir) = new_store();
+        s.chat_create(&work_chat("a"))?;
+        let due = s.work_automation_create("a", "title", "prompt", "{}", 10)?;
+        assert!(s.work_automations_due(9)?.is_empty());
+        assert_eq!(s.work_automations_due(10)?, std::slice::from_ref(&due));
+        let claim = |row: &crate::WorkAutomation, next| -> Result<bool> {
+            let tx = s.begin()?;
+            let won = tx.work_automation_claim(row, next)?;
+            if won {
+                tx.event("hub", "chat.wake", &row.conversation_id, "prompt")?;
+            }
+            tx.commit()?;
+            Ok(won)
+        };
+        let tx = s.begin()?;
+        assert!(tx.work_automation_claim(&due, None)?);
+        tx.event("hub", "chat.wake", "a", "prompt")?;
+        tx.rollback()?;
+        for status in ["running", "waiting", "closed"] {
+            s.chat_set_status("a", status, "")?;
+            assert!(s.work_automations_due(10)?.is_empty());
+            assert!(!claim(&due, None)?);
+        }
+        s.chat_set_status("a", "ended", "could not start the agent")?;
+        assert_eq!(s.work_automations_due(10)?, std::slice::from_ref(&due));
+        assert!(!claim(&due, Some(10))?);
+        assert!(claim(&due, Some(20))?);
+        assert!(!claim(&due, Some(30))?);
+        assert!(!claim(&due, None)?);
+        let next = s.work_automations_due(20)?.remove(0);
+        assert_eq!(next.next_at, 20);
+        assert!(claim(&next, None)?);
+        assert!(!claim(&next, None)?);
+        let replacement = s.work_automation_create("a", "title", "prompt", "{}", 20)?;
+        assert!(replacement.id > next.id);
+        assert!(!claim(&next, None)?);
+        let wakes: i64 = s.conn()?.query_row(
+            "SELECT count(*) FROM events WHERE action = 'chat.wake'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(wakes, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn work_automations_upgrade_and_never_return_after_archive_or_delete() -> Result<()> {
+        let (s, _dir) = new_store();
+        s.chat_create(&work_chat("a"))?;
+        s.conn()?.execute_batch(
+            "DROP TRIGGER work_automations_archive;
+             DROP TABLE work_automations;
+             UPDATE meta SET value = '7' WHERE key = 'records_version';",
+        )?;
+        s.ensure_records()?;
+        let create = || s.work_automation_create("a", "title", "prompt", "{}", 10);
+        create()?;
+        s.chat_set_status("a", "archived", "")?;
+        assert!(create().is_err());
+        s.chat_set_status("a", "idle", "")?;
+        assert!(s.work_automations("a")?.is_empty());
+        create()?;
+        s.chat_delete("a")?;
+        assert!(s.work_automations("a")?.is_empty());
+        Ok(())
+    }
+
     /// A store from before the `closed` status (and the `reasoning`
     /// column) is rebuilt on open: the conversations and their messages
     /// survive, `closed` is accepted, and it is not rebuilt again.

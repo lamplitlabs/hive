@@ -42,5 +42,6 @@ pub const RECORDS_DDL: &[&str] = &[
 /// rebuilds an older `records` table whose `kind` CHECK lacks the agent-pack
 /// kinds (role, agent, brief, kind), which the list must keep in step with
 /// `RECORD_KINDS`. 7: `Store::widen_chat_statuses` rebuilds a
-/// `conversations` table whose status CHECK lacks `closed`.
-pub const RECORDS_VERSION: &str = "7";
+/// `conversations` table whose status CHECK lacks `closed`. 8: Work
+/// automations, their due index and the archive trigger.
+pub const RECORDS_VERSION: &str = "8";

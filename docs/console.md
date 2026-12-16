@@ -87,9 +87,22 @@ agent cannot finish it, and Hive does not close it after a time. Open one
 from months ago and write: the agent carries on with everything said in
 it, and a line over the box says how long it has been ("You left this 6
 months ago. It is still open…"). **Archive** in the **⋯** menu puts a
-session away without deleting anything; **Archived (N)** at the foot of
-the list shows those, and **Bring back** returns one to the list as it
-was.
+session away and cancels its automations. **Archived (N)** at the foot of
+the list shows those sessions. **Bring back** restores the conversation
+and files, not the cancelled schedules.
+
+**Schedule work in the conversation.** Ask, for example, “Remind me in
+20 minutes to send the invoice” or “Every weekday at 9 am Berlin time,
+summarise this folder's new invoices.” Hive saves an automation and confirms
+its next run. You can ask “What's scheduled here?” or “Cancel the invoice
+summary” in the same session. These are separate from Code's project jobs.
+
+The hub runs the request in that session, with the same folder and approval
+settings. The answer appears there even if the browser is closed. If the hub
+was off or the session was busy, Hive catches up once when both are ready.
+Clock times use the hub's time zone unless you name another. A recurring
+clock time that doesn't exist that day is skipped; one that occurs twice
+runs only once. A monthly date skips months that don't have that date.
 
 **A Work project** keeps the sessions of one piece of desk work together:
 a tax return, a quarter's board pack. **+** beside **Projects** makes
