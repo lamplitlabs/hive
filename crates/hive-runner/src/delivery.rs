@@ -79,6 +79,7 @@ mod experiments;
 mod landed;
 mod merge_check;
 pub(crate) mod old_copy;
+mod runner_shortage;
 mod stale;
 
 pub(crate) use landed::lands_nothing_on_upstream;
@@ -5872,6 +5873,31 @@ fn note_failing_checks(
             "{kind} pr {slug}: #{number} checks failing at {short}: {names}; inherited from #{n}, no job{told}"
         );
     }
+    // A check GitHub cancelled because no hosted runner took its job is
+    // capacity, not code: when that is all that is red, the origin gets a
+    // capacity notice and no fix job; the checks still count as failed.
+    let capacity = shortages_of(s, project, up, &url, st);
+    if !capacity.is_empty() {
+        detail["capacity"] = json!(
+            capacity
+                .iter()
+                .map(|c| json!({"name": c.name, "url": c.url}))
+                .collect::<Vec<_>>()
+        );
+    }
+    if !capacity.is_empty() && capacity.len() == st.failing_checks.len() {
+        event(s, now, "land.pr-checks", &slug, detail);
+        let told = tell_origin(
+            s,
+            pr,
+            now,
+            &runner_shortage::notice(number, &url, &short, &capacity),
+        );
+        return format!(
+            "{kind} pr {slug}: #{number} checks cancelled for want of a GitHub-hosted runner at {short}: {}; the code is not shown broken, no job{told}",
+            runner_shortage::named(&capacity)
+        );
+    }
     let job = if stacks(pr) && field(pr, "conversation").is_empty() {
         queue_check_fix(s, &slug, pr, st, &head)
     } else {
@@ -5897,7 +5923,8 @@ fn note_failing_checks(
         pr,
         now,
         &format!(
-            "Checks are failing on pull request #{number} ({url}) at {short}: {names}.{job_note}"
+            "Checks are failing on pull request #{number} ({url}) at {short}: {names}.{}{job_note}",
+            runner_shortage::aside(&capacity)
         ),
     );
     let queued = match &job {
@@ -5905,6 +5932,28 @@ fn note_failing_checks(
         Err(_) => String::new(),
     };
     format!("{kind} pr {slug}: #{number} checks failing at {short}: {names}{queued}{told}")
+}
+
+/// The failing checks of the head GitHub cancelled because no runner took
+/// their jobs ([`runner_shortage`]), asked of the repository the upstream
+/// names, else the one the pull request's url names. Nothing is asked
+/// when no failing check is a cancelled Actions job.
+fn shortages_of(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    url: &str,
+    st: &crate::landing_pr::PrState,
+) -> Vec<runner_shortage::Shortage> {
+    let root = project.str("path");
+    let repo = if up.repo.is_empty() {
+        crate::review::repo_from_pr_url(url).unwrap_or_default()
+    } else {
+        up.repo.clone()
+    };
+    runner_shortage::shortages(&st.failed, &mut |job| {
+        crate::landing_pr::check_run_annotations(s, &root, &repo, job)
+    })
 }
 
 /// Queues the fix job for the failing checks of the lowest red pull
@@ -8858,6 +8907,165 @@ mod tests {
         );
         assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
         assert_eq!(events(&s, "land.pr-checks"), 2);
+    }
+
+    /// Pull request #543's red (16 December 2026): its `Analyze (swift)`
+    /// CodeQL job was cancelled because no GitHub-hosted macOS runner took
+    /// it. That is told as a capacity notice naming the job with its link,
+    /// with no fix job and no instruction to fix the code, and the check
+    /// still counts as failed (the head's failing checks name it, so the
+    /// merge gate refuses it as before). A failing test beside it still
+    /// gets the code-fix wake and its job, with the cancelled one named as
+    /// capacity.
+    #[test]
+    fn a_check_no_hosted_runner_took_is_told_as_capacity_not_as_code() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        let swift = json!({"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+            "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB});
+        gh.set_checks(
+            7,
+            &json!([
+                swift,
+                {"__typename": "CheckRun", "name": "Analyze (rust)", "status": "COMPLETED", "conclusion": "SUCCESS",
+                 "detailsUrl": "https://github.com/lamplitlabs/hive/actions/runs/49758062916/job/153285778773"},
+                {"__typename": "CheckRun", "name": "CodeQL", "status": "COMPLETED", "conclusion": "NEUTRAL",
+                 "detailsUrl": "https://github.com/lamplitlabs/hive/runs/153286165130"}
+            ]),
+        );
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(
+            fix_jobs(&s, 7).is_empty(),
+            "no fix job for capacity: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains(&format!(
+                "task pr proj: #7 checks cancelled for want of a GitHub-hosted runner at {}: Analyze (swift) ({}); the code is not shown broken, no job; task {task} told",
+                crate::recipe::short(&first, 12),
+                runner_shortage::PR543_JOB
+            ))),
+            "{lines:?}"
+        );
+        assert_eq!(
+            gh.api_calls(),
+            ["repos/o/r/check-runs/153285779631/annotations"]
+        );
+        assert_eq!(events(&s, "land.pr-checks"), 1);
+        let checks = last_detail(&s, "land.pr-checks");
+        assert_eq!(checks["checks"], json!(["Analyze (swift)"]));
+        assert_eq!(
+            checks["capacity"],
+            json!([{"name": "Analyze (swift)", "url": runner_shortage::PR543_JOB}])
+        );
+        assert!(checks.get("job").is_none(), "{checks}");
+        assert_eq!(
+            task_messages(&s, &task, "Checks did not run on pull request #7"),
+            1
+        );
+        assert_eq!(task_messages(&s, &task, runner_shortage::PR543_JOB), 1);
+        assert_eq!(task_messages(&s, &task, "not the code"), 1);
+        assert_eq!(
+            task_messages(&s, &task, "A fix on"),
+            0,
+            "no code-fix instruction"
+        );
+        assert_eq!(task_messages(&s, &task, "Checks are failing"), 0);
+
+        // Cancelled still counts as failed: Hive's record of the head
+        // names it failing, and nothing calls it green.
+        let st = crate::landing_pr::pr_state(&json!({"number": 7, "state": "OPEN",
+            "headRefOid": first, "statusCheckRollup": [swift]}));
+        assert_eq!(st.failing_checks, ["Analyze (swift)"]);
+        assert!(st.pending_checks.is_empty());
+
+        // The same head again: nothing more.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(events(&s, "land.pr-checks"), 1);
+
+        // A new head whose test fails beside a runner the job did not get:
+        // the code-fix wake and its job, as ever.
+        run(&repo, &["git", "branch", "hand", &head]);
+        commit_on(&repo, "hand", "hand.txt");
+        run(
+            &repo,
+            &["git", "push", "-q", &bare, &format!("hand:{head}")],
+        );
+        run(&repo, &["git", "branch", "-D", "hand"]);
+        gh.set_checks(
+            7,
+            &json!([
+                swift,
+                {"__typename": "CheckRun", "name": "cargo test", "status": "COMPLETED", "conclusion": "FAILURE",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/1/job/2"}
+            ]),
+        );
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let fix = fix_jobs(&s, 7);
+        assert_eq!(fix.len(), 1, "a failing test gets its fix job: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("#7 checks failing")
+                && l.contains("Analyze (swift), cargo test")
+                && l.contains(&format!("fix job {} queued", fix[0]))),
+            "{lines:?}"
+        );
+        assert_eq!(
+            gh.api_calls().len(),
+            2,
+            "a FAILURE is never asked about: {:?}",
+            gh.api_calls()
+        );
+        let checks = last_detail(&s, "land.pr-checks");
+        assert_eq!(checks["job"], fix[0]);
+        assert_eq!(
+            task_messages(&s, &task, "Checks are failing on pull request #7"),
+            1
+        );
+        assert_eq!(
+            task_messages(
+                &s,
+                &task,
+                "was cancelled because no GitHub-hosted runner took the job"
+            ),
+            1
+        );
+    }
+
+    /// A cancelled check whose annotations cannot be read (the forge
+    /// answers an error) is the code's, as before: the code-fix wake and
+    /// its job.
+    #[test]
+    fn a_cancelled_check_whose_cause_cannot_be_read_stays_the_codes() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        tend_proj(&s, &proj, TEST_NOW);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "CANCELLED",
+                "detailsUrl": "https://github.com/o/r/actions/runs/1/job/9"}]),
+        );
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(fix_jobs(&s, 7).len(), 1, "{lines:?}");
+        assert_eq!(gh.api_calls(), ["repos/o/r/check-runs/9/annotations"]);
+        assert_eq!(
+            task_messages(&s, &task, "Checks are failing on pull request #7"),
+            1
+        );
+        assert!(last_detail(&s, "land.pr-checks").get("capacity").is_none());
     }
 
     #[test]
