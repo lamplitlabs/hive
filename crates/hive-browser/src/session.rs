@@ -857,6 +857,7 @@ impl Browser {
     fn start_once(cfg: &Config, no_sandbox: bool) -> Result<Browser, String> {
         let (width, height) = clamp_size(cfg.width, cfg.height);
         let log = cfg.profile.join("hive-browser.log");
+        let closed: Vec<u16> = crate::guard::closed_ports().into_iter().collect();
         let args = chrome::arguments(&Launch {
             found: &cfg.found,
             profile: &cfg.profile,
@@ -865,6 +866,7 @@ impl Browser {
             scale: SCALE,
             local_only: cfg.policy.local_only,
             no_sandbox,
+            closed_ports: &closed,
         });
         let started = chrome::start(
             &cfg.found.program,

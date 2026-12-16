@@ -740,6 +740,86 @@ fn the_rules_hold_for_links_redirects_scripts_and_files() {
     );
 }
 
+/// The console's port is closed to more than a page and a script's
+/// fetch: a socket, a worker, a beacon, a picture and an event stream ask
+/// for it too, and none of them reaches it - in a lockdown session, whose
+/// browser may reach this machine, as little as in any other.
+#[test]
+fn the_console_port_is_closed_to_sockets_workers_beacons_and_pictures() {
+    for local_only in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        // As the hub does it: the port is named before a browser starts.
+        let console = Server::start(|_| html("<h1>the console</h1>"));
+        guard::close_port(console.port);
+        let port = console.port;
+        let mut policy = asking();
+        policy.local_only = local_only;
+        let Some(b) = browser(dir.path(), policy) else {
+            return;
+        };
+        let app = Server::start(move |_| {
+            html(&format!(
+                "<title>App</title><h1>App</h1><script>
+var marks = {{}};
+function mark(k, v) {{ marks[k] = v; document.title = Object.keys(marks).sort().map(function (n) {{ return n + '=' + marks[n] }}).join(' '); }}
+function socket(k, url) {{
+  try {{
+    var ws = new WebSocket(url);
+    ws.onopen = function () {{ mark(k, 'open') }};
+    ws.onerror = function () {{ mark(k, 'kept out') }};
+  }} catch (e) {{ mark(k, 'kept out') }}
+}}
+socket('socket', 'ws://localhost:{port}/socket');
+socket('socket4', 'ws://127.0.0.1:{port}/socket4');
+socket('socket6', 'ws://[::1]:{port}/socket6');
+socket('socketsub', 'ws://app.localhost:{port}/socketsub');
+var img = new Image();
+img.onload = function () {{ mark('picture', 'loaded') }};
+img.onerror = function () {{ mark('picture', 'kept out') }};
+img.src = 'http://127.0.0.1:{port}/picture';
+navigator.sendBeacon('http://localhost:{port}/beacon', 'x');
+var es = new EventSource('http://localhost:{port}/events');
+es.onopen = function () {{ mark('stream', 'open'); es.close() }};
+es.onerror = function () {{ mark('stream', 'kept out'); es.close() }};
+var w = new Worker(URL.createObjectURL(new Blob([\"fetch('http://localhost:{port}/worker', {{mode: 'no-cors'}}).then(function () {{ return 'reached' }}, function () {{ return 'kept out' }}).then(function (got) {{ var ws = new WebSocket('ws://localhost:{port}/workersocket'); ws.onopen = function () {{ postMessage(got + '+open') }}; ws.onerror = function () {{ postMessage(got) }} }})\"])));
+w.onmessage = function (e) {{ mark('worker', e.data) }};
+</script>"
+            ))
+        });
+        b.open(&app.url("/"), &never).unwrap();
+        let want = "picture=kept out socket=kept out socket4=kept out socket6=kept out \
+                    socketsub=kept out stream=kept out worker=kept out";
+        // Not `until`: a failure here should say which of them got through.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while b.state()["title"] != want && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(b.state()["title"], want, "lockdown {local_only}");
+        // The beacon has no answer a page can see: it gets the time the
+        // rest took, and a little more.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            console.hits(),
+            Vec::<String>::new(),
+            "the console was reached (lockdown {local_only})"
+        );
+        // Closing the console's port closed no other: the app still opens
+        // by every name of this machine.
+        for name in ["localhost", "app.localhost", "127.0.0.1"] {
+            let by_name = Url::parse(&format!("http://{name}:{}/", app.port)).unwrap();
+            let opened = b.open(&by_name, &never);
+            // The page's script has renamed it by now; its heading stays.
+            assert!(
+                opened
+                    .as_ref()
+                    .is_ok_and(|p| p.contains("- heading \"App\"")),
+                "{name} (lockdown {local_only}): {opened:?}"
+            );
+        }
+        assert_eq!(console.hits(), Vec::<String>::new());
+    }
+}
+
 #[test]
 fn a_lockdown_browser_stays_on_this_machine() {
     let dir = tempfile::tempdir().unwrap();

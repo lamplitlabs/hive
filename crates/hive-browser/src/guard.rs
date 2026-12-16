@@ -9,7 +9,9 @@
 //!   console is served from, so a page in it that reached the console's
 //!   port would be the console itself, with the owner's rights: it could
 //!   press the agent's own approval cards. Those ports ([`close_port`]) are
-//!   refused on every host name.
+//!   refused on every host name. A socket a page opens is not a request
+//!   DevTools shows, so the browser is also started unable to find any
+//!   host on them (`chrome::arguments`).
 //! - **Files** are shown from the folders the session was given (its
 //!   worktree, its artifacts) and from nowhere else.
 //! - **A lockdown session** reaches pages on this machine only.
@@ -27,7 +29,9 @@ use url::Url;
 static CLOSED_PORTS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 
 /// Names a port of this machine no session's browser may reach: the one
-/// this process serves the console on.
+/// this process serves the console on. Call it before a browser starts:
+/// one that runs already refuses the requests it is shown, and is closed
+/// to a socket (which it is not shown) only when it started after.
 pub fn close_port(port: u16) {
     CLOSED_PORTS
         .lock()
@@ -35,7 +39,7 @@ pub fn close_port(port: u16) {
         .insert(port);
 }
 
-fn closed_ports() -> BTreeSet<u16> {
+pub(crate) fn closed_ports() -> BTreeSet<u16> {
     CLOSED_PORTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

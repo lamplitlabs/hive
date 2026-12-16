@@ -1198,8 +1198,9 @@ it.
 **A sign-in is yours to do there.** The browser starts signed in to nothing
 (it has a profile of its own, not your browser's), so when a page wants a
 password or a one-time code, the agent asks you to type it in the Browser
-tab and reads the page again afterwards. What a password
-field holds is never read out to the agent.
+tab and reads the page again afterwards. When the agent reads the page, a
+password field shows a dot per letter; a script the agent runs in the page
+could still read it ([security.md](security.md#the-sessions-browser)).
 
 **Pick** names an element for the agent: press it, point at an element on
 the page - its outline and name follow the pointer - and click, and the

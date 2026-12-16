@@ -588,8 +588,9 @@ part of it (`ref`), the lines that hold some words (`find`), or the page's
 words as text (`plain`). A long page is cut at 12,000 characters with the
 number of lines left out. A name belongs to its page: after the page moved
 the old names are refused in words, and the new outline carries new ones.
-What a password field holds is never read out; the outline shows a dot per
-letter.
+The outline shows a dot per letter for what a password field holds, and
+never the letters; `eval` can still read the field, as any script in the
+page can.
 
 `key` presses a key or chord where the focus is (`Enter`, `Escape`,
 `cmd+a`); `wait` waits up to `seconds` (10, at most 60) for `text` to show;
@@ -644,7 +645,8 @@ folder, the language, the temp folder and a proxy the machine is behind.
 It closes after 30 minutes in which nobody used or watched it, when the
 session finishes or is archived, and when Lockdown is switched on or off.
 
-`harness.browser` (`on`; Settings → Harness) switches it off, and
+`harness.browser` (`on`; Settings → Harness) switches it off, which also
+ends a browser that runs within seconds, and
 `harness.browser_path` names the program when Hive should not find one
 itself: it looks for a Chromium that Playwright downloaded (its headless
 shell first), then an installed Chrome, Chromium, Edge or Brave, and

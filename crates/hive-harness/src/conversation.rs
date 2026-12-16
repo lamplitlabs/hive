@@ -471,7 +471,7 @@ const BROWSER_SWITCHED_OFF: &str = "The setting harness.browser is off, so sessi
 /// What the first message of a session with a browser says about it.
 const BROWSER_BRIEF: &str = "This session has a browser of its own that you share with the owner: with the browser tool you open a page, read it, click, type and take pictures, and the console's Browser tab shows the same page live, where the owner can use it too. \
 Look at what you build in it (start the dev server with bash background:true, then open its address), and take the before and after pictures of a change with it: resize sets the page's size and the dark scheme, and screenshot saves the picture in the artifacts folder under the name you give. \
-When a page needs a sign-in, a password or a code only the owner has, ask them to do that in the Browser tab and read the page again afterwards; never ask for the secret.\n";
+When a page needs a sign-in, a password or a code only the owner has, ask them to do that in the Browser tab and read the page again afterwards; never ask for the secret, and never read what a password field holds with a script.\n";
 
 /// Why a Work session has no shared terminal.
 pub const WORK_HAS_NO_TERMINAL: &str =
@@ -2323,8 +2323,13 @@ impl Runtime {
             .spawn(move || {
                 while !watched.wait_closed(Duration::from_secs(2)) {
                     // The session went: so does this hold on its browser.
-                    if me.upgrade().is_none() {
+                    let Some(rt) = me.upgrade() else {
                         return;
+                    };
+                    // Switched off in the settings: the one that runs ends
+                    // too, not only the next one's start.
+                    if rt.store.setting(BROWSER_SETTING, "on") == "off" {
+                        rt.close_browser();
                     }
                 }
                 drop(watched);
@@ -15700,8 +15705,19 @@ done
         assert!(m.browser_close(&row.id));
         drop(rt);
 
-        // Switched off in the settings: no browser, said in words.
+        // Switched off in the settings: no browser, said in words - and
+        // one that runs ends by itself, within the watcher's next look.
+        let running = m.browser_open(&row.id, None).unwrap();
         s.set_setting("human", BROWSER_SETTING, "off").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while running.is_open() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !running.is_open(),
+            "switching it off ends the one that runs"
+        );
+        assert!(m.browser(&row.id).is_none());
         assert_eq!(
             m.browser_refusal(&row).as_deref(),
             Some(BROWSER_SWITCHED_OFF)

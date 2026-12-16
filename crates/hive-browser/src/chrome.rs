@@ -224,11 +224,35 @@ pub struct Launch<'a> {
     /// Linux only: run without Chromium's own sandbox, for a system that
     /// gives an ordinary program no way to make one.
     pub no_sandbox: bool,
+    /// Ports the browser finds no host on at all: the console's own
+    /// ([`crate::guard::close_port`]).
+    pub closed_ports: &'a [u16],
 }
 
-/// Name lookups of a lockdown session's browser: none but this machine's
-/// own names and addresses.
-const LOCAL_NAMES_ONLY: &str = "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.*, EXCLUDE [::1], EXCLUDE 0.0.0.0";
+/// Name lookups of a lockdown session's browser: this machine's own names
+/// and addresses, each as itself, and no other name. Rules in order, the
+/// first that matches wins, so the closed ports can stand in front of
+/// them; an `EXCLUDE` would lift those as well.
+const LOCAL_NAMES_ONLY: &str = "MAP localhost localhost, MAP *.localhost localhost, MAP 127.* 127.0.0.1, MAP ::1 [::1], MAP 0.0.0.0 0.0.0.0, MAP * ~NOTFOUND";
+
+/// The browser's rules for looking up a host (`--host-resolver-rules`),
+/// or nothing when it needs none.
+///
+/// The rules of [`crate::guard`] see every request DevTools pauses; a
+/// socket a page opens (`new WebSocket`) is not one of them. So the
+/// closed ports are closed here too, below the page: no name, and no
+/// address, is found on them, whatever asks.
+fn resolver_rules(l: &Launch) -> Option<String> {
+    let mut rules: Vec<String> = l
+        .closed_ports
+        .iter()
+        .map(|port| format!("MAP *:{port} ~NOTFOUND"))
+        .collect();
+    if l.local_only {
+        rules.push(LOCAL_NAMES_ONLY.to_string());
+    }
+    (!rules.is_empty()).then(|| rules.join(", "))
+}
 
 /// The browser's command line, the program aside.
 pub fn arguments(l: &Launch) -> Vec<String> {
@@ -273,9 +297,11 @@ pub fn arguments(l: &Launch) -> Vec<String> {
         // not exist, no outside name is looked up, and a page's calls
         // (WebRTC) send nothing around the proxy.
         args.push("--proxy-server=http://127.0.0.1:9".to_string());
-        args.push(format!("--host-resolver-rules={LOCAL_NAMES_ONLY}"));
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
         args.push("--disable-quic".to_string());
+    }
+    if let Some(rules) = resolver_rules(l) {
+        args.push(format!("--host-resolver-rules={rules}"));
     }
     if cfg!(target_os = "linux") {
         args.push("--disable-dev-shm-usage".to_string());
@@ -664,6 +690,7 @@ mod tests {
             scale: 2,
             local_only: false,
             no_sandbox: false,
+            closed_ports: &[],
         };
         let args = arguments(&launch);
         for want in [
@@ -686,10 +713,16 @@ mod tests {
                 .any(|a| a.starts_with("--remote-debugging-port")),
             "a port another program could reach"
         );
+        assert!(!args.iter().any(|a| a.starts_with("--proxy-server")
+            || a.starts_with("--host-resolver-rules")
+            || a == "--no-sandbox"));
+        // The console's ports are closed below the page, to a socket too.
+        launch.closed_ports = &[8765, 8766];
+        let args = arguments(&launch);
         assert!(
-            !args
-                .iter()
-                .any(|a| a.starts_with("--proxy-server") || a == "--no-sandbox")
+            args.iter()
+                .any(|a| a == "--host-resolver-rules=MAP *:8765 ~NOTFOUND, MAP *:8766 ~NOTFOUND"),
+            "{args:?}"
         );
         let full = Found::at(PathBuf::from(
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -700,7 +733,8 @@ mod tests {
         assert!(args.iter().any(|a| a == "--headless=new"));
         for wall in [
             "--proxy-server=http://127.0.0.1:9",
-            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.*, EXCLUDE [::1], EXCLUDE 0.0.0.0",
+            // The closed ports first: the first rule that matches wins.
+            "--host-resolver-rules=MAP *:8765 ~NOTFOUND, MAP *:8766 ~NOTFOUND, MAP localhost localhost, MAP *.localhost localhost, MAP 127.* 127.0.0.1, MAP ::1 [::1], MAP 0.0.0.0 0.0.0.0, MAP * ~NOTFOUND",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         ] {
             assert!(

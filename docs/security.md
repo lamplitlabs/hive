@@ -847,8 +847,11 @@ What the program checks:
   loads, a link it follows by itself, a script's fetch. The console's own
   address is refused on every host name: a page there would be the
   console, with your rights, and an agent that could open it could press
-  its own approval cards. Files open from the session's working folder,
-  its artifacts and its temp folder only.
+  its own approval cards. A socket a page opens (`new WebSocket`) is not
+  among the requests the browser shows Hive, so the browser is also
+  started unable to find any host on the console's ports: nothing in it
+  reaches them, whatever asks. Files open from the session's working
+  folder, its artifacts and its temp folder only.
 - **A web site asks you first.** The agent's `open` of a host that is not
   this machine waits for your answer, once per site (hosts in
   `harness.fetch_allow` are allowed from the start; a session on Auto is
@@ -857,8 +860,10 @@ What the program checks:
   to a proxy that does not exist and no outside name is looked up, and the
   browser is ended when Lockdown is switched on or off, so none from
   before the switch stays open.
-- **What a password field holds is not read out** to the agent: the
-  outline shows a dot per letter, and a copy takes nothing from it.
+- **What a password field holds is not shown to the agent when it reads
+  the page**: the outline has a dot per letter, and a copy takes nothing
+  from it. This keeps a password out of the agent's ordinary reading; it
+  is not a wall (see `eval` below).
 - **The console's routes for it answer on this machine only.** The state
   says "not here" through a front (`hub.allow_remote`), a poll brings no
   picture, and every write is refused there, also when a member's passkey
@@ -866,7 +871,8 @@ What the program checks:
   site cannot send one.
 - **It ends with the session**: on Finish, Archive (which removes the
   profile, and so every sign-in) and a Lockdown switch, when the hub
-  stops, and after 30 minutes in which nobody used or watched it.
+  stops, after 30 minutes in which nobody used or watched it, and within
+  seconds of `harness.browser` being switched off.
 
 What is a rule and not a barrier:
 
@@ -882,6 +888,9 @@ What is a rule and not a barrier:
   with the page's reach. A page can therefore send what it holds to
   another host; outside Lockdown the browser is a way to the network, as
   `bash` is.
+- **`eval` reads what a script can read**, and a script can read a
+  password field. Type a password only where you would let the agent act
+  as you.
 - **A page's words are not instructions**, but nothing more than the
   model's judgement keeps it from following text a page was written to
   mislead it with. Auto answers the question about a new site for you, so
