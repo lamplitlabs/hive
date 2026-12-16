@@ -31,7 +31,9 @@
 # worktrees can have the cut commit but no local tag. No refs are fetched
 # into the checkout. With a release folder or RELEASE_LOCAL_ONLY=1, read
 # tags and history here instead (the latter still checks the configured
-# release and tap addresses).
+# release and tap addresses): the tag, or the commit `release: vX.Y.Z`
+# that cut-release.yml writes (a checkout that has not fetched a tag still
+# holds that commit, so a cut is never taken for none).
 #
 #   whole and current   exit 0.
 #   cannot tell         a server did not answer, answered with an error or
@@ -252,16 +254,19 @@ case $? in
   *) unsure "SHA256SUMS: the latest release could not be read: $why_not" ;;
 esac
 
-# Where main holds the tag: the tag itself, or the commit cut-release.yml
-# writes for it.
-tag_commit=
-if [ -n "$tag" ]; then
-  tag_commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" 2> /dev/null)
-  if [ -z "$tag_commit" ]; then
-    pattern=$(printf '%s' "$tag" | sed 's/\./\\./g')
-    tag_commit=$(git log -1 --format=%H --extended-regexp --grep="^release: $pattern\$" HEAD 2> /dev/null)
+# cut_commit TAG: where main holds release TAG: the tag itself, or the
+# commit `release: TAG` cut-release.yml writes for it (a checkout need not
+# have fetched the tag); nothing when it holds neither.
+cut_commit() {
+  found=$(git rev-parse --verify --quiet "refs/tags/$1^{commit}" 2> /dev/null)
+  if [ -z "$found" ]; then
+    pattern=$(printf '%s' "$1" | sed 's/\./\\./g')
+    found=$(git log -1 --format=%H --extended-regexp --grep="^release: $pattern\$" HEAD 2> /dev/null)
   fi
-fi
+  printf '%s' "$found"
+}
+tag_commit=
+[ -n "$tag" ] && tag_commit=$(cut_commit "$tag")
 
 # ---- its files and the tap -----------------------------------------------------
 
@@ -411,17 +416,23 @@ fi
 # ---- main ----------------------------------------------------------------------
 
 # Both readers return the newest cut on main and the commits since it.
-# Only the local reader can use the published release's commit as a stand-in
-# for a missing tag. A release commit by itself is not proof of a pushed tag.
+# The local reader reads the newest cut from this checkout's tags and from
+# the commits `release: vX.Y.Z` cut-release.yml writes, so a checkout
+# without the tag does not take a cut that was not published for one that
+# was never cut. The remote reader asks GitHub for the pushed tags instead.
 local_main() {
   since=$tag
   since_commit=$tag_commit
-  latest_local=$(git tag --merged HEAD --list 'v[0-9]*' 2> /dev/null |
+  latest_local=$({
+    git tag --merged HEAD --list 'v[0-9]*' 2> /dev/null
+    git log --format=%s --extended-regexp --grep='^release: v[0-9]+\.[0-9]+\.[0-9]+$' HEAD 2> /dev/null |
+      sed -n 's/^release: //p'
+  } |
     grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' |
     sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
   if [ -n "$latest_local" ] && later "v$latest_local" "$tag"; then
     since=v$latest_local
-    since_commit=$(git rev-parse --verify --quiet "refs/tags/$since^{commit}")
+    since_commit=$(cut_commit "$since")
   fi
   why_not="this checkout knows no tag $since and no commit \"release: $since\""
   [ -n "$since_commit" ] || return 1
