@@ -70,7 +70,8 @@ import { RailTip } from "./rail-tip";
 import { sidebarToggleLabel } from "./sidebar-state";
 import { SystemStatus } from "./system-status";
 import { PhoneBar, TopBar, TOPBAR_H } from "./top-bar";
-import { RunningVersion, UpdateBanner, UpdateNotice } from "./update-banner";
+import { UpdateBanner, UpdateNotice } from "./update-banner";
+import { HiveFooter } from "./hive-footer";
 import { useMoreOpen } from "./use-more";
 import { useSidebarCollapsed, useSidebarFolded, useSidebarRail } from "./use-sidebar";
 
@@ -825,7 +826,7 @@ function Sidebar({ pathname }: { pathname: string }) {
         {/* Sessions carries no banner over its page: the release is said here. */}
         {chat ? <UpdateNotice /> : null}
         <OwnerRow active={settingsActive} />
-        <RunningVersion />
+        <HiveFooter />
       </div>
       <AddProjectDialog open={adding} onOpenChange={setAdding} />
     </aside>

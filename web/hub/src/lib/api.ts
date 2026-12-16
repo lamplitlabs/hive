@@ -1446,6 +1446,14 @@ export interface LandingHold {
   stale: boolean;
 }
 
+// Machine running the hub. The runner reports MiB; null means the probe failed.
+export interface MachineResources {
+  storage_free_mb: number | null;
+  memory_free_mb: number | null;
+  storage_low: boolean;
+  memory_low: boolean;
+}
+
 // ----- hygiene: who cleans up, and what the daemon still holds ------------
 
 // One thing the daemon's sweep removed or holds: a finished job's clone, a
@@ -5329,6 +5337,7 @@ export type AskStatus = {
 export type RecordDecision = "accept" | "Rejected" | "Deferred";
 
 export const writes = {
+  sweep: () => post<SweepNote>("hygiene/sweep", {}),
   acceptRecord: (id: string, words: string) =>
     post<{ record: RecordRow }>("records/" + enc(id) + "/accept", { words }),
   setRecordStatus: (

@@ -50,6 +50,13 @@ impl Handler {
             return false;
         }
         match parts[0].as_str() {
+            "resources" => {
+                if parts.len() != 1 {
+                    addition_not_found(w);
+                } else {
+                    self.addition_resources(w, r);
+                }
+            }
             "records" => self.addition_records(w, r, parts),
             "constitution" => {
                 if parts.len() != 1 {
@@ -96,6 +103,16 @@ impl Handler {
             _ => return false,
         }
         true
+    }
+
+    fn addition_resources(&self, w: &mut ResponseWriter, r: &Request) {
+        if !addition_method(w, r, vec!["GET".to_string()]) || !self.addition_available(w, r, vec![])
+        {
+            return;
+        }
+        if let Some(store) = self.store.as_deref() {
+            write_json(w, 200, value_from(&hive_runner::doctor::resources(store)));
+        }
     }
 
     pub(crate) fn addition_project(&self, r: &Request) -> String {
@@ -2177,6 +2194,24 @@ mod tests {
             assert_eq!(std::env::var("HIVE_PROJECT").unwrap_or_default(), "");
             drop(fixture);
         }
+    }
+
+    #[test]
+    fn resources_get_returns_only_free_space_and_warnings() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        let path = "/api/v1/resources";
+        let (status, result) = http::additions_request(http::handler(&s), "GET", path, "");
+        assert_eq!(status, 200);
+        assert_eq!(result.len(), 4);
+        for key in ["storage_free_mb", "memory_free_mb"] {
+            assert!(result[key].is_null() || result[key].is_u64());
+        }
+        for key in ["storage_low", "memory_low"] {
+            assert!(result[key].is_boolean());
+        }
+        let (status, _) = http::additions_request(http::handler(&s), "POST", path, "{}");
+        assert_eq!(status, 405);
     }
 
     #[test]

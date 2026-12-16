@@ -4,7 +4,7 @@
 
 use crate::additions::{addition_failure, addition_integer, addition_method, addition_not_found};
 use crate::httpx::{Request, ResponseWriter};
-use crate::server::{Handler, write_json};
+use crate::server::{Handler, read_payload_up_to, write_error, write_json};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 
@@ -19,7 +19,55 @@ pub(crate) const HYGIENE_ACTIONS: &[&str] = &[
 pub(crate) const HYGIENE_AGENT_DAYS: i64 = 30;
 
 impl Handler {
+    /// POST /hygiene/sweep {} runs the same normal pass as `hive sweep`.
+    fn hygiene_sweep(&self, w: &mut ResponseWriter, r: &Request) {
+        if !addition_method(w, r, vec!["POST".into()])
+            || !self.addition_available(w, r, vec!["events".into(), "meta".into()])
+        {
+            return;
+        }
+        let (payload, ok) = read_payload_up_to(w, r, 1024);
+        if !ok {
+            return;
+        }
+        // The general payload reader can stop at the first valid JSON value.
+        // Require the entire body to be one empty object and no query options.
+        if !r.raw_query().is_empty()
+            || !payload.is_empty()
+            || serde_json::from_slice::<Value>(&r.body).is_err()
+        {
+            write_error(
+                w,
+                400,
+                "Sweep takes no options".into(),
+                "This action runs normal cleanup for this machine.".into(),
+                "Send an empty JSON object and no query parameters.".into(),
+            );
+            return;
+        }
+        if !self.project.is_empty() {
+            write_error(
+                w,
+                403,
+                "Sweep applies to all projects".into(),
+                "This hub is restricted to one project.".into(),
+                "Run Sweep from the full hub.".into(),
+            );
+            return;
+        }
+        let Some(store) = self.store.as_deref() else {
+            return;
+        };
+        match hive_runner::sweep::sweep_now(store) {
+            Ok(note) => write_json(w, 200, note),
+            Err(e) => addition_failure(w, e),
+        }
+    }
+
     pub(crate) fn addition_hygiene(&self, w: &mut ResponseWriter, r: &Request, parts: Vec<String>) {
+        if parts.len() == 2 && parts[1] == "sweep" {
+            return self.hygiene_sweep(w, r);
+        }
         if parts.len() != 1 {
             addition_not_found(w);
             return;
@@ -196,6 +244,111 @@ fn hygiene_agent_totals(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    const SWEEP: &str = "/api/v1/hygiene/sweep";
+
+    #[test]
+    fn hygiene_sweep_guards() {
+        use crate::test_helpers_http::{additions_store, handler, request};
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = additions_store(true);
+        let _home = hive_testutil::setenv("HOME", &s.home);
+        let h = handler(&s);
+        assert_eq!(request(h.clone_for_test(), "GET", SWEEP, "", &[]).0, 405);
+        for body in [
+            "",
+            "null",
+            "[]",
+            "{}junk",
+            r#"{"reclaim":true}"#,
+            r#"{"dry_run":false}"#,
+        ] {
+            let (status, _, raw) = request(h.clone_for_test(), "POST", SWEEP, body, &[]);
+            assert_eq!(status, 400, "{body}: {raw}");
+        }
+        assert_eq!(
+            request(
+                h.clone_for_test(),
+                "POST",
+                &format!("{SWEEP}?reclaim=1"),
+                "{}",
+                &[]
+            )
+            .0,
+            400
+        );
+        assert_eq!(
+            request(
+                h.clone_for_test(),
+                "POST",
+                SWEEP,
+                "{}",
+                &[("Sec-Fetch-Site", "cross-site")]
+            )
+            .0,
+            403
+        );
+        let mut scoped = handler(&s);
+        scoped.project = "one".into();
+        assert_eq!(request(scoped, "POST", SWEEP, "{}", &[]).0, 403);
+        assert_eq!(
+            request(
+                crate::server::new_handler(None, None),
+                "POST",
+                SWEEP,
+                "{}",
+                &[]
+            )
+            .0,
+            409
+        );
+        assert!(!s.meta("hygiene").unwrap().1);
+    }
+
+    #[test]
+    fn hygiene_sweep_returns_its_recorded_note() {
+        use crate::test_helpers_http::{additions_store, handler, request};
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = additions_store(true);
+        // No registered projects; both Hive's home and the user home searched
+        // for runner sessions are temporary and empty apart from the fixture.
+        let _home = hive_testutil::setenv("HOME", &s.home);
+        let work = std::path::Path::new(&s.home).join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let old = work.join("job-20260101T010101Z-ffffff.tmp");
+        let recent = work.join("job-20260906T110000Z-ffffff.tmp");
+        std::fs::write(&old, "old").unwrap();
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        std::fs::write(&recent, "recent").unwrap();
+        // File ages use the wall clock, not this store's fixed event timestamp.
+        // Leave the newly written file's modification time alone.
+        let (status, note, raw) = request(handler(&s), "POST", SWEEP, "{}", &[]);
+        assert_eq!(status, 200, "{raw}");
+        assert!(!old.exists());
+        assert!(recent.exists());
+        assert_eq!(note["at"], s.now());
+        assert_eq!(note["removed"]["scratch"], 1);
+        assert_eq!(note["held"]["scratch"], 1);
+        assert!(note["bytes"].is_number() && note["errors"].is_number());
+        let (status, hygiene, _) = request(handler(&s), "GET", "/api/v1/hygiene", "", &[]);
+        assert_eq!(status, 200);
+        assert_eq!(hygiene["sweep"], json!(note));
+        let actor: String = s
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT actor FROM events WHERE action = 'daemon.sweep'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(actor, hive_store::HUMAN_AGENT);
+    }
 
     #[test]
     fn hygiene_route() {
