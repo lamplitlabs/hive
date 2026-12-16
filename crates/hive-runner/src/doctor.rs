@@ -355,6 +355,48 @@ pub(crate) fn readings(s: &hive_store::Store, t: &Tick) -> Vec<Reading> {
     out
 }
 
+/// Available space and usable memory in MiB, or `None` when unreadable.
+#[derive(Serialize)]
+pub struct Resources {
+    pub storage_free_mb: Option<i32>,
+    pub memory_free_mb: Option<i64>,
+    pub storage_low: bool,
+    pub memory_low: bool,
+}
+
+/// Just the two machine probes the hub polls, without running a diagnosis.
+pub fn resources(s: &hive_store::Store) -> Resources {
+    let work = crate::executor::local_work_root(s);
+    // Before the first run, measure the parent rather than creating work/ on GET.
+    let path = if matches!(work.try_exists(), Ok(false)) {
+        Path::new(&s.home)
+    } else {
+        &work
+    };
+    resource_reading(
+        crate::executor::try_free_mb(path),
+        crate::util::setting_int(s, "daemon.min_free_mb"),
+        crate::daemon_load::pressure(),
+    )
+}
+
+fn resource_reading(
+    storage_free_mb: Option<i32>,
+    floor: i32,
+    pressure: crate::daemon_load::Pressure,
+) -> Resources {
+    Resources {
+        storage_free_mb,
+        memory_free_mb: pressure.free_mem_mb,
+        storage_low: floor > 0 && storage_free_mb.is_some_and(|free| free < floor),
+        memory_low: pressure.mem_warning
+            || pressure.mem_critical
+            || pressure
+                .free_mem_mb
+                .is_some_and(|free| free < crate::daemon_load::MIN_FREE_MEM_MB),
+    }
+}
+
 fn disk_reading(s: &hive_store::Store) -> Reading {
     let work = crate::executor::local_work_root(s);
     let free = crate::executor::free_mb(&work);
@@ -843,6 +885,49 @@ mod tests {
     use super::*;
     use crate::test_helpers::*;
     use crate::test_helpers_daemon::{exec1, queued_job, store_with_projects};
+
+    #[test]
+    fn resources_distinguish_missing_readings_from_zero_and_respect_floors() {
+        use crate::daemon_load::{MIN_FREE_MEM_MB, Pressure};
+        let unknown = resource_reading(None, 100, Pressure::default());
+        assert_eq!(unknown.storage_free_mb, None);
+        assert_eq!(unknown.memory_free_mb, None);
+        assert!(!unknown.storage_low && !unknown.memory_low);
+
+        let at_floor = Pressure {
+            free_mem_mb: Some(MIN_FREE_MEM_MB),
+            ..Pressure::default()
+        };
+        let ok = resource_reading(Some(100), 100, at_floor);
+        assert!(!ok.storage_low && !ok.memory_low);
+        let low = resource_reading(
+            Some(0),
+            100,
+            Pressure {
+                free_mem_mb: Some(MIN_FREE_MEM_MB - 1),
+                ..at_floor
+            },
+        );
+        assert!(low.storage_low && low.memory_low);
+        assert!(!resource_reading(Some(0), 0, at_floor).storage_low);
+    }
+
+    #[test]
+    fn resources_warn_on_os_pressure_even_without_a_memory_count() {
+        use crate::daemon_load::Pressure;
+        for pressure in [
+            Pressure {
+                mem_warning: true,
+                ..crate::daemon_load::CALM
+            },
+            Pressure {
+                mem_critical: true,
+                ..Pressure::default()
+            },
+        ] {
+            assert!(resource_reading(None, 0, pressure).memory_low);
+        }
+    }
 
     fn standstill(now: &str) -> Tick {
         Tick {

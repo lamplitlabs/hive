@@ -1075,29 +1075,12 @@ pub(crate) fn cmd_sweep(c: &mut Context, fs: &FlagSet, args: &[String]) -> Resul
         .into());
     }
     let dry_run = bool_flag(fs, "dry-run");
-    let mut probes = crate::checkout::CheckoutProbes::default();
-    let (projects, held, _) = probes.ready(
-        crate::board::project_rows(&s.conn()?, false),
-        crate::checkout::CHECKOUT_PROBE_TIMEOUT,
-    );
+    let mut pass = crate::sweep::prepare_manual_sweep(&s, dry_run)?;
+    let held = std::mem::take(&mut pass.unreadable);
     if bool_flag(fs, "reclaim") {
-        return cmd_sweep_reclaim(c, &s, projects, held, now, dry_run);
+        return cmd_sweep_reclaim(c, &s, pass.projects, held, now, dry_run);
     }
-    let mut rep = crate::sweep::sweep(
-        &s,
-        projects,
-        now.clone(),
-        crate::sweep::SweepOpts {
-            dry_run,
-            actor: actor_of(c),
-            user_home: crate::util::home_dir(),
-            ..Default::default()
-        },
-    )
-    .unwrap_or_default();
-    if !dry_run {
-        crate::sweep::record_sweep(&s, Some(rep.clone()), now, actor_of(c));
-    }
+    let (mut rep, _) = crate::sweep::manual_sweep(&s, pass, now, actor_of(c))?;
     if c.json {
         hive_cli::write_json(
             &mut c.out,

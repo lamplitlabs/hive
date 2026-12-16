@@ -2009,16 +2009,24 @@ impl Drop for FreeMbPin {
 }
 
 pub(crate) fn free_mb(path: &std::path::Path) -> i32 {
+    try_free_mb(path).unwrap_or(0)
+}
+
+/// The executor treats a failed reading as no room. For display, keep it
+/// distinct from a successful reading of zero MiB.
+pub(crate) fn try_free_mb(path: &std::path::Path) -> Option<i32> {
     #[cfg(test)]
     {
         if let Some(mb) = FREE_MB_PIN.with(std::cell::Cell::get) {
-            return mb;
+            return Some(mb);
         }
     }
     std::process::Command::new("df")
-        .args(["-Pm", &path.display().to_string()])
+        .arg("-Pm")
+        .arg(path)
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .and_then(|t| {
             t.lines().nth(1).and_then(|l| {
@@ -2027,7 +2035,6 @@ pub(crate) fn free_mb(path: &std::path::Path) -> i32 {
                     .and_then(|n| n.parse::<i32>().ok())
             })
         })
-        .unwrap_or(0)
 }
 
 pub(crate) fn disk_floor_hold(s: &hive_store::Store) -> Option<(i32, i32, String)> {

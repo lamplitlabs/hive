@@ -199,6 +199,85 @@ pub(crate) struct Sweeper {
     verify_wait_left: Duration,
 }
 
+/// The hub's only sweep entry point: the normal `hive sweep`, never a
+/// pressure reclaim. Return this pass's own note, not a later read of meta.
+pub fn sweep_now(s: &hive_store::Store) -> anyhow::Result<serde_json::Value> {
+    let pass = prepare_manual_sweep(s, false)?;
+    let (_, note) = manual_sweep(s, pass, s.now(), hive_store::HUMAN_AGENT.into())?;
+    Ok(note)
+}
+
+pub(crate) struct ManualSweep {
+    pub projects: Vec<Row>,
+    pub unreadable: BTreeMap<String, String>,
+    // Keep the file open through the whole pass, including recording the note.
+    lock: Option<File>,
+}
+
+/// The CLI and the hub may be separate processes using the same Hive home.
+/// A second click or command must not queue another destructive pass.
+pub(crate) fn prepare_manual_sweep(
+    s: &hive_store::Store,
+    dry_run: bool,
+) -> anyhow::Result<ManualSweep> {
+    let lock = if dry_run {
+        None
+    } else {
+        let dir = Path::new(&s.home).join("locks");
+        std::fs::create_dir_all(&dir)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("manual-sweep.lock"))?;
+        file.try_lock_exclusive().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                anyhow::anyhow!("A manual sweep is already running")
+            } else {
+                err.into()
+            }
+        })?;
+        Some(file)
+    };
+    let (projects, unreadable, _) = crate::checkout::CheckoutProbes::default().ready(
+        crate::board::project_rows(&s.conn()?, false),
+        crate::checkout::CHECKOUT_PROBE_TIMEOUT,
+    );
+    Ok(ManualSweep {
+        projects,
+        unreadable,
+        lock,
+    })
+}
+
+pub(crate) fn manual_sweep(
+    s: &hive_store::Store,
+    pass: ManualSweep,
+    now: String,
+    actor: String,
+) -> anyhow::Result<(SweepReport, serde_json::Value)> {
+    let dry_run = pass.lock.is_none();
+    let mut rep = sweep(
+        s,
+        pass.projects,
+        now.clone(),
+        SweepOpts {
+            dry_run,
+            actor: actor.clone(),
+            user_home: crate::util::home_dir(),
+            ..Default::default()
+        },
+    )
+    .ok_or_else(|| anyhow::anyhow!("The sweep did not produce a report"))?;
+    let note = if dry_run {
+        serde_json::Value::Null
+    } else {
+        record_sweep_note(s, &mut rep, now, actor)
+    };
+    drop(pass.lock);
+    Ok((rep, note))
+}
+
 pub(crate) fn sweep(
     s: &hive_store::Store,
     projects: Vec<Row>,
@@ -566,7 +645,17 @@ pub(crate) fn record_sweep(
     now: String,
     actor: String,
 ) {
-    let Some(mut rep) = rep else { return };
+    if let Some(mut rep) = rep {
+        record_sweep_note(s, &mut rep, now, actor);
+    }
+}
+
+fn record_sweep_note(
+    s: &hive_store::Store,
+    rep: &mut SweepReport,
+    now: String,
+    actor: String,
+) -> serde_json::Value {
     // Counts for `hive status`; the items themselves (capped) for the hub's
     // Hygiene panel, which shows what went and what is held and why.
     let note = serde_json::json!({
@@ -595,7 +684,7 @@ pub(crate) fn record_sweep(
         && rep.cargo_target.is_empty()
         && rep.stragglers.is_empty()
     {
-        return;
+        return note;
     }
     let examples: Vec<String> = rep
         .removed
@@ -631,6 +720,7 @@ pub(crate) fn record_sweep(
             serde_json::json!({"removed": rep.counts(rep.removed.clone()), "bytes": rep.bytes(), "held": rep.held.len(), "errors": rep.errors, "examples": examples, "killed": rep.stragglers.len(), "stragglers": rep.stragglers}),
         );
     }
+    note
 }
 
 pub(crate) fn tend_sweep(
@@ -4463,6 +4553,20 @@ mod tests {
     use rusqlite::params;
     use std::path::Path;
     use std::time::Duration;
+
+    #[test]
+    fn manual_sweep_rejects_a_second_writer_in_the_same_home() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = sweep_store();
+        let pass = prepare_manual_sweep(&s, false).unwrap();
+        let Err(err) = prepare_manual_sweep(&s, false) else {
+            panic!("a second manual sweep took the same lock");
+        };
+        assert!(err.to_string().contains("already running"), "{err}");
+        drop(pass);
+        prepare_manual_sweep(&s, false).unwrap();
+    }
 
     #[test]
     fn sweep_stale_clones_frees_leftovers_and_holds_inflight() {

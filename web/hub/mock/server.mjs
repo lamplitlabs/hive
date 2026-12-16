@@ -1119,6 +1119,8 @@ async function readBody(req) {
 // What the mock's "Update now" is doing; reset when the mock restarts.
 const updateApply = { state: "idle", at: "", actor: "", from: "", latest: "", error: "", restart: "", endsAt: 0, restartsAt: 0 };
 
+let manualSweep;
+
 async function fixture(rel) {
   const file = normalize(join(root, rel + ".json"));
   if (!file.startsWith(root)) return null;
@@ -1890,6 +1892,28 @@ async function handle(req, res) {
     return segs[0] === "mcp"
       ? mcpWrite(req, res, segs, q, body)
       : skillWrite(req, res, segs, q, body);
+  }
+
+  // MOCK_LOW_RESOURCES=1 shows both warnings. A mock sweep only affects disk.
+  if (segs[0] === "resources" && segs.length === 1 && req.method === "GET") {
+    const low = process.env.MOCK_LOW_RESOURCES === "1";
+    return send(res, 200, {
+      storage_free_mb: low ? 8000 + (manualSweep ? 176 : 0) : 61440,
+      memory_free_mb: low ? 820 : 4096,
+      storage_low: low,
+      memory_low: low,
+    });
+  }
+  if (segs[0] === "hygiene") {
+    const hygiene = await fixture("hygiene");
+    if (segs.length === 1 && req.method === "GET") return send(res, 200, { ...hygiene, sweep: manualSweep ?? hygiene.sweep });
+    if (segs.length === 2 && segs[1] === "sweep" && req.method === "POST") {
+      const at = new Date().toISOString();
+      manualSweep = manualSweep
+        ? { at, removed: {}, held: hygiene.sweep.held, errors: 0, bytes: 0 }
+        : { ...hygiene.sweep, at };
+      return send(res, 200, manualSweep);
+    }
   }
 
   // The update banner's "Update and restart" (TASK-093): POST update/apply
