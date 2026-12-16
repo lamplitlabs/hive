@@ -107,11 +107,22 @@ pub(crate) fn wake_loop(
         },
         std::time::Duration::from_secs(1),
     );
+    // Start after the cursor exists, so even a run due at startup reaches
+    // the wake stream. Check on elapsed time, not just on a quiet bus.
+    let mut check_at = std::time::Instant::now();
     loop {
         if ctx.is_cancelled() {
             return;
         }
-        let event = match tail.recv_timeout(WAKE_RECV) {
+        if std::time::Instant::now() >= check_at {
+            if let Err(e) = hive_harness::work_automation::fire_due(store, chrono::Utc::now()) {
+                eprintln!("checking Work automations: {e:#}");
+            }
+            check_at = std::time::Instant::now() + WAKE_RECV;
+        }
+        let event = match tail
+            .recv_timeout(check_at.saturating_duration_since(std::time::Instant::now()))
+        {
             Ok(event) => event,
             Err(err) if err.is_timeout() => continue,
             Err(_) => return,
@@ -2393,6 +2404,79 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         panic!("conversation {id} never answered {content:?}");
+    }
+
+    #[test]
+    fn a_one_off_work_automation_wakes_its_session_once() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (h, _script) = fake_handler(
+            &ts,
+            json!([
+                {"tool": "automation", "args": {
+                    "action": "create", "title": "Summary",
+                    "prompt": "Write the summary now.", "after": "5m"
+                }},
+                {"content": "Scheduled."},
+                // The agent is reused, but an automatic wake must not
+                // inherit the owner's power to schedule another run.
+                {"tool": "automation", "args": {
+                    "action": "create", "title": "Another",
+                    "prompt": "Run again.", "after": "5m"
+                }},
+                {"content": "Summary: all checks passed."}
+            ]),
+        );
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({
+                "mode": "work", "auto_approve": true,
+                "text": "Write a summary in five minutes."
+            }),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let id = body["conversation"]["id"].as_str().unwrap();
+        wait_last(&h, id, "Scheduled.");
+        let initial = wait_status(&h, id, &["idle"]);
+        let scheduled = ts.work_automations(id).unwrap();
+        assert_eq!(scheduled.len(), 1, "{initial:#?}");
+        assert_eq!(scheduled[0].title, "Summary");
+        assert_eq!(scheduled[0].prompt, "Write the summary now.");
+
+        // Make the one-off overdue before the hub starts polling.
+        ts.conn()
+            .unwrap()
+            .execute(
+                "UPDATE work_automations SET next_at = 1 WHERE id = ?1",
+                [scheduled[0].id],
+            )
+            .unwrap();
+        let ctx = hive_bus::CancellationToken::new();
+        let loop_ctx = ctx.clone();
+        let loop_store = ts.store.clone();
+        let loop_chats = h.chats.clone();
+        let worker = std::thread::spawn(move || wake_loop(&loop_ctx, &loop_store, &loop_chats));
+        wait_last(&h, id, "Summary: all checks passed.");
+        ctx.cancel();
+        worker.join().unwrap();
+
+        assert!(ts.work_automations(id).unwrap().is_empty());
+        let shown = wait_status(&h, id, &["idle"]);
+        let wakes: Vec<_> = shown["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "note" && m["extra"]["wake"].is_object())
+            .collect();
+        assert_eq!(wakes.len(), 1, "{wakes:?}");
+        assert!(
+            wakes[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Write the summary now.")
+        );
     }
 
     #[test]
