@@ -959,7 +959,7 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
         navigate(to: path)
     }
 
-    func navigate(to path: String) {
+    func navigate(to path: String, fromNotification: Bool = false) {
         guard let policy, let target = URL(string: path, relativeTo: policy.console)?.absoluteURL else {
             if let base = app.supervisor.setup.hubOverride ?? URL(string: "http://127.0.0.1:\(app.supervisor.setup.port)/") {
                 wanted = URL(string: path, relativeTo: base)?.absoluteURL
@@ -972,8 +972,10 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, NSMen
             return
         }
         window?.makeFirstResponder(webView)
-        webView.evaluateJavaScript(PageBridge.clickSidebarLink(path), in: nil, in: PageBridge.world) { [weak self] result in
-            if case .success(let clicked) = result, clicked as? Bool == true { return }
+        if fromNotification && webView.url == target { return }
+        let script = PageBridge.navigate(path, fromNotification: fromNotification)
+        webView.evaluateJavaScript(script, in: nil, in: PageBridge.world) { [weak self] result in
+            if case .success(let handled) = result, handled as? Bool == true { return }
             self?.webView.load(URLRequest(url: target))
         }
     }

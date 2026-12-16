@@ -228,6 +228,23 @@ export function OwnerNotifier() {
     live.current = { prefs, router };
   }, [prefs, router]);
 
+  // A Mac banner can outlive the notification preference that posted it.
+  // Cancel only once we've handled the link, or the app will load it itself.
+  useEffect(() => {
+    if (!appNotifier()) return;
+    const open = (event: Event) => {
+      const href: unknown = (event as CustomEvent).detail;
+      if (typeof href !== "string" || !href.startsWith("/") || href.startsWith("//") || /[\\\t\r\n]/.test(href)) return;
+      const here = window.location.pathname + window.location.search;
+      // Settings and the hard-stop strip listen for a real hashchange.
+      if (href.startsWith(here + "#")) window.location.hash = href.slice(here.length);
+      else router.push(href);
+      event.preventDefault();
+    };
+    window.addEventListener("hive-open-notification", open);
+    return () => window.removeEventListener("hive-open-notification", open);
+  }, [router]);
+
   // What Hive.app may do, asked once notifications are on and again
   // whenever the owner comes back (they may have changed it in System Settings).
   useEffect(() => {

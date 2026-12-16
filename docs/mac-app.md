@@ -140,8 +140,10 @@ console's own origin in the main frame), and the app posts it through
 Notification Center with the Mac's notification sound. macOS asks once,
 when you turn a switch on, whether Hive may notify you; **System Settings →
 Notifications → Hive** decides after that, and the card in the console says
-what macOS allows. A click opens the page it is about in the window in front
-and brings Hive forward. While a Hive window has focus the page shows its
+what macOS allows. A click brings Hive forward and opens the linked session,
+task or page in the front window without reloading the console. If it is
+already open, the window keeps its place. When no console is ready, Hive
+loads the destination normally. While a Hive window has focus the page shows its
 own note and the app adds only the sound. When macOS does not let Hive
 notify, the page plays its own chime instead. **Help → Send Test
 Notification** posts one through the same path, banner and sound even while
