@@ -207,6 +207,33 @@ no event; the next fallback writes the event then. The next
 answer the role can read writes one `decide.recovered` event with the count
 of fallbacks the outage had, and clears the outage (meta `decide.outage`).
 
+### Measuring a decision model beside the call
+
+`decide.decision_model` (default empty) names a decision model, one that
+`hive harness decide --models` lists. When it is set, each ask the chat call
+has answered is put to that model as well, through
+`hive_provider::decision` on `decide_provider`: a yes-or-no ask as a
+`yes_no` question, an ask with listed answers as a `choice` question over
+those answers, with the text the chat call is given (the rubric, the post,
+its thread) as the context. One `decide.measured` event records both: the
+project, the ask, the chat call's answer, model, provider and milliseconds,
+and the decision model's answer, probability, model, provider and
+milliseconds, or what went wrong (`failed`, `timeout`, `refused`,
+`wrong_kind`, `unsupported`).
+
+The decision model's answer acts on nothing: it never reaches
+`hive_board::decide`, and the decisions table, the role's other events and
+the lines of the pass are what they are with the setting empty. It runs in
+`decide.mode` `shadow` and `on` alike. The default is empty because the call
+spends the owner's plan and GitHub does not state what a decision call
+costs. `hive agreement [--project P] [--json]` reads the events back: per
+project and in total, the asks both answered, how often the decision
+model's answer equals the chat call's, how often each equals the decision
+that stands where a person or a lead's own run made it, the same agreement
+by the decision model's probability (0.9 and above, 0.7 to 0.9, below 0.7)
+and the median time of each call. Acting on the probability would amend
+ADR-072 and is not built.
+
 ### What never runs on the decision model
 
 ADR-072's list stands: any run that changes code (task, improve,
@@ -243,6 +270,7 @@ decide role (ADR-072): <model> on <provider>."
 | `decide_provider` | empty | one of the `provider` choices; empty means `provider`, the hub's own |
 | `decide.mode` | `on` | `off`: no call, the lead decides as before; `shadow`: answers recorded as `decide.shadow` events, nothing decided; `on`: a yes or a no is decided under the lead's name |
 | `decide.timeout_seconds` | `30` | seconds the role waits for an answer before the ask is left to the lead |
+| `decide.decision_model` | empty | a decision model each answered ask is also put to, to measure it beside the chat call (`decide.measured`, `hive agreement`); its answer acts on nothing |
 
 On by default means a hub has the role with no owner step and no setup;
 setting `decide.mode` back to `off` undoes it, and the lead's `DECIDE:`
@@ -305,6 +333,27 @@ a rate limit keep the cached default model, so the list is fetched once
 lead answers while the role is paused gets no call and no `decide.*` event
 from the next pass
 (`an_ask_the_lead_answers_during_the_pause_gets_nothing_from_the_next_pass`).
+The measuring call has its own tests in `decide::tests`: both answers and
+the probability recorded for a yes-or-no and a listed ask with everything
+else as with the setting empty
+(`the_decision_model_is_measured_beside_the_chat_call_and_acts_on_nothing`),
+a failed, late or wrong-kind decision call leaving the ask as the chat call
+decided it (`a_decision_call_that_goes_wrong_leaves_the_ask_as_the_chat_call_decided_it`),
+and no call with the setting empty
+(`an_empty_decision_model_makes_no_decision_call`);
+`decide_report::tests` covers `hive agreement`.
+
+A real pass by hand, on a throwaway home: `hive --home H init --store-only`,
+`hive --home H init PATH --name trial`, `hive --home H settings set
+decide.decision_model ID` (an id `hive harness decide --models` lists),
+then a routine ask the role takes: a finding, handoff or suggestion posted
+`--for-owner` that names its answers (`Yes:`/`No:` or `Option:` lines and
+`Recommended:`). A question is the lead's, never the role's. Then
+`hive --home H daemon --max-loops 2 --max-jobs 0` and `hive --home H
+agreement`. The home needs its own Copilot login (`hive --home H harness
+login`); the editor login is used only while GitHub still accepts it.
+Without a login the pass writes `decide.fallback` ("the role cannot run")
+and the report says no ask was measured.
 `decide_settings_fall_back_to_measure_light_and_the_hub_provider`
 (`hive-store`) covers the settings and their fallbacks.
 

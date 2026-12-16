@@ -263,6 +263,7 @@ const SETUP = [
   "project.renamed",
   "project.forgotten",
   "project.hook_failed",
+  "project.started",
   "agent.join",
   "agent.resume",
   "agent.prune",

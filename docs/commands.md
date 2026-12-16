@@ -960,6 +960,28 @@ Flags:
         use a checkout that tracks another remote, which the project then adopts
 ```
 
+### new
+
+Start a project from nothing: make its folder, git with a first commit, a private GitHub repository when asked, and from your words its goal and first task.
+
+```text
+hive new  start a project from nothing: make its folder, git with a first commit, a private GitHub repository when asked, and from your words its goal and first task
+
+Usage: hive new NAME [--in DIR] [--about TEXT] [--github] [--repo OWNER/NAME] [--verify CMD]
+
+Flags:
+  -about string
+        what the project should be, in your words: it becomes the goal and the first task, whose jobs may choose the stack and add the first dependencies
+  -github
+        make a private GitHub repository with gh and push the first commit, so that work arrives as pull requests
+  -in string
+        the folder the project's folder is made in (default: the current directory)
+  -repo string
+        the repository to make, as OWNER/NAME (default: your gh login and the folder's name); asks for --github by itself
+  -verify string
+        the project's own check command, when you already know it
+```
+
 ### proposals
 
 What waits for the human's yes or no, across every project.
@@ -998,10 +1020,10 @@ Flags:
 
 ### session
 
-The hub's sessions: list them, read one, start one from a brief, attach a project from inside one, wake one's agent from a script.
+The hub's sessions: list them, read one, start one from a brief or split one off another, attach a project from inside one, wake one's agent from a script.
 
 ```text
-hive session  the hub's sessions: list them, read one, start one from a brief, attach a project from inside one, wake one's agent from a script
+hive session  the hub's sessions: list them, read one, start one from a brief or split one off another, attach a project from inside one, wake one's agent from a script
 aliases: chat
 
 Usage: hive session list [--all] [--json]
@@ -1009,12 +1031,15 @@ Usage: hive session list [--all] [--json]
        hive session attach SLUG [--id ID]
        hive session wake [--id ID] MESSAGE...
        hive session start --project P [--title T] --brief-file F
+       hive session start --from ID [--project P] [--title T] --brief-file F
 
 Flags:
   -all
         list archived sessions too
   -brief-file string
         start: the file holding the new session's first message (- reads standard input)
+  -from string
+        start: split the new session off session ID: it carries that session's conversation
   -id string
         the session to attach or wake (default: $HIVE_CONVERSATION, set inside a session's agent and in the shells it starts)
   -title string
@@ -1594,6 +1619,16 @@ Flags:
         include finished jobs or pruned agents
   -cwd string
         the checkout whose .hive/agents, .claude/agents and .github/agents to read (default: the --project checkout the store knows, else the current directory)
+```
+
+### agreement
+
+How the decision model measured beside the decide role's chat call (decide.decision_model) agrees with that call and with the decision that stands, per project and in total.
+
+```text
+hive agreement  how the decision model measured beside the decide role's chat call (decide.decision_model) agrees with that call and with the decision that stands, per project and in total
+
+Usage: hive agreement [--project P] [--json]
 ```
 
 ### events

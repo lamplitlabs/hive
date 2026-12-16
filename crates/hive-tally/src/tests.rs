@@ -1509,6 +1509,109 @@ fn duplicate_cards_gate_and_leave_ballot() {
 }
 
 #[test]
+fn a_runs_second_copy_of_a_built_card_is_a_duplicate() {
+    let _serial = crate::test_helpers::serial();
+    let mut f = test_fixture::new_fixture(true);
+    let check = "Signal: check:grep -c 'one_dyn.*unwrap()' src/board.rs";
+    // One run posts its card twice in different words (B-160 and B-161).
+    let mut p = test_fixture::FPost::new(
+        "suggestion",
+        "evolution",
+        "twice",
+        "runner-tw/model",
+        "2026-09-08T08:00:00Z",
+        "the count of those unwraps falls",
+        "s-run-1",
+    );
+    p.body = format!("File: src/board.rs\nVariable: a logged fallback\n{check}");
+    let built = f.post(p);
+    let mut p = test_fixture::FPost::new(
+        "suggestion",
+        "evolution",
+        "twice",
+        "runner-tw/model",
+        "2026-09-08T08:01:00Z",
+        "board.rs callers still unwrap on a busy store",
+        "s-run-1",
+    );
+    p.body = format!(
+        "File: `src/board.rs`\nVariable: replace each unwrap with the jobs.rs fallback\n{check}"
+    );
+    let second = f.post(p);
+    // Another run's card on the same file and check stands on its own.
+    let mut p = test_fixture::FPost::new(
+        "suggestion",
+        "evolution",
+        "other-run",
+        "runner-or/model",
+        "2026-09-08T09:00:00Z",
+        "the board reads warn instead of panicking",
+        "s-run-2",
+    );
+    p.body = format!("File: src/board.rs\nVariable: warn on a failed read\n{check}");
+    let other_run = f.post(p);
+    // The same run's card on the same file with another check stands too.
+    let mut p = test_fixture::FPost::new(
+        "suggestion",
+        "evolution",
+        "twice",
+        "runner-tw/model",
+        "2026-09-08T08:02:00Z",
+        "board.rs project lookup is tested",
+        "s-run-1",
+    );
+    p.body = "File: src/board.rs\nVariable: a test for project_for_path\nSignal: check:cargo test board::tests::project_for_path".into();
+    let other_check = f.post(p);
+    f.st.conn()
+        .expect("conn")
+        .execute(
+            "INSERT INTO jobs (id, project, kind, title, brief, source, status, created_at, result) VALUES ('J-built', 'fixture', 'experiment', 'card', '', ?, 'done', ?, 'done - kept')",
+            params![format!("suggestion:{built}"), FIXTURE_NOW],
+        )
+        .expect("insert job");
+
+    let res = compute(
+        &f.st,
+        "fixture",
+        "",
+        Thresholds {
+            now: FIXTURE_NOW.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let dup = |id: &str| {
+        duplicate_of(
+            Some(&res),
+            &Suggestion {
+                id: id.into(),
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(
+        dup(&second),
+        built,
+        "the run's second copy waits on the built one"
+    );
+    assert_eq!(dup(&other_run), "", "another run's card is its own");
+    assert_eq!(dup(&other_check), "", "another check is another card");
+    assert_eq!(dup(&built), "", "the built card repeats nothing");
+    let ctx = plan_context_for(&f.st, "fixture", FIXTURE_NOW, Some(&res));
+    let sg = res
+        .suggestions
+        .iter()
+        .find(|sg| sg.id == second)
+        .expect("second copy tallied")
+        .clone();
+    let post = res.posts.iter().find(|p| p.id == second);
+    assert_eq!(
+        plan_gate_with(&f.st, ctx, &f.repo.display().to_string(), &sg, post),
+        duplicate_gate(&built)
+    );
+}
+
+#[test]
 fn operating_layer_cap_gate() {
     let _serial = crate::test_helpers::serial();
     let mut f = test_fixture::new_fixture(true);

@@ -154,6 +154,47 @@ fn short(sha: &str) -> &str {
     if sha.len() > 12 { &sha[..12] } else { sha }
 }
 
+/// The head of the open pull request a review job (`review:<slug>:<n>`) or a
+/// pull request fix job (`pr-fix:<slug>:<n>`: a conflict merge or a
+/// reviewer's changes) works on, as the base its clone carries and starts
+/// on: `{"base": HEAD, "base_sha": SHA, "number": N}`, the shape
+/// `delivery::carry` reads for a pipeline fix job. Such a job's brief opens
+/// with `hive review checkout N`, and a worker with no Hive store (or no
+/// credentials for the upstream) could not run it: the clone held the
+/// default branch alone, so the job failed before it started (commons post
+/// 20261201T115355Z-ember-135-3). Seeded, the head is in the clone whatever
+/// the worker can reach. Null for any other job, and once the pull request
+/// is merged or closed.
+pub(crate) fn head_base(conn: &rusqlite::Connection, slug: &str, job_id: &str) -> Value {
+    let source = crate::util::query_one(conn, "SELECT source FROM jobs WHERE id = ?", &[&job_id])
+        .ok()
+        .flatten()
+        .map(|r| r.str("source"))
+        .unwrap_or_default();
+    let number = [
+        crate::review::SOURCE_PREFIX,
+        crate::review::FIX_SOURCE_PREFIX,
+    ]
+    .iter()
+    .find_map(|p| source.strip_prefix(p))
+    .and_then(|rest| {
+        rest.strip_prefix(slug)?
+            .strip_prefix(':')?
+            .parse::<i64>()
+            .ok()
+    })
+    .unwrap_or(0);
+    if number <= 0 {
+        return Value::Null;
+    }
+    match crate::review::pr_state(conn, slug, number) {
+        Some((pr, action)) if action == "land.pr" && !pr.head.is_empty() => {
+            json!({"base": pr.head, "base_sha": pr.sha, "number": number})
+        }
+        _ => Value::Null,
+    }
+}
+
 fn list_words(items: &[String]) -> String {
     let shown: Vec<&str> = items.iter().take(5).map(String::as_str).collect();
     let more = if items.len() > 5 {
@@ -773,5 +814,117 @@ mod rerun_tests {
             "head_sha": "x", "exit": 1, "green": true, "flaky": ["a::b"], "again": [], "no_rerun": ""
         }));
         assert!(back.green && back.flaky == vec!["a::b".to_string()] && back.again.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use crate::test_helpers::{new_repo, new_store, run};
+
+    fn git(dir: &str, args: &[&str]) -> String {
+        let mut argv = vec![
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@x",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        argv.extend_from_slice(args);
+        run(dir, &argv).trim().to_string()
+    }
+
+    fn land_pr(s: &hive_store::Store, number: i64, head: &str, sha: &str) {
+        let c = s.conn().unwrap();
+        crate::util::event_at(
+            &c,
+            &s.now(),
+            "daemon",
+            "land.pr",
+            "proj",
+            serde_json::json!({"project": "proj", "kind": "job", "job": "job-a", "number": number,
+                "url": format!("https://github.com/o/r/pull/{number}"), "head": head, "base": "main",
+                "to": sha, "opened": true, "title": "t"}),
+        );
+    }
+
+    fn job(s: &hive_store::Store, kind: &str, source: &str) -> String {
+        crate::jobs::add_job(
+            s,
+            "proj".into(),
+            kind.into(),
+            format!("{kind} {source}"),
+            "b".into(),
+            1,
+            0,
+            source.into(),
+            "daemon".into(),
+            false,
+        )
+        .unwrap()
+        .0
+        .str("id")
+    }
+
+    /// A review job and a pull request fix job (a conflict merge, a
+    /// reviewer's changes) start with `hive review checkout N`; a worker
+    /// with no store could not run it and failed before it began (commons
+    /// post 20261201T115355Z-ember-135-3). Their clone now carries the pull
+    /// request's head and starts on it, so the head is there without the
+    /// store or the upstream; any other job's clone carries nothing more.
+    #[test]
+    fn review_checkout_seeds_head_into_review_and_fix_clones() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (_proj, root) = new_repo(&s);
+        let head = "hive/worker/job-a";
+        git(&root, &["checkout", "-q", "-b", head, "main"]);
+        std::fs::write(std::path::Path::new(&root).join("pr.txt"), "pr\n").unwrap();
+        git(&root, &["add", "pr.txt"]);
+        git(&root, &["commit", "-q", "-m", "pr work"]);
+        let sha = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-q", "main"]);
+        land_pr(&s, 7, head, &sha);
+
+        let review = job(&s, "review", "review:proj:7");
+        let fix = job(&s, "improve", "pr-fix:proj:7");
+        let other = job(&s, "improve", "pr-fix:other:7");
+        for id in [&review, &fix] {
+            let plan = crate::delivery::carry::plan_for_job(&s, "proj", id, &root, "main");
+            assert_eq!(plan.branches, vec![(head.to_string(), sha.clone())], "{id}");
+            assert_eq!(plan.start, head, "{id}");
+        }
+        let none = crate::delivery::carry::plan_for_job(&s, "proj", &other, &root, "main");
+        assert!(none.is_empty(), "{none:?}");
+
+        // The clone made of the default branch alone, its origin removed,
+        // gets the head as a branch: `review/pr-7` is one local fetch away.
+        let clone = std::path::Path::new(&s.home).join("clone-7");
+        let clone = clone.display().to_string();
+        git(".", &["clone", "-q", "-b", "main", &root, &clone]);
+        git(&clone, &["remote", "remove", "origin"]);
+        let plan = crate::delivery::carry::plan_for_job(&s, "proj", &review, &root, "main");
+        let (made, failed) = hive_hand_core::local::fetch_branches(&clone, &root, &plan.branches);
+        assert_eq!(made, vec![head.to_string()], "{failed:?}");
+        assert_eq!(
+            git(&clone, &["rev-parse", &format!("refs/heads/{head}")]),
+            sha
+        );
+
+        // Once the pull request is merged its head is not seeded any more.
+        let c = s.conn().unwrap();
+        crate::util::event_at(
+            &c,
+            &s.now(),
+            "daemon",
+            "land.merged",
+            "proj",
+            serde_json::json!({"project": "proj", "number": 7}),
+        );
+        drop(c);
+        let gone = crate::delivery::carry::plan_for_job(&s, "proj", &review, &root, "main");
+        assert!(gone.is_empty(), "{gone:?}");
     }
 }

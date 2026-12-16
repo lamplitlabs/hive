@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ArrowUpIcon, ChevronRightIcon, FolderIcon, FolderInputIcon, FolderSearchIcon, GitBranchIcon, HomeIcon, Loader2Icon, PencilLineIcon, PlusIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ArrowRightIcon, ArrowUpIcon, ChevronRightIcon, FolderIcon, FolderInputIcon, FolderPlusIcon, FolderSearchIcon, GitBranchIcon, GitPullRequestIcon, HomeIcon, Loader2Icon, PencilLineIcon, PlusIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,15 +9,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { showApiError } from "@/components/hive/confirm";
 import { Disclosure, Notice } from "@/components/hive/panel";
 import { CommandBox } from "@/components/hive/copy";
 import { commandAndNote } from "@/lib/copy";
 import { Mono } from "@/components/hive/who";
-import { ApiError, api, enc, errorText, writes, type FoldersPayload, type InitResult, type MovedProject, type RemovePreview } from "@/lib/api";
-import { invalidate } from "@/lib/use-api";
+import { ApiError, api, enc, errorText, writes, type FoldersPayload, type InitResult, type MovedProject, type NewProjectOptions, type NewProjectResult, type RemovePreview } from "@/lib/api";
+import { invalidate, useApi } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
+import { defaultRepo, doneWords, emptyDraft, folderName, formIssue, formOf, githubOn, leftWords, madeLines, payloadOf, repoOf, setupSteps, targetPath, type NewProjectDraft, type NewProjectField } from "./new-project-state";
 
 // The project lifecycle from the console (ADR-027): register a checkout
 // (`hive init PATH`), rename a project (its display name; the slug in every
@@ -45,12 +48,68 @@ export function AddProjectButton({ size = "default", variant = "default", onRegi
 
 const pathLooksAbsolute = (p: string) => p.startsWith("/") || p.startsWith("~");
 
+// The two ways a project starts: a folder that is already a checkout
+// (`hive init`), or one Hive makes from nothing (`hive new`).
+type Way = "have" | "new";
+const WAYS = [
+  { id: "have", label: "A folder I have", icon: FolderIcon, first: "ap-path" },
+  { id: "new", label: "Start a new one", icon: FolderPlusIcon, first: "np-name" },
+] as const;
+
+// What a new project changes on the pages behind the dialog: the lists that
+// name the projects, the project's own pages and the task lists.
+const refreshAfterAdd = () => invalidate((p) => p === "org" || p === "projects" || p.startsWith("events") || p.startsWith("projects/") || p.startsWith("tasks"));
+
+// A radiogroup: Tab reaches the chosen side, the arrows move to the other
+// and choose it. A click also puts the cursor in that way's first field.
+function WaySwitch({ way, onChange, disabled }: { way: Way; onChange: (w: Way) => void; disabled?: boolean }) {
+  const pick = (next: Way, focus: string) => {
+    onChange(next);
+    // After the chosen form is on the page (it mounts with this change).
+    requestAnimationFrame(() => document.getElementById(focus)?.focus());
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    const next = way === "have" ? "new" : "have";
+    pick(next, "ap-way-" + next);
+  };
+  return (
+    <div role="radiogroup" aria-label="How the project starts" onKeyDown={onKeyDown} className="grid grid-cols-2 rounded-lg bg-muted p-0.5">
+      {WAYS.map(({ id, label, icon: Icon, first }) => (
+        <button
+          key={id}
+          id={"ap-way-" + id}
+          type="button"
+          role="radio"
+          aria-checked={way === id}
+          tabIndex={way === id ? 0 : -1}
+          disabled={disabled}
+          onClick={() => pick(id, first)}
+          className={cn(
+            "flex min-w-0 items-center justify-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60 motion-reduce:transition-none",
+            way === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Icon aria-hidden className="size-4 shrink-0" /> <span className="truncate">{label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: boolean; onOpenChange: (o: boolean) => void; onRegistered?: (r: InitResult) => void }) {
+  const [way, setWay] = useState<Way>("have");
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [verify, setVerify] = useState("");
   const [busy, setBusy] = useState(false);
   const [browsing, setBrowsing] = useState(false);
+  // The new way's form, kept here so a look at the other way does not lose it.
+  const [draft, setDraft] = useState<NewProjectDraft>(emptyDraft);
+  // A project that was made with something left for the owner: the dialog
+  // stays open on what is left.
+  const [left, setLeft] = useState<NewProjectResult | null>(null);
   const trimmed = path.trim();
   const valid = trimmed.length > 0 && pathLooksAbsolute(trimmed);
 
@@ -61,7 +120,7 @@ export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: b
       const r = await writes.registerProject({ path: trimmed, name: name.trim() || undefined, verify: verify.trim() || undefined });
       const job = r.job ? (r.job_queued ? " An agent sets it up as soon as the runner is on." : " Its setup is already waiting for the runner.") : "";
       toast.success((r.created ? "Added " : "Refreshed ") + r.project.slug + "." + job, { id });
-      invalidate((p) => p === "org" || p === "projects" || p.startsWith("events") || p.startsWith("projects/") || p.startsWith("tasks"));
+      refreshAfterAdd();
       onOpenChange(false);
       setPath("");
       setName("");
@@ -76,88 +135,345 @@ export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: b
     }
   };
 
+  const created = (r: NewProjectResult) => {
+    setDraft(emptyDraft());
+    if (r.notes?.length) {
+      setLeft(r);
+      return;
+    }
+    onOpenChange(false);
+    onRegistered?.(r);
+  };
+  const close = (o: boolean) => {
+    if (busy) return;
+    if (!o) setLeft(null);
+    onOpenChange(o);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Add a project</DialogTitle>
-          <DialogDescription>
-            Pick the folder of a git checkout on this machine. Hive adds it as a project, and its lead agent starts on the tasks you give it.
-          </DialogDescription>
+          <DialogTitle>{left ? leftWords(left) : "Add a project"}</DialogTitle>
+          <DialogDescription>{left ? "Hive made the project and you can use it now. This is what did not go through, and what to do about it." : "Use a folder you already have, or let Hive start a new project from nothing."}</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3">
-          <div className="grid gap-1.5">
-            <Label htmlFor="ap-path">Folder</Label>
-            <div className="flex gap-2">
-              <Input
-                id="ap-path"
-                value={path}
-                onChange={(e) => setPath(e.target.value)}
-                placeholder="/Users/you/src/my-app"
-                className="min-w-0 flex-1 font-mono text-[13px]"
-                autoFocus
-                spellCheck={false}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && valid && !busy) void submit();
-                }}
-              />
-              <Button type="button" variant={browsing ? "secondary" : "outline"} onClick={() => setBrowsing((b) => !b)} aria-pressed={browsing} aria-controls={browsing ? "ap-browser" : undefined}>
-                <FolderSearchIcon /> Browse
-              </Button>
-            </div>
-            <p className="text-[13px] text-muted-foreground">The full path, starting with / or ~. Or press Browse to find it.</p>
-            {browsing ? (
-              <FolderBrowser
-                id="ap-browser"
-                start={valid ? trimmed : ""}
-                onPick={(p) => {
-                  setPath(p);
-                  setBrowsing(false);
-                }}
-                onClose={() => setBrowsing(false)}
-              />
-            ) : null}
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="ap-name">Name <span className="font-normal text-muted-foreground">(optional)</span></Label>
-              <Input id="ap-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="my-app" maxLength={100} />
-              <p className="text-[13px] text-muted-foreground">Leave it empty to use the folder&apos;s name.</p>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="ap-verify">Test command <span className="font-normal text-muted-foreground">(optional)</span></Label>
-              <Input id="ap-verify" value={verify} onChange={(e) => setVerify(e.target.value)} placeholder="go test ./... or npm test" className="font-mono text-[13px]" spellCheck={false} />
-              <p className="text-[13px] text-muted-foreground">Checks an agent&apos;s work before it is merged.</p>
-            </div>
-          </div>
-          <div className="rounded-xl border bg-muted/40 px-4 py-3">
-            <div className="mb-1.5 text-[13px] font-medium text-foreground">What happens next</div>
-            <ol className="grid list-decimal gap-1 pl-4 text-[13px] leading-relaxed text-muted-foreground marker:text-muted-foreground/70">
-              <li>Hive adds the folder as a project. If it already knows the folder, it refreshes it instead.</li>
-              <li>
-                If the checkout has <Mono>docs/context/environment.md</Mono>, agents read it to learn how to build and run the project.
-              </li>
-              <li>An agent sets the project up as soon as the runner is on. Nothing in the folder changes until you give a task.</li>
-            </ol>
-          </div>
-          <Disclosure summary="Prefer the terminal?" contentClassName="mt-1.5 text-[13px] text-muted-foreground">
-            <p>
-              Run <Mono>hive init</Mono> in the folder. It does the same thing.
-            </p>
-          </Disclosure>
-        </div>
-        <DialogFooter className="gap-2 sm:items-center">
-          {trimmed && !valid ? <span className="mr-auto text-[13px] text-bad">Start the path with / or ~.</span> : null}
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
-            Cancel
-          </Button>
-          <Button onClick={() => void submit()} disabled={busy || !valid}>
-            {busy ? <Loader2Icon className="animate-spin" /> : <PlusIcon />}
-            Add project
-          </Button>
-        </DialogFooter>
+        {left ? (
+          <NewProjectLeft
+            result={left}
+            onOpen={() => {
+              const r = left;
+              close(false);
+              onRegistered?.(r);
+            }}
+          />
+        ) : (
+          <>
+            <WaySwitch way={way} onChange={setWay} disabled={busy} />
+            {way === "have" ? (
+              <>
+                <div className="grid gap-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="ap-path">Folder</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="ap-path"
+                        value={path}
+                        onChange={(e) => setPath(e.target.value)}
+                        placeholder="/Users/you/src/my-app"
+                        className="min-w-0 flex-1 font-mono text-[13px]"
+                        autoFocus
+                        spellCheck={false}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && valid && !busy) void submit();
+                        }}
+                      />
+                      <Button type="button" variant={browsing ? "secondary" : "outline"} onClick={() => setBrowsing((b) => !b)} aria-pressed={browsing} aria-controls={browsing ? "ap-browser" : undefined}>
+                        <FolderSearchIcon /> Browse
+                      </Button>
+                    </div>
+                    <p className="text-[13px] text-muted-foreground">The full path, starting with / or ~. Or press Browse to find it.</p>
+                    {browsing ? (
+                      <FolderBrowser
+                        id="ap-browser"
+                        start={valid ? trimmed : ""}
+                        onPick={(p) => {
+                          setPath(p);
+                          setBrowsing(false);
+                        }}
+                        onClose={() => setBrowsing(false)}
+                      />
+                    ) : null}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="ap-name">Name <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                      <Input id="ap-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="my-app" maxLength={100} />
+                      <p className="text-[13px] text-muted-foreground">Leave it empty to use the folder&apos;s name.</p>
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="ap-verify">Test command <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                      <Input id="ap-verify" value={verify} onChange={(e) => setVerify(e.target.value)} placeholder="go test ./... or npm test" className="font-mono text-[13px]" spellCheck={false} />
+                      <p className="text-[13px] text-muted-foreground">Checks an agent&apos;s work before it is merged.</p>
+                    </div>
+                  </div>
+                  <div className="rounded-xl border bg-muted/40 px-4 py-3">
+                    <div className="mb-1.5 text-[13px] font-medium text-foreground">What happens next</div>
+                    <ol className="grid list-decimal gap-1 pl-4 text-[13px] leading-relaxed text-muted-foreground marker:text-muted-foreground/70">
+                      <li>Hive adds the folder as a project. If it already knows the folder, it refreshes it instead.</li>
+                      <li>
+                        If the checkout has <Mono>docs/context/environment.md</Mono>, agents read it to learn how to build and run the project.
+                      </li>
+                      <li>An agent sets the project up as soon as the runner is on. Nothing in the folder changes until you give a task.</li>
+                    </ol>
+                  </div>
+                  <Disclosure summary="Prefer the terminal?" contentClassName="mt-1.5 text-[13px] text-muted-foreground">
+                    <p>
+                      Run <Mono>hive init</Mono> in the folder. It does the same thing.
+                    </p>
+                  </Disclosure>
+                </div>
+                <DialogFooter className="gap-2 sm:items-center">
+                  {trimmed && !valid ? <span className="mr-auto text-[13px] text-bad">Start the path with / or ~.</span> : null}
+                  <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+                    Cancel
+                  </Button>
+                  <Button onClick={() => void submit()} disabled={busy || !valid}>
+                    {busy ? <Loader2Icon className="animate-spin" /> : <PlusIcon />}
+                    Add project
+                  </Button>
+                </DialogFooter>
+              </>
+            ) : (
+              <NewProjectWay draft={draft} onDraft={setDraft} busy={busy} onBusy={setBusy} onCancel={() => onOpenChange(false)} onCreated={created} />
+            )}
+          </>
+        )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ----- a project from nothing --------------------------------------------
+
+// "Start a new one" (`hive new`): Hive makes the folder, starts git with a
+// first commit, makes a private GitHub repository when asked, and turns the
+// owner's words into the project's goal and a first task. The form's logic
+// is new-project-state.ts; what this machine can do (where projects live,
+// whether gh is signed in) comes from GET /api/v1/new-project.
+function NewProjectWay({ draft, onDraft, busy, onBusy, onCancel, onCreated }: { draft: NewProjectDraft; onDraft: (d: NewProjectDraft) => void; busy: boolean; onBusy: (b: boolean) => void; onCancel: () => void; onCreated: (r: NewProjectResult) => void }) {
+  const options = useApi<NewProjectOptions>("new-project", { refresh: false });
+  const [browsing, setBrowsing] = useState(false);
+  const opts = options.data;
+  const loading = !opts && options.loading;
+  const form = formOf(draft, opts);
+  const set = (patch: Partial<NewProjectDraft>) => onDraft({ ...draft, ...patch });
+  const issue = formIssue(form, opts);
+  const wrong = (field: NewProjectField) => (issue && !issue.missing && issue.field === field ? true : undefined);
+  const gh = opts?.github;
+  const on = githubOn(form, opts);
+  const repo = repoOf(form, opts);
+  const target = targetPath(form.where, form.name, opts?.home);
+  const place = form.where.trim();
+  const ready = !busy && !loading && !issue;
+
+  const submit = async () => {
+    if (!ready) return;
+    onBusy(true);
+    const id = toast.loading("Creating " + folderName(form.name) + "…");
+    try {
+      const r = await writes.newProject(payloadOf(form, opts));
+      refreshAfterAdd();
+      if (r.notes?.length) toast.dismiss(id);
+      else toast.success(doneWords(r), { id });
+      onCreated(r);
+    } catch (e) {
+      toast.dismiss(id);
+      showApiError(e, "Could not create the project");
+    } finally {
+      onBusy(false);
+    }
+  };
+  const onEnter = (e: KeyboardEvent) => {
+    if (e.key === "Enter") void submit();
+  };
+
+  return (
+    <>
+      <div className="grid gap-4">
+        <div className="grid gap-1.5">
+          <Label htmlFor="np-name">Name</Label>
+          <Input id="np-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="Recipe box" autoFocus disabled={busy} aria-invalid={wrong("name")} onKeyDown={onEnter} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="np-where">Where it lives</Label>
+          <div className="flex gap-2">
+            <Input
+              id="np-where"
+              value={form.where}
+              onChange={(e) => set({ where: e.target.value })}
+              placeholder={loading ? "" : "/Users/you/src"}
+              className="min-w-0 flex-1 font-mono text-[13px]"
+              spellCheck={false}
+              disabled={busy}
+              aria-invalid={wrong("where")}
+              onKeyDown={onEnter}
+            />
+            <Button type="button" variant={browsing ? "secondary" : "outline"} onClick={() => setBrowsing((b) => !b)} aria-pressed={browsing} aria-controls={browsing ? "np-browser" : undefined} disabled={busy}>
+              <FolderSearchIcon /> Browse
+            </Button>
+          </div>
+          <p className="text-[13px] leading-relaxed text-muted-foreground">
+            {target ? (
+              <>
+                Hive makes the folder <Mono>{target}</Mono> there.
+              </>
+            ) : (
+              "Hive makes the project's folder there and names it after the project."
+            )}
+          </p>
+          {browsing ? (
+            <FolderBrowser
+              id="np-browser"
+              mode="parent"
+              start={place && pathLooksAbsolute(place) ? place : ""}
+              onPick={(p) => {
+                set({ where: p });
+                setBrowsing(false);
+              }}
+              onClose={() => setBrowsing(false)}
+            />
+          ) : null}
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="np-about">What should it be? <span className="font-normal text-muted-foreground">(optional)</span></Label>
+          <Textarea
+            id="np-about"
+            value={draft.about}
+            onChange={(e) => set({ about: e.target.value })}
+            placeholder="A web app where a family keeps its recipes: add one with a photo, search by ingredient, print a shopping list."
+            className="max-h-56 min-h-24 text-sm"
+            disabled={busy}
+            aria-invalid={wrong("about")}
+          />
+          <p className="text-[13px] text-muted-foreground">Becomes the project&apos;s goal and the first task for its lead agent.</p>
+        </div>
+        <div className="rounded-xl border bg-card px-3.5 py-3">
+          <div className="flex items-start gap-3">
+            <GitPullRequestIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1">
+              <Label htmlFor="np-gh" className="text-sm leading-snug font-medium">
+                Make a private repository on GitHub
+              </Label>
+              {loading ? (
+                <div id="np-gh-note" className="mt-1.5 grid gap-1.5" aria-label="Checking GitHub on this machine">
+                  <Skeleton className="h-3.5 w-11/12" />
+                  <Skeleton className="h-3.5 w-3/5" />
+                </div>
+              ) : gh?.available ? (
+                <p id="np-gh-note" className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">
+                  As <Mono>{gh.login}</Mono>
+                  {repo ? (
+                    <>
+                      , named <Mono>{repo}</Mono>
+                    </>
+                  ) : null}
+                  . Agents&apos; work then arrives as pull requests. Off, it stays on this machine.
+                </p>
+              ) : (
+                <div id="np-gh-note" className="mt-0.5 grid justify-items-start gap-1.5 text-[13px] leading-relaxed text-muted-foreground">
+                  <p>{(gh?.why || "Hive could not ask this machine about GitHub" + (options.error ? " (" + options.error + ")." : ".")) + " The project stays on this machine."}</p>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void options.reload()} disabled={busy || options.loading}>
+                    {options.loading ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />} Check again
+                  </Button>
+                </div>
+              )}
+            </div>
+            <Switch id="np-gh" className="mt-0.5" checked={on} onCheckedChange={(v) => set({ github: v })} disabled={busy || !gh?.available} aria-describedby="np-gh-note" />
+          </div>
+          {on ? (
+            <div className="mt-3 grid gap-1.5 pl-7">
+              <Label htmlFor="np-repo" className="text-[13px]">
+                Repository
+              </Label>
+              <Input
+                id="np-repo"
+                value={repo}
+                // Back on the offered name, it follows the project's name again.
+                onChange={(e) => set({ repo: e.target.value === defaultRepo(gh?.login ?? "", form.name) ? null : e.target.value })}
+                placeholder="owner/name"
+                className="h-8 font-mono text-[13px]"
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                disabled={busy}
+                aria-invalid={wrong("repo")}
+                onKeyDown={onEnter}
+              />
+            </div>
+          ) : null}
+        </div>
+        <div className="rounded-xl border bg-muted/40 px-4 py-3">
+          <div className="mb-1.5 text-[13px] font-medium text-foreground">What Hive sets up</div>
+          <ol className="grid list-decimal gap-1 pl-4 text-[13px] leading-relaxed text-muted-foreground marker:text-muted-foreground/70">
+            {setupSteps(form, opts).map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
+        </div>
+        <Disclosure summary="Prefer the terminal?" contentClassName="mt-1.5 text-[13px] text-muted-foreground">
+          <p>
+            Run <Mono>{'hive new "Recipe box" --in ~/src --about "..." --github'}</Mono>. It does the same thing.
+          </p>
+        </Disclosure>
+      </div>
+      <DialogFooter className="gap-2 sm:items-center">
+        {issue && !loading ? (
+          <span role="status" className={cn("mr-auto text-[13px] max-sm:order-last", issue.missing ? "text-muted-foreground" : "text-bad")}>
+            {issue.words}
+          </span>
+        ) : null}
+        <Button variant="outline" onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+        <Button onClick={() => void submit()} disabled={!ready}>
+          {busy ? <Loader2Icon className="animate-spin" /> : <PlusIcon />}
+          Create project
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+// The project is there, and one step or more did not go through (the
+// repository was not made, the push was refused, the task was not written):
+// the hub's sentences say which and what to do, and the owner goes on from
+// here.
+function NewProjectLeft({ result, onOpen }: { result: NewProjectResult; onOpen: () => void }) {
+  return (
+    <>
+      <div className="grid gap-3">
+        <Notice tone="warn">
+          <ul className={cn("grid gap-1.5", result.notes.length > 1 && "list-disc pl-4")}>
+            {result.notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </Notice>
+        <div className="rounded-xl border bg-muted/40 px-4 py-3">
+          <div className="mb-1.5 text-[13px] font-medium text-foreground">What is there</div>
+          <ul className="grid list-disc gap-1 pl-4 text-[13px] leading-relaxed text-muted-foreground marker:text-muted-foreground/70">
+            {madeLines(result).map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      <DialogFooter className="gap-2 sm:items-center">
+        <Button onClick={onOpen} autoFocus>
+          <ArrowRightIcon /> Open the project
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 
@@ -171,7 +487,10 @@ export function AddProjectDialog({ open, onOpenChange, onRegistered }: { open: b
 // project or sits inside one - the hub refuses those for a private set.
 // `work` (a Work session's folder) is `folder` in Work's words, and it does
 // not offer the home folder itself: the hub refuses that one too.
-export type FolderBrowserMode = "checkout" | "folder" | "work";
+// `parent` (a project from nothing) picks the place Hive makes the new
+// folder in: any folder, the home folder too, unless it is a git checkout or
+// a project's - a repository inside a repository is refused by the hub.
+export type FolderBrowserMode = "checkout" | "folder" | "work" | "parent";
 
 export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }: { id?: string; start: string; mode?: FolderBrowserMode; onPick: (path: string) => void; onClose: () => void }) {
   const [cursor, setCursor] = useState(start);
@@ -182,18 +501,29 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
   const seq = useRef(0);
   const loading = answered !== cursor;
   const workMode = mode === "work";
-  const folderMode = mode === "folder" || workMode;
+  const parentMode = mode === "parent";
+  const folderMode = mode === "folder" || workMode || parentMode;
+  // Parent mode: the checkouts met on the way here. The hub marks a checkout
+  // on its own folder only, so a folder further inside one is known by this.
+  const [checkouts, setCheckouts] = useState<string[]>([]);
+  const inCheckout = (path: string) => parentMode && checkouts.some((c) => path === c || path.startsWith(c.replace(/\/+$/, "") + "/"));
+  const isCheckout = (e: { checkout: boolean; path: string }) => parentMode && (e.checkout || inCheckout(e.path));
   // The project a folder belongs to, in folder mode: registered on it, or the
   // one the current listing sits inside (the hub reports that for the current
   // path; a child of a project folder is inside it too).
   const owner = (e: { registered: string }) => e.registered || data?.inside || data?.registered || "";
   // Whether a row's "Use" is offered: a checkout that is not yet registered
-  // in checkout mode; any folder that is not a project's in folder mode.
-  const usable = (e: { checkout: boolean; registered: string }) => (folderMode ? !owner(e) : e.checkout && !e.registered);
+  // in checkout mode; any folder that is not a project's in folder mode, and
+  // in parent mode not a checkout either.
+  const usable = (e: { checkout: boolean; registered: string; path: string }) => (folderMode ? !owner(e) && !isCheckout(e) : e.checkout && !e.registered);
   const hereOwner = data ? data.registered || data.inside || "" : "";
+  const hereCheckout = !!data && isCheckout(data);
   // A Work session may not take the whole home folder: one inside it.
   const isHome = (path: string) => workMode && !!data?.home && path.replace(/\/+$/, "") === data.home.replace(/\/+$/, "");
   const outside = workMode ? "This folder belongs to a project. Pick one that is not a project's." : "This folder belongs to a project. Pick one outside every project.";
+  const inRepository = "This folder is a git checkout. Pick a folder that is not inside a repository.";
+  // Why a row's "Use" is off.
+  const refusal = (e: { checkout: boolean; registered: string; path: string }) => (owner(e) ? outside : isCheckout(e) ? inRepository : undefined);
 
   useEffect(() => {
     const n = ++seq.current;
@@ -203,6 +533,8 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
         setData(d);
         setError(null);
         setAnswered(cursor);
+        const found = [d.checkout ? d.path : "", ...d.entries.map((e) => (e.checkout ? e.path : ""))].filter(Boolean);
+        if (found.length) setCheckouts((known) => (found.every((c) => known.includes(c)) ? known : [...new Set([...known, ...found])]));
       })
       .catch((e: unknown) => {
         if (seq.current !== n) return;
@@ -282,7 +614,7 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
                   onDoubleClick={() => usable(e) && onPick(e.path)}
                   title={e.path}
                 >
-                  {e.checkout ? <GitBranchIcon className="size-4 shrink-0 text-ok" /> : <FolderIcon className="size-4 shrink-0 text-muted-foreground" />}
+                  {e.checkout ? <GitBranchIcon className={cn("size-4 shrink-0", parentMode ? "text-muted-foreground" : "text-ok")} /> : <FolderIcon className="size-4 shrink-0 text-muted-foreground" />}
                   <span className="truncate">{e.name}</span>
                   {e.registered ? (
                     <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-xs font-normal">
@@ -293,14 +625,14 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
                       {"Inside " + owner(e)}
                     </Badge>
                   ) : e.checkout ? (
-                    <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs font-normal text-ok">
+                    <Badge variant="outline" className={cn("h-5 shrink-0 px-1.5 text-xs font-normal", parentMode ? "text-muted-foreground" : "text-ok")}>
                       Git checkout
                     </Badge>
                   ) : null}
                   <ChevronRightIcon className="ml-auto size-3.5 shrink-0 opacity-40" />
                 </button>
                 {folderMode ? (
-                  <Button type="button" size="xs" variant="outline" onClick={() => onPick(e.path)} disabled={!usable(e)} title={usable(e) ? undefined : outside}>
+                  <Button type="button" size="xs" variant="outline" onClick={() => onPick(e.path)} disabled={!usable(e)} title={refusal(e)}>
                     Use
                   </Button>
                 ) : usable(e) ? (
@@ -327,8 +659,12 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
                 <>
                   This folder is inside the project <span className="font-medium text-foreground">{data.inside}</span>. Pick one outside every project.
                 </>
+              ) : hereCheckout ? (
+                inRepository
               ) : isHome(data.path) ? (
                 "This is your home folder. Open the folder that holds your files and pick that one."
+              ) : parentMode ? (
+                "Hive makes the project's folder in here."
               ) : workMode ? (
                 "The agent works in this folder and changes the files in it."
               ) : (
@@ -348,10 +684,10 @@ export function FolderBrowser({ id, start, mode = "checkout", onPick, onClose }:
             <Button
               type="button"
               size="sm"
-              variant={hereOwner || isHome(data.path) ? "outline" : "default"}
+              variant={hereOwner || hereCheckout || isHome(data.path) ? "outline" : "default"}
               onClick={() => onPick(data.path)}
-              disabled={!data.path || !!hereOwner || isHome(data.path)}
-              title={hereOwner ? outside : isHome(data.path) ? "Pick a folder inside your home folder, not the home folder itself." : undefined}
+              disabled={!data.path || !!hereOwner || hereCheckout || isHome(data.path)}
+              title={hereOwner ? outside : hereCheckout ? inRepository : isHome(data.path) ? "Pick a folder inside your home folder, not the home folder itself." : undefined}
             >
               <FolderIcon /> Use this folder
             </Button>

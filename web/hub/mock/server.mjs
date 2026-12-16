@@ -16,6 +16,7 @@ import { createJobArtifactsMock } from "./job-artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
 import { createCodeDeliveryMock } from "./code-deliveries.mjs";
 import { computeList } from "./compute.mjs";
+import { splitSession, withSplitNotes } from "./split.mjs";
 import { createReportsMock } from "./reports.mjs";
 import { createKpisMock } from "./kpis.mjs";
 import { createMeasuresMock, emptyMeasures } from "./measures.mjs";
@@ -30,6 +31,7 @@ import { archivePage, archiveView } from "./evolution.mjs";
 import { chatList, pageMessages, pageThread, windowActivity } from "./feeds.mjs";
 import { cappedOverview, claimList, suggestionList, threadList } from "./board.mjs";
 import { projectLifecycle, taskLifecycle } from "./lifecycle.mjs";
+import { NEW_PROJECT_REMOTE, firstTaskTitle, githubResult, newProjectOptions, readNewProject } from "./new-project.mjs";
 import { skillsFor } from "./skills.mjs";
 import { advanceBackground, backgroundDetail, backgroundList, stopBackground } from "./background.mjs";
 import { backgroundFixtures } from "./background-fixtures.mjs";
@@ -144,6 +146,9 @@ const state = {
   // id, each held as the whole GET chat/<id> answer; listed ahead of the
   // fixtures, gone when the mock restarts.
   chatNew: {},
+  // The note a split leaves in the session it was split from, by that
+  // session's id, for the sessions that are fixtures (mock/split.mjs).
+  chatSplits: {},
   // Settings → Secrets (crates/hive-hub/src/secrets_api.rs): names only.
   secrets: [
     { name: "GITHUB_TOKEN", created_by: "human", created_at: "2026-11-08T09:12:00Z", updated_by: "human", updated_at: "2026-11-08T09:12:00Z", sealed_bytes: 56 },
@@ -1472,6 +1477,72 @@ function taskActivity(detail, messages) {
   };
 }
 
+// A task the owner gives a project, as POST tasks stores it: the lead plans
+// it a moment later and answers in its thread. A project started from
+// nothing (POST new-project) gets its first task the same way.
+function createTask(project, title, brief, priority = 10) {
+  const t = {
+    id: nextId("TASK", state.tasks),
+    project,
+    title,
+    status: "open",
+    priority,
+    lead: "",
+    job_id: "",
+    created_by: "human",
+    created_at: now(),
+    updated_at: now(),
+    current_rev: 1,
+    brief,
+    jobs_total: 0,
+    jobs_queued: 0,
+    jobs_blocked: 0,
+    jobs_running: 0,
+    jobs_done: 0,
+    jobs_failed: 0,
+    working: [],
+  };
+  t._detail = {
+    task: t,
+    revisions: [
+      {
+        rev: 1,
+        title: t.title,
+        brief: t.brief,
+        note: "",
+        author: "human",
+        at: t.created_at,
+      },
+    ],
+    messages: [],
+    jobs: [],
+  };
+  state.tasks.push(t);
+  emit("human", "task.created", t.id, {
+    project: t.project,
+    title: t.title,
+  });
+  setTimeout(() => {
+    t.lead = t.project + "-lead";
+    t.status = "planned";
+    t.updated_at = now();
+    t.jobs_total = 1;
+    t.jobs_done = 1;
+    t._detail.jobs.push({
+      id: "job-" + Date.now(),
+      kind: "plan",
+      title: "Plan " + t.id + " into jobs",
+      status: "done",
+      agent: t.lead,
+      branch: "",
+      project: t.project,
+    });
+    emit(t.lead, "task.planned", t.id, { project: t.project });
+  }, 4000);
+  leadReplies(t.project, t.id, t.title);
+  return t;
+}
+
 // A canned lead reply so the chat pane can be exercised end to end.
 function leadReplies(project, taskId, body) {
   const lead = project + "-lead";
@@ -2000,6 +2071,29 @@ async function handle(req, res) {
         return fail(res, 400, "Empty message", "text must not be empty.", "Say what the agent should do.");
       const at = now();
       const id = "chat-" + at.replace(/[-:]/g, "").replace(/Z$/, "") + "-" + Math.random().toString(16).slice(2, 8);
+      // A split: a new top-level session that starts with another one's
+      // conversation. What it is comes from the source, not from the request.
+      const splitFrom = typeof body.split_from === "string" ? body.split_from.trim() : "";
+      if (splitFrom) {
+        const source = await chatKnown(splitFrom);
+        const r = splitSession({ source, sourceId: splitFrom, id, at, text, body, projects: state.projects.map((p) => p.slug), home: HOME });
+        if (Array.isArray(r)) return fail(res, ...r);
+        const { conversation } = r.started;
+        state.chatNew[id] = r.started;
+        // The source keeps a line that opens the new session: in memory for
+        // a session this run holds, beside the fixture for one it reads.
+        const held = state.chatNew[splitFrom] ?? state.work.sessions[splitFrom];
+        if (held) held.messages = withSplitNotes(held.messages, [r.note]);
+        else state.chatSplits[splitFrom] = [...(state.chatSplits[splitFrom] ?? []), r.note];
+        if (conversation.project) {
+          const t = sessionTaskRow({ id: nextId("TASK", state.tasks), conversation, brief: text });
+          t._detail = { task: t, revisions: [{ rev: 1, title: t.title, brief: t.brief, note: "", author: t.created_by, at: t.created_at }], messages: [], jobs: [] };
+          state.tasks.push(t);
+          emit(id, "task.created", t.id, { project: conversation.project, title: t.title, origin: t.origin });
+        }
+        conversation.task_id = taskIdOf(state.tasks, id);
+        return send(res, 201, { conversation });
+      }
       // A Work session: no project, and the folder the owner picked (or one
       // of its own). The hub refuses a folder that is not there, a
       // project's checkout and the home folder itself.
@@ -2675,65 +2769,7 @@ async function handle(req, res) {
           "the lead is woken per project and plans from the title + brief",
           "pick a project and write a title",
         );
-      const t = {
-        id: nextId("TASK", state.tasks),
-        project: body.project,
-        title: body.title.trim(),
-        status: "open",
-        priority: Number(body.priority ?? 10),
-        lead: "",
-        job_id: "",
-        created_by: "human",
-        created_at: now(),
-        updated_at: now(),
-        current_rev: 1,
-        brief: body.brief || "",
-        jobs_total: 0,
-        jobs_queued: 0,
-        jobs_blocked: 0,
-        jobs_running: 0,
-        jobs_done: 0,
-        jobs_failed: 0,
-        working: [],
-      };
-      t._detail = {
-        task: t,
-        revisions: [
-          {
-            rev: 1,
-            title: t.title,
-            brief: t.brief,
-            note: "",
-            author: "human",
-            at: t.created_at,
-          },
-        ],
-        messages: [],
-        jobs: [],
-      };
-      state.tasks.push(t);
-      emit("human", "task.created", t.id, {
-        project: t.project,
-        title: t.title,
-      });
-      setTimeout(() => {
-        t.lead = t.project + "-lead";
-        t.status = "planned";
-        t.updated_at = now();
-        t.jobs_total = 1;
-        t.jobs_done = 1;
-        t._detail.jobs.push({
-          id: "job-" + Date.now(),
-          kind: "plan",
-          title: "Plan " + t.id + " into jobs",
-          status: "done",
-          agent: t.lead,
-          branch: "",
-          project: t.project,
-        });
-        emit(t.lead, "task.planned", t.id, { project: t.project });
-      }, 4000);
-      leadReplies(t.project, t.id, t.title);
+      const t = createTask(body.project, body.title.trim(), body.brief || "", Number(body.priority ?? 10));
       return send(res, 201, { task: strip(t) });
     }
     if (segs[0] === "tasks" && segs[2] === "amend") {
@@ -3427,6 +3463,76 @@ async function handle(req, res) {
         job_queued: created,
         environment_record: "",
         store: "/home/owner/.hive/hive.sqlite",
+      });
+    }
+    // A project from nothing (`hive new`): Hive makes the folder, starts git
+    // with a first commit, makes the private repository when asked, and
+    // turns the owner's words into the goal and a first task. No setup job:
+    // the first task carries the setup. MOCK_GH (new-project.mjs) says what
+    // gh is like on the fake machine.
+    if (segs[0] === "new-project" && segs.length === 1) {
+      if (REMOTE) return fail(res, ...NEW_PROJECT_REMOTE);
+      if (req.headers["x-hive-new-project"] !== "yes")
+        return fail(
+          res,
+          403,
+          "missing X-Hive-New-Project: yes",
+          "An explicit confirmation header is required.",
+          "Confirm the change in the hub.",
+        );
+      const gh = process.env.MOCK_GH || "";
+      const ask = readNewProject(body, { home: HOME, tree: TREE, checkouts: CHECKOUTS }, state.projects, gh);
+      if (ask.refusal) return fail(res, ...ask.refusal);
+      // The fake disk gets the folder, as a checkout: the picker shows it.
+      TREE[ask.where] = [...(TREE[ask.where] ?? []), ask.folder].sort();
+      TREE[ask.target] = [];
+      CHECKOUTS.add(ask.target);
+      let slug = ask.folder;
+      for (let n = 2; state.projects.some((x) => x.slug === slug); n++)
+        slug = ask.folder + "-" + n;
+      const { github, notes } = githubResult(ask.repo, ask.target, gh);
+      const p = {
+        slug,
+        name: ask.name,
+        path: ask.target,
+        remote: github ? github.url + ".git" : "",
+        brain: false,
+        status: "active",
+        verify_cmd: "",
+        default_branch: "main",
+        added_at: now(),
+        added_by: "human",
+        last_seen: now(),
+        present: true,
+        fixtures_enabled: 0,
+        baseline: false,
+        evolve_level: "A",
+        evolve_next: "none - the project has no test command yet",
+        baseline_job: null,
+        baseline_failed_at: "",
+        baseline_retry_at: "",
+      };
+      state.projects.push(p);
+      fresh.projects.add(p.slug);
+      emit("human", "project.started", p.slug, { project: p.slug, folder: ask.target, repo: github ? github.repo : "" });
+      if (ask.about) {
+        state.goals.set(p.slug, { text: ask.about, source: "owner", updated_at: now(), updated_by: "human" });
+        emit("human", "project.goal", p.slug, { project: p.slug, source: "owner" });
+      }
+      const task = ask.about ? createTask(p.slug, firstTaskTitle(ask.name), ask.about) : null;
+      return send(res, 200, {
+        project: p,
+        created: true,
+        job: null,
+        job_queued: false,
+        environment_record: "",
+        store: "/home/owner/.hive/hive.sqlite",
+        folder: ask.target,
+        commit: "3c7d1ba",
+        github,
+        goal: !!ask.about,
+        task: task ? { id: task.id, title: task.title } : null,
+        notes,
       });
     }
     if (
@@ -5232,6 +5338,11 @@ async function handle(req, res) {
       projects: state.projects.map((p) => ({ ...p, ...goalFields(p) })),
       brain: state.projects.find((p) => p.brain)?.slug || "",
     });
+  // What "Start a new one" starts with: the place and whether gh is there.
+  if (segs[0] === "new-project" && segs.length === 1) {
+    if (REMOTE) return fail(res, ...NEW_PROJECT_REMOTE);
+    return send(res, 200, newProjectOptions(HOME, process.env.MOCK_GH || ""));
+  }
   if (segs[0] === "folders" && segs.length === 1) {
     const f = folders(q.get("path") || "");
     if (f.error)
@@ -5628,13 +5739,16 @@ async function handle(req, res) {
     const answered = state.chatAnswered[id];
     const stepped = state.chatStepped[id];
     const next = Array.isArray(d.messages) ? d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1 : 1;
+    // A session split off this one left a line here; it follows whatever
+    // else this run added.
+    const split = (rows) => withSplitNotes(rows, state.chatSplits[id]);
     if (stepped && Array.isArray(d.messages))
       return send(res, 200, {
         ...d,
         conversation: chatRow(d.conversation),
         live: liveNow(id, flips && d.live ? { ...d.live, ...flips } : d.live),
         // How the step ended stays in the transcript, the way the hub writes it.
-        messages: [
+        messages: split([
           ...d.messages,
           {
             conversation_id: id,
@@ -5644,7 +5758,7 @@ async function handle(req, res) {
             content: stepWords(stepped.state, stepped.step, stepped.reason),
             extra: { step: { id: stepped.id, state: stepped.state, step: stepped.step, why: stepped.why, ...(stepped.reason ? { reason: stepped.reason } : {}) } },
           },
-        ],
+        ]),
         steps: stepsAfterStep(d.steps, stepped),
       });
     return send(res, 200, {
@@ -5652,7 +5766,7 @@ async function handle(req, res) {
       conversation: chatRow(d.conversation),
       live: liveNow(id, flips && d.live ? { ...d.live, ...flips } : d.live),
       // The answer stays in the transcript, the way the hub writes it.
-      messages:
+      messages: split(
         decided && Array.isArray(d.messages)
           ? [
               ...d.messages,
@@ -5668,6 +5782,7 @@ async function handle(req, res) {
           : answered && Array.isArray(d.messages)
             ? [...d.messages, { conversation_id: id, n: next, at: answered.at, role: "answer", content: answered.text, extra: {} }]
             : d.messages,
+      ),
       children: Array.isArray(d.children)
         ? d.children.map(chatRow)
         : d.children,

@@ -1290,6 +1290,10 @@ pub(crate) fn queue_review(
         brief.push_str("\n\n");
         brief.push_str(&note);
     }
+    if let Some(note) = crate::new_project::review_note(s, &slug, &pr.task, &pr.job) {
+        brief.push_str("\n\n");
+        brief.push_str(&note);
+    }
     // A retry after a review that ended without a verdict reads why the
     // first one failed, and gets a bigger budget to finish (TASK-212).
     let retry = s

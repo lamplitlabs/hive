@@ -206,7 +206,7 @@ export function setupSteps(s: SetupSnapshot): SetupStep[] {
     {
       id: "project",
       title: "Add a project",
-      note: projectDone ? (s.projects === 1 ? "1 project" : s.projects.toLocaleString("en-US") + " projects") : "Point Hive at a repository on this Mac",
+      note: projectDone ? (s.projects === 1 ? "1 project" : s.projects.toLocaleString("en-US") + " projects") : "Point Hive at a repository on this Mac, or start a new one",
       done: projectDone,
       action: "Add project",
     },

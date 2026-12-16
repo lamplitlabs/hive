@@ -171,9 +171,12 @@ On that listener:
 - The writes that change the most also need an **explicit confirmation
   header**: `X-Hive-Settings: yes` for settings, `X-Hive-Decide: yes` for
   decisions, `X-Hive-Members: yes` for members, and one each for the push
-  key, the private tests and job repair.
-- Four route groups stay stricter than the Host rule: browsing folders, and
-  the writes of credentials, held-out fixtures and job repair. They answer
+  key, the private tests, job repair and starting a project from nothing
+  (`X-Hive-New-Project: yes`).
+- Five route groups stay stricter than the Host rule: browsing folders,
+  starting a project from nothing (it makes a folder on this machine and
+  can publish a repository under your GitHub login), and the writes of
+  credentials, held-out fixtures and job repair. They answer
   only when `Host` is `localhost` or a loopback address. A name in
   `hub.hosts` does not reach them, and neither does an IP address that is
   not loopback.

@@ -97,7 +97,7 @@ pub const IMPLEMENTATION_JOB_KINDS: &[&str] = &["task", "improve", "experiment"]
 /// refused, a change that slips through put back).
 pub const READ_ONLY_JOB_KINDS: &[&str] = &["answer", "ballot"];
 pub static MODEL_SETTINGS: LazyLock<BTreeMap<String, String>> = LazyLock::new(
-    || map! {"light_model"=>"","measure_model"=>"","ask.model"=>"","decide_model"=>"","decide_provider"=>"","decide.mode"=>"on","decide.timeout_seconds"=>"30","worker_reasoning"=>"","light_reasoning"=>"","measure_reasoning"=>"",},
+    || map! {"light_model"=>"","measure_model"=>"","ask.model"=>"","decide_model"=>"","decide_provider"=>"","decide.mode"=>"on","decide.timeout_seconds"=>"30","decide.decision_model"=>"","worker_reasoning"=>"","light_reasoning"=>"","measure_reasoning"=>"",},
 );
 pub static MODEL_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|| {
     rules! {
@@ -107,6 +107,7 @@ pub static MODEL_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(
         "decide_provider"=>("choice",None,["","copilot","openai","anthropic","gemini","azure-openai","openrouter","groq","mistral","deepseek","xai","together","fireworks","cerebras","github-models","ollama","lmstudio","vllm","custom"],None,"the model provider of the decide role, one of the provider choices; empty means provider, the hub's own. Only the decide role reads it: runs that change code and reviews stay on provider"),
         "decide.mode"=>("choice",None,["off","shadow","on"],None,"the decide role (ADR-072): on - each daemon pass asks decide_model for a yes, no or pass on every open routine ask the lead may decide, and a yes or a no is decided under the lead's name; shadow - the answer is recorded as a decide.shadow event and the lead still decides; off - no call, the lead decides as before. A pass, an error, a late or unreadable answer leaves the ask to the lead"),
         "decide.timeout_seconds"=>("count",Some(1),[],None,"seconds the decide role waits for its answer before the ask is left to the lead (the request deadline)"),
+        "decide.decision_model"=>("text",None,[],None,"a decision model the decide role also puts each ask to, beside its chat call, to measure the two against each other (hive agreement): empty - no decision call (the default; GitHub does not say what one costs on the owner's plan); a model id, such as one hive harness decide --models lists - after the chat call has answered an ask, the same ask goes to that model on decide_provider as a yes-or-no or a choice question, and both answers are recorded in a decide.measured event. Its answer acts on nothing: the ask stays as the chat call decided it, in decide.mode shadow and on alike. Counts only when the owner set it"),
         "ask.model"=>("text",None,[],None,"the model Ask answers the owner's questions with (console Ask, hive ask); empty means light_model, then worker_model, then the provider's default chat model"),
         "worker_reasoning"=>("choice",None,["","default","minimal","low","medium","high","xhigh","max"],None,"the reasoning effort of the runs that change code - task, improve and experiment jobs - and of a worker-class agent; empty means harness.reasoning; default sends nothing and leaves the model's own setting"),
         "light_reasoning"=>("choice",None,["","default","minimal","low","medium","high","xhigh","max"],None,"the reasoning effort of the light runs - lead, answer, ballot, reflect, onboard and clean jobs - and of a light-class agent; empty means harness.reasoning; default sends nothing"),
@@ -1246,6 +1247,23 @@ impl Store {
             "copilot".into()
         } else {
             main
+        }
+    }
+    /// `decide.decision_model`: the decision model the decide role puts
+    /// each ask to beside its chat call, to measure the two; empty (no
+    /// decision call) unless the owner set it, since each call spends the
+    /// owner's plan and a value an agent was the last to set is ignored.
+    pub fn decide_decision_model(&self) -> String {
+        let Ok(conn) = self.conn() else {
+            return String::new();
+        };
+        match conn.query_row(
+            "SELECT value, updated_by FROM settings WHERE name = 'decide.decision_model'",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        ) {
+            Ok((value, by)) if human_actor(&by) => value.trim().to_string(),
+            _ => String::new(),
         }
     }
     /// `decide.mode`: off, shadow or on; a value the store does not know
@@ -2455,14 +2473,14 @@ mod go_settings_tests {
             &extra_setting_names()[..9],
             [
                 "ask.model",
+                "decide.decision_model",
                 "decide.mode",
                 "decide.timeout_seconds",
                 "decide_model",
                 "decide_provider",
                 "light_model",
                 "light_reasoning",
-                "measure_model",
-                "measure_reasoning"
+                "measure_model"
             ]
         );
         assert!(
@@ -2525,6 +2543,19 @@ mod go_settings_tests {
         let s = store("2026-10-26T10:00:00Z");
         assert_eq!(s.decide_mode(), "on", "on by default (Amendment 1)");
         assert_eq!(s.setting("decide.timeout_seconds", ""), "30");
+        assert_eq!(s.decide_decision_model(), "", "no decision call by default");
+        s.set_setting("agent", "decide.decision_model", "sys-one")
+            .unwrap();
+        assert_eq!(
+            s.decide_decision_model(),
+            "",
+            "a value an agent set spends nothing"
+        );
+        s.set_setting("human", "decide.decision_model", " sys-one ")
+            .unwrap();
+        assert_eq!(s.decide_decision_model(), "sys-one");
+        s.set_setting("human", "decide.decision_model", "").unwrap();
+        assert_eq!(s.decide_decision_model(), "");
         assert_eq!(s.decide_model(), "");
         s.set_setting("human", "worker_model", "big").unwrap();
         assert_eq!(

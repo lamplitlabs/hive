@@ -7,7 +7,9 @@ repository registered as a project, the runner running and a goal set.
 
 - `hive version` prints a version ([Install Hive](install.md)).
 - A git checkout of your repository is on this machine. The examples use
-  `~/code/my-app`, whose check is `npm test`.
+  `~/code/my-app`, whose check is `npm test`. With no repository yet, Hive
+  starts one for you in step 3
+  ([Start a project from nothing](#start-a-project-from-nothing)).
 - You have a model to connect. This guide takes the default, a GitHub
   account with a Copilot seat or plan.
 
@@ -61,7 +63,8 @@ goes in the same wizard:
 
 A **project** is one git checkout that Hive works on.
 
-1. On the card's step **Add a project**, press **Add project**.
+1. On the card's step **Add a project**, press **Add project**. The dialog
+   opens on **A folder I have**, the way for a checkout that exists.
 2. In **Folder**, type the checkout's full path, starting with `/` or `~`.
    Or press **Browse** and pick it.
 3. Leave **Name** empty to use the folder's name.
@@ -99,6 +102,82 @@ none, no check runs. To change the command later, add the same folder
 again with the new **Test command**, or run
 `hive init --verify 'npm run test:ci'` in the checkout. Hive refreshes the
 project and keeps everything else.
+
+### Start a project from nothing
+
+With no repository yet, pick **Start a new one** in the same dialog. Hive
+makes the folder, starts git in it, and writes the goal and a first task
+from your description.
+
+1. Press **Add project**, then **Start a new one**.
+2. In **Name**, type what the project is called: `Recipe box`. The folder
+   is named after it, in small letters with `-` for everything else:
+   `recipe-box`.
+3. In **Where it lives**, keep the folder Hive suggests (the one that
+   holds your newest project, or your home folder), or type another, or
+   press **Browse**. The project's folder is made inside it. A folder
+   inside a repository is refused.
+4. In **What should it be?**, describe the project in your own words: what
+   it does and for whom. Name the language or the framework if you care
+   which one is used.
+5. Leave **Make a private repository on GitHub** on to get the agents' work
+   as pull requests. The switch is there when `gh` is signed in on this
+   machine, and **Repository** names what is made: your GitHub login and
+   the folder's name, which you can change. Off, the project stays on this
+   machine.
+6. Press **Create project**.
+
+![The Add a project dialog on Start a new one: a name, where it lives, what it should be, the GitHub repository and what Hive sets up](images/console-new-project.webp)
+
+**What Hive sets up** in the dialog lists what happens, in order:
+
+| Step | What is there afterwards |
+| --- | --- |
+| The folder | `recipe-box` inside the folder you picked, with git started on `main` and a first commit: a `README.md` with your description and a `.gitignore`. |
+| The repository | A private repository on GitHub with that commit pushed. Only with the switch on. |
+| The project | The project in Hive. Your description is its goal, and a first task, **Build the first version of Recipe box**, waits for the project's lead. |
+
+The console says `Created recipe-box. Its lead agent starts on TASK-001.`
+and opens the project's page. From a terminal:
+
+```bash
+hive new "Recipe box" --in ~/code \
+  --about "A web app where a family keeps its recipes." --github
+```
+
+```text
+made ~/code/recipe-box (branch main, first commit 3c7d1ba)
+made the private repository you/recipe-box and pushed the first commit: https://github.com/you/recipe-box
+registered project recipe-box
+set the goal from your words
+filed TASK-001: Build the first version of Recipe box - its lead plans it as soon as the runner is on
+```
+
+Four things differ from a project added from a folder:
+
+- **No setup job runs.** An empty folder holds nothing to read and no check
+  to run, so step 5 of this guide does not apply. The first task carries
+  the setup instead: it picks the stack, adds a check command with a first
+  test, writes the environment recipe and says in the README how to run
+  the project.
+- **The goal is written.** It is your description, so step 6 is done.
+  Change it there whenever you like.
+- **The first task may choose the stack.** Adding a dependency is otherwise
+  your decision. For this one task you took it by starting the project: its
+  jobs use the stack your description names, or a common one that fits,
+  and add the first dependencies. Every later dependency change comes back
+  to you.
+- **No test command yet.** The first task writes it into the recipe. To set
+  one yourself, pass `--verify` to `hive new` or see
+  [The check command](#the-check-command).
+
+Hive refuses before it makes anything when the folder exists already, the
+place is inside a repository or the name holds no letter or digit. A step
+that fails later, such as GitHub not answering, does not undo the project:
+the dialog stays open on what was made and lists what is left, each with
+the command that finishes it. Leave **What should it be?** empty and Hive
+makes the folder and the project only; give it a task when you are ready
+([Give Hive a task](tasks.md)).
 
 ## 4. Keep Hive running
 

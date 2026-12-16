@@ -153,6 +153,7 @@ Each section below is one family: the settings that share the part of their name
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `decide.decision_model` | empty | a decision model the decide role also puts each ask to, beside its chat call, to measure the two against each other (hive agreement): empty - no decision call (the default; GitHub does not say what one costs on the owner's plan); a model id, such as one hive harness decide --models lists - after the chat call has answered an ask, the same ask goes to that model on decide_provider as a yes-or-no or a choice question, and both answers are recorded in a decide.measured event. Its answer acts on nothing: the ask stays as the chat call decided it, in decide.mode shadow and on alike. Counts only when the owner set it |
 | `decide.mode` | `on` | the decide role (ADR-072): on - each daemon pass asks decide_model for a yes, no or pass on every open routine ask the lead may decide, and a yes or a no is decided under the lead's name; shadow - the answer is recorded as a decide.shadow event and the lead still decides; off - no call, the lead decides as before. A pass, an error, a late or unreadable answer leaves the ask to the lead |
 | `decide.timeout_seconds` | `30` | seconds the decide role waits for its answer before the ask is left to the lead (the request deadline) |
 

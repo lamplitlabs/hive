@@ -230,7 +230,9 @@ Everything else happens in the console. On a new machine Sessions shows the card
    and `hive status` carries the same `harness` line.
 2. **Add a project.** **Add project** registers a checkout and queues its
    onboarding (`hive init --name my-app --verify 'npm test'` in the checkout
-   is the same step from a terminal).
+   is the same step from a terminal). With no checkout yet, **Start a new
+   one** in the same dialog makes one (`hive new "My app" --about "..."`):
+   see [Projects](#projects).
 3. **Keep Hive running.** `hive hub` serves the console only. The runner
    (the console's word for the daemon) plans jobs and starts agents, and
    until it runs a task waits in the queue. **Keep Hive running** previews
@@ -524,7 +526,8 @@ alternative. An owner-written fixture is never overwritten or renewed by generat
 
 Add a checkout as a project (the same registration, recipe import and
 onboarding job as `hive init`), typing its path or browsing the machine's
-folders with checkouts and registered projects marked; rename one from the
+folders with checkouts and registered projects marked; start one from
+nothing (below); rename one from the
 project page's menu (`POST /api/v1/projects/<slug>/rename` with `{"name":
 ...}` - the display name the console shows, while the slug in every link, job
 and post stays); point one at the folder it now lives in (**Change folder…** in
@@ -544,6 +547,48 @@ refreshes it instead of duplicating it: a name given with it (`hive init PATH
 --name N` from a terminal) renames the project, while its slug - what posts,
 jobs and records point at - stays. The brain is never removable from the
 console.
+
+**Start a new one**, the dialog's second way, makes a project where there is
+no checkout yet. It is the same function as `hive new NAME`
+([commands.md](commands.md#new)), and it works in this order:
+
+1. It makes the folder, named after the project (`Recipe box` gives
+   `recipe-box`), inside the folder picked under **Where it lives**.
+2. It starts git on `main` and makes a first commit: a `README.md` with the
+   owner's description and a `.gitignore`. The commit carries the owner's git
+   name and address when git knows them, and it is never signed: a signing
+   key that asks would stop the request on a prompt nobody sees.
+3. With **Make a private repository on GitHub** on, it runs
+   `gh repo create OWNER/NAME --private` and pushes that commit with the
+   credential the daemon pushes with. The switch is offered when `gh` is
+   installed and signed in.
+4. It registers the project. From **What should it be?** it writes the goal
+   and files a first task, **Build the first version of NAME**.
+
+Such a project gets no onboarding job, since an empty folder holds nothing to
+read. The first task carries the setup instead: a stack, a check command with
+a first test, the environment recipe and a README. Choosing a stack and adding
+dependencies is otherwise the owner's decision. For the jobs of this one task
+the owner took it by starting the project, and the worker's, the lead's and
+the reviewer's briefs say so while that task is open. Every later dependency
+change is the owner's again
+([landing.md](landing.md#dependencies-security-alerts-and-the-release-age-rule)).
+
+What is refused is refused before anything is made: a name with no letter or
+digit, a place that is no folder, a place inside a repository, a project or
+`HIVE_HOME`, a folder that exists already, and a store that takes no write
+at that moment. A step that fails after the folder is there does not undo the
+project. The answer's `notes` hold one line for each such step with the
+command that finishes it by hand, and the dialog stays open on them.
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/v1/new-project` | Answers `where` (the folder the form starts in: the one that holds the newest project, else the home folder), `home`, and `github` with `available`, `login` and `why`. |
+| `POST /api/v1/new-project` | Takes `{"name": ..., "where": ..., "about"?: ..., "github"?: bool, "repo"?: "OWNER/NAME", "verify"?: ...}` and answers what `hive init` answers plus `folder`, `github`, `goal`, `task` and `notes`. It needs the header `X-Hive-New-Project: yes`. |
+
+Both answer on loopback only, like the folder browser, because they name
+folders of this machine. The making is recorded as the event
+`project.started` on the project.
 
 Each project card shows its self-improvement state - constitution revision (and
 whether it is still the seeded text), enabled fixtures, baseline (measured by
@@ -1123,6 +1168,31 @@ sub-session is a line under its parent with its own state, the parent's
 card taking the family's most pressing state, and a sub-session's header
 says *part of <parent>* with the way back.
 
+**Split** a session to carry on in a new one: the **Split** button in its
+header (on a phone, **Split into a new session**, the first line of its
+**⋯** menu) asks what the new session should do, shows what it starts with -
+*This whole conversation*, counted in messages: what you asked and what the
+agent answered - and, for a Code session, takes the project (the first
+session's own unless you pick another). **Start session** opens a session of
+its own at the top of the list, not a sub-session: it has no parent and
+reports back to nobody, and the first session stays as it is. Its agent
+starts knowing what was said and decided - the conversation is carried over
+from the transcript, the newest part of a very long one, with `hive session
+show` named for the rest - and with the first session's model, effort,
+approvals and lockdown. It works on a branch of its own, so nothing the first
+session changed and did not land is in its files; a Work session's split
+works in the same folder you picked, or gets a new folder of its own. Each of
+the two transcripts keeps one line with a link to the other: *Split from
+Fix the checkout test. It starts with that conversation (12 messages).* opens
+the new one (and says so when the conversation was long and its agent read the
+newest part), and *Split off a new session: Try the other fix* marks the place
+in the first. Any
+session can be split - a finished or an archived one too, and one whose agent
+is working - while a model provider is signed in; a session whose project was
+removed since asks for another project first.
+`hive session start --from ID --brief-file F` is the same from a shell
+(`--title`, and `--project` to put it in another project).
+
 The start form is the same form whoever does the work - one box, one
 **Start** - and asks **Who does it**: *One agent* starts a session as
 before; *The project's team* gives a task - the whole text is the brief, its
@@ -1383,7 +1453,11 @@ is a page of 50 of those, newest first (the closed ones from a week back), with 
 list's *Show older* and *Show archived* add those pages under it) - `POST` to start (`parent` with
 a session's id makes a sub-session of it: 409 when there is no such
 session, refused when it is archived, two levels down or has eight open
-ones), `GET /chat/<id>?since=N&after=N` for the transcript and live steps past
+ones; `split_from` with a session's id starts a top-level session that
+carries that session's conversation, with `text` for what it should do and an
+optional `title`, `project` and `upto` - a message's number to carry the
+conversation up to that message only - and is refused together with
+`parent`), `GET /chat/<id>?since=N&after=N` for the transcript and live steps past
 what you hold, with `parent_title` and the `children` it holds, `/message` with
 an optional `attachments` list of uploaded names and an optional `images` list
 of inline pictures (`mime`, base64 `data`, optional `name`; png, jpeg or webp)
@@ -1906,7 +1980,18 @@ on the project of the page you are on and switches with a picker. Each answer
 is a few sentences that name what it is based on - the posts, records, tasks,
 jobs and runs it drew on, listed under **Based on** with links - and a
 follow-up keeps the thread; the conversation lives in this browser tab only and
-clears when the tab closes. Asking changes nothing: the store gets one `ask`
+clears when the tab closes. Once Ask has answered, **Take it from here** over
+the question box turns the thread into work: **Start a session** (one agent
+starts on it now; pick the project or *Let the agent decide*) or **Give as a
+task** (the project's lead agent plans it into steps; a task needs a
+project). Either asks one thing - what the agent, or the team, should do,
+starting from what you had typed in the question box - and sends your words
+with the whole Ask conversation under them: each question, each answer and
+what it was based on, with a line telling the agent that Ask answered from
+what Hive knew at that moment. The panel closes on the new session or task;
+the session's first message shows your words with the conversation folded
+under them (*From Ask · 2 answers*), and a task has it at the end of its
+brief. Asking itself changes nothing: the store gets one `ask`
 event (question length, model, how long it took - never the words). The answer
 comes from the model `ask.model` names, or the light model, or the main model
 when both are empty; **Settings → Harness → Models** has the picker (a fast

@@ -78,6 +78,7 @@ pub mod mcp;
 pub mod mcp_registry;
 pub mod measures;
 pub mod memory_api;
+pub mod new_project;
 pub mod phases;
 pub mod privacy;
 pub mod project_goal;

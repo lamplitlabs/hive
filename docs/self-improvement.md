@@ -142,7 +142,10 @@ a lane is free           evolution loop took the card
 The gates, in order: a suggestion already carried by a queued, leased or
 blocked job waits for that job; a later open card with the same summary, or the
 same `File:` + `Variable:`, as an earlier open card is held as `duplicate of
-<id>` and never put on a ballot (vote on the older card instead); it must not
+<id>` and never put on a ballot (vote on the older card instead), and so is a
+card of the same session that names the same `File:` and the same check as an
+earlier card of that session, open or already built - one run's card posted
+twice in other words, whose second experiment could only tie (B-161); it must not
 be addressed to the owner (`owner-*` threads, "for the owner" / "vote
 requested" summaries - those are yours to answer or queue, never a worker's
 job); a worker's own suggestion must carry evidence - a `Signal:` line naming

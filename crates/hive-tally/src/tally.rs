@@ -1090,19 +1090,50 @@ fn compute_light_uncached(
     Ok(res)
 }
 
+/// The later open cards that repeat an earlier card, each mapped to the card it
+/// repeats. A later open card repeats an earlier open one with the same summary
+/// or the same `File:` + `Variable:`. It also repeats an earlier card of the
+/// same session (the same worker's run), open or already built, that names
+/// the same `File:` and the same check: one run that posts its card twice
+/// (a `hive post` and a `SUGGESTION:` line in different words) would otherwise
+/// run the second copy as soon as the first is built, an experiment that can
+/// only tie because the first one already moved the check (B-160, B-161).
 pub fn duplicate_map(posts: &[Post], suggestions: &[Suggestion]) -> BTreeMap<String, String> {
     let post_by_id: BTreeMap<&str, &Post> = posts.iter().map(|p| (p.id.as_str(), p)).collect();
-    let mut open: Vec<&Suggestion> = suggestions
+    let is_open = |sg: &Suggestion| sg.status == "needs votes" || sg.status == "eligible";
+    let mut cards: Vec<&Suggestion> = suggestions
         .iter()
-        .filter(|sg| sg.status == "needs votes" || sg.status == "eligible")
+        .filter(|sg| is_open(sg) || sg.status == "built" || sg.status == "carded")
         .collect();
-    open.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)));
+    cards.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)));
     let mut seen_summary: BTreeMap<String, String> = BTreeMap::new();
     let mut seen_pair: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_session_check: BTreeMap<String, String> = BTreeMap::new();
     let mut dups = BTreeMap::new();
     let none = Post::default();
-    for sg in open {
+    for sg in cards {
         let p = post_by_id.get(sg.id.as_str()).copied().unwrap_or(&none);
+        let fields = card_fields(&p.body);
+        let file = normalized_field(&first_card_text(&[
+            fields.get("file").cloned().unwrap_or_default(),
+            fields.get("path").cloned().unwrap_or_default(),
+        ]));
+        let session = first_card_text(&[p.session.clone(), sg.session.clone()]);
+        let check = normalized_field(&crate::card_class::card_check_of(&p.body));
+        let session_check = if session.is_empty() || file.is_empty() || check.is_empty() {
+            String::new()
+        } else {
+            format!("{session}\0{file}\0{check}")
+        };
+        if !is_open(sg) {
+            // A built card holds back only its own run's second copy.
+            if !session_check.is_empty() {
+                seen_session_check
+                    .entry(session_check)
+                    .or_insert_with(|| sg.id.clone());
+            }
+            continue;
+        }
         let summary = if !p.summary.is_empty() {
             p.summary.clone()
         } else {
@@ -1116,11 +1147,6 @@ pub fn duplicate_map(posts: &[Post], suggestions: &[Suggestion]) -> BTreeMap<Str
             }
             seen_summary.insert(sig, sg.id.clone());
         }
-        let fields = card_fields(&p.body);
-        let file = normalized_field(&first_card_text(&[
-            fields.get("file").cloned().unwrap_or_default(),
-            fields.get("path").cloned().unwrap_or_default(),
-        ]));
         let variable = normalized_field(fields.get("variable").map_or("", String::as_str));
         if !file.is_empty() && !variable.is_empty() {
             let sig = format!("{file}\0{variable}");
@@ -1129,6 +1155,13 @@ pub fn duplicate_map(posts: &[Post], suggestions: &[Suggestion]) -> BTreeMap<Str
                 continue;
             }
             seen_pair.insert(sig, sg.id.clone());
+        }
+        if !session_check.is_empty() {
+            if let Some(earlier) = seen_session_check.get(&session_check) {
+                dups.insert(sg.id.clone(), earlier.clone());
+                continue;
+            }
+            seen_session_check.insert(session_check, sg.id.clone());
         }
     }
     dups
