@@ -5533,6 +5533,13 @@ export const writes = {
     }),
   restoreProject: (slug: string) =>
     post<InitResult>("projects/" + enc(slug) + "/restore", {}),
+  // Opens the project's checkout in Finder (Explorer, the desktop's file
+  // manager) on the machine Hive runs on.
+  openProjectFolder: (slug: string) =>
+    post<{ ok: boolean; path: string }>("projects/" + enc(slug) + "/open", {}),
+  // Opens a session's folder (or its artifacts folder) the same way.
+  chatOpenFolder: (id: string, which: "" | "artifacts" = "") =>
+    post<{ ok: boolean; path: string }>("chat/" + enc(id) + "/folder", which ? { which } : {}),
   renameProject: (slug: string, name: string) =>
     post<{ slug: string; name: string; was: string }>(
       "projects/" + enc(slug) + "/rename",

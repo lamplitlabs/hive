@@ -65,6 +65,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { FOLDER_WORDS, openFolder } from "@/lib/open-folder";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -2652,6 +2653,12 @@ function ConversationBody({
               data-testid="split-open-menu"
             >
               <SplitIcon /> Split into a new session
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void openFolder(() => writes.chatOpenFolder(c.id))} data-testid="open-folder">
+              <FolderOpenIcon /> {FOLDER_WORDS}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void openFolder(() => writes.chatOpenFolder(c.id, "artifacts"))}>
+              <FolderOpenIcon /> Open artifacts folder
             </DropdownMenuItem>
             {!archived ? (
               <DropdownMenuItem onSelect={() => setEditing(true)}>
