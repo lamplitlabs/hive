@@ -813,6 +813,27 @@ impl FakeGh {
         .expect("pr checks");
     }
 
+    /// Sets the annotations GitHub answers for check run `id`
+    /// (`gh api repos/O/R/check-runs/ID/annotations`); an id without them
+    /// answers 404.
+    pub(crate) fn set_annotations(&self, id: u64, annotations: &str) {
+        std::fs::write(
+            self.dir.join("annotations").join(id.to_string()),
+            annotations,
+        )
+        .expect("check run annotations");
+    }
+
+    /// The `gh api` calls made so far, as their path.
+    pub(crate) fn api_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("gh.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_prefix("api "))
+            .map(|l| l.split_whitespace().next().unwrap_or_default().to_string())
+            .collect()
+    }
+
     /// Moves pull request `n`'s base on the forge, as someone retargeting
     /// it by hand on the forge's page does.
     pub(crate) fn set_base(&self, n: i64, base: &str) {
@@ -869,6 +890,7 @@ pub(crate) fn fake_gh() -> FakeGh {
         "oid",
         "mergeable",
         "checks",
+        "annotations",
     ] {
         std::fs::create_dir_all(dir.join(sub)).expect("fake gh state dir");
     }
@@ -941,6 +963,10 @@ case "$1 $2 $3" in
     for a in "$@"; do [ "$prev" = "--comment" ] && c="$a"; prev="$a"; done
     printf '%s' "$c" > "$d/comment-$3"
     echo "Closed pull request #$3" ;;
+  "api repos/"*)
+    id=$(printf '%s' "$2" | sed -n 's|.*/check-runs/\([0-9]*\)/annotations$|\1|p')
+    [ -n "$id" ] && [ -e "$d/annotations/$id" ] || {{ echo "gh: Server Error (HTTP 502)" >&2; exit 1; }}
+    cat "$d/annotations/$id" ;;
   *) echo "unexpected gh $*" >&2; exit 2 ;;
 esac
 "#,

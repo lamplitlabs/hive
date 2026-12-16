@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>The agent harness that improves your projects, and itself.</strong>
+  <strong>Give Hive a task. Get a reviewed pull request.</strong>
 </p>
 
 <p align="center">
@@ -20,6 +20,8 @@
 </p>
 
 # Hive
+
+[Try a real task on a fork](docs/how-to/try-on-a-fork.md). Start with two failing tests, see what a second agent checked on the exact commit and choose whether to merge. The walkthrough uses GitHub, Node.js and your own model provider. Agents run as your user, not in an OS sandbox.
 
 ## What Hive is
 

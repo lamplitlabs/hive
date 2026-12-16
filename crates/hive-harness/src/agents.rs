@@ -983,6 +983,7 @@ pub fn known_tool(name: &str) -> bool {
         "process",
         "terminal",
         "owner_step",
+        "browser",
         "mcp_search",
     ];
     KNOWN.contains(&name) || name.starts_with("mcp__")

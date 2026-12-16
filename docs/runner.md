@@ -54,7 +54,12 @@ every project, evolution, schedules, the planner, idle notes, executors and
 the maintenance thread) runs at most once per `daemon.pass_seconds` (default
 60), however often the loop wakes, since planning every fifteen seconds under
 four agents cost a quarter of a core for jobs that only queued behind full
-slots. Zero plans on every tick, and a shorter `--interval` caps the spacing.
+slots. Spacing starts when the pass finishes. With work queued, an ordinary
+due pass gives dispatch one chance to refill first. Long passes yield between
+projects after a tick, then resume with the next project rather than starting
+over. Each refill rechecks stop, restart and resources with fresh state. This
+is not a hard time limit on one project or schedule. Zero plans on every tick, and a shorter
+`--interval` caps the spacing.
 What you write does not wait for the spacing - a task filed or amended, a
 task's status changed, a message sent: the tick it wakes runs the planning
 pass.

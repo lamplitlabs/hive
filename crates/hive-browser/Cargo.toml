@@ -1,0 +1,18 @@
+[package]
+name = "hive-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Hive: a session's shared browser - one headless Chromium the agent reads and drives and the console shows live"
+
+[dependencies]
+serde_json.workspace = true
+base64.workspace = true
+url.workspace = true
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

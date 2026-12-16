@@ -9,7 +9,7 @@
 // room widens the column, and the × on a tab puts it away. The rules (which
 // step opens what, what comes to the front) live in lib/canvas.ts.
 
-import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AppWindowIcon,
   ChevronRightIcon,
@@ -110,6 +110,8 @@ import {
   type JobArtifactsResponse,
   type TaskJob,
   type TerminalState,
+  type ChatBrowser,
+  enc,
 } from "@/lib/api";
 import {
   KIND_LABEL,
@@ -120,10 +122,14 @@ import {
   changedNewLines,
   editBlocks,
   extractLinks,
+  hasFramedBrowser,
   latestPlanStep,
   localPages,
   makeTab,
+  namedAfterPage,
+  oneBrowser,
   pageText,
+  sharedBrowserTab,
   stepPath,
   terminalEntries,
   touchedFiles,
@@ -150,6 +156,13 @@ export interface CanvasControl {
   openTab: (tab: CanvasTab) => void;
   select: (id: string) => void;
   close: (id: string) => void;
+  /** The session has one browser that the agent and the owner both use: one Browser tab, whatever page it is on. */
+  shared: boolean;
+  /** Shared browser: an address asked for (the + menu, a link) that the one tab goes to; null once it went. */
+  go: { url: string; n: number } | null;
+  went: () => void;
+  /** Shared browser: the page it is on, which the tab is named after. */
+  onPage: (url: string) => void;
   setWide: (wide: boolean) => void;
 }
 
@@ -177,6 +190,7 @@ export function useCanvas({
   initial,
   ensure = [],
   auto = true,
+  browserOf,
 }: {
   session: string;
   steps: HarnessStep[];
@@ -185,9 +199,21 @@ export function useCanvas({
   ensure?: CanvasTab[];
   /** Whether steps open tabs by themselves; off for a Work session read in plain words, where no terminal or page comes forward. */
   auto?: boolean;
+  /** The session whose shared browser the Browser tab shows; absent where there is none (a task's run). */
+  browserOf?: string;
 }): CanvasControl {
   const [tabs, setTabs] = useState<CanvasTab[]>(initial);
   const [active, setActive] = useState<string>(initial[0]?.id ?? "");
+  // Whether the hub runs a browser for this session. Where it does, the
+  // agent and the owner use the same one, so there is one Browser tab; where
+  // it does not (or has not said yet), a tab per address, as before.
+  const found = useApi<{ browser: ChatBrowser }>(
+    browserOf ? "chat/" + enc(browserOf) + "/browser" : null,
+    { refresh: false },
+  );
+  const shared = found.data?.browser?.available === true;
+  const [go, setGo] = useState<{ url: string; n: number } | null>(null);
+  const [page, setPage] = useState("");
   const [dismissed, setDismissed] = useState<string[]>([]);
   // A tab you picked stays in front: `pin` counts the picks so each one
   // starts the clock again.
@@ -204,7 +230,7 @@ export function useCanvas({
   } else if (auto) {
     const lastN = steps.reduce((m, s) => Math.max(m, s.n), 0);
     if (lastN > handled) {
-      const { open, front } = autoOpen(steps, handled, consoleOrigin());
+      const { open, front } = autoOpen(steps, handled, consoleOrigin(), shared);
       setHandled(lastN);
       if (open.length) setTabs((cur) => addTabs(cur, open));
       if (front && (live || handled > 0) && !pin.held) setActive(front);
@@ -214,6 +240,19 @@ export function useCanvas({
     (t) => !tabs.some((o) => o.id === t.id) && !dismissed.includes(t.id),
   );
   if (missing.length) setTabs((cur) => addTabs(cur, missing));
+  // Browser tabs opened one per address (before the hub said it runs a
+  // browser for the session) become the one shared tab.
+  if (shared && hasFramedBrowser(tabs)) {
+    const one = oneBrowser(tabs, active);
+    setTabs(one.tabs);
+    setActive(one.active);
+  }
+  const shown = useMemo(
+    () => (shared ? namedAfterPage(tabs, page) : tabs),
+    [shared, tabs, page],
+  );
+  const went = useCallback(() => setGo(null), []);
+  const onPage = useCallback((url: string) => setPage(url), []);
 
   useEffect(() => {
     if (!pin.held) return;
@@ -225,7 +264,7 @@ export function useCanvas({
   }, [pin]);
   const hold = () => setPin((p) => ({ held: true, n: p.n + 1 }));
 
-  const activeTab = tabs.find((t) => t.id === active) ?? tabs[0];
+  const activeTab = shown.find((t) => t.id === active) ?? shown[0];
   const wide = userWide ?? (!!activeTab && WIDE_KINDS.has(activeTab.kind));
 
   const openTab = (t: CanvasTab) => {
@@ -236,10 +275,15 @@ export function useCanvas({
   };
 
   return {
-    tabs,
+    tabs: shown,
     active: activeTab?.id ?? "",
     wide,
-    open: (kind, key = "") => openTab(makeTab(kind, key)),
+    open: (kind, key = "") => {
+      if (kind !== "browser" || !shared) return openTab(makeTab(kind, key));
+      // The one browser goes to the address asked for.
+      openTab(sharedBrowserTab(key));
+      if (key) setGo((g) => ({ url: key, n: (g?.n ?? 0) + 1 }));
+    },
     openTab,
     select: (id) => {
       setActive(id);
@@ -253,6 +297,10 @@ export function useCanvas({
       setDismissed((d) => (d.includes(id) ? d : [...d, id]));
       hold();
     },
+    shared,
+    go,
+    went,
+    onPage,
     setWide: setUserWide,
   };
 }
@@ -545,9 +593,13 @@ export function Canvas({
         ) : active.kind === "browser" ? (
           <BrowserTab
             key={active.id}
+            session={chatId}
             url={active.key}
             sink={picks}
             onAsk={onAsk}
+            goTo={ctl.go}
+            onWent={ctl.went}
+            onPage={ctl.onPage}
             onNavigate={(url) => {
               // The tab is named after its address: a new address is a new
               // tab in the old one's place.

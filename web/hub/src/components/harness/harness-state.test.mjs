@@ -75,6 +75,12 @@ test("a computer step shows its request and stands without an observation", () =
   assert.deepEqual(rows.map((r) => [r.step.kind, !!r.output]), [["computer", false], ["computer", false], ["exit", false]]);
 });
 
+test("a browser step shows its action and stands without an observation", () => {
+  assert.equal(stepSummary(step(1, "browser", { command: "open http://localhost:5173/", content: "http://localhost:5173/\nDemo shop" })), "open http://localhost:5173/");
+  const rows = pairSteps([step(1, "browser", { command: "open http://localhost:5173/", content: "Demo shop" }), step(2, "browser", { command: "click e5", content: "Clicked." }), step(3, "exit", { content: "submitted" })]);
+  assert.deepEqual(rows.map((r) => [r.step.kind, !!r.output]), [["browser", false], ["browser", false], ["exit", false]]);
+});
+
 test("stepSummary shows the command, the request, or the first line", () => {
   assert.equal(stepSummary(step(1, "command", { command: "cargo test\n--workspace" })), "cargo test");
   assert.equal(stepSummary(step(1, "read", { content: "src/lib.rs" })), "src/lib.rs");

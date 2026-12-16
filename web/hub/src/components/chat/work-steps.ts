@@ -8,9 +8,10 @@
 // sessions show) stays one switch away: WORK_DETAILS_KEY.
 //
 // Pure: no React and no DOM, so work-steps.test.mjs drives it. It imports
-// computer-words without an extension, the way Next resolves it; the test
-// registers the hub's loader for that.
+// computer-words and browser-words without an extension, the way Next
+// resolves them; the test registers the hub's loader for that.
 
+import { browserStep } from "./browser-words";
 import { computerStep } from "./computer-words";
 import { terminalStep } from "./shell-state";
 
@@ -235,6 +236,12 @@ export function plainStep(s: PlainStepLike): PlainStep | null {
       return { words: "Ran one of your checks", subject: "", icon: "step" };
     case "computer":
       return { words: computerStep(s).label, subject: "", icon: "pointer" };
+    // The session's shared browser: what the agent did on the page, and
+    // where the page is when it opened one. No element name, no script.
+    case "browser": {
+      const b = browserStep(s);
+      return { words: b.label, subject: b.subject, icon: "globe" };
+    }
     case "error":
       return { words: "Something went wrong", subject: clip(firstLine(s.content), 80), icon: "alert" };
     default:
@@ -274,8 +281,11 @@ export function plainRows(items: ItemLike[]): PlainRow[] {
     if (it.thought || (it.step.depth ?? 0) > 0) continue;
     const p = plainStep(it.step);
     if (!p) continue;
-    const code = it.step.kind === "computer" ? it.step.exit_code : it.result?.exit_code;
-    out.push({ ...p, n: it.step.n, failed: it.step.kind === "error" || (typeof code === "number" && code !== 0) });
+    // A computer or browser step carries its own result; the others get theirs in what came back.
+    const own = it.step.kind === "computer" || it.step.kind === "browser";
+    const code = own ? it.step.exit_code : it.result?.exit_code;
+    const refused = it.step.kind === "browser" && browserStep(it.step).bad;
+    out.push({ ...p, n: it.step.n, failed: it.step.kind === "error" || refused || (typeof code === "number" && code !== 0) });
   }
   return out;
 }
