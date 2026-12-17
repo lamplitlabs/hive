@@ -1286,6 +1286,7 @@ impl Sink for ChatSink {
             | StepKind::Memory
             | StepKind::Task
             | StepKind::Automation
+            | StepKind::Artifact
             | StepKind::Search
             | StepKind::Computer
             | StepKind::Browser

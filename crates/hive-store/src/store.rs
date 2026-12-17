@@ -1124,6 +1124,7 @@ pub fn additive_ddl() -> Vec<&'static [&'static str]> {
         VAULT_DDL,
         crate::members::MEMBERS_DDL,
         crate::trackers_ddl::TRACKERS_DDL,
+        crate::artifacts::ARTIFACTS_DDL,
     ]
 }
 pub fn additive_columns() -> Vec<Column> {

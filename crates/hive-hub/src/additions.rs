@@ -72,6 +72,7 @@ impl Handler {
             "kpis" => self.addition_kpis(w, r, parts),
             "measures" => self.addition_measures(w, r, parts),
             "reports" => self.addition_reports(w, r, parts),
+            "artifact-library" | "artifact-reports" => self.artifacts(w, r, &parts),
             "messages" => self.addition_messages(w, r, parts),
             "leads" => self.addition_leads(w, r, parts),
             "toolkit" => self.addition_toolkit(w, r, parts),

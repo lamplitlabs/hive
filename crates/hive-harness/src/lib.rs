@@ -4,6 +4,7 @@ pub mod access;
 pub mod access_command;
 pub mod agents;
 pub mod agents_command;
+mod artifact_tool;
 pub mod artifacts;
 pub mod background;
 pub mod browser;

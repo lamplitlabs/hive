@@ -13,6 +13,7 @@ import { messageTasks, taskDetailScenario, taskList, taskScenarios, taskWorkFocu
 import { createJobRepairMock } from "./job-repair.mjs";
 import { followSession, messageRefusal, seedSessionTasks, servedTask, sessionOf, sessionTaskRow, taskIdOf, withoutSessionTasks, writeRefusal, writeWord } from "./session-tasks.mjs";
 import { createJobArtifactsMock } from "./job-artifacts.mjs";
+import { createArtifactsMock, exampleJobReport } from "./artifacts.mjs";
 import { createSuggestedMock } from "./suggested.mjs";
 import { createCodeDeliveryMock } from "./code-deliveries.mjs";
 import { computeList } from "./compute.mjs";
@@ -956,6 +957,7 @@ function evolutionView(slug, d, suggestions = []) {
 // filters what GET answers carry; what the owner does in the run (sign in,
 // add a project, start a session) shows up as usual.
 const FRESH = !!process.env.MOCK_FRESH;
+const artifactsRoute = createArtifactsMock(FRESH);
 const fresh = { signedIn: false, projects: new Set() };
 const LIST_PATHS = /^(projects|tasks|tasks\/suggested|records|proposals|questions|suggested|compute|goal-proposals|inbox|activity|reports|code-deliveries|votes)$/;
 
@@ -1654,6 +1656,19 @@ async function handle(req, res) {
   const q = url.searchParams;
   if (delay) await new Promise((r) => setTimeout(r, delay));
 
+  if (segs[0] === "artifact-library" || segs[0] === "artifact-reports") {
+    let body;
+    if (req.method !== "GET") {
+      try {
+        body = await readBody(req);
+      } catch (e) {
+        return fail(res, 400, "bad request", e.message, "send a JSON object");
+      }
+    }
+    const result = artifactsRoute(req.method, segs, q, body);
+    return send(res, result.status, result.body);
+  }
+
   if (segs[0] === "jobs") {
     // A job's artifacts folder: GET jobs/<id>/artifacts lists it, GET
     // jobs/<id>/artifacts/<name> serves one file with its mime (the same
@@ -1684,7 +1699,8 @@ async function handle(req, res) {
           );
         return send(res, 200, l);
       }
-      const f = await jobArtifacts.file(segs[1], segs[3]);
+      const sample = !FRESH && segs[3] === "report.html" && exampleJobReport(segs[1]);
+      const f = sample || await jobArtifacts.file(segs[1], segs[3]);
       if (!f)
         return fail(
           res,

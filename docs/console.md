@@ -9,7 +9,7 @@ such as `/tasks`, redirect to their exported path (`/tasks/`) without
 losing query parameters.
 
 The console opens on **Sessions**: `/` forwards there. The sidebar keeps to
-what a new owner needs: **Sessions** and **Tasks**, then your projects, then
+what a new owner needs: **Sessions**, **Tasks** and **Artifacts**, then your projects, then
 one **More** fold that holds every other page - **Records**, **Reports**,
 **Votes**, **Memory**, **Runs**, **Machines**, **Connections**,
 **Automations** and **Insights** (on the phone they sit under **More** in
@@ -43,7 +43,7 @@ Work** and **Switch to Code**.
   requests.
 - **Work** is desk work on your own files: a spreadsheet, a document, a
   folder of scans. Its sidebar reads like a chat program's: **New
-  session**, the pages **Files**, **Tools** and **Memory**, then your
+  session**, the pages **Files**, **Artifacts**, **Tools** and **Memory**, then your
   **Projects** and every session you ever started, and **Settings** in
   the owner's row.
 
@@ -61,6 +61,45 @@ keeps running while you are in Work: the bell still counts what waits for
 you and says "in Code", and **See all** leads back there; the foot of the
 sidebar leaves out the runner's line, which Work does not need, and keeps
 the provider's.
+
+### Artifacts
+
+Open **Artifacts** (`/artifacts/`, under **More** on a phone in Work) to
+use what you and your agents make. This is one shared library on this
+machine, not a public site or a separate account per person. **Copy link**
+points back to this Hive. A remote front cannot open the library. Don't put
+private data here if other people using this Hive should not see it.
+
+- **Job tracker**: add a role, company or notes and link, then change the
+  stage as you apply. To keep it up to date, open the daily update prompt
+  below the tracker. Copy the request into a local Work session, add your
+  preferences and confirm the schedule there. Copying does not schedule it.
+- **Checklist**: add steps and tick them off as you go. Other open views
+  refresh automatically. If someone changes an artifact while you're
+  editing, review their version and try again instead of overwriting it.
+- **App**: paste a single HTML page with inline CSS and JavaScript or ask
+  a Work agent to make one. Run a version you trust. The page is sandboxed;
+  the source is saved, not its runtime inputs. **Export HTML** makes a
+  standalone copy, not a live link. It includes the source and any data
+  in it. Review both before sharing. Apps can be up to 400,000 bytes;
+  trackers and checklists can hold up to 500 rows.
+- **Reports**: job and session pages appear automatically. For recurring
+  project jobs, one schedule link opens the latest report. Choose **Run**
+  to inspect an older one. Reports use the original evidence, not a backup;
+  the job evidence retention setting still applies. The separate **Reports**
+  page continues to show finished tasks and their releases.
+
+A local Work automation can update the same artifact at every wake. For
+example: “Create an Azure cost app from the cost exports in this folder.
+Every six hours, read the latest export, update that same artifact and keep
+a dated history for the last week. If data is missing, flag that instead
+of recording a zero.” Give the session the source folder; Hive doesn't
+connect to a subscription or schedule anything just because you create an
+artifact. The `artifact` tool uses the saved ID and current revision to
+update the page. A scheduled project job publishes its own report instead;
+it doesn't get permission to browse the owner's editable library.
+
+### Work sessions
 
 **Sessions in Work** opens on a box that asks what you need done, with a
 folder in the place Code keeps the project. **Pick a folder** opens the

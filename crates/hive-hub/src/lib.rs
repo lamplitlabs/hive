@@ -38,6 +38,8 @@ pub(crate) fn allocated_bytes() -> usize {
 }
 
 pub mod additions;
+mod artifact_reports;
+mod artifacts;
 pub mod ask;
 pub mod automations;
 pub mod board;

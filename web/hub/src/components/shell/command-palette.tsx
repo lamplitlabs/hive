@@ -13,6 +13,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   BookOpenIcon,
+  PanelsTopLeftIcon,
   BotMessageSquareIcon,
   BrainIcon,
   CalendarClockIcon,
@@ -396,6 +397,13 @@ export function CommandPaletteHost() {
               onSelect={() => go(hrefs.records())}
             >
               <BookOpenIcon aria-hidden="true" className={itemIcon} /> Records
+            </CommandItem>
+            <CommandItem
+              value="page artifacts apps checklists trackers reports"
+              className={itemStyle}
+              onSelect={() => go("/artifacts/")}
+            >
+              <PanelsTopLeftIcon aria-hidden="true" className={itemIcon} /> Artifacts
             </CommandItem>
             <CommandItem
               value="page reports work reports done tasks evidence releases"

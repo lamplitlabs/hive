@@ -317,7 +317,7 @@ fn fire(store: &Store, due: &WorkAutomation, now: DateTime<Utc>) -> Result<()> {
             &format!("automation #{}", due.id),
             WAKE_ACTION,
             &due.conversation_id,
-            json!({"text":text}),
+            json!({"text":text,"work_automation":due.id}),
         )?;
         tx.commit()?;
     }

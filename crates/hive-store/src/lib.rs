@@ -1,6 +1,7 @@
 //! SQLite store foundation for Hive.
 
 pub mod archive;
+pub mod artifacts;
 pub mod chat;
 pub mod chat_ddl;
 pub mod clouds;
