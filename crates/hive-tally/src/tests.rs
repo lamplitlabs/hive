@@ -3678,6 +3678,33 @@ fn plan_gate_outcomes() {
             suggestions[id]
         );
     }
+    // With evolve.require_check on, a card that names no check is held
+    // `names no check` only when nothing else holds it: the dead cards keep
+    // the gate that says what really holds them, and only the ones a check
+    // would let through are asked for it.
+    f.st.set_setting("test", hive_store::EVOLVE_REQUIRE_CHECK, "on")
+        .unwrap();
+    for (id, want) in [
+        (net.as_str(), GATE_NET_VOTES),
+        (owner.as_str(), GATE_OWNER),
+        (no_evidence.as_str(), GATE_NO_EVIDENCE),
+        (owner_path.as_str(), GATE_OWNER_PATHS),
+        (plannable.as_str(), GATE_NO_CHECK),
+        (gone_evidence.as_str(), GATE_NO_EVIDENCE),
+        (file_gone.as_str(), GATE_FILE_GONE),
+        (file_stale.as_str(), GATE_FILE_STALE),
+        (file_variable_gone.as_str(), GATE_FILE_STALE),
+        (file_check_signal.as_str(), ""),
+        (clone_root.as_str(), GATE_NO_EVIDENCE),
+        (thread_no_evidence.as_str(), GATE_NO_EVIDENCE),
+    ] {
+        assert_eq!(
+            plan_gate(&f.st, &res.repo, &suggestions[id], Some(posts[id])),
+            want,
+            "PlanGate({id}) with require_check on, suggestion {:?}",
+            suggestions[id]
+        );
+    }
 }
 
 #[test]
