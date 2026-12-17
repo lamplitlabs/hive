@@ -1544,6 +1544,8 @@ There is no strip of tabs. The Overview shows, on the left, **Needs you**
 first; **All tasks** opens Work). On the right stand the **Goal** and **In
 this project**, the list that opens every other page:
 
+In the project's menu and in a session's menu, **Open in Finder** (**Open in Explorer** on Windows, **Open folder** elsewhere) shows the project's or session's folder in the machine's file manager; a session's menu also has **Open artifacts folder**. It works only from a console opened on 127.0.0.1 on the machine Hive runs on, and says so otherwise.
+
 | Row | What is behind it | What the row adds |
 | --- | --- | --- |
 | **Work** | Tasks, and sessions with the lead | how many tasks are open |
