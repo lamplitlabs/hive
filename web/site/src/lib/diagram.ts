@@ -106,7 +106,7 @@ export function diagramWords(text: string): string[] {
 export type FoundDiagram = { line: number; rows: number; columns: number; words: string[]; problems: string[] };
 
 /**
- * Every diagram of a Markdown text: its fenced blocks (``` or ~~~, indented or not) that are diagrams.
+ * Every diagram of a Markdown text: its fenced blocks (``` or ~~~, indented, quoted with `>` or neither) that are diagrams.
  * Read line by line, with no Markdown library, so a checkout without the site's packages can still check
  * a decision record before it is filed.
  */
@@ -114,15 +114,18 @@ export function findDiagrams(markdown: string, max = DIAGRAM_MAX_COLUMNS): Found
   const found: FoundDiagram[] = [];
   const lines = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
-    const open = /^(\s*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/.exec(lines[i]);
+    // A fence may stand in a quote (`> ```text`, a draft decision record quoted in a proposal): the page draws that one too.
+    const open = /^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/.exec(lines[i]);
     if (!open) continue;
     const [, indent, fence, lang] = open;
-    const close = new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`);
+    const quoted = indent.includes(">");
+    const close = new RegExp(`^${quoted ? "(?:[ \\t]*>)*" : ""}\\s*${fence[0]}{${fence.length},}\\s*$`);
     const body: string[] = [];
     let j = i + 1;
-    for (; j < lines.length && !close.test(lines[j]); j += 1) {
-      // A block inside a list item is indented with it: that indentation is not part of the drawing.
-      body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : lines[j].trimStart());
+    // A quote ends at the first line without its `>`, and the block with it.
+    for (; j < lines.length && !close.test(lines[j]) && (!quoted || /^[ \t]*>/.test(lines[j])); j += 1) {
+      // A block inside a list item or a quote is indented with it: that indentation, or the quote's `>`, is not part of the drawing.
+      body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : quoted ? lines[j].replace(/^(?:[ \t]*>[ \t]?)*/, "") : lines[j].trimStart());
     }
     const text = body.join("\n");
     if (isDiagram(text, lang)) {
