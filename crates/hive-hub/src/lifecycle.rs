@@ -55,6 +55,25 @@ impl Handler {
             "remove" => self.addition_project_remove(w, r, parts[1].clone()),
             "rename" => self.addition_project_rename(w, r, parts[1].clone()),
             "move" => self.addition_project_move(w, r, parts[1].clone()),
+            "open" => {
+                let Some(store) = self.store.as_deref() else {
+                    return true;
+                };
+                match store.project(&parts[1]) {
+                    Ok(Some(p)) => self.open_folder(w, r, &p.path),
+                    Ok(None) => crate::addition_failure(
+                        w,
+                        hive_cli::errorf(
+                            2,
+                            &format!("No project {}", parts[1]),
+                            "only a registered project has a checkout",
+                            "hive projects",
+                        )
+                        .to_string(),
+                    ),
+                    Err(err) => crate::addition_failure(w, err.to_string()),
+                }
+            }
             _ => self.addition_project_restore(w, r, parts[1].clone()),
         }
         true
@@ -548,7 +567,7 @@ pub(crate) fn lifecycle_route(parts: Vec<String>) -> bool {
         1 => true,
         3 => matches!(
             parts[2].as_str(),
-            "remove" | "restore" | "rename" | "move" | "goal" | "needs"
+            "remove" | "restore" | "rename" | "move" | "open" | "goal" | "needs"
         ),
         4 => parts[2] == "goal" && parts[3] == "review",
         _ => false,

@@ -1144,6 +1144,10 @@ impl Handler {
                 self.work_open(w, r, chats, id, &payload);
                 return;
             }
+            "folder" => {
+                self.chat_open_folder(w, r, chats, &row, &payload);
+                return;
+            }
             "project" => {
                 self.work_move(w, r, chats, &row, &payload);
                 return;

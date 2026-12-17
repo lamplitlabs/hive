@@ -23,13 +23,14 @@ import { AmendmentsTab, ChatTab, CleanupTab, EvolutionTab, ForYouTab, HistoryAct
 import { PAGE_ICON } from "@/components/project/page-icons";
 import { projectHealth, RECENT_FAILURES_PAGE, recentFailures, repoChip } from "@/components/project/project-state";
 import { hrefs, PROJECT_SUBS, projectTabLabel, resolveProjectTab, type ProjectCanonicalTab } from "@/lib/nav";
-import { allProjects, projectPath, registeredProjects, type Org, type ProjectInfo, type ProjectsPayload, type RegisteredProject } from "@/lib/api";
+import { allProjects, projectPath, registeredProjects, type Org, type ProjectInfo, type ProjectsPayload, type RegisteredProject, writes } from "@/lib/api";
 import { failedJobsPath, type FailedJobsPage } from "@/lib/job-repair";
 import { useApi, useNow } from "@/lib/use-api";
 import { useInbox } from "@/components/hive/inbox";
 import { gateStep } from "@/components/hive/evolve";
 import { cn } from "@/lib/utils";
 import { ArchiveIcon, FolderOpenIcon } from "lucide-react";
+import { FOLDER_WORDS, openFolder } from "@/lib/open-folder";
 import { loadFailed } from "@/lib/words";
 
 type BoardSub = "threads" | "suggestions" | "amendments" | "notices";
@@ -268,6 +269,9 @@ function ProjectScreen() {
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => setMoving(true)}>
                     <FolderInputIcon /> Change folder…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void openFolder(() => writes.openProjectFolder(slug))}>
+                    <FolderOpenIcon /> {FOLDER_WORDS}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(true)}>

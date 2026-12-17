@@ -356,6 +356,66 @@ impl Handler {
         }
     }
 
+    /// Opens `dir` in the file manager of this machine (Finder, Explorer,
+    /// the desktop's own). Only for a console on this machine.
+    pub(crate) fn open_folder(&self, w: &mut ResponseWriter, r: &Request, dir: &str) {
+        if !crate::folders::loopback_host(r) {
+            write_error(
+                w,
+                403,
+                "Folders are opened on the machine that runs Hive".to_string(),
+                "Opening a folder shows it on that machine's screen, and this console is not on it.".to_string(),
+                "Open the console on 127.0.0.1 on that machine.".to_string(),
+            );
+            return;
+        }
+        let path = std::path::Path::new(dir);
+        if dir.is_empty() || !path.is_dir() {
+            write_error(
+                w,
+                404,
+                "That folder is not there".to_string(),
+                format!(
+                    "no folder at {dir:?}: it was moved, removed or is on a disk that is not connected"
+                ),
+                "Check the path, or move the project to where it lives now.".to_string(),
+            );
+            return;
+        }
+        let (program, args, _) = hive_harness::work::open_command(path, true, false);
+        match (self.opener)(&program, &args) {
+            Ok(()) => write_json(w, 200, json!({"ok": true, "path": dir})),
+            Err(e) => write_error(
+                w,
+                500,
+                "The folder did not open".to_string(),
+                format!("{program} said: {e}"),
+                "Open it by hand.".to_string(),
+            ),
+        }
+    }
+
+    /// `POST /api/v1/chat/{id}/folder {which?}`: opens a session's working
+    /// folder (`which` "artifacts": its artifacts folder) in the file manager.
+    pub(crate) fn chat_open_folder(
+        &self,
+        w: &mut ResponseWriter,
+        r: &Request,
+        chats: &Manager,
+        row: &Conversation,
+        payload: &crate::server::JsonMap,
+    ) {
+        let which = payload.get("which").and_then(Value::as_str).unwrap_or("");
+        let dir = if which == "artifacts" {
+            let d = chats.artifacts_dir(&row.id);
+            let _ = std::fs::create_dir_all(&d);
+            d.to_string_lossy().into_owned()
+        } else {
+            row.cwd.clone()
+        };
+        self.open_folder(w, r, &dir);
+    }
+
     /// `GET /api/v1/work/files`: the work sessions, newest first, each
     /// with what it made or changed in its folder and the files it left in
     /// its artifacts. `work/projects[/ID]` are the Work projects
@@ -1065,6 +1125,22 @@ mod tests {
         assert_eq!(code, 400, "{raw}");
         let (code, _, raw) = open(json!({"path": "nope.txt"}));
         assert_eq!(code, 404, "{raw}");
+        // Folder: the session's own folder, and its artifacts folder.
+        let (code, body, raw) = call(&h, "POST", &format!("/api/v1/chat/{id}/folder"), json!({}));
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["path"], folder.display().to_string());
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            &format!("/api/v1/chat/{id}/folder"),
+            json!({"which": "artifacts"}),
+        );
+        assert_eq!(code, 200, "{raw}");
+        assert!(
+            body["path"].as_str().unwrap().ends_with("artifacts"),
+            "{raw}"
+        );
+        opened.lock().unwrap().truncate(4);
         {
             let opened = opened.lock().unwrap();
             assert_eq!(opened.len(), 4, "{opened:?}");

@@ -2196,6 +2196,12 @@ async function handle(req, res) {
       conversation.task_id = taskIdOf(state.tasks, id);
       return send(res, 201, { conversation });
     }
+    // Open a folder in the file manager (crates/hive-hub: chat/{id}/folder,
+    // projects/{slug}/open): the mock opens nothing and names the folder.
+    if ((segs[0] === "chat" && segs.length === 3 && segs[2] === "folder") || (segs[0] === "projects" && segs.length === 3 && segs[2] === "open")) {
+      const path = segs[0] === "projects" ? "/Users/you/code/" + segs[1] : "/Users/you/.hive/work/chat/" + segs[1] + (body.which === "artifacts" ? "/artifacts" : "");
+      return send(res, 200, { ok: true, path });
+    }
     // A Work session's files (crates/hive-hub: chat/{id}/restore|open): put
     // the kept original back over a file, or open a file - or the folder,
     // with path "" - on the machine Hive runs on.
