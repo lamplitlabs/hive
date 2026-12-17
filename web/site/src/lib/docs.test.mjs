@@ -220,8 +220,10 @@ test("every diagram in the docs is drawn whole: no box, arrowhead or word of the
     const lines = source.split(/\r?\n/);
     assert.equal((page.html.match(/<figure class="diagram"/g) ?? []).length, page.diagrams.length, `${page.file}: one drawing a diagram`);
     for (const found of findDiagrams(source)) {
-      const fence = /^(\s*)(`{3,}|~{3,})/.exec(lines[found.line - 1]);
-      const body = lines.slice(found.line, found.line + found.rows).map((row) => (row.startsWith(fence[1]) ? row.slice(fence[1].length) : row.trimStart()));
+      // A fence may be indented in a list or carry the `>` of a quote: that prefix is not part of the drawing.
+      const fence = /^((?:[ \t]*>[ ]?)*[ \t]*)(`{3,}|~{3,})/.exec(lines[found.line - 1]);
+      const inner = (row) => (row.startsWith(fence[1]) ? row.slice(fence[1].length) : fence[1].includes(">") && row.trimEnd() === fence[1].trimEnd() ? "" : row.trimStart());
+      const body = lines.slice(found.line, found.line + found.rows).map(inner);
       const text = body.join("\n");
       const d = drawDiagram(text);
       const at = `docs/${page.file}:${found.line}`;

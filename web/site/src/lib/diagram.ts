@@ -114,16 +114,21 @@ export function findDiagrams(markdown: string, max = DIAGRAM_MAX_COLUMNS): Found
   const found: FoundDiagram[] = [];
   const lines = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
-    const open = /^(\s*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/.exec(lines[i]);
+    // A block may sit in a quote (`> ```text`), as the draft decision record of a proposal does: the page draws it too.
+    const open = /^((?:[ \t]*>[ ]?)*[ \t]*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/.exec(lines[i]);
     if (!open) continue;
     const [, indent, fence, lang] = open;
     const close = new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`);
+    const quoted = indent.includes(">");
+    // A block inside a list item is indented with it, and one in a quote carries its `>`: neither is part of the drawing.
+    const inner = (line: string): string => {
+      if (line.startsWith(indent)) return line.slice(indent.length);
+      if (quoted && line.trimEnd() === indent.trimEnd()) return "";
+      return line.trimStart();
+    };
     const body: string[] = [];
     let j = i + 1;
-    for (; j < lines.length && !close.test(lines[j]); j += 1) {
-      // A block inside a list item is indented with it: that indentation is not part of the drawing.
-      body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : lines[j].trimStart());
-    }
+    for (; j < lines.length && !close.test(inner(lines[j])); j += 1) body.push(inner(lines[j]));
     const text = body.join("\n");
     if (isDiagram(text, lang)) {
       found.push({

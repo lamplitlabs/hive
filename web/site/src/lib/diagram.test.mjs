@@ -88,6 +88,8 @@ test("the diagrams of a Markdown file are found by the line their fence opens on
   const found = findDiagrams(md);
   assert.deepEqual(found.map((d) => [d.line, d.rows, d.columns, d.problems.length]), [[7, 8, 29, 0], [29, 3, 4, 1]]);
   assert.match(found[1].problems[0], /^line 2, column 4: │ reaches down/, "the list's indentation is not part of the drawing");
+  const quoted = findDiagrams(["> A draft record:", ">", "> ```text", "> ┌──┐", "> │  │", ">", "> └──┘", "> ```", "", "```text", "┌┐", "└┘", "```"].join("\n"));
+  assert.deepEqual(quoted.map((d) => [d.line, d.rows, d.columns, d.problems.length]), [[3, 4, 4, 4], [10, 2, 2, 0]], "a block in a quote is found, without its `>`, and the quote ends at its fence");
   assert.deepEqual(findDiagrams("No fence here ─ only prose.\n"), []);
   assert.deepEqual(findDiagrams("```text\n┌─┐\n└─┘\n"), [{ line: 1, rows: 3, columns: 3, words: [], problems: [] }], "a fence left open runs to the end of the file");
 });
