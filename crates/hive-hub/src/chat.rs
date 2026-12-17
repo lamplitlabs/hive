@@ -140,16 +140,23 @@ pub(crate) fn wake_loop(
 /// as its finish; an event for a conversation that is gone or archived is
 /// dropped with a log line, not an error that stops the loop.
 pub(crate) fn deliver_wake(m: &Manager, event: &hive_bus::Event) {
-    let text = serde_json::from_str::<Value>(&event.detail)
-        .ok()
-        .and_then(|d| d.get("text").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| event.detail.clone());
+    let detail = serde_json::from_str::<Value>(&event.detail).ok();
+    let text = detail
+        .as_ref()
+        .and_then(|d| d.get("text").and_then(Value::as_str))
+        .unwrap_or(&event.detail);
     let done = if event.action == hive_harness::conversation::FINISH_ACTION {
-        m.finish_from(&event.subject, &text).map(|_| ())
+        m.finish_from(&event.subject, text).map(|_| ())
     } else if event.action == hive_harness::conversation::START_ACTION {
         start_from(m, event)
+    } else if detail
+        .as_ref()
+        .is_some_and(|d| d["work_automation"].is_i64())
+    {
+        // The scheduler marks its events; an ordinary wake's actor name is not proof.
+        m.automation_wake(&event.subject, text, &event.actor)
     } else {
-        m.wake(&event.subject, &text, &event.actor)
+        m.wake(&event.subject, text, &event.actor)
     };
     if let Err(err) = done {
         eprintln!("{} {}: {err:#}", event.action, event.subject);
@@ -1363,7 +1370,19 @@ impl Handler {
             );
             return;
         }
-        if self.chat_row(w, id).is_none() {
+        let Some(row) = self.chat_row(w, id) else {
+            return;
+        };
+        // Keep Work reports and their individual evidence files local even
+        // when the direct session URL is used instead of the library.
+        if kind == "artifacts" && row.is_work() && !crate::folders::loopback_host(r) {
+            write_error(
+                w,
+                403,
+                "Work artifacts are local".into(),
+                "Work reports and their files stay on the machine that runs Hive.".into(),
+                "Open the console on 127.0.0.1 on that machine.".into(),
+            );
             return;
         }
         // The report says where the session stands now: Hive builds it
@@ -2422,6 +2441,10 @@ mod tests {
                     "prompt": "Write the summary now.", "after": "5m"
                 }},
                 {"content": "Scheduled."},
+                // Cover the real hub dispatch, not just Manager::automation_wake.
+                {"tool": "artifact", "args": {"action": "create", "draft": {
+                    "title": "Summary", "kind": "app", "html": "<p>All checks passed.</p>"
+                }}},
                 // The agent is reused, but an automatic wake must not
                 // inherit the owner's power to schedule another run.
                 {"tool": "automation", "args": {
@@ -2467,6 +2490,9 @@ mod tests {
         worker.join().unwrap();
 
         assert!(ts.work_automations(id).unwrap().is_empty());
+        let saved = ts.artifact_list().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].title, "Summary");
         let shown = wait_status(&h, id, &["idle"]);
         let wakes: Vec<_> = shown["messages"]
             .as_array()

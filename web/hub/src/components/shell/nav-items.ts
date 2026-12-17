@@ -22,6 +22,7 @@ export type NavIcon =
   | "files"
   | "records"
   | "reports"
+  | "artifacts"
   | "votes"
   | "memory"
   | "runs"
@@ -47,6 +48,8 @@ export type NavGroup = { label: string | null; items: NavItem[] };
 const under = (prefix: string) => (p: string) => p === prefix || p.startsWith(prefix + "/") || p.startsWith(prefix + "?");
 const onSessions = (p: string) => p === "/" || p === "" || under("/chat")(p);
 
+const ARTIFACTS_ITEM: NavItem = { href: "/artifacts/", label: "Artifacts", hint: "Live trackers, checklists, apps and reports on this Hive", icon: "artifacts", match: under("/artifacts") };
+
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: null,
@@ -54,6 +57,7 @@ export const NAV_GROUPS: NavGroup[] = [
       // The console opens on Sessions ("/" forwards there; TASK-129 removed Home and For you).
       { href: "/chat/", label: "Sessions", hint: "Ask an agent to work, watch it, answer what only you can decide", icon: "sessions", shortcut: "S", match: onSessions },
       { href: "/tasks/", label: "Tasks", hint: "The work you gave your agents", icon: "tasks", shortcut: "T", match: under("/tasks") },
+      ARTIFACTS_ITEM,
     ],
   },
   {
@@ -102,9 +106,9 @@ export const WORK_ITEMS: NavItem[] = [
 // Work's Memory: the same page as Code's, showing what Work sessions read.
 export const WORK_MEMORY_ITEM: NavItem = { href: "/memory/", label: "Memory", hint: "What your Work sessions remember about you and your projects", icon: "memory", match: under("/memory") };
 // The rows of Work's sidebar above the projects and the sessions.
-export const WORK_SIDE_ITEMS: NavItem[] = [FILES_ITEM, WORK_ITEMS[2], WORK_MEMORY_ITEM];
+export const WORK_SIDE_ITEMS: NavItem[] = [FILES_ITEM, ARTIFACTS_ITEM, WORK_ITEMS[2], WORK_MEMORY_ITEM];
 // What the phone's More sheet adds in Work: its bar holds Sessions, Files and Tools.
-const WORK_MORE: NavGroup[] = [{ label: null, items: [WORK_MEMORY_ITEM] }];
+const WORK_MORE: NavGroup[] = [{ label: null, items: [ARTIFACTS_ITEM, WORK_MEMORY_ITEM] }];
 
 // The first group's pages make the phone's bottom bar; the rest go under More.
 export const PRIMARY_ITEMS: NavItem[] = NAV_GROUPS[0].items;

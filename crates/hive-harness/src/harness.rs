@@ -1,4 +1,5 @@
 use crate::agents::{AgentDef, describe_for_tool, model_allowed, withheld_tools};
+use crate::artifact_tool::{self, TOOL as ARTIFACT_TOOL};
 use crate::background::{
     BACKGROUND_LIMIT, BACKGROUND_WAIT_DEFAULT, BACKGROUND_WAIT_LIMIT, Managed, PROCESS_TOOL,
     PROCESS_WAIT_DEFAULT, ProcView, Process, ProcessAction, Procs, dropped_marker, fmt_dur,
@@ -459,6 +460,8 @@ pub enum StepKind {
     Memory,
     /// A `task` tool call (create, list, show): work filed on the board.
     Task,
+    /// A Work session's `artifact` tool call.
+    Artifact,
     /// A Work session's `automation` tool call.
     Automation,
     /// A `web_search` tool call.
@@ -528,6 +531,7 @@ impl std::fmt::Display for StepKind {
             Self::Terminal => "terminal",
             Self::Memory => "memory",
             Self::Task => "task",
+            Self::Artifact => ARTIFACT_TOOL,
             Self::Automation => "automation",
             Self::Search => "search",
             Self::Computer => "computer",
@@ -823,6 +827,7 @@ pub struct Agent {
     tasks: Option<TaskDesk>,
     /// Present only on an owner turn in a top-level Work session.
     automations: Option<(hive_store::Store, String)>,
+    artifact_desk: Option<artifact_tool::Desk>,
     /// What each turn of a session changed, for `/rewind`.
     rewind: Rewind,
     /// Instruction files that wait for the paths they speak of; None
@@ -1739,6 +1744,7 @@ pub fn new_shared(
         memory: None,
         tasks: None,
         automations: None,
+        artifact_desk: None,
         rewind,
         path_rules: None,
         agents: Vec::new(),
@@ -1882,6 +1888,19 @@ impl Agent {
 
     pub(crate) fn set_automations(&mut self, session: Option<(hive_store::Store, String)>) {
         self.automations = session;
+    }
+
+    pub(crate) fn set_artifact_store(&mut self, store: Option<hive_store::Store>) {
+        self.artifact_desk = store.map(artifact_tool::Desk::new);
+    }
+
+    fn offers_artifacts(&self) -> bool {
+        self.artifact_desk
+            .as_ref()
+            .is_some_and(artifact_tool::Desk::local)
+            && self.offers_question()
+            && !self.cfg.read_only
+            && !self.locked_down()
     }
 
     fn offers_automations(&self) -> bool {
@@ -2329,6 +2348,9 @@ impl Agent {
         if self.offers_automations() {
             out.push(work_automation::tool());
         }
+        if self.offers_artifacts() {
+            out.push(artifact_tool::tool());
+        }
         if !self.skills.is_empty() {
             out.push(skill_tool(&self.skills));
         }
@@ -2396,6 +2418,9 @@ impl Agent {
         }
         if self.offers_automations() {
             out.push(AUTOMATION_TOOL.to_string());
+        }
+        if self.offers_artifacts() {
+            out.push(ARTIFACT_TOOL.to_string());
         }
         if !self.skills.is_empty() {
             out.push(SKILL_TOOL.to_string());
@@ -3974,6 +3999,7 @@ impl Agent {
             MEMORY_TOOL if self.offers_memory() => self.run_memory_tool(&call.arguments),
             TASK_TOOL if self.offers_tasks() => self.run_task_tool(&call.arguments),
             AUTOMATION_TOOL if self.offers_automations() => self.run_automation_tool(&call.arguments),
+            ARTIFACT_TOOL if self.offers_artifacts() => self.run_artifact_tool(&call.arguments),
             SKILL_TOOL if !self.skills.is_empty() => self.run_skill_tool(&call.arguments),
             FETCH_TOOL | WEB_SEARCH_TOOL | MCP_SEARCH_TOOL if self.locked_down() => {
                 self.tool_error(format!(
@@ -5381,6 +5407,44 @@ impl Agent {
             Err(text) => action_error(format!("task: {text}"), start, 1),
         };
         self.emit_observation("task tool", &obs);
+        ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
+    }
+
+    fn run_artifact_tool(&mut self, arguments: &str) -> ToolOutcome {
+        use artifact_tool::Action;
+        let action = match serde_json::from_str::<Action>(arguments) {
+            Ok(a) => a,
+            Err(e) => return self.tool_error(format!("artifact: {e}")),
+        };
+        let summary = action.summary();
+        self.emit(Step {
+            kind: StepKind::Artifact,
+            content: summary.clone(),
+            command: summary.clone(),
+            ..Step::default()
+        });
+        let start = Instant::now();
+        let declined = match action {
+            Action::List { .. } | Action::Get { .. } => None,
+            _ => self.approval(
+                ARTIFACT_TOOL,
+                &summary,
+                arguments,
+                "saves to your Artifacts",
+            ),
+        };
+        let obs = declined.unwrap_or_else(|| {
+            let desk = self.artifact_desk.as_mut().expect("offered artifact tool");
+            match desk.run(action, self.cfg.output_limit) {
+                Ok(output) => Observation {
+                    output,
+                    duration: start.elapsed(),
+                    ..Observation::default()
+                },
+                Err(e) => action_error(format!("artifact: {e:#}"), start, 1),
+            }
+        });
+        self.emit_observation("artifact tool", &obs);
         ToolOutcome::clean(format_observation(&obs, self.cfg.output_limit))
     }
 
@@ -9088,7 +9152,7 @@ fn subjects_of(tool: &str, arguments: &str, cwd: &str) -> Vec<String> {
                 .map(|a| a.subject())
                 .unwrap_or_default(),
         ],
-        AUTOMATION_TOOL => vec![str_of("action")],
+        AUTOMATION_TOOL | ARTIFACT_TOOL => vec![str_of("action")],
         TASK_TOOL => vec![
             TaskAction::parse(arguments)
                 .map(|a| a.subject())

@@ -119,7 +119,7 @@ export function BottomBar() {
   const update = useUpdateWaiting();
   return (
     <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 backdrop-blur pb-[env(safe-area-inset-bottom)] lg:hidden">
-      <div className={cn("grid h-16 items-stretch px-1 pt-0.5", work ? "grid-cols-4" : "grid-cols-3")}>
+      <div className="grid h-16 grid-cols-4 items-stretch px-1 pt-0.5">
         {primary.map((item) => (
           <Cell key={item.href} item={item} active={active === item} count={item.icon === "sessions" ? total : undefined} />
         ))}

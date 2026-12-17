@@ -229,6 +229,7 @@ fn stopped_to_restart(messages: &[hive_store::ConversationMessage]) -> Option<Ve
                 .get("owner_request")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            scheduled_work: m.extra.get("scheduled_work") == Some(&Value::Bool(true)),
             report: m
                 .extra
                 .get("report")
@@ -1652,6 +1653,8 @@ struct Queued {
     /// Kept even after enqueue takes the row to write it immediately.
     /// A wake, report or internal resume prompt is not an owner request.
     owner_request: bool,
+    /// A wake created by the Work scheduler, never by CLI actor names.
+    scheduled_work: bool,
     /// A report from a sub-conversation rather than the owner's words: the
     /// row is a note (the page shows who it is from), not a message of
     /// the owner's.
@@ -2123,6 +2126,7 @@ impl Runtime {
             images: Vec::new(),
             row: Some((shown, extra)),
             owner_request: false,
+            scheduled_work: false,
             report: true,
             from_child: false,
             steered: None,
@@ -2687,6 +2691,7 @@ impl Runtime {
             images: Vec::new(),
             row: None,
             owner_request: false,
+            scheduled_work: false,
             report: true,
             from_child: true,
             steered: None,
@@ -2725,6 +2730,12 @@ impl Runtime {
         // never be able to schedule more turns, even on a reused agent.
         let work_session = work_stays_open(&row);
         let can_schedule = work_session && message.owner_request;
+        // No project hooks, helper sessions, fleet runs or external wakes.
+        // A fresh desk per turn forces new reads, even for a reused agent.
+        let can_use_artifacts = work_session
+            && row.created_by == hive_store::HUMAN_AGENT
+            && !row.lockdown
+            && (message.owner_request || message.scheduled_work);
         let Queued {
             text,
             images,
@@ -2789,6 +2800,7 @@ impl Runtime {
         let (steer, procs) = {
             let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
             agent.set_automations(can_schedule.then(|| (self.store.clone(), self.id.clone())));
+            agent.set_artifact_store(can_use_artifacts.then(|| self.store.clone()));
             (agent.steer_slot(), agent.proc_view())
         };
         {
@@ -4080,6 +4092,7 @@ impl Runtime {
                     "text": message.text,
                     "report": message.report,
                     "owner_request": message.owner_request,
+                    "scheduled_work": message.scheduled_work,
                     "images": message.images.len(),
                 })
             } else {
@@ -4929,6 +4942,7 @@ impl Manager {
             images: Vec::new(),
             row: Some((text.to_string(), json!({"from": parent}))),
             owner_request: false,
+            scheduled_work: false,
             report: true,
             from_child: false,
             steered: None,
@@ -5031,6 +5045,7 @@ impl Manager {
                 json!({"report": {"child": child.id, "title": child.title, "kind": kind, "at": at}}),
             )),
             owner_request: false,
+            scheduled_work: false,
             report: true,
             from_child: true,
             steered: None,
@@ -5270,6 +5285,15 @@ impl Manager {
     /// the text, after the one running when there is one. `from` names the
     /// sender (the actor of the event) and is kept on the transcript row.
     pub fn wake(&self, id: &str, text: &str, from: &str) -> Result<()> {
+        self.enqueue_wake(id, text, from, false)
+    }
+
+    /// Only for a structured Work scheduler event, not a CLI/script wake.
+    pub fn automation_wake(&self, id: &str, text: &str, from: &str) -> Result<()> {
+        self.enqueue_wake(id, text, from, true)
+    }
+
+    fn enqueue_wake(&self, id: &str, text: &str, from: &str, scheduled_work: bool) -> Result<()> {
         let text = text.trim();
         if text.is_empty() {
             bail!("the wake message is empty");
@@ -5285,6 +5309,7 @@ impl Manager {
             text: line.clone(),
             images: Vec::new(),
             row: Some((line, json!({"wake": {"from": from}}))),
+            scheduled_work,
             owner_request: false,
             report: true,
             from_child: false,
@@ -8252,6 +8277,100 @@ done
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         script
+    }
+
+    #[test]
+    fn only_local_owner_work_and_its_scheduled_turn_can_edit_artifacts() -> Result<()> {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir()?;
+        let s = store(home.path());
+        let jobs = json!({"title":"Jobs","kind":"tracker","items":[{"title":"Designer"}]});
+        let id = s.artifact_create(serde_json::from_value(jobs.clone())?)?.id;
+        let create = json!({"tool":"artifact","args":{"action":"create","draft":jobs}});
+        let read = json!({"tool":"artifact","args":{"action":"get","id":id}});
+        let merged = json!({"title":"Jobs","kind":"tracker","items":[{"title":"Designer","status":"interview"},{"title":"Editor"}]});
+        let mut again = merged.clone();
+        again["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"title":"Writer"}));
+        let script = script(
+            home.path(),
+            json!([
+                create, read,
+                {"tool":"automation","args":{"action":"create","title":"Find jobs","prompt":format!("Update tracker {id}"),"every":"6h","timezone":"UTC"}},
+                {"content":"Ready."},
+                // A schedule does not inherit the owner's read; even a correct
+                // revision guessed without reading must not be accepted.
+                {"tool":"artifact","args":{"action":"update","id":id,"revision":2,"draft":jobs}},
+                read, {"tool":"artifact","args":{"action":"update","id":id,"revision":2,"draft":merged}},
+                {"content":"Added the new job."},
+                read, {"tool":"artifact","args":{"action":"update","id":id,"revision":3,"draft":again}},
+                {"content":"Added another job."},
+                create, {"content":"External wake."},
+                create, {"content":"Remote enabled."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let human = hive_store::HUMAN_AGENT;
+        let work = m
+            .create_work("", "", "", "", true, false, "Track jobs", human)?
+            .id;
+        wait_idle(&m, &work);
+        assert_eq!(s.artifact_list()?.len(), 2);
+        let mut owner_edit = jobs.clone();
+        owner_edit["items"][0]["status"] = json!("interview");
+        s.artifact_update(&id, 1, serde_json::from_value(owner_edit)?)?;
+        let scheduled = s.work_automations(&work)?.remove(0);
+        let mut cursor = 0;
+        for tick in 0..2 {
+            let due = scheduled.next_at + tick * 6 * 3600;
+            assert_eq!(s.work_automations(&work)?[0].next_at, due);
+            crate::work_automation::fire_due(
+                &s,
+                chrono::DateTime::from_timestamp(due, 0).unwrap(),
+            )?;
+            let events = hive_bus::since(
+                &s,
+                cursor,
+                hive_bus::Filter {
+                    actions: vec![WAKE_ACTION.into()],
+                    ..Default::default()
+                },
+                0,
+            )?;
+            assert_eq!(events.len(), 1);
+            let event = &events[0];
+            cursor = event.id;
+            let detail: Value = serde_json::from_str(&event.detail)?;
+            assert_eq!(detail["work_automation"], scheduled.id);
+            let text = detail["text"].as_str().unwrap();
+            assert!(text.contains(&id));
+            m.automation_wake(&event.subject, text, &event.actor)?;
+            wait_idle(&m, &work);
+            let saved = s.artifact_get(&id)?.unwrap();
+            assert_eq!(saved.revision, 3 + tick);
+            assert_eq!(saved.items.len(), 2 + tick as usize);
+            assert_eq!(saved.items[0].status, "interview");
+        }
+        m.wake(&work, "Script", "automation #1")?;
+        wait_idle(&m, &work);
+        for row in [
+            m.create_work("", "", "", "", true, false, "Track jobs", "agent")?,
+            m.create_work("", "", "", "", true, true, "Track jobs", human)?,
+            m.create("", "", true, "Track jobs", human)?,
+        ] {
+            wait_idle(&m, &row.id);
+        }
+        s.set_setting(human, "hub.allow_remote", "https://team.example.com")?;
+        m.send(&work, "Track jobs")?;
+        wait_idle(&m, &work);
+        assert_eq!(s.artifact_list()?.len(), 2);
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+        Ok(())
     }
 
     /// The tools a work session can call are the ones connected for desk

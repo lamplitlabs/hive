@@ -144,7 +144,7 @@ export function modeForKey(key: string, mode: Mode): Mode | null {
 
 // The pages Work has: Sessions, Files, Tools, Memory (what Work sessions
 // read), and Settings (shared).
-const WORK_PAGES = ["/chat", "/files", "/connections", "/memory", "/settings"];
+const WORK_PAGES = ["/chat", "/files", "/artifacts", "/connections", "/memory", "/settings"];
 // The one page only Work links to.
 const WORK_ONLY = ["/files"];
 

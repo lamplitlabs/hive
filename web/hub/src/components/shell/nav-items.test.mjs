@@ -10,7 +10,7 @@ test("four groups in the spec's order: no label, Knowledge, Projects is rendered
   );
   assert.deepEqual(
     NAV_GROUPS[0].items.map((i) => i.label),
-    ["Sessions", "Tasks"],
+    ["Sessions", "Tasks", "Artifacts"],
   );
   assert.deepEqual(
     NAV_GROUPS[1].items.map((i) => i.label),
@@ -71,7 +71,7 @@ test("Get started is a page of its own, in no group", () => {
 });
 
 test("the phone bar takes the first group and More the rest", () => {
-  assert.deepEqual(PRIMARY_ITEMS.map((i) => i.label), ["Sessions", "Tasks"]);
+  assert.deepEqual(PRIMARY_ITEMS.map((i) => i.label), ["Sessions", "Tasks", "Artifacts"]);
   assert.deepEqual(MORE_GROUPS.map((g) => g.label), ["Knowledge", "System"]);
 });
 
@@ -84,12 +84,12 @@ test("Work's rail and phone bar are Sessions, Files and Tools; Memory sits besid
   assert.deepEqual(primaryItems("code"), PRIMARY_ITEMS);
   // The open sidebar lists the sessions themselves, so it has no Sessions
   // row: Files, Tools and Memory stand over the projects and the sessions.
-  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.label), ["Files", "Tools", "Memory"]);
-  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.href), ["/files/", "/connections/", "/memory/"]);
+  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.label), ["Files", "Artifacts", "Tools", "Memory"]);
+  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.href), ["/files/", "/artifacts/", "/connections/", "/memory/"]);
   assert.ok(WORK_MEMORY_ITEM.match("/memory/") && WORK_MEMORY_ITEM.match("/memory/?key=work-sessions"));
   assert.ok(!WORK_ITEMS.some((i) => i.match("/memory/")), "no bar page claims Memory");
   // The phone's bar has no room for a fourth page: Memory is under More.
-  assert.deepEqual(moreGroups("work").map((g) => g.items.map((i) => i.label)), [["Memory"]]);
+  assert.deepEqual(moreGroups("work").map((g) => g.items.map((i) => i.label)), [["Artifacts", "Memory"]]);
   assert.equal(activeIn("work", "/memory/")?.hint, WORK_MEMORY_ITEM.hint, "Memory reads as Work's in Work");
   assert.notEqual(activeIn("code", "/memory/")?.hint, WORK_MEMORY_ITEM.hint, "and as Code's in Code");
   assert.deepEqual(moreGroups("code"), MORE_GROUPS);
