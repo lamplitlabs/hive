@@ -149,6 +149,36 @@ fn fast_forward_failed_note(why: &str, upstream: &str) -> String {
     format!("fast-forward to {upstream} failed: {why}")
 }
 
+/// The `meta` key under which a project remembers the pair of tips whose
+/// fast-forward last failed (`failed_fast_forward_is_new`).
+const FF_FAILED_META_PREFIX: &str = "land-ff-failed:";
+
+/// Whether a failed fast-forward of `from` to `to` is news: the first
+/// failure for a pair of tips is recorded and said, and every later pass
+/// that finds the same pair failing again stays quiet, since the daemon.log
+/// said "fast-forward to origin/main failed: refusing to merge unrelated
+/// histories" on every pass, 749 times, for one unchanged upstream tip. A
+/// tip that moves on either side is said again; a fast-forward that works
+/// forgets the pair (`forget_failed_fast_forward`).
+fn failed_fast_forward_is_new(s: &hive_store::Store, slug: &str, from: &str, to: &str) -> bool {
+    let key = format!("{FF_FAILED_META_PREFIX}{slug}");
+    let pair = format!("{from}..{to}");
+    if s.meta(&key).is_ok_and(|(v, found)| found && v == pair) {
+        return false;
+    }
+    let _ = s.set_meta(&key, &pair);
+    true
+}
+
+fn forget_failed_fast_forward(s: &hive_store::Store, slug: &str) {
+    if let Ok(conn) = s.conn() {
+        let _ = conn.execute(
+            "DELETE FROM meta WHERE key = ?",
+            [format!("{FF_FAILED_META_PREFIX}{slug}")],
+        );
+    }
+}
+
 /// A remote merge (e.g. a human merged on the forge) reached the tracking
 /// ref while the local default branch stayed put; move it with the merge's
 /// own commits so the brain sees them this pass instead of waiting for a
@@ -182,6 +212,9 @@ pub(crate) fn fast_forward_default(
     let from = rev(def);
     let to = rev(up_ref);
     let record = |ok: bool, why: &str, how: &str| {
+        if ok {
+            forget_failed_fast_forward(s, slug);
+        }
         if let Ok(conn) = s.conn() {
             let mut detail = serde_json::json!({"project": slug, "branch": def, "upstream": name, "behind": behind, "ok": ok});
             if ok {
@@ -221,6 +254,9 @@ pub(crate) fn fast_forward_default(
             ],
         );
         if !moved.ok() {
+            if !failed_fast_forward_is_new(s, slug, &from, &to) {
+                return None;
+            }
             let why = hive_cred::redact(&crate::run::squeeze(moved.stderr.trim(), 160), &[]);
             record(false, &why, "");
             return Some(fast_forward_failed_note(&why, name));
@@ -237,6 +273,9 @@ pub(crate) fn fast_forward_default(
         &["merge", "--ff-only", up_ref],
     );
     if !ff.ok() {
+        if !failed_fast_forward_is_new(s, slug, &from, &to) {
+            return None;
+        }
         let why = crate::run::squeeze(&format!("{} {}", ff.stderr, ff.stdout), 160);
         let why = hive_cred::redact(&why, &[]);
         record(false, &why, "");
@@ -2893,6 +2932,56 @@ mod tests {
             std::fs::read_to_string(Path::new(&repo).join("README.md")).unwrap(),
             "# dirty on another branch\n"
         );
+    }
+
+    /// The upstream's main replaced by a commit that shares no history
+    /// with the local one, fetched into the checkout; returns it.
+    fn unrelated_upstream(repo: &str, bare: &str, message: &str) -> String {
+        let tree = bare_git(bare, &["rev-parse", "refs/heads/main^{tree}"]);
+        let orphan = bare_git(bare, &["commit-tree", &tree, "-m", message]);
+        bare_git(bare, &["update-ref", "refs/heads/main", &orphan]);
+        run(repo, &["git", "fetch", "-q", "origin"]);
+        orphan
+    }
+
+    #[test]
+    fn failed_fast_forward_said_once_per_tip() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (_proj, repo, bare) = followed_fixture(&s);
+        let local = ref_of(&repo, "refs/heads/main");
+        unrelated_upstream(&repo, &bare, "a history of its own");
+        let pass = || {
+            fast_forward_default(
+                &s,
+                &repo,
+                "proj",
+                "main",
+                "origin/main",
+                "refs/remotes/origin/main",
+                "daemon",
+                TEST_NOW,
+                1,
+            )
+        };
+        let first = pass();
+        assert!(
+            first
+                .as_deref()
+                .is_some_and(|l| l.contains("fast-forward to origin/main failed")
+                    && l.contains("unrelated histories")),
+            "{first:?}"
+        );
+        assert_eq!(pass(), None, "the same tips are said again");
+        assert_eq!(count_events(&s, "land.fast-forward"), 1);
+        assert_eq!(ref_of(&repo, "refs/heads/main"), local);
+
+        // A new upstream tip is news again, once.
+        unrelated_upstream(&repo, &bare, "another history");
+        assert!(pass().is_some(), "a new upstream tip is not said");
+        assert_eq!(pass(), None);
+        assert_eq!(count_events(&s, "land.fast-forward"), 2);
     }
 
     #[test]
