@@ -115,7 +115,7 @@ export function findDiagrams(markdown: string, max = DIAGRAM_MAX_COLUMNS): Found
   const lines = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     // A fence may stand in a quote (`> ```text`, a draft decision record quoted in a proposal): the page draws that one too.
-    const open = /^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/.exec(lines[i]);
+    const open = /^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/.exec(lines[i]);
     if (!open) continue;
     const [, indent, fence, lang] = open;
     const quoted = indent.includes(">");
@@ -125,7 +125,7 @@ export function findDiagrams(markdown: string, max = DIAGRAM_MAX_COLUMNS): Found
     // A quote ends at the first line without its `>`, and the block with it.
     for (; j < lines.length && !close.test(lines[j]) && (!quoted || /^[ \t]*>/.test(lines[j])); j += 1) {
       // A block inside a list item or a quote is indented with it: that indentation, or the quote's `>`, is not part of the drawing.
-      body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : quoted ? lines[j].replace(/^(?:[ \t]*>[ \t]?)*/, "") : lines[j].trimStart());
+      body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : quoted ? lines[j].replace(/^[ \t]*>(?:[ \t]*>)*[ \t]?/, "") : lines[j].trimStart());
     }
     const text = body.join("\n");
     if (isDiagram(text, lang)) {

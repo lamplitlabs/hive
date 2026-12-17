@@ -221,7 +221,7 @@ test("every diagram in the docs is drawn whole: no box, arrowhead or word of the
     assert.equal((page.html.match(/<figure class="diagram"/g) ?? []).length, page.diagrams.length, `${page.file}: one drawing a diagram`);
     for (const found of findDiagrams(source)) {
       // A fence in a quote (`> ```text`) carries the quote's `>` on every row: that is not part of the drawing either.
-      const fence = /^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})/.exec(lines[found.line - 1]);
+      const fence = /^([ \t]*(?:>[ \t]*)*)(`{3,}|~{3,})/.exec(lines[found.line - 1]);
       const body = lines.slice(found.line, found.line + found.rows).map((row) => (row.startsWith(fence[1]) ? row.slice(fence[1].length) : row.trimStart()));
       const text = body.join("\n");
       const d = drawDiagram(text);
