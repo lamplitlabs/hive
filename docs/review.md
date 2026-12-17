@@ -493,9 +493,10 @@ rule says, and records `review.merged` with `by: owner`; the line reads
 forge's own gate is not bypassed: a failing or still running check, a
 draft, a merge GitHub blocks or a head that moved since the hub showed it
 is refused (the daemon log says *could not be merged for the owner:
-<reason>*), and the ask stands while the head stays the same - each pass
-tries again until a running check finishes or the pull request is settled
-on GitHub. The ask is for the head the hub showed when you pressed it, and
+<reason>*, once per reason: a pass refused for the same reason says
+nothing more), and the ask stands while the head stays the same - each
+pass tries again until a running check finishes or the pull request is
+settled on GitHub. The ask is for the head the hub showed when you pressed it, and
 it stores that commit (`review.ask`'s `sha`): once Hive holds another head
 - a push, a fix job's commits, the base merged in to cure a conflict, a
 head found moved while a merge waited, a review queued at it - the ask

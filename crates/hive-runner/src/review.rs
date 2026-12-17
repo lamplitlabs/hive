@@ -1499,12 +1499,32 @@ fn honour_asks(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             Ok(url) => lines.push(format!(
                 "review {slug}: #{number} merged for the owner {url}"
             )),
-            Err(e) => lines.push(format!(
-                "review {slug}: #{number} could not be merged for the owner: {e}"
-            )),
+            // The ask stands and each pass tries again; a refusal that
+            // says what the last pass said is not said again (one red
+            // check wrote the same line 357 times in a day).
+            Err(e) => {
+                if refusal_is_new(s, &slug, number, seq, &e) {
+                    lines.push(format!(
+                        "review {slug}: #{number} could not be merged for the owner: {e}"
+                    ));
+                }
+            }
         }
     }
     lines
+}
+
+/// Whether `why`, the reason the owner's ask at `seq` on `number` was not
+/// merged this pass, differs from the one said for it last; it is noted as
+/// said. Another ask (a new seq) or another reason is new.
+fn refusal_is_new(s: &hive_store::Store, slug: &str, number: i64, seq: i64, why: &str) -> bool {
+    let key = format!("review-owner-refused:{slug}:{number}");
+    let said = format!("{seq}\n{why}");
+    if s.meta(&key).map(|m| m.0).unwrap_or_default() == said {
+        return false;
+    }
+    let _ = s.set_meta(&key, &said);
+    true
 }
 
 /// The meta key that held the seq of the newest lapsed ask of a number
@@ -4967,6 +4987,16 @@ mod tests {
             ]);
         });
         refused("pull request #7 has failing checks: check; a red check is never merged");
+        // The next pass finds the same red check: the ask still stands and
+        // nothing is merged, but the refusal is said once, not every pass.
+        let again = tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+        assert!(
+            !again
+                .iter()
+                .any(|l| l.contains("#7 could not be merged for the owner")),
+            "{again:?}"
+        );
+        assert!(events(&s, "review.merged").is_empty());
 
         view_with(&view, |v| {
             v["statusCheckRollup"] = json!([
