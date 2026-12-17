@@ -3,6 +3,17 @@ import type { Draft } from "./types";
 
 const imageTypes = new Map(Object.entries({ png: "png", jpg: "jpeg", jpeg: "jpeg", gif: "gif", svg: "svg+xml", webp: "webp", avif: "avif", ico: "x-icon" }));
 
+// Only an imported image file can supply a preview, never an editor URL.
+export function imagePreview(path: string, value: string) {
+  const type = imageTypes.get(path.split(".").pop()!.toLowerCase());
+  if (!type) return null;
+  const prefix = `data:image/${type};base64,`;
+  if (!value.startsWith(prefix)) return null;
+  const payload = value.slice(prefix.length);
+  if (!payload || payload.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
+  return prefix + payload;
+}
+
 function dataUrl(file: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();

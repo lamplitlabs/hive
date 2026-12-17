@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AppPreview, pointPreview } from "./app-preview";
+import { imagePreview } from "./app-files";
 import type { Draft, Artifact } from "./types";
 
 const entry = "index.html";
@@ -16,9 +17,14 @@ export function Workspace({ draft, update, artifact, busy, task }: {
   const [adding, add] = useState(false);
   const [path, setPath] = useState("");
   const [run, setRun] = useState<{ id: number; src: string; draft: Draft }>();
+  // A ZIP replacement remounts this workspace. Only original image assets,
+  // never text typed into an editor, are candidates for an inline preview.
+  const [original] = useState(draft.files);
   const files = draft.files ?? {};
   const paths = [entry, ...Object.keys(files)];
   const value = selected === entry ? draft.html : files[selected];
+  const asset = original?.[selected];
+  const image = asset && asset === value ? imagePreview(selected, asset) : null;
   const valid = path.trim() && !/[\\:%?#\p{Cc}]/u.test(path) && !path.split("/").some(p => !p || p === "." || p === "..") &&
     !paths.some(p => p.normalize().toLowerCase() === path.normalize().toLowerCase());
   function saveFile(text: string, name = selected) {
@@ -44,10 +50,10 @@ export function Workspace({ draft, update, artifact, busy, task }: {
         <Input aria-label="Relative file path" placeholder="assets/styles.css" value={path} onChange={e => setPath(e.target.value)} />
         <Button type="button" disabled={!valid || busy} onClick={() => { saveFile("", path); select(path); add(false); setPath(""); }}>Add</Button>
       </div>}
-      {value.startsWith("data:image/") ? <div className="grid h-60 place-items-center rounded-lg border bg-muted/30">
+      {image ? <div className="grid h-60 place-items-center rounded-lg border bg-muted/30">
         {/* Preview the exact uploaded bytes without sending them to an image optimizer. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={value} alt={selected} className="max-h-56 max-w-full object-contain" />
+        <img src={image} alt={selected} className="max-h-56 max-w-full object-contain" />
       </div> : value.length > 2_000_000 ? <p className="text-sm text-muted-foreground">Large file. Export the ZIP to edit this file outside Hive.</p> :
         <Textarea key={selected} aria-label={selected} spellCheck={false} disabled={busy} value={value} onChange={e => saveFile(e.target.value)}
           className="h-[32dvh] resize-y font-mono text-sm md:h-[45dvh] md:min-h-72" />}
