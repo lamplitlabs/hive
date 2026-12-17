@@ -1,7 +1,12 @@
 //! The local library. Apps are data, never executable responses on the hub origin.
 use crate::httpx::{Request, ResponseWriter};
-use crate::server::{Handler, read_payload, write_error, write_json, write_json_etag};
-use hive_store::artifacts::{Conflict, Draft, Invalid};
+use crate::server::{
+    Handler, JSON_BODY_LIMIT, read_payload_up_to, write_error, write_json, write_json_etag,
+};
+use hive_store::artifacts::{APP_SOURCE_BYTES, Conflict, Draft, Invalid};
+
+// A UTF-8 byte may become a six-byte JSON escape; allow space for names and metadata.
+const APP_BODY_LIMIT: usize = APP_SOURCE_BYTES * 6 + 2 * 1024 * 1024;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -49,11 +54,16 @@ impl Handler {
         let body = if r.method == "GET" {
             Value::Null
         } else {
-            let (body, ok) = read_payload(w, r);
+            let limit = if r.method == "DELETE" {
+                JSON_BODY_LIMIT
+            } else {
+                APP_BODY_LIMIT
+            };
+            let (body, ok) = read_payload_up_to(w, r, limit);
             if !ok {
                 return;
             }
-            json!(body)
+            Value::Object(body.into_iter().collect())
         };
         let id = parts.get(1);
         let result = (|| -> anyhow::Result<Option<Value>> {
@@ -128,15 +138,20 @@ mod tests {
             |method, path: &str, body: &str| request(handler(&ts.store), method, path, body, &[]);
         let root = "/api/v1/artifact-library";
         let mut draft = json!({"kind":"app","title":"Demo","html":"<p>First</p>"});
+        let files = json!({"src/data.txt":"x".repeat(super::JSON_BODY_LIMIT), "img/p.png":"data:image/png;base64,YQ=="});
+        draft["files"] = files.clone();
         let (status, first, raw) = call("POST", root, &draft.to_string());
         assert_eq!(status, 200, "{raw}");
         let path = format!("{root}/{}", first["id"].as_str().unwrap());
         assert!(!call("GET", root, "").2.contains("<p>First"));
+        assert_eq!(first["files"], files);
+        draft.as_object_mut().unwrap().remove("files");
         draft["html"] = json!("<p>Second</p>");
         let revision = first["revision"].clone();
         let change = json!({"revision":revision,"draft":draft}).to_string();
         let (status, saved, raw) = call("PATCH", &path, &change);
         assert_eq!(status, 200, "{raw}");
+        assert_eq!(saved["files"], files);
         assert_eq!(call("PATCH", &path, &change).0, 409);
         assert_eq!(
             call("DELETE", &path, &json!({"revision":revision}).to_string()).0,

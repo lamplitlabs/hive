@@ -5425,7 +5425,10 @@ impl Agent {
         });
         let start = Instant::now();
         let declined = match action {
-            Action::List { .. } | Action::Get { .. } => None,
+            Action::List { .. }
+            | Action::Get { .. }
+            | Action::Paths { .. }
+            | Action::ReadFile { .. } => None,
             _ => self.approval(
                 ARTIFACT_TOOL,
                 &summary,
