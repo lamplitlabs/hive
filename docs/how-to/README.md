@@ -2,14 +2,19 @@
 
 Each guide takes one job from start to finish: what to click in the console, what to type in a terminal, and how to tell that it worked.
 
-New to Hive? Follow the first four guides in order: the first installs
-it. After that, pick the one you need. If a word is new,
+New to Hive? Start with an example below, or follow the four numbered
+guides to set up a software project. If a word is new,
 [Concepts](../concepts.md) explains how the parts fit. On Windows, Hive
 runs inside WSL: the guide for that is under "Keep it running".
 
 ## Start here
 
-Want a small example first? [Try a real task on a fork](try-on-a-fork.md): fix two failing tests with a reviewed pull request.
+Want to make something without a code project? In [Artifacts at home and
+at work](artifacts.md), a father makes a treasure hunt, a manager hands
+over a shift, a coach divides up playing time and a volunteer makes a sign.
+Try their requests or open the finished files.
+
+For a coding example, [try a real task on a fork](try-on-a-fork.md): fix two failing tests with a reviewed pull request.
 
 1. [Install Hive](install.md): every way to get `hive` onto your machine,
    how to check it and open the console, and the Mac app after that.

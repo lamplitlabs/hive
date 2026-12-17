@@ -3,20 +3,21 @@
 Hand an agent a spreadsheet, a document or a folder of files, see what it
 changed, and put a file back when you do not like the result.
 
-The console has two modes. **Code** is Hive as the other guides describe
-it: agents build and fix your software projects, on branches, and the work
-arrives as pull requests. **Work** is for everything else you do at a
-desk: total a spreadsheet, summarise a report, rename a folder of scans.
-A Work session has no project, no branch and no pull request. The agent
-works on the files themselves, in a folder you pick, and Hive keeps a copy
-of that folder as it was so a file can be put back.
+In **Code**, agents change software on a branch and send you a pull
+request. In **Work**, the agent works directly on the files in a folder
+you pick. Hive keeps a copy of the folder so you can put a file back.
+
+Starting with an idea instead of a file? Leave the folder blank and ask
+for an **artifact**, a file you can open and download from the session.
+Try [a treasure hunt for the children or a shift handover for your
+team](artifacts.md).
 
 **Before you start**
 
 - Hive is installed and the console opens ([Install Hive](install.md)).
 - A model provider is connected
-  ([Set up your first project](first-project.md), step 1). You do not need
-  a project for Work.
+  ([Connect a model provider](first-project.md#2-connect-a-model-provider)).
+  You do not need a project for Work.
 - For the tools in step 2: `uvx`, a small program that comes with
   [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
@@ -167,8 +168,12 @@ offered only for files that were there before.
 
 **Files** in the sidebar lists what every Work session made and changed,
 session by session, with the same buttons and **Open folder** for each
-session's folder. The box at the top filters by file, folder or session. Files the agent left outside the folder for you to look at, such as
-a preview or its notes, are listed under **Left for you to look at**.
+session's folder. The box at the top filters by file, folder or session.
+
+**Left for you to look at** lists the [artifacts](artifacts.md#find-and-keep-the-file)
+from that session, such as a preview or notes. Use **Open in a new tab**
+or **Download**. These files sit outside the working folder, so they have
+no **Put back** button.
 
 ![The Files page: nine files from four sessions, grouped by session with each session's folder and state, a Put back button on the changed and removed files, and a line that says whether Hive kept the originals](images/console-work-files.webp)
 
