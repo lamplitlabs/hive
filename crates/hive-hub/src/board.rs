@@ -2500,7 +2500,14 @@ mod tests {
             )
             .unwrap();
         };
-        // Agreed, but it names no check: held by the card-proof rule.
+        // Agreed, but it names no check: held by the card-proof rule. Its
+        // File is in the checkout, so no other gate holds it first.
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::write(
+            repo.path().join("src/export.rs"),
+            "pub fn scan() -> usize { 0 }\n",
+        )
+        .unwrap();
         let unchecked = suggest(
             "alpha",
             "offset-scans",

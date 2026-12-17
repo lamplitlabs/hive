@@ -762,9 +762,12 @@ pub fn plan_gate_with(
     if sg.score < 0 || (sg.score == 0 && !check_decides) {
         return GATE_NET_VOTES.into();
     }
-    if !sg.checked && s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK) {
-        return GATE_NO_CHECK.into();
-    }
+    // A card that names no check is held `names no check` only once the
+    // gates below have spoken: a card whose File is gone or stale, whose
+    // Signal resolves nowhere or that targets owner paths stays dead when a
+    // check is added, so the no-check verdict would point its author (and
+    // the card job that asks for the check) at the wrong repair.
+    let needs_check = !sg.checked && s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK);
     let mut summary = sg.summary.as_str();
     let mut body = "";
     let mut agent = sg.agent.as_str();
@@ -826,6 +829,9 @@ pub fn plan_gate_with(
         if run_check_is_no_op(project_path, summary, body) {
             return GATE_NO_OP_CHECK.into();
         }
+    }
+    if needs_check {
+        return GATE_NO_CHECK.into();
     }
     if ctx.loop_cap > 0
         && ctx.loop_today >= ctx.loop_cap
