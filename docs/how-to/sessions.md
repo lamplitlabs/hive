@@ -86,8 +86,13 @@ session. In it, tabs open for what the agent is doing:
   changed file. **Review all** opens the whole diff.
 
 The plus button at the end of the tabs opens any of these again, and
-**Artifacts** (files the agent saved for you, such as a screenshot),
-**Sub-sessions**, **Project** and **Links**.
+**Artifacts**, **Sub-sessions**, **Project** and **Links**.
+
+Use **Artifacts** for files you want to see without adding them to the
+branch. Try “Show me the checkout page at phone width. Save the screenshot
+as an artifact called `checkout.png`.” Select the file to see it in a tab,
+then press **Download** to keep a copy. For examples without a code
+project, see [Artifacts at home and at work](artifacts.md).
 
 ## 4. Answer and steer
 

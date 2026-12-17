@@ -335,6 +335,15 @@ export const SHOTS = [
     act: showFiles,
     clip: (page) => region(page, ["main section:has(> header)", WORK], { pad: 8, top: 48, bottom: 892 }),
   },
+  // The document in the working folder and the two artifacts below it, with their own download buttons.
+  {
+    name: "work-artifacts",
+    path: "/chat/?id=chat-20261204T160000-b0a2d9",
+    mode: "work",
+    ready: FILES_BUTTON,
+    act: showFiles,
+    clip: (page) => region(page, ['[data-testid="work-file"]', '[aria-label="Files the agent left for you"]'], { gap: false }),
+  },
   { name: "work-files", path: "/files/", mode: "work", viewport: { width: 1024, height: 1100 }, ready: '[data-testid="files-session"]', clip: column() },
   { name: "work-tools", path: "/connections/", mode: "work", ready: '[data-testid="work-presets"]', clip: column() },
   // The dialogs, each on the page of its guide.
