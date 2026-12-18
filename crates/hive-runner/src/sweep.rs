@@ -18,7 +18,7 @@ pub(crate) use hive_hand_core::worktree::{
 pub(crate) const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 pub(crate) const FINISHED_WORK_GRACE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 pub(crate) static SWEEP_JOB_ENTRY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})(\.[A-Za-z0-9_.-]+)?$")
+    regex::Regex::new(r"^(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,})(\.[A-Za-z0-9_.-]+)?$")
         .expect("sweep job regex")
 });
 /// The worktree a landing ran in and, with the `.tmp` suffix, the `TMPDIR`
@@ -31,10 +31,10 @@ pub(crate) static SWEEP_SCHED_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"^sched-(SCHED-[0-9]+)-([0-9]+)$").expect("sweep schedule regex")
 });
 pub(crate) static SWEEP_RUN_LOG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.log$").expect("sweep run log regex")
+    regex::Regex::new(r"^(run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,})\.log$").expect("sweep run log regex")
 });
 pub(crate) static SWEEP_BRANCH_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^hive/([^/]+)/(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})$")
+    regex::Regex::new(r"^hive/([^/]+)/(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,})$")
         .expect("sweep branch regex")
 });
 pub(crate) static SWEEP_KINDS: &[&str] = &[
@@ -4553,6 +4553,34 @@ mod tests {
     use rusqlite::params;
     use std::path::Path;
     use std::time::Duration;
+
+    #[test]
+    fn sweep_names_hold_job_ids_with_a_longer_suffix() {
+        // Today's ids carry 6 hex characters (util::new_id); a longer suffix
+        // must still be recognised, or the sweep would treat live clones,
+        // branches and logs as strangers.
+        let first = |re: &regex::Regex, name: &str| re.captures(name).map(|c| c[1].to_string());
+        for suffix in ["a1b2c3", "a1b2c3d4", "a1b2c3d4e5f60718"] {
+            let job = format!("job-20261218T030448Z-{suffix}");
+            assert_eq!(first(&SWEEP_JOB_ENTRY_RE, &job), Some(job.clone()));
+            let temp = format!("{job}.tmp");
+            assert_eq!(first(&SWEEP_JOB_ENTRY_RE, &temp), Some(job.clone()));
+            let branch = format!("hive/ember/{job}");
+            let c = SWEEP_BRANCH_RE.captures(&branch).expect("job branch");
+            assert_eq!((&c[1], &c[2]), ("ember", job.as_str()));
+            let run = format!("run-20261218T030448Z-{suffix}");
+            let log = format!("{run}.log");
+            assert_eq!(first(&SWEEP_RUN_LOG_RE, &log), Some(run));
+        }
+        for short in ["job-20261218T030448Z-a1b2c", "job-20261218T030448Z-A1B2C3"] {
+            assert!(!SWEEP_JOB_ENTRY_RE.is_match(short), "{short}");
+            assert!(
+                !SWEEP_BRANCH_RE.is_match(&format!("hive/ember/{short}")),
+                "{short}"
+            );
+        }
+        assert!(!SWEEP_RUN_LOG_RE.is_match("run-20261218T030448Z-a1b2c.log"));
+    }
 
     #[test]
     fn manual_sweep_rejects_a_second_writer_in_the_same_home() {
