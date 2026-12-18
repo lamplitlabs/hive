@@ -83,6 +83,12 @@ private data here if other people using this Hive should not see it.
   standalone copy, not a live link. It includes the source and any data
   in it. Review both before sharing. Apps can be up to 400,000 bytes;
   trackers and checklists can hold up to 500 rows.
+  An app can also be a ZIP: import one with an `index.html` at its root
+  and Hive hosts its files (up to 500 including `index.html`, 100 MB in
+  all) and runs the animated page in the same sandbox. Edit the page and
+  each file side by side, and use **Point** on a saved app to select an
+  element in the preview and send a request about it to a Work agent.
+  **Export ZIP** gives the files back for editing outside Hive.
 - **Reports**: job and session pages appear automatically. For recurring
   project jobs, one schedule link opens the latest report. Choose **Run**
   to inspect an older one. Reports use the original evidence, not a backup;
