@@ -1483,6 +1483,15 @@ pub(crate) fn bump_unfit_probe(q: &impl Querier, now: &str, executor: &str, proj
     mark.insert("at".to_string(), now.to_string());
     let _ = save_unfit_marks(q, &marks);
 }
+/// Drops every unfit mark of `executor` (a machine removed since the marks
+/// were made); true when there was one.
+pub(crate) fn drop_unfit_executor(q: &impl Querier, executor: &str) -> bool {
+    let mut marks = unfit_marks(q);
+    if marks.remove(executor).is_none() {
+        return false;
+    }
+    save_unfit_marks(q, &marks).is_ok()
+}
 /// A re-probe found the machine fit but the mark's tool still missing: the
 /// mark stays as it is - it expires UNFIT_HOURS after the setup failed, so the
 /// setup gets one real try a day - and only the re-probe wait doubles.
