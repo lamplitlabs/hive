@@ -92,8 +92,11 @@ fn rel_of_token(tok: &str) -> String {
     rel_and_symbol(tok).0
 }
 
+// Six or more hex characters: the sweep reads job ids the same way
+// (sweep.rs SWEEP_JOB_ENTRY_RE), so a longer `new_id` suffix keeps a
+// worker's clone path recognised here too.
 static CLONE_PATH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|/)job-\d{8}T\d{6}Z-[0-9a-f]{6}/(.+)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:^|/)job-\d{8}T\d{6}Z-[0-9a-f]{6,}/(.+)$").unwrap());
 
 /// The repository-relative part of an absolute path into a worker clone
 /// (`.../job-<stamp>-<hash>/<rel>`). Briefs said "a path in the clone" and
@@ -997,6 +1000,34 @@ mod renamed_crate_tests {
         assert!(
             !gone("File: crates/pulse-tally/src/gate.rs"),
             "a pulse crate that still exists takes new files"
+        );
+    }
+}
+
+#[cfg(test)]
+mod clone_path_tests {
+    use super::clone_relative;
+
+    #[test]
+    fn clone_relative_reads_job_ids_with_six_or_more_hex_characters() {
+        let at = |id: &str| clone_relative(&format!("/Users/w/.hive/work/{id}/docs/a.md"));
+        assert_eq!(
+            at("job-20260929T160938Z-3b72b7").as_deref(),
+            Some("docs/a.md")
+        );
+        assert_eq!(
+            at("job-20260929T160938Z-3b72b7c0ffee").as_deref(),
+            Some("docs/a.md"),
+            "a longer random suffix is still a job clone"
+        );
+        assert_eq!(
+            at("job-20260929T160938Z-3b72b").as_deref(),
+            None,
+            "too short"
+        );
+        assert_eq!(
+            clone_relative("/Users/w/.hive/work/job-20260929T160938Z-3b72b7c0ffee"),
+            None
         );
     }
 }
