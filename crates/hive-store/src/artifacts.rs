@@ -4,6 +4,9 @@ use crate::Store;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const APP_SOURCE_BYTES: usize = 100_000_000;
 
 pub(crate) const ARTIFACTS_DDL: &[&str] = &["CREATE TABLE IF NOT EXISTS artifacts (
     position INTEGER PRIMARY KEY,
@@ -52,6 +55,9 @@ pub struct Draft {
     pub items: Vec<Item>,
     #[serde(default)]
     pub html: String,
+    // Omission in an older editor means keep the current files, not delete them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,6 +69,8 @@ pub struct Artifact {
     pub kind: String,
     pub items: Vec<Item>,
     pub html: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,6 +97,52 @@ fn web_url(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+// Count an image without allocating a second (decoded) copy.
+fn source_bytes(content: &str) -> Result<usize> {
+    let Some(image) = content.strip_prefix("data:image/") else {
+        return Ok(content.len());
+    };
+    let invalid = || Invalid("Use a base64 data URL for an image.");
+    let (mime, data) = image.split_once(";base64,").ok_or_else(invalid)?;
+    let unpadded = data.trim_end_matches('=');
+    let padding = data.len() - unpadded.len();
+    if mime.is_empty()
+        || mime.len() > 64
+        || !mime
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        || !data.len().is_multiple_of(4)
+        || padding > 2
+        || !unpadded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+    {
+        return Err(invalid().into());
+    }
+    Ok(data.len() / 4 * 3 - padding)
+}
+
+fn validate_files(files: &BTreeMap<String, String>, mut bytes: usize) -> Result<()> {
+    if files.len() > 499 {
+        return Err(Invalid("Keep the app to 500 files including index.html.").into());
+    }
+    for (path, content) in files {
+        if path.len() > 1024
+            || path.eq_ignore_ascii_case("index.html")
+            || path.contains(['\\', ':', '%', '?', '#'])
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+        {
+            return Err(Invalid("Use relative paths, with index.html in the HTML field.").into());
+        }
+        bytes += source_bytes(content)?;
+    }
+    if bytes > APP_SOURCE_BYTES {
+        return Err(Invalid("Keep the app to 100 MB.").into());
+    }
+    Ok(())
+}
+
 impl Draft {
     fn prepare(&mut self) -> Result<(String, i64)> {
         if self.title.trim().is_empty() || self.title.chars().count() > 160 {
@@ -97,17 +151,17 @@ impl Draft {
         self.title = self.title.trim().to_owned();
         match self.kind.as_str() {
             "app" => {
-                if self.html.trim().is_empty()
-                    || self.html.len() > 400_000
-                    || !self.items.is_empty()
-                {
-                    return Err(
-                        Invalid("An app needs 1 to 400000 bytes of HTML and no items.").into(),
-                    );
+                if self.html.trim().is_empty() || !self.items.is_empty() {
+                    return Err(Invalid("An app needs HTML and no items.").into());
+                }
+                if let Some(files) = &self.files {
+                    validate_files(files, self.html.len())?;
+                } else if self.html.len() > 400_000 {
+                    return Err(Invalid("Keep HTML to 400000 bytes.").into());
                 }
             }
             "tracker" | "checklist" => {
-                if !self.html.is_empty() || self.items.len() > 500 {
+                if self.files.is_some() || !self.html.is_empty() || self.items.len() > 500 {
                     return Err(Invalid("A list takes up to 500 items and no HTML.").into());
                 }
             }
@@ -138,7 +192,7 @@ impl Draft {
             }
         }
         let body = serde_json::to_string(self)?;
-        if body.len() > 500 * 1024 {
+        if self.files.is_none() && body.len() > 500 * 1024 {
             return Err(Invalid("Keep the artifact to 500 KiB.").into());
         }
         Ok((body, count))
@@ -153,6 +207,7 @@ impl Draft {
             kind: self.kind,
             items: self.items,
             html: self.html,
+            files: self.files,
         }
     }
 }
@@ -178,6 +233,13 @@ impl Store {
     }
 
     pub fn artifact_update(&self, id: &str, revision: i64, mut draft: Draft) -> Result<Artifact> {
+        if draft.kind == "app" && draft.files.is_none() {
+            draft.files = self
+                .artifact_get(id)?
+                .filter(|a| a.revision == revision)
+                .ok_or(Conflict)?
+                .files;
+        }
         let (body, count) = draft.prepare()?;
         let tx = self.begin()?;
         let kind: String = tx
@@ -372,6 +434,41 @@ mod tests {
                 .is::<Conflict>()
         );
         assert_ne!(s.artifact_create(tracker())?.id, id);
+        Ok(())
+    }
+
+    #[test]
+    fn app_file_names_count_and_decoded_bytes_are_bounded() -> Result<()> {
+        for path in [
+            "",
+            "index.html",
+            "INDEX.HTML",
+            "/a",
+            "a/",
+            "a/.",
+            "a/../b",
+            "x//y",
+            "a\\b",
+            "a:b",
+            "x\n",
+            "x%20",
+            "x#",
+            "x?",
+        ] {
+            let files = BTreeMap::from([(path.to_string(), String::new())]);
+            assert!(validate_files(&files, 1).is_err(), "{path:?}");
+        }
+        let files = BTreeMap::from([
+            ("img/p.png".into(), "data:image/png;base64,YQ==".into()),
+            ("scripts/x.js".into(), "🟣".into()),
+        ]);
+        validate_files(&files, APP_SOURCE_BYTES - 5)?;
+        assert!(validate_files(&files, APP_SOURCE_BYTES - 4).is_err());
+        assert!(source_bytes("data:image/png;base64,%%%=").is_err());
+        let mut many = (0..499).map(|n| (n.to_string(), String::new())).collect();
+        validate_files(&many, 1)?;
+        many.insert("last".into(), String::new());
+        assert!(validate_files(&many, 1).is_err());
         Ok(())
     }
 

@@ -22,6 +22,26 @@ test("artifact summaries and revision-checked edits", () => {
   assert.equal(route("GET", path).status, 404);
 });
 
+test("app updates keep omitted files, explicit replacements and stale revisions are distinct", () => {
+  const route = createArtifactsMock(true);
+  const root = ["artifact-library"];
+  const draft = { kind: "app", title: "App", html: "<p>Hi" };
+  const files = { "src/app.js": "Hello", "img/a.png": "data:image/png;base64,YQ==" };
+  const { id, revision } = route("POST", root, null, { ...draft, files }).body;
+  const path = [...root, id];
+  assert.deepEqual(route("GET", path).body.files, files);
+  assert.equal(route("GET", root).body.artifacts[0].files, undefined);
+  assert.deepEqual(route("PATCH", path, null, { revision, draft }).body.files, files);
+  const clear = { revision, draft: { ...draft, files: {} } };
+  assert.equal(route("PATCH", path, null, clear).status, 409);
+  clear.revision++;
+  assert.deepEqual(route("PATCH", path, null, clear).body.files, {});
+  for (const invalid of [{ "index.html": "x" }, { "a//b": "x" }, { "x/..": "x" }, { "x\\y": "x" },
+    { "x.js": 5 }, { "x.png": "data:image/png;base64,Y" }, Object.fromEntries(Array.from({ length: 500 }, (_, n) => [n, ""]))]) {
+    assert.equal(route("POST", root, null, { ...draft, files: invalid }).status, 400);
+  }
+});
+
 test("report search and pagination show the latest scheduled run; history returns both", () => {
   const route = createArtifactsMock(false);
   const page = params => route("GET", ["artifact-reports"], new URLSearchParams(params)).body;

@@ -11,10 +11,11 @@ export type Draft = {
   kind: "tracker" | "checklist" | "app";
   items: Item[];
   html: string;
+  files?: Record<string, string>;
 };
 
 export type Artifact = Draft & { id: string; revision: number; updated_at: string };
-export type Summary = Omit<Artifact, "items" | "html"> & { count: number; total: number };
+export type Summary = Omit<Artifact, "items" | "html" | "files"> & { count: number; total: number };
 export type Report = {
   kind: "report";
   id: string;
