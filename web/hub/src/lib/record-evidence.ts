@@ -9,7 +9,9 @@ export interface EvidenceLink {
   href: string;
 }
 
-const JOB_RE = /\bjob-\d{8}T\d{6}Z-[0-9a-f]{6}\b/g;
+// Six or more hex characters, as the sweep reads job ids: a longer new_id
+// suffix still links.
+const JOB_RE = /\bjob-\d{8}T\d{6}Z-[0-9a-f]{6,}\b/g;
 // A board post id: <stamp>-<agent>[-<suffix>]. Job and run ids share the stamp
 // shape but carry a `job-`/`run-` prefix, which the lookbehind excludes.
 const POST_RE = /(?<![\w-])\d{8}T\d{6}Z-[a-z][a-z0-9-]*[a-z0-9]\b/g;
