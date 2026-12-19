@@ -1754,6 +1754,23 @@ fn decision_job_conn(
     Ok(Some(job))
 }
 
+/// The `coalesce_kind`s of the daemon's owner questions whose pick the
+/// daemon reads and acts on itself (the old remote copy of a rebuilt
+/// branch: deliver it renamed, drop it, or leave it; a missing branch).
+/// A worker job to "act on the pick" would find nothing left to do.
+const DAEMON_ACTED_KINDS: &[&str] = &["old-remote-copy", "missing-branch"];
+
+/// Whether `p` is a question the daemon acts on itself once picked, read
+/// from the `coalesce_kind` in its extra, never from its words.
+fn is_daemon_acted_question(p: &crate::posts::Post) -> bool {
+    p.kind == "question"
+        && serde_json::from_str::<serde_json::Value>(&p.extra).is_ok_and(|v| {
+            v["coalesce_kind"]
+                .as_str()
+                .is_some_and(|k| DAEMON_ACTED_KINDS.contains(&k))
+        })
+}
+
 /// The job a pick of an `Option:` answer queues: it does what the picked
 /// answer says, worded from the pick - never as a yes to the whole ask.
 /// None for an ask that authorizes a command (refused before), the loop's
@@ -1779,6 +1796,7 @@ fn pick_job_conn(
         || is_stop_question(target)
         || crate::owner_asks::is_lapsed_merge_question(conn, &target.id)
         || crate::owner_asks::is_settled_merge_question(conn, target)
+        || is_daemon_acted_question(target)
     {
         return Ok(None);
     }
@@ -3028,6 +3046,46 @@ mod tests {
             err_what(decide_option(&s, &bare.id, "Stripe", "", "")),
             "Post ".to_string() + &bare.id + " names no answers to pick; answer yes or no"
         );
+    }
+
+    #[test]
+    fn a_pick_on_a_question_the_daemon_acts_on_queues_no_worker_job() {
+        let _serial = crate::test_helpers::serial();
+        let (_dir, s, p) = fixture();
+        join_alice(&s);
+        let ask = |kind: &str, thread: &str| {
+            let mut extra = serde_json::Map::new();
+            extra.insert("coalesce_kind".into(), json!(kind));
+            crate::posts::create_post(
+                &s,
+                crate::posts::PostInput {
+                    kind: "question".into(),
+                    project: p.slug.clone(),
+                    area: "delivery".into(),
+                    thread: thread.into(),
+                    summary: "Job j-1's old copy carries work found nowhere else".into(),
+                    body: "Option: Deliver it renamed - push as -r1\nOption: Drop the work - nothing is delivered\nRecommended: Deliver it renamed - nothing is lost".into(),
+                    agent: "alice".into(),
+                    for_owner: true,
+                    date: "2026-09-06T09:10:00Z".into(),
+                    extra,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        for (kind, thread) in [("old-remote-copy", "copy"), ("missing-branch", "gone")] {
+            let q = ask(kind, thread);
+            let d = decide_option(&s, &q.id, "Deliver it renamed", "", "").unwrap();
+            assert_eq!(d.answer, "Deliver it renamed");
+            assert!(
+                d.job.is_none(),
+                "{kind}: the daemon acts on the pick itself"
+            );
+        }
+        let other = ask("recipe", "recipe");
+        let d = decide_option(&s, &other.id, "Deliver it renamed", "", "").unwrap();
+        assert!(d.job.is_some(), "any other daemon ask still queues its job");
     }
 
     #[test]
