@@ -128,6 +128,7 @@ pub(crate) fn tend_project(s: &hive_store::Store, p: &Row, now: &str) -> Vec<Str
     lines.extend(backfill_merge_evidence(s, p, now));
     lines.extend(stale::sweep(s, p, now));
     lines.extend(deliver(s, p, now));
+    lines.extend(answer_missing_branches(s, p, now));
     lines.extend(crate::forge::tend_diverged_answers(s, p, ACTOR, now));
     if let Some(line) = crate::forge::sync_default_from_upstream(s, p, ACTOR, now, false) {
         lines.push(line);
@@ -1762,7 +1763,17 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             // forgets the branch, instead of being retried every pass.
             let note = format!("branch {branch} is not in {root}");
             hold(s, now, &slug, json!({"job": id, "work": branch}), &note);
-            let said = crate::land::forget_missing_branch(s, job, ACTOR, now);
+            let mut said = crate::land::forget_missing_branch(s, job, ACTOR, now);
+            // A job the runner did not queue again would sit held with only
+            // the log saying so: the owner is asked, once, what becomes of it.
+            let asked = ask_missing_branch(s, &slug, job, &branch, now);
+            if !asked.is_empty() {
+                said = if said.is_empty() {
+                    asked
+                } else {
+                    format!("{said}; {asked}")
+                };
+            }
             lines.push(format!("job pr {slug} {id}: {note}; {said}"));
             continue;
         }
@@ -3796,6 +3807,184 @@ fn owner_asked_join(q: &(impl crate::util::Querier + ?Sized), slug: &str, task: 
 
 /// The words that mark the daemon's question after a task's joins.
 const JOIN_QUESTION: &str = "conflict with each other again after their joins";
+
+/// The `coalesce_kind` of the owner question about a job whose branch is
+/// missing from the checkout.
+const MISSING_BRANCH_ASK: &str = "missing-branch";
+/// The answers of that question.
+const MISSING_FORGET: &str = "Forget the job";
+const MISSING_RETRY: &str = "Retry it as a new job";
+/// The event that says the owner's pick on that question was acted on;
+/// its subject is the question's post id.
+const MISSING_ANSWERED: &str = "land.missing-answered";
+
+/// Asks the owner, once, what becomes of finished job `job` whose branch
+/// `branch` is not in the checkout: forget it (recommended) or do its work
+/// again as a new job. Before, the hold and the finding were all that said
+/// so, and the job stayed undelivered with no answer to tap. A job the
+/// runner queued again itself (its run was lost before the copy) is not
+/// asked about. Returns what happened, empty when nothing was asked.
+fn ask_missing_branch(
+    s: &hive_store::Store,
+    slug: &str,
+    job: &Row,
+    branch: &str,
+    now: &str,
+) -> String {
+    let id = job.str("id");
+    let Ok(conn) = s.conn() else {
+        return String::new();
+    };
+    let current = crate::util::must_one(&conn, "SELECT status FROM jobs WHERE id = ?", &[&id]);
+    if current.0.is_empty() || matches!(current.str("status").as_str(), "queued" | "leased") {
+        return String::new();
+    }
+    let asked = crate::util::query_one(
+        &conn,
+        "SELECT p.id FROM posts p WHERE p.project = ? AND p.kind = 'question' AND json_valid(p.extra) \
+         AND json_extract(p.extra, '$.job') = ? AND json_extract(p.extra, '$.coalesce_kind') = ? LIMIT 1",
+        &[&slug, &id, &MISSING_BRANCH_ASK],
+    );
+    drop(conn);
+    match asked {
+        Ok(None) => {}
+        // Asked already, or the store cannot say: never asked twice.
+        _ => return String::new(),
+    }
+    let title = job.str("title");
+    let body = format!(
+        "Job {id} ({title}) is finished, but its branch `{branch}` is not in the project's checkout, so nothing of it can be delivered. Without an answer it stays as it is: finished, with nothing delivered.\n\n\
+Option: {MISSING_FORGET} - nothing is delivered; the job stays finished with no branch and nobody is asked again\n\
+Option: {MISSING_RETRY} - a new job does the same work from its brief, and its branch is delivered as usual\n\
+Recommended: {MISSING_FORGET} - the work cannot be found here, and a retry is a whole new run; pick the retry only if the work is still wanted\n"
+    );
+    let mut extra = BTreeMap::new();
+    extra.insert(
+        "coalesce_key".to_string(),
+        json!(format!("{slug}\0{MISSING_BRANCH_ASK}\0{id}")),
+    );
+    extra.insert("coalesce_kind".to_string(), json!(MISSING_BRANCH_ASK));
+    extra.insert("job".to_string(), json!(id));
+    match crate::board::create_post(
+        s,
+        now.to_string(),
+        crate::board::PostOpts {
+            kind: "question".into(),
+            project: slug.to_string(),
+            area: "delivery".into(),
+            thread: id.clone(),
+            summary: crate::util::trunc(
+                &format!(
+                    "Forget or retry job {id}? Its branch is missing from the checkout: {title}"
+                ),
+                230,
+            ),
+            body,
+            for_owner: true,
+            agent: crate::board::actor_agent(s, ACTOR.to_string()),
+            date: now.to_string(),
+            extra,
+            ..Default::default()
+        },
+    ) {
+        Ok(post) => format!("asked the owner to forget or retry it ({})", post.str("id")),
+        Err(e) => {
+            eprintln!(
+                "delivery: job {id}: branch {branch} missing; the owner could not be asked: {}",
+                crate::run::err_message(&e)
+            );
+            String::new()
+        }
+    }
+}
+
+/// Acts, once each, on the owner's picks under [`ask_missing_branch`]'s
+/// questions of `project`: "forget" leaves the job as it is, "retry" marks
+/// the finished job failed for its lost branch and queues a new job of the
+/// same work (`hive job retry --as-new`). Returns the log lines.
+fn answer_missing_branches(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
+    let slug = project.str("slug");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let picked = crate::util::query_rows(
+        &conn,
+        "SELECT p.id AS post, json_extract(p.extra, '$.job') AS job, d.answer AS answer \
+         FROM posts p JOIN decisions d ON d.post_id = p.id \
+         WHERE p.project = ? AND p.kind = 'question' AND json_valid(p.extra) \
+         AND json_extract(p.extra, '$.coalesce_kind') = ? \
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.action = ? AND e.subject = p.id) \
+         ORDER BY p.date, p.id",
+        &[&slug, &MISSING_BRANCH_ASK, &MISSING_ANSWERED],
+    )
+    .unwrap_or_default();
+    drop(conn);
+    let mut lines = Vec::new();
+    for r in picked {
+        let (post, id, answer) = (r.str("post"), r.str("job"), r.str("answer"));
+        let (outcome, said) = if answer == MISSING_RETRY {
+            match retry_missing_branch_job(s, &id) {
+                Ok(new) => (
+                    json!({"outcome": "retried", "new_job": new}),
+                    format!("retried as job {new}"),
+                ),
+                Err(why) => (
+                    json!({"outcome": "unretried", "why": why}),
+                    format!("could not be retried: {why}"),
+                ),
+            }
+        } else if answer == MISSING_FORGET {
+            (json!({"outcome": "forgotten"}), "forgotten".to_string())
+        } else {
+            (
+                json!({"outcome": "left", "answer": answer}),
+                format!("left as it is ({answer})"),
+            )
+        };
+        let mut detail = outcome;
+        detail["project"] = json!(slug);
+        detail["job"] = json!(id);
+        detail["post"] = json!(post);
+        let Ok(conn) = s.conn() else { break };
+        crate::util::event_at(&conn, now, ACTOR, MISSING_ANSWERED, &post, detail);
+        lines.push(format!(
+            "job pr {slug} {id}: missing branch {said}: the owner picked it on {post}"
+        ));
+    }
+    lines
+}
+
+/// The owner's retry of a job whose branch is missing: a finished job is
+/// marked failed for the lost branch first (nothing of it was delivered),
+/// then retried as a new job. Returns the new job's id.
+fn retry_missing_branch_job(s: &hive_store::Store, id: &str) -> Result<String, String> {
+    let job = hive_board::job_by_id(s, id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no job {id}"))?;
+    if job.status == "done" {
+        hive_board::finish_job(
+            s,
+            id,
+            ACTOR,
+            "failed",
+            &format!("failed: its branch is missing from the checkout, so nothing of it was delivered; was: {}", crate::util::trunc(&job.result, 200)),
+            "",
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    hive_board::retry_job(
+        s,
+        hive_board::RetryInput {
+            job_id: id.to_string(),
+            as_new: true,
+            actor: ACTOR.to_string(),
+            ..Default::default()
+        },
+    )
+    .map(|r| r.job.id)
+    .map_err(|e| e.to_string())
+}
 
 /// The one question the owner gets when a task's joins reached their bound
 /// or the same conflict came back after a join: answers to pick, one
@@ -9863,6 +10052,99 @@ mod tests {
         assert!(gh.calls().is_empty());
         assert!(tend_proj(&s, &proj, TEST_NOW).is_empty(), "not retried");
         assert_eq!(events(&s, "land.pr-held"), 1);
+    }
+
+    /// A finished job whose branch is missing from the checkout used to sit
+    /// held with only a log line and a finding: the owner is now asked
+    /// once, with two answers and forgetting it recommended. Forget leaves
+    /// the job as it is; retry queues a new job of the same work. Each pick
+    /// is acted on once, and a pass without one says nothing.
+    #[test]
+    fn a_branch_missing_from_the_checkout_is_offered_forget_or_retry() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        for pick in [MISSING_FORGET, MISSING_RETRY] {
+            let gh = fake_gh();
+            let s = new_store();
+            let (proj, repo, _bare) = push_fixture(&s);
+            let job = push_branch(&s, &proj, &repo, "hive/worker/gone");
+            let id = job.str("id");
+            run(&repo, &["git", "branch", "-D", "hive/worker/gone"]);
+
+            let lines = tend_proj(&s, &proj, TEST_NOW);
+            let questions = must_rows(
+                &s,
+                "SELECT * FROM posts WHERE kind = 'question' AND json_extract(extra, '$.coalesce_kind') = 'missing-branch'",
+                &[],
+            );
+            assert_eq!(questions.len(), 1, "{pick}: {lines:?}");
+            let q = &questions[0];
+            let post = q.str("id");
+            assert!(
+                lines.iter().any(|l| l.contains(&format!("asked the owner to forget or retry it ({post})"))),
+                "{pick}: {lines:?}"
+            );
+            assert_eq!(q.str("area"), "delivery");
+            assert_eq!(q.str("thread"), id.to_lowercase(), "on the job's thread");
+            assert!(
+                hive_store::post_for_owner(&q.str("extra")).unwrap(),
+                "the question is the owner's"
+            );
+            let options = hive_board::ask_options(&q.str("body"));
+            assert!(options.ready(), "{}", q.str("body"));
+            let labels: Vec<_> = options.options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(labels, [MISSING_FORGET, MISSING_RETRY], "recommended first");
+            assert!(options.options[0].recommended);
+
+            // Asked once: the next passes say nothing and ask nothing more.
+            assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+            assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+            assert_eq!(
+                count(
+                    &s,
+                    "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND json_extract(extra, '$.coalesce_kind') = 'missing-branch'",
+                    &[]
+                ),
+                1
+            );
+
+            hive_board::decide_option(&s, &post, pick, "", hive_store::HUMAN_AGENT).unwrap();
+            let lines = tend_proj(&s, &proj, TEST_NOW);
+            assert_eq!(lines.len(), 1, "{pick}: {lines:?}");
+            let answered = last_detail(&s, MISSING_ANSWERED);
+            assert_eq!(answered["job"], id);
+            assert_eq!(answered["post"], post);
+            let new_jobs = must_rows(
+                &s,
+                // The board's own job for the pick (`Act on the human's
+                // pick`) is not the daemon's: only a retry is counted.
+                "SELECT * FROM jobs WHERE id != ? AND status = 'queued' AND created_by = ?",
+                &[&id, &ACTOR],
+            );
+            if pick == MISSING_FORGET {
+                assert_eq!(answered["outcome"], "forgotten", "{answered}");
+                assert!(lines[0].contains("missing branch forgotten"), "{lines:?}");
+                assert_eq!(job_row(&s, &id).str("status"), "done");
+                assert!(new_jobs.is_empty(), "nothing retried");
+            } else {
+                assert_eq!(answered["outcome"], "retried", "{answered}");
+                assert_eq!(new_jobs.len(), 1, "one new job");
+                assert_eq!(answered["new_job"], new_jobs[0].str("id"));
+                assert!(
+                    lines[0].contains(&format!("retried as job {}", new_jobs[0].str("id"))),
+                    "{lines:?}"
+                );
+                assert_eq!(job_row(&s, &id).str("status"), "failed");
+                assert!(
+                    new_jobs[0].str("brief").contains(&id),
+                    "the new job names the old one"
+                );
+            }
+            // Acted on once.
+            assert!(tend_proj(&s, &proj, TEST_NOW).is_empty(), "{pick}");
+            assert_eq!(events(&s, MISSING_ANSWERED), 1, "{pick}");
+            assert!(gh.calls().is_empty(), "{pick}: no forge call");
+        }
     }
 
     /// The upstream's main squashed to a new root commit holding `files`
