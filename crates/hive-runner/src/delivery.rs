@@ -723,7 +723,12 @@ fn held_already(
     Ok(
         last_event_at(q, slug, field, value, true)?.is_some_and(|(action, d, at)| {
             action == "land.pr-held"
-            && field_of(&d, "work") == key
+            && (field_of(&d, "work") == key
+                // A branch that cannot be replayed onto a rewritten main
+                // (`replay_rewritten_job`) fails the same way whatever the
+                // stack's top: its hold stands for the same commits under
+                // any top, not only the one it was keyed on.
+                || (d.get("rewritten").is_some() && same_work(&field_of(&d, "work"), key)))
             // A hold for a newer job carrying the same commits is read
             // again each pass (`repeated_by`): it stands while that job's
             // pull request is open or merged, not until the work changes.
@@ -1784,7 +1789,13 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                 Ok(None) => {}
                 Ok(Some((_, note))) => replayed = Some(note),
                 Err(note) => {
-                    hold(s, now, &slug, json!({"job": id, "work": key}), &note);
+                    hold(
+                        s,
+                        now,
+                        &slug,
+                        json!({"job": id, "work": key, "rewritten": true}),
+                        &note,
+                    );
                     lines.push(format!("job pr {slug} {id}: held: {note}"));
                     continue;
                 }
@@ -10005,6 +10016,49 @@ mod tests {
         }
         assert_eq!(events(&s, "land.pr-held"), 1, "held once");
         assert!(!gh.calls().iter().any(|c| c.starts_with("pr create")));
+    }
+
+    /// A job branch whose commits cannot be replayed onto a rewritten main
+    /// stays held when the project's stack moves: another job's pull
+    /// request opening and merging changes no commit of the held branch.
+    /// Keyed on the stack's top, the hold lapsed with every pull request
+    /// the project opened or merged, and the same replay failed and was
+    /// said again (four jobs of one project, about a dozen times each in
+    /// three days, December 2026).
+    #[test]
+    fn a_job_branch_that_cannot_be_replayed_stays_held_while_the_stack_moves() {
+        let _stack = pin_stack_always();
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let job = push_branch(&s, &proj, &repo, "hive/worker/clash");
+        let id = job.str("id");
+        squash_upstream(&repo, &[("hive_worker_clash.txt", "upstream's\n")]);
+        let at = |minutes: i32| crate::util::plus_minutes(TEST_NOW, minutes);
+        tend_proj(&s, &proj, &at(0));
+        assert_eq!(events(&s, "land.pr-held"), 1);
+
+        // Another job's work replays cleanly and opens a pull request,
+        // which is the stack's top every later pass reads.
+        push_branch(&s, &proj, &repo, "hive/worker/other");
+        for minutes in 1..4 {
+            let lines = tend_proj(&s, &proj, &at(minutes));
+            assert!(
+                !lines.iter().any(|l| l.contains(&id)),
+                "pass {minutes}: {lines:?}"
+            );
+        }
+        assert_eq!(events(&s, "land.pr"), 1, "the other job opened");
+        assert_eq!(events(&s, "land.pr-held"), 1, "held once");
+        assert_eq!(
+            gh.calls()
+                .iter()
+                .filter(|c| c.starts_with("pr create"))
+                .count(),
+            1
+        );
     }
 
     /// A push that fails holds the work for a wait, not until the work
