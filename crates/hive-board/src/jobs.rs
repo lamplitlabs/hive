@@ -3796,7 +3796,15 @@ mod tests {
             id.starts_with(&format!("job-{}-", crate::stamp_of(TEST_NOW))),
             "id {id:?}"
         );
-        assert_eq!(id.len(), "job-20260906T100000Z-abcdef".len());
+        // The random suffix is hex of six or more characters: every reader
+        // of a job id (sweep, tally, hub) takes any such width.
+        let suffix = &id[format!("job-{}-", crate::stamp_of(TEST_NOW)).len()..];
+        assert!(
+            suffix.len() >= 6
+                && suffix.len() % 2 == 0
+                && suffix.chars().all(|c| c.is_ascii_hexdigit()),
+            "id {id:?}"
+        );
         let (out, err) = run_cmd(
             &s,
             Some(hive_cli::Context {
