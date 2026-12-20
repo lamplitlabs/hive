@@ -37,13 +37,13 @@ pub fn register() {
                 name: "jobs".into(),
                 group: "inspect".into(),
                 summary: "the runner's queue".into(),
-                usage: "hive jobs [--project P] [--all] [--json]".into(),
+                usage: "hive jobs [--project P] [--all] [--status S] [--json]".into(),
                 aliases: vec![],
                 no_store: false,
                 read_only: true,
                 raw: false,
                 run: crate::lists::run_jobs,
-                flags: Some(all_flag),
+                flags: Some(jobs_flags),
             },
             Command {
                 name: "agents".into(),
@@ -152,6 +152,15 @@ pub fn register() {
 
 pub fn all_flag(fs: &mut FlagSet) {
     fs.bool_var("all", false, "include finished jobs or pruned agents");
+}
+
+fn jobs_flags(fs: &mut FlagSet) {
+    all_flag(fs);
+    fs.string_var(
+        "status",
+        "",
+        "only jobs in this status: queued, leased, blocked, done, failed or cancelled",
+    );
 }
 
 fn agents_flags(fs: &mut FlagSet) {

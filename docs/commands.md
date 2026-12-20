@@ -1657,11 +1657,13 @@ The runner's queue.
 ```text
 hive jobs  the runner's queue
 
-Usage: hive jobs [--project P] [--all] [--json]
+Usage: hive jobs [--project P] [--all] [--status S] [--json]
 
 Flags:
   -all
         include finished jobs or pruned agents
+  -status string
+        only jobs in this status: queued, leased, blocked, done, failed or cancelled
 ```
 
 ### projects
