@@ -1862,7 +1862,7 @@ pub(crate) fn adopt_suggested_check(
                 230,
             ),
             body: format!(
-                "{slug} had no verify command, so its runs landed without a check. The recipe's `suggested_check` in {from} is the project's verify command from now on: a run's commits must pass `{cmd}` before they land, and the daemon reports a base that fails it instead of landing onto it.\n\nTo use another check, re-register the project with its own: `hive init {} --verify 'CMD'` (everything else about the project is kept). `hive env status` shows both.\n",
+                "{slug} had no verify command, so its runs landed without a check. The recipe's `suggested_check` in {from} is the project's verify command from now on: a run's commits must pass `{cmd}` before they land, and the daemon reports a base that fails it instead of landing onto it.\n\nTo use another check, re-register the project with its own: `hive init {} --verify 'CMD'` (everything else about the project is kept). `hive env check --project {slug}` shows both.\n",
                 project.str("path")
             ),
             agent: crate::board::actor_agent(s, RECIPE_ACTOR.to_string()),
