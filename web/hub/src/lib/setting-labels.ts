@@ -1,5 +1,5 @@
 // Human names for the store's setting keys (ADR-042 D5). The key stays on
-// the row in small type and in the search, so `hive setting set KEY` is
+// the row in small type and in the search, so `hive settings set KEY` is
 // never a translation exercise; a key this map does not know gets a name
 // derived from it, so a new cap never shows as a raw identifier.
 // Format rule: crates/hive-hub/src/running.rs parses LABELS line by line -
@@ -503,7 +503,7 @@ export function settingLabel(name: string): string {
 }
 
 // The help under a row: the curated sentence when this file has one, else
-// the store's own description of the key (what `hive setting list` prints),
+// the store's own description of the key (what `hive settings list` prints),
 // so a key the UI has no group for still says what it does. The generic
 // "Controls ..." line is the last resort for a key the store cannot describe.
 export function settingHelp(name: string, description = ""): string {
