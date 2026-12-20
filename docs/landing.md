@@ -1793,7 +1793,16 @@ the verdict says so; red again gives a fresh log, and the brief carries it
 with a line that says the first attempt's log had expired. A rerun GitHub
 refuses, and a log the daemon could not read for another reason (a timeout,
 say), plan the job at once with the error named in the brief and the
-finding, so a worker knows the log is missing rather than empty. One such
+finding, so a worker knows the log is missing rather than empty. A run that
+is red only because GitHub found no runner for a job (`runs-on:
+macos-latest` while hosted macOS runners are short; the job is cancelled
+before any step and its check run's annotation says "not acquired by
+Runner") is not the code's either: the daemon reads those annotations
+(`gh api repos/R/check-runs/JOB/annotations`), reruns the failed jobs once
+in the same way, and when the rerun finds no runner again it posts the
+finding naming the jobs and GitHub's words and plans no fix job, since no
+change to the code can make it green. A run in which any job failed a step
+stays the code's, and so does one whose annotations cannot be read. One such
 job is open per project at a time -
 a second red push while it waits refreshes the queued job's brief instead
 of queueing a second one - and after three fix jobs in 24 hours the daemon

@@ -35,7 +35,7 @@ pub(super) struct Shortage {
 /// (`https://github.com/O/R/actions/runs/RUN/job/JOB`): the job id is the
 /// check run's. None for any other page (a commit status, a check another
 /// app wrote).
-pub(super) fn job_of(url: &str) -> Option<u64> {
+pub(crate) fn job_of(url: &str) -> Option<u64> {
     let (_, rest) = url.split_once("/actions/runs/")?;
     let mut segs = rest.split('/');
     segs.next()?.parse::<u64>().ok()?;
@@ -51,7 +51,7 @@ pub(super) fn job_of(url: &str) -> Option<u64> {
 /// took the job: "The job was not acquired by Runner of type hosted even
 /// after multiple attempts", "... not acquired by Hosted Runner ...", "No
 /// hosted runner ...". None when the annotations say nothing of the sort.
-pub(super) fn shortage_said(annotations: &Value) -> Option<String> {
+pub(crate) fn shortage_said(annotations: &Value) -> Option<String> {
     annotations.as_array()?.iter().find_map(|a| {
         let message = a.get("message").and_then(Value::as_str)?.trim();
         let low = message.to_ascii_lowercase();
@@ -142,10 +142,10 @@ pub(super) fn aside(shortages: &[Shortage]) -> String {
 /// request #543 (run 49758062916, job 153285779631), as the API answered
 /// them on 16 December 2026.
 #[cfg(test)]
-pub(super) const PR543_ANNOTATIONS: &str = include_str!("testdata/pr543-annotations.json");
+pub(crate) const PR543_ANNOTATIONS: &str = include_str!("testdata/pr543-annotations.json");
 /// That job's page, as the rollup's `detailsUrl` names it.
 #[cfg(test)]
-pub(super) const PR543_JOB: &str =
+pub(crate) const PR543_JOB: &str =
     "https://github.com/lamplitlabs/hive/actions/runs/49758062916/job/153285779631";
 
 #[cfg(test)]

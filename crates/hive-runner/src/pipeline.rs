@@ -229,8 +229,13 @@ pub(crate) enum Ask<'a> {
     /// The branch's head commit: `gh api repos/REPO/branches/BRANCH`.
     Head { repo: &'a str, branch: &'a str },
     /// Run the failed jobs again: `gh run rerun ID --failed`. Asked once per
-    /// commit, when GitHub no longer has the failed log.
+    /// commit, when GitHub no longer has the failed log or found no runner
+    /// for a job.
     Rerun { repo: &'a str, id: i64 },
+    /// What GitHub wrote on a cancelled job's check run:
+    /// `gh api repos/REPO/check-runs/JOB/annotations`. The only place it
+    /// says it found no runner for the job.
+    Annotations { repo: &'a str, job: i64 },
 }
 
 /// What the pass asks GitHub, and as which gh account (`None`: the active
@@ -245,7 +250,8 @@ impl Ask<'_> {
             | Ask::Jobs { repo, .. }
             | Ask::Log { repo, .. }
             | Ask::Head { repo, .. }
-            | Ask::Rerun { repo, .. } => repo,
+            | Ask::Rerun { repo, .. }
+            | Ask::Annotations { repo, .. } => repo,
         }
     }
 }
@@ -354,6 +360,11 @@ fn gh_argv(ask: &Ask) -> Vec<String> {
             "--repo".into(),
             repo.to_string(),
             "--failed".into(),
+        ],
+        Ask::Annotations { repo, job } => vec![
+            "gh".into(),
+            "api".into(),
+            format!("repos/{repo}/check-runs/{job}/annotations"),
         ],
     }
 }
@@ -490,6 +501,41 @@ pub(crate) fn failed_steps(body: &str) -> Vec<String> {
         .collect()
 }
 
+/// The jobs of a `gh run view --json jobs` answer that did not pass, as
+/// (name, check run id), when none of them failed a step: a job that ran a
+/// step had a runner, so its failure is the code's, and `None` says so.
+/// `None` too when a job that did not pass has no id to ask GitHub about.
+/// These are the jobs to ask the annotations of ([`unplaced_jobs`]).
+pub(crate) fn stepless_failed_jobs(body: &str) -> Option<Vec<(String, i64)>> {
+    let v: Value = serde_json::from_str(body.trim()).ok()?;
+    let mut out = Vec::new();
+    for j in v.get("jobs")?.as_array()? {
+        if matches!(
+            text(j, "conclusion").as_str(),
+            "success" | "skipped" | "neutral"
+        ) {
+            continue;
+        }
+        let ran_a_failed_step = j
+            .get("steps")
+            .and_then(Value::as_array)
+            .is_some_and(|steps| {
+                steps
+                    .iter()
+                    .any(|st| matches!(text(st, "conclusion").as_str(), "failure" | "timed_out"))
+            });
+        if ran_a_failed_step {
+            return None;
+        }
+        let id = j.get("databaseId").and_then(Value::as_i64).or_else(|| {
+            crate::delivery::runner_shortage::job_of(&text(j, "url"))
+                .and_then(|id| i64::try_from(id).ok())
+        })?;
+        out.push((text(j, "name"), id));
+    }
+    Some(out)
+}
+
 /// The last lines of a failed-steps log, bounded and with secrets redacted.
 pub(crate) fn log_tail(log: &str) -> String {
     let lines: Vec<&str> = log.lines().collect();
@@ -579,6 +625,12 @@ pub(crate) struct Failure {
     pub steps: Vec<String>,
     pub errors: String,
     pub log: String,
+    /// The jobs GitHub cancelled because no runner took them, when that is
+    /// all that failed in the run ([`unplaced_jobs`]); empty when any job
+    /// failed on a runner, or the annotations could not be read.
+    pub unplaced: Vec<String>,
+    /// GitHub's own words for the first of them.
+    pub unplaced_said: String,
 }
 
 impl Failure {
@@ -594,6 +646,13 @@ impl Failure {
         };
         let w = &self.run.workflow;
         let mut b = String::new();
+        if !self.unplaced.is_empty() {
+            b.push_str(&format!(
+                "\n{w}{sep} GitHub found no runner for {}: \"{}\"\n",
+                self.unplaced.join(", "),
+                self.unplaced_said
+            ));
+        }
         if !self.steps.is_empty() {
             b.push_str(&format!(
                 "\n{w}{sep} failed jobs and steps:\n\n{}\n",
@@ -999,6 +1058,17 @@ fn pushed_by(push: &Push) -> String {
     } else {
         String::new()
     }
+}
+
+/// The jobs GitHub found no runner for, across `details`, each once.
+fn unplaced_names(details: &[Failure]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    details
+        .iter()
+        .flat_map(|f| f.unplaced.iter())
+        .filter(|n| seen.insert(n.to_string()))
+        .cloned()
+        .collect()
 }
 
 fn names(runs: &[&Run]) -> String {
@@ -1684,8 +1754,60 @@ impl Pass<'_> {
             .get(&push.sha)
             .cloned()
             .unwrap_or_default();
+        // Every failed run failed only because GitHub found no runner for a
+        // job: nothing of the code's ran, so no fix job can make it green.
+        let unplaced = !details.is_empty()
+            && details.len() == failed.len()
+            && details.iter().all(|f| !f.unplaced.is_empty());
+        if unplaced && rerun_at.is_empty() && self.fix {
+            let mut reran = Vec::new();
+            for f in &details {
+                if (self.gh)(
+                    &Ask::Rerun {
+                        repo: self.repo,
+                        id: f.run.id,
+                    },
+                    self.watch.user(),
+                )
+                .is_ok()
+                {
+                    reran.push(f.run.id);
+                }
+            }
+            if reran.len() == details.len() {
+                self.watch
+                    .reruns
+                    .insert(push.sha.clone(), self.now.to_string());
+                d.insert("rerun".into(), json!(reran));
+                d.insert(
+                    "reason".into(),
+                    json!(trunc(&details[0].unplaced_said, 300)),
+                );
+                d.insert("unplaced".into(), json!(unplaced_names(&details)));
+                event_at(
+                    self.conn,
+                    self.now,
+                    self.actor,
+                    "pipeline.rerun",
+                    self.slug,
+                    Value::Object(d),
+                );
+                self.lines.push(format!(
+                    "pipeline {}: red at {} on {}{} ({} failed), but only because GitHub found no runner for {} (\"{}\"); the failed jobs were rerun and are judged again when they finish",
+                    self.slug,
+                    push.short(),
+                    push.target(),
+                    pushed_by(push),
+                    names(&failed),
+                    unplaced_names(&details).join(", "),
+                    trunc(&details[0].unplaced_said, 160)
+                ));
+                return false;
+            }
+        }
         let mut log_notes = String::new();
-        if !unread.is_empty()
+        if !unplaced
+            && !unread.is_empty()
             && unread.len() == details.len()
             && unread.iter().all(|(_, e)| log_gone(e))
             && rerun_at.is_empty()
@@ -1734,14 +1856,18 @@ impl Pass<'_> {
                 "\nThe failed jobs could not be rerun for a fresh log: {refused}\n"
             ));
         }
-        for (run, err) in &unread {
+        for (run, err) in unread.iter().filter(|_| !unplaced) {
             log_notes.push_str(&format!(
                 "\n{} - the failed steps' log could not be read: {}\n",
                 run.workflow,
                 trunc(err, 300)
             ));
         }
-        if !rerun_at.is_empty() {
+        if !rerun_at.is_empty() && unplaced {
+            log_notes.push_str(&format!(
+                "\nhive reran the failed jobs at {rerun_at}; GitHub found no runner for the rerun either.\n"
+            ));
+        } else if !rerun_at.is_empty() {
             log_notes.push_str(&format!(
                 "\nGitHub no longer had the log of the first attempt, so hive reran the failed jobs at {rerun_at}; the runs and lines above are the rerun's.\n"
             ));
@@ -1750,7 +1876,19 @@ impl Pass<'_> {
         let verify_cmd = self.project.str("verify_cmd");
         let mut job_id = String::new();
         let mut job_note = String::new();
-        if !self.held.is_empty() {
+        if unplaced {
+            job_note = format!(
+                "No fix job is planned: no step of {} ran, because GitHub found no runner for {}, so there is no code to fix. When runners of that kind are free again, `gh run rerun RUN_ID --failed` on {} turns it green; if they stay short, the workflow needs a runner it can get.",
+                names(&failed),
+                unplaced_names(&details).join(", "),
+                details
+                    .iter()
+                    .map(|f| f.run.url.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            d.insert("unplaced".into(), json!(unplaced_names(&details)));
+        } else if !self.held.is_empty() {
             job_note = format!(
                 "No fix job is planned yet: a worker starts from the project checkout, and {}. The daemon plans the fix once the checkout holds this commit.",
                 self.held
@@ -1944,15 +2082,16 @@ impl Pass<'_> {
             .iter()
             .take(DETAIL_RUNS)
             .map(|r| {
-                let steps = (self.gh)(
+                let jobs = (self.gh)(
                     &Ask::Jobs {
                         repo: self.repo,
                         id: r.id,
                     },
                     self.watch.user(),
                 )
-                .map(|b| failed_steps(&b))
                 .unwrap_or_default();
+                let steps = failed_steps(&jobs);
+                let (unplaced, unplaced_said) = self.unplaced_jobs(&jobs);
                 let (errors, log) = match (self.gh)(
                     &Ask::Log {
                         repo: self.repo,
@@ -1974,10 +2113,47 @@ impl Pass<'_> {
                     steps,
                     errors,
                     log,
+                    unplaced,
+                    unplaced_said,
                 }
             })
             .collect();
         (details, unread)
+    }
+
+    /// The jobs of one run's `gh run view --json jobs` answer that GitHub
+    /// cancelled because no runner took them (`runs-on: macos-latest` while
+    /// hosted macOS runners are short), with GitHub's words for the first,
+    /// when they are all that failed in the run: GitHub says so only in an
+    /// annotation on the job's check run (delivery/runner_shortage.rs).
+    /// Empty when a job failed on a runner, an annotation could not be read
+    /// or says something else: the failure is then taken as the code's.
+    fn unplaced_jobs(&self, jobs: &str) -> (Vec<String>, String) {
+        let Some(candidates) = stepless_failed_jobs(jobs) else {
+            return Default::default();
+        };
+        let mut names = Vec::new();
+        let mut said = String::new();
+        for (name, job) in candidates {
+            let words = (self.gh)(
+                &Ask::Annotations {
+                    repo: self.repo,
+                    job,
+                },
+                self.watch.user(),
+            )
+            .ok()
+            .and_then(|b| serde_json::from_str::<Value>(b.trim()).ok())
+            .and_then(|v| crate::delivery::runner_shortage::shortage_said(&v));
+            let Some(words) = words else {
+                return Default::default();
+            };
+            if said.is_empty() {
+                said = words;
+            }
+            names.push(name);
+        }
+        (names, said)
     }
 
     /// The commits the push carried, from the project checkout.
@@ -2224,9 +2400,244 @@ mod tests {
                     seen.borrow_mut().push(format!("log {repo} {id}"));
                     log_answer.clone()
                 }
+                Ask::Annotations { repo, job } => {
+                    seen.borrow_mut().push(format!("annotations {repo} {job}"));
+                    Ok("[]".to_string())
+                }
             }
         };
         (Box::new(f), log)
+    }
+
+    /// The `Analyze (swift)` job GitHub never placed on a runner (pull
+    /// request #543, run 49758062916): cancelled, not one step run.
+    const SWIFT_JOB: i64 = 153285779631;
+
+    /// A gh whose failed CodeQL run (id 21) failed only because GitHub
+    /// found no runner for `Analyze (swift)`: its rust analysis passed and
+    /// the swift job was cancelled before any step, with `annotations` on
+    /// its check run. `failed_step` adds a job that failed a step. Every ask
+    /// is logged; a rerun is accepted.
+    fn gh_unplaced(
+        annotations: Result<&'static str, &'static str>,
+        failed_step: bool,
+    ) -> (Box<Gh<'static>>, std::rc::Rc<RefCell<Vec<String>>>) {
+        let log = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = log.clone();
+        let f = move |ask: &Ask, _: Option<&str>| -> Result<String, String> {
+            match ask {
+                Ask::Runs { sha, .. } => {
+                    seen.borrow_mut().push(format!("runs {sha}"));
+                    Ok(json!([
+                        run("CodeQL", "dynamic", "completed", "failure", 21),
+                        run("Windows check", "push", "completed", "success", 22),
+                    ])
+                    .to_string())
+                }
+                Ask::Head { .. } => {
+                    seen.borrow_mut().push("head".to_string());
+                    Ok(head_json(SHA, "hive-bot", "2026-10-31T09:50:00Z").to_string())
+                }
+                Ask::Jobs { id, .. } => {
+                    seen.borrow_mut().push(format!("jobs {id}"));
+                    let mut jobs = vec![
+                        json!({"databaseId": 153285779001_i64, "name": "Analyze (rust)", "conclusion": "success",
+                            "url": "https://github.com/o/r/actions/runs/21/job/153285779001",
+                            "steps": [{"name": "Analyze", "conclusion": "success"}]}),
+                        json!({"databaseId": SWIFT_JOB, "name": "Analyze (swift)", "conclusion": "cancelled",
+                            "url": format!("https://github.com/o/r/actions/runs/21/job/{SWIFT_JOB}"),
+                            "steps": []}),
+                    ];
+                    if failed_step {
+                        jobs.push(json!({"databaseId": 153285779002_i64, "name": "Analyze (python)", "conclusion": "failure",
+                            "url": "https://github.com/o/r/actions/runs/21/job/153285779002",
+                            "steps": [{"name": "Analyze", "conclusion": "failure"}]}));
+                    }
+                    Ok(json!({ "jobs": jobs }).to_string())
+                }
+                Ask::Log { id, .. } => {
+                    seen.borrow_mut().push(format!("log {id}"));
+                    Ok("Analyze (swift)\tUNKNOWN STEP\tThe operation was canceled.\n".to_string())
+                }
+                Ask::Annotations { repo, job } => {
+                    seen.borrow_mut().push(format!("annotations {repo} {job}"));
+                    annotations.map(str::to_string).map_err(str::to_string)
+                }
+                Ask::Rerun { id, .. } => {
+                    seen.borrow_mut().push(format!("rerun {id}"));
+                    Ok(String::new())
+                }
+            }
+        };
+        (Box::new(f), log)
+    }
+
+    const SHORT: &str =
+        "The job was not acquired by Runner of type hosted even after multiple attempts";
+
+    #[test]
+    fn a_run_red_only_for_want_of_a_runner_is_rerun_once_and_plans_no_fix_job() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let annotations = Ok(crate::delivery::runner_shortage::PR543_ANNOTATIONS);
+        let (gh, log) = gh_unplaced(annotations, false);
+        let lines = tend_pipeline_with(&s, "proj", NOW, "daemon", &*gh);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!(
+                "pipeline proj: red at 8f377827f6c6 on origin/main (CodeQL failed), but only because GitHub found no runner for Analyze (swift) (\"{SHORT}\"); the failed jobs were rerun and are judged again when they finish"
+            )
+        );
+        assert!(
+            log.borrow()
+                .contains(&format!("annotations o/r {SWIFT_JOB}")),
+            "{:?}",
+            log.borrow()
+        );
+        assert!(log.borrow().contains(&"rerun 21".to_string()));
+        // No verdict, no job, no finding: the rerun decides.
+        assert!(jobs(&s).is_empty());
+        assert!(posts(&s).is_empty());
+        assert!(events(&s, "pipeline.failed").is_empty());
+        let rerun = events(&s, "pipeline.rerun");
+        assert_eq!(rerun.len(), 1);
+        assert_eq!(rerun[0]["rerun"], json!([21]));
+        assert_eq!(rerun[0]["reason"], SHORT);
+        assert_eq!(rerun[0]["unplaced"], json!(["Analyze (swift)"]));
+        assert_eq!(load_watch(&s, "proj").reruns.get(SHA).unwrap(), NOW);
+
+        // The rerun found no runner either: red, told once, and still no
+        // fix job - there is no code to fix - nor a second rerun.
+        let later = "2026-10-31T10:30:00Z";
+        let (gh, log) = gh_unplaced(annotations, false);
+        let lines = tend_pipeline_with(&s, "proj", later, "daemon", &*gh);
+        assert!(
+            lines[0]
+                .starts_with("pipeline proj: red at 8f377827f6c6 on origin/main: CodeQL failed ("),
+            "{lines:?}"
+        );
+        assert!(
+            !log.borrow().iter().any(|l| l.starts_with("rerun")),
+            "{:?}",
+            log.borrow()
+        );
+        assert!(jobs(&s).is_empty(), "{:?}", jobs(&s));
+        let failed = events(&s, "pipeline.failed");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["unplaced"], json!(["Analyze (swift)"]));
+        assert!(failed[0].get("job").is_none(), "{failed:?}");
+        let body = posts(&s)[0].str("body");
+        assert!(
+            body.contains(&format!(
+                "CodeQL, GitHub found no runner for Analyze (swift): \"{SHORT}\""
+            )),
+            "{body}"
+        );
+        assert!(
+            body.contains("No fix job is planned: no step of CodeQL ran, because GitHub found no runner for Analyze (swift), so there is no code to fix."),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                "hive reran the failed jobs at {NOW}; GitHub found no runner for the rerun either."
+            )),
+            "{body}"
+        );
+        assert!(load_watch(&s, "proj").reruns.is_empty());
+        assert!(judged_sha(&s.conn().unwrap(), "proj", SHA));
+    }
+
+    #[test]
+    fn a_rerun_that_gets_a_runner_and_passes_is_green() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let (gh, _) = gh_unplaced(
+            Ok(crate::delivery::runner_shortage::PR543_ANNOTATIONS),
+            false,
+        );
+        tend_pipeline_with(&s, "proj", NOW, "daemon", &*gh);
+        let (gh, _) = self::gh(vec![
+            run("CodeQL", "dynamic", "completed", "success", 21),
+            run("Windows check", "push", "completed", "success", 22),
+        ]);
+        let lines = tend_pipeline_with(&s, "proj", "2026-10-31T10:30:00Z", "daemon", &*gh);
+        assert!(
+            lines[0].ends_with(&format!(
+                "the failed jobs passed when rerun at {NOW}; nothing to fix"
+            )),
+            "{lines:?}"
+        );
+        assert!(jobs(&s).is_empty());
+        assert!(posts(&s).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_job_beside_a_failed_step_or_unread_annotations_is_the_codes() {
+        // A job failed a step: the run is the code's even though another
+        // job found no runner, and the annotations are not even asked.
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let (gh, log) = gh_unplaced(
+            Ok(crate::delivery::runner_shortage::PR543_ANNOTATIONS),
+            true,
+        );
+        tend_pipeline_with(&s, "proj", NOW, "daemon", &*gh);
+        assert!(
+            !log.borrow()
+                .iter()
+                .any(|l| l.starts_with("annotations") || l.starts_with("rerun")),
+            "{:?}",
+            log.borrow()
+        );
+        assert_eq!(jobs(&s).len(), 1);
+        assert!(events(&s, "pipeline.rerun").is_empty());
+
+        // The annotations cannot be read, or say something else: the fix
+        // job is planned as before.
+        for annotations in [
+            Err("gh api exited 1: HTTP 403"),
+            Ok("[{\"message\": \"Process completed with exit code 1.\"}]"),
+        ] {
+            let s = setup();
+            pushed(&s, "2026-10-31T09:50:00Z", SHA);
+            let (gh, log) = gh_unplaced(annotations, false);
+            tend_pipeline_with(&s, "proj", NOW, "daemon", &*gh);
+            assert!(
+                log.borrow()
+                    .contains(&format!("annotations o/r {SWIFT_JOB}"))
+            );
+            assert!(
+                !log.borrow().iter().any(|l| l.starts_with("rerun")),
+                "{:?}",
+                log.borrow()
+            );
+            assert_eq!(jobs(&s).len(), 1, "{annotations:?}");
+            assert!(events(&s, "pipeline.failed")[0].get("unplaced").is_none());
+        }
+    }
+
+    #[test]
+    fn stepless_failed_jobs_names_the_jobs_that_ran_no_failed_step() {
+        let jobs = json!({"jobs": [
+            {"databaseId": 1, "name": "ok", "conclusion": "success", "steps": [{"name": "a", "conclusion": "success"}]},
+            {"databaseId": 2, "name": "swift", "conclusion": "cancelled", "steps": []},
+            {"name": "by url", "conclusion": "cancelled", "url": "https://github.com/o/r/actions/runs/9/job/3"},
+        ]})
+        .to_string();
+        assert_eq!(
+            stepless_failed_jobs(&jobs),
+            Some(vec![("swift".to_string(), 2), ("by url".to_string(), 3)])
+        );
+        let stepped = json!({"jobs": [
+            {"databaseId": 2, "name": "swift", "conclusion": "cancelled", "steps": []},
+            {"databaseId": 4, "name": "test", "conclusion": "failure", "steps": [{"name": "t", "conclusion": "failure"}]},
+        ]})
+        .to_string();
+        assert_eq!(stepless_failed_jobs(&stepped), None);
+        let no_id = json!({"jobs": [{"name": "x", "conclusion": "cancelled"}]}).to_string();
+        assert_eq!(stepless_failed_jobs(&no_id), None);
+        assert_eq!(stepless_failed_jobs("not json"), None);
     }
 
     fn events(s: &hive_store::Store, action: &str) -> Vec<Value> {
@@ -2879,6 +3290,7 @@ mod tests {
                 Ask::Jobs { id, .. } => format!("jobs {id} as {who}"),
                 Ask::Log { id, .. } => format!("log {id} as {who}"),
                 Ask::Rerun { id, .. } => format!("rerun {id} as {who}"),
+                Ask::Annotations { job, .. } => format!("annotations {job} as {who}"),
             });
             if !sees.contains(&user.unwrap_or("")) {
                 return Err(NOT_FOUND.to_string());

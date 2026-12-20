@@ -79,7 +79,7 @@ mod experiments;
 mod landed;
 mod merge_check;
 pub(crate) mod old_copy;
-mod runner_shortage;
+pub(crate) mod runner_shortage;
 mod stale;
 
 pub(crate) use landed::lands_nothing_on_upstream;
