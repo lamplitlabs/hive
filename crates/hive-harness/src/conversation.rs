@@ -7656,7 +7656,7 @@ pub fn brief_text_with(
             "This session is not attached to a project yet. Decide what the request is about and act:\n",
         );
         if projects.is_empty() {
-            b.push_str("- No projects are registered; help from here, or tell the owner to run `hive add project`.\n");
+            b.push_str("- No projects are registered; help from here, or tell the owner to run `hive init PATH`.\n");
         } else {
             b.push_str("- The projects Hive manages (slug: name, checkout):\n");
             for p in projects {
