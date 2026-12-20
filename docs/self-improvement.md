@@ -849,6 +849,24 @@ Changing one of them in `app/project/page.tsx` read 3 on the base and 2 on
 the variant. On the whole tree it read 29 (raw) at `c9844ba4`, with
 `--scale 30` for an unscoped run.
 
+`behaviour-dead-commands` (RSI sitting 61, metric, weight 2, lower is
+better, diff-scoped) counts the commands the product tells people to run
+that the program does not have. It reads the changed `docs/**/*.md`,
+`README.md`, `crates/*/src/**/*.rs` and `web/hub/src/**/*.ts(x)` files, or
+all of them when there is no diff scope or when `docs/commands.md` itself
+changed. In each file it counts the backticked `hive <command> ...` mentions
+whose command, action or flag `docs/commands.md` does not list; that page is
+generated from `hive help`, so it is what the binary answers. Code comments,
+the global flags and the aliases do not count. The fixture prints one plus
+the count. For months four lead briefs sent their readers to `hive job list
+--status failed`, which answers "unknown action 'list'"; no fixture read
+that. Sitting 61 gave `hive jobs` a `--status` flag and pointed the briefs at
+it, which took the whole tree from 7 to 3 (raw). The two left are the
+"add project" command in the harness's no-project brief line
+(`conversation.rs`, the program has `hive init`) and the "env status" action
+in the recipe's verify-adopted post (`recipe.rs`, the program has `hive env
+show`).
+
 ## Card check
 
 The card's own hypothesis, measured. A card whose `Signal:` line reads
