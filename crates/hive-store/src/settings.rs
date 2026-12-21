@@ -632,6 +632,15 @@ pub fn secret_shaped(value: &str) -> bool {
     static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^[a-z][a-z0-9]{0,19}(?:(?:_|::)[a-z0-9]{1,20}){3,}$").unwrap()
     });
+    // A kebab-case name - a blog post's file
+    // (`enterprise-ai-azure-openai-multi-region-failover-apim.md`), a test
+    // file, a slug - is the same vocabulary with `-` between its words, and
+    // may end in a file extension. Blog's cards named such a file in their
+    // check and the landing refused every job of them as "cannot be run as
+    // written".
+    static KEBAB: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[a-z][a-z0-9]{0,19}(?:-[a-z0-9]{1,20}){3,}(?:\.[a-z0-9]{1,10})*$").unwrap()
+    });
     if !LONG.is_match(value) {
         return false;
     }
@@ -639,6 +648,7 @@ pub fn secret_shaped(value: &str) -> bool {
         PATH_OR_URL.is_match(word)
             || STORE_ID.is_match(word)
             || IDENTIFIER.is_match(word)
+            || KEBAB.is_match(word)
             || (SEGMENTS.is_match(word)
                 && (word.matches('/').count() >= 2 || word.contains(['-', '_', '.'])))
     };
@@ -1853,6 +1863,32 @@ mod tests {
             "sk_live_51habcdefghijklmnopqrstuvwxyz0123456789",
             "an_idle_sleep_under_a_hold_AbCdEfGhIjKlMnOpQrSt",
             "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGh",
+        ] {
+            assert!(secret_shaped(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn secret_shape_spares_kebab_case_names() {
+        // Blog cards named a post's file in their check
+        // (`grep -c 'enterprise-ai-azure-openai-multi-region-failover-apim.md'
+        // tools/test.sh`); the landing refused it as "the card's check cannot
+        // be run as written" and seven jobs of blog failed on it in a week.
+        for text in [
+            "check:grep -c 'enterprise-ai-azure-openai-multi-region-failover-apim.md' tools/test.sh",
+            "! grep -q 'grpc-server-streaming-vs-rest-long-polling-latency-dotnet.md' tools/test.sh",
+            "the post dotnet-cache-latency-memory-vs-redis-hybridcache is listed",
+            "`a-project-conversation-reports-its-branch-and-attach-validates.test.ts`",
+        ] {
+            assert!(!secret_shaped(text), "{text}");
+        }
+        // Tokens stay tokens: mixed case, a long opaque segment, or a
+        // known key prefix.
+        for text in [
+            "enterprise-ai-azure-AbCdEfGhIjKlMnOpQrStUvWxYz0123.md",
+            "abcd-efgh-ijkl-abcdefghijklmnopqrstuvwxyz0123456789",
+            "ghp_abcdefghijklmnop",
+            "sk-proj-abcdefghij-klmnopqrst-uvwxyzabcd-efghijklmn",
         ] {
             assert!(secret_shaped(text), "{text}");
         }
