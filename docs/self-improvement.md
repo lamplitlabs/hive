@@ -861,11 +861,13 @@ the global flags and the aliases do not count. The fixture prints one plus
 the count. For months four lead briefs sent their readers to `hive job list
 --status failed`, which answers "unknown action 'list'"; no fixture read
 that. Sitting 61 gave `hive jobs` a `--status` flag and pointed the briefs at
-it, which took the whole tree from 7 to 3 (raw). The two left are the
-"add project" command in the harness's no-project brief line
-(`conversation.rs`, the program has `hive init`) and the "env status" action
-in the recipe's verify-adopted post (`recipe.rs`, the program has `hive env
-show`).
+it, which took the whole tree from 7 to 3 (raw). `4cd7d706` then fixed the
+two left: the harness's no-project brief line (`conversation.rs`) named an
+"add project" command and now names `hive init PATH`, and the recipe's
+verify-adopted post (`recipe.rs`) named an "env status" action and now names
+`hive env check`. The whole tree has read 1 (no dead mention) since
+`653a2837`, so the fixture now guards against new dead mentions: a card that
+adds one to a file it changes reads 2 against the base's 1.
 
 ## Card check
 
