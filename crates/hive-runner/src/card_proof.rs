@@ -31,8 +31,8 @@ pub(crate) fn card_unproven(
     if check.is_empty() {
         return None;
     }
-    if hive_store::secret_shaped(&check) || check.contains(['\n', '\0']) || base.is_empty() {
-        return Some("the card's check cannot be run as written".into());
+    if let Some(why) = unrunnable(&check, base) {
+        return Some(why);
     }
     let (rc, out) = verify(&check);
     let base_cmd = format!(
@@ -56,6 +56,26 @@ pub(crate) fn card_unproven(
         Proof::CountNotDown(b, n) => Some(format!(
             "the card's check counted {b} on the default branch and {n} with the change (`{check}`); the count must fall"
         )),
+    }
+}
+
+/// Why the card's check cannot be run as written, naming the part a worker
+/// retrying the card has to rewrite; None when it can run. A secret-shaped
+/// check is never echoed back, so the reason does not repeat the secret.
+fn unrunnable(check: &str, base: &str) -> Option<String> {
+    if hive_store::secret_shaped(check) {
+        Some("the card's check cannot be run as written: it looks like a secret (a token, key or password), so it is not run; name a test or a command without the credential".into())
+    } else if check.contains(['\n', '\0']) {
+        Some(format!(
+            "the card's check cannot be run as written: it holds a newline or NUL character; write it as one command on one line (`{}`)",
+            check.replace(['\n', '\0'], " ")
+        ))
+    } else if base.is_empty() {
+        Some(format!(
+            "the card's check cannot be run as written: the run has no base commit to run it on for the default branch (`{check}`)"
+        ))
+    } else {
+        None
     }
 }
 
@@ -133,6 +153,20 @@ mod tests {
         assert_eq!(side(Some(0), none), "ran no test");
         assert_eq!(side(Some(2), "x"), "failed (exit 2)");
         assert_eq!(side(Some(0), "4"), "counted 4");
+    }
+
+    #[test]
+    fn a_refused_check_names_the_part_to_rewrite() {
+        let token = "ghp_".to_string() + &"a1B2".repeat(9);
+        let why = unrunnable(&format!("curl -H 'Authorization: {token}' x"), "abc").unwrap();
+        assert!(why.contains("looks like a secret"), "{why}");
+        assert!(!why.contains(&token), "{why}");
+        let why = unrunnable("cargo test\nrm -rf x", "abc").unwrap();
+        assert!(why.contains("newline or NUL"), "{why}");
+        assert!(why.contains("`cargo test rm -rf x`"), "{why}");
+        let why = unrunnable("cargo test -p a", "").unwrap();
+        assert!(why.contains("no base commit"), "{why}");
+        assert_eq!(unrunnable("cargo test -p a parses", "abc"), None);
     }
 
     #[test]
