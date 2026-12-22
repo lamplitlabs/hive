@@ -2562,6 +2562,8 @@ export interface ConversationLive {
 }
 
 export interface Conversation {
+  // A Work session that opens on its generated app instead of the transcript.
+  reusable_agent?: boolean;
   id: string;
   title: string;
   project: string;
@@ -2985,6 +2987,7 @@ export interface ChatShowResponse {
 }
 
 export interface ChatCreateInput {
+  reusable_agent?: boolean;
   text: string;
   // Session and task ids whose summaries go in front of the first message.
   references?: string[];

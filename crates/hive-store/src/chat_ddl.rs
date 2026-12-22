@@ -34,6 +34,7 @@ pub const CHAT_DDL: &[&str] = &[
   mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files
   folder TEXT NOT NULL DEFAULT '',     -- work: the folder the owner picked; '' = a folder of the session's own
   work_project TEXT NOT NULL DEFAULT '', -- work: the Work project (work_projects.id) the session belongs to; '' = none
+  reusable_job TEXT NOT NULL DEFAULT '', -- original job of a reusable Work agent; '' = ordinary session
   task_id TEXT NOT NULL DEFAULT ''     -- the task that is this session's work (tasks.origin = session:<id>); '' = none
 );"####,
     r####"CREATE TABLE IF NOT EXISTS conversation_messages (
@@ -107,6 +108,11 @@ pub const CHAT_COLUMNS: &[Column] = &[
     Column {
         table: r####"conversations"####,
         name: r####"work_project"####,
+        ddl: r####"TEXT NOT NULL DEFAULT ''"####,
+    },
+    Column {
+        table: r####"conversations"####,
+        name: r####"reusable_job"####,
         ddl: r####"TEXT NOT NULL DEFAULT ''"####,
     },
     Column {

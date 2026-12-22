@@ -25,6 +25,7 @@ pub(crate) type Chats = Arc<Mutex<Option<Arc<Manager>>>>;
 
 /// The most bytes one artifact may be served at.
 pub(crate) const ARTIFACT_LIMIT: u64 = 20 * 1024 * 1024;
+const AGENT_APP: &str = "app.html";
 /// How many conversations a list returns.
 const LIST_LIMIT: i64 = 200;
 /// How many closed or archived conversations one "Show older" page holds.
@@ -563,8 +564,16 @@ impl Handler {
         if !ok {
             return;
         }
+        let reusable_agent = match payload.get("reusable_agent") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => {
+                invalid_bool(w, "reusable_agent");
+                return;
+            }
+        };
         let split_from = split_from.trim().to_string();
-        if !split_from.is_empty() {
+        if !split_from.is_empty() && !reusable_agent {
             self.chat_split(w, r, chats, &payload, &split_from, &title, &project, &text);
             return;
         }
@@ -660,7 +669,7 @@ impl Handler {
         if !ok {
             return;
         }
-        let Some(auto) = payload_bool(w, &payload, "auto_approve", true) else {
+        let Some(auto) = payload_bool(w, &payload, "auto_approve", !reusable_agent) else {
             return;
         };
         let Some(lockdown) = payload_bool(w, &payload, "lockdown", false) else {
@@ -670,6 +679,17 @@ impl Handler {
         if !ok {
             return;
         }
+        if reusable_agent && (!work || !parent.is_empty() || !split_from.is_empty()) {
+            write_error(
+                w,
+                400,
+                "Only a new top-level Work session can be a reusable agent".into(),
+                "A code session, sub-session or split cannot start a reusable agent.".into(),
+                "Send mode work without parent or split_from, or omit reusable_agent.".into(),
+            );
+            return;
+        }
+        let reusable_job = reusable_agent.then_some(text.as_str());
         let Some(refs) = crate::references::parse(w, &payload) else {
             return;
         };
@@ -684,7 +704,7 @@ impl Handler {
         let created = if !parent.is_empty() {
             chats.create_child(&parent, &title, &text)
         } else if work {
-            chats.create_work_in(
+            chats.create_work_session(
                 &work_project,
                 &title,
                 &folder,
@@ -694,6 +714,7 @@ impl Handler {
                 lockdown,
                 &text,
                 hive_store::HUMAN_AGENT,
+                reusable_job,
             )
         } else {
             chats.create_with_lockdown(
@@ -847,7 +868,10 @@ impl Handler {
         {
             eprintln!("session {id}: the report page could not be built: {e:#}");
         }
-        let artifacts = chats.artifacts(id);
+        let artifacts = hive_harness::artifacts::list_with_precise_modified(
+            &chats.artifacts_dir(id),
+            row.is_reusable_agent().then_some(AGENT_APP),
+        );
         let changes = chats.changes(&row);
         // The family: the conversation this one is a sub-conversation of,
         // and its own sub-conversations (every one, put-away ones too,
@@ -889,18 +913,12 @@ impl Handler {
                 )
             })
             .collect();
-        let mut conversation = serde_json::to_value(&row).unwrap_or(Value::Null);
-        if let Value::Object(map) = &mut conversation {
-            map.insert(
-                "waiting_to_land".to_string(),
-                Value::Bool(waiting.contains(&row.id)),
-            );
-            map.insert(
-                "reviewing".to_string(),
-                Value::Bool(reviewing.contains(&row.id)),
-            );
-            map.insert("pr".to_string(), prs.of(&row));
-        }
+        let conversation = conversation_fields(
+            &row,
+            waiting.contains(&row.id),
+            reviewing.contains(&row.id),
+            prs.of(&row),
+        );
         write_json(
             w,
             200,
@@ -1414,7 +1432,9 @@ impl Handler {
             );
             return;
         };
-        serve_artifact_file(w, r, name, &path);
+        let agent_app =
+            kind == "artifacts" && row.is_reusable_agent() && name.eq_ignore_ascii_case(AGENT_APP);
+        serve_artifact_file(w, r, name, &path, agent_app);
     }
 
     /// One image of one message: `GET /api/v1/chat/{id}/image/{n}/{i}` is
@@ -1559,10 +1579,25 @@ fn conversation_json(
     pr: Value,
     via_front: bool,
 ) -> Value {
-    let live = chats.live(row);
+    let mut v = conversation_fields(row, waiting_to_land, reviewing, pr);
+    if let Value::Object(map) = &mut v {
+        map.insert("live".to_string(), live_json(&chats.live(row), via_front));
+    }
+    v
+}
+
+fn conversation_fields(
+    row: &Conversation,
+    waiting_to_land: bool,
+    reviewing: bool,
+    pr: Value,
+) -> Value {
     let mut v = serde_json::to_value(row).unwrap_or(Value::Null);
     if let Value::Object(map) = &mut v {
-        map.insert("live".to_string(), live_json(&live, via_front));
+        map.insert(
+            "reusable_agent".to_string(),
+            Value::Bool(row.is_reusable_agent()),
+        );
         map.insert("waiting_to_land".to_string(), Value::Bool(waiting_to_land));
         map.insert("reviewing".to_string(), Value::Bool(reviewing));
         map.insert("pr".to_string(), pr);
@@ -1814,6 +1849,7 @@ pub(crate) fn serve_artifact_file(
     r: &Request,
     name: &str,
     path: &std::path::Path,
+    agent_app: bool,
 ) {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if size > ARTIFACT_LIMIT {
@@ -1860,7 +1896,11 @@ pub(crate) fn serve_artifact_file(
         header::X_FRAME_OPTIONS,
         HeaderValue::from_static("SAMEORIGIN"),
     );
-    let csp = if mime.starts_with("text/html") || mime.contains("svg") {
+    let csp = if agent_app {
+        // All data lives in the page. A script may update its view but has
+        // no hub origin, external resources, network requests or forms.
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+    } else if mime.starts_with("text/html") || mime.contains("svg") {
         "sandbox allow-scripts"
     } else {
         "default-src 'none'; style-src 'unsafe-inline'"
@@ -3106,6 +3146,104 @@ mod tests {
         );
         let (_, again, _) = fresh.open_chats().expect("manager");
         assert!(again.is_empty(), "the manager is built once");
+    }
+
+    #[test]
+    fn reusable_agent_requires_new_top_level_work() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (h, _script) = fake_handler(&ts, json!([{"content":"ok"}]));
+        for payload in [
+            json!({"text":"job", "reusable_agent":true}),
+            json!({"text":"job", "mode":"work", "parent":"other", "reusable_agent":true}),
+            json!({"text":"job", "mode":"work", "split_from":"other", "reusable_agent":true}),
+            json!({"text":"job", "mode":"work", "reusable_agent":"yes"}),
+        ] {
+            let (code, _, raw) = call(&h, "POST", "/api/v1/chat", payload);
+            assert_eq!(code, 400, "{raw}");
+            assert!(raw.contains("reusable_agent"), "{raw}");
+        }
+        assert!(ts.chat_list(true, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reusable_agent_is_listed_and_only_its_app_gets_the_isolated_policy() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        let (h, _script) = fake_handler(&ts, json!([{"content":"ok"}]));
+        let (code, body, raw) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"mode":"work", "text":"Organize my work", "reusable_agent":true}),
+        );
+        assert_eq!(code, 201, "{raw}");
+        let id = body["conversation"]["id"].as_str().unwrap();
+        let shown = wait_status(&h, id, &["idle"]);
+        let (_, list, _) = call(&h, "GET", "/api/v1/chat?mode=work", Value::Null);
+        for row in [
+            &body["conversation"],
+            &shown["conversation"],
+            &list["conversations"][0],
+        ] {
+            assert_eq!(row["id"], id);
+            assert_eq!(row["reusable_agent"], true);
+            assert_eq!(row["auto_approve"], false);
+            assert!(row.get("reusable_job").is_none());
+        }
+        let dir = h.chats().unwrap().artifacts_dir(id);
+        let app = dir.join("app.html");
+        std::fs::write(&app, "<h1>My work</h1>").unwrap();
+        std::fs::write(dir.join("old.html"), "<h1>Prior</h1>").unwrap();
+        let modified = |ms: u64| {
+            std::fs::File::open(&app)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_800_000_000_000 + ms))
+                .unwrap();
+            let (_, detail, _) = call(&h, "GET", &format!("/api/v1/chat/{id}"), Value::Null);
+            detail["artifacts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["name"] == "app.html")
+                .unwrap()["modified"]
+                .clone()
+        };
+        assert_ne!(modified(1), modified(2), "same-size updates must reload");
+        let srv = crate::test_helpers_http::server(h.clone());
+        let client = crate::test_helpers::client();
+        let policy = |id: &str, file: &str| {
+            let resp = client
+                .get(format!("{}/api/v1/chat/{id}/artifacts/{file}", srv.url))
+                .send()
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+        let app_policy = policy(id, "app.html");
+        assert_eq!(
+            app_policy,
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+        );
+        assert_eq!(policy(id, "old.html"), "sandbox allow-scripts");
+        let (_, plain, _) = call(
+            &h,
+            "POST",
+            "/api/v1/chat",
+            json!({"mode":"work", "text":"Hello"}),
+        );
+        let other = plain["conversation"]["id"].as_str().unwrap();
+        let shown = wait_status(&h, other, &["idle"]);
+        assert_eq!(shown["conversation"]["reusable_agent"], false);
+        std::fs::write(
+            h.chats().unwrap().artifacts_dir(other).join("app.html"),
+            "plain",
+        )
+        .unwrap();
+        assert_eq!(policy(other, "app.html"), "sandbox allow-scripts");
     }
 
     #[test]

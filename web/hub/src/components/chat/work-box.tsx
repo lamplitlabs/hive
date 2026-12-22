@@ -8,6 +8,7 @@
 import Link from "next/link";
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import {
+  AppWindowIcon,
   ArrowUpIcon,
   ChevronDownIcon,
   DatabaseIcon,
@@ -117,17 +118,28 @@ export function WorkBox({
   // another one is picked here.
   project?: WorkProject;
 }) {
-  const [text, setText] = useState("");
+  const [agent, setAgent] = useState(false);
+  // Never turn a one-off request into standing instructions on a mode switch.
+  const [taskText, setTaskText] = useState("");
+  const [job, setJob] = useState("");
+  const text = agent ? job : taskText;
+  const setText = agent ? setJob : setTaskText;
   // In a project the folder starts as the project's and a change holds for
   // this box only; on its own the box remembers the last folder picked.
   const [lastFolder, setLastFolder] = useWorkFolder();
   const [picked, setPicked] = useState<string | null>(null);
-  const folder = project ? (picked ?? project.folder) : lastFolder;
+  // Repeated imports belong to this agent, never a remembered folder.
+  const folder = agent ? "" : project ? (picked ?? project.folder) : lastFolder;
   const setFolder = project ? setPicked : setLastFolder;
   const [browsing, setBrowsing] = useState(false);
   const [model, setModel] = useState("");
   const [reasoning, setReasoning] = useState("");
-  const [auto, setAuto] = useState(true);
+  const [taskAuto, setTaskAuto] = useState(true);
+  // Ongoing imports may contain untrusted documents. Ask before risky steps
+  // unless the owner explicitly enables automatic approval for this agent.
+  const [agentAuto, setAgentAuto] = useState(false);
+  const auto = agent ? agentAuto : taskAuto;
+  const setAuto = agent ? setAgentAuto : setTaskAuto;
   const [lockdown, setLockdown] = useState(false);
   const [options, setOptions] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -149,6 +161,7 @@ export function WorkBox({
       const r = await writes.chatCreate({
         text: t,
         mode: "work",
+        ...(agent ? { reusable_agent: true } : {}),
         ...(folder ? { folder } : {}),
         ...(project ? { work_project: project.id } : {}),
         auto_approve: auto,
@@ -167,10 +180,24 @@ export function WorkBox({
     }
   };
 
-  const changed = [!!model, !!reasoning, !auto, lockdown].filter(Boolean).length;
+  const changed = [!!model, !!reasoning, auto === agent, lockdown].filter(Boolean).length;
 
   return (
     <div className="enter grid min-w-0 gap-3">
+      {!project && (
+        <div role="group" aria-label="Kind of work" className="flex w-fit rounded-xl bg-muted p-1">
+          {[false, true].map((repeat) => (
+            <Button
+              key={String(repeat)} type="button" size="sm" variant={agent === repeat ? "outline" : "ghost"}
+              aria-pressed={agent === repeat} disabled={busy}
+              onClick={() => { setAgent(repeat); setBrowsing(false); textarea.current?.focus(); }}
+            >
+              {repeat && <AppWindowIcon aria-hidden />}
+              {repeat ? "Reusable agent" : "One-time task"}
+            </Button>
+          ))}
+        </div>
+      )}
       <section
         className={cn(
           "relative min-w-0 rounded-2xl border bg-card shadow-card transition-[border-color,box-shadow] duration-150 ease-out-soft focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20 motion-reduce:transition-none",
@@ -187,7 +214,7 @@ export function WorkBox({
               void start();
             }
           }}
-          placeholder={project ? "What do you need done in " + project.name + "?" : WORK_PLACEHOLDER}
+          placeholder={agent ? "What do you want your agent to do? Describe the result you want in your own words." : project ? "What do you need done in " + project.name + "?" : WORK_PLACEHOLDER}
           className="min-h-32 resize-none rounded-2xl border-0 bg-transparent px-5 pt-4 pb-2 text-base shadow-none hover:border-0 focus-visible:ring-0 md:text-base dark:bg-transparent"
           autoFocus
           aria-label="What do you need done"
@@ -195,7 +222,7 @@ export function WorkBox({
         />
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 pb-3">
           {/* The folder, in the place Code keeps the project. */}
-          <span className="inline-flex min-w-0 max-w-full items-center">
+          {!agent && <span className="inline-flex min-w-0 max-w-full items-center">
             <Button
               type="button"
               variant="outline"
@@ -227,7 +254,7 @@ export function WorkBox({
                 <XIcon aria-hidden />
               </Button>
             ) : null}
-          </span>
+          </span>}
           {/* The tools the agent may use, with the way to Tools. */}
           <Button asChild variant="ghost" size="sm" className="min-w-0 max-w-full rounded-full font-normal text-muted-foreground hover:text-foreground">
             <Link href={hrefs.connections()} title={chip.title} data-testid="work-tools">
@@ -254,14 +281,14 @@ export function WorkBox({
           </Button>
           <div className="ml-auto flex items-center gap-1.5">
             <MicButton disabled={busy} onText={insertSpokenText} />
-            <Button type="button" className="rounded-full" data-testid="new-start" onClick={() => void start()} disabled={!canStart} title="Start (⌘↵)">
-              {busy ? <LoaderCircleIcon className="animate-spin" /> : <ArrowUpIcon />} Start
+            <Button type="button" className="rounded-full" data-testid="new-start" onClick={() => void start()} disabled={!canStart} title={agent ? "Create agent (⌘↵)" : "Start (⌘↵)"}>
+              {busy ? <LoaderCircleIcon className="animate-spin" /> : <ArrowUpIcon />} {agent ? "Create agent" : "Start"}
             </Button>
           </div>
         </div>
         {folder ? null : (
           <p className="px-5 pb-3 text-xs text-muted-foreground" data-testid="work-own-folder">
-            No folder picked: the session gets a folder of its own. Pick one to work on files you already have.
+            {agent ? "Hive builds an app around your goal. Drop files to update it, or use Chat to change how it works." : "No folder picked: the session gets a folder of its own. Pick one to work on files you already have."}
           </p>
         )}
         {browsing ? (
@@ -310,7 +337,7 @@ export function WorkBox({
         ) : null}
       </section>
       {/* grid would grow to the widest chip; flex-wrap keeps them on a phone's width. */}
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-1">
+      {!agent && <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-1">
         <span className="mr-0.5 text-xs text-muted-foreground">Try</span>
         {WORK_STARTERS.map((s) => {
           const Icon = STARTER_ICON[s.icon] ?? FileTextIcon;
@@ -332,7 +359,7 @@ export function WorkBox({
             </Button>
           );
         })}
-      </div>
+      </div>}
       {blocked ? (
         <p className="flex items-start gap-1.5 px-1 text-[13px] text-you-ink" role="status" data-testid="start-blocked">
           <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
