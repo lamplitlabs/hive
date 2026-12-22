@@ -34,6 +34,14 @@ import {
 
 const conv = (over = {}) => ({ status: "idle", live: null, pr: null, ...over });
 
+test("an assessment needs the owner without keeping an agent working", () => {
+  const c = conv({ status: "decision" });
+  assert.equal(sessionState(c), "asks");
+  assert.equal(atWork(c), false);
+  assert.equal(sessionState({ ...c, live: { status: "running" } }), "working");
+  assert.equal(sessionState({ ...c, live: { status: "closed" } }), sessionState(conv({ status: "closed" })));
+});
+
 test("a session's state: the live status wins, a waiting pull request asks", () => {
   assert.equal(sessionState(conv({ status: "running" })), "working");
   assert.equal(sessionState(conv({ status: "idle", live: { status: "running" } })), "working");

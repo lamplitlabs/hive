@@ -2211,7 +2211,7 @@ export interface HarnessStep {
 // `live` is what the hub holds in memory: the running turn's streamed text,
 // what the agent waits for, and messages queued behind the turn.
 export type ConversationStatus =
-  "idle" | "running" | "waiting" | "ended" | "closed" | "archived";
+  "idle" | "running" | "waiting" | "decision" | "ended" | "closed" | "archived";
 export type ConversationRole =
   "user" | "assistant" | "question" | "answer" | "approval" | "note";
 

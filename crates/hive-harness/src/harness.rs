@@ -871,6 +871,8 @@ pub struct Agent {
     /// Whether the `finish` tool is offered: the [`Ui`] has a conversation
     /// to close (the hub's), not just a keyboard.
     finish_tool: bool,
+    /// Top-level Code sessions can hand off recommendations without closing.
+    assessment: bool,
     /// Whether the `chat` tool is offered: the [`Ui`] can start
     /// sub-conversations (the hub's).
     chat_tool: bool,
@@ -976,6 +978,10 @@ pub trait Ui: Send {
     /// conversation closes once this turn's reply is in. False where there
     /// is nothing to close (a terminal chat), which the model is told.
     fn finish(&mut self, _summary: &str) -> bool {
+        false
+    }
+    /// Request a decision after the model delivers its recommendations.
+    fn assessment(&mut self, _summary: &str) -> bool {
         false
     }
     /// Why the conversation may not finish yet: sub-conversations it
@@ -1372,6 +1378,18 @@ pub fn finish_tool() -> Tool {
     }
 }
 
+fn finish_with_assessment() -> Tool {
+    let mut tool = finish_tool();
+    tool.description = "Use complete (default) to finish completed work, ordinary answers, report-only requests or when the owner asks to finish. For an assessment, review or plan with actionable next steps the owner has not approved, use assessment instead. Give numbered recommendations in your next reply and stop in Ready to decide. Do not implement them, file tasks or ask a live question. Both dispositions require all sub-sessions to have finished first.".into();
+    tool.parameters["properties"]["summary"]["description"] =
+        json!("one line: what was done, or what the owner needs to decide");
+    tool.parameters["properties"]["disposition"] = json!({
+        "type": "string", "enum": ["complete", "assessment"],
+        "description": "complete closes the session (default); assessment leaves it open for the owner's decision"
+    });
+    tool
+}
+
 pub fn chat_tool() -> Tool {
     Tool {
         name: CHAT_TOOL.into(),
@@ -1761,6 +1779,7 @@ pub fn new_shared(
         pictures_cap: 0,
         ui: None,
         finish_tool: false,
+        assessment: false,
         chat_tool: false,
         access_tool: false,
         together_tools: false,
@@ -2070,6 +2089,11 @@ impl Agent {
         self.finish_tool = on;
     }
 
+    /// Adds the assessment disposition to `finish` in top-level Code sessions.
+    pub(crate) fn offer_assessment(&mut self, on: bool) {
+        self.assessment = on;
+    }
+
     /// Offers the `chat` tool: the [`Ui`] starts and steers
     /// sub-conversations on it.
     pub fn offer_chat(&mut self, on: bool) {
@@ -2372,7 +2396,11 @@ impl Agent {
             out.push(question_tool(artifacts_root(&self.cfg.env).is_some()));
         }
         if self.offers_finish() {
-            out.push(finish_tool());
+            out.push(if self.assessment {
+                finish_with_assessment()
+            } else {
+                finish_tool()
+            });
         }
         if self.offers_chat() {
             out.push(chat_tool());
@@ -4171,6 +4199,11 @@ impl Agent {
                 "finish: arguments must be a JSON object with a string summary".to_string(),
             );
         }
+        let assessment = match args.get("disposition").map(Value::as_str) {
+            None | Some(Some("complete")) => false,
+            Some(Some("assessment")) if self.assessment => true,
+            _ => return self.tool_error("finish: unsupported disposition for this session".into()),
+        };
         let held = self
             .ui
             .as_ref()
@@ -4181,19 +4214,31 @@ impl Agent {
         self.result.steps += 1;
         self.emit(Step {
             kind: StepKind::Note,
-            content: format!("finish: {summary}"),
+            content: if assessment {
+                format!("assessment: {summary}")
+            } else {
+                format!("finish: {summary}")
+            },
             command: FINISH_TOOL.to_string(),
             ..Step::default()
         });
         let start = Instant::now();
-        let closed = self.ui.as_ref().is_some_and(|ui| {
-            ui.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .finish(&summary)
+        let accepted = self.ui.as_ref().is_some_and(|ui| {
+            let mut ui = ui.lock().unwrap_or_else(|e| e.into_inner());
+            if assessment {
+                ui.assessment(&summary)
+            } else {
+                ui.finish(&summary)
+            }
         });
-        let obs = if closed {
+        let obs = if accepted {
+            let output = if assessment {
+                "Give your numbered recommendations now, then stop. The session will stay open in Ready to decide after your reply. Do not implement recommendations or create tasks without approval."
+            } else {
+                "The session is marked finished; it closes after this turn. Give your closing reply now: what was done and where it landed. The owner can reopen it by writing again."
+            };
             Observation {
-                output: "The session is marked finished; it closes after this turn. Give your closing reply now: what was done and where it landed. The owner can reopen it by writing again.".to_string(),
+                output: output.to_string(),
                 duration: start.elapsed(),
                 ..Observation::default()
             }
