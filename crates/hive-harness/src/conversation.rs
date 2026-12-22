@@ -2732,7 +2732,10 @@ impl Runtime {
         let can_schedule = work_session && message.owner_request;
         // No project hooks, helper sessions, fleet runs or external wakes.
         // A fresh desk per turn forces new reads, even for a reused agent.
+        // A reusable agent maintains its own app.html, not a document in
+        // the machine-wide artifact library.
         let can_use_artifacts = work_session
+            && !row.is_reusable_agent()
             && row.created_by == hive_store::HUMAN_AGENT
             && !row.lockdown
             && (message.owner_request || message.scheduled_work);
@@ -2779,12 +2782,19 @@ impl Runtime {
             }
             None => (text, images),
         };
+        // Attach the job to the model's input, never to the transcript.
+        // Do it on every turn: older turns may already have been compacted.
+        let message = if row.is_reusable_agent() {
+            crate::work::reusable_turn(&row.reusable_job, &text)
+        } else {
+            text.clone()
+        };
         let message = if first {
             let row = self.store.chat_get(&self.id).ok().flatten().unwrap_or(row);
             let brief = self.brief(&row);
-            format!("{brief}\n\n{text}")
+            format!("{brief}\n\n{message}")
         } else {
-            text.clone()
+            message
         };
         let message = match restart_hint(&self.store, &self.id, &row_note) {
             Some(hint) => format!("{hint}\n\n{message}"),
@@ -4618,9 +4628,43 @@ impl Manager {
         text: &str,
         by: &str,
     ) -> Result<Row> {
+        self.create_work_session(
+            work_project,
+            title,
+            folder,
+            model,
+            reasoning,
+            auto_approve,
+            lockdown,
+            text,
+            by,
+            None,
+        )
+    }
+
+    /// Like [`Manager::create_work_in`], optionally keeping the owner's
+    /// original job for future turns. Unlike `text`, the job must not
+    /// include context Hive added for linked files or other sessions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_work_session(
+        &self,
+        work_project: &str,
+        title: &str,
+        folder: &str,
+        model: &str,
+        reasoning: &str,
+        auto_approve: bool,
+        lockdown: bool,
+        text: &str,
+        by: &str,
+        reusable_job: Option<&str>,
+    ) -> Result<Row> {
         let text = text.trim();
         if text.is_empty() {
             bail!("the first message is empty");
+        }
+        if reusable_job.is_some_and(|job| job.trim().is_empty()) {
+            bail!("a reusable agent needs a job");
         }
         let model = model_id(model)?;
         let reasoning = reasoning_effort(reasoning)?;
@@ -4667,6 +4711,7 @@ impl Manager {
             mode: "work".into(),
             folder,
             work_project: project.map(|p| p.id).unwrap_or_default(),
+            reusable_job: reusable_job.unwrap_or_default().to_string(),
             ..Row::default()
         })?;
         self.send(&row.id, text)?;
@@ -7675,12 +7720,15 @@ pub fn brief_text_with(
 }
 
 #[cfg(test)]
+mod reusable_agent_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use hive_store::Options;
     use std::io::Write;
 
-    fn store(home: &Path) -> Store {
+    pub(super) fn store(home: &Path) -> Store {
         hive_testutil::neutralize_runner_environment();
         Store::open(Options {
             home: home.display().to_string(),
@@ -7691,7 +7739,7 @@ mod tests {
         .expect("store")
     }
 
-    fn script(home: &Path, replies: serde_json::Value) -> PathBuf {
+    pub(super) fn script(home: &Path, replies: serde_json::Value) -> PathBuf {
         let path = home.join("script.json");
         std::fs::write(&path, json!({"replies": replies}).to_string()).expect("script");
         path
@@ -7750,7 +7798,7 @@ mod tests {
         row.status == live.status || m.running(&row.id).is_none()
     }
 
-    fn wait_idle(m: &Manager, id: &str) -> Row {
+    pub(super) fn wait_idle(m: &Manager, id: &str) -> Row {
         for _ in 0..400 {
             let row = m.row(id).expect("row");
             let live = m.live(&row);
@@ -7923,7 +7971,7 @@ mod tests {
     }
 
     /// The messages the model was sent in a session, as the harness kept them.
-    fn sent_to_model(home: &Path, session_id: &str) -> Vec<hive_provider::Message> {
+    pub(super) fn sent_to_model(home: &Path, session_id: &str) -> Vec<hive_provider::Message> {
         read_trajectory(&home.display().to_string(), session_id)
             .expect("the session's trajectory")
             .messages

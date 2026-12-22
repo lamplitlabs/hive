@@ -155,6 +155,7 @@ import { MicButton, useDictation } from "@/components/chat/mic";
 import { EffortPicker, ModelPicker, effortName } from "@/components/chat/pickers";
 import { NewSessionTip } from "@/components/chat/session-tip";
 import { WorkBox } from "@/components/chat/work-box";
+import { AgentApp, AgentSwitch } from "@/components/chat/agent-app";
 import { SPLIT_HINT, SplitButton, SplitDialog, SplitNote } from "@/components/chat/split-session";
 import { splitFromOf, splitToOf } from "@/lib/split";
 import { AskCarried } from "@/components/ask/ask-work";
@@ -286,7 +287,7 @@ import {
   REPORT_WORD,
   reportTip,
 } from "@/components/chat/job-evidence-state";
-import { num, plural, span } from "@/lib/format";
+import { num, plural, rel, span } from "@/lib/format";
 import { messageStatus, type MessageStatus } from "@/lib/message-status";
 import {
   queuedBesides,
@@ -2110,7 +2111,8 @@ function ConversationBody({
   const [showWork, setShowWork] = useWorkPanel();
   // A Work session left for weeks or months says so, and that it is still
   // open: the agent has everything said in it.
-  const pickUp = pickUpLine(c.last_at || c.created_at, useNow(60000));
+  const now = useNow(60000);
+  const pickUp = pickUpLine(c.last_at || c.created_at, now);
   const models = useApi<HarnessModelsResponse>("harness/models", {
     refresh: 60000,
   });
@@ -2124,6 +2126,13 @@ function ConversationBody({
   // A Work session has no branch and no project: Files stands where Changes
   // does, with what the agent made or changed in its folder.
   const workSession = modeOf(c) === "work";
+  const agent = workSession && c.reusable_agent;
+  const app = agent ? d.artifacts.find((a) => a.name === "app.html") : undefined;
+  const [preferApp, setPreferApp] = useState(true);
+  // Never cover a permission, question or other step the owner must answer.
+  const showApp = agent && preferApp && !waiting;
+  const lastMessage = d.messages.at(-1);
+  const updateFailed = live.status === "ended" || (lastMessage?.role === "note" && lastMessage.content.startsWith("The turn failed:"));
   // A Work session reads in plain words (work-steps.ts) unless this browser
   // asked for the technical details: no tool calls, no terminal.
   const [technical, setTechnical] = useWorkDetails();
@@ -2451,7 +2460,7 @@ function ConversationBody({
           stands, and two buttons - the work panel and a menu for the rest
           (rename, finish, restart, archive, and the branch and credits). */}
       <header
-        className="enter flex min-w-0 items-center gap-3"
+        className={cn("enter flex min-w-0 items-center gap-3", agent && "max-sm:flex-wrap max-sm:gap-2")}
         data-lockdown={sealed || undefined}
       >
         <Tooltip>
@@ -2534,12 +2543,17 @@ function ConversationBody({
                   aria-hidden
                 />
               )}
-              {mood.word}
+              {app && mood.tone === "ok" ? "Ready" : mood.word}
               {running ? <TurnClock since={live.turn_started_at} /> : null}
             </span>
             <span aria-hidden className={cn(workSession && "max-sm:hidden")}>·</span>
             {workSession ? <SessionProjectLink c={c} /> : null}
-            {workSession ? (
+            {agent ? (
+              <span className="truncate">
+                <span className={cn(app && "max-sm:sr-only")}>Reusable agent</span>
+                {app && <><span className="max-sm:hidden"> · </span>Updated {rel(app.modified, now)}</>}
+              </span>
+            ) : workSession ? (
               // A Work session is named by its mark and the folder it works in.
               <span
                 className="inline-flex min-w-0 items-center gap-1.5 overflow-hidden"
@@ -2593,7 +2607,9 @@ function ConversationBody({
         {/* A new session that starts with this conversation; any session can
             be split, also a finished or an archived one. On a phone it is
             the first line of the menu beside it. */}
-        <SplitButton onOpen={() => setSplitting(true)} disabled={!!busy} />
+        {agent ? (
+          !waiting && <AgentSwitch app={!!showApp} onChange={setPreferApp} />
+        ) : <SplitButton onOpen={() => setSplitting(true)} disabled={!!busy} />}
         <Button
           type="button"
           size="sm"
@@ -2647,7 +2663,7 @@ function ConversationBody({
               </>
             ) : null}
             <DropdownMenuItem
-              className="sm:hidden"
+              className={agent ? undefined : "sm:hidden"}
               onSelect={() => setSplitting(true)}
               title={SPLIT_HINT}
               data-testid="split-open-menu"
@@ -2754,7 +2770,7 @@ function ConversationBody({
           were; start a new conversation to carry on.
         </Notice>
       ) : null}
-      {workSession && !archived && !running && !waiting && pickUp ? (
+      {workSession && !showApp && !archived && !running && !waiting && pickUp ? (
         <p className="px-1 text-[13px] text-muted-foreground" data-testid="work-pick-up">
           {pickUp}
         </p>
@@ -2822,9 +2838,21 @@ function ConversationBody({
         </Notice>
       ) : null}
 
+      {showApp && !running && updateFailed && (
+        <Notice tone="warn">
+          The last update didn’t finish. <button type="button" className="font-medium underline" onClick={() => setPreferApp(false)}>See why in Chat</button>
+        </Notice>
+      )}
+      {agent && (
+        <div className={showApp ? "contents" : "hidden"}>
+          <AgentApp id={c.id} app={app} running={running} archived={archived}
+            stop={stop} onSent={apply} onChat={() => setPreferApp(false)} />
+        </div>
+      )}
       <div
         className={cn(
           "relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card shadow-card lg:flex-1",
+          showApp && "hidden",
           sealed && "border-lock",
         )}
       >
@@ -2930,7 +2958,7 @@ function ConversationBody({
       </div>
 
       {/* On a phone what still runs is docked with the box, in view over the transcript. */}
-      <div className={cn("grid min-w-0 shrink-0 gap-3 max-lg:gap-2", PHONE_DOCK)}>
+      <div className={cn("grid min-w-0 shrink-0 gap-3 max-lg:gap-2", PHONE_DOCK, showApp && "hidden")}>
       <StillRunning
         on={on}
         subs={on.subs.map((k) => ({

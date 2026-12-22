@@ -33,6 +33,68 @@ async function withMock(fn, extra = {}) {
   }
 }
 
+test("reusable Work sessions keep independent sandboxed artifacts with only the supplied test data", async () => {
+  await withMock(async (api) => {
+    const post = (path, body) => fetch(api + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const get = async (path) => (await fetch(api + path)).json();
+    const agents = async () => (await get("chat?mode=work")).conversations.filter((c) => c.reusable_agent);
+    const start = async (text) => {
+      const { conversation } = await (await post("chat", { mode: "work", text, reusable_agent: true })).json();
+      assert.equal(conversation.reusable_agent, true);
+      assert.equal(conversation.auto_approve, false);
+      const path = `chat/${conversation.id}`;
+      assert.deepEqual((await get(path + "/artifacts")).artifacts, []);
+      assert.equal((await fetch(api + path + "/artifacts/app.html")).status, 404);
+      return path;
+    };
+    const send = async (path, name, bytes, kept = name) => {
+      const r = await fetch(api + path + "/upload?name=" + encodeURIComponent(name), { method: "POST", body: bytes });
+      const { attachment } = await r.json();
+      assert.equal(attachment.name, kept);
+      assert.equal((await post(path + "/message", { attachments: [attachment.name] })).status, 200);
+      const detail = await get(path);
+      assert.equal(detail.conversation.reusable_agent, true);
+      assert.equal(detail.messages.at(-1).extra.attachments[0].name, kept);
+      const file = await fetch(api + path + "/attachments/" + encodeURIComponent(kept));
+      assert.equal(file.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'");
+      assert.equal(await file.text(), bytes);
+    };
+    const check = async (path, expected) => {
+      const { artifacts } = await get(path + "/artifacts");
+      assert.deepEqual(artifacts, (await get(path)).artifacts);
+      assert.deepEqual(artifacts.map((a) => a.name), ["app.html"]);
+      const page = await fetch(api + path + "/artifacts/app.html");
+      assert.equal(page.headers.get("content-security-policy"), "sandbox allow-scripts");
+      assert.equal(page.headers.get("x-frame-options"), "SAMEORIGIN");
+      assert.equal(page.headers.get("cache-control"), "no-store");
+      const html = await page.text();
+      assert.equal(Buffer.byteLength(html), artifacts[0].size);
+      assert.equal(html, `<!doctype html><meta charset="utf-8"><title>Test data</title><pre>Test data\n${expected}</pre>`);
+      return artifacts[0].modified;
+    };
+
+    assert.deepEqual(await agents(), []);
+    const a = await start("Sort <α> & β\nAscending");
+    const b = await start("Find duplicates");
+    assert.deepEqual((await agents()).map((c) => `chat/${c.id}`).sort(), [a, b].sort());
+    await send(a, "one.txt", "private A");
+    const firstA = await check(a, "Sort &lt;α&gt; &amp; β\nAscending\none.txt");
+    assert.equal((await post(b + "/message", { attachments: ["one.txt"] })).status, 400);
+    assert.equal((await fetch(api + b + "/attachments/one.txt")).status, 404);
+    await send(b, "one.txt", "private B");
+    const firstB = await check(b, "Find duplicates\none.txt");
+    await send(a, "<notes>&.txt", "private C");
+    const finalA = "Sort &lt;α&gt; &amp; β\nAscending\none.txt\n&lt;notes&gt;&amp;.txt";
+    const secondA = await check(a, finalA);
+    assert.notEqual(secondA, firstA);
+    assert.equal(await check(b, "Find duplicates\none.txt"), firstB);
+    await send(b, "one.txt", "private D", "one-2.txt");
+    assert.notEqual(await check(b, "Find duplicates\none.txt\none-2.txt"), firstB);
+    assert.equal(await check(a, finalA), secondA);
+    assert.equal(await (await fetch(api + a + "/attachments/one.txt")).text(), "private A");
+  });
+});
+
 test("POST chat starts a conversation the list and GET chat/<id> serve", async () => {
   await withMock(async (api) => {
     const empty = await fetch(api + "chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "  " }) });
