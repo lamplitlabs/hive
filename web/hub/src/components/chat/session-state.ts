@@ -66,7 +66,7 @@ export function prAsks(c: SessionLike, subs: SessionLike[] = []): boolean {
 // The state by the session's own turn, whatever it left running.
 function turnState(c: SessionLike, subs: SessionLike[] = []): SessionState {
   const status = c.live?.status || c.status;
-  if (status === "waiting") return "asks";
+  if (status === "waiting" || status === "decision") return "asks";
   if (status === "running") return "working";
   if (prAsks(c, subs)) return "asks";
   if (status === "closed" || status === "archived") return "done";
@@ -117,7 +117,7 @@ export function carried<T extends SessionLike>(c: SessionLike, subs: T[] = []): 
 export function carriesOn(c: SessionLike, subs: SessionLike[] = []): boolean {
   const status = c.live?.status || c.status;
   if (prAsks(c, subs)) return false;
-  if (status === "waiting" || status === "running") return false;
+  if (status === "waiting" || status === "decision" || status === "running") return false;
   if (status === "idle" && c.note === RESTART_NOTE) return false;
   const on = carried(c, subs);
   return on.commands.length + on.subs.length > 0;

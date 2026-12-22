@@ -669,6 +669,8 @@ pub struct Attached {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
     Idle,
+    /// An assessment awaits an owner message, not a live question.
+    Decision,
     Running,
     Waiting,
     Ended,
@@ -681,6 +683,7 @@ impl Status {
     fn word(self) -> &'static str {
         match self {
             Status::Idle => "idle",
+            Status::Decision => "decision",
             Status::Running => "running",
             Status::Waiting => "waiting",
             Status::Ended => "ended",
@@ -784,6 +787,8 @@ struct LiveState {
     /// A finish asked for during the turn (the agent's tool, the owner's
     /// close): the turn ends closed.
     finish: Option<Finished>,
+    /// A requested handoff is provisional until the turn delivers its reply.
+    assessment: Option<String>,
     cancel: Option<CancelToken>,
     auto: bool,
     /// Lockdown (sandbox) mode as the hub shows it; the session itself
@@ -844,6 +849,7 @@ impl Shared {
                 steered: Vec::new(),
                 unsent: Vec::new(),
                 finish: None,
+                assessment: None,
                 cancel: None,
                 auto,
                 lockdown,
@@ -877,11 +883,12 @@ impl Shared {
         let st = self.lock();
         // A worker holding a message that has not reached the agent yet
         // counts as running: the owner just sent it.
-        let status = if st.worker && matches!(st.status, Status::Idle | Status::Closed) {
-            Status::Running
-        } else {
-            st.status
-        };
+        let status =
+            if st.worker && matches!(st.status, Status::Idle | Status::Decision | Status::Closed) {
+                Status::Running
+            } else {
+                st.status
+            };
         Live {
             status: status.word().to_string(),
             note: st.note.clone(),
@@ -1309,6 +1316,15 @@ impl Ui for WebUi {
             st.finish = Some(Finished::Agent(summary.to_string()));
         }
         self.shared.bump(&mut st);
+        true
+    }
+
+    fn assessment(&mut self, summary: &str) -> bool {
+        let mut st = self.shared.lock();
+        if st.finish.as_ref().is_some_and(Finished::stops_turns) {
+            return false;
+        }
+        st.assessment = Some(one_line(summary));
         true
     }
 
@@ -1905,7 +1921,14 @@ impl Runtime {
         manager: Weak<ManagerInner>,
     ) -> Arc<Self> {
         let shared = Arc::new(Shared::new(row.auto_approve, row.lockdown));
-        shared.lock().session_id = row.session_id.clone();
+        {
+            let mut st = shared.lock();
+            st.session_id = row.session_id.clone();
+            if row.status == "decision" {
+                st.status = Status::Decision;
+                st.note = row.note.clone();
+            }
+        }
         Arc::new(Self {
             id: row.id.clone(),
             home: home.to_string(),
@@ -1934,9 +1957,15 @@ impl Runtime {
     /// once, on the hub's log at once and in the status note at the end of
     /// the turn ([`SAVE_FAILED_LINE`]); later failures stay quiet.
     fn add_message(&self, role: &str, content: &str, extra: &Value) {
+        self.save_message(role, content, extra);
+    }
+
+    fn save_message(&self, role: &str, content: &str, extra: &Value) -> bool {
         if let Err(e) = self.store.chat_add_message(&self.id, role, content, extra) {
             self.save_failed(role, &e);
+            return false;
         }
+        true
     }
 
     fn save_failed(&self, role: &str, e: &anyhow::Error) {
@@ -2936,12 +2965,14 @@ impl Runtime {
         let extra = json!({"session": session_id, "steps": [turn_from, steps_to]});
         let mut ended = false;
         let mut status = Status::Idle;
+        let mut replied = false;
         let mut note = String::new();
         // What the conversation that started this one hears of the turn.
         let mut report: Option<(&str, String)> = None;
         match outcome {
             Ok(Turn::Reply(reply)) => {
-                self.add_message("assistant", &reply, &extra);
+                replied =
+                    self.save_message("assistant", &reply, &extra) && !reply.trim().is_empty();
                 if !cancel.is_cancelled() {
                     self.retitle(&text, &reply);
                     // Beside the turn, which ends now: what the exchange
@@ -3079,6 +3110,23 @@ impl Runtime {
             let mut st = self.shared.lock();
             st.cancel = None;
             st.stream.clear();
+            // Consume the request even on cancellation or failure. Never
+            // show a decision before the recommendations reach the owner,
+            // or instead of running the owner's next message.
+            if let Some(summary) = st.assessment.take()
+                && replied
+                && !cancel.is_cancelled()
+                && !st.closed
+                && !archived
+                && st.queued.is_empty()
+                && moved.is_none()
+            {
+                if matches!(st.finish, Some(Finished::Hive(_))) {
+                    st.finish = None;
+                }
+                status = Status::Decision;
+                note = summary;
+            }
             // A finish during the turn (the agent's tool, the owner's
             // close) ends it closed, unless the session itself ended.
             let finished = st.finish.take().filter(|_| !ended);
@@ -3598,6 +3646,7 @@ impl Runtime {
             // A top-level Work session never finishes: there is no tool to
             // close it with. Its sub-sessions finish their part as ever.
             a.offer_finish(!work_stays_open(&row));
+            a.offer_assessment(row.parent.is_empty() && !row.is_work());
             a.offer_chat(true);
             // A Work session reaches files through the folder its owner
             // picked for it, not through this.
@@ -4162,20 +4211,24 @@ impl Runtime {
     /// Hive finishes the conversation (its pull request merged). A turn
     /// in flight is never cut: it runs to its end and the conversation
     /// stands closed after it (recording it then); otherwise the runtime
-    /// stands closed at once and the caller records it. Says which.
-    fn finish_by_hive(&self, why: &str) -> bool {
+    /// stands closed at once and the caller records it. A pending owner
+    /// decision takes priority even if the row hasn't been updated yet.
+    fn finish_by_hive(&self, why: &str) -> Option<bool> {
         let mut st = self.shared.lock();
+        if st.status == Status::Decision || st.assessment.is_some() {
+            return None;
+        }
         if st.worker {
             if st.finish.is_none() {
                 st.finish = Some(Finished::Hive(why.to_string()));
             }
             self.shared.bump(&mut st);
-            false
+            Some(false)
         } else {
             st.status = Status::Closed;
             st.note = Finished::Hive(why.to_string()).note();
             self.shared.bump(&mut st);
-            true
+            Some(true)
         }
     }
 
@@ -5928,7 +5981,7 @@ impl Manager {
         if row.status == "archived" {
             bail!("conversation {id} is archived");
         }
-        if row.status == "closed" || work_stays_open(&row) {
+        if matches!(row.status.as_str(), "closed" | "decision") || work_stays_open(&row) {
             return Ok(false);
         }
         let at_work = self.children_at_work(id);
@@ -5947,7 +6000,10 @@ impl Manager {
             return Ok(false);
         }
         let record_now = match self.running(id) {
-            Some(rt) => rt.finish_by_hive(&why),
+            Some(rt) => match rt.finish_by_hive(&why) {
+                Some(record_now) => record_now,
+                None => return Ok(false),
+            },
             None => true,
         };
         if record_now {
@@ -7541,7 +7597,7 @@ pub fn brief_text_with(
             "You are working with the owner of Hive in a session from the hub (session {}). \
              Keep going until the request is done; use the question tool only for a decision that is the owner's. \
              Report progress in short plain words, and say what you did when you finish. \
-             When the request is complete (or the owner says it is), call the finish tool with a one-line summary, then give your closing reply: the session is marked finished, and the owner's next message reopens it.\n",
+             For ordinary answers, report-only requests, completed work or when the owner asks to finish, call the finish tool with a one-line summary, then give your closing reply: the session is marked finished, and the owner's next message reopens it.\n",
             row.id
         ));
     } else {
@@ -7631,6 +7687,13 @@ pub fn brief_text_with(
             }
         ));
         return b.trim_end().to_string();
+    }
+    if !row.is_work() {
+        b.push_str(
+            "When an assessment, review or plan leaves actionable next steps the owner has not approved, call finish with disposition `assessment` and a one-line summary instead of closing. \
+             Give numbered recommendations in your reply and stop in Ready to decide. Do not ask a live question, implement the recommendations or file tasks for them without approval. \
+             The owner can reply with the numbers to take on or mark the session done. If they want only a report or ask to finish, finish normally.\n",
+        );
     }
     if !row.project.is_empty() {
         let p = projects.iter().find(|p| p.slug == row.project);
@@ -11448,6 +11511,8 @@ done
         };
         let text = brief_text(&loose, &projects, art);
         assert!(text.contains("not attached to a project yet"));
+        assert!(text.contains("disposition `assessment`"));
+        assert!(text.contains("numbered recommendations"));
         assert!(text.contains("- demo: Demo, /srv/demo"));
         assert!(text.contains("hive session attach SLUG"));
         assert!(text.contains("file it with the task tool (action create, project SLUG"));
@@ -11511,6 +11576,7 @@ done
             ..Row::default()
         };
         let text = brief_text(&attached, &projects, art);
+        assert!(text.contains("Ready to decide"));
         assert!(text.contains("Workspace: /w/demo is your own git worktree of project demo (Demo) on branch hive/chat-chat-1, started from main"));
         assert!(text.contains("`hive land --project demo --branch hive/chat-chat-1` pushes the branch and opens a pull request against main for review"));
         assert!(text.contains(
@@ -11550,6 +11616,7 @@ done
         };
         let text = brief_text(&child, &projects, art);
         assert!(text.contains("You are working in sub-session chat-2 of session chat-1"));
+        assert!(!text.contains("disposition `assessment`"));
         // Which look to build is settled by the session that started it.
         assert!(!text.contains("show before you build"), "{text}");
         assert!(!text.contains("`pictures`"), "{text}");
@@ -13070,6 +13137,92 @@ done
             "and keeps the artifacts"
         );
         thread::sleep(Duration::from_millis(100));
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    #[test]
+    fn assessment_waits_for_the_owner_to_continue_or_finish_even_after_restart() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = script(
+            home.path(),
+            json!([
+                {"tool":"finish", "args":{"summary":"Choose a fix.", "disposition":"assessment"}},
+                {"content":"1. Fix the login form."},
+                {"tool":"finish", "args":{"summary":"Fixed.", "disposition":"complete"}},
+                {"content":"The login works again."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let home_s = home.path().display().to_string();
+        let m = Manager::new(&home_s, s.clone()).with_provider("fake", "fake-1");
+        let id = m.create("", "", true, "look at this", "owner").unwrap().id;
+        let row = wait_status(&m, &id, &["decision"]);
+        assert_eq!(row.note, "Choose a fix.");
+        assert!(m.live(&row).pending.is_none());
+        assert!(!m.finish_from(&id, "PR merged").unwrap());
+        let msgs = s.chat_messages(&id, 0).unwrap();
+        assert_eq!(msgs.len(), 2, "no closure note");
+        assert_eq!(msgs[1].content, "1. Fix the login form.");
+        m.send(&id, "do 1").unwrap();
+        let done = wait_status(&m, &id, &["closed"]);
+        assert_eq!(done.note, "Fixed.");
+        assert_eq!(row.session_id, done.session_id);
+
+        let id = m.create("", "", true, "another look", "owner").unwrap().id;
+        wait_status(&m, &id, &["decision"]);
+        m.close_all();
+        let next = Manager::new(&home_s, s.clone());
+        assert!(next.recover().is_empty());
+        assert_eq!(next.live(&next.row(&id).unwrap()).status, "decision");
+        assert!(!next.finish_from(&id, "PR merged").unwrap());
+        next.close(&id).unwrap();
+        let done = wait_status(&next, &id, &["closed"]);
+        assert_eq!(done.note, CLOSED_BY_OWNER_NOTE);
+        assert_eq!(done.turns, 1);
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    #[test]
+    fn assessment_only_takes_effect_after_an_uninterrupted_reply_without_a_queue() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        // Hold the model between the tool call and the final message.
+        let script = script(
+            home.path(),
+            json!([
+                {"tool":"finish", "args":{"summary":"Choose a fix.", "disposition":"assessment"}},
+                {"tool":"question", "args":{"question":"Red or blue?", "choices":["red", "blue"], "recommended":"red"}},
+                {"content":"1. Fix the login form."},
+                {"content":"Handled the follow-up."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let id = m.create("", "", true, "look at this", "owner").unwrap().id;
+        wait_status(&m, &id, &["waiting"]);
+        assert!(!m.finish_from(&id, "PR merged").unwrap());
+        m.send(&id, "one more thing").unwrap();
+        m.answer(&id, "red").unwrap();
+        assert_eq!(wait_idle(&m, &id).turns, 2);
+        assert_eq!(
+            s.chat_messages(&id, 0).unwrap().last().unwrap().content,
+            "Handled the follow-up."
+        );
+
+        let id = m.create("", "", true, "look at this", "owner").unwrap().id;
+        wait_status(&m, &id, &["waiting"]);
+        m.cancel(&id).unwrap();
+        assert_eq!(wait_idle(&m, &id).status, "idle");
+        let id = m.create("", "", true, "look at this", "owner").unwrap().id;
+        wait_status(&m, &id, &["waiting"]);
+        m.close(&id).unwrap();
+        assert_eq!(wait_status(&m, &id, &["closed"]).note, CLOSED_BY_OWNER_NOTE);
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
     }
 

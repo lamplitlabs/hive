@@ -6,7 +6,9 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const CHAT_STATUSES: &[&str] = &["idle", "running", "waiting", "ended", "closed", "archived"];
+pub const CHAT_STATUSES: &[&str] = &[
+    "idle", "running", "waiting", "decision", "ended", "closed", "archived",
+];
 pub const CHAT_ROLES: &[&str] = &[
     "user",
     "assistant",
@@ -174,8 +176,8 @@ fn scan_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationMessage> 
 }
 
 impl Store {
-    /// Rebuilds a `conversations` table from before the `closed` status,
-    /// whose CHECK would refuse it. `conversation_messages` references the
+    /// Rebuilds a `conversations` table whose CHECK would refuse the
+    /// newest status. `conversation_messages` references the
     /// table, so it cannot be moved aside by name like `WIDENED_CHECKS`
     /// does (the rename would follow into the children's constraint): the
     /// current shape is built beside it, the rows copied over by column
@@ -185,7 +187,7 @@ impl Store {
         use crate::store::{table_columns, table_present, table_sql_has};
         let conn = self.conn()?;
         if !table_present(&conn, "conversations")?
-            || table_sql_has(&conn, "conversations", "'closed'")?
+            || table_sql_has(&conn, "conversations", crate::chat_ddl::CHAT_STATUS_MARKER)?
         {
             return Ok(());
         }
@@ -1362,6 +1364,64 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn decision_widens_the_closed_era_check_and_keeps_sessions_and_children() -> Result<()> {
+        let (s, home) = new_store();
+        // Recreate the v8 schema, including the indexes and archive trigger.
+        {
+            let conn = s.conn()?;
+            conn.execute("DROP TABLE conversations", [])?;
+            for stmt in crate::chat_ddl::CHAT_DDL {
+                conn.execute(&stmt.replace("'decision',", ""), [])?;
+            }
+            assert!(crate::store::table_sql_has(
+                &conn,
+                "conversations",
+                "'closed'"
+            )?);
+            assert!(!crate::store::table_sql_has(
+                &conn,
+                "conversations",
+                "'decision'"
+            )?);
+        }
+        assert!(!s.additive_complete(), "the CHECK alone needs widening");
+        s.conn()?.execute(
+            "UPDATE meta SET value = '8' WHERE key = 'records_version'",
+            [],
+        )?;
+        s.chat_create(&chat("done"))?;
+        s.chat_set_status("done", "closed", "finished")?;
+        s.chat_create(&work_chat("scheduled"))?;
+        s.chat_create(&chat("open"))?;
+        s.chat_add_message("open", "user", "Which option?", &Value::Null)?;
+        s.chat_add_message("open", "assistant", "Pick A.", &Value::Null)?;
+        let automation = s.work_automation_create("scheduled", "title", "prompt", "{}", 10)?;
+        let before = s.chat_list(false, 10)?;
+        let messages = s.chat_messages("open", 0)?;
+        s.close()?;
+
+        let s = Store::open(Options {
+            home: home.path().display().to_string(),
+            ..Options::default()
+        })?;
+        assert!(s.additive_complete());
+        assert_eq!(s.chat_list(false, 10)?, before);
+        assert_eq!(s.chat_messages("open", 0)?, messages);
+        s.chat_set_status("open", "decision", "Ready to decide")?;
+        let recent = s.chat_list_recent("9999", 10)?;
+        assert_eq!(recent.len(), 2);
+        assert!(
+            recent
+                .iter()
+                .any(|c| c.id == "open" && c.status == "decision")
+        );
+        assert_eq!(s.work_automations_due(10)?, [automation]);
+        s.chat_set_status("scheduled", "archived", "")?;
+        assert!(s.work_automations("scheduled")?.is_empty());
+        Ok(())
+    }
+
     /// A store from before the `closed` status (and the `reasoning`
     /// column) is rebuilt on open: the conversations and their messages
     /// survive, `closed` is accepted, and it is not rebuilt again.
@@ -1389,6 +1449,7 @@ mod tests {
         // `closed` in the CHECK, no `reasoning`, `parent`, `title_owner`,
         // `lockdown`, `mode`, `folder`, `work_project` or `task_id` column.
         let narrow = crate::chat_ddl::CHAT_DDL[0]
+            .replace("'decision',", "")
             .replace("'closed',", "")
             .replace(
                 "  reasoning TEXT NOT NULL DEFAULT '',  -- effort the agent runs with; '' = the provider's default\n",

@@ -1,4 +1,4 @@
-use crate::chat_ddl::CHAT_DDL;
+use crate::chat_ddl::{CHAT_DDL, CHAT_STATUS_MARKER};
 use crate::ctx::CancellationToken;
 use crate::ddl::DDL;
 use crate::evolve_ddl::EVOLVE_DDL;
@@ -526,7 +526,7 @@ impl Store {
         // `Store::widen_chat_statuses` rebuilds this one (a table with
         // children), not the rename-aside path above.
         if table_present(&conn, "conversations").unwrap_or(false)
-            && !table_sql_has(&conn, "conversations", "'closed'").unwrap_or(true)
+            && !table_sql_has(&conn, "conversations", CHAT_STATUS_MARKER).unwrap_or(true)
         {
             return false;
         }

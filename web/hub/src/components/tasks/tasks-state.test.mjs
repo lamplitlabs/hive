@@ -202,6 +202,7 @@ test("sessionLine says what a session's task does now, and never names a lead", 
   assert.deepEqual(sessionLine("running"), { text: "Working now", tone: "working" });
   assert.deepEqual(sessionLine("idle"), { text: "Open. Write in the session to go on.", tone: "open" });
   assert.deepEqual(sessionLine("ended"), sessionLine("idle"));
+  assert.deepEqual(sessionLine("decision"), { text: "Ready to decide. Choose what to implement or mark the session done.", tone: "asks" });
   assert.deepEqual(sessionLine("waiting"), { text: "The session asked you something. Answer it in the session.", tone: "asks" });
   // Finished, put away, removed (the hub sends ""), or a word this console has not met: nothing more to say.
   for (const status of ["closed", "archived", "", undefined, null, "weird"]) assert.deepEqual(sessionLine(status), { text: "", tone: "none" }, String(status));

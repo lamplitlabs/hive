@@ -5,6 +5,9 @@
 //! restart starts a new one with the messages carried over).
 use crate::Column;
 
+/// The newest status required in the conversations CHECK, for both schema probes.
+pub(crate) const CHAT_STATUS_MARKER: &str = "'decision'";
+
 pub const CHAT_DDL: &[&str] = &[
     r####"CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,                 -- chat-YYYYMMDDTHHMMSS-xxxxxx
@@ -12,7 +15,7 @@ pub const CHAT_DDL: &[&str] = &[
   project TEXT NOT NULL DEFAULT '',    -- '' = not attached yet; the agent decides
   cwd TEXT NOT NULL DEFAULT '',        -- where the agent works
   branch TEXT NOT NULL DEFAULT '',     -- hive/chat-<id> once a worktree exists
-  status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','running','waiting','ended','closed','archived')),
+  status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','running','waiting','decision','ended','closed','archived')),
   session_id TEXT NOT NULL DEFAULT '', -- the current harness session
   provider TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',

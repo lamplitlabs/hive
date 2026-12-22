@@ -220,6 +220,9 @@ import {
   STEER_LABEL,
   STEER_TITLE,
   blindModel,
+  CHOOSE_CHANGES,
+  IMPLEMENT_ALL,
+  canDraftDecision,
   composeKeysHint,
   composeMode,
   composePlaceholder,
@@ -380,6 +383,8 @@ function moodOf(
       pip: "waiting",
       dot: "bg-warn",
     };
+  if (status === "decision")
+    return { word: "Ready to decide", tone: "wait", pip: "waiting", dot: "bg-warn" };
   if (status === "waiting")
     return { word: "Asked you", tone: "wait", pip: "waiting", dot: "bg-warn" };
   if (status === "running")
@@ -829,7 +834,7 @@ export function ChatPageClient() {
     : closedLeft(list.data?.done_total, rows);
   const current = rows.find((c) => c.id === id);
   const attention =
-    rows.filter((c) => (c.live?.status || c.status) === "waiting").length +
+    rows.filter((c) => ["waiting", "decision"].includes(c.live?.status || c.status)).length +
     tasks.filter(taskOwnerTurn).length;
 
   // The tab says when an agent waits on you, even from another window
@@ -1320,7 +1325,10 @@ function InboxRow({
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
             {project ? <ProjectAvatar slug={project} name={project} size={20} /> : null}
-            <span className="truncate">{meta.join(" · ")}</span>
+            <span className="truncate">
+              {(c?.live?.status || c?.status) === "decision" ? <span className="font-medium text-you-ink sm:hidden">{m.word} · </span> : null}
+              {meta.join(" · ")}
+            </span>
             {sealed ? (
               <LockIcon className="lockdown-mark size-3.5 shrink-0 text-lock" aria-label={LOCKDOWN_BADGE} />
             ) : null}
@@ -2156,7 +2164,7 @@ function ConversationBody({
   // A finished session shows its report (Hive builds it as the session is
   // shown finished): it opens in the canvas on the way in and the moment the
   // session is done.
-  const reportReady = (closed || archived) && hasReportPage(d.artifacts);
+  const reportReady = (closed || archived || live.status === "decision") && hasReportPage(d.artifacts);
   const openCanvas = ctl.open;
   const shownReport = useRef(false);
   useEffect(() => {
@@ -2244,6 +2252,15 @@ function ConversationBody({
       setBusy("");
     }
   };
+
+  const finishSession = () =>
+    void act(
+      "close",
+      () => writes.chatClose(c.id),
+      running || waiting
+        ? "Finished; the turn was stopped. Write again to reopen it."
+        : "Finished. Write again to reopen it.",
+    );
 
   const stepId = step?.id ?? null;
   const stepDone = () => {
@@ -2677,17 +2694,7 @@ function ConversationBody({
             {workSession && !archived && !c.parent ? <MoveToProject c={c} onMoved={apply} /> : null}
             {/* A Work session stays open: there is nothing to finish, only to put away. */}
             {!archived && !closed && !staysOpen(c) ? (
-              <DropdownMenuItem
-                onSelect={() =>
-                  void act(
-                    "close",
-                    () => writes.chatClose(c.id),
-                    running || waiting
-                      ? "Finished; the turn was stopped. Write again to reopen it."
-                      : "Finished. Write again to reopen it.",
-                  )
-                }
-              >
+              <DropdownMenuItem onSelect={finishSession}>
                 <CircleCheckIcon /> Finish
               </DropdownMenuItem>
             ) : null}
@@ -2949,6 +2956,8 @@ function ConversationBody({
         conversation={c}
         live={live}
         disabled={archived}
+        onDone={live.status === "decision" && !archived && !staysOpen(c) ? finishSession : undefined}
+        closing={busy === "close"}
         closed={closed}
         plain={plain}
         tools={stop}
@@ -3982,6 +3991,8 @@ function Composer({
   conversation,
   live,
   disabled,
+  onDone,
+  closing,
   closed = false,
   plain = false,
   tools,
@@ -3996,6 +4007,8 @@ function Composer({
   conversation: Conversation;
   live: ConversationLive;
   disabled: boolean;
+  onDone?: () => void;
+  closing?: boolean;
   closed?: boolean;
   /** A Work session read in plain words: the box says "write to the agent", not "steer" and "queue". */
   plain?: boolean;
@@ -4033,9 +4046,17 @@ function Composer({
       .map((p) => p.file.name)
       .filter((name) => isChatImage({ name, size: 0, path: "" })),
   );
+  // These are drafts, never submissions. Only switch between untouched
+  // presets; a reply the owner has written must never be overwritten.
+  const canDraft = !busy && !closing && canDraftDecision(text);
+  const draft = (reply: string) => {
+    setText(reply);
+    textarea.current?.focus();
+  };
   const canSend =
     (!!text.trim() || picked.length > 0 || picks.length > 0) &&
-    !busy &&
+    (!onDone || text.trim() !== CHOOSE_CHANGES.trim()) &&
+    !busy && !closing &&
     !disabled;
 
   // Words put in from outside (the Browser tab's ask for its helper) join
@@ -4135,6 +4156,19 @@ function Composer({
         addFiles(e.dataTransfer.files);
       }}
     >
+      {onDone ? (
+        <div className="mb-1 flex min-w-0 flex-wrap items-center gap-2 rounded-xl border bg-card px-3 py-2 sm:px-4 sm:py-3" role="group" aria-label="Ready to decide">
+          <div className="min-w-0 flex-1 basis-56">
+            <p className="text-sm font-semibold">Ready to decide</p>
+            <p className="text-[13px] text-muted-foreground">Pick a reply to edit before sending.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 sm:gap-2 max-sm:[&>button]:px-2">
+            <Button type="button" size="sm" disabled={!canDraft} onClick={() => draft(IMPLEMENT_ALL)}>Implement all</Button>
+            <Button type="button" size="sm" variant="outline" disabled={!canDraft} onClick={() => draft(CHOOSE_CHANGES)}>Choose changes</Button>
+            <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={!!busy || closing} onClick={onDone}>Mark done</Button>
+          </div>
+        </div>
+      ) : null}
       <div
         className={cn(
           "grid min-w-0 gap-2 rounded-lg border bg-card p-2 shadow-card transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/25",
@@ -4257,7 +4291,9 @@ function Composer({
                     ? "Say what to change about what you picked, or just send it."
                     : picked.length
                       ? "Say what to do with the files, or just send them."
-                      : composePlaceholder(false)
+                      : onDone
+                        ? "Tell Hive which changes to make, or ask a follow-up…"
+                        : composePlaceholder(false)
           }
           disabled={disabled}
           rows={1}

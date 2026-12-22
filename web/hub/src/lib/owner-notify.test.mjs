@@ -77,6 +77,14 @@ test("tasks: a reply the lead waits for, and a task done", () => {
   assert.notEqual(later[0].id, items[0].id);
 });
 
+test("an assessment is a decision, not a finished session or a live question", () => {
+  const c = conv("a", { status: "decision", turns: 2, note: "Two recommendations" });
+  const items = notifyItems({ chat: { tasks: [], conversations: [c] } });
+  assert.deepEqual(items.map((i) => [i.id, i.group, i.title, i.body]), [
+    ["chat-decision:a:2", "waits", "Ready to decide", "Title a: Two recommendations"],
+  ]);
+});
+
 test("conversations: a question or an approval waits, a finished turn or close is news", () => {
   const items = notifyItems({
     chat: {
