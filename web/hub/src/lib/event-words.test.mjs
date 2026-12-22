@@ -9,6 +9,7 @@ import { VERB, computerStopped, durationWords, eventDetailText, eventVerb, proof
 const ADDED = [
   "land.pr",
   "land.pr-checks",
+  "land.pr-rerun",
   "land.pr-closed",
   "land.pr-conflict",
   "land.pr-held",
@@ -133,6 +134,11 @@ test("a slow stage shows its stage and how long it took on the second line", () 
 test("other events keep their own second lines", () => {
   assert.equal(eventDetailText({ action: "land.base-red", detail: { note: "main is red", failures: ["a", "b"] } }), "main is red: a, b");
   assert.equal(eventDetailText({ action: "land.pr-checks", detail: { checks: ["test (ubuntu)", "lint"] } }), "Failing: test (ubuntu), lint");
+  assert.equal(eventDetailText({ action: "land.pr-rerun", detail: { checks: ["Analyze (swift)"], runs: [49758062916] } }), "Rerun: Analyze (swift)");
+  assert.equal(
+    eventDetailText({ action: "land.pr-rerun", detail: { checks: ["Analyze (swift)"], runs: [], refused: [{ run: 1, why: "HTTP 403" }] } }),
+    "GitHub refused the rerun: HTTP 403",
+  );
   assert.equal(eventDetailText({ action: "land.pr-conflict", detail: { files: ["src/a.ts"] } }), "Both changed src/a.ts");
   assert.equal(eventDetailText({ action: "review.failed", detail: { error: "gh: not found" } }), "gh: not found");
   assert.equal(eventDetailText({ action: "job.done", detail: { summary: "x" } }), "");

@@ -352,21 +352,31 @@ fn gh_argv(ask: &Ask) -> Vec<String> {
             "api".into(),
             format!("repos/{repo}/branches/{branch}"),
         ],
-        Ask::Rerun { repo, id } => vec![
-            "gh".into(),
-            "run".into(),
-            "rerun".into(),
-            id.to_string(),
-            "--repo".into(),
-            repo.to_string(),
-            "--failed".into(),
-        ],
+        Ask::Rerun { repo, id } => {
+            let mut argv = vec!["gh".to_string()];
+            argv.extend(rerun_failed_args(*id));
+            argv.extend(["--repo".to_string(), repo.to_string()]);
+            argv
+        }
         Ask::Annotations { repo, job } => vec![
             "gh".into(),
             "api".into(),
             format!("repos/{repo}/check-runs/{job}/annotations"),
         ],
     }
+}
+
+/// `run rerun ID --failed`, the `gh` arguments that run the failed jobs
+/// of workflow run `id` again (the repository follows as `--repo`). The
+/// pipeline's [`Ask::Rerun`] and the delivery's rerun of a pull request's
+/// checks no runner took (`delivery::rerun_shortages`) both ask it so.
+pub(crate) fn rerun_failed_args(id: i64) -> Vec<String> {
+    vec![
+        "run".into(),
+        "rerun".into(),
+        id.to_string(),
+        "--failed".into(),
+    ]
 }
 
 /// Runs the `gh` that answers `ask` with `env`; `who` follows the command

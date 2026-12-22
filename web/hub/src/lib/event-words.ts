@@ -81,6 +81,7 @@ export const VERB: Record<string, string> = {
   // (LAND_PR picks the sentence from the event's detail).
   "land.pr": "opened a pull request",
   "land.pr-checks": "saw the checks fail on a pull request",
+  "land.pr-rerun": "reran checks no GitHub runner took on a pull request",
   "land.pr-closed": "saw a pull request closed without being merged",
   "land.pr-conflict": "found a pull request conflicts with main and cannot merge",
   "land.pr-held": "held back a pull request until the work changes",
@@ -620,6 +621,13 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
   if (a === "land.pr-checks") {
     const checks = names(o.checks);
     if (checks.length) return "Failing: " + firstFive(checks);
+  }
+  if (a === "land.pr-rerun") {
+    const refused = Array.isArray(o.refused) ? o.refused : [];
+    const first = refused[0] && typeof refused[0] === "object" ? str((refused[0] as Record<string, unknown>).why) : "";
+    if (first) return "GitHub refused the rerun: " + first;
+    const checks = names(o.checks);
+    if (checks.length) return "Rerun: " + firstFive(checks);
   }
   if (a === "land.pr-conflict" || a === "land.rebase") {
     const files = names(o.files);
