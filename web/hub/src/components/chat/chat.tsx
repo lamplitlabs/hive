@@ -3421,21 +3421,21 @@ function MessageRow({
       </li>
     );
   }
-  // A report from a sub-conversation: its words, in a bubble on the left
-  // that names it and opens it, since its agent speaks here through the
-  // parent's.
+  // Reports and peer updates both name and open the agent that sent
+  // them. A peer isn't a child and its note isn't a reply to the parent.
+  const peer = typeof m.extra?.peer === "string" ? m.extra.peer : "";
   const report = chatReport(m);
-  if (report) {
-    const title =
-      report.title ||
-      d.children.find((k) => k.id === report.child)?.title ||
-      "";
+  if (report || peer) {
+    const sender = report?.child || peer;
+    const title = report
+      ? report.title || d.children.find((k) => k.id === sender)?.title
+      : String(m.extra?.title || sender);
     return (
       <li className="enter group/msg grid min-w-0 gap-3">
         <TurnSteps m={m} d={d} loadSession={loadSession} />
         <div className="grid min-w-0 max-w-[72ch] gap-1 rounded-lg border border-border/70 bg-muted/40 px-4 py-3 text-sm leading-relaxed">
           <Link
-            href={hrefs.conversations(report.child)}
+            href={hrefs.conversations(sender)}
             className="inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-primary underline-offset-4 hover:underline"
             title="Open the sub-session"
           >
@@ -3444,7 +3444,7 @@ function MessageRow({
               {title || "Sub-session"}
             </span>
             <span className="shrink-0 font-medium text-muted-foreground">
-              · {reportVerb(report.kind)}
+              · {report ? reportVerb(report.kind) : "Peer update"}
             </span>
           </Link>
           <Markdown

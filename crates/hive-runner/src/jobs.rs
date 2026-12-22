@@ -10698,7 +10698,7 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
             "",
         );
 
-        let brief = crate::test_helpers_completion::must_write_brief(crate::brief::BriefOpts {
+        let opening = crate::brief::write_brief(crate::brief::BriefOpts {
             job: job.clone(),
             project: project.clone(),
             agent: "aurora".into(),
@@ -10707,7 +10707,14 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
             store: Some((*s).clone()),
             now: crate::test_helpers::TEST_NOW.into(),
             ..Default::default()
-        });
+        })
+        .unwrap();
+        assert!(opening.mention_cursor.is_some());
+        let resumed = opening.resume("Carry on.".into());
+        assert!(resumed.starts_with("Carry on.\n\n## Mentions for you (1)"));
+        assert_eq!(resumed.matches(&asked.str("id")).count(), 1);
+        assert!(!resumed.contains(&answered.str("id")));
+        let brief = opening.text;
         for want in [
             "## Mentions for you (1)".to_string(),
             format!(

@@ -1213,7 +1213,18 @@ steer the child (`send`), read it (`read`) or stop it (`stop`). A parent's
 `send` reaches a child whose turn runs before that turn's next step, as your
 own steer does, and shows in the child on the right as *From <parent>*, marked
 as steered; it answers a question the child was asking if one waits, and starts
-a turn when none runs. `read` on a running child names when it last took a step
+a turn when none runs.
+
+Two sub-sessions sharing a parent and workspace can coordinate directly.
+`peers` lists the other open sub-sessions by ID, title and state. `note` sends
+a short update (up to 1,000 characters) to one of them, for example to say
+who is editing a file. The recipient gets it before its next model call in
+that turn. You see it in the transcript as **Peer update**, linked to the
+sender. A note cannot answer a question, start a turn or reopen a session.
+If the recipient takes no further step, the note expires. Only the parent
+can use `read`, `send` or `stop` on its children.
+
+`read` on a running child names when it last took a step
 and the titles of its last five steps (so does `hive session show`), since its
 transcript stays empty until it replies. `stop` stops the child's turn, the
 background processes it started and its own sub-sessions, and leaves it

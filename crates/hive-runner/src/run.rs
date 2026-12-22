@@ -1764,7 +1764,7 @@ pub(crate) fn run_job(
         } else {
             crate::ui_evidence::prepare_dir(&home, &job.str("id"))
         };
-        let brief_text = crate::brief::write_brief(crate::brief::BriefOpts {
+        let brief = crate::brief::write_brief(crate::brief::BriefOpts {
             job: job.clone(),
             project: project.clone(),
             agent: agent.to_string(),
@@ -1791,7 +1791,7 @@ pub(crate) fn run_job(
         crate::util::exec1(
             &c,
             "INSERT OR REPLACE INTO briefs (run_id, job_id, agent, text, at) VALUES (?, ?, ?, ?, ?)",
-            &[&run_id, &job.str("id"), &agent, &brief_text, &now],
+            &[&run_id, &job.str("id"), &agent, &brief.text, &now],
         );
         if o.dry_run {
             status = "dry-run".to_string();
@@ -1804,33 +1804,23 @@ pub(crate) fn run_job(
             log.put(&summary);
             return Ok(());
         }
-        let (mut cmd, custom_worker) = match &resume {
-            // The carried conversation already holds the brief; the worker
-            // opens with what changed since and resumes its trajectory.
-            Some(r) => {
-                let (cmd, custom) = crate::exec::worker_command_as(
-                    s,
-                    &job.str("kind"),
-                    &model_class,
-                    &continuation_message(&run_id, r, &clone),
-                    &clone,
-                    &o.worker_cmd,
-                    ex.remote(),
-                    agent_spec.as_ref(),
-                );
-                (crate::exec::with_resume(cmd, &r.session.trajectory), custom)
-            }
-            None => crate::exec::worker_command_as(
-                s,
-                &job.str("kind"),
-                &model_class,
-                &brief_text,
-                &clone,
-                &o.worker_cmd,
-                ex.remote(),
-                agent_spec.as_ref(),
-            ),
+        let opening = match &resume {
+            Some(r) => brief.resume(continuation_message(&run_id, r, &clone)),
+            None => brief.text,
         };
+        let (mut cmd, custom_worker) = crate::exec::worker_command_as(
+            s,
+            &job.str("kind"),
+            &model_class,
+            &opening,
+            &clone,
+            &o.worker_cmd,
+            ex.remote(),
+            agent_spec.as_ref(),
+        );
+        if let Some(r) = &resume {
+            cmd = crate::exec::with_resume(cmd, &r.session.trajectory);
+        }
         if !custom_worker && budget_factor > 1 {
             cmd = crate::exec::with_budget_factor(cmd, budget_factor);
             log.add(format!(
@@ -1841,10 +1831,6 @@ pub(crate) fn run_job(
         // line: another agent's `pkill -f <pattern>` matched workers by the
         // words of their briefs and stopped them all (TASK-151).
         if !custom_worker {
-            let opening = match &resume {
-                Some(r) => continuation_message(&run_id, r, &clone),
-                None => brief_text.clone(),
-            };
             cmd = crate::exec::brief_off_argv(&*ex, &run_id, &opening, cmd)?;
         }
         // The owner's work job starts past its project's narrowed lanes and
@@ -1925,6 +1911,9 @@ pub(crate) fn run_job(
                 for (k, v) in &r.env {
                     env.insert(k.clone(), v.clone());
                 }
+            }
+            if !custom_worker && let Some(cursor) = brief.mention_cursor {
+                env.insert("HIVE_MENTION_CURSOR".into(), cursor.to_string());
             }
             // The run's own TMPDIR beside the clone (work/<job>.tmp); a
             // recipe that sets one itself wins, like CARGO_TARGET_DIR.
@@ -2023,7 +2012,7 @@ pub(crate) fn run_job(
         let shown = cmd
             .iter()
             .map(|x| {
-                if x == &brief_text || (resume.is_some() && x.starts_with("The runner restarted")) {
+                if x == &opening || (resume.is_some() && x.starts_with("The runner restarted")) {
                     "<brief>".to_string()
                 } else {
                     crate::util::shell_quote(x)
