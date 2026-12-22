@@ -366,6 +366,8 @@ pub(crate) struct PrepareOpts {
     /// so what one learns the next one reads. Empty means the directory's
     /// own key (its `origin` remote, else its path).
     pub(crate) memory: String,
+    /// The current message, before the hub adds its session instructions.
+    pub(crate) memory_query: String,
     /// The Work project (`WP-001`) a work session belongs to, whose
     /// memory it reads before the one every Work session shares; empty
     /// for none. Read only with `work`.
@@ -835,9 +837,15 @@ pub(crate) fn prepare_agent_with(
             )
         }
     });
+    // Leave room for the task and tools even on small-window models.
+    let query = if opts.memory_query.is_empty() {
+        &task
+    } else {
+        &opts.memory_query
+    };
     let (memory_text, memory_files) = memory
         .as_ref()
-        .map(Memory::prompt_section)
+        .map(|m| m.prompt_for(query, crate::harness::memory_budget(context_window)))
         .unwrap_or_default();
     let subagents = !fs.get_bool("no-subagents")
         && st
@@ -967,6 +975,9 @@ pub(crate) fn prepare_agent_with(
     let trajectory_sink =
         (!trajectory_path.is_empty()).then(|| TrajectorySink::new(c, &trajectory_path));
     let mut agent = new_shared(p.clone(), Box::new(local_env), cfg, sinks);
+    if verb == "run" && !bare && agent_spec.is_none() && !read_only {
+        agent.begin_owner_request(&agent.cfg.task.clone());
+    }
     let locked_down = opts.lockdown.is_some();
     if let Some(l) = &opts.lockdown {
         agent.note_at_start(l.describe());

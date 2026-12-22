@@ -235,7 +235,7 @@ fn stopped_to_restart(messages: &[hive_store::ConversationMessage]) -> Option<Ve
                 .get("report")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            from_child: false,
+            from_child: m.extra.get("from_child") == Some(&Value::Bool(true)),
             steered: None,
         });
     }
@@ -782,10 +782,10 @@ struct LiveState {
     /// turns: the agent keeps its processes then, and the end of its
     /// session empties the view by itself.
     procs: Option<ProcView>,
-    /// What the owner (or, for a sub-session, the session that started
-    /// it) steered into the running turn, in order, as shown;
-    /// the last `slot.len()` of them still wait for the agent's next step.
-    steered: Vec<String>,
+    /// The steering slot owns the text and images. Keep each message's
+    /// display text and provenance here, in order, in case the turn ends
+    /// before the agent takes it. The last `slot.len()` are still waiting.
+    steered: Vec<Queued>,
     /// Messages dropped from the queue (a stop, a close, a shutdown) that
     /// the worker still has to write to the transcript, after the note of
     /// the turn they waited behind.
@@ -812,6 +812,25 @@ struct LiveState {
     /// note says so.
     shutdown: bool,
     session_id: String,
+}
+
+impl LiveState {
+    /// The agent drains the slot whole before each model call. Match the
+    /// unread tail with its original metadata, not a new owner request.
+    fn take_unread_steers(&mut self, slot: &SteerSlot) -> Vec<Queued> {
+        self.steer = None;
+        let unread = slot.take();
+        let read = self.steered.len().saturating_sub(unread.len());
+        let mut pending = self.steered.drain(..).skip(read);
+        unread
+            .into_iter()
+            .map(|(text, images)| Queued {
+                text,
+                images,
+                ..pending.next().unwrap_or_default()
+            })
+            .collect()
+    }
 }
 
 struct Shared {
@@ -884,7 +903,10 @@ impl Shared {
                 // tail of what was steered.
                 Some(slot) => {
                     let waiting = slot.len().min(st.steered.len());
-                    st.steered[st.steered.len() - waiting..].to_vec()
+                    st.steered[st.steered.len() - waiting..]
+                        .iter()
+                        .map(Queued::shown)
+                        .collect()
                 }
                 None => Vec::new(),
             },
@@ -1697,9 +1719,9 @@ struct Queued {
     /// takes it up takes the reports queued directly behind it too, so
     /// reports that waited behind a turn arrive in one.
     from_child: bool,
-    /// Steered into a turn that ended before the agent took it up: the
-    /// words as shown, whose row is in the transcript already (marked
-    /// `steered`); a note that it never reached the agent quotes them
+    /// Steered into a running turn: the words as shown, whose row is
+    /// in the transcript already (marked `steered`). If the message
+    /// never reaches the agent, the note explaining why quotes them
     /// rather than writing the row again.
     steered: Option<String>,
 }
@@ -1726,7 +1748,7 @@ impl Queued {
     fn shown(&self) -> String {
         match &self.row {
             Some((shown, _)) => shown.clone(),
-            None => self.text.clone(),
+            None => self.steered.as_ref().unwrap_or(&self.text).clone(),
         }
     }
 
@@ -2579,55 +2601,54 @@ impl Runtime {
     /// be steered (it is stopping, or has not reached the agent yet), the
     /// message queues as [`Runtime::enqueue`] does. Says whether it went
     /// into the running turn.
-    fn steer(self: &Arc<Self>, message: Queued) -> bool {
+    fn steer(self: &Arc<Self>, mut message: Queued) -> bool {
         let role = message.role();
         // Images for a model that cannot see are left out as on a turn; the
         // note follows the owner's row. A message that ends up queued keeps
         // its images and the turn decides.
         let blind = self.blind_model(&message.images);
-        let mut left_out = None;
-        let written = {
+        let (shown, extra, left_out) = {
             let mut st = self.shared.lock();
             let steerable = matches!(st.status, Status::Running | Status::Waiting)
                 && !st.closed
                 && st.finish.is_none()
+                // A completion must not overtake earlier queued reports or
+                // other messages, including a request the owner queued.
+                && (!message.from_child || st.queued.is_empty())
                 && !st.cancel.as_ref().is_some_and(|c| c.is_cancelled());
-            match st.steer.clone().filter(|_| steerable) {
-                Some(slot) => {
-                    let shown = message.shown();
-                    let extra = match &message.row {
-                        Some((_, extra)) => steered_extra(extra),
-                        None => json!({"steered": true}),
-                    };
-                    match &blind {
-                        Some(model) => {
-                            let (text, note) =
-                                left_out_images(&message.text, message.images.len(), model);
-                            slot.push(text, Vec::new());
-                            left_out = Some(note);
-                        }
-                        None => slot.push(message.text.clone(), message.images.clone()),
-                    }
-                    st.steered.push(shown.clone());
-                    self.shared.bump(&mut st);
-                    Some((shown, extra))
-                }
-                None => None,
-            }
-        };
-        match written {
-            Some((shown, extra)) => {
-                self.add_message(role, &shown, &extra);
-                if let Some(note) = left_out {
-                    self.add_message("note", &note, &Value::Null);
-                }
-                true
-            }
-            None => {
+            let Some(slot) = st.steer.as_ref().filter(|_| steerable) else {
+                drop(st);
                 self.enqueue(message);
-                false
-            }
+                return false;
+            };
+            let shown = message.shown();
+            let extra = match message.row.take() {
+                Some((_, extra)) => steered_extra(&extra),
+                None => json!({"steered": true}),
+            };
+            let text = std::mem::take(&mut message.text);
+            let images = std::mem::take(&mut message.images);
+            let left_out = match blind {
+                Some(model) => {
+                    let (text, note) = left_out_images(&text, images.len(), &model);
+                    slot.push_from(text, Vec::new(), message.owner_request);
+                    Some(note)
+                }
+                None => {
+                    slot.push_from(text, images, message.owner_request);
+                    None
+                }
+            };
+            message.steered = Some(shown.clone());
+            st.steered.push(message);
+            self.shared.bump(&mut st);
+            (shown, extra, left_out)
+        };
+        self.add_message(role, &shown, &extra);
+        if let Some(note) = left_out {
+            self.add_message("note", &note, &Value::Null);
         }
+        true
     }
 
     fn work(self: Arc<Self>) {
@@ -2764,6 +2785,8 @@ impl Runtime {
         // never be able to schedule more turns, even on a reused agent.
         let work_session = work_stays_open(&row);
         let can_schedule = work_session && message.owner_request;
+        let owner_code =
+            message.owner_request && row.parent.is_empty() && !row.is_work() && !row.lockdown;
         // No project hooks, helper sessions, fleet runs or external wakes.
         // A fresh desk per turn forces new reads, even for a reused agent.
         let can_use_artifacts = work_session
@@ -2833,6 +2856,9 @@ impl Runtime {
         let cancel = CancelToken::new();
         let (steer, procs) = {
             let mut agent = agent.lock().unwrap_or_else(|e| e.into_inner());
+            if owner_code {
+                agent.pending_owner_request = Some(text.clone());
+            }
             agent.set_automations(can_schedule.then(|| (self.store.clone(), self.id.clone())));
             agent.set_artifact_store(can_use_artifacts.then(|| self.store.clone()));
             (agent.steer_slot(), agent.proc_view())
@@ -2910,26 +2936,7 @@ impl Runtime {
         // (noted after the stop note as never read): a stop means stop.
         {
             let mut st = self.shared.lock();
-            let taken = steer.take();
-            let shown: Vec<String> = st
-                .steered
-                .iter()
-                .skip(st.steered.len().saturating_sub(taken.len()))
-                .cloned()
-                .collect();
-            let leftovers: Vec<Queued> = taken
-                .into_iter()
-                .zip(shown.into_iter().map(Some).chain(std::iter::repeat(None)))
-                .map(|((text, images), shown)| Queued {
-                    text,
-                    images,
-                    steered: shown,
-                    owner_request: true,
-                    ..Queued::default()
-                })
-                .collect();
-            st.steer = None;
-            st.steered.clear();
+            let leftovers = st.take_unread_steers(&steer);
             st.peer_notes.clear();
             if cancel.is_cancelled() && !leftovers.is_empty() {
                 let why = if st.shutdown {
@@ -3115,7 +3122,7 @@ impl Runtime {
                 note = f.note();
                 // The conversation's own prompts (a resume) stop here; a
                 // message the owner sent meanwhile runs next and reopens it.
-                // A steer the agent never took up is the owner's words too.
+                // Unread steers (including reports) already have their rows.
                 st.queued.retain(|q| q.row.is_some() || q.steered.is_some());
             }
             st.status = status;
@@ -3542,6 +3549,7 @@ impl Runtime {
             vec![Box::new(LiveSink(self.shared.clone()))],
             false,
             PrepareOpts {
+                memory_query: taking.to_owned(),
                 project: row.project.clone(),
                 // A Work session reads its Work project's shelf, the one
                 // every Work session shares and the user's
@@ -4126,6 +4134,7 @@ impl Runtime {
                     "unsent": true,
                     "text": message.text,
                     "report": message.report,
+                    "from_child": message.from_child,
                     "owner_request": message.owner_request,
                     "scheduled_work": message.scheduled_work,
                     "images": message.images.len(),
@@ -5105,10 +5114,10 @@ impl Manager {
     }
 
     /// Hands a sub-conversation's report to its parent: a note in the
-    /// parent's transcript that says who it is from, and a turn there on
-    /// it, the way the owner's message would run (after the turn in
-    /// flight, reopening a finished parent). Nothing reaches an archived
-    /// parent.
+    /// parent's transcript that says who it is from. A completion can
+    /// reach the running parent before its next model call. Otherwise the
+    /// report waits for a turn, reopening a finished parent if necessary.
+    /// Nothing reaches an archived parent.
     pub fn deliver_report(&self, child: &Row, kind: &str, text: &str) {
         if child.parent.is_empty() {
             return;
@@ -5133,7 +5142,8 @@ impl Manager {
             child.id,
             child.id
         );
-        self.runtime(&parent).enqueue(Queued {
+        let rt = self.runtime(&parent);
+        let message = Queued {
             text: prompt,
             images: Vec::new(),
             row: Some((
@@ -5145,7 +5155,14 @@ impl Manager {
             report: true,
             from_child: true,
             steered: None,
-        });
+        };
+        // A top-level Work turn has tools granted by its initiating
+        // request. Keep reports in their own non-owner turn there.
+        if kind == REPORT_FINISHED && !work_stays_open(&parent) {
+            rt.steer(message);
+        } else {
+            rt.enqueue(message);
+        }
     }
 
     /// What a conversation's agent reads of its sub-conversations: all of
@@ -7671,17 +7688,11 @@ pub fn brief_text_with(
     b.push_str("The `hive` command is on PATH.\n");
     if shell::available() {
         b.push_str(
-            "You and the owner share one live terminal in this session (the console's Terminal tab): you type into it with the terminal tool, the owner types into the same shell. \
-             When a step needs something only the owner has or can do - a one-time code, a password, a passphrase, a sign-in, a yes at a prompt - do not tell them to run a command in a terminal of their own and do not ask for the secret: \
-             start the program with the terminal tool so it waits for them, then hand them the step with the owner_step tool; they see a card that says it is their turn, do it there, and you carry on from what the terminal printed. \
-             Mark such a step in your plan with owner: true, so the checklist shows which steps are theirs. Everything else still runs with bash.\n",
+            "You and the owner share one live terminal in this session (the console's Terminal tab). For a code, password, sign-in or owner-only input, do not tell them to run a command in a terminal of their own or ask for secrets: start the program with the terminal tool, then hand them the step with the owner_step tool. Mark such a step in your plan with owner: true. Otherwise use bash.\n",
         );
     }
     b.push_str(
-        "Work that runs for hours or days (a benchmark, a soak, a long build, a job on another machine) is not waited for inside a turn. \
-         Two ways to be woken when it ends. A command you started with bash background:true is handed over with process notify ID: it keeps running after your turn ends and a note with its exit code and last output starts your next turn. \
-         Anything else - a script you wrote, a cron job, a hook at the end of a pipeline - runs `hive session wake \"what ended and how\"` when it is done (the session's id comes from $HIVE_CONVERSATION, set in every shell you start, or --id), and that message starts your next turn. \
-         Either way end your turn after starting the work and say so; do not poll with process wait or sleep.\n",
+        "Work that runs for hours or days: for bash background:true use process notify ID; otherwise arrange `hive session wake \"what ended and how\"` ($HIVE_CONVERSATION or --id) on completion. Either wakes your next turn. Say what started and end your turn; do not poll with process wait or sleep.\n",
     );
     if row.lockdown {
         b.push_str(
@@ -7699,13 +7710,9 @@ pub fn brief_text_with(
     );
     if row.parent.is_empty() {
         b.push_str(
-            "Fan the work out rather than doing all of it in this one thread. A request with several parts, or with one part that takes a while (a survey of the code, a long check, a review, a second thing to build), is split: keep what needs you - the decision, the join, the answer to the owner - and hand the rest out, in parallel where the parts are independent. \
-             Two ways. The subagent tool runs a helper inside this turn on one bounded, self-contained sub-task and returns its report: use it whenever you would otherwise read many files or sit through a long command yourself (find every caller of X, run the suite and summarise the failures, survey a crate). \
-             The chat tool with action start, a title and a full brief starts a sub-session: a whole session in your workspace with its own page in the hub, for a part that should keep going while you work on another, or that the owner may want to watch or steer; several may run at once. \
-             Its replies reach you as messages from it between your turns; action read shows its state, its last steps while it works and its last replies, action send reaches it before its next step (or answers its question), action stop stops it and what it started. Reply or end your turn while it works - you are not blocked on it. \
-             Both work in your worktree on your branch: give each part its own files and a brief with everything it needs (it sees nothing of this session), and do the join yourself. \
-             Only a request small enough for a few tool calls is done here by you alone. \
-             Work that is not this session's to do - a feature or a fix bigger than this request, a follow-up for later, work in another project - is a task: the task tool (action create, a title and a brief that says what, why and how it is proved) files it on Hive's board under this session's name, and the project's lead plans it into jobs on its next pass, as it does the owner's; tell the owner which tasks you filed. File a task for work the fleet should carry, not for what you can do here now.\n",
+            "For open-ended features, first explore existing flows. Use plan.journey to define the user's outcome and test it end to end. Ask what the owner would have to correct. Record observed results in plan.proof before delivery. Skip this for exact changes or small fixes. \
+             Fan the work out rather than doing all of it in this one thread, in parallel where the parts are independent. The subagent tool runs a helper inside this turn for a survey or long check. The chat tool with action start, a title and a full brief starts a sub-session for a separate part. Give each the same goal and distinct files. Read findings before dependent decisions; reconcile results yourself. Only a request small enough for a few tool calls is done here by you alone. \
+             Work beyond this request or in another project is a task: the task tool (action create, with title, reason and proof) files it on Hive's board under this session's name. Say what you filed; do not defer what you can do now.\n",
         );
     } else {
         b.push_str(
@@ -13867,6 +13874,168 @@ done
         assert_eq!(kinds, [REPORT_STOPPED, REPORT_REPLIED]);
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// A child finishes while its parent waits on a tool. The report is
+    /// not the answer: it reaches the model after the tool result, in the
+    /// same turn, with its own note and no follow-up turn.
+    #[test]
+    fn a_finished_child_steers_the_parent_before_its_next_call() {
+        let _env = hive_testutil::env_lock();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let script = depth_script(
+            home.path(),
+            json!([
+                [
+                    {"tool": "question", "args": {"question": "Ship?", "choices": ["yes", "no"], "recommended": "yes"}},
+                    {"content": "Checks passed, shipping."},
+                    {"content": "Unexpected follow-up."}
+                ],
+                [
+                    {"tool": "finish", "args": {"summary": "Checks passed."}},
+                    {"content": "All green."}
+                ]
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let pid = m.create("", "", true, "Ship it", "owner").unwrap().id;
+        wait_pending(&m, &pid);
+        let child = m.create_child(&pid, "Checks", "Check it").unwrap();
+        let report = wait_note(&s, &pid, |x| x["report"]["child"] == child.id);
+        assert_eq!(report.content, "Checks passed.\n\nAll green.");
+        assert_eq!(report.extra["report"]["kind"], REPORT_FINISHED);
+        assert_eq!(report.extra["report"]["title"], "Checks");
+        assert_eq!(report.extra["report"]["at"], "2026-10-19T10:00:00Z");
+        assert_eq!(report.extra["steered"], true);
+        let live = m.live(&m.row(&pid).unwrap());
+        assert_eq!(live.status, "waiting");
+        assert_eq!(live.steered, std::slice::from_ref(&report.content));
+        assert!(live.queued.is_empty());
+        m.answer(&pid, "yes").unwrap();
+        let row = wait_idle(&m, &pid);
+        assert_eq!(row.turns, 1);
+        assert_eq!(replies_of(&s, &pid), ["Checks passed, shipping."]);
+        assert_eq!(
+            s.chat_messages(&pid, 0)
+                .unwrap()
+                .iter()
+                .filter(|x| x.content == report.content)
+                .count(),
+            1
+        );
+        let traj = read_trajectory(&home.path().display().to_string(), &row.session_id).unwrap();
+        let messages = &traj.messages;
+        let reports: Vec<_> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| x.content.contains("Report from sub-session"))
+            .collect();
+        assert_eq!(reports.len(), 1);
+        let (at, prompt) = reports[0];
+        assert_eq!(messages[at - 1].role, hive_provider::Role::Tool);
+        assert_eq!(prompt.role, hive_provider::Role::User);
+        assert!(prompt.content.contains(&child.id));
+        assert!(prompt.content.contains(&report.content));
+        assert_eq!(messages[at + 1].content, "Checks passed, shipping.");
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// Model an arrival during the last model call: the previous steer
+    /// has already been consumed. Requeue only the unread tail and retain
+    /// its provenance, even across a shutdown.
+    #[test]
+    fn unread_steered_reports_do_not_become_owner_requests() {
+        let _env = hive_testutil::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let m = Manager::new(&home.path().display().to_string(), s.clone());
+        let parent = s
+            .chat_create(&Row {
+                id: "chat-parent".into(),
+                status: "running".into(),
+                ..Row::default()
+            })
+            .unwrap();
+        let child = Row {
+            id: "chat-child".into(),
+            parent: parent.id.clone(),
+            ..Row::default()
+        };
+        let rt = m.runtime(&parent);
+        let slot = SteerSlot::new();
+        {
+            let mut st = rt.shared.lock();
+            st.status = Status::Running;
+            st.steer = Some(slot.clone());
+            st.worker = true;
+        }
+        m.steer(&parent.id, "First").unwrap();
+        assert_eq!(slot.take().len(), 1);
+        m.deliver_report(&child, REPORT_FINISHED, "Done.");
+        m.steer(&parent.id, "Last").unwrap();
+        assert_eq!(rt.live().steered, ["Done.", "Last"]);
+        let unread = rt.shared.lock().take_unread_steers(&slot);
+        assert_eq!(unread.len(), 2);
+        assert!(unread[0].row.is_none() && unread[0].from_child && unread[0].report);
+        assert!(!unread[0].owner_request && !unread[0].scheduled_work);
+        assert_eq!(unread[0].steered.as_deref(), Some("Done."));
+        assert!(unread[0].text.contains("chat-child"));
+        assert_eq!(unread[1].text, "Last");
+        assert!(unread[1].owner_request && !unread[1].report);
+        rt.add_message("note", STOPPED_TO_RESTART_LINE, &Value::Null);
+        rt.shared
+            .lock()
+            .unsent
+            .extend(unread.into_iter().map(|q| (q, Unsent::Shutdown)));
+        rt.write_unsent();
+        let rows = s.chat_messages(&parent.id, 0).unwrap();
+        assert_eq!(rows.iter().filter(|x| x.content == "Done.").count(), 1);
+        let waiting = stopped_to_restart(&rows).unwrap();
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting[0].from_child && waiting[0].report && !waiting[0].owner_request);
+        assert!(waiting[1].owner_request);
+    }
+
+    #[test]
+    fn finished_reports_never_steer_work_or_reopen_an_archived_parent() {
+        let _env = hive_testutil::env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let m = Manager::new(&home.path().display().to_string(), s.clone());
+        let parent = s
+            .chat_create(&Row {
+                id: "chat-work".into(),
+                mode: "work".into(),
+                status: "running".into(),
+                ..Row::default()
+            })
+            .unwrap();
+        let child = Row {
+            id: "chat-checks".into(),
+            parent: parent.id.clone(),
+            ..Row::default()
+        };
+        // Even when an owner turn has a steering slot, reports queue.
+        let rt = m.runtime(&parent);
+        {
+            let mut st = rt.shared.lock();
+            st.status = Status::Running;
+            st.steer = Some(SteerSlot::new());
+            st.worker = true;
+        }
+        m.deliver_report(&child, REPORT_FINISHED, "Done.");
+        assert!(rt.live().steered.is_empty());
+        let queued = rt.shared.lock().queued.pop_front().unwrap();
+        assert_eq!(queued.shown(), "Done.");
+        assert!(queued.from_child && !queued.owner_request && !queued.scheduled_work);
+        s.chat_set_status(&parent.id, "archived", "").unwrap();
+        m.deliver_report(&child, REPORT_FINISHED, "Too late.");
+        assert!(rt.live().queued.is_empty() && rt.live().steered.is_empty());
+        assert!(s.chat_messages(&parent.id, 0).unwrap().is_empty());
     }
 
     /// Reports that wait behind a parent's turn arrive together: the
