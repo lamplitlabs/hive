@@ -514,8 +514,14 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   `CANCELLED` check whose page is an Actions job is asked about (`gh api
   repos/O/R/check-runs/ID/annotations`); one whose annotations cannot be
   read is the code's. A cancelled check still counts as failed everywhere:
-  the merge gate refuses it until it runs again and passes, and nothing is
-  rerun or retried on its account.
+  the merge gate refuses it until it runs again and passes. When every
+  failing check of a head is such a shortage, the pass asks GitHub once
+  for that head to run the failed jobs of their workflow runs again (`gh
+  run rerun RUN --failed`, the run id read from the job's page) and
+  records it as `land.pr-rerun`; the capacity notice says the checks were
+  rerun, or GitHub's words when it refused. The same head is never asked
+  again, and a head with a check that failed a step is the code's and is
+  not rerun. A rerun that passes merges as any green pull request does.
 - **Anything else open** - nothing; where the review stands is the
   reviewer's ([The reviewer](review.md)).
 
@@ -634,6 +640,7 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.pr-refreshed` | an open pull request conflicted with its base, or inherited a red check from the pull request below that is green now, and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base`; for an inherited red `reason` (`checks`) and `below` |
 | `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged), `job` (the fix job queued for it, when one was) |
 | `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is), `capacity` (the failing checks GitHub cancelled because no hosted runner took their jobs, each `name` and `url`) |
+| `land.pr-rerun` | every failing check of an open pull request's head was cancelled because no hosted runner took its job, and the pass asked GitHub once for that head to rerun their runs' failed jobs | `project`, `number`, `head_sha`, `checks` (the cancelled names), `runs` (the workflow runs rerun), `refused` (each `run` and GitHub's words `why`, when a rerun was refused) |
 | `land.merged` | the poll found the pull request merged | `project`, `kind`, `number`, `url`, `head`, `base`, `jobs`, `merged_at`, the same ids |
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |

@@ -6087,15 +6087,21 @@ fn note_failing_checks(
     }
     if !capacity.is_empty() && capacity.len() == st.failing_checks.len() {
         event(s, now, "land.pr-checks", &slug, detail);
+        let rerun = rerun_shortages(s, project, up, &url, st, number, &capacity, now);
         let told = tell_origin(
             s,
             pr,
             now,
-            &runner_shortage::notice(number, &url, &short, &capacity),
+            &format!(
+                "{}{}",
+                runner_shortage::notice(number, &url, &short, &capacity),
+                rerun.notice
+            ),
         );
         return format!(
-            "{kind} pr {slug}: #{number} checks cancelled for want of a GitHub-hosted runner at {short}: {}; the code is not shown broken, no job{told}",
-            runner_shortage::named(&capacity)
+            "{kind} pr {slug}: #{number} checks cancelled for want of a GitHub-hosted runner at {short}: {}; the code is not shown broken, no job{told}{}",
+            runner_shortage::named(&capacity),
+            rerun.line
         );
     }
     let job = if stacks(pr) && field(pr, "conversation").is_empty() {
@@ -6146,14 +6152,113 @@ fn shortages_of(
     st: &crate::landing_pr::PrState,
 ) -> Vec<runner_shortage::Shortage> {
     let root = project.str("path");
-    let repo = if up.repo.is_empty() {
-        crate::review::repo_from_pr_url(url).unwrap_or_default()
-    } else {
-        up.repo.clone()
-    };
+    let repo = repo_of(up, url);
     runner_shortage::shortages(&st.failed, &mut |job| {
         crate::landing_pr::check_run_annotations(s, &root, &repo, job)
     })
+}
+
+/// The repository to ask GitHub about a pull request: the one the
+/// upstream names, else the one the pull request's url names.
+fn repo_of(up: &Upstream, url: &str) -> String {
+    if up.repo.is_empty() {
+        crate::review::repo_from_pr_url(url).unwrap_or_default()
+    } else {
+        up.repo.clone()
+    }
+}
+
+/// What [`rerun_shortages`] did, in the origin's words (`notice`, a
+/// sentence that follows the capacity notice) and the pass's (`line`).
+struct Rerun {
+    notice: String,
+    line: String,
+}
+
+/// Asks GitHub to run again the failed jobs of the workflow runs that hold
+/// the checks no hosted runner took (`gh run rerun RUN --failed`, the
+/// arguments the pipeline's rerun uses), once per head: a head already
+/// recorded in a `land.pr-rerun` is not asked again, and a rerun that goes
+/// red again on the same head stays told and waits for the owner or a new
+/// commit. A rerun that turns green merges as any green pull request does
+/// (`review.merge-wait`). Recorded as `land.pr-rerun` with the runs rerun
+/// (`runs`) and, when GitHub refused one, its words (`refused`).
+#[allow(clippy::too_many_arguments)]
+fn rerun_shortages(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    url: &str,
+    st: &crate::landing_pr::PrState,
+    number: i64,
+    capacity: &[runner_shortage::Shortage],
+    now: &str,
+) -> Rerun {
+    let none = || Rerun {
+        notice: String::new(),
+        line: String::new(),
+    };
+    let slug = project.str("slug");
+    let runs = runner_shortage::runs_of(capacity);
+    if runs.is_empty() {
+        return none();
+    }
+    match s.conn() {
+        Ok(conn) if !followed(&conn, &slug, number, &["land.pr-rerun"], &st.head_sha) => {}
+        _ => return none(),
+    }
+    let root = project.str("path");
+    let repo = repo_of(up, url);
+    let mut reran = Vec::new();
+    let mut refused: Vec<(u64, String)> = Vec::new();
+    for run in &runs {
+        let args = crate::pipeline::rerun_failed_args(*run as i64);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match crate::landing_pr::gh(s, &root, &repo, &args, Duration::from_secs(60)) {
+            Ok(_) => reran.push(*run),
+            Err(e) => refused.push((*run, crate::run::squeeze(e.trim(), 300))),
+        }
+    }
+    let mut detail = json!({"project": slug, "number": number, "head_sha": st.head_sha,
+        "runs": reran, "checks": capacity.iter().map(|c| c.name.clone()).collect::<Vec<_>>()});
+    if !refused.is_empty() {
+        detail["refused"] = json!(
+            refused
+                .iter()
+                .map(|(run, why)| json!({"run": run, "why": why}))
+                .collect::<Vec<_>>()
+        );
+    }
+    event(s, now, "land.pr-rerun", &slug, detail);
+    let listed = |runs: &[u64]| {
+        runs.iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut notice = String::new();
+    let mut line = String::new();
+    if !reran.is_empty() {
+        notice.push_str(&format!(
+            " Hive asked GitHub once to rerun the failed jobs of {} {}; when they pass, the pull request merges as any green one does, and if no runner takes them again they stay failed until a new commit or a rerun by hand.",
+            if reran.len() == 1 { "run" } else { "runs" },
+            listed(&reran)
+        ));
+        line.push_str(&format!("; failed jobs rerun ({})", listed(&reran)));
+    }
+    if !refused.is_empty() {
+        let ids: Vec<u64> = refused.iter().map(|(run, _)| *run).collect();
+        notice.push_str(&format!(
+            " Hive asked GitHub to rerun the failed jobs of {} {}, and GitHub refused: {}. Nothing asks again on this head: rerun {} by hand (`gh run rerun {} --failed`) when runners are free.",
+            if ids.len() == 1 { "run" } else { "runs" },
+            listed(&ids),
+            refused[0].1,
+            if ids.len() == 1 { "it" } else { "them" },
+            ids[0]
+        ));
+        line.push_str(&format!("; rerun refused ({})", refused[0].1));
+    }
+    Rerun { notice, line }
 }
 
 /// Queues the fix job for the failing checks of the lowest red pull
@@ -9238,6 +9343,149 @@ mod tests {
             ),
             1
         );
+    }
+
+    /// Pull request #572 (B-170, 21 December 2026) waited on the owner
+    /// after its approval because its `Analyze (swift)` check was cancelled
+    /// for want of a macOS runner and nothing asked GitHub to run it again.
+    /// A head whose every failing check is a runner shortage has the failed
+    /// jobs of their workflow run rerun once (`gh run rerun RUN --failed`),
+    /// recorded as `land.pr-rerun` and said in the capacity notice; a second
+    /// pass on the same head asks nothing more, and a new head that is short
+    /// again is rerun again.
+    #[test]
+    fn a_check_no_hosted_runner_took_is_rerun_once_per_head() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        let swift = json!({"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+            "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB});
+        gh.set_checks(7, &json!([swift]));
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls(), ["49758062916 --failed --repo o/r"]);
+        assert!(fix_jobs(&s, 7).is_empty(), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("no job") && l.contains("failed jobs rerun (49758062916)")),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-rerun"), 1);
+        let rerun = last_detail(&s, "land.pr-rerun");
+        assert_eq!(rerun["number"], 7);
+        assert_eq!(rerun["head_sha"], json!(first));
+        assert_eq!(rerun["runs"], json!([49758062916u64]));
+        assert_eq!(rerun["checks"], json!(["Analyze (swift)"]));
+        assert!(rerun.get("refused").is_none(), "{rerun}");
+        assert_eq!(
+            task_messages(
+                &s,
+                &task,
+                "Hive asked GitHub once to rerun the failed jobs of run 49758062916"
+            ),
+            1
+        );
+
+        // The same head again, still red: nothing more is asked.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert_eq!(events(&s, "land.pr-rerun"), 1);
+
+        // A new head short of a runner again is rerun once more.
+        run(&repo, &["git", "branch", "hand", &head]);
+        commit_on(&repo, "hand", "hand.txt");
+        run(
+            &repo,
+            &["git", "push", "-q", &bare, &format!("hand:{head}")],
+        );
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 2);
+        assert_eq!(events(&s, "land.pr-rerun"), 2);
+        assert_ne!(last_detail(&s, "land.pr-rerun")["head_sha"], json!(first));
+
+        // A check that failed a step beside it is the code's: no rerun.
+        commit_on(&repo, "hand", "hand2.txt");
+        run(
+            &repo,
+            &["git", "push", "-q", &bare, &format!("hand:{head}")],
+        );
+        run(&repo, &["git", "branch", "-D", "hand"]);
+        gh.set_checks(
+            7,
+            &json!([
+                swift,
+                {"__typename": "CheckRun", "name": "cargo test", "status": "COMPLETED", "conclusion": "FAILURE",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/1/job/2"}
+            ]),
+        );
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 2, "a red step is never rerun");
+        assert_eq!(fix_jobs(&s, 7).len(), 1);
+    }
+
+    /// GitHub refusing the rerun (no right to run workflows, the run too
+    /// old) is said to the origin in GitHub's words, with the run to rerun
+    /// by hand; still no fix job, and the head is not asked again.
+    #[test]
+    fn a_check_no_hosted_runner_took_whose_rerun_is_refused_is_said() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        tend_proj(&s, &proj, TEST_NOW);
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("HTTP 403: Resource not accessible by integration");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "no fix job: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("rerun refused")
+                && l.contains("Resource not accessible by integration")),
+            "{lines:?}"
+        );
+        let rerun = last_detail(&s, "land.pr-rerun");
+        assert_eq!(rerun["runs"], json!([]));
+        assert_eq!(rerun["refused"][0]["run"], 49758062916u64);
+        assert!(
+            rerun["refused"][0]["why"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("HTTP 403: Resource not accessible by integration"),
+            "{rerun}"
+        );
+        assert_eq!(task_messages(&s, &task, "and GitHub refused: "), 1);
+        assert_eq!(
+            task_messages(&s, &task, "Resource not accessible by integration"),
+            1
+        );
+        assert_eq!(
+            task_messages(&s, &task, "gh run rerun 49758062916 --failed"),
+            1
+        );
+        assert_eq!(task_messages(&s, &task, "Hive asked GitHub once"), 0);
+
+        // The same head again: GitHub is not asked again.
+        gh.heal();
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(gh.rerun_calls().len(), 1);
     }
 
     /// A cancelled check whose annotations cannot be read (the forge
