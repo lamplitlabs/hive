@@ -281,11 +281,12 @@ pub(crate) fn git_top_level(dir: &str) -> String {
     if ok { out } else { String::new() }
 }
 
-pub(crate) fn day_number(value: &str) -> i64 {
-    if value.len() < 10 {
-        return 0;
+pub(crate) fn day_number(mut value: &str) -> i64 {
+    // Cut at a char boundary: a byte slice would panic on a non-ASCII date string.
+    if let Some((idx, _)) = value.char_indices().nth(10) {
+        value = &value[..idx];
     }
-    NaiveDate::parse_from_str(&value[..10], "%Y-%m-%d")
+    NaiveDate::parse_from_str(value, "%Y-%m-%d")
         .ok()
         .and_then(|d| Utc.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).single())
         .map_or(0, |t| t.timestamp() / 86400 + 719_163)
@@ -323,6 +324,15 @@ pub(crate) fn store(c: &hive_cli::Context) -> Result<&hive_store::Store> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_number_does_not_panic_on_malformed_non_ascii_date() {
+        assert_eq!(day_number("2026-10-0\u{e9}T10:00:00Z"), 0);
+        assert_eq!(day_number(&"\u{e9}".repeat(11)), 0);
+        assert_eq!(day_number("\u{1f600}2026-10-04"), 0);
+        assert_eq!(day_number("2026-10-04T10:00:00Z"), day_number("2026-10-04"));
+        assert!(day_number("2026-10-04") > 0);
+    }
 
     #[test]
     fn helpers() {
