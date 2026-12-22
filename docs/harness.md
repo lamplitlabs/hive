@@ -245,11 +245,21 @@ listed instead); `list` shows both files. The project is the fleet's
 project slug when the run is a job or the directory belongs to a
 registered project, else the `origin` remote as `github.com-owner-repo`,
 else the path - so a chat in a project's checkout and the jobs on that
-project share one file. The next run in the same project reads both files
-into its system prompt after the repository instructions, each bullet
-dated, 16 KB in all (`memory list` shows the rest), with a note in the
-session saying which files it read; the files are plain Markdown, edited
-by hand as well, and lines that are not bullets stay where they are.
+project share one file. On startup the harness ranks whole bullets by
+words shared with the request, breaking ties in favour of relevant
+corrections and preferences, then newer notes. Hub chats use the message
+before the session instructions are added. With no matching words, recent
+notes come first. Each file has its own prompt allowance: one byte per
+eight tokens of model context, from 512 bytes up to 16 KiB. `memory list`
+still shows every note. Ranking does not rewrite the Markdown files or
+remove older entries.
+
+For an explicit, reusable owner correction, the agent can call `memory`
+with `{"action":"remember","kind":"correction","text":"Run the tracker import with a multi-file example, not a single HTML page."}`.
+Use `kind: preference` for a stated preference. Both default to the
+project and are ordinary tagged bullets for listing and forgetting.
+The tool does not archive conversations or infer a global preference
+from an isolated change request.
 Writing a memory needs no approval - it changes nothing in the clone -
 but it shows as a `memory:` step and permission rules reach it by scope:
 `--deny-tool 'memory(user)'`. A read-only run (an answer job, plan mode)
@@ -738,6 +748,43 @@ Not built yet (TASK-097): a hand opening the team key with its own device
 key (needs step 2's registry), provider logins as reserved vault names,
 and `vault://NAME` references for MCP and cloud credentials. The vault adds
 no setting.
+
+## Checking a product request
+
+For substantial open-ended features in a top-level Code session or a
+normal `hive harness run`, the agent adds a `journey` to its first `plan`:
+who is doing what, what success looks like, and a failure or return visit
+to try. For instance, “Import a multi-file app, run it locally, close and
+reopen it with its assets intact.” Layout and sharing choices are not
+permission to shrink that outcome. A routine plan without a journey has
+no review calls.
+
+The first journey triggers a fresh critique of the plan. The agent then
+uses the product and records the steps, observed result, evidence and
+limitations in `plan.proof`. A finished checklist with proof, an attempted
+commit, `finish`, or submission of a run triggers the delivery check. A
+gap or missing proof gives the agent one chance to improve and retest
+before retrying. This is advice, not approval or a substitute for testing.
+A progress reply awaiting background work does not by itself imply delivery.
+A new owner turn starts a new review; a helper report does not.
+
+The reviewer uses the selected model without tools, in a separate context.
+It sees a bounded request, decisions, the journey, the proposed plan or
+summary, reported proof, and activity counts. It does not see the transcript,
+files or screenshots and cannot run the app. It cannot independently certify
+claims about usability. The main agent must distinguish real checks from
+mocked or blocked ones. Up to two reviewer calls count against the run's
+step, usage and helper budgets. If unavailable, the main agent checks its
+own work. Read-only sessions, Work, lockdown and nested agents do not use
+this path. `--no-subagents` disables independent calls.
+
+Finished sub-session reports can reach an active parent before its next
+model call. If that is not possible, they queue for the next turn with
+their source intact. Read findings before making dependent decisions.
+
+See the [blind comparison protocol](../scripts/product-bench/README.md)
+for testing two builds against Copilot. A synthetic replay verifies the
+scorer, not model quality.
 
 ## Budgets, context and compaction
 

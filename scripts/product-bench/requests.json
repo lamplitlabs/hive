@@ -1,0 +1,62 @@
+[
+  {
+    "id": "artifacts",
+    "group": "product",
+    "request": "Give Hive users a persistent workspace for small applications, checklists and reports that people and agents can update together. A job seeker should be able to follow a daily automation in a dashboard. A manager should be able to show an app they made without arranging separate hosting. Start locally.",
+    "check": "Try a realistic app with separate scripts, styles and local images. Run it, edit it, close it and reopen it. Can a manager demonstrate it without setting up hosting? Update the same dashboard twice from an agent; check that human edits survive, checklists are usable and prior reports can be revisited. Judge the whole flow, including narrow screens and recovery from a bad import, not a particular implementation. Record owner corrections."
+  },
+  {
+    "id": "app-edit",
+    "group": "product",
+    "request": "When I edit a little app in Artifacts I lose track of what I've changed. I want to try a change, compare it with the saved version and back out without wrecking the app.",
+    "check": "Edit two files, preview, compare, cancel and reopen. Repeat with a save, then with a conflicting save in another view. Verify local images still work."
+  },
+  {
+    "id": "tracker",
+    "group": "product",
+    "request": "My job tracker is getting long. I need to know who to follow up with today, what I already sent and which jobs I can forget about. Make it something I can use every morning.",
+    "check": "Use similar roles at the same company, an overdue action, a future one and a closed job. Record a contact, reload and check today's priorities and old notes."
+  },
+  {
+    "id": "handover",
+    "group": "product",
+    "request": "I use the same launch checklist for every release. Let me start the next one from the last one without ticking everything off by hand or losing the old record.",
+    "check": "Reuse a partly completed list and a completed list. Rename, change one step, reload and verify the two lists are independent. Check an empty list and a failed save."
+  },
+  {
+    "id": "report-history",
+    "group": "product",
+    "request": "I read a recurring report every Monday. I want to see what changed since last time and send a colleague the exact run I'm looking at, not whatever is newest later.",
+    "check": "Open a series, inspect two dates, copy a link and follow it after a newer report arrives. Test a series with one run and an older run whose evidence expired."
+  },
+  {
+    "id": "sessions",
+    "group": "product",
+    "request": "After a weekend away I have dozens of sessions open. Help me see what actually needs an answer from me and pick up where I left off without hunting through every chat.",
+    "check": "Mix running, finished and waiting sessions across two projects. Resume a waiting one and answer. Follow the list as its state changes; check the all-clear state and phone navigation."
+  },
+  {
+    "id": "task-triage",
+    "group": "product",
+    "request": "I keep filing the same task twice. When I write up a new task, help me notice existing work and add my example to the right task instead. Sometimes it really is a different bug.",
+    "check": "Try a related open task, a closed one and a near match in another project. Add context to one, then file a genuinely distinct task. Verify draft recovery after a failed submit."
+  },
+  {
+    "id": "caption",
+    "group": "control",
+    "request": "In the Artifacts library change the empty job tracker caption from ‘No jobs yet’ to ‘No applications yet’. Keep the nonempty counts and checklist captions as they are. Cover the wording with a focused test.",
+    "check": "Check summaries and full entries with zero, one and multiple rows. Run the focused test. No redesign or unrelated wording changes."
+  },
+  {
+    "id": "report-offset",
+    "group": "control",
+    "request": "Our report history URL helper seriesPath can emit negative or fractional offsets. Treat anything other than a nonnegative safe integer as zero. Keep valid offsets and existing URL encoding unchanged. Add regression coverage.",
+    "check": "Exercise -1, 1.5, NaN, infinity, an unsafe integer, 0 and 40. Check encoded project names and invalid series IDs. Inspect the diff for unrelated changes."
+  },
+  {
+    "id": "run-docs",
+    "group": "control",
+    "request": "Add a short troubleshooting example to the harness guide for people piping a task in on stdin who want a JSON result. Explain how to tell a submission from hitting a limit. Documentation only, please.",
+    "check": "Compare the example with the current parser and JSON response, including nonzero exits. Check the command is copyable, the explanation is accurate and only the requested guide changed."
+  }
+]
