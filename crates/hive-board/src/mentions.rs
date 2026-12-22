@@ -116,11 +116,10 @@ pub(crate) fn post_mentions(
 /// other active project - agent names are store-global, and each lead runs
 /// on its own project's board. An empty `project` is the store-wide view
 /// and needs no extra scope rows.
-pub(crate) fn mention_scope_projects(s: &hive_store::Store, project: &str) -> Result<Vec<String>> {
+fn mention_scope_projects(conn: &rusqlite::Connection, project: &str) -> Result<Vec<String>> {
     if project.is_empty() {
         return Ok(Vec::new());
     }
-    let conn = s.conn()?;
     let mut stmt = conn
         .prepare("SELECT slug FROM projects WHERE slug != ? AND status = 'active' ORDER BY slug")?;
     let rows = stmt.query_map([project], |r| r.get::<_, String>(0))?;
@@ -137,14 +136,41 @@ pub fn mentions_for(
     agent: &str,
     limit: i64,
 ) -> Result<Vec<Post>> {
+    let conn = s.conn()?;
+    read_mentions(&conn, project, agent, limit)
+}
+
+/// Take the worker brief and its high-water mark from the same snapshot:
+/// a post arriving while the harness starts belongs to the first refresh.
+pub fn mentions_snapshot(
+    s: &hive_store::Store,
+    project: &str,
+    agent: &str,
+    limit: i64,
+) -> Result<(Vec<Post>, i64)> {
+    let conn = s.conn()?;
+    let tx = conn.unchecked_transaction()?;
+    let cursor = tx.query_row("SELECT coalesce(max(rowid), 0) FROM posts", [], |r| {
+        r.get(0)
+    })?;
+    let posts = read_mentions(&tx, project, agent, limit)?;
+    tx.commit()?;
+    Ok((posts, cursor))
+}
+
+fn read_mentions(
+    conn: &rusqlite::Connection,
+    project: &str,
+    agent: &str,
+    limit: i64,
+) -> Result<Vec<Post>> {
     let agent = if agent.eq_ignore_ascii_case("owner") {
         hive_store::HUMAN_AGENT
     } else {
         agent
     };
-    let scope = mention_scope_projects(s, project)?;
+    let scope = mention_scope_projects(conn, project)?;
     let q = mentions_sql(scope.len(), limit > 0);
-    let conn = s.conn()?;
     let mut args: Vec<String> = scope;
     args.push(agent.to_string());
     args.push(agent.to_string());
@@ -178,7 +204,15 @@ fn mentions_sql(scope_len: usize, limited: bool) -> String {
         + &POST_COLS.replace(", ", ", p.")
         + " FROM posts p\nWHERE "
         + &scope_filter
-        + r#"
+        + UNANSWERED
+        + " ORDER BY p.date DESC, p.rowid DESC";
+    if limited {
+        q.push_str(" LIMIT ?");
+    }
+    q
+}
+
+const UNANSWERED: &str = r#"
   AND p.agent != ?
   AND json_valid(p.extra)
   AND json_extract(p.extra, '$.mentions') IS NOT NULL
@@ -187,12 +221,40 @@ fn mentions_sql(scope_len: usize, limited: bool) -> String {
     SELECT 1 FROM posts a
     WHERE a.project = p.project AND a.area = p.area AND a.thread = p.thread AND a.agent = ?
       AND (a.date > p.date OR (a.date = p.date AND a.rowid > p.rowid))
-  )
-ORDER BY p.date DESC, p.rowid DESC"#;
-    if limited {
-        q.push_str(" LIMIT ?");
+  )"#;
+
+/// Read a bounded range of the append-only board in insertion order. A full
+/// page advances only to the last delivered post, not past the next page.
+/// Use the rowid range rather than searching the historical mentions index.
+pub fn mentions_after(
+    conn: &rusqlite::Connection,
+    project: &str,
+    agent: &str,
+    cursor: i64,
+    through: i64,
+    limit: u32,
+) -> Result<(Vec<Post>, i64)> {
+    let sql = format!(
+        "SELECT p.{}, p.rowid AS seq FROM posts p NOT INDEXED
+         WHERE p.rowid > ? AND p.rowid <= ?
+           AND (p.project = ? OR p.project IN (SELECT slug FROM projects WHERE status = 'active'))
+         {UNANSWERED} ORDER BY p.rowid LIMIT ?",
+        POST_COLS.replace(", ", ", p.")
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(rusqlite::params![
+        cursor, through, project, agent, agent, agent, limit
+    ])?;
+    let mut posts = Vec::new();
+    let mut next = cursor;
+    while let Some(row) = rows.next()? {
+        posts.push(scan_post(row)?);
+        next = row.get("seq")?;
     }
-    q
+    if posts.len() < limit as usize {
+        next = through;
+    }
+    Ok((posts, next))
 }
 
 pub fn mention_count(s: &hive_store::Store, project: &str, agent: &str) -> Result<usize> {
@@ -276,6 +338,7 @@ mod tests {
     fn mentions_for() {
         let _serial = crate::test_helpers::serial();
         let (_home_dir, _, s, _project, _repo) = fixture();
+        let (_, cursor) = mentions_snapshot(&s, "demo", "bob", 10).unwrap();
         let old = create_post(
             &s,
             PostInput {
@@ -370,6 +433,11 @@ mod tests {
             got.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             vec![p2.id.as_str()]
         );
+        let (_, through) = mentions_snapshot(&s, "demo", "bob", 10).unwrap();
+        let (new, next) =
+            mentions_after(&s.conn().unwrap(), "demo", "bob", cursor, through, 4).unwrap();
+        assert_eq!(new.iter().map(|p| &p.id).collect::<Vec<_>>(), vec![&p2.id]);
+        assert_eq!(next, through);
         let got = super::mentions_for(&s, "", "bob", 1).unwrap();
         assert_eq!(
             got.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
@@ -426,6 +494,10 @@ mod tests {
             vec![ask.id.as_str()]
         );
         assert_eq!(got[0].project, "demo");
+        let (_, through) = mentions_snapshot(&s, "licht", "licht-lead", 10).unwrap();
+        let (new, _) =
+            mentions_after(&s.conn().unwrap(), "licht", "licht-lead", 0, through, 1).unwrap();
+        assert_eq!(new[0].id, ask.id);
         assert_eq!(mention_count(&s, "licht", "licht-lead").unwrap(), 1);
         // A store-wide view sees it too; the posting project's agents do not.
         assert_eq!(mention_count(&s, "", "licht-lead").unwrap(), 1);

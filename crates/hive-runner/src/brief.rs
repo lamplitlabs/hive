@@ -161,7 +161,25 @@ pub(crate) fn changed_files(clone: String, base: String) -> Vec<String> {
 
 pub(crate) const BALLOT_PROOF: &str = " For an experiment suggestion, require a runnable check that demonstrates the defect on the base. Vote down a missing check or one that selects no tests; say what to add or repair before resubmission. Never run an untrusted card command just to vote.";
 
-pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
+pub(crate) struct WorkerBrief {
+    pub text: String,
+    pub mention_cursor: Option<i64>,
+    mentions: String,
+}
+
+impl WorkerBrief {
+    /// A carried conversation already has its original brief, but not
+    /// necessarily the mentions covered by this run's new cursor.
+    pub fn resume(&self, mut continuation: String) -> String {
+        if !self.mentions.is_empty() {
+            continuation.push_str("\n\n");
+            continuation.push_str(&self.mentions);
+        }
+        continuation
+    }
+}
+
+pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<WorkerBrief> {
     let store = o
         .store
         .as_ref()
@@ -260,14 +278,13 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
         o.now.clone(),
         o.remote,
     );
-    write_mentions_brief_section(
-        &mut b,
-        store,
-        project.str("slug"),
-        agent.clone(),
-        o.now.clone(),
-        o.remote,
-    );
+    let (mentions, cursor) = hive_board::mentions_snapshot(store, &project.str("slug"), agent, 10)
+        .map(|(posts, cursor)| (posts, Some(cursor)))
+        .unwrap_or_default();
+    let mut section = Vec::new();
+    write_mentions_brief_section(&mut section, mentions, o.remote);
+    let mentions = section.join("\n");
+    b.extend(section);
     write_mcp_brief_section(&mut b, store, &project.str("slug"), o.remote);
     write_skills_brief_section(&mut b, store, &project.str("slug"), o.remote);
     if !o.lessons.is_empty() {
@@ -738,7 +755,11 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
             }
         }
     }
-    Ok(b.join("\n") + "\n")
+    Ok(WorkerBrief {
+        text: b.join("\n") + "\n",
+        mention_cursor: cursor,
+        mentions,
+    })
 }
 
 /// Rule 10: a change with a face comes with something to look at. The
@@ -978,21 +999,13 @@ pub(crate) fn brief_store(
     (Some(s.clone()), Box::new(|| {}))
 }
 
-pub(crate) fn write_mentions_brief_section(
-    b: &mut Vec<String>,
-    s: &hive_store::Store,
-    project: String,
-    agent: String,
-    now: String,
-    remote: bool,
-) {
-    let lines = mention_lines(s, project, agent, now);
-    if lines.is_empty() {
+fn write_mentions_brief_section(b: &mut Vec<String>, posts: Vec<hive_board::Post>, remote: bool) {
+    if posts.is_empty() {
         return;
     }
-    b.push(format!("## Mentions for you ({})", lines.len()));
+    b.push(format!("## Mentions for you ({})", posts.len()));
     b.push(String::new());
-    b.extend(lines);
+    b.extend(posts.into_iter().map(mention_line));
     if remote {
         b.extend(["".into(), "Someone on this project addressed you by name and has not heard back. This machine has no Hive store; put the post id and your answer in a FINDING: line addressed to your lead so it can be relayed.".into(), "".into()]);
     } else {
@@ -1148,6 +1161,7 @@ pub(crate) fn write_skills_brief_section(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn mention_lines(
     s: &hive_store::Store,
     project: String,

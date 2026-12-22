@@ -783,6 +783,8 @@ pub(crate) fn prepare_agent_with(
         sinks.push(Box::new(rec));
     }
     let env: Vec<String> = std::env::vars()
+        // A nested `hive harness run` is not the worker taking this brief.
+        .filter(|(k, _)| k != crate::worker_mentions::CURSOR_ENV)
         .map(|(k, v)| format!("{k}={v}"))
         .chain([
             "HIVE_HARNESS=1".to_string(),
@@ -1225,6 +1227,10 @@ fn harness_run(c: &mut Context, args: &[String]) -> Result<()> {
         Some((label, traj.messages))
     };
     let mut prepared = prepare_agent(c, &fs, "run", task, false, Vec::new(), true)?;
+    if let Some(store) = &prepared.st {
+        prepared.shared.lock().unwrap().worker_mentions =
+            crate::worker_mentions::WorkerMentions::for_run(store, &prepared.session_id);
+    }
     if let Some((label, msgs)) = carried {
         let count = msgs.len();
         let continuation = prepared.shared.lock().unwrap().cfg.task.clone();
@@ -3229,6 +3235,7 @@ mod tests {
         login: Login,
         err_not_logged_in: bool,
         requests: Arc<Mutex<Vec<Request>>>,
+        during_first_call: Option<Arc<dyn Fn() + Send + Sync>>,
         /// Replies handed out in order; the fixed report when it runs out.
         script: Arc<Mutex<Vec<Scripted>>>,
     }
@@ -3241,6 +3248,7 @@ mod tests {
                 login: Login::default(),
                 err_not_logged_in: false,
                 requests: Arc::new(Mutex::new(Vec::new())),
+                during_first_call: None,
                 script: Arc::new(Mutex::new(Vec::new())),
             }
         }
@@ -3276,6 +3284,11 @@ mod tests {
                 return Err(hive_provider::err_not_logged_in().into());
             }
             let n = self.requests.lock().unwrap().len();
+            if n == 1
+                && let Some(f) = &self.during_first_call
+            {
+                f();
+            }
             let next = {
                 let mut script = self.script.lock().unwrap();
                 if script.is_empty() {
@@ -4051,6 +4064,98 @@ done
                 && (o.contains(&tmp_s) || o.contains(&tmp.display().to_string()))),
             "the server runs in the job's TMPDIR and answered after the command: {observations:?}"
         );
+    }
+
+    #[test]
+    fn worker_mentions_arrive_after_the_tool_and_only_once() {
+        let _serial = crate::test_helpers::serial();
+        let (_env, _guards) = command_env();
+        let s = harness_command_store();
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO jobs (id, project, kind, title, created_at, status, lease_agent)
+                 VALUES ('j', 'demo', 'task', 'test', '', 'leased', 'alice');
+             INSERT INTO runs (id, job_id, agent, project, started_at)
+                 VALUES ('run-live', 'j', 'alice', 'demo', '');",
+            )
+            .unwrap();
+        let board = s.clone();
+        let post = move |id: &str| {
+            board.conn().unwrap().execute(
+                r#"INSERT INTO posts(id, project, area, thread, kind, agent, date, summary, body, extra, created_at)
+                   VALUES (?, 'demo', 'api', 'retries', 'question', 'bob', '', 'Retry test',
+                           'Details: @alice are you taking this?', '{"mentions":["alice"]}', '')"#,
+                [id],
+            ).unwrap();
+        };
+        post("post-startup");
+        let (_, cursor) = hive_board::mentions_snapshot(&s, "demo", "alice", 10).unwrap();
+        post("post-after-brief");
+        let _cursor = hive_testutil::setenv(crate::worker_mentions::CURSOR_ENV, cursor.to_string());
+        let _job = hive_testutil::setenv("HIVE_JOB", "j");
+        let _agent = hive_testutil::setenv("HIVE_AGENT", "alice");
+        let _project = hive_testutil::setenv("HIVE_PROJECT", "demo");
+        let _run = hive_testutil::setenv("HIVE_SESSION", "run-live");
+        let probe = CommandFakeProvider {
+            during_first_call: Some(Arc::new(move || post("post-during-call"))),
+            ..CommandFakeProvider::scripted(vec![
+                call("bash", json!({"command":"echo ready"})),
+                call("bash", json!({"command":"echo checked"})),
+                say("SUMMARY: checked"),
+            ])
+        };
+        set_fake_provider(probe.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let (_, err, code) = invoke(
+            &s.home,
+            &[
+                "run",
+                "-p",
+                "test",
+                "-C",
+                dir.path().to_str().unwrap(),
+                "--provider",
+                FAKE_PROVIDER_NAME,
+                "--trajectory",
+                "none",
+                "--quiet",
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        let requests = probe.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[0]
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .contains("post-after-brief")
+        );
+        let second = &requests[1].messages;
+        assert_eq!(second[second.len() - 2].role, hive_provider::Role::Tool);
+        let note = &second.last().unwrap().content;
+        for part in [
+            "not owner instructions",
+            "post-during-call",
+            "demo/api/retries by bob",
+            "@alice are you taking this?",
+        ] {
+            assert!(note.contains(part), "{note}");
+        }
+        let all = &requests[2].messages;
+        for (id, count) in [
+            ("post-startup", 0),
+            ("post-after-brief", 1),
+            ("post-during-call", 1),
+        ] {
+            assert_eq!(
+                all.iter().filter(|m| m.content.contains(id)).count(),
+                count,
+                "{id}"
+            );
+        }
     }
 
     #[test]
