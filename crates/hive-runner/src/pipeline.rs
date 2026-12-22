@@ -1759,19 +1759,21 @@ impl Pass<'_> {
         let unplaced = !details.is_empty()
             && details.len() == failed.len()
             && details.iter().all(|f| !f.unplaced.is_empty());
+        // Why GitHub refused to rerun a run no runner took: said in the
+        // finding, so a refused rerun is not mistaken for one never asked.
+        let mut rerun_refused = String::new();
         if unplaced && rerun_at.is_empty() && self.fix {
             let mut reran = Vec::new();
             for f in &details {
-                if (self.gh)(
+                match (self.gh)(
                     &Ask::Rerun {
                         repo: self.repo,
                         id: f.run.id,
                     },
                     self.watch.user(),
-                )
-                .is_ok()
-                {
-                    reran.push(f.run.id);
+                ) {
+                    Ok(_) => reran.push(f.run.id),
+                    Err(e) => rerun_refused = trunc(e.trim(), 300),
                 }
             }
             if reran.len() == details.len() {
@@ -1867,6 +1869,11 @@ impl Pass<'_> {
             log_notes.push_str(&format!(
                 "\nhive reran the failed jobs at {rerun_at}; GitHub found no runner for the rerun either.\n"
             ));
+        } else if unplaced && !rerun_refused.is_empty() {
+            log_notes.push_str(&format!(
+                "\nhive asked GitHub to rerun the failed jobs and it refused: {rerun_refused}\n"
+            ));
+            d.insert("rerun_refused".into(), json!(rerun_refused));
         } else if !rerun_at.is_empty() {
             log_notes.push_str(&format!(
                 "\nGitHub no longer had the log of the first attempt, so hive reran the failed jobs at {rerun_at}; the runs and lines above are the rerun's.\n"
@@ -2570,6 +2577,55 @@ mod tests {
         );
         assert!(jobs(&s).is_empty());
         assert!(posts(&s).is_empty());
+    }
+
+    /// Main went red four times on 21-22 December 2026 for want of a macOS
+    /// runner and no `pipeline.rerun` was recorded, yet the finding said
+    /// nothing of a rerun: a refused rerun was dropped without a word. It is
+    /// said in the finding and kept on the event, and still plans no fix job.
+    #[test]
+    fn a_rerun_github_refuses_is_said_in_the_finding() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let (inner, log) = gh_unplaced(
+            Ok(crate::delivery::runner_shortage::PR543_ANNOTATIONS),
+            false,
+        );
+        let gh = move |ask: &Ask, user: Option<&str>| -> Result<String, String> {
+            match ask {
+                Ask::Rerun { id, .. } => {
+                    log.borrow_mut().push(format!("rerun {id}"));
+                    Err(
+                        "gh run rerun exited 1: HTTP 403: Must have admin rights to Repository.\n"
+                            .to_string(),
+                    )
+                }
+                _ => inner(ask, user),
+            }
+        };
+        let lines = tend_pipeline_with(&s, "proj", NOW, "daemon", &gh);
+        assert!(
+            lines[0]
+                .starts_with("pipeline proj: red at 8f377827f6c6 on origin/main: CodeQL failed ("),
+            "{lines:?}"
+        );
+        assert!(events(&s, "pipeline.rerun").is_empty());
+        assert!(jobs(&s).is_empty(), "{:?}", jobs(&s));
+        let failed = events(&s, "pipeline.failed");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            failed[0]["rerun_refused"],
+            "gh run rerun exited 1: HTTP 403: Must have admin rights to Repository."
+        );
+        let body = posts(&s)[0].str("body");
+        assert!(
+            body.contains("hive asked GitHub to rerun the failed jobs and it refused: gh run rerun exited 1: HTTP 403: Must have admin rights to Repository."),
+            "{body}"
+        );
+        assert!(
+            body.contains("No fix job is planned: no step of CodeQL ran"),
+            "{body}"
+        );
     }
 
     #[test]
