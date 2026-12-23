@@ -221,7 +221,7 @@ pub static COMPUTE_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::ne
         "compute.budget_credits"=>("count",Some(0),[],None,"AI credits the provisioned hands may spend per UTC day together; recorded and shown by hive compute list, but not enforced yet"),
         "compute.self_heal"=>("switch",None,["0","1"],None,"1: the daemon places the executor token (hive executor token) on a drained executor whose login is refused, once per drain; 0: it leaves the login to you (ADR-034)"),
         "compute.self_retire"=>("switch",None,["0","1"],None,"1: the daemon deallocates a VM it created whose login stays refused and retires its executor row, then deletes the VM after compute.retire_grace_hours; 0: it only reports (ADR-034)"),
-        "compute.retire_grace_hours"=>("count",Some(1),[],None,"hours a retired VM stays stopped before the daemon deletes it; starting it again at the provider (the finding names the command) and `hive executor activate NAME` within them keep it"),
+        "compute.retire_grace_hours"=>("count",Some(1),[],Some(87600.0),"hours a retired VM stays stopped before the daemon deletes it; starting it again at the provider (the finding names the command) and `hive executor activate NAME` within them keep it"),
     };
     m.insert("compute.provider".to_string(), SettingRule::new("choice", None, COMPUTE_PROVIDERS, None, "where agents get more machines from: azure (az login), aws (aws configure / aws sso login), gcp (gcloud auth login) or multipass (local VMs on the hub machine); each provider reads its own compute.<provider>.* settings"));
     m
@@ -274,7 +274,7 @@ pub static DAEMON_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new
         "daemon.self_update_settle_minutes"=>("count",Some(0),[],None,"minutes the brain's HEAD must stand unchanged before the daemon rebuilds hive onto it, so a burst of landings builds once rather than once per landing (default 60: every rebuild ends in a restart window that refuses the long kinds of run); 0 builds as soon as HEAD differs"),
         "daemon.recover"=>("choice",None,["on","off"],None,"on: the daemon recovers failed jobs by itself - a transient failure runs again after a growing pause, a failure in the work becomes one corrected job carrying the failure, a structural one waits for its own fix - and writes the repeated causes down as memory records that later briefs carry; off: a failed job stays failed until `hive job retry` (ADR-036)"),
         "daemon.recover_limit"=>("count",Some(0),[],None,"recoveries one failed job may receive (the same job run again or a corrected job queued for it) before the daemon holds it for the lead and the owner; 0 holds every failure at once"),
-        "daemon.recover_days"=>("count",Some(1),[],None,"days a failed job stays eligible for recovery and counts toward a repeated-failure lesson"),
+        "daemon.recover_days"=>("count",Some(1),[],Some(3650.0),"days a failed job stays eligible for recovery and counts toward a repeated-failure lesson"),
         "daemon.min_free_mb"=>("count",Some(0),[],None,"megabytes an executor's workdir filesystem must have free for its probe to pass and for a run's verify to start; under it the probe note says `under N free on <workdir>` and the hand takes no job until space returns; the default leaves room for a build and the clones beside it, since a run that hits ENOSPC mid-build is lost work; 0 turns the check off"),
         "daemon.swap_warn_mb"=>("count",Some(0),[],None,"megabytes of operating-system swap on the work filesystem over which the daemon's maintenance pass says, once and while free disk is still over daemon.min_free_mb, which program holds the most memory and how the swap grew - a finding on the brain project and a swap line in hive status - and again when it grows by half again or comes back after falling under; each pass with a gigabyte of swap or more also records one capacity.swap event (swap, free disk, the three largest programs, what ran); 0 turns the warning off"),
         "daemon.setup_mb"=>("count",Some(0),[],None,"megabytes of work-filesystem space one run's clone and setup are taken to need until runs of the project have measured it (runs.work_mb); each tick the daemon starts no more local runs than the free space above daemon.min_free_mb pays for at the largest footprint an active project has shown, one run always when none is in flight; 0 turns the admission off and leaves the floor alone"),
@@ -373,7 +373,7 @@ pub static LEAD_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|
         "schedule.script_timeout_minutes"=>("count",Some(1),[],None,"minutes a check or watch script (`hive schedule add --kind check|watch --script`) may run before the daemon kills it and counts the run as a failure (a red check, a broken watcher); under verify.lock a check also waits up to minutes_per_job for the lock first"),
         "schedule.scripts_per_tick"=>("count",Some(1),[],None,"check and watch scripts the daemon runs at once, off its loop, the longest overdue first; the rest wait until one ends, and none starts while the machine is saturated"),
         "manifest.load"=>("choice",None,["on","off"],None,"on: the daemon reads each project's own Hive files, .hive/automations/<name>.yaml and .hive/hive.yaml on the default branch, and the SKILL.md folders beside them (.hive/skills, .claude/skills, .github/skills, .agents/skills) whenever a commit changes them: the schedules the files name are added, updated, paused and ended in the store (hive schedule list shows them with their origin), the skills join the hive skill registry under the project that keeps them and are offered to the agents of every project (a project's own skill of the same name wins there), and what a file gets wrong is a problem on the project board, never a stopped schedule; off: the files are left to the native harness, which still offers the skill folders to the model"),
-        "lead.suggest_days"=>("count",Some(0),[],None,"days before the daemon asks the owner again to seat a role lead (`hive lead add`) for a concern of a project nobody owns - a self-improvement loop with no rsi lead, code landing without docs and no docs lead, a dependency manifest with no security lead, no check or watcher and no monitor lead; one question per project per pass, on the board thread lead/<role>; 0 turns the suggestions off"),
+        "lead.suggest_days"=>("count",Some(0),[],Some(3650.0),"days before the daemon asks the owner again to seat a role lead (`hive lead add`) for a concern of a project nobody owns - a self-improvement loop with no rsi lead, code landing without docs and no docs lead, a dependency manifest with no security lead, no check or watcher and no monitor lead; one question per project per pass, on the board thread lead/<role>; 0 turns the suggestions off"),
         "lead.default_roles"=>("text",None,[],None,"the role leads every project gets without being asked, as role words separated by commas: the daemon seats each one (`hive lead add`) on its next pass over a project that never had a lead for that role, says so on the board thread lead/<role>, and queues its first sitting; a seat the owner ended, paused or declined is never seated again; a word that is no role of the project is skipped with a line in the log; none seats nothing"),
         "toolkit.suggest_days"=>("count",Some(0),[],None,"days before the daemon asks the owner again to connect a tool (an MCP server) or add a skill that a project's shape asks for and it does not have - a GitHub remote with no github tool, a UI with no browser, Postgres in the dependencies with no schema reader, migrations with no recipe for them (`hive toolkit` lists them); one question per project at a time, on the board thread toolkit/tool-<name> or toolkit/skill-<name>; 0 turns the suggestions off"),
         "goal.recheck_days"=>("count",Some(0),[],None,"days between the daemon's re-drafts of the project goal: a model side-call reads the README, the docs, recent commits, accepted ADRs, the board's goal readings, the tasks and the owner's words and drafts a goal; a draft that differs materially from the goal in force and from every dismissed draft is posted as a proposal on goal/amend that the owner takes with one yes in the console (the Sessions strip, Project > Overview) or `hive decide`, never set silently. A goal review verdict of drift, stale or reached, a newly accepted ADR or new owner direction re-drafts sooner; 0 turns the daemon's re-drafts off"),
@@ -1498,6 +1498,19 @@ impl Store {
 mod tests {
     use super::*;
     use crate::{Options, Store};
+
+    #[test]
+    fn day_and_hour_bounds_refuse_a_value_past_ten_years() {
+        for (name, max) in [
+            ("compute.retire_grace_hours", "87600"),
+            ("daemon.recover_days", "3650"),
+            ("lead.suggest_days", "3650"),
+        ] {
+            assert_eq!(validate_setting(name, max).unwrap(), max);
+            let err = validate_setting(name, "99999999").unwrap_err().to_string();
+            assert!(err.contains(name) && err.contains(max), "{name}: {err}");
+        }
+    }
 
     #[test]
     fn test_settings() {
