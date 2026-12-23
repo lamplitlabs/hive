@@ -57,12 +57,39 @@ pub(crate) fn format_iso(t: DateTime<Utc>) -> String {
 }
 
 pub(crate) fn plus_hours(iso: &str, hours: f64) -> String {
-    format_iso(must_iso(iso) + chrono::Duration::milliseconds((hours * 3_600_000.0) as i64))
+    plus_millis(iso, hours * 3_600_000.0)
 }
 
 pub(crate) fn plus_minutes(iso: &str, minutes: impl Into<f64>) -> String {
-    let minutes = minutes.into();
-    format_iso(must_iso(iso) + chrono::Duration::milliseconds((minutes * 60_000.0) as i64))
+    plus_millis(iso, minutes.into() * 60_000.0)
+}
+
+/// `iso` moved by `millis`, held to the times [`ISO_LAYOUT`] can name
+/// (years 1 to 9999). Many time settings declare no maximum (for example
+/// `compute.retire_grace_hours`), so an owner's "never" typed as a huge
+/// number reached chrono's `+`, which panics past its range; held at the
+/// edge, it still sorts after (or before) every real time. NaN moves
+/// nothing.
+fn plus_millis(iso: &str, millis: f64) -> String {
+    let at = must_iso(iso);
+    let last = NaiveDate::from_ymd_opt(9999, 12, 31)
+        .and_then(|d| d.and_hms_opt(23, 59, 59))
+        .map_or(at, |n| n.and_utc());
+    let first = NaiveDate::from_ymd_opt(1, 1, 1)
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map_or(at, |n| n.and_utc());
+    if millis.is_nan() {
+        return format_iso(at);
+    }
+    // `as` saturates a float at i64's ends; TimeDelta caps far below them.
+    let moved =
+        chrono::TimeDelta::try_milliseconds(millis as i64).and_then(|d| at.checked_add_signed(d));
+    let t = match moved {
+        Some(t) => t.clamp(first, last),
+        None if millis > 0.0 => last,
+        None => first,
+    };
+    format_iso(t)
 }
 
 /// Whole minutes as `2h`, `1h05m` or `20m`, the shape the idle lines use.
@@ -313,6 +340,24 @@ mod tests {
         assert_eq!(day_number("\u{1f600}2026-10-04"), 0);
         assert_eq!(day_number("2026-10-04T10:00:00Z"), day_number("2026-10-04"));
         assert!(day_number("2026-10-04") > 0);
+    }
+
+    /// A time setting without a declared maximum (compute.retire_grace_hours,
+    /// daemon.recover_days, ...) reaches these sums as the owner typed it:
+    /// past chrono's range the sum panicked the daemon's tick. It now
+    /// stops at the last (or first) second an ISO time of four digits
+    /// can name, which still compares after (or before) every real time.
+    #[test]
+    fn a_huge_offset_stops_at_the_clocks_edge_instead_of_panicking() {
+        let now = "2026-12-23T01:00:00Z";
+        assert_eq!(plus_hours(now, 1e12), "9999-12-31T23:59:59Z");
+        assert_eq!(plus_hours(now, -1e12), "0001-01-01T00:00:00Z");
+        assert_eq!(plus_minutes(now, 1e15), "9999-12-31T23:59:59Z");
+        assert_eq!(plus_minutes(now, f64::NAN), now);
+        assert_eq!(plus_minutes(now, f64::INFINITY), "9999-12-31T23:59:59Z");
+        assert_eq!(plus_minutes(now, 90), "2026-12-23T02:30:00Z");
+        assert_eq!(plus_hours(now, -24.0), "2026-12-22T01:00:00Z");
+        assert!(plus_hours(now, 1e12).as_str() > now);
     }
 
     #[test]
