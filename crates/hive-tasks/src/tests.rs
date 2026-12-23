@@ -624,6 +624,9 @@ fn waiting_step_keeps_task_open_without_a_worker_until_cancelled() {
         (1, 1, 0, 0, 0)
     );
     assert!(w.working.is_empty() && w.waiting.is_none());
+    let json = serde_json::to_value(w).unwrap();
+    assert_eq!(json["jobs_waiting"], 1);
+    assert!(json.get("waiting").is_none());
     let life = lifecycle_for(&s, &task.id).unwrap();
     assert_eq!((life.phase, life.waits_on), (Phase::Build, WaitsOn::Runner));
     assert!(life.note.contains(until));
@@ -7007,11 +7010,9 @@ fn an_owner_wait_names_its_holds_until_the_job_is_leased() {
     assert!(open_owner_waits(&s).unwrap().is_empty());
     let work = work_for(&s, std::slice::from_ref(&task)).unwrap();
     assert_eq!(work[&task.id].waiting, None);
-    assert!(
-        !serde_json::to_string(&work[&task.id])
-            .unwrap()
-            .contains("waiting")
-    );
+    let json = serde_json::to_value(&work[&task.id]).unwrap();
+    assert!(json.get("waiting").is_none());
+    assert_eq!(json["jobs_waiting"], 0);
 }
 
 /// The lifecycle read from a real store: the task's jobs by source, the
