@@ -1211,22 +1211,12 @@ pub fn history(
 /// The jobs a schedule queued, newest first.
 pub fn jobs(s: &hive_store::Store, id: &str) -> Result<Vec<crate::tasks::Job>> {
     let conn = s.conn()?;
-    let mut stmt = conn.prepare("SELECT id, kind, title, status, lease_agent, branch, priority, created_at, finished_at, result FROM jobs WHERE source = ? ORDER BY created_at DESC")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM jobs WHERE source = ? ORDER BY created_at DESC",
+        crate::tasks::JOB_COLS
+    ))?;
     Ok(stmt
-        .query_map([format!("{SOURCE_PREFIX}{id}")], |r| {
-            Ok(crate::tasks::Job {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                title: r.get(2)?,
-                status: r.get(3)?,
-                agent: r.get(4)?,
-                branch: r.get(5)?,
-                priority: r.get(6)?,
-                created_at: r.get(7)?,
-                finished_at: r.get(8)?,
-                result: r.get(9)?,
-            })
-        })?
+        .query_map([format!("{SOURCE_PREFIX}{id}")], crate::tasks::scan_job)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -1809,7 +1799,7 @@ pub fn record_script_run(
 
 /// Queues a job for every active schedule of `projects` whose time has come
 /// and moves each on to its next time. One open job per schedule: when the
-/// previous run's job is still queued or leased, nothing new is queued and
+/// previous job is still queued, waiting or leased, nothing new is queued and
 /// the tick is skipped. Called by the daemon once per loop. Checks and
 /// watches are not fired here: the daemon runs their scripts (`due_scripts`,
 /// `record_script_run`).

@@ -55,8 +55,10 @@ const QUIET_HOURS: f64 = 24.0;
 /// same alerts would only cut another such branch.
 fn covers(job: &crate::util::Row, quiet_until: &str) -> bool {
     let status = job.str("status");
-    matches!(status.as_str(), "queued" | "leased" | "running" | "blocked")
-        || job.str("finished_at").as_str() >= quiet_until
+    matches!(
+        status.as_str(),
+        "queued" | "leased" | "running" | "waiting" | "blocked"
+    ) || job.str("finished_at").as_str() >= quiet_until
         || (status == "done" && !job.str("branch").is_empty())
 }
 

@@ -336,7 +336,7 @@ pub(crate) fn card_job_counts(
     while let Some(row) = rows.next()? {
         let status: String = row.get(0)?;
         let result: String = row.get(1)?;
-        if status == "queued" || status == "leased" || status == "blocked" {
+        if matches!(status.as_str(), "queued" | "waiting" | "leased" | "blocked") {
             c.queued += 1;
         } else if status == "done" && result.trim().to_ascii_lowercase().starts_with("no card") {
             c.no_card += 1;

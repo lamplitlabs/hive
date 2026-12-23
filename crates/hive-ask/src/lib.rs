@@ -468,6 +468,32 @@ mod tests {
     }
 
     #[test]
+    fn waiting_job_is_separate_from_running_queued_and_owner_blocked_work() {
+        let (_h, s) = store();
+        s.conn().unwrap().execute(
+            "INSERT INTO jobs (id,project,kind,title,status,created_at,wait_until) VALUES ('job-w','demo','task','Check CI','waiting',?,'2026-10-12T18:00:00Z')",
+            [s.now()],
+        ).unwrap();
+        let all = context::build(&s, None, "jobs").unwrap();
+        assert!(
+            all.text
+                .contains("jobs queued 0, running 0, waiting 1, blocked 1")
+        );
+        let project = context::build(&s, Some("demo"), "jobs").unwrap();
+        assert!(
+            project
+                .text
+                .contains("Check CI (requeues at 2026-10-12T18:00:00Z)")
+        );
+        assert!(
+            project
+                .items
+                .iter()
+                .any(|i| i.id == "job-w" && i.kind == "waiting")
+        );
+    }
+
+    #[test]
     fn context_for_every_project_lists_them() {
         let (_h, s) = store();
         let cx = context::build(&s, None, "disk").unwrap();

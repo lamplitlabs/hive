@@ -906,6 +906,7 @@ impl Sweeper {
         match job.str("status").as_str() {
             "leased" => return "job leased".into(),
             "queued" => return "job queued".into(),
+            "waiting" => return "job waiting".into(),
             _ => {}
         }
         String::new()
@@ -3233,7 +3234,7 @@ impl Sweeper {
         };
         let job = crate::util::must_one(
             &conn,
-            "SELECT id, status FROM jobs WHERE branch = ? AND status IN ('done', 'queued', 'leased') ORDER BY created_at DESC LIMIT 1",
+            "SELECT id, status FROM jobs WHERE branch = ? AND status IN ('done', 'queued', 'leased', 'waiting') ORDER BY created_at DESC LIMIT 1",
             &[&branch],
         );
         if !job.0.is_empty() {
@@ -4610,7 +4611,9 @@ mod tests {
         // passed as the current job, so it must stay.
         let current = sweep_job(&s, "leased", "");
         sweep_run(&s, &current, "running");
-        for job in [&finished, &lost, &current] {
+        let waiting = sweep_job(&s, "waiting", "");
+        sweep_run(&s, &waiting, "waiting");
+        for job in [&finished, &lost, &current, &waiting] {
             mkdir_file(work.join(job).join("src/main.rs"), "fn main() {}\n");
             mkdir_file(work.join(format!("{job}.key")), "key");
         }
@@ -4627,11 +4630,13 @@ mod tests {
                 );
             }
         }
-        for p in [current.clone(), format!("{current}.key")] {
-            assert!(
-                crate::util::file_exists(&work.join(p).display().to_string()),
-                "current job's clone must be held"
-            );
+        for job in [&current, &waiting] {
+            for p in [job.to_string(), format!("{job}.key")] {
+                assert!(
+                    crate::util::file_exists(&work.join(p).display().to_string()),
+                    "{job}'s clone must be held"
+                );
+            }
         }
         assert!(crate::util::file_exists(
             &work.join("mine.txt").display().to_string()

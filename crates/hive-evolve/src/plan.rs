@@ -1162,7 +1162,7 @@ pub(crate) fn open_experiment_for_suggestion(
     let id: Option<String> = conn
         .query_row(
             r#"SELECT id FROM jobs WHERE project = ? AND kind = 'experiment' AND source = ?
-		AND status IN ('queued', 'leased', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1"#,
+		AND status IN ('queued', 'waiting', 'leased', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1"#,
             params![project, format!("suggestion:{suggestion_id}")],
             |r| r.get(0),
         )
@@ -1183,7 +1183,7 @@ pub(crate) fn in_flight_experiment(
         .map(|(id, _)| id))
 }
 
-/// Every experiment of `project` in flight (queued, leased, or - with
+/// Every experiment of `project` in flight (queued, waiting, leased, or - with
 /// `include_landing` - finished and waiting for or on the experiment lane),
 /// newest first: its job id and source (`suggestion:<post id>`).
 pub(crate) fn in_flight_experiments(
@@ -1199,7 +1199,7 @@ pub(crate) fn in_flight_experiments(
     };
     let q = format!(
         r#"SELECT id, source FROM jobs WHERE project = ? AND kind = 'experiment'
-		AND (status IN ('queued', 'leased'){landing})
+		AND (status IN ('queued', 'leased', 'waiting'){landing})
 		ORDER BY created_at DESC, rowid DESC"#
     );
     let conn = s.conn()?;
@@ -2836,7 +2836,7 @@ mod tests {
     fn loop_pick_returns_in_flight_experiment_suggestion() {
         let _serial = crate::test_helpers::serial();
         let _guard = plan_test_lock();
-        for status in ["queued", "leased"] {
+        for status in ["queued", "leased", "waiting"] {
             let s = cycle_ready();
             let suggestion = voted_suggestion_with_votes(
                 &s,
@@ -2859,12 +2859,29 @@ mod tests {
             )
             .unwrap();
             assert!(created);
-            if status == "leased" {
-                s.conn()
+            let until = if status == "waiting" {
+                "2099-01-01T00:00:00Z"
+            } else {
+                ""
+            };
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE jobs SET status = ?, wait_until = ? WHERE id = ?",
+                    params![status, until, job.id],
+                )
+                .unwrap();
+            assert_eq!(
+                in_flight_experiment(&s, "demo", false).unwrap().as_deref(),
+                Some(job.id.as_str())
+            );
+            assert_eq!(
+                open_experiment_for_suggestion(&s, "demo", &suggestion.id)
                     .unwrap()
-                    .execute("UPDATE jobs SET status = 'leased' WHERE id = ?", [&job.id])
-                    .unwrap();
-            }
+                    .unwrap()
+                    .id,
+                job.id
+            );
             let (pick, reason) = loop_pick(&s, "demo").unwrap();
             assert!(
                 pick == suggestion.id

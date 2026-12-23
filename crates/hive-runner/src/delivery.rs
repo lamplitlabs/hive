@@ -226,8 +226,10 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
         // its status says: nine of a day's task holds were a branch "not
         // something we can merge" that existed an hour later.
         if jobs.iter().any(|j| {
-            matches!(j.str("status").as_str(), "queued" | "leased" | "blocked")
-                || j.int("running") != 0
+            matches!(
+                j.str("status").as_str(),
+                "queued" | "leased" | "waiting" | "blocked"
+            ) || j.int("running") != 0
         }) {
             continue;
         }
@@ -3321,7 +3323,7 @@ fn fix_open(q: &(impl crate::util::Querier + ?Sized), slug: &str, fix: &str) -> 
         return false;
     };
     match job.str("status").as_str() {
-        "queued" | "leased" | "blocked" => true,
+        "queued" | "leased" | "waiting" | "blocked" => true,
         _ if job.int("running") != 0 => true,
         "done" if job.str("branch").is_empty() => false,
         "done" => crate::util::query_rows(
@@ -3836,7 +3838,12 @@ fn ask_missing_branch(
         return String::new();
     };
     let current = crate::util::must_one(&conn, "SELECT status FROM jobs WHERE id = ?", &[&id]);
-    if current.0.is_empty() || matches!(current.str("status").as_str(), "queued" | "leased") {
+    if current.0.is_empty()
+        || matches!(
+            current.str("status").as_str(),
+            "queued" | "leased" | "waiting"
+        )
+    {
         return String::new();
     }
     let asked = crate::util::query_one(
@@ -5837,7 +5844,7 @@ fn queue_conflict_fix(
         .map_err(|e| format!("No fix job could be queued: {e}."))?;
     let open = crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
         &[&slug, &source],
     )
     .map_err(|e| format!("No fix job could be queued: {e}."))?;
@@ -6280,7 +6287,7 @@ fn queue_check_fix(
         .map_err(|e| format!("No fix job was queued: {e}."))?;
     let open = crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
         &[&slug, &source],
     )
     .unwrap_or_default();

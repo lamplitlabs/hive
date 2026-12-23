@@ -55,6 +55,7 @@ pub(crate) static DAEMON_WAKE: &[&str] = &[
     "setting",
     "job.add",
     "job.queued",
+    "job.waiting",
     "job.requeue",
     "job.recover",
     "schedule.run",
@@ -1567,6 +1568,14 @@ pub(crate) struct IdleWatch<'a> {
     pub(crate) poll: Duration,
 }
 
+/// A timed wait has no worker to signal completion. Check the persisted clock
+/// before sleeping, including after a restart with an otherwise empty queue.
+fn next_job_wake_in(s: &hive_store::Store) -> Option<Duration> {
+    let due = hive_board::next_job_wake(s).ok()??;
+    let remaining = crate::util::parse_iso(&due).ok()? - crate::util::parse_iso(&s.now()).ok()?;
+    Some(remaining.to_std().unwrap_or_default())
+}
+
 /// Waits `d` while nothing runs, waking early when the queue changes, the
 /// bus or compute has news or, with `held` (the governor closed the slots
 /// this tick with work queued), when the machine's pressure no longer
@@ -1586,7 +1595,11 @@ pub(crate) fn idle_wait(
         if now_i >= deadline {
             return true;
         }
-        let wait = std::cmp::min(w.poll, deadline.saturating_duration_since(now_i));
+        let poll = w.poll.min(deadline.saturating_duration_since(now_i));
+        let wait = next_job_wake_in(w.s).map_or(poll, |due| poll.min(due));
+        if wait.is_zero() {
+            return true;
+        }
         let timer = crossbeam_channel::after(wait);
         crossbeam_channel::select! {
             recv(w.done) -> _ => return false,
@@ -2250,6 +2263,14 @@ fn daemon_with_cadence(
             report(&o, &mut inflight, &mut completed, &mut all_errors, d);
         }
         let finished_this_tick = inflight_before_reap.saturating_sub(inflight.len());
+        // Before planning and the fast 'no work' check, not just in lease_job:
+        // a waiting job may be the fleet's only work.
+        if let Err(e) = hive_board::wake_waiting_jobs(s) {
+            say(
+                &o,
+                format!("could not return waiting jobs to the queue: {e}"),
+            );
+        }
         // A console restart asked with runs in flight drains: once they have
         // all ended, go. (The drain-budget stop is below, with the rest.)
         if restart.console_draining() && inflight.is_empty() {
@@ -2820,7 +2841,7 @@ fn daemon_with_cadence(
                         }
                         let busy = crate::util::must_one(
                             c,
-                            "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased') LIMIT 1",
+                            "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting') LIMIT 1",
                             &[slug],
                         );
                         if !busy.0.is_empty() && !paused {
@@ -4003,7 +4024,8 @@ fn daemon_with_cadence(
             leave = ("done", "loop limit reached");
             break;
         }
-        let tick = crossbeam_channel::after(Duration::from_secs(DISPATCH_TICK_SECONDS as u64));
+        let poll = Duration::from_secs(DISPATCH_TICK_SECONDS as u64);
+        let tick = crossbeam_channel::after(next_job_wake_in(s).map_or(poll, |due| poll.min(due)));
         let done = cancel.done();
         if !inflight.is_empty() {
             if o.max_loops > 0 && inflight.len() == 1 {
@@ -6475,6 +6497,34 @@ mod tests {
             )) && !out.contains(&failed.id),
             "{out}"
         );
+    }
+
+    #[test]
+    fn idle_daemon_notices_a_due_timer_without_a_queue_change_or_bus() {
+        let _serial = crate::test_helpers::serial();
+        let s = store_with_projects(&["proj"]);
+        let machine = crate::daemon_load::Machine::detect();
+        let watch = IdleWatch {
+            s: &s,
+            machine: &machine,
+            flag_max_jobs: 0,
+            done: crossbeam_channel::never(),
+            compute_wake: &crossbeam_channel::never(),
+            poll: Duration::from_secs(1),
+        };
+        assert_eq!(next_job_wake_in(&s), None);
+        s.conn().unwrap().execute("INSERT INTO jobs (id, project, kind, title, created_at, status, wait_until) VALUES ('timer', 'proj', 'task', 'deferred', ?, 'waiting', ?)", [s.now(), crate::util::plus_minutes(&s.now(), 1.0)]).unwrap();
+        assert_eq!(next_job_wake_in(&s), Some(Duration::from_secs(60)));
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE jobs SET wait_until = ? WHERE id = 'timer'",
+                [s.now()],
+            )
+            .unwrap();
+        let began = std::time::Instant::now();
+        assert!(idle_wait(&watch, &mut None, Duration::from_secs(5), false));
+        assert!(began.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

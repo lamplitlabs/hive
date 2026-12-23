@@ -2924,7 +2924,8 @@ export interface BackgroundSession {
   source: string;
   created_by: string;
   created_at: string;
-  job_status: string; // queued, leased, blocked, done, failed, cancelled
+  job_status: string; // queued, leased, waiting, blocked, done, failed, cancelled
+  wait_until?: string; // UTC, only for a timed wait
   agent: string;
   session: string; // run-… or "" before an agent took it
   status: string; // the session's status, "" without one
@@ -3810,6 +3811,7 @@ export interface TaskRevision {
 
 export interface TaskJob {
   id: string;
+  wait_until?: string;
   kind: string;
   title: string;
   status: string;
