@@ -1023,10 +1023,11 @@ pub(crate) fn rented_landed_nothing(
     project: &str,
 ) -> Option<String> {
     // The project's finished work runs (improve, task) on rented machines.
+    // A timed wait ends a run but leaves the job open with nothing to land yet.
     // The owner's reviews, a lead's sitting or an answer commit nothing to
     // land, so they neither hold renting back nor free it.
     let from = format!(
-        "FROM runs r JOIN compute_requests c ON c.executor = r.executor JOIN jobs j ON j.id = r.job_id WHERE c.executor != '' AND r.project = ?1 AND r.status != 'running' AND j.kind IN ({})",
+        "FROM runs r JOIN compute_requests c ON c.executor = r.executor JOIN jobs j ON j.id = r.job_id WHERE c.executor != '' AND r.project = ?1 AND r.status NOT IN ('running', 'waiting') AND j.kind IN ({})",
         crate::jobs::work_kinds_sql()
     );
     // One that landed is enough: it ended `done` with commits (handed to
@@ -5722,9 +5723,13 @@ mod tests {
         );
         ran_there("run-review", "j-review", "done", 0);
         assert_eq!(rented_landed_nothing(&*s.conn().unwrap(), "proj"), None);
+        // A timed handoff alone cannot block the next rental. After the
+        // same job resumes, count only its actual outcome.
+        queued_job(&s, "j-a", "proj", "task", "owner");
+        ran_there("run-wait", "j-a", "waiting", 0);
+        assert_eq!(rented_landed_nothing(&*s.conn().unwrap(), "proj"), None);
         // It ran two work jobs of proj: one failed, one finished with a
         // commit for the landing.
-        queued_job(&s, "j-a", "proj", "task", "owner");
         exec1(
             &s,
             "UPDATE jobs SET status = 'failed' WHERE id = 'j-a'",
@@ -5742,7 +5747,7 @@ mod tests {
         };
         assert!(
             why.starts_with("no rented machine has landed work for proj yet (2 run(s) on "),
-            "the review is not counted: {why}"
+            "neither the review nor the timed wait is counted: {why}"
         );
         assert!(
             why.ends_with("the way out is a machine asked for by hand (`hive compute request --project proj`) whose work lands"),
