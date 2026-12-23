@@ -65,7 +65,7 @@ pub fn open_draft_job(
     let conn = s.conn()?;
     Ok(conn
         .query_row(
-            "SELECT id, status FROM jobs WHERE project = ? AND source LIKE ? AND status IN ('queued', 'leased', 'blocked') ORDER BY created_at DESC LIMIT 1",
+            "SELECT id, status FROM jobs WHERE project = ? AND source LIKE ? AND status IN ('queued', 'waiting', 'leased', 'blocked') ORDER BY created_at DESC LIMIT 1",
             params![project, format!("{DRAFT_SOURCE_PREFIX}{project}:%")],
             |r| Ok(crate::status::JobRef { id: r.get(0)?, status: r.get(1)? }),
         )
@@ -373,10 +373,18 @@ mod tests {
                 "force={force} with one open: {again:?} created {created} reason {reason:?}"
             );
         }
+        s.conn().unwrap().execute(
+            "UPDATE jobs SET status = 'waiting', wait_until = '2099-01-01T00:00:00Z' WHERE id = ?",
+            [&job.id],
+        ).unwrap();
+        let (again, created, _) =
+            plan_draft_job(&s, "shop", "daemon", "2026-09-08T10:00:00Z", true).unwrap();
+        assert!(!created);
+        assert_eq!(again.unwrap().id, job.id);
         s.conn()
             .unwrap()
             .execute(
-                "UPDATE jobs SET status = 'done', finished_at = ?, created_at = ? WHERE id = ?",
+                "UPDATE jobs SET status = 'done', wait_until = '', finished_at = ?, created_at = ? WHERE id = ?",
                 rusqlite::params![now, now, job.id],
             )
             .unwrap();

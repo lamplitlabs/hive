@@ -276,6 +276,7 @@ export function backgroundFixtures(nowIso) {
       brief: "",
       source: j.source ?? sourceOf(j, iso(created).replace(/[-:]/g, "")),
       status: j.status ?? "done",
+      wait_until: j.wait_until ?? "",
       created_at: iso(created),
       created_by: j.by ?? (j.kind === "clean" || /^Nightly improve/.test(j.title) ? j.project + "-lead" : "daemon"),
       lease_agent: j.agent ?? "",
@@ -368,7 +369,7 @@ export function backgroundFixtures(nowIso) {
   );
 
   // i. Not started: queued two minutes ago, waiting for a free agent.
-  add({ id: "job-research-report", project: "demo-app", kind: "reflect", title: "Research (report): what the loop did and did not do this week of demo-app", status: "queued", queued: 2 });
+  add({ id: "job-research-report", project: "demo-app", kind: "reflect", title: "Research (report): what the loop did and did not do this week of demo-app", status: "waiting", wait_until: iso(ago(-45)), queued: 2 });
 
   // b. A review that merged.
   const merged41 = "reviewed #41: merged. The price lookup is cached per request, keyed by item and currency; the cart total is unchanged and `npm test` was green on the pull request's head.";

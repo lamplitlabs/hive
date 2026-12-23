@@ -438,7 +438,7 @@ pub fn open_baseline_job(s: &hive_store::Store, project: &str) -> Result<Option<
     Ok(conn
         .query_row(
             "SELECT id, status FROM jobs WHERE project = ? AND kind = 'baseline'
-		AND status IN ('queued', 'leased', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1",
+		AND status IN ('queued', 'waiting', 'leased', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1",
             params![project],
             |r| {
                 Ok(JobRef {

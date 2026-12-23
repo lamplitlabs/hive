@@ -378,6 +378,7 @@ fn list(c: &mut Context) -> Result<()> {
             let (state, job_id) = match &job {
                 Some(j) if j.str("status") == "queued" => ("queued", j.str("id")),
                 Some(j) if j.str("status") == "leased" => ("running", j.str("id")),
+                Some(j) if j.str("status") == "waiting" => ("waiting", j.str("id")),
                 Some(j) => ("failed", j.str("id")),
                 None => ("waiting", String::new()),
             };
@@ -1836,7 +1837,7 @@ mod tests {
         );
         let other = queue("replacement");
         assert_ne!(other, id);
-        for status in ["queued", "leased", "blocked", "done"] {
+        for status in ["queued", "leased", "waiting", "blocked", "done"] {
             exec1(
                 &s,
                 "UPDATE jobs SET status = ?, created_at = ? WHERE id = ?",

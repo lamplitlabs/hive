@@ -38,7 +38,7 @@ pub fn register_commands() {
         cli_register(Command { name:"vote".into(), group:"agents".into(), summary:"shortcut: vote up or down on a suggestion or amendment".into(), usage:"hive vote POST_ID up|down --summary REASON [--body TEXT | --body-file F | < stdin] [--text-hash H]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_vote, flags:Some(vote_flags) });
         cli_register(Command { name:"thread".into(), group:"agents".into(), summary:"list, show, or resolve board threads".into(), usage:"hive thread list --project SLUG [--status open|stale|closed] [--area A] [--json]\n       hive thread show AREA/THREAD --project SLUG [--bodies]\n       hive thread resolve AREA/THREAD --project SLUG --as RESOLUTION --summary TEXT [--body TEXT|--body-file PATH]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_thread, flags:Some(thread_flags) });
         cli_register(Command { name:"decide".into(), group:"human".into(), summary:"the human records yes or no on a proposal, or picks one of the answers a question names (a yes queues one job, WU-022)".into(), usage:DECIDE_USAGE.into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_decide, flags:Some(decide_flags) });
-        cli_register(Command { name:"job".into(), group:"runner".into(), summary:"add, finish, retry, or stop a job by hand".into(), usage:"hive job add --title T [--kind K] [--brief B] [--tier 0|1] [--priority N] [--source S] [--run-as AGENT] [--needs WORDS] [--project SLUG]\n       hive job finish JOB_ID done|failed|cancelled|blocked|queued [--result TEXT] [--branch B]\n       hive job retry JOB_ID [--as-new] [--brief TEXT] [--result TEXT]\n       hive job needs JOB_ID WORDS|-\n       hive job stop JOB_ID [--requeue]        (stops its run wherever it runs; --requeue puts the job back in the queue)".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_job, flags:Some(job_flags) });
+        cli_register(Command { name:"job".into(), group:"runner".into(), summary:"add, wait, finish, retry, or stop a job by hand".into(), usage:"hive job add --title T [--kind K] [--brief B] [--tier 0|1] [--priority N] [--source S] [--run-as AGENT] [--needs WORDS] [--project SLUG]\n       hive job wait JOB_ID (--for 15m | --until RFC3339) [--result TEXT]\n       hive job finish JOB_ID waiting (--for 15m | --until RFC3339) [--result TEXT]\n       hive job finish JOB_ID done|failed|cancelled|blocked|queued [--result TEXT] [--branch B]\n       hive job retry JOB_ID [--as-new] [--brief TEXT] [--result TEXT]\n       hive job needs JOB_ID WORDS|-\n       hive job stop JOB_ID [--requeue]        (stops its run wherever it runs; --requeue puts the job back in the queue)".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_job, flags:Some(job_flags) });
         cli_register(Command { name:"init".into(), group:"human".into(), summary:"register a checkout as a project, queue its onboarding job, import its environment recipe".into(), usage:"hive init [PATH] [--name N] [--remote URL] [--verify CMD] [--needs WORDS] [--brain] | hive init --store-only".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_init, flags:Some(init_flags) });
         cli_register(Command { name:"move".into(), group:"human".into(), summary:"point a project at the checkout it now lives in (a folder moved or cloned again); the slug and its history stay".into(), usage:"hive move SLUG PATH [--force]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_move, flags:Some(move_flags) });
         cli_register(Command { name:"export".into(), group:"records".into(), summary:"copy the store to a .sql or .sqlite file outside every project".into(), usage:"hive export --sql PATH | --db PATH [--force]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_export, flags:Some(export_flags) });
@@ -180,7 +180,15 @@ fn job_flags(fs: &mut FlagSet) {
     fs.string_var(
         "result",
         "",
-        "the outcome text (finish); retry note (retry)",
+        "the outcome text (finish); note for the next run (wait, retry)",
+    );
+    fs.strings_var(
+        "for",
+        "requeue the same job after a duration, e.g. 30s, 15m, 2h or 1d (wait)",
+    );
+    fs.strings_var(
+        "until",
+        "requeue the same job at a future RFC3339 time, e.g. 2030-01-02T15:00:00Z (wait)",
     );
     fs.string_var("branch", "", "the branch the work is on (finish)");
     fs.bool_var(
@@ -893,9 +901,65 @@ fn run_decide(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+fn job_wait_until(s: &hive_store::Store, fs: &FlagSet) -> Result<String> {
+    let durations = fs.get_strings("for");
+    let deadlines = fs.get_strings("until");
+    let duration = match (durations.as_slice(), deadlines.as_slice()) {
+        ([], [until]) => return Ok(until.clone()), // wait_job validates absolute deadlines.
+        ([duration], []) => duration,
+        _ => {
+            return Err(usage(
+                "job",
+                "wait needs exactly one of --for 15m or --until RFC3339",
+            ));
+        }
+    };
+    let invalid = || {
+        usage(
+            "job",
+            "--for needs a positive duration such as 30s, 15m, 2h or 1d",
+        )
+    };
+    let scale = match duration.as_bytes().last() {
+        Some(b's') => 1,
+        Some(b'm') => 60,
+        Some(b'h') => 3600,
+        Some(b'd') => 86400,
+        _ => return Err(invalid()),
+    };
+    let digits = &duration[..duration.len() - 1];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let delta = digits
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(|n| n.checked_mul(scale))
+        .and_then(chrono::Duration::try_seconds)
+        .ok_or_else(invalid)?;
+    let now = chrono::DateTime::parse_from_rfc3339(&s.now())
+        .map_err(|_| usage("job", "the store clock is not an RFC3339 time"))?;
+    let until = now
+        .to_utc()
+        .checked_add_signed(delta)
+        .filter(|dt| chrono::Datelike::year(dt) <= 9999)
+        .ok_or_else(invalid)?;
+    Ok(until.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+}
+
 fn run_job(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
     let s = store(c)?;
-    match args.first().map(String::as_str) {
+    let action = args.first().map(String::as_str);
+    let waiting = action == Some("wait")
+        || (action == Some("finish") && args.get(2).is_some_and(|state| state == "waiting"));
+    if !waiting && (fs.is_set("for") || fs.is_set("until")) {
+        return Err(usage(
+            "job",
+            "--for and --until only apply to wait or finish JOB_ID waiting",
+        ));
+    }
+    match action {
         Some("add") => {
             if fs.get_string("title").is_empty() {
                 return Err(usage("job", "add needs --title"));
@@ -930,17 +994,63 @@ fn run_job(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                 writeln!(c.out, "already queued: {}", j.id)?;
             }
         }
+        Some("wait" | "finish") if waiting => {
+            if (action == Some("wait") && args.len() != 2)
+                || (action == Some("finish") && args.len() != 3)
+            {
+                return Err(usage(
+                    "job",
+                    "wait JOB_ID (--for 15m | --until RFC3339) [--result TEXT]",
+                ));
+            }
+            if fs.is_set("branch") {
+                return Err(usage("job", "--branch does not apply to a waiting job"));
+            }
+            let until = job_wait_until(s, fs)?;
+            let generation = match std::env::var("HIVE_GENERATION") {
+                Err(std::env::VarError::NotPresent) => None,
+                value => Some(
+                    value
+                        .ok()
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .filter(|g| *g >= 0)
+                        .ok_or_else(|| usage("job", "invalid HIVE_GENERATION"))?,
+                ),
+            };
+            // A misspelt agent must not fall back to the owner's permission to wait any job.
+            let identified = generation.is_some()
+                || !c.agent.is_empty()
+                || std::env::var("HIVE_AGENT").is_ok_and(|a| !a.is_empty());
+            let agent = resolve_agent(s, &c.agent, identified)?;
+            let name = agent
+                .as_ref()
+                .map(|a| a.name.as_str())
+                .unwrap_or(hive_store::HUMAN_AGENT);
+            let j = wait_job(
+                s,
+                &args[1],
+                name,
+                &until,
+                &fs.get_string("result"),
+                generation,
+            )?;
+            if c.json {
+                write_json(&mut c.out, &j)?
+            } else {
+                writeln!(c.out, "{} waiting until {}", j.id, j.wait_until)?;
+            }
+        }
         Some("finish") => {
             if args.len() != 3 {
                 return Err(usage(
                     "job",
-                    "finish JOB_ID done|failed|cancelled|blocked|queued",
+                    "finish JOB_ID done|failed|cancelled|blocked|queued|waiting",
                 ));
             }
             if !contains(JOB_END_STATES, &args[2]) {
                 return Err(refuse(
                     2,
-                    "A job ends done, failed, cancelled, blocked, or back to queued",
+                    "A job ends done, failed, cancelled, blocked, back to queued, or waiting for a future time",
                 ));
             }
             let agent = resolve_agent(s, &c.agent, false)?;
@@ -1062,12 +1172,12 @@ fn run_job(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             return Err(usage(
                 "job",
                 &format!(
-                    "unknown action {}; add, finish, retry, needs or stop",
+                    "unknown action {}; add, wait, finish, retry, needs or stop",
                     py_repr(other)
                 ),
             ));
         }
-        None => return Err(usage("job", "add, finish, retry, needs or stop")),
+        None => return Err(usage("job", "add, wait, finish, retry, needs or stop")),
     }
     Ok(())
 }
@@ -1704,6 +1814,164 @@ mod tests {
         let id = out.lines().next().expect("post id").trim().to_string();
         let post = post_by_id(&s, &id).expect("lookup").expect("post");
         assert_eq!(post.body, body);
+    }
+
+    fn queued_for_wait(s: &hive_store::Store) -> String {
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects(slug, name, path, added_at) VALUES ('demo', 'demo', ?, ?)",
+                [&s.home, &s.now()],
+            )
+            .unwrap();
+        let (out, result) = run_cmd(
+            s,
+            None,
+            &[
+                "job",
+                "add",
+                "--project",
+                "demo",
+                "--title",
+                "Check the build",
+            ],
+        );
+        result.unwrap();
+        out.trim().into()
+    }
+
+    #[test]
+    fn job_wait_uses_the_store_clock_and_preserves_the_note() {
+        let _serial = crate::test_helpers::serial();
+        let _generation = hive_testutil::unsetenv("HIVE_GENERATION");
+        let (_dir, _home, s) = new_home();
+        let id = queued_for_wait(&s);
+        for (duration, until) in [
+            ("30s", "2026-09-06T10:00:30Z"),
+            ("15m", "2026-09-06T10:15:00Z"),
+            ("2h", "2026-09-06T12:00:00Z"),
+            ("1d", "2026-09-07T10:00:00Z"),
+        ] {
+            let (out, result) = run_cmd(
+                &s,
+                None,
+                &[
+                    "job",
+                    "wait",
+                    &id,
+                    "--for",
+                    duration,
+                    "--result",
+                    "CI running",
+                ],
+            );
+            result.unwrap();
+            assert_eq!(out.trim(), format!("{id} waiting until {until}"));
+            let job = job_by_id(&s, &id).unwrap().unwrap();
+            assert_eq!(job.status, "waiting");
+            assert_eq!(job.wait_until, until);
+            assert_eq!(job.result, "CI running");
+        }
+    }
+
+    #[test]
+    fn job_wait_finish_alias_checks_worker_generation_and_returns_json() {
+        let _serial = crate::test_helpers::serial();
+        let (_dir, _home, s) = new_home();
+        let id = queued_for_wait(&s);
+        join_agent(
+            &s,
+            JoinInput {
+                name: "alice".into(),
+                runner: "copilot".into(),
+                model: "m".into(),
+                session: "sess-alice".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE jobs SET status='leased', generation=4, lease_agent='alice' WHERE id=?",
+                [&id],
+            )
+            .unwrap();
+        let args = [
+            "job",
+            "finish",
+            &id,
+            "waiting",
+            "--until",
+            "2026-09-06T13:00:00+02:00",
+            "--result",
+            "CI running",
+            "--agent",
+            "alice",
+        ];
+        for bad in ["3", "bad"] {
+            let _generation = hive_testutil::setenv("HIVE_GENERATION", bad);
+            let (_, result) = run_cmd(&s, None, &args);
+            assert_eq!(code(result.as_ref().err()), 2);
+            assert_eq!(job_by_id(&s, &id).unwrap().unwrap().status, "leased");
+        }
+        let _generation = hive_testutil::setenv("HIVE_GENERATION", "4");
+        let (out, result) = run_cmd(
+            &s,
+            Some(Context {
+                json: true,
+                ..test_context()
+            }),
+            &args,
+        );
+        result.unwrap();
+        let job: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(job["id"], id);
+        assert_eq!(job["status"], "waiting");
+        assert_eq!(job["wait_until"], "2026-09-06T11:00:00Z");
+        assert_eq!(job["result"], "CI running");
+    }
+
+    #[test]
+    fn job_wait_rejects_bad_times_without_changing_the_job() {
+        let _serial = crate::test_helpers::serial();
+        let _generation = hive_testutil::unsetenv("HIVE_GENERATION");
+        let (_dir, _home, s) = new_home();
+        let id = queued_for_wait(&s);
+        let before = job_by_id(&s, &id).unwrap().unwrap();
+        let future = "2026-09-07T11:30:00Z";
+        for args in [
+            &["job", "wait", &id][..],
+            &["job", "finish", &id, "waiting"],
+            &["job", "finish", &id, "done", "--for", "1h"],
+            &["job", "wait", &id, "--for", "1h", "--until", future],
+            &["job", "wait", &id, "--for", "1h", "--for", "2h"],
+            &["job", "wait", &id, "--until", "not a time"],
+            &["job", "wait", &id, "--until", TEST_NOW],
+            &["job", "wait", &id, "--until", "2000-01-01T00:00:00Z"],
+            &["job", "wait", &id, "--until", future, "--agent", "typo"],
+        ] {
+            let (_, result) = run_cmd(&s, None, args);
+            assert_eq!(code(result.as_ref().err()), 2, "{args:?}: {result:?}");
+        }
+        for bad in [
+            "",
+            "0s",
+            "-3m",
+            "h",
+            "30",
+            "1.5d",
+            "1ms",
+            "1w",
+            "1💤",
+            "9223372036854775807d",
+            "9223372036854775807s",
+            "100000000d",
+        ] {
+            let (_, result) = run_cmd(&s, None, &["job", "wait", &id, "--for", bad]);
+            assert_eq!(code(result.as_ref().err()), 2, "{bad}: {result:?}");
+        }
+        assert_eq!(job_by_id(&s, &id).unwrap().unwrap(), before);
     }
 
     #[test]

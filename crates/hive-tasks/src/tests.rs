@@ -606,6 +606,45 @@ fn cancel_ends_queued_blocked_and_leased_jobs() {
 }
 
 #[test]
+fn waiting_step_keeps_task_open_without_a_worker_until_cancelled() {
+    let _serial = crate::test_helpers::serial();
+    let s = new_store();
+    let task = new(&s, "demo", "T", "", 0, "human").unwrap();
+    let until = "2026-09-07T21:00:00Z";
+    s.conn().unwrap().execute(
+        "INSERT INTO jobs (id, project, kind, title, source, status, created_at, wait_until) VALUES ('J', 'demo', 'task', 'T', ?, 'waiting', ?, ?)",
+        params![format!("task:{}:follow-up", task.id), s.now(), until],
+    ).unwrap();
+    let jobs_json = serde_json::to_value(jobs(&s, &task.id).unwrap()).unwrap();
+    assert_eq!(jobs_json[0]["wait_until"], until);
+    let work = work_for(&s, std::slice::from_ref(&task)).unwrap();
+    let w = &work[&task.id];
+    assert_eq!(
+        (w.total, w.timed_waits, w.queued, w.running, w.blocked),
+        (1, 1, 0, 0, 0)
+    );
+    assert!(w.working.is_empty() && w.waiting.is_none());
+    let json = serde_json::to_value(w).unwrap();
+    assert_eq!(json["jobs_waiting"], 1);
+    assert!(json.get("waiting").is_none());
+    let life = lifecycle_for(&s, &task.id).unwrap();
+    assert_eq!((life.phase, life.waits_on), (Phase::Build, WaitsOn::Runner));
+    assert!(life.note.contains(until));
+    assert!(set_status(&s, &task.id, "done", "demo-lead").is_err());
+    amend(&s, &task.id, "", "Revised brief", "", "human").unwrap();
+    let brief: String = s
+        .conn()
+        .unwrap()
+        .query_row("SELECT brief FROM jobs WHERE id='J'", [], |r| r.get(0))
+        .unwrap();
+    assert!(brief.contains("task amended"));
+    cancel(&s, &task.id, "No longer needed", "human").unwrap();
+    let job = jobs(&s, &task.id).unwrap().remove(0);
+    assert_eq!(job.status, "cancelled");
+    assert!(job.wait_until.is_empty());
+}
+
+#[test]
 fn labelled_task_sources_count_as_the_tasks_jobs() {
     let _serial = crate::test_helpers::serial();
     let s = new_store();
@@ -628,6 +667,8 @@ fn labelled_task_sources_count_as_the_tasks_jobs() {
         .collect::<Vec<_>>();
     mine.sort();
     assert_eq!(mine, vec!["J-plain", "J-skills", "J-ui"]);
+    let work = work_for(&s, &[a.clone(), other.clone()]).unwrap();
+    assert_eq!((work[&a.id].queued, work[&other.id].queued), (3, 1));
     let c = cancel(&s, &a.id, "changed my mind", "human").unwrap();
     assert_eq!(c.status, "cancelled");
     let conn = s.conn().unwrap();
@@ -937,11 +978,19 @@ fn lead_work_for_tells_the_owner_where_the_lead_is() {
         )
         .unwrap();
     assert_eq!(lead_work_for(&s, "demo").unwrap().state, "queued");
+    // A timer keeps the lead's sitting open without a worker.
+    s.conn().unwrap().execute(
+        "UPDATE jobs SET status = 'waiting', wait_until = '2026-09-06T21:08:00Z', lease_agent = '', lease_until = '' WHERE id = 'JOB-next'",
+        [],
+    ).unwrap();
+    let paused = lead_work_for(&s, "demo").unwrap();
+    assert_eq!(paused.state, "waiting");
+    assert!(paused.agent.is_empty());
     // Finished: idle again, and the chat was read when this sitting began.
     s.conn()
         .unwrap()
         .execute(
-            "UPDATE jobs SET status = 'done', finished_at = '2026-09-06T21:10:00Z' WHERE id = 'JOB-next'",
+            "UPDATE jobs SET status = 'done', wait_until = '', finished_at = '2026-09-06T21:10:00Z' WHERE id = 'JOB-next'",
             [],
         )
         .unwrap();
@@ -2802,7 +2851,14 @@ fn schedule_fires_once_per_open_job_and_ends_after_its_runs() {
     );
     assert_eq!(schedules::jobs(&s, &sc.id).unwrap().len(), 1);
 
-    // Still open at the next time: skipped, moved on, runs unchanged.
+    // A timed pause outlasts the next tick: skipped, moved on, runs unchanged.
+    s.conn()
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET status = 'waiting', wait_until = '2026-09-06T23:15:00Z' WHERE id = ?",
+            [&job.id],
+        )
+        .unwrap();
     let fired = schedules::fire_due(&s, "2026-09-06T23:00:00Z", &demo, "daemon").unwrap();
     assert_eq!(fired.len(), 1);
     assert!(!fired[0].queued);
@@ -2816,7 +2872,7 @@ fn schedule_fires_once_per_open_job_and_ends_after_its_runs() {
     s.conn()
         .unwrap()
         .execute(
-            "UPDATE jobs SET status = 'done', finished_at = ? WHERE id = ?",
+            "UPDATE jobs SET status = 'done', wait_until = '', finished_at = ? WHERE id = ?",
             params!["2026-09-06T23:30:00Z", job.id],
         )
         .unwrap();
@@ -6954,11 +7010,9 @@ fn an_owner_wait_names_its_holds_until_the_job_is_leased() {
     assert!(open_owner_waits(&s).unwrap().is_empty());
     let work = work_for(&s, std::slice::from_ref(&task)).unwrap();
     assert_eq!(work[&task.id].waiting, None);
-    assert!(
-        !serde_json::to_string(&work[&task.id])
-            .unwrap()
-            .contains("waiting")
-    );
+    let json = serde_json::to_value(&work[&task.id]).unwrap();
+    assert!(json.get("waiting").is_none());
+    assert_eq!(json["jobs_waiting"], 0);
 }
 
 /// The lifecycle read from a real store: the task's jobs by source, the

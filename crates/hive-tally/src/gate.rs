@@ -729,7 +729,9 @@ pub fn in_flight_gate(sg: &Suggestion) -> String {
         return String::new();
     }
     match sg.job_status.as_str() {
-        "queued" | "leased" | "blocked" => format!("{} as job {}", sg.job_status, sg.job),
+        "queued" | "leased" | "waiting" | "blocked" => {
+            format!("{} as job {}", sg.job_status, sg.job)
+        }
         _ => String::new(),
     }
 }
