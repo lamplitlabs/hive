@@ -10781,7 +10781,35 @@ mod tests {
             "INSERT INTO jobs (id, project, kind, title, status, source, created_at) VALUES ('daily-reflect', 'proj', 'reflect', 'Already reflected', 'done', ?, ?), ('held-ballot', 'proj', 'ballot', 'Already voted', 'done', ?, ?)",
             &[&reflect, &TEST_NOW, &ballot, &TEST_NOW],
         );
+        // The sweep asks each agent program on this machine for its version
+        // (up to 8s each) when its note is missing or an hour old. A note
+        // measured just now naming the same programs skips that probe, so
+        // the first pass does not take longer on a machine with more
+        // programs installed.
+        let user_home = crate::util::home_dir();
+        if !user_home.is_empty() {
+            let found = crate::runners::detect(std::path::Path::new(&user_home));
+            crate::runners::RunnersNote {
+                measured_at: crate::runners::iso(crate::run::wall_clock()),
+                runners: found
+                    .iter()
+                    .map(|d| crate::runners::RunnerNote {
+                        id: d.runner.id.to_string(),
+                        binary: d.binary.display().to_string(),
+                        dir: d.dir.display().to_string(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+            .save(&s)
+            .unwrap();
+        }
         let cancel = hive_bus::CancellationToken::new();
+        // A failed assert below stops the daemon too: left running, its
+        // passes go on calling the self-update pass, which takes the lines
+        // a later self-update test waits for ("retry outcome: []").
+        let _stop = CancelOnDrop(cancel.clone());
         let out = OutBuf::new();
         let (done_tx, done_rx) = crossbeam_channel::bounded(1);
         {
@@ -10802,10 +10830,9 @@ mod tests {
         }
         // The first pass writes the sweep note on its way to the finish; a
         // moment later it has ended and the daemon is back in its idle wait.
-        // The sweep walks the machine's runner session dirs and asks each
-        // runner for its version (up to 8s), so the note gets the same 30s
-        // as the other tests that wait on it, not 10s.
-        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(30));
+        // The wait is for that note, however loaded the machine is: the
+        // deadline only bounds a daemon that never gets there.
+        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(180));
         loop {
             let (_, exists) = s.meta("hygiene").unwrap();
             if exists {
@@ -10821,7 +10848,7 @@ mod tests {
         // full-workspace test load the first pass can outlast any sleep, and
         // posts created mid-pass are retired by it without the second pass
         // this test is about.
-        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(20));
+        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(120));
         while !out.string().contains("idle: ") {
             assert!(
                 std::time::Instant::now() <= deadline,
