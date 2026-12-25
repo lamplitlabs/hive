@@ -522,6 +522,14 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   rerun, or GitHub's words when it refused. The same head is never asked
   again, and a head with a check that failed a step is the code's and is
   not rerun. A rerun that passes merges as any green pull request does.
+  A run GitHub never retries (CodeQL's default setup, `event: dynamic`,
+  refused with "This workflow run cannot be retried") is not asked of the
+  owner by hand either: the pass merges the base into the head and pushes
+  it once for that head (`land.pr-refreshed`, `reason` `runner-shortage`),
+  so the new head runs the checks again and is reviewed again; a merge
+  that conflicts is told as any conflict. When the head has all of the
+  base already, nothing is pushed and the notice says the check waits for
+  the next commit on the base.
 - **Anything else open** - nothing; where the review stands is the
   reviewer's ([The reviewer](review.md)).
 
@@ -637,7 +645,7 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | Event | When | Detail |
 | --- | --- | --- |
 | `land.pr` | a pull request opened, updated or moved onto another base | `project`, `kind` (`task`, `job`, `experiment`, `proposed`), `number`, `url`, `title`, `head`, `base`, `remote`, `from`, `to`, `commits`, `jobs`, `opened`; the ids: `task`, `job`, `experiment` with `archive` and `run_id`, `conversation`; `stack_on` (the pull request `base` is the head of) when it is stacked; `fix` (the follow-up job) when a follow-up was pushed onto it; `refreshed` true when the pass merged the base into the head; `retargeted_from` (the old base) when the pull request below merged or closed; `forge_base` true when the forge had already moved it off a closed stack (rebuilt by hand) and the pass recorded that |
-| `land.pr-refreshed` | an open pull request conflicted with its base, or inherited a red check from the pull request below that is green now, and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base`; for an inherited red `reason` (`checks`) and `below` |
+| `land.pr-refreshed` | an open pull request conflicted with its base, inherited a red check from the pull request below that is green now, or had a runner-shortage check GitHub never retries, and the base was merged into its head and pushed | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the merge), `base`; for an inherited red `reason` (`checks`) and `below`; for a runner-shortage check GitHub never retries `reason` (`runner-shortage`) |
 | `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged), `job` (the fix job queued for it, when one was) |
 | `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is), `capacity` (the failing checks GitHub cancelled because no hosted runner took their jobs, each `name` and `url`) |
 | `land.pr-rerun` | every failing check of an open pull request's head was cancelled because no hosted runner took its job, and the pass asked GitHub once for that head to rerun their runs' failed jobs | `project`, `number`, `head_sha`, `checks` (the cancelled names), `runs` (the workflow runs rerun), `refused` (each `run` and GitHub's words `why`, when a rerun was refused) |
