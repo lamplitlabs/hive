@@ -172,14 +172,14 @@ fn left_to_review(s: &hive_store::Store, slug: &str, pr: &Value) -> bool {
         return true;
     };
     let source = format!("{}{slug}:{number}", crate::review::SOURCE_PREFIX);
-    let leased = !crate::util::query_rows(
+    let started = !crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND kind = ? AND source = ? AND status = 'leased' LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND kind = ? AND source = ? AND status IN ('leased', 'waiting') LIMIT 1",
         &[&slug, &crate::review::KIND, &source],
     )
     .unwrap_or_default()
     .is_empty();
-    if leased {
+    if started {
         return true;
     }
     let newest = crate::util::query_one(
@@ -200,7 +200,7 @@ fn left_to_review(s: &hive_store::Store, slug: &str, pr: &Value) -> bool {
     let fix = format!("{}{slug}:{number}", crate::review::FIX_SOURCE_PREFIX);
     let fixing = !crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
         &[&slug, &fix],
     )
     .unwrap_or_default()
@@ -214,7 +214,7 @@ fn left_to_review(s: &hive_store::Store, slug: &str, pr: &Value) -> bool {
         let busy = !crate::util::query_rows(
             &conn,
             &format!(
-                "SELECT id FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'blocked') AND kind != ? AND {} LIMIT 1",
+                "SELECT id FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') AND kind != ? AND {} LIMIT 1",
                 hive_store::task_source_clause("source")
             ),
             &[&slug, &crate::review::KIND, &exact, &like],

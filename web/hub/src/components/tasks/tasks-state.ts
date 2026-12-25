@@ -219,6 +219,8 @@ export function sessionLine(status: string | null | undefined): SessionLine {
     case "idle":
     case "ended":
       return { text: "Open. Write in the session to go on.", tone: "open" };
+    case "decision":
+      return { text: "Ready to decide. Choose what to implement or mark the session done.", tone: "asks" };
     case "waiting":
       return { text: "The session asked you something. Answer it in the session.", tone: "asks" };
     default:

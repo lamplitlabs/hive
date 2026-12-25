@@ -1080,6 +1080,15 @@ and **Lockdown** sit with them under the message box's **Options**, which
 counts the ones changed from the defaults, and **Stop** stays beside the box
 while a turn runs.
 
+When an assessment, review or plan recommends work you haven't approved,
+the Code session stays under **Needs you** as **Ready to decide**. The
+agent stops after listing the recommendations. **Implement all** drafts a
+reply. **Choose changes** starts a reply you can complete with the numbers
+or names of the changes you want. Edit either draft before you send it,
+or ask a follow-up instead. Nothing starts until you send a message.
+**Mark done** closes the session without starting work. If you ask for a
+report only, the session can finish as usual.
+
 A session has an end: the agent calls its `finish` tool with a one-line
 summary when the request is done (the brief tells it to, and to give its
 closing reply after), or you press **Finish** in the **⋯** menu (which stops a running turn), and
@@ -1089,7 +1098,7 @@ message reopens it, so nothing is lost.
 The list on the Sessions landing is one list of sessions and tasks in
 three sections, ordered by what moved last. **Needs you**: a pull request
 the reviewer handed to you (with its reasons and the **Merge** button), a
-session that asked you, needs a yes or was stopped by a restart, and a task
+session that is ready for a decision, asked you, needs a yes or was stopped by a restart, and a task
 whose lead stopped for you - counted in the tab title. **Your sessions**:
 what is running, open between turns, or on its way through a pull request
 (a task's once its jobs are done, a session's once its `hive/chat-<id>`
@@ -1204,7 +1213,18 @@ steer the child (`send`), read it (`read`) or stop it (`stop`). A parent's
 `send` reaches a child whose turn runs before that turn's next step, as your
 own steer does, and shows in the child on the right as *From <parent>*, marked
 as steered; it answers a question the child was asking if one waits, and starts
-a turn when none runs. `read` on a running child names when it last took a step
+a turn when none runs.
+
+Two sub-sessions sharing a parent and workspace can coordinate directly.
+`peers` lists the other open sub-sessions by ID, title and state. `note` sends
+a short update (up to 1,000 characters) to one of them, for example to say
+who is editing a file. The recipient gets it before its next model call in
+that turn. You see it in the transcript as **Peer update**, linked to the
+sender. A note cannot answer a question, start a turn or reopen a session.
+If the recipient takes no further step, the note expires. Only the parent
+can use `read`, `send` or `stop` on its children.
+
+`read` on a running child names when it last took a step
 and the titles of its last five steps (so does `hive session show`), since its
 transcript stays empty until it replies. `stop` stops the child's turn, the
 background processes it started and its own sub-sessions, and leaves it

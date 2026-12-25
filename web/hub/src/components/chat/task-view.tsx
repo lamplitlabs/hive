@@ -55,6 +55,7 @@ import {
   stepWords,
   taskMoodOf,
 } from "@/components/chat/task-groups";
+import { waitTime } from "@/components/chat/background-state";
 import { mergeSteps } from "@/components/harness/harness";
 import { Confirm, showApiError } from "@/components/hive/confirm";
 import { Markdown } from "@/components/hive/markdown";
@@ -1045,6 +1046,7 @@ function StepList({
           {jobs.map((j) => {
             const w = progress.working.find((x) => x.job === j.id);
             const s = stepWords(j.status, !!w, j.branch, pr, closed);
+            const until = j.status === "waiting" ? waitTime(j.wait_until, now) : "";
             const at =
               j.finished_at ||
               j.leased_at ||
@@ -1096,9 +1098,9 @@ function StepList({
                   {sentence(j.title) || "A step"}
                 </span>
                 <span className={cn("shrink-0 font-medium", TONE_TEXT[s.tone])}>
-                  {s.word}
+                  {until ? <time dateTime={j.wait_until}>Waiting until {until}</time> : s.word}
                 </span>
-                {at ? (
+                {!until && at ? (
                   <span className="shrink-0 tnum text-muted-foreground">
                     {relShort(at, now)}
                   </span>

@@ -102,6 +102,8 @@ export function backgroundMood(s: Pick<BackgroundSession, "job_status" | "status
   switch (s.job_status) {
     case "leased":
       return { word: s.status === "running" ? "Working" : "Starting", tone: "run", icon: "running", pip: "working", dot: "bg-primary" };
+    case "waiting":
+      return { word: "Waiting", tone: "neutral", icon: "queued", pip: "curious", dot: "bg-muted-foreground/50" };
     case "queued":
       return { word: "Queued", tone: "neutral", icon: "queued", pip: "curious", dot: "bg-muted-foreground/50" };
     case "blocked":
@@ -121,9 +123,26 @@ export function backgroundMood(s: Pick<BackgroundSession, "job_status" | "status
   return { word: spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1) : "Unknown", tone: "neutral", icon: "neutral", pip: "curious", dot: "bg-muted-foreground/50" };
 }
 
+// The local day is important near midnight. Don't spend the width of a
+// phone on today's date; keep the year when it is not this one.
+export function waitTime(until: string | undefined, now: number): string {
+  if (!until) return "";
+  const due = new Date(until);
+  if (!Number.isFinite(due.getTime())) return "";
+  const today = new Date(now);
+  return due.toLocaleString(undefined, {
+    ...(due.toDateString() === today.toDateString() ? {} : {
+      month: "short", day: "numeric",
+      ...(due.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
+    }),
+    hour: "numeric", minute: "2-digit",
+  });
+}
+
 // The quiet line under an open session: whose work this is and what the
 // owner can do about it. A session that has not started was not "ran".
 export function backgroundFootnote(s: Pick<BackgroundSession, "job_status" | "session">): string {
+  if (s.job_status === "waiting") return "This job will return to the queue automatically. No agent is needed while it waits.";
   if (backgroundWorking(s)) return "Agents run this on their own. Stop ends this run; to change what they work on, start a session or give a task.";
   // Over, with no run of it in the store: closed before an agent took it
   // (superseded, cancelled), or run where no record was kept (a job can end

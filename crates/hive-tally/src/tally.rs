@@ -905,7 +905,7 @@ pub(crate) fn suggestion_jobs(
         }
     }
     let mut open = BTreeMap::new();
-    let mut stmt = conn.prepare("SELECT id, source, status, created_at FROM jobs WHERE source LIKE 'suggestion:%' AND status IN ('queued', 'leased', 'blocked') ORDER BY id")?;
+    let mut stmt = conn.prepare("SELECT id, source, status, created_at FROM jobs WHERE source LIKE 'suggestion:%' AND status IN ('queued', 'leased', 'waiting', 'blocked') ORDER BY id")?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -954,8 +954,9 @@ fn better_open_job(a: &OpenSuggestionJobInternal, b: Option<&OpenSuggestionJobIn
     fn rank(s: &str) -> i32 {
         match s {
             "blocked" => 1,
-            "queued" => 2,
-            "leased" => 3,
+            "waiting" => 2,
+            "queued" => 3,
+            "leased" => 4,
             _ => 0,
         }
     }

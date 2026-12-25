@@ -280,7 +280,7 @@ pub fn clean_fleet(s: &hive_store::Store, id: &str, actor: &str) -> Result<()> {
     }
     let conn = s.conn()?;
     let active: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM jobs WHERE source = ? AND status IN ('queued', 'leased')",
+        "SELECT COUNT(*) FROM jobs WHERE source = ? AND status IN ('queued', 'leased', 'waiting')",
         params![format!("fleet:{id}")],
         |r| r.get(0),
     )?;
@@ -288,7 +288,7 @@ pub fn clean_fleet(s: &hive_store::Store, id: &str, actor: &str) -> Result<()> {
     if active != 0 {
         return Err(crate::fixtures::input_error(
             "Cannot clean active fleet",
-            "worker jobs are still queued or leased",
+            "worker jobs are still queued, waiting or leased",
             "hive jobs",
         ));
     }

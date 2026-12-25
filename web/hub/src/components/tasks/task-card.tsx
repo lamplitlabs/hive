@@ -179,7 +179,7 @@ export function TaskNeedsYou({ t, className, onChat }: { t: Task; className?: st
     <div className={cn("surface-you flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5", className)}>
       <p className="flex min-w-0 flex-1 basis-52 items-start gap-2 text-sm leading-relaxed text-foreground">
         <MessageCircleQuestionIcon className="mt-0.5 size-4 shrink-0 text-you-ink" aria-hidden />
-        <span className="min-w-0 anywhere">{sessionOf(t) ? sessionLine("waiting").text : "The lead agent stopped and waits for your decision. Pick an answer in the session, or write one."}</span>
+        <span className="min-w-0 anywhere">{sessionOf(t) ? sessionLine(t.session?.status ?? "waiting").text : "The lead agent stopped and waits for your decision. Pick an answer in the session, or write one."}</span>
       </p>
       {onChat ? (
         <Button size="sm" onClick={onChat}>

@@ -79,7 +79,10 @@ pub(crate) fn funnel(rows: &[JsonMap], store: &hive_store::Store) -> Funnel {
         }
         let job_status = text(row, "job_status");
         let in_flight = !text(row, "job").is_empty()
-            && matches!(job_status.as_str(), "queued" | "leased" | "blocked");
+            && matches!(
+                job_status.as_str(),
+                "queued" | "leased" | "waiting" | "blocked"
+            );
         if in_flight {
             f.in_flight += 1;
             if job_status == "blocked" {

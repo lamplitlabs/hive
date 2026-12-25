@@ -30,7 +30,7 @@ pub(crate) struct CompletionSnapshot {
 }
 
 pub(crate) fn must_write_brief(opts: BriefOpts) -> String {
-    write_brief(opts).expect("write brief")
+    write_brief(opts).expect("write brief").text
 }
 
 pub(crate) fn completion_fixture(s: &hive_store::Store) -> (Row, CompletionAgents) {

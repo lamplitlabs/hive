@@ -14,6 +14,15 @@
 
 export type ComposeMode = "send" | "steer" | "queue";
 
+// Neither shortcut submits the form. A partial selection needs the owner
+// to name the recommendations before it is a message.
+export const IMPLEMENT_ALL = "Implement all the recommendations in your assessment.";
+export const CHOOSE_CHANGES = "Implement only these recommendations: ";
+
+export function canDraftDecision(text: string): boolean {
+  return !text.trim() || text === IMPLEMENT_ALL || text === CHOOSE_CHANGES;
+}
+
 // Whether a turn is open: the agent is working, or waiting on a question
 // or an approval. The composer's two ways exist only then.
 export function turnOpen(status: string): boolean {

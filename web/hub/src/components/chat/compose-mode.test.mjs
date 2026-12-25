@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  CHOOSE_CHANGES,
+  IMPLEMENT_ALL,
+  canDraftDecision,
   QUEUE_TITLE,
   SEND_TITLE,
   STEER_TITLE,
@@ -14,6 +17,16 @@ import {
   turnOpen,
   unseenImagesWarning,
 } from "./compose-mode.ts";
+
+test("a decision starts a fresh turn; draft shortcuts never replace the owner's words", () => {
+  assert.equal(turnOpen("decision"), false);
+  assert.equal(composeMode("decision", false), "send");
+  assert.equal(composeMode("decision", true), "send");
+  for (const text of ["", IMPLEMENT_ALL, CHOOSE_CHANGES]) assert.equal(canDraftDecision(text), true);
+  for (const text of ["Can you explain?", CHOOSE_CHANGES + "2", IMPLEMENT_ALL + " Except 1."]) {
+    assert.equal(canDraftDecision(text), false);
+  }
+});
 
 test("a turn is open while the agent runs or waits on the owner", () => {
   assert.equal(turnOpen("running"), true);

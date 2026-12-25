@@ -36,6 +36,7 @@ import { NEW_PROJECT_REMOTE, firstTaskTitle, githubResult, newProjectOptions, re
 import { skillsFor } from "./skills.mjs";
 import { advanceBackground, backgroundDetail, backgroundList, stopBackground } from "./background.mjs";
 import { backgroundFixtures } from "./background-fixtures.mjs";
+import { agentMessage, agentPage, agentUpload, keepAgentUpload } from "./reusable-agent.mjs";
 import { REGISTRY_DOWNLOAD_MS, registryEntry, registrySearch, registryStatus } from "./mcp-registry.mjs";
 import { DOWNLOAD_REMOTE, FOLDER_REMOTE, MCP_MODES, RESTORE_REMOTE, WORK_TOOLS, fileBody, folderRefusal, notWork, putBackNote, mcpModeOf, mcpModeRefusal, modeOfSession, newWorkSession, openFile, restoreFile, sessionsOfMode, workCatalogTool, workFilesList, workFixtures, workServer } from "./work.mjs";
 import { archiveSession, closeSession, createWorkProject, deleteWorkProject, messageSession, moveSession, noWork, projectOfNewSession, showsInFiles, unarchiveSession, updateWorkProject, workList, workMemoryFiles, workProjectsList } from "./work.mjs";
@@ -1997,23 +1998,27 @@ async function handle(req, res) {
     return send(res, 202, status());
   }
   // A file uploaded into a session (crates/hive-hub/src/chat.rs chat_upload):
-  // the bytes are the body and the name is in the query. The mock keeps the
-  // name and drops the bytes; it answers with the name it kept the file
-  // under, numbered when that name was taken, as the hub does.
+  // the bytes are the body and the name is in the query. Only reusable
+  // agents need the bytes again. Names are numbered on collision.
   if (req.method === "POST" && segs[0] === "chat" && segs.length === 3 && segs[2] === "upload") {
-    const d = await chatFixture(segs[1]);
+    const d = await chatKnown(segs[1]);
     if (d === null)
       return fail(res, 404, "No such conversation", "nothing under " + segs[1] + ".", "Pick a conversation from the list.");
     const name = (q.get("name") || "").trim();
     if (!name)
       return fail(res, 400, "Missing name", "The upload needs the file's name in the query string.", "Send POST /api/v1/chat/ID/upload?name=FILE with the bytes as the body.");
+    const chunks = d.conversation?.reusable_agent ? [] : null;
     let size = 0;
-    for await (const c of req) size += c.length;
+    for await (const c of req) {
+      size += c.length;
+      if (size <= ACCESS_FILE_LIMIT) chunks?.push(c);
+    }
     if (!size || size > ACCESS_FILE_LIMIT)
       return fail(res, 413, "File too large or empty", "The body is " + size + " bytes; attachments go from 1 to " + ACCESS_FILE_LIMIT + " bytes.", "Attach a smaller file, or put it in the project and name its path.");
     // MOCK_UPLOAD=fail: the disk refuses the copy, so a card can show it.
     if (process.env.MOCK_UPLOAD === "fail")
       return fail(res, 500, "The file was not kept", "The session's folder could not be written.", "Free some space on the disk and try again.");
+    if (chunks) return send(res, 201, { attachment: keepAgentUpload(d, name, Buffer.concat(chunks)) });
     const memo = (state.chatAccess[segs[1]] ??= { opened: false, uploads: [] });
     const kept = keptName(memo.uploads, name);
     memo.uploads.push(kept);
@@ -2071,7 +2076,9 @@ async function handle(req, res) {
                 ? unarchiveSession(d, at)
                 : segs[2] === "project"
                   ? moveSession(state.work, d.conversation, body, at)
-                  : messageSession(d, body.text, at);
+                  : d.conversation.reusable_agent
+                    ? agentMessage(d, body, at)
+                    : messageSession(d, body.text, at);
         if (Array.isArray(r)) return fail(res, ...r);
         if (segs[2] === "project" && was !== r.conversation.work_project)
           emit("human", "work_project.moved", id, { work_project: r.conversation.work_project, was, sessions: 1, from: "hub" });
@@ -5670,6 +5677,10 @@ async function handle(req, res) {
     }
     return fail(res, 404, "not found", "No such API route.", "Use /api/v1/.");
   }
+  if (segs[0] === "chat" && segs[2] === "artifacts" && segs.length === 3) {
+    const d = workDetail(segs[1]);
+    if (d?.conversation.reusable_agent) return send(res, 200, { artifacts: d.artifacts });
+  }
   // A conversation's artifacts and attachments are real files next to its
   // fixtures, so the viewer and the image thumbnails can be exercised
   // offline: mock/api/chat/<id>/(artifacts|attachments)/<name>.
@@ -5681,6 +5692,20 @@ async function handle(req, res) {
     // Through the team's address a screenshot of the owner's screen is not served.
     if (REMOTE && segs[2] === "artifacts" && /^shot-\d+\.jpe?g$/i.test(segs[3]))
       return fail(res, 403, "Not shown from here", "A screenshot of the owner's screen is shown on the Mac that runs Hive only.", REMOTE_REFUSAL.body.fix);
+    const d = workDetail(segs[1]);
+    if (d?.conversation.reusable_agent) {
+      const page = segs[2] === "artifacts" && segs[3] === "app.html" && d.artifacts.length > 0;
+      const bytes = page ? agentPage(d) : segs[2] === "attachments" ? agentUpload(d, segs[3]) : null;
+      if (!bytes) return fail(res, 404, "File not found", "No such file in this session.", "Check the name.");
+      res.writeHead(200, {
+        "content-type": page ? "text/html; charset=utf-8" : "application/octet-stream",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "SAMEORIGIN",
+        "content-security-policy": page ? "sandbox allow-scripts" : "default-src 'none'; style-src 'unsafe-inline'",
+      });
+      return res.end(bytes);
+    }
     const file = normalize(join(root, "chat", segs[1], segs[2], segs[3]));
     if (file.startsWith(root)) {
       try {

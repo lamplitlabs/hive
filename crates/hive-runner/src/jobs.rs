@@ -868,6 +868,8 @@ pub(crate) fn lease_job(
     now: String,
     o: LeaseOpts,
 ) -> anyhow::Result<Row> {
+    // Standalone workers can take a lease without a daemon tick.
+    hive_board::wake_waiting_jobs(s)?;
     let minutes = if o.minutes == 0 {
         crate::util::setting_int(s, "minutes_per_job") + 5
     } else {
@@ -10698,7 +10700,7 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
             "",
         );
 
-        let brief = crate::test_helpers_completion::must_write_brief(crate::brief::BriefOpts {
+        let opening = crate::brief::write_brief(crate::brief::BriefOpts {
             job: job.clone(),
             project: project.clone(),
             agent: "aurora".into(),
@@ -10707,7 +10709,14 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
             store: Some((*s).clone()),
             now: crate::test_helpers::TEST_NOW.into(),
             ..Default::default()
-        });
+        })
+        .unwrap();
+        assert!(opening.mention_cursor.is_some());
+        let resumed = opening.resume("Carry on.".into());
+        assert!(resumed.starts_with("Carry on.\n\n## Mentions for you (1)"));
+        assert_eq!(resumed.matches(&asked.str("id")).count(), 1);
+        assert!(!resumed.contains(&answered.str("id")));
+        let brief = opening.text;
         for want in [
             "## Mentions for you (1)".to_string(),
             format!(
@@ -12331,6 +12340,37 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
         )
         .unwrap()
         .str("id")
+    }
+
+    #[test]
+    fn a_timed_wait_leaves_the_lane_free_and_leases_once_when_due() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 2);
+        let later = queued(&s, "later", "");
+        hive_board::wait_job(
+            &s,
+            &later,
+            hive_store::HUMAN_AGENT,
+            "2026-09-06T10:01:00Z",
+            "",
+            None,
+        )
+        .unwrap();
+        let first = queued(&s, "first", "");
+        assert_eq!(take(&s, "one", None, false), first);
+        assert_eq!(take(&s, "two", None, false), "");
+        // Cross the deadline without adding another job or starting a daemon.
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE jobs SET wait_until = ? WHERE id = ?",
+                [&s.now(), &later],
+            )
+            .unwrap();
+        assert_eq!(take(&s, "three", None, false), later);
+        assert_eq!(take(&s, "four", None, false), "");
     }
 
     #[test]

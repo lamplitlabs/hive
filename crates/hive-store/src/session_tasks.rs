@@ -61,7 +61,7 @@ pub fn not_session_task(col: &str) -> String {
 /// session put away keeps a finished task finished and ends any other.
 pub fn session_task_status(session: &str, task: &str) -> &'static str {
     match session {
-        "waiting" => "review",
+        "waiting" | "decision" => "review",
         "closed" => "done",
         "archived" if task == "done" => "done",
         "archived" => "cancelled",
@@ -622,6 +622,22 @@ mod tests {
         let cancelled = &events(&s)[7].2;
         assert_eq!(cancelled["reason"], ARCHIVED_REASON);
         assert_eq!(cancelled["cancelled_jobs"], 0);
+    }
+
+    #[test]
+    fn a_decision_puts_the_session_task_in_review_until_work_resumes_or_finishes() {
+        let (s, _home) = new_store();
+        session(&s, "chat-1", "demo");
+        say(&s, "chat-1", "compare the options");
+        for (state, expected) in [
+            ("decision", "review"),
+            ("running", "in_progress"),
+            ("decision", "review"),
+            ("closed", "done"),
+        ] {
+            s.chat_set_status("chat-1", state, "").unwrap();
+            assert_eq!(status(&s, "TASK-001"), expected, "{state}");
+        }
     }
 
     #[test]

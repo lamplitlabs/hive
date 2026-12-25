@@ -340,7 +340,7 @@ pub fn remove_project(
         title: String,
     }
     let jobs = {
-        let mut stmt = conn.prepare("SELECT id, status, lease_agent, title FROM jobs WHERE project = ? AND status IN ('queued', 'leased') ORDER BY status, priority DESC, created_at")?;
+        let mut stmt = conn.prepare("SELECT id, status, lease_agent, title FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting') ORDER BY status, priority DESC, created_at")?;
         stmt.query_map([slug], |r| {
             Ok(JobLine {
                 id: r.get(0)?,
@@ -445,7 +445,7 @@ pub fn remove_project(
     let runs = count(s, "SELECT COUNT(*) FROM runs WHERE project = ?", &[&slug])?;
     let done = count(
         s,
-        "SELECT COUNT(*) FROM jobs WHERE project = ? AND status NOT IN ('queued', 'leased')",
+        "SELECT COUNT(*) FROM jobs WHERE project = ? AND status NOT IN ('queued', 'leased', 'waiting')",
         &[&slug],
     )?;
     let decisions = count(

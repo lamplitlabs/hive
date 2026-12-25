@@ -8,7 +8,7 @@ export const PHASES = [
   ["intake", "Intake", "a lead takes the task up: the owner's task passes no other gate, and suggested work came with a different agent's verdict"],
   ["shape", "Shape and plan", "a job exists for the task, Tier 0 or Tier 1"],
   ["build", "Build", "every step's run has ended"],
-  ["verify", "Verify", "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked"],
+  ["verify", "Verify", "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked"],
   ["review", "Review", "the task's pull request is open and the reviewer (or the owner) says merge, with GitHub's own gate passed"],
   ["deliver", "Deliver", "the pull request is merged on the upstream"],
 ];

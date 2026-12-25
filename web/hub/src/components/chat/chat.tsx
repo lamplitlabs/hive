@@ -155,6 +155,7 @@ import { MicButton, useDictation } from "@/components/chat/mic";
 import { EffortPicker, ModelPicker, effortName } from "@/components/chat/pickers";
 import { NewSessionTip } from "@/components/chat/session-tip";
 import { WorkBox } from "@/components/chat/work-box";
+import { AgentApp, AgentSwitch } from "@/components/chat/agent-app";
 import { SPLIT_HINT, SplitButton, SplitDialog, SplitNote } from "@/components/chat/split-session";
 import { splitFromOf, splitToOf } from "@/lib/split";
 import { AskCarried } from "@/components/ask/ask-work";
@@ -220,6 +221,9 @@ import {
   STEER_LABEL,
   STEER_TITLE,
   blindModel,
+  CHOOSE_CHANGES,
+  IMPLEMENT_ALL,
+  canDraftDecision,
   composeKeysHint,
   composeMode,
   composePlaceholder,
@@ -286,7 +290,7 @@ import {
   REPORT_WORD,
   reportTip,
 } from "@/components/chat/job-evidence-state";
-import { num, plural, span } from "@/lib/format";
+import { num, plural, rel, span } from "@/lib/format";
 import { messageStatus, type MessageStatus } from "@/lib/message-status";
 import {
   queuedBesides,
@@ -380,6 +384,8 @@ function moodOf(
       pip: "waiting",
       dot: "bg-warn",
     };
+  if (status === "decision")
+    return { word: "Ready to decide", tone: "wait", pip: "waiting", dot: "bg-warn" };
   if (status === "waiting")
     return { word: "Asked you", tone: "wait", pip: "waiting", dot: "bg-warn" };
   if (status === "running")
@@ -829,7 +835,7 @@ export function ChatPageClient() {
     : closedLeft(list.data?.done_total, rows);
   const current = rows.find((c) => c.id === id);
   const attention =
-    rows.filter((c) => (c.live?.status || c.status) === "waiting").length +
+    rows.filter((c) => ["waiting", "decision"].includes(c.live?.status || c.status)).length +
     tasks.filter(taskOwnerTurn).length;
 
   // The tab says when an agent waits on you, even from another window
@@ -1320,7 +1326,10 @@ function InboxRow({
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
             {project ? <ProjectAvatar slug={project} name={project} size={20} /> : null}
-            <span className="truncate">{meta.join(" · ")}</span>
+            <span className="truncate">
+              {(c?.live?.status || c?.status) === "decision" ? <span className="font-medium text-you-ink sm:hidden">{m.word} · </span> : null}
+              {meta.join(" · ")}
+            </span>
             {sealed ? (
               <LockIcon className="lockdown-mark size-3.5 shrink-0 text-lock" aria-label={LOCKDOWN_BADGE} />
             ) : null}
@@ -2110,7 +2119,8 @@ function ConversationBody({
   const [showWork, setShowWork] = useWorkPanel();
   // A Work session left for weeks or months says so, and that it is still
   // open: the agent has everything said in it.
-  const pickUp = pickUpLine(c.last_at || c.created_at, useNow(60000));
+  const now = useNow(60000);
+  const pickUp = pickUpLine(c.last_at || c.created_at, now);
   const models = useApi<HarnessModelsResponse>("harness/models", {
     refresh: 60000,
   });
@@ -2124,6 +2134,13 @@ function ConversationBody({
   // A Work session has no branch and no project: Files stands where Changes
   // does, with what the agent made or changed in its folder.
   const workSession = modeOf(c) === "work";
+  const agent = workSession && c.reusable_agent;
+  const app = agent ? d.artifacts.find((a) => a.name === "app.html") : undefined;
+  const [preferApp, setPreferApp] = useState(true);
+  // Never cover a permission, question or other step the owner must answer.
+  const showApp = agent && preferApp && !waiting;
+  const lastMessage = d.messages.at(-1);
+  const updateFailed = live.status === "ended" || (lastMessage?.role === "note" && lastMessage.content.startsWith("The turn failed:"));
   // A Work session reads in plain words (work-steps.ts) unless this browser
   // asked for the technical details: no tool calls, no terminal.
   const [technical, setTechnical] = useWorkDetails();
@@ -2156,7 +2173,7 @@ function ConversationBody({
   // A finished session shows its report (Hive builds it as the session is
   // shown finished): it opens in the canvas on the way in and the moment the
   // session is done.
-  const reportReady = (closed || archived) && hasReportPage(d.artifacts);
+  const reportReady = (closed || archived || live.status === "decision") && hasReportPage(d.artifacts);
   const openCanvas = ctl.open;
   const shownReport = useRef(false);
   useEffect(() => {
@@ -2244,6 +2261,15 @@ function ConversationBody({
       setBusy("");
     }
   };
+
+  const finishSession = () =>
+    void act(
+      "close",
+      () => writes.chatClose(c.id),
+      running || waiting
+        ? "Finished; the turn was stopped. Write again to reopen it."
+        : "Finished. Write again to reopen it.",
+    );
 
   const stepId = step?.id ?? null;
   const stepDone = () => {
@@ -2451,7 +2477,7 @@ function ConversationBody({
           stands, and two buttons - the work panel and a menu for the rest
           (rename, finish, restart, archive, and the branch and credits). */}
       <header
-        className="enter flex min-w-0 items-center gap-3"
+        className={cn("enter flex min-w-0 items-center gap-3", agent && "max-sm:flex-wrap max-sm:gap-2")}
         data-lockdown={sealed || undefined}
       >
         <Tooltip>
@@ -2534,12 +2560,17 @@ function ConversationBody({
                   aria-hidden
                 />
               )}
-              {mood.word}
+              {app && mood.tone === "ok" ? "Ready" : mood.word}
               {running ? <TurnClock since={live.turn_started_at} /> : null}
             </span>
             <span aria-hidden className={cn(workSession && "max-sm:hidden")}>·</span>
             {workSession ? <SessionProjectLink c={c} /> : null}
-            {workSession ? (
+            {agent ? (
+              <span className="truncate">
+                <span className={cn(app && "max-sm:sr-only")}>Reusable agent</span>
+                {app && <><span className="max-sm:hidden"> · </span>Updated {rel(app.modified, now)}</>}
+              </span>
+            ) : workSession ? (
               // A Work session is named by its mark and the folder it works in.
               <span
                 className="inline-flex min-w-0 items-center gap-1.5 overflow-hidden"
@@ -2593,7 +2624,9 @@ function ConversationBody({
         {/* A new session that starts with this conversation; any session can
             be split, also a finished or an archived one. On a phone it is
             the first line of the menu beside it. */}
-        <SplitButton onOpen={() => setSplitting(true)} disabled={!!busy} />
+        {agent ? (
+          !waiting && <AgentSwitch app={!!showApp} onChange={setPreferApp} />
+        ) : <SplitButton onOpen={() => setSplitting(true)} disabled={!!busy} />}
         <Button
           type="button"
           size="sm"
@@ -2647,7 +2680,7 @@ function ConversationBody({
               </>
             ) : null}
             <DropdownMenuItem
-              className="sm:hidden"
+              className={agent ? undefined : "sm:hidden"}
               onSelect={() => setSplitting(true)}
               title={SPLIT_HINT}
               data-testid="split-open-menu"
@@ -2677,17 +2710,7 @@ function ConversationBody({
             {workSession && !archived && !c.parent ? <MoveToProject c={c} onMoved={apply} /> : null}
             {/* A Work session stays open: there is nothing to finish, only to put away. */}
             {!archived && !closed && !staysOpen(c) ? (
-              <DropdownMenuItem
-                onSelect={() =>
-                  void act(
-                    "close",
-                    () => writes.chatClose(c.id),
-                    running || waiting
-                      ? "Finished; the turn was stopped. Write again to reopen it."
-                      : "Finished. Write again to reopen it.",
-                  )
-                }
-              >
+              <DropdownMenuItem onSelect={finishSession}>
                 <CircleCheckIcon /> Finish
               </DropdownMenuItem>
             ) : null}
@@ -2754,7 +2777,7 @@ function ConversationBody({
           were; start a new conversation to carry on.
         </Notice>
       ) : null}
-      {workSession && !archived && !running && !waiting && pickUp ? (
+      {workSession && !showApp && !archived && !running && !waiting && pickUp ? (
         <p className="px-1 text-[13px] text-muted-foreground" data-testid="work-pick-up">
           {pickUp}
         </p>
@@ -2822,9 +2845,21 @@ function ConversationBody({
         </Notice>
       ) : null}
 
+      {showApp && !running && updateFailed && (
+        <Notice tone="warn">
+          The last update didn’t finish. <button type="button" className="font-medium underline" onClick={() => setPreferApp(false)}>See why in Chat</button>
+        </Notice>
+      )}
+      {agent && (
+        <div className={showApp ? "contents" : "hidden"}>
+          <AgentApp id={c.id} app={app} running={running} archived={archived}
+            stop={stop} onSent={apply} onChat={() => setPreferApp(false)} />
+        </div>
+      )}
       <div
         className={cn(
           "relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card shadow-card lg:flex-1",
+          showApp && "hidden",
           sealed && "border-lock",
         )}
       >
@@ -2930,7 +2965,7 @@ function ConversationBody({
       </div>
 
       {/* On a phone what still runs is docked with the box, in view over the transcript. */}
-      <div className={cn("grid min-w-0 shrink-0 gap-3 max-lg:gap-2", PHONE_DOCK)}>
+      <div className={cn("grid min-w-0 shrink-0 gap-3 max-lg:gap-2", PHONE_DOCK, showApp && "hidden")}>
       <StillRunning
         on={on}
         subs={on.subs.map((k) => ({
@@ -2949,6 +2984,8 @@ function ConversationBody({
         conversation={c}
         live={live}
         disabled={archived}
+        onDone={live.status === "decision" && !archived && !staysOpen(c) ? finishSession : undefined}
+        closing={busy === "close"}
         closed={closed}
         plain={plain}
         tools={stop}
@@ -3412,21 +3449,21 @@ function MessageRow({
       </li>
     );
   }
-  // A report from a sub-conversation: its words, in a bubble on the left
-  // that names it and opens it, since its agent speaks here through the
-  // parent's.
+  // Reports and peer updates both name and open the agent that sent
+  // them. A peer isn't a child and its note isn't a reply to the parent.
+  const peer = typeof m.extra?.peer === "string" ? m.extra.peer : "";
   const report = chatReport(m);
-  if (report) {
-    const title =
-      report.title ||
-      d.children.find((k) => k.id === report.child)?.title ||
-      "";
+  if (report || peer) {
+    const sender = report?.child || peer;
+    const title = report
+      ? report.title || d.children.find((k) => k.id === sender)?.title
+      : String(m.extra?.title || sender);
     return (
       <li className="enter group/msg grid min-w-0 gap-3">
         <TurnSteps m={m} d={d} loadSession={loadSession} />
         <div className="grid min-w-0 max-w-[72ch] gap-1 rounded-lg border border-border/70 bg-muted/40 px-4 py-3 text-sm leading-relaxed">
           <Link
-            href={hrefs.conversations(report.child)}
+            href={hrefs.conversations(sender)}
             className="inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-primary underline-offset-4 hover:underline"
             title="Open the sub-session"
           >
@@ -3435,7 +3472,7 @@ function MessageRow({
               {title || "Sub-session"}
             </span>
             <span className="shrink-0 font-medium text-muted-foreground">
-              · {reportVerb(report.kind)}
+              · {report ? reportVerb(report.kind) : "Peer update"}
             </span>
           </Link>
           <Markdown
@@ -3982,6 +4019,8 @@ function Composer({
   conversation,
   live,
   disabled,
+  onDone,
+  closing,
   closed = false,
   plain = false,
   tools,
@@ -3996,6 +4035,8 @@ function Composer({
   conversation: Conversation;
   live: ConversationLive;
   disabled: boolean;
+  onDone?: () => void;
+  closing?: boolean;
   closed?: boolean;
   /** A Work session read in plain words: the box says "write to the agent", not "steer" and "queue". */
   plain?: boolean;
@@ -4033,9 +4074,17 @@ function Composer({
       .map((p) => p.file.name)
       .filter((name) => isChatImage({ name, size: 0, path: "" })),
   );
+  // These are drafts, never submissions. Only switch between untouched
+  // presets; a reply the owner has written must never be overwritten.
+  const canDraft = !busy && !closing && canDraftDecision(text);
+  const draft = (reply: string) => {
+    setText(reply);
+    textarea.current?.focus();
+  };
   const canSend =
     (!!text.trim() || picked.length > 0 || picks.length > 0) &&
-    !busy &&
+    (!onDone || text.trim() !== CHOOSE_CHANGES.trim()) &&
+    !busy && !closing &&
     !disabled;
 
   // Words put in from outside (the Browser tab's ask for its helper) join
@@ -4135,6 +4184,19 @@ function Composer({
         addFiles(e.dataTransfer.files);
       }}
     >
+      {onDone ? (
+        <div className="mb-1 flex min-w-0 flex-wrap items-center gap-2 rounded-xl border bg-card px-3 py-2 sm:px-4 sm:py-3" role="group" aria-label="Ready to decide">
+          <div className="min-w-0 flex-1 basis-56">
+            <p className="text-sm font-semibold">Ready to decide</p>
+            <p className="text-[13px] text-muted-foreground">Pick a reply to edit before sending.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 sm:gap-2 max-sm:[&>button]:px-2">
+            <Button type="button" size="sm" disabled={!canDraft} onClick={() => draft(IMPLEMENT_ALL)}>Implement all</Button>
+            <Button type="button" size="sm" variant="outline" disabled={!canDraft} onClick={() => draft(CHOOSE_CHANGES)}>Choose changes</Button>
+            <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={!!busy || closing} onClick={onDone}>Mark done</Button>
+          </div>
+        </div>
+      ) : null}
       <div
         className={cn(
           "grid min-w-0 gap-2 rounded-lg border bg-card p-2 shadow-card transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/25",
@@ -4257,7 +4319,9 @@ function Composer({
                     ? "Say what to change about what you picked, or just send it."
                     : picked.length
                       ? "Say what to do with the files, or just send them."
-                      : composePlaceholder(false)
+                      : onDone
+                        ? "Tell Hive which changes to make, or ask a follow-up…"
+                        : composePlaceholder(false)
           }
           disabled={disabled}
           rows={1}

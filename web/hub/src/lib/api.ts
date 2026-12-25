@@ -2211,7 +2211,7 @@ export interface HarnessStep {
 // `live` is what the hub holds in memory: the running turn's streamed text,
 // what the agent waits for, and messages queued behind the turn.
 export type ConversationStatus =
-  "idle" | "running" | "waiting" | "ended" | "closed" | "archived";
+  "idle" | "running" | "waiting" | "decision" | "ended" | "closed" | "archived";
 export type ConversationRole =
   "user" | "assistant" | "question" | "answer" | "approval" | "note";
 
@@ -2562,6 +2562,8 @@ export interface ConversationLive {
 }
 
 export interface Conversation {
+  // A Work session that opens on its generated app instead of the transcript.
+  reusable_agent?: boolean;
   id: string;
   title: string;
   project: string;
@@ -2922,7 +2924,8 @@ export interface BackgroundSession {
   source: string;
   created_by: string;
   created_at: string;
-  job_status: string; // queued, leased, blocked, done, failed, cancelled
+  job_status: string; // queued, leased, waiting, blocked, done, failed, cancelled
+  wait_until?: string; // UTC, only for a timed wait
   agent: string;
   session: string; // run-… or "" before an agent took it
   status: string; // the session's status, "" without one
@@ -2985,6 +2988,7 @@ export interface ChatShowResponse {
 }
 
 export interface ChatCreateInput {
+  reusable_agent?: boolean;
   text: string;
   // Session and task ids whose summaries go in front of the first message.
   references?: string[];
@@ -3807,6 +3811,7 @@ export interface TaskRevision {
 
 export interface TaskJob {
   id: string;
+  wait_until?: string;
   kind: string;
   title: string;
   status: string;
