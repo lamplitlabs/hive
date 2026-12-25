@@ -112,6 +112,7 @@ import {
   ReviewAllButton,
   bytesWord,
   fileIcon,
+  fileKind,
   useChatDiff,
   type ChatDiff,
   type ChatView,
@@ -120,7 +121,9 @@ import {
   mergeSteps,
 } from "@/components/harness/harness";
 import { AskHere, Confirm, showApiError } from "@/components/hive/confirm";
-import { Markdown } from "@/components/hive/markdown";
+import { Markdown, MarkdownFiles } from "@/components/hive/markdown";
+import { useFileOpener } from "@/components/files/file-rows";
+import { chatFileLink } from "./chat-file-link";
 import { HiveMascot } from "@/components/hive/mascots";
 import {
   EmptyState,
@@ -261,6 +264,7 @@ import {
   chatArtifactHref,
   chatAttachmentHref,
   chatAttachments,
+  chatFileHref,
   chatReport,
   chatUpload,
   enc,
@@ -2189,6 +2193,21 @@ function ConversationBody({
     openCanvas("artifact", name);
     revealCanvas();
   };
+  const { open: openFile } = useFileOpener(c.id);
+  const resolveFile = (url: string) => {
+    const file = chatFileLink(url, c.id, d.artifacts, d.files);
+    if (!file) return;
+    if ("path" in file) {
+      return { href: chatFileHref(c.id, file.path), open: () => openFile(file.path) };
+    }
+    const href = chatArtifactHref(c.id, file.artifact);
+    const kind = fileKind(file.artifact);
+    // Don't leave a blank frame behind when the browser downloads the PDF.
+    if (kind === "other" || (kind === "pdf" && typeof navigator !== "undefined" && navigator.pdfViewerEnabled === false)) {
+      return { href, download: file.artifact };
+    }
+    return { href, open: () => showPicture(file.artifact) };
+  };
   // Working together: the step that waits for the owner (its card, the tick
   // on the checklist and "Give it back" over the shell all say the same
   // "done"), and the session's shared terminal on the Terminal tab.
@@ -2883,10 +2902,12 @@ function ConversationBody({
           <ShowPictureContext.Provider value={showPicture}>
           <SessionIdContext.Provider value={c.id}>
           <PlainStepsContext.Provider value={plain}>
-            <Transcript d={d} loadSession={loadSession} />
-            {running || live.status === "waiting" ? (
-              <LiveTurn d={d} waiting={waiting} />
-            ) : null}
+            <MarkdownFiles.Provider value={resolveFile}>
+              <Transcript d={d} loadSession={loadSession} />
+              {running || live.status === "waiting" ? (
+                <LiveTurn d={d} waiting={waiting} />
+              ) : null}
+            </MarkdownFiles.Provider>
           </PlainStepsContext.Provider>
           </SessionIdContext.Provider>
           {waiting && live.pending ? (
