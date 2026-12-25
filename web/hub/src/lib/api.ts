@@ -2092,8 +2092,20 @@ export interface HarnessModel {
   default: boolean;
 }
 
+// One entry of everything the provider lists, picked or not
+// (hive-provider CatalogModel); reason says why agents cannot use it.
+export interface HarnessCatalogModel {
+  id: string;
+  name: string;
+  vendor: string;
+  available: boolean;
+  reason: string;
+}
+
 export interface HarnessModelsResponse {
   models: HarnessModel[];
+  // Absent from an older hub.
+  catalog?: HarnessCatalogModel[];
   fetched_at: string;
 }
 

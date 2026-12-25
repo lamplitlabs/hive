@@ -4947,7 +4947,11 @@ async function handle(req, res) {
     const label = MOCK_PROVIDERS.find((x) => x.name === name)?.label ?? name;
     if (!harnessLoggedIn(name))
       return fail(res, 503, "not signed in", "The " + label + " login is missing on this machine.", "Sign in to " + label + ".");
-    return send(res, 200, { models: mockModels(name), fetched_at: now() });
+    const models = mockModels(name);
+    // The full list: what agents may pick, plus what the provider lists but hides.
+    const hidden = models === state.harnessModels.models ? (state.harnessModels.catalog ?? []).filter((c) => !c.available) : [];
+    const catalog = [...models.map((x) => ({ id: x.id, name: x.name, vendor: x.vendor, available: true, reason: "" })), ...hidden];
+    return send(res, 200, { models, catalog, fetched_at: now() });
   }
   if (segs[0] === "harness" && segs[1] === "sessions" && segs.length === 2) {
     const p = q.get("project");

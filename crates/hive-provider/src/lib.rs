@@ -447,6 +447,32 @@ pub struct Model {
     pub default: bool,
 }
 
+/// CatalogModel is one entry of everything a provider lists, picked or
+/// not: `available` says whether agents may use it, `reason` (empty when
+/// available) says in a few words why not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CatalogModel {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub available: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl CatalogModel {
+    /// The catalog entry of a model agents may use.
+    pub fn available(m: &Model) -> Self {
+        Self {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            vendor: m.vendor.clone(),
+            available: true,
+            reason: String::new(),
+        }
+    }
+}
+
 /// Login is the login state of a provider on this machine.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Login {
@@ -510,6 +536,15 @@ pub trait Provider: Send + Sync {
     }
     /// Models lists what the login may use, chat models first, sorted by ID.
     fn models(&self, cancel: &CancelToken) -> Result<Vec<Model>>;
+    /// Everything the provider lists, the models agents cannot use among
+    /// them with the reason. A provider that hides nothing lists `models`.
+    fn model_catalog(&self, cancel: &CancelToken) -> Result<Vec<CatalogModel>> {
+        Ok(self
+            .models(cancel)?
+            .iter()
+            .map(CatalogModel::available)
+            .collect())
+    }
     /// Status says whether this machine is logged in, without making a model call.
     fn status(&self, cancel: &CancelToken) -> Result<Login>;
     /// Returns the optional device-login interface, when this provider supports it.
