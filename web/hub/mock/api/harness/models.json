@@ -49,5 +49,56 @@
       "default": false
     }
   ],
-  "fetched_at": "2026-09-11T07:20:00Z"
+  "fetched_at": "2026-09-11T07:20:00Z",
+  "catalog": [
+    {
+      "id": "gpt-4.1",
+      "name": "GPT-4.1",
+      "vendor": "Azure OpenAI",
+      "available": true,
+      "reason": ""
+    },
+    {
+      "id": "claude-sonnet-4.5",
+      "name": "Claude Sonnet 4.5",
+      "vendor": "Anthropic",
+      "available": true,
+      "reason": ""
+    },
+    {
+      "id": "gpt-5.5",
+      "name": "GPT-5.5",
+      "vendor": "GitHub Copilot",
+      "available": true,
+      "reason": ""
+    },
+    {
+      "id": "gpt-6-astra-preview",
+      "name": "GPT-6 Astra Preview",
+      "vendor": "GitHub Copilot",
+      "available": true,
+      "reason": ""
+    },
+    {
+      "id": "claude-opus-5",
+      "name": "Claude Opus 5",
+      "vendor": "Anthropic",
+      "available": false,
+      "reason": "Not switched on yet in GitHub's Copilot settings"
+    },
+    {
+      "id": "gpt-5.4-nano",
+      "name": "GPT-5.4 nano",
+      "vendor": "OpenAI",
+      "available": false,
+      "reason": "Not in Copilot's model picker"
+    },
+    {
+      "id": "text-embedding-3-small",
+      "name": "Embedding V3 small",
+      "vendor": "Azure OpenAI",
+      "available": false,
+      "reason": "Not a chat model (embeddings)"
+    }
+  ]
 }
