@@ -82,7 +82,7 @@ fn pick_due(
         )]);
     }
     let limits = crate::daemon_load::limits(s, &crate::daemon_load::Machine::detect(), 0);
-    if let Some(why) = crate::daemon_load::hold_reason(&limits, &crate::daemon_load::pressure()) {
+    if let Some(why) = crate::daemon_load::background_hold(s, &limits) {
         return Err(vec![format!(
             "schedules: {} check/watch script{}{HOLD_MARK}{why}",
             due.len(),

@@ -458,7 +458,7 @@ fn log_patch_skip(s: &hive_store::Store, actor: &str, now: &str, branch: &str, r
 /// two builds, so the lane obeys the daemon's hold like a leased run does,
 /// instead of adding load on top of the runs the governor already refused.
 pub(crate) fn measure_hold(s: &hive_store::Store) -> Option<String> {
-    crate::daemon_load::hold_reason(&measure_limits(s), &crate::daemon_load::pressure())
+    crate::daemon_load::background_hold(s, &measure_limits(s))
 }
 
 /// The governor's limits as the lane sees them (no `--max-jobs` flag here:
@@ -773,7 +773,7 @@ pub(crate) fn land_experiment_context(
         );
     }
     let limits = measure_limits(s);
-    if let Some(why) = crate::daemon_load::hold_reason(&limits, &crate::daemon_load::pressure()) {
+    if let Some(why) = crate::daemon_load::background_hold(s, &limits) {
         return (
             "deferred".into(),
             format!("{branch} not landed: measuring waits - {why}"),

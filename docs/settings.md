@@ -458,7 +458,7 @@ Each section below is one family: the settings that share the part of their name
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `voice.language` | `auto` | the language the multilingual speech model is told to expect: auto lets it pick from the audio; a tag such as en-US, de-DE, ja-JP or zh-CN fixes it, which is more accurate when you always speak one language. The English model ignores this |
-| `voice.model` | `nemotron-3.5-asr-streaming-0.6b` | the speech model the hub's microphone transcribes with, run on this machine through ONNX Runtime (no audio leaves it): nemotron-3.5-asr-streaming-0.6b understands 25+ languages and picks the one spoken (or takes voice.language); nemotron-speech-streaming-en-0.6b is English only and a little lighter. Either is about 2.5 GB, fetched once into HIVE_HOME/voice by the microphone's first use or `hive voice setup` |
+| `voice.model` | `nemotron-3.5-asr-streaming-0.6b-int8` | local microphone transcription. The default multilingual INT8 model is 683 MB. The original multilingual and English-only models are about 2.5 GB each. Both multilingual models detect the language or use voice.language. Download the selected model once with `hive voice setup` or the microphone. Audio stays on this machine |
 
 ## work
 

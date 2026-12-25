@@ -1,7 +1,7 @@
 //! The recognizer in memory: ONNX Runtime loaded from the downloaded
 //! library (once per process - the runtime allows one environment), the
 //! model's sessions built on the first request and dropped again after a
-//! while idle, since a 0.6B model holds about 2.5 GB.
+//! while idle. Even the compact 0.6B model holds hundreds of MB.
 
 use crate::audio;
 use crate::catalogue::{self, ModelSpec};
@@ -157,8 +157,7 @@ impl Engine {
             cur.last_used = Instant::now();
             return Ok(());
         }
-        // Another model asked for: drop the old one before the new one
-        // takes its 2.5 GB.
+        // Avoid holding two sets of weights while switching models.
         *slot = None;
         let runtime = catalogue::runtime().ok_or_else(|| {
             anyhow!(
@@ -406,13 +405,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires HIVE_HOME with the default model and HIVE_VOICE_WAV with several seconds of English speech"]
+    #[ignore = "requires HIVE_HOME with the selected model and HIVE_VOICE_WAV with several seconds of English speech"]
     fn local_streaming_speech() {
         let paths = Paths::new(&std::env::var("HIVE_HOME").unwrap());
         let wav = std::fs::read(std::env::var("HIVE_VOICE_WAV").unwrap()).unwrap();
         let (audio, _) = audio::wav_to_samples(&wav).unwrap();
         let engine = Engine::default();
-        let spec = catalogue::model_or_default("");
+        let id =
+            std::env::var("HIVE_VOICE_MODEL").unwrap_or_else(|_| catalogue::DEFAULT_MODEL.into());
+        let spec = catalogue::model(&id).expect("known multilingual speech model");
         let batch = engine.transcribe(&paths, spec, "en", &audio).unwrap();
         let send = |offset, is_final, part: &[f32]| {
             engine
@@ -445,6 +446,8 @@ mod tests {
         assert!(send(offset, true, &[]).is_none());
         assert_eq!(result.seconds, batch.seconds);
         assert!(result.text.starts_with(&partial));
+        assert_eq!(result.model, spec.id);
+        assert!(engine.loaded().is_some());
         eprintln!("final: {}\nbatch: {}", result.text, batch.text);
         engine.unload();
     }

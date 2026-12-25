@@ -28,9 +28,7 @@ pub(crate) struct Voice {
     idle_watch: Arc<Mutex<bool>>,
 }
 
-/// How long the model stays in memory after the last transcription. A
-/// 0.6B model holds about 2.5 GB; a minute of silence in the conversation
-/// is long enough that the next press can afford the ~2 s reload.
+/// Keep the decoder warm between turns, but release the weights when idle.
 pub(crate) const IDLE_RELEASE: Duration = Duration::from_secs(10 * 60);
 
 /// The longest recording the route takes, as bytes of 16 kHz 16-bit mono.
@@ -420,6 +418,11 @@ impl Handler {
             query_language
         };
         self.voice.watch_idle();
+        // Only mark actual recognition, never upload, setup or an idle model.
+        let transcribing = self
+            .store
+            .as_deref()
+            .and_then(|s| hive_store::voice_activity::begin(s.home.as_ref()));
         let result = match chunk {
             Some(part) => self
                 .voice
@@ -431,6 +434,7 @@ impl Handler {
                 .transcribe(&paths, spec, &language, &samples)
                 .map(Some),
         };
+        drop(transcribing);
         match result {
             Ok(Some(t)) => write_json(w, 200, json!({"transcript": t})),
             Ok(None) => write_error(
@@ -516,13 +520,16 @@ mod tests {
         let h = handler(&s);
         let (status, result, _) = request(h.clone_for_test(), "GET", "/api/v1/voice", "", &[]);
         assert_eq!(status, 200, "{result:#?}");
-        assert_eq!(result["model"]["id"], "nemotron-3.5-asr-streaming-0.6b");
+        assert_eq!(
+            result["model"]["id"],
+            "nemotron-3.5-asr-streaming-0.6b-int8"
+        );
         assert_eq!(result["model"]["ready"], false);
         assert_eq!(result["ready"], false);
         assert_eq!(result["language"], "auto");
         assert_eq!(result["setting_up"], false);
         assert!(result["setup"].is_null(), "{result:#?}");
-        assert_eq!(result["models"].as_array().map(Vec::len), Some(2));
+        assert_eq!(result["models"].as_array().map(Vec::len), Some(3));
         assert_eq!(result["languages"][0], "auto");
         let languages = result["languages"].as_array().unwrap();
         assert!(languages.iter().any(|l| l == "en-US"), "{languages:?}");
@@ -535,7 +542,8 @@ mod tests {
         assert!(result["loaded"].is_null());
 
         // The other model's status is in the list too, with its files.
-        let en = &result["models"][1];
+        assert_eq!(result["models"][1]["id"], hive_voice::catalogue::FULL_MODEL);
+        let en = &result["models"][2];
         assert_eq!(en["id"], "nemotron-speech-streaming-en-0.6b");
         assert_eq!(en["files"].as_array().map(Vec::len), Some(5));
         assert_eq!(en["have"], 0);
@@ -597,6 +605,7 @@ mod tests {
         assert_eq!(resp.status().as_u16(), 409);
         let body: serde_json::Value = resp.json().unwrap();
         assert_eq!(body["error"], "The speech model is not set up");
+        assert!(!hive_store::voice_activity::active(s.home.as_ref()));
         assert!(
             body["fix"].as_str().unwrap().contains("hive voice setup"),
             "{body:#?}"
