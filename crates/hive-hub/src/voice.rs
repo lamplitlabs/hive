@@ -12,6 +12,7 @@
 use crate::additions::{addition_failure, addition_method, addition_not_found};
 use crate::httpx::{Request, ResponseWriter};
 use crate::server::{Handler, write_error, write_json};
+use hive_voice::engine::StreamChunk;
 use hive_voice::{Engine, Paths, Setup};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -34,6 +35,33 @@ pub(crate) const IDLE_RELEASE: Duration = Duration::from_secs(10 * 60);
 
 /// The longest recording the route takes, as bytes of 16 kHz 16-bit mono.
 const PCM_LIMIT: usize = hive_voice::audio::MAX_PCM_BYTES;
+
+/// Require all three fields exactly once. A partial or invalid stream
+/// request must never accidentally fall through to batch transcription.
+fn stream_chunk(r: &Request) -> Result<Option<StreamChunk>, ()> {
+    let ids = r.query_all("stream");
+    let offsets = r.query_all("offset");
+    let finals = r.query_all("final");
+    match (ids.as_slice(), offsets.as_slice(), finals.as_slice()) {
+        ([], [], []) => Ok(None),
+        ([id], [offset], [is_final])
+            if id.len() == 32
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && offset.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(Some(StreamChunk {
+                id: u128::from_str_radix(id, 16).map_err(|_| ())?,
+                offset: offset.parse().map_err(|_| ())?,
+                is_final: match is_final.as_str() {
+                    "0" => false,
+                    "1" => true,
+                    _ => return Err(()),
+                },
+            }))
+        }
+        _ => Err(()),
+    }
+}
 
 impl Voice {
     /// Starts the thread that frees the model after [`IDLE_RELEASE`] of
@@ -126,6 +154,7 @@ impl Handler {
             );
             o.insert("languages".into(), json!(hive_voice::catalogue::LANGUAGES));
             o.insert("max_seconds".into(), json!(hive_voice::audio::MAX_SECONDS));
+            o.insert("streaming".into(), json!(true));
         }
         v
     }
@@ -244,7 +273,8 @@ impl Handler {
     /// `POST /voice/transcribe` with the recording as the body: raw
     /// little-endian 16-bit mono PCM at 16 kHz (`Content-Type: audio/pcm`,
     /// the console's format) or a WAV file (`audio/wav`). `language=` in
-    /// the query overrides `voice.language` for this request.
+    /// the query overrides `voice.language` for this request. With `stream`,
+    /// `offset` and `final`, each PCM part returns the text so far.
     fn voice_transcribe(&self, w: &mut ResponseWriter, r: &Request) {
         if !crate::server::same_origin_write(w, r) {
             return;
@@ -259,7 +289,27 @@ impl Handler {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if r.body.is_empty() {
+        let Ok(chunk) = stream_chunk(r) else {
+            write_error(
+                w,
+                400,
+                "Invalid recording part".into(),
+                "The stream, offset or final flag is missing or invalid.".into(),
+                "Use stream=<32 hex digits>&offset=<samples so far>&final=0 or 1.".into(),
+            );
+            return;
+        };
+        if chunk.is_some() && media != "audio/pcm" {
+            write_error(
+                w,
+                415,
+                "Streaming requires audio/pcm".into(),
+                "Only raw PCM can be sent in parts.".into(),
+                "Send 16 kHz 16-bit mono PCM, or send a WAV in one request.".into(),
+            );
+            return;
+        }
+        if r.body.is_empty() && !chunk.is_some_and(|c| c.is_final && c.offset > 0) {
             write_error(
                 w,
                 400,
@@ -267,6 +317,21 @@ impl Handler {
                 "The request body is empty.".to_string(),
                 "Send the recording as the body: audio/pcm (16 kHz, 16-bit, mono) or audio/wav."
                     .to_string(),
+            );
+            return;
+        }
+        if chunk
+            .is_some_and(|c| c.offset.saturating_mul(2).saturating_add(r.body.len()) > PCM_LIMIT)
+        {
+            write_error(
+                w,
+                413,
+                "Recording too long".into(),
+                format!(
+                    "The recording exceeds {} seconds.",
+                    hive_voice::audio::MAX_SECONDS
+                ),
+                "Start a new recording.".into(),
             );
             return;
         }
@@ -355,8 +420,24 @@ impl Handler {
             query_language
         };
         self.voice.watch_idle();
-        match self.voice.engine.transcribe(&paths, spec, &language, &samples) {
-            Ok(t) => write_json(w, 200, json!({"transcript": t})),
+        let result = match chunk {
+            Some(part) => self
+                .voice
+                .engine
+                .transcribe_chunk(&paths, spec, &language, part, &samples),
+            None => self
+                .voice
+                .engine
+                .transcribe(&paths, spec, &language, &samples)
+                .map(Some),
+        };
+        match result {
+            Ok(Some(t)) => write_json(w, 200, json!({"transcript": t})),
+            Ok(None) => write_error(
+                w, 409, "Cannot continue live transcription".into(),
+                "The recording is unavailable or its parts arrived out of order.".into(),
+                "Send the whole recording in one request.".into(),
+            ),
             Err(e) => write_error(
                 w,
                 500,
@@ -446,6 +527,7 @@ mod tests {
         let languages = result["languages"].as_array().unwrap();
         assert!(languages.iter().any(|l| l == "en-US"), "{languages:?}");
         assert_eq!(result["max_seconds"], 300);
+        assert_eq!(result["streaming"], true);
         assert!(
             result["root"].as_str().unwrap().ends_with("/voice"),
             "{result:#?}"
@@ -529,6 +611,45 @@ mod tests {
             .send()
             .unwrap();
         assert_eq!(resp.status().as_u16(), 403);
+    }
+
+    #[test]
+    fn streaming_requires_pcm_a_complete_cursor_and_a_bounded_recording() {
+        let _serial = crate::test_helpers::serial();
+        let s = additions_store(true);
+        let srv = crate::test_helpers_http::server(handler(&s));
+        let client = crate::test_helpers::client();
+        let url = format!("{}/api/v1/voice/transcribe", srv.url);
+        let id = "0123456789abcdef0123456789abcdef";
+        let post = |query: &str, media: &str, bytes: usize| {
+            client
+                .post(format!("{url}?{query}"))
+                .header("Content-Type", media)
+                .body(vec![0u8; bytes])
+                .send()
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        for query in [
+            "offset=0&final=0".into(),
+            "stream=xyz&offset=0&final=0".into(),
+            format!("stream={id}&offset=0"),
+            format!("stream={id}&offset=-1&final=0"),
+            format!("stream={id}&offset=0&offset=1&final=0"),
+            format!("stream={id}&offset=0&final=true"),
+        ] {
+            assert_eq!(post(&query, "audio/pcm", 2), 400, "{query}");
+        }
+        let first = format!("stream={id}&offset=0&final=0");
+        assert_eq!(post(&first, "audio/wav", 2), 415);
+        assert_eq!(post(&first, "audio/pcm", 0), 400);
+        assert_eq!(post(&first, "audio/pcm", 1), 400);
+        // Valid parts reach the model-ready check, even a zero-byte flush.
+        assert_eq!(post(&first, "audio/pcm", 2), 409);
+        let end = format!("stream={id}&offset={}&final=1", super::PCM_LIMIT / 2);
+        assert_eq!(post(&end, "audio/pcm", 0), 409);
+        assert_eq!(post(&end, "audio/pcm", 2), 413);
     }
 
     #[test]

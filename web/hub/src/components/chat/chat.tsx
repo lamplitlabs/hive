@@ -151,7 +151,7 @@ import {
   sideButton,
 } from "@/components/chat/work-steps";
 import { holdTitle } from "@/components/shell/hold-title";
-import { MicButton, useDictation } from "@/components/chat/mic";
+import { useDictation } from "@/components/chat/mic";
 import { EffortPicker, ModelPicker, effortName } from "@/components/chat/pickers";
 import { NewSessionTip } from "@/components/chat/session-tip";
 import { WorkBox } from "@/components/chat/work-box";
@@ -1497,7 +1497,7 @@ function NewConversation({
   const [options, setOptions] = useState(false);
   const [busy, setBusy] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
-  const insertSpokenText = useDictation(textarea, text, setText);
+  const mic = useDictation(textarea, setText);
   const list = (projects?.projects ?? []).filter(
     (p) => p.status !== "inactive",
   );
@@ -1508,7 +1508,7 @@ function NewConversation({
   // A task belongs to a project from the start: the lead is the project's.
   const needsProject = team && project === LET_AGENT_DECIDE;
   const blocked = useStartBlock();
-  const canStart = !!text.trim() && !busy && !needsProject && !blocked;
+  const canStart = !mic.active && !!text.trim() && !busy && !needsProject && !blocked;
 
   const start = async () => {
     const t = text.trim();
@@ -1598,6 +1598,7 @@ function NewConversation({
           autoFocus
           aria-label="What should the agent do"
         />
+        {mic.strip(busy)}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 pb-3">
           <Select value={project} onValueChange={setProject}>
             <SelectTrigger
@@ -1644,7 +1645,7 @@ function NewConversation({
             ) : null}
           </Button>
           <div className="ml-auto flex items-center gap-1.5">
-            <MicButton disabled={busy} onText={insertSpokenText} />
+            {mic.button(busy)}
             <Button
               type="button"
               className="rounded-full"
@@ -4081,7 +4082,8 @@ function Composer({
     setText(reply);
     textarea.current?.focus();
   };
-  const canSend =
+  const mic = useDictation(textarea, setText, conversation.id);
+  const canSend = !mic.active &&
     (!!text.trim() || picked.length > 0 || picks.length > 0) &&
     (!onDone || text.trim() !== CHOOSE_CHANGES.trim()) &&
     !busy && !closing &&
@@ -4098,10 +4100,6 @@ function Composer({
   useEffect(() => {
     if (insert?.n) textarea.current?.focus();
   }, [insert?.n]);
-
-  // Dictated words go where the caret is (or over the selection), and the
-  // caret moves past them so the next take follows on.
-  const insertSpokenText = useDictation(textarea, text, setText);
 
   const addFiles = (files: FileList | File[] | null | undefined) => {
     if (disabled) return;
@@ -4328,6 +4326,7 @@ function Composer({
           className="min-h-9 max-h-48 resize-none border-0 bg-transparent px-2.5 py-2 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           aria-label="Message"
         />
+        {mic.strip(disabled || !!busy)}
         {options && showOptions ? (
           <div
             id={"options-" + conversation.id}
@@ -4367,7 +4366,7 @@ function Composer({
               Attach files (up to 8 MB each). You can also drop or paste them.
             </TooltipContent>
           </Tooltip>
-          <MicButton disabled={disabled || !!busy} onText={insertSpokenText} />
+          {mic.button(disabled || !!busy)}
           {options ? (
             <Button
               type="button"
@@ -4477,14 +4476,14 @@ function SubConversations({
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const brief = useRef<HTMLTextAreaElement | null>(null);
-  const insertSpokenText = useDictation(brief, text, setText);
+  const mic = useDictation(brief, setText, c.id + open);
   const archived = c.status === "archived";
   const kids = d.children;
   if (!kids.length && archived) return null;
 
   const start = async () => {
     const brief = text.trim();
-    if (!brief || busy) return;
+    if (!brief || busy || mic.active) return;
     setBusy("sub");
     try {
       const r = await writes.chatCreate({
@@ -4599,12 +4598,13 @@ function SubConversations({
             rows={3}
             className="min-h-16 text-[13px]"
           />
+          {mic.strip(!!busy)}
           <div className="flex items-center gap-1.5">
-            <MicButton disabled={!!busy} onText={insertSpokenText} />
+            {mic.button(!!busy)}
             <Button
               type="submit"
               size="sm"
-              disabled={!text.trim() || !!busy}
+              disabled={!text.trim() || !!busy || mic.active}
               className="ml-auto"
             >
               {busy === "sub" ? (

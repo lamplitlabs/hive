@@ -45,7 +45,7 @@ import {
   REPORT_WORD,
   reportJob,
 } from "@/components/chat/job-evidence-state";
-import { MicButton, useDictation } from "@/components/chat/mic";
+import { useDictation } from "@/components/chat/mic";
 import { BackButton, Pane, PHONE_DOCK } from "@/components/chat/split";
 import { useWorkPanel } from "@/components/chat/use-work-panel";
 import {
@@ -728,9 +728,9 @@ function TaskComposer({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
-  const insertSpokenText = useDictation(textarea, text, setText);
+  const mic = useDictation(textarea, setText, t.id);
   const leadName = leadWords(t.lead, t.project);
-  const canSend = !!text.trim() && !busy && !closed;
+  const canSend = !mic.active && !!text.trim() && !busy && !closed;
   const send = async () => {
     if (!canSend) return;
     setBusy(true);
@@ -784,8 +784,9 @@ function TaskComposer({
           className="min-h-10 max-h-48 resize-none border-0 bg-transparent px-2.5 py-2 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           aria-label={"Message " + leadName + " about " + t.id}
         />
+        {mic.strip(closed || busy)}
         <div className="flex min-w-0 items-center gap-1.5">
-          <MicButton disabled={closed || busy} onText={insertSpokenText} />
+          {mic.button(closed || busy)}
           <span className="min-w-0 flex-1" />
           <Button
             type="submit"

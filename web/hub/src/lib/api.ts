@@ -3113,10 +3113,13 @@ export async function chatUpload(
 export async function voiceTranscribe(
   pcm: Uint8Array,
   language = "",
+  part?: { stream: string; offset: number; final: number },
+  signal?: AbortSignal,
 ): Promise<Transcript> {
   const r = await sendApi(
-    "voice/transcribe" + (language ? query({ language }) : ""),
+    "voice/transcribe" + query({ language, ...part }),
     {
+      signal,
       method: "POST",
       headers: { "Content-Type": "audio/pcm" },
       body: pcm as BodyInit,
