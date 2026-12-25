@@ -301,10 +301,15 @@ same load. So:
 - Nothing is re-run, and the check is red, when more than two tests failed,
   when a failure is not a named test (a build, `fmt` or `clippy` step), when
   a test's name cannot be passed to the command, when the check was stopped
-  at its time bound, when a chunk of `scripts/verify-check.sh` timed out, ran
+  at its time bound, when a chunk of `scripts/verify-check.sh` timed out
+  without naming every test it left unfinished, ran
   a test binary another build rewrote or ended before all its tests gave a
   verdict, or when `review.rerun_cmd` names no `{test}`. The record says why
-  (`no_rerun`, *not re-run: …*).
+  (`no_rerun`, *not re-run: …*). A chunk that timed out and named, under
+  *tests that never finished:*, every test that gave no verdict counts its
+  named tests as failures like any other: re-run alone, a test that really
+  hangs hangs again and the check stays red, while one that only ran slow
+  on a loaded machine passes.
 - A check that was red on a head and green on the same head afterwards (the
   reviewer ran the whole check again by hand) is still not merged:
   `hive review merge` does not merge it but hands the pull request to you
