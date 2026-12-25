@@ -1992,7 +1992,8 @@ or why it stopped: step limit, time limit, format errors, provider error, not
 signed in), and the transcript step by step - the model's message, the command,
 the output - live while it runs. Its **Sign-in & models** button opens
 **Settings → Harness**, which holds the sign-in card, the provider's models and
-the limits.
+the limits. The model list shows every model the provider lists, with a count of
+those available to agents and those not; only an available model can be picked.
 
 ## Records
 
