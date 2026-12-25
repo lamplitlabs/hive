@@ -767,11 +767,13 @@ impl Bench {
             cargo_on_path: which::which(&env.cargo_cmd).is_ok(),
             bulk_missing: crate::bulk::state(home).is_missing(),
             hold: env.governor.as_ref().and_then(|limits| {
+                let pressure = crate::daemon_load::pressure();
                 crate::daemon_load::build_hold(
                     limits,
-                    &crate::daemon_load::pressure(),
+                    &pressure,
                     env.local_inflight.max(0) as usize,
                 )
+                .or_else(|| crate::daemon_load::dictation_hold(home, &pressure))
             }),
         }
     }

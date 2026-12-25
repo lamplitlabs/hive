@@ -1555,7 +1555,7 @@ pub(crate) fn hold_lifted(
     flag_max_jobs: i32,
 ) -> bool {
     let limits = crate::daemon_load::limits(s, machine, flag_max_jobs);
-    crate::daemon_load::hold_reason(&limits, &crate::daemon_load::pressure()).is_none()
+    crate::daemon_load::background_hold(s, &limits).is_none()
 }
 
 /// What an idle sleep watches between its polls.
@@ -1729,7 +1729,7 @@ const NO_LEASE_PROBE: &str = "(no job: idle reason probe)";
 /// Whether a worker's lease could take a job this tick: one of an active
 /// project that is not a lead sitting (the leads lease their own), queued
 /// or with a lapsed lease the lease puts back first - and, while the daily
-/// cap is full, one of the owner's own (`OWNER_DRIVEN_SQL`). `taken` and
+/// cap is full or this slot is reserved, one of the owner's own (`OWNER_DRIVEN_SQL`). `taken` and
 /// `dry_run` count the cap as `take_job_first` does. When the store cannot
 /// say, the lease is tried.
 fn worker_lease_possible(
@@ -1737,16 +1737,19 @@ fn worker_lease_possible(
     now: &str,
     taken: &[String],
     dry_run: bool,
+    owner_only: bool,
 ) -> bool {
     let Ok(c) = s.conn() else {
         return true;
     };
     let mut sql = "SELECT COUNT(*) AS n FROM jobs j JOIN projects p ON p.slug = j.project WHERE p.status = 'active' AND j.kind != ? AND (j.status = 'queued' OR (j.status = 'leased' AND j.lease_until != '' AND j.lease_until < ?))".to_string();
-    if !dry_run {
-        let cap = crate::run::daily_cap(s);
-        if cap > 0 && crate::run::jobs_today_with(s, now, taken) >= cap {
-            sql.push_str(&format!(" AND {}", crate::jobs::OWNER_DRIVEN_SQL));
-        }
+    let cap = if dry_run || owner_only {
+        0
+    } else {
+        crate::run::daily_cap(s)
+    };
+    if owner_only || (cap > 0 && crate::run::jobs_today_with(s, now, taken) >= cap) {
+        sql.push_str(&format!(" AND {}", crate::jobs::OWNER_DRIVEN_SQL));
     }
     let lead = crate::lead::LEAD_KIND.to_string();
     let now = now.to_string();
@@ -2465,6 +2468,7 @@ fn daemon_with_cadence(
         // Local slots the load governor closed this tick (machine saturated):
         // like disk_trimmed, not offered to the queue.
         let mut load_held = 0usize;
+        let mut dictating = false;
         // Whether the one slot left open is the owner's express slot: the
         // fleet's queued work could not have had it.
         let mut express_slot = false;
@@ -3254,6 +3258,14 @@ fn daemon_with_cadence(
                         // The owner's reservation under the cap: the first
                         // local slot offered takes owner-driven work alone.
                         owner_reserved = reservation.is_some();
+                        // Restrict the remaining local slots, not the capacity:
+                        // retain the owner's normal room and every existing cap.
+                        // This brief pause isn't a reason to rent more machines.
+                        if verdict.room > 0 {
+                            load_hold =
+                                crate::daemon_load::dictation_hold(s.home.as_ref(), &pressure);
+                            dictating = load_hold.is_some();
+                        }
                     }
                 }
                 match &load_hold {
@@ -3314,7 +3326,7 @@ fn daemon_with_cadence(
                     for i in order {
                         let slot = &slots[i];
                         let owner_only = slot == crate::executor::LOCAL_EXECUTOR
-                            && (express_slot || owner_slot_pending);
+                            && (express_slot || owner_slot_pending || dictating);
                         let fits = if owner_only {
                             &owner_lane
                         } else {
@@ -3392,7 +3404,7 @@ fn daemon_with_cadence(
                             // for a job no row carries, so the idle line
                             // keeps its reason.
                             if o.agent.is_empty()
-                                && !worker_lease_possible(s, &now, &taken, o.dry_run)
+                                && !worker_lease_possible(s, &now, &taken, o.dry_run, owner_only)
                             {
                                 match crate::run::take_job_first(
                                     s,
@@ -4092,7 +4104,7 @@ fn daemon_with_cadence(
             if !full_pass && let Some(end) = pass_finished {
                 wait = wait.min(spacing.saturating_sub(end.elapsed()));
             }
-            let held = load_held > 0 && active_queued_count(s) > 0;
+            let held = (load_held > 0 || dictating) && active_queued_count(s) > 0;
             if !sleep_idle_wait(&mut wake_events, wait, held) {
                 leave = ("interrupted", "stopping on signal");
                 break;
@@ -7064,6 +7076,40 @@ mod tests {
             let text = live.wait_for(&|t| t.contains(&format!("leased {second}")), "second lease");
             assert_eq!(text.matches(&format!("leased {first}")).count(), 1);
             assert_eq!(text.matches(&format!("leased {second}")).count(), 1);
+        }));
+        live.finish(result);
+    }
+
+    #[test]
+    fn dictation_under_pressure_keeps_the_owner_lane_and_releases_the_fleet_on_recovery() {
+        let _serial = crate::test_helpers::serial();
+        let _login = crate::login_gate::swap_login_gate(Box::new(|_| String::new()));
+        let _tight = crate::daemon_load::pin_pressure(crate::daemon_load::Pressure {
+            free_mem_mb: Some(2048),
+            ..crate::daemon_load::CALM
+        });
+        // Start the signal before the first dispatch tick can inspect it.
+        let mut mic = None;
+        let live = LiveGovernor::start_with_cadence(
+            |s| mic = hive_store::voice_activity::begin(s.home.as_ref()),
+            Duration::from_millis(100),
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(mic.is_some());
+            let fleet = live.add("Fleet", "test");
+            let owner = live.add("Owner", "task:TASK-001");
+            let text = live.wait_for(
+                &|t| t.contains(&format!("leased {owner}")) && t.contains("during dictation"),
+                "the owner's job during dictation",
+            );
+            assert!(!text.contains(&format!("leased {fleet}")), "{text}");
+            // There's a free slot; easing memory pressure alone is enough to
+            // resume. The owner's worker and recognition are both still live.
+            let _calm = crate::daemon_load::pin_pressure(crate::daemon_load::CALM);
+            live.wait_for(
+                &|t| t.contains(&format!("leased {fleet}")),
+                "the fleet's job after memory recovered",
+            );
         }));
         live.finish(result);
     }
