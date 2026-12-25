@@ -347,8 +347,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let log = home.path().join("order.log");
         let log_s = log.display().to_string();
+        // The first run holds the lock until the test lets it go, so the
+        // second one waits however slowly this machine starts a process.
+        let go = home.path().join("go");
+        let go_s = go.display().to_string();
         let first = wrap_with_lock(
-            &format!("echo first-start >> '{log_s}'; sleep 2; echo first-end >> '{log_s}'; exit 3"),
+            &format!(
+                "echo first-start >> '{log_s}'; while [ ! -e '{go_s}' ]; do sleep 0.1; done; echo first-end >> '{log_s}'; exit 3"
+            ),
             "verify-demo.lock",
             1,
         );
@@ -359,29 +365,43 @@ mod tests {
         );
         let home_a = home.path().to_path_buf();
         let a = std::thread::spawn(move || sh(&home_a, &first));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let started = Instant::now();
-        let b = sh(home.path(), &second);
-        assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
-        assert!(
-            started.elapsed() >= std::time::Duration::from_millis(1000),
-            "the second run did not wait: {:?}",
-            started.elapsed()
-        );
-        let stderr = String::from_utf8_lossy(&b.stderr).to_string();
+        // Waits on what happened, not on the clock: the first run is inside
+        // the lock once it wrote its line.
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        wait_for("the first run never took the lock", &|| {
+            std::fs::read_to_string(&log).is_ok_and(|l| l.contains("first-start"))
+        });
+        // The second run's stderr goes to a file the test reads while it
+        // runs: the lock is let go only once it said it waits for it.
+        let err = home.path().join("second.err");
+        let second = format!("exec 2>>'{}'\n{second}", err.display());
+        let home_b = home.path().to_path_buf();
+        let b = std::thread::spawn(move || sh(&home_b, &second));
+        wait_for("the second run never waited for the lock", &|| {
+            std::fs::read_to_string(&err).is_ok_and(|e| e.contains("another verification holds"))
+        });
+        std::fs::write(&go, "").unwrap();
+        let b = b.join().unwrap();
+        let stderr = std::fs::read_to_string(&err).unwrap();
+        assert!(b.status.success(), "{stderr}");
         assert!(stderr.contains("another verification holds"), "{stderr}");
         assert!(stderr.contains(RAN_MARKER), "{stderr}");
+        // The second run waited for the lock; how long either run took is
+        // the machine's business, so the seconds are only read, not bounded.
         assert!(
-            matches!(ran_seconds(&stderr), Some(0..=1)),
-            "the second run's own time (whole-second rounding) should be at most a second under load: {stderr}"
+            !stderr.contains("after waiting 0s") && ran_seconds(&stderr).is_some(),
+            "the second run did not wait for the lock: {stderr}"
         );
         let a = a.join().unwrap();
         assert_eq!(a.status.code(), Some(3));
         let a_err = String::from_utf8_lossy(&a.stderr).to_string();
-        assert!(
-            matches!(ran_seconds(&a_err), Some(2..=4)),
-            "the first run's own time should be about two seconds: {a_err}"
-        );
+        assert!(ran_seconds(&a_err).is_some(), "{a_err}");
         assert!(a_err.contains("after waiting 0s"), "{a_err}");
         let order = std::fs::read_to_string(&log).unwrap();
         assert_eq!(order, "first-start\nfirst-end\nsecond-start\n");
