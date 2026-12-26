@@ -1825,7 +1825,9 @@ plans no more and says so in the finding, so a pipeline that is red for a
 reason outside the code (a secret that expired, a runner that is off) does
 not turn into a day of workers. When several pushes of one project are
 waiting for a verdict, only the newest gets the finding and the job; the
-older ones are recorded as superseded. `watch` keeps the findings and skips
+older ones are recorded as superseded. When a later push of the branch is
+green and every workflow that had failed passed on it, the daemon answers the
+red finding itself, so it no longer waits for anybody. `watch` keeps the findings and skips
 the jobs; `off` reads nothing. A repository the active gh login cannot read
 (HTTP 403 or 404) is read as another account `gh auth status` lists when
 one can see it, and that account is remembered for the project; when none
