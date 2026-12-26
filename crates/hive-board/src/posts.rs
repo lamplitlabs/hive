@@ -266,6 +266,20 @@ pub fn normalize_owner_question_summary(summary: &str) -> String {
     SPACE_RE.replace_all(text.trim(), " ").into_owned()
 }
 
+/// The open question to the owner in `project` that asking `summary` again
+/// would fold onto; none when a question of that summary is never folded
+/// ([`owner_question_dedupe_key`]).
+pub fn open_owner_question_like(
+    conn: &Connection,
+    project: &str,
+    summary: &str,
+) -> Result<Option<Post>> {
+    match owner_question_dedupe_key(summary) {
+        Some(normalized) => open_owner_question_with_summary(conn, project, &normalized),
+        None => Ok(None),
+    }
+}
+
 fn open_owner_question_with_summary(
     conn: &Connection,
     project: &str,
@@ -427,8 +441,7 @@ pub(crate) fn create_post_conn(
     let mut replaces: Option<Post> = None;
     if input.kind == "question"
         && input.for_owner
-        && let Some(normalized) = owner_question_dedupe_key(&summary)
-        && let Some(existing) = open_owner_question_with_summary(conn, &input.project, &normalized)?
+        && let Some(existing) = open_owner_question_like(conn, &input.project, &summary)?
         && is_bare_owner_ask(&existing)
         && crate::ask_options::ask_options(&input.body).ready()
     {
@@ -437,9 +450,7 @@ pub(crate) fn create_post_conn(
     if replaces.is_none()
         && input.kind == "question"
         && input.for_owner
-        && let Some(normalized) = owner_question_dedupe_key(&summary)
-        && let Some(mut existing) =
-            open_owner_question_with_summary(conn, &input.project, &normalized)?
+        && let Some(mut existing) = open_owner_question_like(conn, &input.project, &summary)?
     {
         let existing_id = existing.id.clone();
         if !dedupe_recorded_lately(conn, s, &existing_id, &agent_name)? {
@@ -687,7 +698,7 @@ pub(crate) fn create_post_conn(
 
 /// Whether an open owner ask names no answers the owner could pick, even
 /// with the answers the board supplies itself (the daemon's, the loop's).
-fn is_bare_owner_ask(p: &Post) -> bool {
+pub fn is_bare_owner_ask(p: &Post) -> bool {
     !crate::ask_options::ask_options(&crate::owner_asks::with_default_owner_answers(
         &p.kind, &p.agent, &p.summary, &p.body, false,
     ))
@@ -1139,6 +1150,29 @@ mod tests {
         .unwrap();
         let after_answer = owner_question(&s, "demo", "Pick a deployment window");
         assert_ne!(after_answer.id, first.id);
+    }
+
+    /// The lookup finds the question asking again would fold onto, and none
+    /// for a summary the board never folds, even while one just like it is
+    /// open.
+    #[test]
+    fn the_open_question_like_a_summary_is_the_one_asking_again_folds_onto() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let like = |summary: &str| {
+            open_owner_question_like(&s.conn().unwrap(), "demo", summary)
+                .unwrap()
+                .map(|p| p.id)
+        };
+        let red = owner_question(&s, "demo", "demo red at 868edfa29bca: CodeQL failed");
+        let again = "demo red at bbbee175a5ad: CodeQL failed";
+        assert_eq!(like(again), Some(red.id.clone()));
+        assert_eq!(owner_question(&s, "demo", again).id, red.id);
+        assert_eq!(like("demo red at bbbee175a5ad: Windows check failed"), None);
+
+        let stop = hive_store::EVOLUTION_STOP_SUMMARY;
+        owner_question(&s, "demo", stop);
+        assert_eq!(like(stop), None);
     }
 
     /// TASK-149 item 11: asking a bare owner question again, with answers,
