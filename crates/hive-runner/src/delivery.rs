@@ -5471,6 +5471,10 @@ fn follow_open(
         inherited_cured(&conn, &slug, number, &st.head_sha, listed)
     };
     drop(conn);
+    let waiting = !conflict && !checks && cured.is_none() && !st.failing_checks.is_empty();
+    if waiting {
+        lines.extend(follow_shortage(s, project, up, pr, st, now));
+    }
     if conflict {
         lines.push(refresh_pr_branch(s, project, up, pr, st, now));
     }
@@ -5482,6 +5486,102 @@ fn follow_open(
         lines.push(refresh_inherited(s, project, up, number, st, below, now));
     }
     lines
+}
+
+/// A head already recorded as red only for want of a runner is not left
+/// there: one no rerun was asked for is asked about now, and one whose runs
+/// GitHub never retries takes its base in once the base has something new
+/// ([`refresh_shortage`]). A pass that does neither says nothing.
+fn follow_shortage(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    now: &str,
+) -> Option<String> {
+    let slug = project.str("slug");
+    let number = number_of(pr);
+    let conn = s.conn().ok()?;
+    let newest = |action: &str| -> Option<Value> {
+        let row = crate::util::query_rows(
+            &conn,
+            "SELECT detail FROM events WHERE subject = ?1 AND action = ?2 AND json_valid(detail)
+             AND json_extract(detail, '$.number') = ?3 AND json_extract(detail, '$.head_sha') = ?4
+             ORDER BY seq DESC LIMIT 1",
+            &[&slug, &action, &number, &st.head_sha],
+        )
+        .ok()?
+        .into_iter()
+        .next()?;
+        serde_json::from_str(&row.str("detail")).ok()
+    };
+    let recorded = newest("land.pr-checks")?;
+    let short_of: Vec<&str> = recorded["capacity"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    if !st
+        .failing_checks
+        .iter()
+        .all(|c| short_of.contains(&c.as_str()))
+    {
+        return None;
+    }
+    let asked = newest("land.pr-rerun");
+    drop(conn);
+    let url = field_of(pr, "url");
+    let done = match asked {
+        None => {
+            let capacity = shortages_of(s, project, up, &url, st);
+            if capacity.len() != st.failing_checks.len() {
+                return None;
+            }
+            rerun_shortages(s, project, up, pr, st, &capacity, now)
+        }
+        Some(asked) => {
+            let refused = asked["refused"].as_array()?;
+            if !refused
+                .iter()
+                .all(|r| never_retried(r["why"].as_str().unwrap_or_default()))
+            {
+                return None;
+            }
+            let done = refresh_shortage(s, project, up, pr, st, now);
+            let acted = s.conn().is_ok_and(|c| {
+                followed(
+                    &c,
+                    &slug,
+                    number,
+                    &["land.pr-refreshed", "land.pr-conflict"],
+                    &st.head_sha,
+                )
+            });
+            // Taken in or told on an earlier pass, or nothing to take yet.
+            if !acted || done.line == ALREADY_TAKEN {
+                return None;
+            }
+            done
+        }
+    };
+    if done.line.is_empty() {
+        return None;
+    }
+    let told = tell_origin(
+        s,
+        pr,
+        now,
+        &format!(
+            "Pull request #{number} ({url}) is still red for want of a GitHub-hosted runner.{}",
+            done.notice
+        ),
+    );
+    Some(format!(
+        "{} pr {slug}: #{number} still short of a runner{}{told}",
+        kind_of(pr),
+        done.line
+    ))
 }
 
 /// The pull request `pr` stacks on, when it is open on the forge and fails
@@ -6313,6 +6413,9 @@ fn rerun_shortages(
     Rerun { notice, line }
 }
 
+/// [`refresh_shortage`]'s line for a head it acted on before.
+const ALREADY_TAKEN: &str = "; base already taken in on this head";
+
 /// Whether GitHub's refusal of a rerun says the run is never retried: a
 /// workflow run of CodeQL's default setup (`event: dynamic`) answers
 /// "This workflow run cannot be retried" to anyone who asks.
@@ -6380,7 +6483,7 @@ fn refresh_shortage(
             notice: format!(
                 " This head took {base} in already or was told its conflicts with it; the next head runs the checks again."
             ),
-            line: "; base already taken in on this head".into(),
+            line: ALREADY_TAKEN.into(),
         };
     }
     let base_sha = match fetch_head(s, &root, up, base) {
@@ -9784,6 +9887,72 @@ mod tests {
             "{:?}",
             extra_worktrees(&repo)
         );
+
+        // The next commit on the base comes: the waiting head takes it in,
+        // once, with nothing asked of GitHub again.
+        let base = move_base_on_forge(&repo, &bare, "elsewhere.txt");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let tip = bare_ref(&bare, &format!("refs/heads/{head}"));
+        let parents = run(&repo, &["git", "rev-list", "--parents", "-1", &tip]);
+        assert_eq!(
+            parents.split_whitespace().skip(1).collect::<Vec<_>>(),
+            [first.as_str(), base.as_str()],
+            "{lines:?}"
+        );
+        assert_eq!(
+            last_detail(&s, "land.pr-refreshed")["reason"],
+            "runner-shortage"
+        );
+        assert_eq!(gh.rerun_calls().len(), 1);
+        gh.pin_head_sha(7, &first);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+    }
+
+    /// A head recorded as short of a runner before Hive asked for reruns
+    /// (pull request #556, 17 December 2026, red for nine days) is asked
+    /// about on a later pass, and takes the base in when GitHub refuses.
+    #[test]
+    fn a_check_no_hosted_runner_took_recorded_and_never_asked_is_asked_later() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        // As the older build left it: the red recorded, no rerun asked.
+        event(
+            &s,
+            TEST_NOW,
+            "land.pr-checks",
+            "proj",
+            json!({"project": "proj", "number": 7, "head_sha": first, "checks": ["Analyze (swift)"],
+                "capacity": [{"name": "Analyze (swift)", "url": runner_shortage::PR543_JOB}]}),
+        );
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        move_base_on_forge(&repo, &bare, "elsewhere.txt");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_ne!(
+            bare_ref(&bare, &format!("refs/heads/{head}")),
+            first,
+            "{lines:?}"
+        );
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert_eq!(events(&s, "land.pr-checks"), 1);
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "{lines:?}");
     }
 
     /// A cancelled check whose annotations cannot be read (the forge
