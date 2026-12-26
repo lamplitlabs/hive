@@ -51,7 +51,17 @@ const STATES = new Map<string, Omit<PlanningView, "reason">>([
     tone: "info",
     next: "An experiment finished and is being scored. An agent saying it's done doesn't mean the change was kept.",
   }],
+  ["merging", {
+    label: "Waiting for a merge",
+    tone: "info",
+    next: "An experiment was scored and kept. Its pull request isn't merged yet, and the next experiment starts after that.",
+  }],
 ]);
+
+/** Whether the owner's next step is a command to run, or a sentence that says what to do. */
+export function isCommand(step: string): boolean {
+  return /^hive\s/.test(step.trim());
+}
 
 export function evolvePlanningView(planning: EvolvePlanning | null | undefined): PlanningView {
   const known = STATES.get(planning?.state ?? "");
