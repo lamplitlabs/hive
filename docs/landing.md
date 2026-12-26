@@ -1465,6 +1465,13 @@ daemon starts half as many local runs at once (the machine's slots halved, never
 under one), and the experiment lane's measurements in progress count as runs
 under the cap, since their builds are load like any other.
 
+Dictating in the console adds one hold. While the hub is transcribing and
+memory is short (the kernel warns, or under 3072 MB are free), the local slots
+still offered take the owner's work alone, and local background work, a
+measurement of the experiment lane among it, waits. Running jobs are not
+interrupted. The hold reads `machine saturated: low memory during
+dictation; local background work waits`.
+
 ### The express lane for the owner's work
 
 A load hold alone (not memory, not a restart window) keeps one local slot open

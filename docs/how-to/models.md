@@ -111,6 +111,12 @@ the list and confirm the change; **Undo** puts the list back.
 
 ![The Harness page of Settings, with General, Appearance, Harness, Secrets and Computer use on the left: the model provider it is signed in to, then the Light model and Main model lists, each with its Save button](images/console-settings-harness.webp)
 
+The lists offer only the models agents can use. Under them, **All models
+from** your provider shows everything it lists: each one **Available** or
+**Not available**, and why - with GitHub Copilot, for example, *Switched
+off in GitHub's Copilot settings* or *Not a chat model (embeddings)*. Look
+there first when a model you expected is missing from a list.
+
 | In the console | Setting | The runs it serves | While it is empty |
 | --- | --- | --- | --- |
 | **Main model** | `worker_model` | the runs that change code: task, improve and experiment jobs | the provider's default model |
