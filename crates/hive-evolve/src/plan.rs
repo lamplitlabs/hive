@@ -1172,17 +1172,6 @@ pub(crate) fn open_experiment_for_suggestion(
         .map(Option::flatten)
 }
 
-pub(crate) fn in_flight_experiment(
-    s: &hive_store::Store,
-    project: &str,
-    include_landing: bool,
-) -> Result<Option<String>> {
-    Ok(in_flight_experiments(s, project, include_landing)?
-        .into_iter()
-        .next()
-        .map(|(id, _)| id))
-}
-
 /// Every experiment of `project` in flight (queued, waiting, leased, or - with
 /// `include_landing` - finished and waiting for or on the experiment lane),
 /// newest first: its job id and source (`suggestion:<post id>`).
@@ -2872,8 +2861,8 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                in_flight_experiment(&s, "demo", false).unwrap().as_deref(),
-                Some(job.id.as_str())
+                in_flight_experiments(&s, "demo", false).unwrap(),
+                [(job.id.clone(), job.source.clone())]
             );
             assert_eq!(
                 open_experiment_for_suggestion(&s, "demo", &suggestion.id)

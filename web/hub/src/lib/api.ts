@@ -3638,6 +3638,7 @@ export interface EvolvePlanning {
     | "queued"
     | "leased"
     | "finalizing"
+    | "merging"
     | string;
   reason: string;
   job?: string;
