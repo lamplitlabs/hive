@@ -428,8 +428,9 @@ export interface Proposal extends Who {
 
 // A question that waits for the owner: a post marked for_owner, or one of the
 // evolution loop's "Evolution stopped; owner review needed" gates (stop). The
-// hub lists it until the owner decides it, an answer lands on it, or its
-// thread resolves. Absent on hubs that predate the route.
+// hub lists it until the owner decides it, or an answer or a closing result
+// lands on it or on its thread as a whole (not on a sibling post). Absent on
+// hubs that predate the route.
 export interface OwnerQuestion extends Who {
   id: string;
   thread_key: string;
