@@ -116,8 +116,9 @@ fn open_asks_sql() -> String {
 }
 
 /// The `where` an ask's thread must pass: no post in it carries a resolution
-/// (the thread status rule in `threads`).
-const THREAD_OPEN_SQL: &str = "NOT EXISTS (SELECT 1 FROM posts r WHERE r.project = p.project AND r.area = p.area AND r.thread = p.thread AND r.resolution != '')";
+/// for the ask or for the thread as a whole. One that names a sibling post
+/// settles that post alone.
+const THREAD_OPEN_SQL: &str = "NOT EXISTS (SELECT 1 FROM posts r WHERE r.project = p.project AND r.area = p.area AND r.thread = p.thread AND r.resolution != '' AND r.on_post IN ('', p.id))";
 
 /// The questions other projects addressed to `project` that still wait for
 /// its answer: tagged with `project`, not for the owner, not in `jobs`,
@@ -537,6 +538,43 @@ mod tests {
         assert!(from[4].answer.is_none());
         assert_eq!(ids(&asks_from(&s, "demo", 2).unwrap()).len(), 2);
         assert!(asks_from(&s, "other", 0).unwrap().is_empty());
+    }
+
+    /// TASK-389: a result that names another post of the thread leaves an
+    /// ask open, for the project asked and for the one that asked; a result
+    /// on the ask itself closes it.
+    #[test]
+    fn an_ask_outlives_a_result_on_a_sibling_post() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let _other = add_project(&s, "other");
+        let post = |kind: &str, summary: &str, on: &str, resolution: &str, minute: u32| {
+            create_post(
+                &s,
+                PostInput {
+                    kind: kind.into(),
+                    project: "demo".into(),
+                    area: "api".into(),
+                    thread: "ports".into(),
+                    summary: summary.into(),
+                    agent: "alice".into(),
+                    on: on.into(),
+                    resolution: resolution.into(),
+                    date: format!("2026-09-06T09:{minute:02}:00Z"),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let finding = post("finding", "The port is written down twice", "", "", 0);
+        let ask = post("question", "@other which port do you use?", "", "", 1);
+        post("result", "Written down once", &finding.id, "tested", 2);
+        assert_eq!(ids(&open_asks_to(&s, "other").unwrap()), [ask.id.as_str()]);
+        assert_eq!(ids(&asks_from(&s, "demo", 0).unwrap()), [ask.id.as_str()]);
+
+        post("result", "No longer needed", &ask.id, "declined", 3);
+        assert!(open_asks_to(&s, "other").unwrap().is_empty());
+        assert!(asks_from(&s, "demo", 0).unwrap().is_empty());
     }
 
     /// Pins the plan: the partial index serves the query only while the
