@@ -529,7 +529,9 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   so the new head runs the checks again and is reviewed again; a merge
   that conflicts is told as any conflict. When the head has all of the
   base already, nothing is pushed and the notice says the check waits for
-  the next commit on the base.
+  the next commit on the base; the pass that finds one there merges it in.
+  A head recorded as short of a runner and never asked about (by an older
+  build) is asked about on the next pass.
 - **Anything else open** - nothing; where the review stands is the
   reviewer's ([The reviewer](review.md)).
 
