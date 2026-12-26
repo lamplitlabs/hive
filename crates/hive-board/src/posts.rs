@@ -214,7 +214,12 @@ pub fn owner_question_dedupe_key(summary: &str) -> Option<String> {
     Some(normalize_owner_question_summary(summary))
 }
 
+/// A release version stays as written: the question about one version is not
+/// the question about another, while other numbers (a count of runs) are the
+/// same question asked again.
 pub fn normalize_owner_question_summary(summary: &str) -> String {
+    static VERSION_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\bv?\d+\.\d+\.\d+\b").unwrap());
     static PATH_RE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)(?:[a-z]:)?(?:\.{0,2}/|/)[^\s,;:]+").unwrap());
     static UUID_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -240,6 +245,12 @@ pub fn normalize_owner_question_summary(summary: &str) -> String {
             format!(" {{path}}/{tail} ")
         })
         .into_owned();
+    // Set the versions aside so that no later rule rewrites them.
+    let versions: Vec<String> = VERSION_RE
+        .find_iter(&text)
+        .map(|m| m.as_str().to_string())
+        .collect();
+    text = VERSION_RE.replace_all(&text, "\u{1}").into_owned();
     for (re, placeholder) in [
         (&*UUID_RE, " {id} "),
         (&*HASH_RE, " {id} "),
@@ -248,6 +259,9 @@ pub fn normalize_owner_question_summary(summary: &str) -> String {
         (&*NUMBER_RE, " {number} "),
     ] {
         text = re.replace_all(&text, placeholder).into_owned();
+    }
+    for version in versions {
+        text = text.replacen('\u{1}', &version, 1);
     }
     SPACE_RE.replace_all(text.trim(), " ").into_owned()
 }
@@ -1071,6 +1085,22 @@ mod tests {
             assert!(again.deduped);
         }
         assert_eq!(recorded(), 3);
+    }
+
+    /// An open question about one unpublished release does not swallow the
+    /// question about the next one.
+    #[test]
+    fn owner_question_dedupe_keeps_release_versions_apart() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let ask = |tag: &str| {
+            owner_question(&s, "demo", &format!("Tag {tag} was not published. Run it?"))
+        };
+        let first = ask("v0.1.24");
+        let next = ask("v0.1.38");
+        assert_ne!(next.id, first.id);
+        assert!(!next.deduped);
+        assert_eq!(ask("v0.1.38").id, next.id);
     }
 
     #[test]
