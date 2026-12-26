@@ -3210,7 +3210,7 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
             && red_check_owned(&conn, &slug, pr.number, &view.head_sha)
         {
             lines.push(format!(
-                "review {slug}: #{} has failing checks ({}) that Hive is fixing: reviewed once they are green",
+                "review {slug}: #{} has failing checks ({}) that wait for a fix or a runner: reviewed once they are green",
                 pr.number,
                 view.failing_checks.join(", ")
             ));
@@ -3605,10 +3605,13 @@ fn notify_owner(
     post
 }
 
-/// Whether the failing checks of pull request `number` at head `sha` are
-/// Hive's to fix already (`land.pr-checks` of that head with a fix `job`,
-/// or `inherited_from` the pull request below, whose fix reaches this one
-/// as a refresh): nothing about that red waits on a review.
+/// Whether nothing about the failing checks of pull request `number` at
+/// head `sha` waits on a review: they are Hive's to fix already
+/// (`land.pr-checks` of that head with a fix `job`, or `inherited_from` the
+/// pull request below, whose fix reaches this one as a refresh), or every
+/// one was cancelled for want of a runner (`capacity` names them all). A
+/// reviewer cannot merge such a head, and one that tried is not a failed
+/// review: two of those once sent a sound pull request to the owner (#601).
 pub(crate) fn red_check_owned(
     q: &(impl crate::util::Querier + ?Sized),
     slug: &str,
@@ -3620,7 +3623,8 @@ pub(crate) fn red_check_owned(
             q,
             "SELECT seq FROM events WHERE subject = ? AND action = 'land.pr-checks' AND json_valid(detail)
              AND json_extract(detail, '$.number') = ? AND json_extract(detail, '$.head_sha') = ?
-             AND (COALESCE(json_extract(detail, '$.job'), '') != '' OR COALESCE(json_extract(detail, '$.inherited_from'), 0) != 0)
+             AND (COALESCE(json_extract(detail, '$.job'), '') != '' OR COALESCE(json_extract(detail, '$.inherited_from'), 0) != 0
+                  OR (json_array_length(detail, '$.capacity') > 0 AND json_array_length(detail, '$.capacity') = json_array_length(detail, '$.checks')))
              LIMIT 1",
             &[&slug, &number, &sha],
         )
@@ -5510,7 +5514,7 @@ mod tests {
         );
         assert!(
             lines.iter().any(|l| l.contains(
-                "#7 has failing checks (build) that Hive is fixing: reviewed once they are green"
+                "#7 has failing checks (build) that wait for a fix or a runner: reviewed once they are green"
             )),
             "{lines:?}"
         );
@@ -5551,6 +5555,61 @@ mod tests {
             lines.iter().any(|l| l.contains("#7 queued for review")),
             "{lines:?}"
         );
+    }
+
+    /// A head red only because no runner took a job is no failed review:
+    /// the reviewer that could not merge it is not counted, and no other
+    /// is queued until the checks are green. A code failure beside the
+    /// shortage with nobody fixing it is still a review's to judge.
+    #[test]
+    fn a_review_of_a_head_red_for_want_of_a_runner_is_not_a_failed_one() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        let task =
+            hive_tasks::new(&s, "proj", "Add the thing", "b", 0, hive_store::HUMAN_AGENT).unwrap();
+        land_pr(&s, 7, "task", &task.id, "JOB-a");
+        let tend = |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
+        tend(&s);
+        let first = jobs_of(&s, "review")[0].str("id");
+        exec1(
+            &s,
+            "UPDATE jobs SET status = 'done', result = 'SUMMARY: not merged: a check is failing' WHERE id = ?",
+            &[&first],
+        );
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&view).unwrap()).unwrap();
+        v["statusCheckRollup"] =
+            json!([{"name": "Analyze (swift)", "status": "COMPLETED", "conclusion": "CANCELLED"}]);
+        std::fs::write(&view, v.to_string()).unwrap();
+        let head = v["headRefOid"].as_str().unwrap().to_string();
+        event(
+            &s,
+            TEST_NOW,
+            ACTOR,
+            "land.pr-checks",
+            "proj",
+            json!({"number": 7, "head_sha": head, "checks": ["Analyze (swift)"], "capacity": [{"name": "Analyze (swift)"}]}),
+        );
+        for _ in 0..2 {
+            tend(&s);
+        }
+        assert!(events(&s, "review.failed").is_empty());
+        assert_eq!(jobs_of(&s, "review").len(), 1);
+
+        let conn = s.conn().unwrap();
+        assert!(red_check_owned(&*conn, "proj", 7, &head));
+        drop(conn);
+        event(
+            &s,
+            TEST_NOW,
+            ACTOR,
+            "land.pr-checks",
+            "proj",
+            json!({"number": 8, "head_sha": head, "checks": ["Analyze (swift)", "test"], "capacity": [{"name": "Analyze (swift)"}]}),
+        );
+        assert!(!red_check_owned(&*s.conn().unwrap(), "proj", 8, &head));
     }
 
     /// A review job that ends without a verdict is retried with the reason
