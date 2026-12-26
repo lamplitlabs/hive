@@ -278,12 +278,14 @@ fn open_owner_question_with_summary(
              SELECT 1 FROM posts r
              WHERE r.on_post = q.id AND r.kind IN ('answer', 'result')
          )
-         -- A thread resolved or answered after the question closes it too
-         -- (a declined toolkit thread): asking again after it is a new ask.
+         -- A thread resolved or answered as a whole after the question
+         -- closes it too (a declined toolkit thread): asking again after it
+         -- is a new ask. A post that names a sibling settles that one alone.
          AND NOT EXISTS (
              SELECT 1 FROM posts r
              WHERE r.project = q.project AND r.area = q.area AND r.thread = q.thread
                AND (r.resolution != '' OR r.kind = 'answer')
+               AND r.on_post IN ('', q.id)
                AND (r.date > q.date OR (r.date = q.date AND r.id > q.id))
          )
          ORDER BY q.date DESC, q.id DESC"
@@ -1212,6 +1214,49 @@ mod tests {
             ask("Yes: Rotate it - a\nNo: Keep it - b\nRecommended: Yes - c").id,
             reask.id
         );
+    }
+
+    /// TASK-389: a result or an answer that names another post of the
+    /// thread leaves the owner's question open, so asking it again folds
+    /// onto it. One that names no post still closes it: asked after that,
+    /// it is a new question.
+    #[test]
+    fn a_reask_folds_onto_a_question_whose_siblings_were_settled() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let post = |kind: &str, summary: &str, on: &str, resolution: &str, minute: u32| {
+            create_post(
+                &s,
+                PostInput {
+                    kind: kind.into(),
+                    project: "demo".into(),
+                    area: "runner".into(),
+                    thread: "pipeline".into(),
+                    summary: summary.into(),
+                    agent: "alice".into(),
+                    for_owner: kind == "question",
+                    on: on.into(),
+                    resolution: resolution.into(),
+                    date: format!("2026-09-06T08:{minute:02}:00Z"),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let finding = post("finding", "The nightly run skips two crates", "", "", 0);
+        let swift = post("question", "Scan the Swift code too?", "", "", 1);
+        let other = post("question", "Keep the old runner image?", "", "", 2);
+
+        post("result", "Both crates run", &finding.id, "tested", 3);
+        let again = post("question", "Scan the Swift code too?", "", "", 4);
+        assert_eq!(again.id, swift.id, "after a result on a sibling finding");
+        post("answer", "Keep it until spring", &other.id, "", 5);
+        let again = post("question", "Scan the Swift code too?", "", "", 6);
+        assert_eq!(again.id, swift.id, "after an answer to a sibling question");
+
+        post("result", "The pipeline is retired", "", "dropped", 7);
+        let after = post("question", "Scan the Swift code too?", "", "", 8);
+        assert_ne!(after.id, swift.id, "after a result for the whole thread");
     }
 
     #[test]
