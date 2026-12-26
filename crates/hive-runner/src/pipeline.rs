@@ -1552,6 +1552,44 @@ fn tell_owner(
     .map_err(|e| crate::run::err_message(&e))
 }
 
+/// A red push whose finding is still open.
+struct OpenRed {
+    sha: String,
+    post: String,
+}
+
+/// The still open findings the watcher posted for red pushes to `push`'s
+/// branch made before `push`. They are read from the `pipeline.failed`
+/// events, which name the post each one made, so nobody else's post on the
+/// thread is ever among them. The order is that of the pushes, not of the
+/// verdicts: a newer push can be red before an older one is green. An event
+/// from before `pushed_at` was recorded counts from its verdict, and a time
+/// that does not parse leaves the finding open.
+fn open_reds(conn: &rusqlite::Connection, slug: &str, push: &Push) -> Vec<OpenRed> {
+    let time = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+    let Some(green_at) = time(&push.at) else {
+        return Vec::new();
+    };
+    must_rows(
+        conn,
+        "SELECT json_extract(detail, '$.sha') AS sha, json_extract(detail, '$.post') AS post, \
+                COALESCE(json_extract(detail, '$.pushed_at'), at) AS pushed_at \
+         FROM events WHERE subject = ? AND action = 'pipeline.failed' AND json_valid(detail) \
+           AND json_extract(detail, '$.remote') = ? AND json_extract(detail, '$.branch') = ? \
+           AND COALESCE(json_extract(detail, '$.number'), 0) = 0 \
+           AND json_extract(detail, '$.post') IS NOT NULL ORDER BY seq",
+        &[&slug, &push.remote, &push.branch],
+    )
+    .iter()
+    .filter(|r| time(&r.str("pushed_at")).is_some_and(|red_at| red_at < green_at))
+    .map(|r| OpenRed {
+        sha: r.str("sha"),
+        post: r.str("post"),
+    })
+    .filter(|r| crate::lead::owner_ask_is_open(conn, &r.post))
+    .collect()
+}
+
 /// One verdict on one push.
 struct Pass<'a> {
     s: &'a hive_store::Store,
@@ -1585,6 +1623,7 @@ impl Pass<'_> {
         d.insert("sha".into(), json!(push.sha));
         d.insert("remote".into(), json!(push.remote));
         d.insert("branch".into(), json!(push.branch));
+        d.insert("pushed_at".into(), json!(push.at));
         if push.number > 0 {
             d.insert("number".into(), json!(push.number));
             if !push.pr_head.is_empty() {
@@ -1617,6 +1656,10 @@ impl Pass<'_> {
         if !rerun.is_empty() {
             d.insert("rerun".into(), json!(rerun));
         }
+        let closed = self.close_older_reds(push);
+        if !closed.is_empty() {
+            d.insert("closed".into(), json!(closed));
+        }
         event_at(
             self.conn,
             self.now,
@@ -1626,7 +1669,7 @@ impl Pass<'_> {
             Value::Object(d),
         );
         self.lines.push(format!(
-            "pipeline {}: green at {} on {}{} ({}){}",
+            "pipeline {}: green at {} on {}{} ({}){}{}",
             self.slug,
             push.short(),
             push.target(),
@@ -1636,8 +1679,66 @@ impl Pass<'_> {
                 String::new()
             } else {
                 format!(" - the failed jobs passed when rerun at {rerun}; nothing to fix")
+            },
+            if closed.is_empty() {
+                String::new()
+            } else {
+                format!("; closed the older red findings {}", closed.join(", "))
             }
         ));
+    }
+
+    /// Closes the findings of older red pushes to the branch that `push`
+    /// turned green, and returns their ids. Only the default branch's own
+    /// pushes count, on both sides: a pull request's verdict says nothing
+    /// about the branch. A superseded push counts too: `open_reds` keeps
+    /// what is newer than it, and the later push may be a pull request's.
+    fn close_older_reds(&mut self, push: &Push) -> Vec<String> {
+        if push.number > 0 {
+            return Vec::new();
+        }
+        let mut closed = Vec::new();
+        for red in open_reds(self.conn, self.slug, push) {
+            let summary = format!(
+                "pipeline of {} green again at {} on {}",
+                self.slug,
+                push.short(),
+                push.target()
+            );
+            let body = format!(
+                "The pipeline was red at {} and is green at {} on {}{}, a later push, so nothing is left to fix here.\n",
+                crate::recipe::short(&red.sha, 12),
+                push.sha,
+                push.target(),
+                push.parenthetical()
+            );
+            match crate::board::create_post(
+                self.s,
+                self.now.to_string(),
+                crate::board::PostOpts {
+                    kind: "result".into(),
+                    project: self.slug.to_string(),
+                    area: BOARD_AREA.into(),
+                    thread: BOARD_THREAD.into(),
+                    summary: trunc(&summary, 236),
+                    body,
+                    resolution: "dropped".into(),
+                    on: red.post.clone(),
+                    agent: crate::board::actor_agent(self.s, self.actor.to_string()),
+                    date: self.now.to_string(),
+                    ..Default::default()
+                },
+            ) {
+                Ok(_) => closed.push(red.post),
+                Err(e) => self.lines.push(format!(
+                    "pipeline {}: the red finding {} could not be closed: {}",
+                    self.slug,
+                    red.post,
+                    crate::run::err_message(&e)
+                )),
+            }
+        }
+        closed
     }
 
     fn none(&mut self, push: &Push, runs: &[Run], cancelled: usize) {
@@ -4330,5 +4431,214 @@ esac
         let why = fallback[0]["why"].as_str().unwrap_or_default();
         assert!(why.contains(crate::gitapp::PRIVATE_KEY_REF), "{why}");
         assert!(!why.contains("BEGIN"), "{why}");
+    }
+
+    /// The findings on the pipeline thread that still wait for the owner.
+    fn open_posts(s: &hive_store::Store) -> Vec<String> {
+        let conn = s.conn().unwrap();
+        posts(s)
+            .iter()
+            .filter(|p| p.str("kind") != "result")
+            .map(|p| p.str("id"))
+            .filter(|id| crate::lead::owner_ask_is_open(&conn, id))
+            .collect()
+    }
+
+    const RED_1: &str = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    const RED_2: &str = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222";
+    const GREEN: &str = "cccc3333cccc3333cccc3333cccc3333cccc3333";
+
+    /// One pass over the branch's head `sha`, pushed by someone at `at`, at
+    /// `now`, its one run finished with `conclusion`. The commit is not in
+    /// the checkout, so a red one is read twice: it waits two hours first.
+    fn head_pass(s: &hive_store::Store, sha: &str, at: &str, now: &str, conclusion: &str) {
+        let (gh, _) = gh_with(
+            vec![run("CI", "push", "completed", conclusion, 91)],
+            head_json(sha, "someone", at),
+        );
+        if conclusion == "failure" {
+            let _ = tend_pipeline_with(s, "proj", &plus_hours(now, -2.5), "daemon", &*gh);
+        }
+        let _ = tend_pipeline_with(s, "proj", now, "daemon", &*gh);
+    }
+
+    #[test]
+    fn a_green_head_closes_the_older_red_findings_of_the_branch() {
+        let s = setup();
+        head_pass(&s, RED_1, "2026-10-31T07:00:00Z", NOW, "failure");
+        head_pass(
+            &s,
+            RED_2,
+            "2026-10-31T10:30:00Z",
+            "2026-10-31T13:30:00Z",
+            "failure",
+        );
+        let red = open_posts(&s);
+        assert_eq!(red.len(), 2, "{:?}", posts(&s));
+
+        // Pushed after the second red push, before its verdict.
+        head_pass(
+            &s,
+            GREEN,
+            "2026-10-31T13:20:00Z",
+            "2026-10-31T14:00:00Z",
+            "success",
+        );
+        assert!(open_posts(&s).is_empty(), "{:?}", open_posts(&s));
+        let results: Vec<Row> = posts(&s)
+            .into_iter()
+            .filter(|p| p.str("kind") == "result")
+            .collect();
+        assert_eq!(results.len(), 2);
+        for (r, id) in results.iter().zip(&red) {
+            assert_eq!(&r.str("on_post"), id);
+            assert_eq!(r.str("resolution"), "dropped");
+            assert!(r.str("summary").contains("cccc3333cccc"), "{r:?}");
+            assert!(r.str("body").contains(GREEN), "{r:?}");
+        }
+        assert_eq!(events(&s, "pipeline.passed")[0]["closed"], json!(red));
+
+        // The next green head finds nothing left to close.
+        head_pass(
+            &s,
+            FROM,
+            "2026-10-31T14:30:00Z",
+            "2026-10-31T15:00:00Z",
+            "success",
+        );
+        let passed = events(&s, "pipeline.passed");
+        assert_eq!(passed.len(), 2);
+        assert_eq!(passed[1].get("closed"), None);
+        assert_eq!(posts(&s).len(), 4);
+    }
+
+    /// Records a red verdict the way the watcher does, with its finding.
+    fn red_note(s: &hive_store::Store, slug: &str, at: &str, more: Value) -> String {
+        let post = tell_owner(
+            s,
+            slug,
+            at,
+            "daemon",
+            format!("pipeline of {slug} red {more}"),
+            "CI failed.".into(),
+        )
+        .unwrap();
+        let mut d = json!({"project": slug, "sha": RED_1, "remote": "origin", "branch": "main", "post": post});
+        for (k, v) in more.as_object().unwrap() {
+            d[k] = v.clone();
+        }
+        event_at(&s.conn().unwrap(), at, "daemon", "pipeline.failed", slug, d);
+        post
+    }
+
+    #[test]
+    fn a_green_head_leaves_every_other_open_post_alone() {
+        let s = setup();
+        exec1(
+            &s,
+            "INSERT INTO projects (slug, name, path, status, added_at) VALUES ('other', 'other', '/nowhere', 'active', '2026-10-01T00:00:00Z')",
+            &[],
+        );
+        let before = "2026-10-31T08:00:00Z";
+        // An event from before `pushed_at` was recorded.
+        let stale = red_note(&s, "proj", before, json!({}));
+        let mut kept = vec![
+            red_note(&s, "proj", before, json!({"number": 7})),
+            red_note(&s, "proj", before, json!({"branch": "release"})),
+            red_note(&s, "other", before, json!({})),
+            red_note(
+                &s,
+                "proj",
+                "2026-10-31T09:58:00Z",
+                json!({"pushed_at": "2026-10-31T09:40:00Z"}),
+            ),
+        ];
+        // A question and a finding the watcher did not record, the second
+        // under the daemon's own name.
+        for (kind, agent) in [("question", "proj-lead"), ("finding", "daemon")] {
+            let post = crate::board::create_post(
+                &s,
+                before.to_string(),
+                crate::board::PostOpts {
+                    kind: kind.into(),
+                    project: "proj".into(),
+                    area: BOARD_AREA.into(),
+                    thread: BOARD_THREAD.into(),
+                    summary: format!("pipeline of proj red: a {kind} by {agent}"),
+                    body: "Untick Swift?".into(),
+                    for_owner: true,
+                    agent: crate::board::actor_agent(&s, agent.to_string()),
+                    date: before.to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            kept.push(post.str("id"));
+        }
+        head_pass(&s, GREEN, "2026-10-31T09:20:00Z", NOW, "success");
+        assert_eq!(events(&s, "pipeline.passed")[0]["closed"], json!([stale]));
+        let mut open = open_posts(&s);
+        open.sort();
+        kept.sort();
+        assert_eq!(open, kept);
+    }
+
+    #[test]
+    fn an_older_push_that_passes_after_a_newer_one_failed_closes_nothing_newer() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:40:00Z", RED_1);
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let answer = |sha_1: (&'static str, &'static str)| {
+            move |ask: &Ask, _: Option<&str>| -> Result<String, String> {
+                Ok(match ask {
+                    Ask::Runs { sha, .. } if sha == &RED_1 => {
+                        json!([run("CI", "push", sha_1.0, sha_1.1, 1)]).to_string()
+                    }
+                    Ask::Runs { .. } => {
+                        json!([run("CI", "push", "completed", "failure", 2)]).to_string()
+                    }
+                    Ask::Head { .. } => {
+                        head_json(SHA, "hive-bot", "2026-10-31T09:50:00Z").to_string()
+                    }
+                    Ask::Jobs { .. } => json!({"jobs": []}).to_string(),
+                    _ => String::new(),
+                })
+            }
+        };
+        let _ = tend_pipeline_with(&s, "proj", NOW, "daemon", &answer(("in_progress", "")));
+        let newer = open_posts(&s);
+        assert_eq!(newer.len(), 1, "{:?}", posts(&s));
+        assert!(events(&s, "pipeline.passed").is_empty());
+
+        // The newer push is judged, so the older one is no longer
+        // `superseded` when it passes.
+        let _ = tend_pipeline_with(
+            &s,
+            "proj",
+            "2026-10-31T10:05:00Z",
+            "daemon",
+            &answer(("completed", "success")),
+        );
+        let passed = events(&s, "pipeline.passed");
+        assert_eq!(passed.len(), 1);
+        assert_eq!(passed[0].get("superseded"), None);
+        assert_eq!(passed[0].get("closed"), None);
+        assert_eq!(open_posts(&s), newer);
+
+        // Hive's own next push that passes does close it, also with a pull
+        // request's push pending behind it.
+        pushed(&s, "2026-10-31T10:10:00Z", GREEN);
+        event_at(
+            &s.conn().unwrap(),
+            "2026-10-31T10:12:00Z",
+            "daemon",
+            "land.pr",
+            "proj",
+            json!({"project": "proj", "remote": "origin", "branch": "main", "head": "hive/landed", "base": "main", "number": 7, "from": FROM, "to": RED_2, "commits": 1}),
+        );
+        let (gh, _) = gh(vec![run("CI", "push", "completed", "success", 3)]);
+        let _ = tend_pipeline_with(&s, "proj", "2026-10-31T10:20:00Z", "daemon", &*gh);
+        assert_eq!(events(&s, "pipeline.passed")[1]["superseded"], true);
+        assert!(open_posts(&s).is_empty());
     }
 }

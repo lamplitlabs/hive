@@ -1791,7 +1791,10 @@ start with `error` (a compiler's errors come long before the tail of
 command that lists them all; secrets redacted), what the push
 landed, and the command that re-runs the failed jobs (`gh run rerun <id>
 --failed`); `none` is only recorded, since a push that ran nothing broke
-nothing. With `pipeline.watch` at `fix`, the default, a red pipeline also
+nothing. When a later push to the default branch passes, the daemon closes
+the `failed` findings it posted for older pushes to that branch: each gets a
+`result`, resolution `dropped`, that names the green commit. A finding about
+a pull request, about a newer push, or by anyone else stays open. With `pipeline.watch` at `fix`, the default, a red pipeline also
 queues one fix job for the project (`task`, tier 1, priority 60, source
 `pipeline:<slug>`) whose brief carries the same evidence and the project's
 verify command: a worker takes it like any other job, and its branch is
