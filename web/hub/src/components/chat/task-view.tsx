@@ -45,7 +45,7 @@ import {
   REPORT_WORD,
   reportJob,
 } from "@/components/chat/job-evidence-state";
-import { MicButton, useDictation } from "@/components/chat/mic";
+import { useDictation } from "@/components/chat/mic";
 import { BackButton, Pane, PHONE_DOCK } from "@/components/chat/split";
 import { useWorkPanel } from "@/components/chat/use-work-panel";
 import {
@@ -55,6 +55,7 @@ import {
   stepWords,
   taskMoodOf,
 } from "@/components/chat/task-groups";
+import { waitTime } from "@/components/chat/background-state";
 import { mergeSteps } from "@/components/harness/harness";
 import { Confirm, showApiError } from "@/components/hive/confirm";
 import { Markdown } from "@/components/hive/markdown";
@@ -727,9 +728,9 @@ function TaskComposer({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
-  const insertSpokenText = useDictation(textarea, text, setText);
+  const mic = useDictation(textarea, setText, t.id);
   const leadName = leadWords(t.lead, t.project);
-  const canSend = !!text.trim() && !busy && !closed;
+  const canSend = !mic.active && !!text.trim() && !busy && !closed;
   const send = async () => {
     if (!canSend) return;
     setBusy(true);
@@ -783,8 +784,9 @@ function TaskComposer({
           className="min-h-10 max-h-48 resize-none border-0 bg-transparent px-2.5 py-2 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           aria-label={"Message " + leadName + " about " + t.id}
         />
+        {mic.strip(closed || busy)}
         <div className="flex min-w-0 items-center gap-1.5">
-          <MicButton disabled={closed || busy} onText={insertSpokenText} />
+          {mic.button(closed || busy)}
           <span className="min-w-0 flex-1" />
           <Button
             type="submit"
@@ -1045,6 +1047,7 @@ function StepList({
           {jobs.map((j) => {
             const w = progress.working.find((x) => x.job === j.id);
             const s = stepWords(j.status, !!w, j.branch, pr, closed);
+            const until = j.status === "waiting" ? waitTime(j.wait_until, now) : "";
             const at =
               j.finished_at ||
               j.leased_at ||
@@ -1096,9 +1099,9 @@ function StepList({
                   {sentence(j.title) || "A step"}
                 </span>
                 <span className={cn("shrink-0 font-medium", TONE_TEXT[s.tone])}>
-                  {s.word}
+                  {until ? <time dateTime={j.wait_until}>Waiting until {until}</time> : s.word}
                 </span>
-                {at ? (
+                {!until && at ? (
                   <span className="shrink-0 tnum text-muted-foreground">
                     {relShort(at, now)}
                   </span>

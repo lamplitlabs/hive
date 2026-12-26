@@ -237,7 +237,7 @@ pub(crate) fn tend_role_leads(
         };
         let open = must_one(
             &conn,
-            "SELECT id AS x FROM jobs WHERE project = ? AND kind = ? AND source LIKE ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+            "SELECT id AS x FROM jobs WHERE project = ? AND kind = ? AND source LIKE ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
             &[
                 &slug,
                 &crate::lead::LEAD_KIND,

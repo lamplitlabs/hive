@@ -1404,31 +1404,47 @@ them. When a provider breaks off mid-reply (the connection drops, the body
 stops decoding) the harness asks for the reply again, twice, before the turn
 reports the error.
 
-**Dictate** with the microphone next to the paper clip, the way the GitHub
-Copilot CLI's `/voice` works: press to record, press again (or wait for the
-five-minute limit; Escape drops the take) and the words land where the caret
-is, with the spaces a sentence needs, so you can speak a sentence into the
-middle of what you typed. The speech runs on this machine - NVIDIA's Nemotron
+**Dictate** with the microphone beside the message box. Words appear as you
+speak, at the caret or in place of selected text. Press the square to finish
+(or wait for the five-minute limit). The last words can take a moment on a
+busy machine. Wait for them, check the draft and send it yourself. Escape or
+**Cancel** stops transcription without sending anything.
+
+**Recordings** lists up to five recent takes in this browser, including ones
+that failed or were interrupted. **Retry** transcribes the audio into the
+current draft, **WAV** downloads it and the trash button deletes it. The
+browser saves audio as you speak. It drops takes older than 24 hours when
+checking the list, including after a reload. If you see **Only in this tab**,
+browser storage is unavailable: download the WAV before leaving the page.
+
+The speech runs on this machine - NVIDIA's Nemotron
 streaming ASR, the open model Copilot ships for dictation, through ONNX
 Runtime inside the hub process - so no audio leaves the computer and no
 provider is involved. The first press opens a dialog that fetches what the
 model needs into `~/.hive/voice` (ONNX Runtime 1.31.1 for this platform and
-the model, about 2.5 GB, every file checked against a pinned SHA-256, resumed
+the model, every file checked against a pinned SHA-256, resumed
 if interrupted, **Stop** keeps the parts) and shows the progress bar; a
 terminal does the same with `hive voice setup`, and `hive voice status`,
 `hive voice transcribe FILE.wav` and `hive voice remove [--all]` read,
-test and free it. Two models to choose from, in the dialog or with the
-`voice.model` setting: `nemotron-3.5-asr-streaming-0.6b` (default) hears
-25+ languages and picks the one spoken, or is told with `voice.language`
-(`auto`, or a tag such as `de-DE` or `ja-JP`); `nemotron-speech-streaming-en-0.6b`
-is English only and a little lighter. The model loads on the first press
-(about two seconds), stays in memory for ten minutes of silence and is let
-go after, so an idle hub holds no 2.5 GB. Apple-silicon Macs and x86-64 or
+test and free it. **Compact multilingual** (`nemotron-3.5-asr-streaming-0.6b-int8`,
+683 MB) is the default for new setups. A saved choice still wins. To switch,
+search Settings for `voice.model`, choose Compact multilingual, save, then
+open the microphone to download it. The original full multilingual model
+(`nemotron-3.5-asr-streaming-0.6b`) and English-only model
+(`nemotron-speech-streaming-en-0.6b`) are about 2.5 GB each. Both multilingual
+models detect the spoken language or accept `voice.language` (`auto`, or a
+tag such as `de-DE` or `ja-JP`). The hub releases the model after ten idle
+minutes. While transcribing under memory pressure, Hive defers new local
+background work without interrupting running jobs. Apple-silicon Macs and x86-64 or
 arm64 Linux have a runtime build; elsewhere the button says so. The console
 sends 16 kHz 16-bit mono PCM as the body of `POST /api/v1/voice/transcribe`
 (`audio/pcm`, or `audio/wav` for a file, up to 300 seconds) and gets
-`{transcript: {text, model, language, seconds, took_ms}}`; `GET
-/api/v1/voice` is the status the button shows, `POST /voice/setup`
+`{transcript: {text, model, language, seconds, took_ms}}`. When `GET
+/api/v1/voice` reports `streaming: true`, the console sends consecutive PCM
+parts with `stream` (32 hex digits), `offset` (preceding samples, starting
+at zero) and `final` (`0`, then `1` to flush, even with an empty last part).
+Each reply contains the words so far. If streaming fails, Stop retries the
+complete recording. `POST /voice/setup`
 (`{model?}` or `{stop: true}`) runs the download, `POST /voice/unload` frees
 the memory, `DELETE /voice/model?id=…` (or `all=1`) the disk. The microphone
 needs the hub on `127.0.0.1`, `localhost` or https - browsers give no

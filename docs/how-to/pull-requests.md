@@ -45,7 +45,7 @@ the project's check (its test command, here `npm test`) passes.
 ## 2. Find the pull request
 
 A task is done in jobs, each one run of an agent. When no job of the task
-is queued, running or blocked any more, the runner merges the jobs'
+is queued, waiting, running or blocked any more, the runner merges the jobs'
 branches into one branch, `hive/task-TASK-001`, pushes it and opens one
 pull request for the whole task:
 
@@ -241,7 +241,7 @@ to no task and no session: merge it with the command of step 5 or on GitHub.
 ## When something goes wrong
 
 - **No pull request appeared.** The pull request opens only when no step
-  of the task is queued, running or blocked. If the line under the title
+  of the task is queued, waiting, running or blocked. If the line under the title
   starts *Held*, its note says why, for example `gh (the GitHub CLI) is not
   installed where the daemon can run it; install it and run gh auth login
   as the user the daemon runs as`. Fix the cause and say so in the task: the

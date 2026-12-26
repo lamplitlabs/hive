@@ -49,6 +49,7 @@ import {
   resultAddsWords,
   shownBackground,
   transcriptSteps,
+  waitTime,
   workingWords,
 } from "@/components/chat/background-state";
 import { Canvas, useCanvas } from "@/components/chat/canvas";
@@ -270,6 +271,7 @@ function BackgroundRow({
   onOpen: (job: string) => void;
 }) {
   const m = backgroundMood(s);
+  const until = s.job_status === "waiting" ? waitTime(s.wait_until, now) : "";
   const agent = agentName(s.agent, s.project);
   // How often it ran stands before the agent: on a phone the line is cut at
   // its end, and "ran 505 times" says more than who ran the last one.
@@ -290,6 +292,12 @@ function BackgroundRow({
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
             {s.project ? <ProjectAvatar slug={s.project} name={s.project} size={20} /> : null}
+            {until ? (
+              <>
+                <time dateTime={s.wait_until} className="shrink-0 font-medium text-foreground">Until {until}</time>
+                <span aria-hidden>·</span>
+              </>
+            ) : null}
             <span className="truncate">{meta.join(" · ")}</span>
           </span>
         </span>
@@ -698,6 +706,18 @@ function Ending({
 // Not started yet: queued behind other work, or held back by something it
 // needs.
 function Waiting({ s }: { s: BackgroundDetail["session"] }) {
+  const now = useNow(15000);
+  if (s.job_status === "waiting") {
+    const until = waitTime(s.wait_until, now);
+    return (
+      <div className="flex min-w-0 items-center gap-2.5 px-1.5 text-[13px] text-muted-foreground">
+        <ClockIcon className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 break-words">
+          {until ? <>Waiting until <time dateTime={s.wait_until}>{until}</time>.</> : "Waiting."}{s.result ? ` ${s.result}` : ""}
+        </span>
+      </div>
+    );
+  }
   return (
     <div className="flex min-w-0 items-center gap-2.5 px-1.5 text-[13px] text-muted-foreground">
       <ClockIcon className="size-3.5 shrink-0" aria-hidden />

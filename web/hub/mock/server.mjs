@@ -4947,7 +4947,11 @@ async function handle(req, res) {
     const label = MOCK_PROVIDERS.find((x) => x.name === name)?.label ?? name;
     if (!harnessLoggedIn(name))
       return fail(res, 503, "not signed in", "The " + label + " login is missing on this machine.", "Sign in to " + label + ".");
-    return send(res, 200, { models: mockModels(name), fetched_at: now() });
+    const models = mockModels(name);
+    // The full list: what agents may pick, plus what the provider lists but hides.
+    const hidden = models === state.harnessModels.models ? (state.harnessModels.catalog ?? []).filter((c) => !c.available) : [];
+    const catalog = [...models.map((x) => ({ id: x.id, name: x.name, vendor: x.vendor, available: true, reason: "" })), ...hidden];
+    return send(res, 200, { models, catalog, fetched_at: now() });
   }
   if (segs[0] === "harness" && segs[1] === "sessions" && segs.length === 2) {
     const p = q.get("project");
@@ -6783,7 +6787,7 @@ function voiceView(v) {
   const { started, stopped, ...rest } = v;
   void started;
   void stopped;
-  return rest;
+  return { ...rest, streaming: true };
 }
 
 async function voiceRoute(req, res, segs, q) {
@@ -6837,16 +6841,18 @@ async function voiceRoute(req, res, segs, q) {
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const bytes = Buffer.concat(chunks).length;
-    if (!bytes)
+    const streaming = q.has("stream");
+    if (!bytes && !(streaming && q.get("final") === "1"))
       return fail(res, 400, "No audio", "The request body is empty.", "Send the recording as the body: audio/pcm (16 kHz, 16-bit, mono) or audio/wav.");
     voiceTick(v);
     if (!v.ready)
       return fail(res, 409, "The speech model is not set up", v.model.id + " is not on this machine.", "Start the setup from the microphone button, or run `hive voice setup`.");
-    const seconds = bytes / 32000;
-    await new Promise((r) => setTimeout(r, Math.min(1500, 200 + seconds * 60)));
+    const seconds = bytes / 32000 + Number(q.get("offset")) / 16000;
+    await new Promise((r) => setTimeout(r, Math.min(1500, 200 + bytes / 32000 * 60)));
     v.loaded = v.model.id;
-    const text =
-      seconds < 1.5
+    const text = streaming
+      ? "Add a microphone button to the composer that transcribes on this machine.".split(" ").slice(0, Math.ceil(seconds * 2)).join(" ")
+      : seconds < 1.5
         ? "Yes."
         : "Add a microphone button to the composer that transcribes on this machine, and make sure the recording never leaves it.";
     return send(res, 200, {

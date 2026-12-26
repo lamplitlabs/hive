@@ -122,6 +122,7 @@ pub(crate) fn receipt(s: &Store, task: &Task, jobs: &[Job]) -> Result<Receipt> {
         _ if has("leased") || life.waits_on == WaitsOn::Agent => "running",
         _ if has("blocked") => "blocked",
         _ if has("queued") => "queued",
+        _ if has("waiting") => "waiting",
         _ if matches!(action, "land.pr-held" | "land.pr-closed") => "blocked",
         _ if action == "land.pr" => "in_review",
         _ if has("failed") => "blocked",

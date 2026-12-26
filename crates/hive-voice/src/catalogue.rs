@@ -2,10 +2,9 @@
 //! ONNX Runtime library for this platform and the speech models, every file
 //! with its size and SHA-256 so a download is checked before it is used.
 //!
-//! The models are NVIDIA's Nemotron streaming ASR exports, the same ones the
-//! GitHub Copilot CLI's `/voice` downloads: the multilingual 3.5 (default)
-//! and the English-only one. They are the ONNX exports kept in the
-//! `altunenes/parakeet-rs` Hugging Face repository, pinned to one revision.
+//! NVIDIA Nemotron streaming ASR, in the parakeet-rs ONNX layout. The
+//! compact multilingual export quantizes the encoder and decoder to INT8;
+//! the original FP32 exports remain available. All revisions are pinned.
 
 /// One file of a model: its name inside the model folder, its size and hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,9 +39,14 @@ impl ModelSpec {
 
     /// Where one file is fetched from.
     pub fn url(&self, file: &FileSpec) -> String {
+        let path = if self.folder.is_empty() {
+            file.name.to_owned()
+        } else {
+            format!("{}/{}", self.folder, file.name)
+        };
         format!(
-            "https://huggingface.co/{}/resolve/{}/{}/{}",
-            self.repo, self.revision, self.folder, file.name
+            "https://huggingface.co/{}/resolve/{}/{path}",
+            self.repo, self.revision
         )
     }
 }
@@ -137,11 +141,47 @@ const PARAKEET_REPO: &str = "altunenes/parakeet-rs";
 const PARAKEET_REVISION: &str = "664cc742197053fa11afd12f5100749fb8000181";
 
 /// The model `voice.model` names when the owner never chose one.
-pub const DEFAULT_MODEL: &str = "nemotron-3.5-asr-streaming-0.6b";
+pub const DEFAULT_MODEL: &str = "nemotron-3.5-asr-streaming-0.6b-int8";
+pub const FULL_MODEL: &str = "nemotron-3.5-asr-streaming-0.6b";
 
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
-        id: "nemotron-3.5-asr-streaming-0.6b",
+        id: DEFAULT_MODEL,
+        title: "Nemotron 3.5 · Compact multilingual",
+        languages: "25+ languages, automatic detection or voice.language",
+        repo: "smcleod/nemotron-3.5-asr-streaming-0.6b-int8",
+        revision: "f1f26d22dab5c4eabe6d01b63c906889e7e817d3",
+        folder: "",
+        files: &[
+            FileSpec {
+                name: "config.json",
+                size: 2_970,
+                sha256: "193c4bba0f21a16c53ccdb6f5586b710b9790f1065fbe718dc9b49b955053308",
+            },
+            FileSpec {
+                name: "tokenizer.model",
+                size: 406_554,
+                sha256: "ce3895e40806f02a26c3a225161b96ef682d6c0054bae32a245dec4258d7d291",
+            },
+            FileSpec {
+                name: "encoder.onnx",
+                size: 42_963_073,
+                sha256: "a6fd0bbedae97047cb444dba928273b66b9cae36249cf697f4bf7b6f0e167c5d",
+            },
+            FileSpec {
+                name: "decoder_joint.onnx",
+                size: 24_483_962,
+                sha256: "7fe1a8c2e247b55bbb8ca917ef64cf60227909c6fe63be2da7ea6fc3858d6a69",
+            },
+            FileSpec {
+                name: "encoder.onnx.data",
+                size: 614_649_600,
+                sha256: "c2f230b026aa4f29b1b5ce099b2fba853db361773157d478d67127b877f64c42",
+            },
+        ],
+    },
+    ModelSpec {
+        id: FULL_MODEL,
         title: "Nemotron 3.5 ASR streaming 0.6B (multilingual)",
         languages: "25+ languages, picks the language itself or takes voice.language",
         repo: PARAKEET_REPO,
@@ -276,10 +316,22 @@ mod tests {
             assert!(r.url().contains(RUNTIME_VERSION));
         }
         for m in MODELS {
-            assert!(m.size() > 2_000_000_000, "{} is a 0.6B fp32 model", m.id);
+            if m.id == DEFAULT_MODEL {
+                assert_eq!(m.size(), 682_506_159);
+                assert!(m.size() * 3 < model(FULL_MODEL).unwrap().size());
+            } else {
+                assert!(m.size() > 2_000_000_000, "{} is a 0.6B fp32 model", m.id);
+            }
+            assert_eq!(
+                hive_store::validate_setting("voice.model", m.id).unwrap(),
+                m.id
+            );
             for f in m.files {
                 assert!(hex64(f.sha256), "{}/{}", m.id, f.name);
-                assert!(m.url(f).contains(&format!("{}/{}", m.folder, f.name)));
+                let url = m.url(f);
+                assert!(url.ends_with(&format!("/{}", f.name)));
+                assert!(url.contains(&format!("/resolve/{}/", m.revision)));
+                assert!(!url["https://".len()..].contains("//"));
             }
             let names: Vec<_> = m.files.iter().map(|f| f.name).collect();
             for need in [

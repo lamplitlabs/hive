@@ -6,11 +6,11 @@ use hive_provider::decision::{self, Decider, Decision, DecisionModel, DecisionRe
 use hive_provider::responses;
 use hive_provider::sse::{StreamMode, stream_chat_completion, stream_mode_after};
 use hive_provider::{
-    BodyReadError, CancelToken, DEVICE_COMPLETE, DEVICE_DENIED, DEVICE_EXPIRED, DEVICE_PENDING,
-    DEVICE_SLOW_DOWN, DeviceFlow, DeviceLogin, ERROR_BODY_LIMIT_BYTES, ImageContent, Login,
-    LoginExporter, Logouter, Message, Model, Options, Provider, ProviderError, Request, Response,
-    Role, TokenLogin, Usage, default_http_client, err_not_logged_in, is_not_logged_in,
-    is_retryable, private_provider_path, provider_error, provider_max_body_bytes,
+    BodyReadError, CancelToken, CatalogModel, DEVICE_COMPLETE, DEVICE_DENIED, DEVICE_EXPIRED,
+    DEVICE_PENDING, DEVICE_SLOW_DOWN, DeviceFlow, DeviceLogin, ERROR_BODY_LIMIT_BYTES,
+    ImageContent, Login, LoginExporter, Logouter, Message, Model, Options, Provider, ProviderError,
+    Request, Response, Role, TokenLogin, Usage, default_http_client, err_not_logged_in,
+    is_not_logged_in, is_retryable, private_provider_path, provider_error, provider_max_body_bytes,
     provider_retry_after_cap, read_body_capped, read_body_up_to, read_private_json,
     redact as provider_redact, register as register_provider, remember_secret, retry_after_hint,
     retry_wait, squeeze, write_private_json,
@@ -179,6 +179,8 @@ struct Inner {
     user_name: String,
     user_at: Option<DateTime<Utc>>,
     models: Vec<Model>,
+    /// Everything the last model list held, picked or not, with why not.
+    catalog: Vec<CatalogModel>,
     models_at: Option<DateTime<Utc>>,
     logged_out: bool,
     denied_token: String,
@@ -370,6 +372,7 @@ impl Copilot {
         inner.denied_msg.clear();
         inner.denied_at = None;
         inner.models.clear();
+        inner.catalog.clear();
         inner.models_at = None;
         inner.logged_out = true;
         Ok(())
@@ -686,6 +689,7 @@ impl Copilot {
         inner.models_at = Some(Utc::now());
         inner.apis.extend(listed.apis);
         inner.decisions = listed.decisions;
+        inner.catalog = listed.catalog;
         Ok(listed.models)
     }
 
@@ -1354,6 +1358,16 @@ impl Provider for Copilot {
         self.models_impl(cancel)
     }
 
+    fn model_catalog(&self, cancel: &CancelToken) -> Result<Vec<CatalogModel>> {
+        self.models_impl(cancel)?;
+        Ok(self
+            .inner
+            .lock()
+            .expect("copilot provider poisoned")
+            .catalog
+            .clone())
+    }
+
     fn status(&self, cancel: &CancelToken) -> Result<Login> {
         self.status_impl(cancel)
     }
@@ -1817,6 +1831,13 @@ impl ChatResponse {
     }
 }
 
+/// Whether the organisation or the account has a model switched on.
+#[derive(Default, Deserialize)]
+struct ModelPolicy {
+    #[serde(default)]
+    state: String,
+}
+
 #[derive(Deserialize)]
 struct ModelsResponse {
     #[serde(default)]
@@ -1832,6 +1853,8 @@ struct ModelEntry {
     #[serde(default)]
     vendor: String,
     model_picker_enabled: Option<bool>,
+    #[serde(default)]
+    policy: Option<ModelPolicy>,
     #[serde(default)]
     preview: bool,
     #[serde(default)]
@@ -1891,13 +1914,48 @@ struct Listed {
     models: Vec<Model>,
     apis: BTreeMap<String, ChatApi>,
     decisions: Vec<(DecisionModel, Dialect)>,
+    catalog: Vec<CatalogModel>,
+}
+
+/// Why agents cannot use a listed chat model, or None when they can.
+fn unavailable_reason(m: &ModelEntry, endpoints: &[String]) -> Option<String> {
+    if m.capabilities.typ != "chat" {
+        let kind = if m.capabilities.typ.is_empty() {
+            "other"
+        } else {
+            m.capabilities.typ.as_str()
+        };
+        return Some(format!("Not a chat model ({kind})"));
+    }
+    if m.model_picker_enabled.is_some_and(|enabled| !enabled) {
+        // The policy only explains a hidden model; it never hides one here.
+        return Some(match m.policy.as_ref().map(|p| p.state.as_str()) {
+            Some("disabled") => "Switched off in GitHub's Copilot settings".into(),
+            Some("unconfigured") => "Not switched on yet in GitHub's Copilot settings".into(),
+            _ => "Not in Copilot's model picker".into(),
+        });
+    }
+    if ChatApi::of_endpoints(endpoints).is_none() {
+        return Some("Served on no API Hive speaks".into());
+    }
+    None
 }
 
 fn map_models(body: ModelsResponse) -> Listed {
     let mut listed = Listed::default();
     let mut out = Vec::new();
     for m in body.data {
-        let endpoints = m.supported_endpoints.unwrap_or_default();
+        let endpoints = m.supported_endpoints.clone().unwrap_or_default();
+        if m.capabilities.typ != "decisions" {
+            let reason = unavailable_reason(&m, &endpoints);
+            listed.catalog.push(CatalogModel {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                vendor: m.vendor.clone(),
+                available: reason.is_none(),
+                reason: reason.unwrap_or_default(),
+            });
+        }
         // Decision models are not in the picker, so they are read before
         // the picker's filter.
         if m.capabilities.typ == "decisions" {
@@ -1943,6 +2001,9 @@ fn map_models(body: ModelsResponse) -> Listed {
     out.sort_by(|a, b| a.id.cmp(&b.id));
     listed.models = out;
     listed.decisions.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    listed
+        .catalog
+        .sort_by(|a, b| b.available.cmp(&a.available).then_with(|| a.id.cmp(&b.id)));
     listed
 }
 
@@ -3187,7 +3248,66 @@ mod tests {
         );
         p.models(&cancel()).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let catalog = p.model_catalog(&cancel()).unwrap();
+        let rows: Vec<(&str, bool, &str)> = catalog
+            .iter()
+            .map(|m| (m.id.as_str(), m.available, m.reason.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("alpha", true, ""),
+                ("zeta", true, ""),
+                ("embed", false, "Not a chat model (embedding)"),
+                ("hidden", false, "Not in Copilot's model picker"),
+            ]
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         cleanup();
+    }
+
+    #[test]
+    fn the_catalog_names_why_a_listed_model_cannot_be_used() {
+        let body: ModelsResponse = serde_json::from_value(json!({"data": [
+            {"id": "on", "capabilities": {"type": "chat"}, "model_picker_enabled": true,
+             "supported_endpoints": ["/chat/completions"], "policy": {"state": "enabled"}},
+            {"id": "off", "capabilities": {"type": "chat"}, "model_picker_enabled": false,
+             "supported_endpoints": ["/chat/completions"], "policy": {"state": "disabled"}},
+            {"id": "new", "capabilities": {"type": "chat"}, "model_picker_enabled": false,
+             "supported_endpoints": ["/chat/completions"], "policy": {"state": "unconfigured"}},
+            {"id": "noapi", "capabilities": {"type": "chat"}, "model_picker_enabled": true,
+             "supported_endpoints": ["/v1/somethingelse"]},
+            {"id": "decide", "capabilities": {"type": "decisions"},
+             "supported_endpoints": ["/v1/decisions"]}
+        ]}))
+        .unwrap();
+        let listed = map_models(body);
+        let picked: Vec<&str> = listed.models.iter().map(|m| m.id.as_str()).collect();
+        let usable: Vec<&str> = listed
+            .catalog
+            .iter()
+            .filter(|m| m.available)
+            .map(|m| m.id.as_str())
+            .collect();
+        // Available in the catalog is exactly what agents may pick.
+        assert_eq!(picked, usable);
+        let why = |id: &str| {
+            listed
+                .catalog
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.reason.clone())
+        };
+        assert_eq!(
+            why("off").unwrap(),
+            "Switched off in GitHub's Copilot settings"
+        );
+        assert_eq!(
+            why("new").unwrap(),
+            "Not switched on yet in GitHub's Copilot settings"
+        );
+        assert_eq!(why("noapi").unwrap(), "Served on no API Hive speaks");
+        assert_eq!(why("decide"), None, "decision models are not chat picks");
     }
 
     #[test]

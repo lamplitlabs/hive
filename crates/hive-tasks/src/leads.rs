@@ -1265,22 +1265,15 @@ pub fn list(s: &hive_store::Store, project: &str, status: &str) -> Result<Vec<Le
 /// The jobs a lead's sittings queued, newest first.
 pub fn jobs(s: &hive_store::Store, lead: &Lead) -> Result<Vec<crate::tasks::Job>> {
     let conn = s.conn()?;
-    let mut stmt = conn.prepare("SELECT id, kind, title, status, lease_agent, branch, priority, created_at, finished_at, result FROM jobs WHERE source LIKE ? ORDER BY created_at DESC")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM jobs WHERE source LIKE ? ORDER BY created_at DESC",
+        crate::tasks::JOB_COLS
+    ))?;
     Ok(stmt
-        .query_map([format!("{}%", lead.source_prefix())], |r| {
-            Ok(crate::tasks::Job {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                title: r.get(2)?,
-                status: r.get(3)?,
-                agent: r.get(4)?,
-                branch: r.get(5)?,
-                priority: r.get(6)?,
-                created_at: r.get(7)?,
-                finished_at: r.get(8)?,
-                result: r.get(9)?,
-            })
-        })?
+        .query_map(
+            [format!("{}%", lead.source_prefix())],
+            crate::tasks::scan_job,
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -1362,13 +1355,13 @@ pub fn resume(s: &hive_store::Store, id: &str, author: &str) -> Result<Lead> {
 }
 
 /// Ends a lead for good; its history and its agent's posts stay. Sittings
-/// still waiting in the queue are cancelled; one that is running finishes.
+/// still queued or waiting are cancelled; one that is running finishes.
 pub fn end(s: &hive_store::Store, id: &str, note: &str, author: &str) -> Result<Lead> {
     let lead = set_status(s, id, "ended", note, author, "lead.ended")?;
     let queued: Vec<String> = {
         let conn = s.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id FROM jobs WHERE kind = 'lead' AND source LIKE ? AND status IN ('queued', 'blocked') ORDER BY id",
+            "SELECT id FROM jobs WHERE kind = 'lead' AND source LIKE ? AND status IN ('queued', 'waiting', 'blocked') ORDER BY id",
         )?;
         stmt.query_map([format!("{}%", lead.source_prefix())], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?
@@ -1926,9 +1919,21 @@ list: [a, 'b c', 2]\nnested:\n  one: 1\n  deep:\n    - x\n    - y\n---\nBody {sl
         let s = store();
         let l = seat(&s, "docs");
         queue_sitting(&s, &l, "J-1");
+        queue_sitting(&s, &l, "J-2");
+        s.conn().unwrap().execute(
+            "UPDATE jobs SET status = 'waiting', wait_until = '2099-01-01T00:00:00Z' WHERE id = 'J-2'",
+            [],
+        ).unwrap();
         let e = end(&s, &l.id, "", hive_store::HUMAN_AGENT).unwrap();
         assert_eq!(e.status, "ended");
         assert_eq!(job_status(&s, "J-1"), "cancelled");
+        assert_eq!(job_status(&s, "J-2"), "cancelled");
+        assert!(
+            jobs(&s, &l)
+                .unwrap()
+                .iter()
+                .all(|j| j.wait_until.is_empty())
+        );
     }
 
     #[test]

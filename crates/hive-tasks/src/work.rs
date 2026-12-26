@@ -20,6 +20,9 @@ pub struct Work {
     pub total: i32,
     #[serde(rename = "jobs_queued")]
     pub queued: i32,
+    /// Paused on a timer, not in the runnable queue or waiting on the owner.
+    #[serde(rename = "jobs_waiting")]
+    pub timed_waits: i32,
     #[serde(rename = "jobs_blocked")]
     pub blocked: i32,
     #[serde(rename = "jobs_running")]
@@ -76,7 +79,7 @@ pub fn work_for(s: &hive_store::Store, ts: &[Task]) -> Result<BTreeMap<String, W
         if !t.id.is_empty() {
             let source = format!("task:{}", t.id);
             source_tasks
-                .entry(work_key(&t.project, &source))
+                .entry(work_key(&t.project, &t.id))
                 .or_default()
                 .push(i);
             if seen_sources.insert(source.clone()) {
@@ -96,7 +99,7 @@ pub fn work_for(s: &hive_store::Store, ts: &[Task]) -> Result<BTreeMap<String, W
     if source_args.is_empty() && job_args.is_empty() {
         return Ok(out);
     }
-    let (query, args) = work_jobs_query(&source_args, &job_args);
+    let (query, args) = work_jobs_query(&source_args, &job_args)?;
     let conn = s.conn()?;
     let mut stmt = conn.prepare(&query)?;
     let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
@@ -150,6 +153,7 @@ pub fn work_for(s: &hive_store::Store, ts: &[Task]) -> Result<BTreeMap<String, W
                         w.waiting = Some(wait.clone());
                     }
                 }
+                "waiting" => w.timed_waits += 1,
                 "blocked" => w.blocked += 1,
                 "leased" => w.running += 1,
                 "done" => w.done += 1,
@@ -181,7 +185,7 @@ pub fn work_for(s: &hive_store::Store, ts: &[Task]) -> Result<BTreeMap<String, W
     Ok(out)
 }
 
-fn work_jobs_query(source_args: &[String], job_args: &[String]) -> (String, Vec<String>) {
+fn work_jobs_query(source_args: &[String], job_args: &[String]) -> Result<(String, Vec<String>)> {
     let mut clauses = Vec::new();
     let mut args = Vec::new();
     if !source_args.is_empty() {
@@ -190,18 +194,26 @@ fn work_jobs_query(source_args: &[String], job_args: &[String]) -> (String, Vec<
             work_placeholders(source_args.len())
         ));
         args.extend_from_slice(source_args);
+        // Include task:<id>:<label> with the same indexed range as lifecycle.
+        // A paused follow-up must stay visible even after task.job_id changes.
+        clauses.push(
+            "id IN (SELECT j.id FROM json_each(?) t CROSS JOIN jobs j \
+            ON j.source >= t.value || ':' AND j.source < t.value || ';')"
+                .to_string(),
+        );
+        args.push(serde_json::to_string(source_args)?);
     }
     if !job_args.is_empty() {
         clauses.push(format!("id IN ({})", work_placeholders(job_args.len())));
         args.extend_from_slice(job_args);
     }
-    (
+    Ok((
         format!(
             "SELECT id, project, kind, title, status, source, lease_agent, lease_until,\n\t\tCOALESCE((SELECT MAX(at) FROM events WHERE action = 'job.lease' AND subject = jobs.id AND actor = jobs.lease_agent), created_at)\n\t\tFROM jobs WHERE {} ORDER BY created_at, id",
             clauses.join(" OR ")
         ),
         args,
-    )
+    ))
 }
 
 fn work_running_runs(
@@ -242,7 +254,9 @@ fn work_task_indexes(
 ) -> Vec<usize> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    if let Some(v) = source_tasks.get(&work_key(&j.project, &j.source)) {
+    if let Some(id) = hive_store::task_source_id(&j.source)
+        && let Some(v) = source_tasks.get(&work_key(&j.project, id))
+    {
         for idx in v {
             seen.insert(*idx);
             out.push(*idx);
@@ -274,7 +288,8 @@ fn work_placeholders(n: usize) -> String {
 
 /// The lead's sitting for the owner, as the task chat shows it under the
 /// owner's latest message: `queued` (the lead's job waits for a slot),
-/// `running` (the lead is reading, `since` the run began) or `idle`
+/// `waiting` (paused on a timer), `running` (the lead is reading,
+/// `since` the run began) or `idle`
 /// (nothing of the lead's in flight). `read_at` is when the lead last sat
 /// down - the start of its latest finished sitting - so a message older
 /// than it was in that sitting's brief: seen, whether or not it drew a
@@ -293,6 +308,7 @@ pub struct LeadWork {
 pub const LEAD_IDLE: &str = "idle";
 pub const LEAD_QUEUED: &str = "queued";
 pub const LEAD_RUNNING: &str = "running";
+pub const LEAD_WAITING: &str = "waiting";
 
 const LEAD_SITTING_SQL: &str = "kind = 'lead' AND source NOT LIKE 'lead-role:%'";
 
@@ -306,7 +322,7 @@ pub fn lead_work_for(s: &hive_store::Store, project: &str) -> Result<LeadWork> {
     let open = conn
         .query_row(
             &format!(
-                "SELECT id, title, status, lease_agent, lease_until, created_at,\n\t\tCOALESCE((SELECT MAX(at) FROM events WHERE action = 'job.lease' AND subject = jobs.id AND actor = jobs.lease_agent), created_at)\n\t\tFROM jobs WHERE project = ? AND {LEAD_SITTING_SQL} AND status IN ('queued', 'leased')\n\t\tORDER BY CASE status WHEN 'leased' THEN 0 ELSE 1 END, created_at DESC, id DESC LIMIT 1"
+                "SELECT id, title, status, lease_agent, lease_until, created_at,\n\t\tCOALESCE((SELECT MAX(at) FROM events WHERE action = 'job.lease' AND subject = jobs.id AND actor = jobs.lease_agent), created_at)\n\t\tFROM jobs WHERE project = ? AND {LEAD_SITTING_SQL} AND status IN ('queued', 'leased', 'waiting')\n\t\tORDER BY CASE status WHEN 'leased' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, created_at DESC, id DESC LIMIT 1"
             ),
             [project],
             |r| {
@@ -340,7 +356,11 @@ pub fn lead_work_for(s: &hive_store::Store, project: &str) -> Result<LeadWork> {
                 out.since = run.started_at.clone();
             }
         } else {
-            out.state = LEAD_QUEUED.to_string();
+            out.state = if j.status == "waiting" {
+                LEAD_WAITING.to_string()
+            } else {
+                LEAD_QUEUED.to_string()
+            };
             out.since = created_at;
         }
     }

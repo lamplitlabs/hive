@@ -690,6 +690,20 @@ if [ "$bad" -ne 0 ]; then
       echo "verify-check: failing tests:"
       sort -u "$work/failed" | head -n 40
     fi
+    # Why each failed: the panic line and the one after it (the assert's
+    # message), cut short. Without them a red daily run that passes again
+    # on rerun leaves only a test's name to go on.
+    why=$(for f in "$work"/status/*; do
+      [ -f "$f" ] || continue
+      read -r verdict rest < "$f"
+      [ "$verdict" = ok ] && continue
+      id=${f##*/}
+      awk '/ panicked at / { print "  " substr($0, 1, 240); getline; print "    " substr($0, 1, 240) }' "$work/log/$id"
+    done | head -n 20)
+    if [ -n "$why" ]; then
+      echo "verify-check: why they failed:"
+      echo "$why"
+    fi
     if [ "$changed" -ne 0 ]; then
       echo "verify-check: $changed chunk(s) ran a test binary another build rewrote during the run (shared target dir?); rerun the check with a CARGO_TARGET_DIR no other tree builds into before reading this as a code failure"
     fi

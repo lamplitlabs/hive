@@ -647,7 +647,7 @@ pub(crate) fn task_jobs(
     let like = format!("%{COVERS_LINE}%{}%", t.id);
     let rows = crate::util::query_rows(
         &conn,
-        "SELECT id, kind, title, status, lease_agent, branch, priority, created_at, finished_at, result, brief FROM jobs WHERE project = ? AND kind != ? AND brief LIKE ? ORDER BY created_at",
+        "SELECT id, kind, title, status, wait_until, lease_agent, branch, priority, created_at, finished_at, result, brief FROM jobs WHERE project = ? AND kind != ? AND brief LIKE ? ORDER BY created_at",
         &[&t.project, &LEAD_KIND, &like],
     )?;
     let mut added = false;
@@ -662,6 +662,7 @@ pub(crate) fn task_jobs(
             kind: r.str("kind"),
             title: r.str("title"),
             status: r.str("status"),
+            wait_until: r.str("wait_until"),
             agent: r.str("lease_agent"),
             branch: r.str("branch"),
             priority: r.int("priority"),
@@ -681,7 +682,7 @@ pub(crate) fn tally_jobs(jobs: Vec<hive_tasks::Job>) -> JobsTally {
     let mut t = JobsTally::default();
     for j in &jobs {
         match j.status.as_str() {
-            "queued" | "leased" | "blocked" => t.active += 1,
+            "queued" | "leased" | "waiting" | "blocked" => t.active += 1,
             "done" => {
                 t.finished += 1;
                 if !j.branch.is_empty() {
@@ -1099,7 +1100,7 @@ fn owner_changed_due(
             }
             let active = task_jobs(s, &t)?
                 .into_iter()
-                .filter(|j| j.status == "queued" || j.status == "leased")
+                .filter(|j| matches!(j.status.as_str(), "queued" | "leased" | "waiting"))
                 .collect::<Vec<_>>();
             // The owner's words alone already reach the lead as unread
             // messages; they make the task due only while a job of it is
@@ -1118,10 +1119,9 @@ fn owner_changed_due(
             let jobs = active
                 .into_iter()
                 .map(|j| {
-                    let state = if j.status == "leased" {
-                        "running"
-                    } else {
-                        "queued"
+                    let state = match j.status.as_str() {
+                        "leased" => "running",
+                        status => status,
                     };
                     format!("{} ({state})", j.id)
                 })
@@ -1712,7 +1712,7 @@ pub(crate) fn tend_lead_with(
     let Ok(conn) = s.conn() else { return lines };
     if !must_one(
         &conn,
-        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status IN ('queued', 'leased') AND source NOT LIKE 'lead-role:%'",
+        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status IN ('queued', 'leased', 'waiting') AND source NOT LIKE 'lead-role:%'",
         &[&slug, &LEAD_KIND],
     )
     .0
@@ -1945,7 +1945,7 @@ pub(crate) fn tend_idle_lead(
     // A role lead's sitting is the daemon's own clockwork, like a reflect or a
     // ballot: it says nothing about whether the project has work, so it
     // neither keeps the project "busy" nor counts as work created.
-    let quiet = must_one(&conn, "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased') AND source NOT LIKE 'lead-role:%' LIMIT 1", &[&slug]).0.is_empty()
+    let quiet = must_one(&conn, "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting') AND source NOT LIKE 'lead-role:%' LIMIT 1", &[&slug]).0.is_empty()
         && must_one(&conn, "SELECT 1 AS x FROM jobs WHERE project = ? AND created_at >= ? AND kind NOT IN ('reflect', 'ballot') AND source NOT LIKE 'lead-role:%' LIMIT 1", &[&slug, &plus_hours(&now, -(hours as f64))]).0.is_empty();
     if !quiet {
         return Vec::new();
@@ -2156,7 +2156,7 @@ pub(crate) fn tend_tasks(
                 lines.push(format!("task {} planned: {} job(s)", t.id, jobs.len()));
             }
             if status == "planned"
-                && (finished + failed > 0 || any_leased(jobs.clone()))
+                && (finished + failed > 0 || any_started(&jobs))
                 && hive_tasks::set_status(s, &t.id, "in_progress", &actor).is_ok()
             {
                 status = "in_progress".into();
@@ -2554,14 +2554,14 @@ fn last_word_has_choices(s: &hive_store::Store, task_id: String) -> bool {
         && !matches!(last.str("choices").as_str(), "" | "[]" | "null")
 }
 
-/// Whether the project lead's sitting runs right now.
+/// Whether the project lead has started a sitting and not yet finished it.
 fn lead_sitting_now(s: &hive_store::Store, slug: String) -> bool {
     let Ok(conn) = s.conn() else {
         return false;
     };
     !must_one(
         &conn,
-        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status = 'leased' AND source NOT LIKE 'lead-role:%' LIMIT 1",
+        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status IN ('leased', 'waiting') AND source NOT LIKE 'lead-role:%' LIMIT 1",
         &[&slug, &LEAD_KIND],
     )
     .0
@@ -2802,7 +2802,10 @@ fn reopen_unplanned(s: &hive_store::Store, t: &hive_tasks::Task, actor: &str) ->
     let conn = s.conn().ok()?;
     if !t.job_id.is_empty() {
         let job = crate::jobs::job_row(&conn, t.job_id.clone());
-        if matches!(job.str("status").as_str(), "queued" | "leased" | "blocked") {
+        if matches!(
+            job.str("status").as_str(),
+            "queued" | "leased" | "waiting" | "blocked"
+        ) {
             return None;
         }
     }
@@ -3128,8 +3131,9 @@ pub(crate) fn lead_job_for(
     (String::new(), Row::new(), reasons.join("; "))
 }
 
-pub(crate) fn any_leased(jobs: Vec<hive_tasks::Job>) -> bool {
-    jobs.iter().any(|j| j.status == "leased")
+fn any_started(jobs: &[hive_tasks::Job]) -> bool {
+    jobs.iter()
+        .any(|j| matches!(j.status.as_str(), "leased" | "waiting"))
 }
 
 pub(crate) fn job_row_kind(s: &hive_store::Store, id: String) -> String {
@@ -3478,15 +3482,16 @@ mod tests {
             hive_tasks::set_status(&s, &t.id, "planned", "proj-lead").expect("planned");
         }
         let status = |id: &str| hive_tasks::get(&s, id).unwrap().0.status;
-        // While the sitting runs, nothing is decided: it may queue the job
-        // after setting the status.
-        crate::util::exec1(
-            &*s.conn().unwrap(),
-            "UPDATE jobs SET status = 'leased' WHERE id = ?",
-            &[&lead.str("id")],
-        );
-        let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
-        assert_eq!(status(&second.id), "planned", "{lines:?}");
+        // A sitting can pause before queueing the job it just planned.
+        for state in ["leased", "waiting"] {
+            crate::util::exec1(
+                &*s.conn().unwrap(),
+                "UPDATE jobs SET status = ? WHERE id = ?",
+                &[&state, &lead.str("id")],
+            );
+            let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+            assert_eq!(status(&second.id), "planned", "{state}: {lines:?}");
+        }
         let before = crate::util::plus_minutes(TEST_NOW, -1.0);
         let finish = |lead: &Row| {
             crate::util::exec1(
@@ -3584,6 +3589,19 @@ mod tests {
         }
         let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
         assert_eq!(status(&fourth.id), "planned", "{lines:?}");
+        let until = crate::util::plus_minutes(TEST_NOW, 60.0);
+        crate::util::exec1(
+            &*s.conn().unwrap(),
+            "UPDATE jobs SET status = 'waiting', wait_until = ? WHERE id = ?",
+            &[&until, &shared.str("id")],
+        );
+        let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+        for task in [&third, &fourth] {
+            assert_eq!(status(&task.id), "in_progress", "{lines:?}");
+            let jobs = task_jobs(&s, task).unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].wait_until, until);
+        }
         run_job(&s, &shared, "done", "did both", "2026-09-06T10:00:00Z");
         let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
         assert_eq!(status(&third.id), "review", "{lines:?}");

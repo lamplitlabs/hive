@@ -868,6 +868,8 @@ pub(crate) fn lease_job(
     now: String,
     o: LeaseOpts,
 ) -> anyhow::Result<Row> {
+    // Standalone workers can take a lease without a daemon tick.
+    hive_board::wake_waiting_jobs(s)?;
     let minutes = if o.minutes == 0 {
         crate::util::setting_int(s, "minutes_per_job") + 5
     } else {
@@ -12338,6 +12340,37 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
         )
         .unwrap()
         .str("id")
+    }
+
+    #[test]
+    fn a_timed_wait_leaves_the_lane_free_and_leases_once_when_due() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 2);
+        let later = queued(&s, "later", "");
+        hive_board::wait_job(
+            &s,
+            &later,
+            hive_store::HUMAN_AGENT,
+            "2026-09-06T10:01:00Z",
+            "",
+            None,
+        )
+        .unwrap();
+        let first = queued(&s, "first", "");
+        assert_eq!(take(&s, "one", None, false), first);
+        assert_eq!(take(&s, "two", None, false), "");
+        // Cross the deadline without adding another job or starting a daemon.
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE jobs SET wait_until = ? WHERE id = ?",
+                [&s.now(), &later],
+            )
+            .unwrap();
+        assert_eq!(take(&s, "three", None, false), later);
+        assert_eq!(take(&s, "four", None, false), "");
     }
 
     #[test]

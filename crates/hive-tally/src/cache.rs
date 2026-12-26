@@ -174,7 +174,7 @@ pub fn project_watermark(s: &hive_store::Store, project: &str, area: &str) -> Re
     ) = conn.query_row(
         "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(SUM(CASE status
             WHEN 'done' THEN 1 WHEN 'failed' THEN 2 WHEN 'cancelled' THEN 3
-            WHEN 'queued' THEN 4 WHEN 'leased' THEN 5 WHEN 'blocked' THEN 6
+            WHEN 'queued' THEN 4 WHEN 'leased' THEN 5 WHEN 'blocked' THEN 6 WHEN 'waiting' THEN 7
             ELSE 0 END), 0), COALESCE(MAX(finished_at), ''), COALESCE(MAX(lease_until), '')
         FROM jobs WHERE project = ?",
         [project],

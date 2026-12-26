@@ -61,7 +61,7 @@ pub const HARNESS_RUNNER: &str = "hive";
 
 pub static DEFAULT_SETTINGS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     map! {
-    "amend_majority"=>"2/3","amend_quorum"=>"40","chat.idle_release_minutes"=>"15","chat.resume_after_provider_error_secs"=>"90","chat.sub_depth"=>"2","chat.sub_open"=>"8","claim_hours"=>"4","expiry_days"=>"14","jobs_per_day"=>"2","inbox.retire_days"=>"7","landing"=>"agents","minutes_per_job"=>"10","prune_after_days"=>"14","quorum"=>"2","records.auto_adopt"=>"0","stale_days"=>"30","stop"=>"0","voice.language"=>"auto","voice.model"=>"nemotron-3.5-asr-streaming-0.6b","work.learn"=>"on","worker_model"=>"","capacity"=>"auto",
+    "amend_majority"=>"2/3","amend_quorum"=>"40","chat.idle_release_minutes"=>"15","chat.resume_after_provider_error_secs"=>"90","chat.sub_depth"=>"2","chat.sub_open"=>"8","claim_hours"=>"4","expiry_days"=>"14","jobs_per_day"=>"2","inbox.retire_days"=>"7","landing"=>"agents","minutes_per_job"=>"10","prune_after_days"=>"14","quorum"=>"2","records.auto_adopt"=>"0","stale_days"=>"30","stop"=>"0","voice.language"=>"auto","voice.model"=>"nemotron-3.5-asr-streaming-0.6b-int8","work.learn"=>"on","worker_model"=>"","capacity"=>"auto",
     }
 });
 pub static SETTING_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::new(|| {
@@ -71,7 +71,7 @@ pub static SETTING_RULES: LazyLock<BTreeMap<String, SettingRule>> = LazyLock::ne
         "chat.resume_after_provider_error_secs"=>("count",Some(0),[],None,"seconds a conversation waits before it resumes a turn a transport provider_error (a failed send or a broken reply body) cut short, once per failure; 0 leaves the conversation idle for the next message as before"),
         "chat.sub_depth"=>("count",Some(0),[],None,"levels deep a conversation may start sub-conversations: at 2 a conversation's sub-conversations may start their own and those may not; 0 sets no depth limit (each level is a session of its own, and a brief that tells its sub-conversation to delegate the same way runs on until a step or cost budget stops it)"),
         "chat.sub_open"=>("count",Some(0),[],None,"sub-conversations one conversation may have open (not finished or archived) at a time, each a live session sharing the parent's worktree; 0 sets no limit"),
-        "voice.model"=>("choice",None,["nemotron-3.5-asr-streaming-0.6b","nemotron-speech-streaming-en-0.6b"],None,"the speech model the hub's microphone transcribes with, run on this machine through ONNX Runtime (no audio leaves it): nemotron-3.5-asr-streaming-0.6b understands 25+ languages and picks the one spoken (or takes voice.language); nemotron-speech-streaming-en-0.6b is English only and a little lighter. Either is about 2.5 GB, fetched once into HIVE_HOME/voice by the microphone's first use or `hive voice setup`"),
+        "voice.model"=>("choice",None,["nemotron-3.5-asr-streaming-0.6b-int8","nemotron-3.5-asr-streaming-0.6b","nemotron-speech-streaming-en-0.6b"],None,"local microphone transcription. The default multilingual INT8 model is 683 MB. The original multilingual and English-only models are about 2.5 GB each. Both multilingual models detect the language or use voice.language. Download the selected model once with `hive voice setup` or the microphone. Audio stays on this machine"),
         "work.learn"=>("choice",None,["on","off"],None,"on: after a reply in a Work session Hive asks the session's model whether the exchange taught something that will still matter in months - a lasting fact about you and how you like your work done, or about the Work project the session belongs to - and keeps at most two such lines in memory by itself (~/.hive/memory/work-sessions.md for you, the project's own file for a project), with a line in the session that says what it remembered; most replies teach nothing and add nothing; off: a Work session remembers only what its agent or you write down; harness.memory off switches this off too"),
         "voice.language"=>("text",None,[],None,"the language the multilingual speech model is told to expect: auto lets it pick from the audio; a tag such as en-US, de-DE, ja-JP or zh-CN fixes it, which is more accurate when you always speak one language. The English model ignores this"),
         "inbox.retire_days"=>("count",Some(0),[],None,"days before daemon maintenance may close an open owner question only when it is an older duplicate of a newer open question or its job was cancelled; 0 turns the owner-inbox retire sweep off"),
@@ -1362,10 +1362,20 @@ impl Store {
             return v;
         }
         if !def.is_empty() {
-            def.to_string()
-        } else {
-            default_setting(key)
+            return def.to_string();
         }
+        // Homes created before voice.model was introduced have no row,
+        // even when the microphone has downloaded the old default. Don't
+        // strand those users at setup. A saved choice always wins above.
+        if key == "voice.model" {
+            let models = std::path::Path::new(&self.home).join("voice/models");
+            let installed = |id: &str| models.join(id).join("encoder.onnx.data.sha256").is_file();
+            let full = "nemotron-3.5-asr-streaming-0.6b";
+            if installed(full) && !installed(&default_setting(key)) {
+                return full.into();
+            }
+        }
+        default_setting(key)
     }
     /// `landing.ui_report` for project `slug`: its own
     /// `landing.ui_report.<slug>` when set, else the machine's; a value the
@@ -1747,10 +1757,40 @@ mod tests {
     }
 
     #[test]
+    fn voice_model_preserves_an_older_download_without_overriding_a_choice() {
+        let _serial = crate::test_helpers::serial();
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(Options {
+            home: dir.path().display().to_string(),
+            create: true,
+            ..Options::default()
+        })
+        .unwrap();
+        let compact = default_setting("voice.model");
+        let full = "nemotron-3.5-asr-streaming-0.6b";
+        let install = |id: &str| {
+            let model = dir.path().join("voice/models").join(id);
+            std::fs::create_dir_all(&model).unwrap();
+            std::fs::write(model.join("encoder.onnx.data.sha256"), "checked").unwrap();
+        };
+        assert_eq!(s.setting("voice.model", ""), compact);
+        s.conn()
+            .unwrap()
+            .execute("DELETE FROM settings WHERE name = 'voice.model'", [])
+            .unwrap();
+        install(full);
+        assert_eq!(s.setting("voice.model", ""), full);
+        install(&compact);
+        assert_eq!(s.setting("voice.model", ""), compact);
+        s.set_setting("human", "voice.model", full).unwrap();
+        assert_eq!(s.setting("voice.model", ""), full);
+    }
+
+    #[test]
     fn voice_settings_take_a_model_id_and_a_language_tag() {
         assert_eq!(
             default_setting("voice.model"),
-            "nemotron-3.5-asr-streaming-0.6b"
+            "nemotron-3.5-asr-streaming-0.6b-int8"
         );
         assert_eq!(default_setting("voice.language"), "auto");
         assert_eq!(
@@ -1760,7 +1800,7 @@ mod tests {
         let err = validate_setting("voice.model", "whisper")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("voice.model takes one of nemotron-3.5-asr-streaming-0.6b, nemotron-speech-streaming-en-0.6b"), "{err}");
+        assert!(err.contains("voice.model takes one of nemotron-3.5-asr-streaming-0.6b-int8, nemotron-3.5-asr-streaming-0.6b, nemotron-speech-streaming-en-0.6b"), "{err}");
         assert_eq!(validate_setting("voice.language", "AUTO").unwrap(), "auto");
         assert_eq!(
             validate_setting("voice.language", "de-de").unwrap(),

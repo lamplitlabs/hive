@@ -241,12 +241,11 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<WorkerBrief> {
     }
     w!("");
     w!(
-        "This is your only run: nobody reads your chat output and there is no second turn. Do not stop after a"
+        "Nobody reads your chat output and there is no second turn in this run. Do not stop after a preamble or a plan."
     );
     w!(
-        "preamble or a plan - do the task now with your tools, then report as rule 6 says. A run that reports"
+        "Do the task now with your tools, then report as rule 6 says. An empty report counts as failed."
     );
-    w!("nothing counts as failed.");
     w!("");
     w!("{}", hive_goals::context(&goal));
     w!("## Task ({}, Tier {})", job.str("kind"), job.int("tier"));
@@ -255,6 +254,22 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<WorkerBrief> {
     w!("");
     if !job.str("brief").is_empty() {
         w!("{}", job.str("brief"));
+        w!("");
+    }
+    // Waking preserves jobs.result. Only pass it to the lease immediately
+    // following that wait, never an unrelated retry's result or error log.
+    let handoff = job.str("result");
+    if !handoff.is_empty()
+        && store.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE subject = ? AND action = 'job.waiting' AND json_extract(detail, '$.generation') = ?)",
+            rusqlite::params![jid, job.int("generation") - 1],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        w!("## Handoff after a timed wait");
+        w!("");
+        w!("This job is due again. Check the current state before repeating any work. The previous worker left this note:");
+        w!("{}", trunc(&crate::compute::redact_secrets(&handoff), 2000));
         w!("");
     }
     if o.remote && job.str("kind") == "answer" {
@@ -335,11 +350,17 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<WorkerBrief> {
     w!(
         "Post every board body through `--body-file <file>` or a quoted heredoc on stdin (`--body-file - <<'EOF'`), never a double-quoted `--body \"...\"`: the shell eats backticks and `$` there, and the mangled post costs a correction answer."
     );
+    w!("Do not poll or sleep. Continue independent work while you can.");
+    if !o.remote {
+        w!(
+            "If only time stands in the way (e.g. CI is still running), free the slot with `hive job wait \"$HIVE_JOB\" --for 15m --result 'check CI again: run 123'` or use `--until <RFC3339>` instead of `--for`. Include the next check and its reference, never secrets."
+        );
+        w!(
+            "On success exit immediately instead of reporting or running `hive job finish`. A later worker gets your note and a fresh clone, not this session. Never wait with edits, commits or running processes you need to keep: the clone is deleted and nothing lands."
+        );
+    }
     w!(
-        "Do not poll or sleep waiting for help. Continue independent work; if nothing useful remains, report the blocker and free the worker slot."
-    );
-    w!(
-        "For unfinished work, start your report with `SUMMARY: blocked: <cause and attempts>` or `SUMMARY: failed: <cause and attempts>`; this is not a completed task."
+        "For a blocker that needs help or a failed attempt, free the slot by reporting `SUMMARY: blocked: <cause and attempts>` or `SUMMARY: failed: <cause and attempts>`; this is not a completed task."
     );
     w!(
         "Use QUESTION: only for an owner-only decision or a hard stop, not an ordinary debugging question."
@@ -2973,6 +2994,7 @@ mod tests {
                 for invalid in [
                     "Claim your thread before you start (hive claim",
                     "Reply on that thread with `hive post answer",
+                    "hive job wait",
                 ] {
                     assert!(
                         !brief.contains(invalid),
@@ -2984,6 +3006,15 @@ mod tests {
                     brief.contains("hive post question --project proj"),
                     "local worker has no actionable peer help command"
                 );
+                for want in [
+                    "hive job wait \"$HIVE_JOB\" --for 15m --result",
+                    "--until <RFC3339>",
+                    "exit immediately",
+                    "fresh clone",
+                    "nothing lands",
+                ] {
+                    assert!(brief.contains(want), "missing timed wait guidance: {want}");
+                }
             }
             assert!(
                 brief.contains("never a double-quoted `--body"),

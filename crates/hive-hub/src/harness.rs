@@ -231,6 +231,15 @@ impl Handler {
             Ok(models) => {
                 let mut out = JsonMap::new();
                 out.insert("models".into(), go_value(&models));
+                // Everything the provider lists, with why agents cannot
+                // use the rest; the same cached list, so no second call.
+                let catalog = p.model_catalog(&cancel).unwrap_or_else(|_| {
+                    models
+                        .iter()
+                        .map(hive_provider::CatalogModel::available)
+                        .collect()
+                });
+                out.insert("catalog".into(), go_value(&catalog));
                 out.insert("fetched_at".into(), Value::String(hive_store::now()));
                 crate::write_json(w, 200, Value::Object(out.into_iter().collect()));
             }
@@ -1713,6 +1722,10 @@ mod tests {
         );
         assert_eq!(status, 200, "{raw}");
         assert_eq!(result["models"].as_array().unwrap().len(), 1);
+        let catalog = result["catalog"].as_array().unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0]["id"], result["models"][0]["id"]);
+        assert_eq!(catalog[0]["available"], true);
         assert_ne!(result["fetched_at"], "");
     }
 

@@ -38,6 +38,8 @@ pub struct Job {
     pub created_by: String,
     pub lease_agent: String,
     pub lease_until: String,
+    #[serde(default)]
+    pub wait_until: String,
     pub generation: i64,
     pub attempts: i64,
     pub finished_at: String,
@@ -47,7 +49,7 @@ pub struct Job {
 }
 
 /// The project's jobs (every project's when `project` is empty): the open
-/// ones (queued, leased, blocked), every job with `include_finished`, or
+/// ones (queued, leased, waiting, blocked), every job with `include_finished`, or
 /// only the jobs in `status` when it is not empty - a finished status such
 /// as `failed` is read whether `include_finished` is set or not, newest
 /// first.
@@ -57,9 +59,21 @@ pub fn jobs(
     include_finished: bool,
     status: &str,
 ) -> Result<Vec<Job>> {
-    let mut q = String::from(
+    let conn = s.conn()?;
+    // A read-only `hive jobs` can be the first open after an upgrade,
+    // before a writer has added the wait_until column.
+    let wait_until = if conn
+        .prepare("SELECT * FROM jobs")?
+        .column_index("wait_until")
+        .is_ok()
+    {
+        "j.wait_until"
+    } else {
+        "''"
+    };
+    let mut q = format!(
         r#"SELECT j.id, j.project, j.kind, j.tier, j.title, j.brief, j.source, j.priority, j.status,
-		j.created_at, j.created_by, j.lease_agent, j.lease_until, j.generation, j.attempts, j.finished_at, j.result, j.branch,
+		j.created_at, j.created_by, j.lease_agent, j.lease_until, j.generation, j.attempts, j.finished_at, j.result, j.branch, {wait_until},
 		COALESCE(e.at, ''), COALESCE(e.detail, '')
 		FROM jobs j
 		LEFT JOIN events e ON e.seq = (
@@ -76,7 +90,7 @@ pub fn jobs(
         q.push_str(" AND j.status = ?");
         params.push(status.to_string());
     } else if !include_finished {
-        q.push_str(" AND j.status IN ('queued', 'leased', 'blocked')");
+        q.push_str(" AND j.status IN ('queued', 'leased', 'waiting', 'blocked')");
     }
     if matches!(status, "done" | "failed" | "cancelled") {
         // A finished status reads newest first: the reader wants this
@@ -85,11 +99,10 @@ pub fn jobs(
     } else {
         q.push_str(" ORDER BY j.status, j.priority DESC, j.created_at");
     }
-    let conn = s.conn()?;
     let mut stmt = conn.prepare(&q)?;
     let rows = stmt.query_map(params_from_iter(params), |r| {
-        let recover_at: String = r.get(18)?;
-        let recover_detail: String = r.get(19)?;
+        let recover_at: String = r.get(19)?;
+        let recover_detail: String = r.get(20)?;
         Ok(Job {
             id: r.get(0)?,
             project: r.get(1)?,
@@ -109,6 +122,7 @@ pub fn jobs(
             finished_at: r.get(15)?,
             result: r.get(16)?,
             branch: r.get(17)?,
+            wait_until: r.get(18)?,
             recovery: recovery_text(&recover_at, &recover_detail),
         })
     })?;
@@ -141,7 +155,15 @@ pub fn recovery_text(at: &str, detail: &str) -> String {
 
 /// Every status a job row can hold, in the order `hive jobs --status` names
 /// them when it refuses another.
-pub const JOB_STATUSES: [&str; 6] = ["queued", "leased", "blocked", "done", "failed", "cancelled"];
+pub const JOB_STATUSES: [&str; 7] = [
+    "queued",
+    "leased",
+    "waiting",
+    "blocked",
+    "done",
+    "failed",
+    "cancelled",
+];
 
 pub fn run_jobs(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
     no_args(args)?;
@@ -167,10 +189,10 @@ pub fn run_jobs(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
         }
     }
     for j in jobs {
-        let lease = if j.status == "leased" {
-            format!(" by {} until {}", j.lease_agent, j.lease_until)
-        } else {
-            String::new()
+        let extra = match j.status.as_str() {
+            "leased" => format!(" by {} until {}", j.lease_agent, j.lease_until),
+            "waiting" => format!(" (requeues at {})", j.wait_until),
+            _ => String::new(),
         };
         c.printf(format_args!(
             "{:<9} {:<14} {:<8} tier {}  {:<34} {}{}\n",
@@ -180,7 +202,7 @@ pub fn run_jobs(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             j.tier,
             j.id,
             trunc(&j.title, 60),
-            lease
+            extra
         ))?;
         if !j.result.is_empty() || !j.recovery.is_empty() {
             let mut detail = trunc(&j.result, 100);
@@ -704,6 +726,45 @@ mod tests {
                 .iter()
                 .any(|c| c.agent.name == "old")
         );
+    }
+
+    #[test]
+    fn jobs_still_reads_a_store_before_its_first_wait_migration() {
+        let (_dir, s) = temporary_store();
+        exec_sql(
+            &s,
+            "ALTER TABLE jobs DROP COLUMN wait_until; \
+            INSERT INTO jobs(id,project,kind,title,status,created_at) VALUES \
+            ('job-q','proj','task','Build','queued','2026-09-06T19:00:00Z')",
+        );
+        let rows = jobs(&s, "proj", false, "").unwrap();
+        assert_eq!(rows[0].id, "job-q");
+        assert!(rows[0].wait_until.is_empty());
+    }
+
+    #[test]
+    fn waiting_job_is_open_and_filterable_with_its_wake_time() {
+        let (_dir, s) = temporary_store();
+        exec_sql(
+            &s,
+            "INSERT INTO jobs(id,project,kind,title,status,created_at,wait_until) VALUES \
+             ('job-w','proj','task','Check build','waiting','2026-09-06T19:00:00Z','2026-09-06T20:00:00Z'),\
+             ('job-q','proj','task','Build','queued','2026-09-06T19:00:00Z',''),\
+             ('job-b','proj','task','Need help','blocked','2026-09-06T19:00:00Z','')",
+        );
+        let text = invoke(Some(s.clone()), false, "proj", "jobs", &[]);
+        let line = text.out.lines().find(|l| l.contains("job-w")).unwrap();
+        assert!(line.starts_with("waiting"), "{line}");
+        assert!(
+            line.ends_with("(requeues at 2026-09-06T20:00:00Z)"),
+            "{line}"
+        );
+        let json = invoke(Some(s), true, "proj", "jobs", &["--status", "waiting"]);
+        let rows: Vec<Job> = serde_json::from_str(&json.out).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "job-w");
+        assert_eq!(rows[0].wait_until, "2026-09-06T20:00:00Z");
+        assert!(rows[0].lease_until.is_empty());
     }
 
     /// The lead briefs and `hive status` send the reader to `hive jobs

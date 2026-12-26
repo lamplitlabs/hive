@@ -226,8 +226,10 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
         // its status says: nine of a day's task holds were a branch "not
         // something we can merge" that existed an hour later.
         if jobs.iter().any(|j| {
-            matches!(j.str("status").as_str(), "queued" | "leased" | "blocked")
-                || j.int("running") != 0
+            matches!(
+                j.str("status").as_str(),
+                "queued" | "leased" | "waiting" | "blocked"
+            ) || j.int("running") != 0
         }) {
             continue;
         }
@@ -3321,7 +3323,7 @@ fn fix_open(q: &(impl crate::util::Querier + ?Sized), slug: &str, fix: &str) -> 
         return false;
     };
     match job.str("status").as_str() {
-        "queued" | "leased" | "blocked" => true,
+        "queued" | "leased" | "waiting" | "blocked" => true,
         _ if job.int("running") != 0 => true,
         "done" if job.str("branch").is_empty() => false,
         "done" => crate::util::query_rows(
@@ -3836,7 +3838,12 @@ fn ask_missing_branch(
         return String::new();
     };
     let current = crate::util::must_one(&conn, "SELECT status FROM jobs WHERE id = ?", &[&id]);
-    if current.0.is_empty() || matches!(current.str("status").as_str(), "queued" | "leased") {
+    if current.0.is_empty()
+        || matches!(
+            current.str("status").as_str(),
+            "queued" | "leased" | "waiting"
+        )
+    {
         return String::new();
     }
     let asked = crate::util::query_one(
@@ -5747,7 +5754,6 @@ fn refresh_pr_branch(
         st.head.clone()
     };
     let base = base_branch_of(pr, up);
-    let url = field_of(pr, "url");
     let short = crate::recipe::short(&st.head_sha, 12);
     let line = format!("{kind} pr {slug}: #{number} conflicts with {base} at {short}");
     match merge_base_into_head(s, &root, up, &head, &st.head_sha, base) {
@@ -5759,56 +5765,81 @@ fn refresh_pr_branch(
             )
         }
         Ok(Refreshed::Conflict(files)) => {
-            let mut detail = json!({"project": slug, "kind": kind, "number": number, "head": head,
-                "head_sha": st.head_sha, "base": base, "files": files});
-            // A pull request onto the default branch that stacks gets one
-            // job that merges the base in and resolves the conflict, per
-            // head, up to `CONFLICT_FIX_LIMIT`: before this the task was
-            // told and the pull request stood CONFLICTING until someone
-            // planned the fix (#359, 30 November). A conversation's is its
-            // agent's to resolve; a stacked one's base is not in a job's
-            // clone, so its origin is told as before.
-            let job =
-                if stacks(pr) && field(pr, "conversation").is_empty() && base == up.remote_branch {
-                    queue_conflict_fix(s, &slug, pr, &head, base, &st.head_sha, &files)
-                } else {
-                    Err(String::new())
-                };
-            if let Ok(id) = &job {
-                detail["job"] = json!(id);
-            }
-            event(s, now, "land.pr-conflict", &slug, detail);
-            let files = files.join(", ");
-            let next = match &job {
-                Ok(id) => format!(
-                    "Fix job {id} is queued to bring {base} into {head} and resolve them; plan no other."
-                ),
-                Err(why) => format!(
-                    "{}Bring {base} into {head}, resolve the conflicts keeping the intent of both sides, run the project's check and push; the pull request follows the branch.",
-                    if why.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{why} ")
-                    }
-                ),
-            };
-            let told = tell_origin(
-                s,
-                pr,
-                now,
-                &format!(
-                    "Pull request #{number} ({url}) conflicts with {base} at {short}: {files}. \
-                     {base} moved after {head} was pushed and does not merge in cleanly. {next}"
-                ),
-            );
-            let queued = match &job {
-                Ok(id) => format!("; fix job {id} queued"),
-                Err(_) => String::new(),
-            };
-            format!("{line}: {files}; {base} does not merge in cleanly{queued}{told}")
+            let told = note_conflict(s, project, up, pr, st, &head, base, &files, now);
+            format!("{line}: {told}")
         }
         Err(note) => format!("{line}; not refreshed: {note}"),
     }
+}
+
+/// A merge of `base` into the pull request's head conflicted in `files`:
+/// recorded once for this head (`land.pr-conflict`, with the paths), a
+/// fix job queued when the pull request stacks onto the default branch
+/// (up to [`CONFLICT_FIX_LIMIT`]), and the origin told. The pass's words
+/// after the pull request's own.
+#[allow(clippy::too_many_arguments)]
+fn note_conflict(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    head: &str,
+    base: &str,
+    files: &[String],
+    now: &str,
+) -> String {
+    let slug = project.str("slug");
+    let kind = kind_of(pr);
+    let number = number_of(pr);
+    let url = field_of(pr, "url");
+    let short = crate::recipe::short(&st.head_sha, 12);
+    let mut detail = json!({"project": slug, "kind": kind, "number": number, "head": head,
+        "head_sha": st.head_sha, "base": base, "files": files});
+    // A pull request onto the default branch that stacks gets one
+    // job that merges the base in and resolves the conflict, per
+    // head, up to `CONFLICT_FIX_LIMIT`: before this the task was
+    // told and the pull request stood CONFLICTING until someone
+    // planned the fix (#359, 30 November). A conversation's is its
+    // agent's to resolve; a stacked one's base is not in a job's
+    // clone, so its origin is told as before.
+    let job = if stacks(pr) && field(pr, "conversation").is_empty() && base == up.remote_branch {
+        queue_conflict_fix(s, &slug, pr, head, base, &st.head_sha, files)
+    } else {
+        Err(String::new())
+    };
+    if let Ok(id) = &job {
+        detail["job"] = json!(id);
+    }
+    event(s, now, "land.pr-conflict", &slug, detail);
+    let files = files.join(", ");
+    let next = match &job {
+        Ok(id) => format!(
+            "Fix job {id} is queued to bring {base} into {head} and resolve them; plan no other."
+        ),
+        Err(why) => format!(
+            "{}Bring {base} into {head}, resolve the conflicts keeping the intent of both sides, run the project's check and push; the pull request follows the branch.",
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!("{why} ")
+            }
+        ),
+    };
+    let told = tell_origin(
+        s,
+        pr,
+        now,
+        &format!(
+            "Pull request #{number} ({url}) conflicts with {base} at {short}: {files}. \
+             {base} moved after {head} was pushed and does not merge in cleanly. {next}"
+        ),
+    );
+    let queued = match &job {
+        Ok(id) => format!("; fix job {id} queued"),
+        Err(_) => String::new(),
+    };
+    format!("{files}; {base} does not merge in cleanly{queued}{told}")
 }
 
 /// Fix jobs the delivery queues for one pull request's conflicts with its
@@ -5837,7 +5868,7 @@ fn queue_conflict_fix(
         .map_err(|e| format!("No fix job could be queued: {e}."))?;
     let open = crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
         &[&slug, &source],
     )
     .map_err(|e| format!("No fix job could be queued: {e}."))?;
@@ -6087,7 +6118,7 @@ fn note_failing_checks(
     }
     if !capacity.is_empty() && capacity.len() == st.failing_checks.len() {
         event(s, now, "land.pr-checks", &slug, detail);
-        let rerun = rerun_shortages(s, project, up, &url, st, number, &capacity, now);
+        let rerun = rerun_shortages(s, project, up, pr, st, &capacity, now);
         let told = tell_origin(
             s,
             pr,
@@ -6183,14 +6214,18 @@ struct Rerun {
 /// commit. A rerun that turns green merges as any green pull request does
 /// (`review.merge-wait`). Recorded as `land.pr-rerun` with the runs rerun
 /// (`runs`) and, when GitHub refused one, its words (`refused`).
-#[allow(clippy::too_many_arguments)]
+///
+/// A run GitHub never retries (CodeQL's default setup, `event: dynamic`:
+/// "This workflow run cannot be retried", pull request #580 on 23 December
+/// 2026) is not the owner's to rerun by hand either: when every refusal
+/// says so, the base is merged into the head instead ([`refresh_shortage`]),
+/// which starts the checks again on a new head.
 fn rerun_shortages(
     s: &hive_store::Store,
     project: &Row,
     up: &Upstream,
-    url: &str,
+    pr: &Value,
     st: &crate::landing_pr::PrState,
-    number: i64,
     capacity: &[runner_shortage::Shortage],
     now: &str,
 ) -> Rerun {
@@ -6199,6 +6234,9 @@ fn rerun_shortages(
         line: String::new(),
     };
     let slug = project.str("slug");
+    let number = number_of(pr);
+    let url = field_of(pr, "url");
+    let url = url.as_str();
     let runs = runner_shortage::runs_of(capacity);
     if runs.is_empty() {
         return none();
@@ -6246,7 +6284,21 @@ fn rerun_shortages(
         ));
         line.push_str(&format!("; failed jobs rerun ({})", listed(&reran)));
     }
-    if !refused.is_empty() {
+    if !refused.is_empty() && refused.iter().all(|(_, why)| never_retried(why)) {
+        let ids: Vec<u64> = refused.iter().map(|(run, _)| *run).collect();
+        let refresh = refresh_shortage(s, project, up, pr, st, now);
+        notice.push_str(&format!(
+            " GitHub does not rerun {} {} (\"{}\"): a run of this kind is never retried, by Hive or by hand.{}",
+            if ids.len() == 1 { "run" } else { "runs" },
+            listed(&ids),
+            github_words(&refused[0].1),
+            refresh.notice
+        ));
+        line.push_str(&format!(
+            "; rerun refused ({}){}",
+            refused[0].1, refresh.line
+        ));
+    } else if !refused.is_empty() {
         let ids: Vec<u64> = refused.iter().map(|(run, _)| *run).collect();
         notice.push_str(&format!(
             " Hive asked GitHub to rerun the failed jobs of {} {}, and GitHub refused: {}. Nothing asks again on this head: rerun {} by hand (`gh run rerun {} --failed`) when runners are free.",
@@ -6259,6 +6311,110 @@ fn rerun_shortages(
         line.push_str(&format!("; rerun refused ({})", refused[0].1));
     }
     Rerun { notice, line }
+}
+
+/// Whether GitHub's refusal of a rerun says the run is never retried: a
+/// workflow run of CodeQL's default setup (`event: dynamic`) answers
+/// "This workflow run cannot be retried" to anyone who asks.
+fn never_retried(why: &str) -> bool {
+    why.to_ascii_lowercase().contains("cannot be retried")
+}
+
+/// GitHub's own words in a refused rerun, without the `gh run rerun
+/// failed: ` the wrapper puts before them: the owner is not to run that.
+fn github_words(why: &str) -> &str {
+    why.split_once(" failed: ").map_or(why, |(_, said)| said)
+}
+
+/// A head whose runner-shortage checks GitHub will not rerun takes its base
+/// instead, as a red inherited from below does ([`refresh_inherited`]): the
+/// base merged into the head and pushed, once per head (`land.pr-refreshed`
+/// with `reason` `runner-shortage`, and the `land.pr` naming the new tip).
+/// The new head starts the checks again and is reviewed again. A merge
+/// that conflicts is told as any conflict is (`land.pr-conflict`). A base
+/// with nothing new pushes nothing: the check waits for the next commit
+/// on the base. The words follow the refusal in the origin's notice and
+/// the pass's line.
+fn refresh_shortage(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    now: &str,
+) -> Rerun {
+    let root = project.str("path");
+    let slug = project.str("slug");
+    let number = number_of(pr);
+    let head = if st.head.is_empty() {
+        field_of(pr, "head")
+    } else {
+        st.head.clone()
+    };
+    let base = base_branch_of(pr, up);
+    let waits = |why: &str| Rerun {
+        notice: format!(
+            " Nothing was pushed ({why}): the check waits for the next commit on {base}, merged into {head}, or a new push to {head}."
+        ),
+        line: format!("; {why}, nothing pushed"),
+    };
+    if head.is_empty() {
+        return waits("the pull request's branch is not known");
+    }
+    // A head the conflict pass refreshed or told about already is not
+    // merged again: the new head (or the fix job) starts the checks anew.
+    let done = s
+        .conn()
+        .map(|c| {
+            followed(
+                &c,
+                &slug,
+                number,
+                &["land.pr-refreshed", "land.pr-conflict"],
+                &st.head_sha,
+            )
+        })
+        .unwrap_or(true);
+    if done {
+        return Rerun {
+            notice: format!(
+                " This head took {base} in already or was told its conflicts with it; the next head runs the checks again."
+            ),
+            line: "; base already taken in on this head".into(),
+        };
+    }
+    let base_sha = match fetch_head(s, &root, up, base) {
+        Ok(sha) if !sha.is_empty() => sha,
+        Ok(_) => return waits(&format!("{base} is gone from {}", up.name())),
+        Err(e) => return waits(&format!("{base} could not be read ({e})")),
+    };
+    if is_ancestor(&root, &base_sha, &st.head_sha) {
+        return waits(&format!("{base} has nothing {head} lacks"));
+    }
+    match merge_base_into_head(s, &root, up, &head, &st.head_sha, base) {
+        Ok(Refreshed::Pushed(tip)) => {
+            let why = json!({"reason": "runner-shortage"});
+            record_refreshed_for(s, project, pr, &head, &st.head_sha, &tip, base, why, now);
+            let short = crate::recipe::short(&tip, 12);
+            Rerun {
+                notice: format!(
+                    " Hive merged {base} into {head} and pushed it (head now {short}): the new head runs the checks again and is reviewed again."
+                ),
+                line: format!("; {base} merged in and pushed, head now {short}"),
+            }
+        }
+        Ok(Refreshed::Conflict(files)) => {
+            let told = note_conflict(s, project, up, pr, st, &head, base, &files, now);
+            Rerun {
+                notice: format!(
+                    " Hive tried to merge {base} into {head} to start the checks again, and it conflicts: {}.",
+                    files.join(", ")
+                ),
+                line: format!("; {base} not merged in: {told}"),
+            }
+        }
+        Err(note) => waits(&format!("{base} could not be merged into {head} ({note})")),
+    }
 }
 
 /// Queues the fix job for the failing checks of the lowest red pull
@@ -6280,7 +6436,7 @@ fn queue_check_fix(
         .map_err(|e| format!("No fix job was queued: {e}."))?;
     let open = crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
         &[&slug, &source],
     )
     .unwrap_or_default();
@@ -9486,6 +9642,148 @@ mod tests {
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(gh.rerun_calls().len(), 1);
+    }
+
+    /// Pull request #580 (23 December 2026): the shortage was CodeQL's
+    /// default setup (`event: dynamic`), whose runs GitHub never retries
+    /// ("This workflow run cannot be retried"), and the notice told the
+    /// owner to rerun it by hand. A refusal that says so has the base merged
+    /// into the head and pushed instead, once per head (`land.pr-refreshed`
+    /// with `reason` `runner-shortage`): the new head runs the checks again.
+    /// With the base in already, nothing is pushed and the notice says the
+    /// check waits for the next commit on the base, with no `gh run rerun`.
+    #[test]
+    fn a_check_no_hosted_runner_took_that_github_never_retries_takes_the_base_in_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        let base = move_base_on_forge(&repo, &bare, "elsewhere.txt");
+
+        // GitHub refuses for good: the base is merged in and pushed.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "no fix job: {lines:?}");
+        let tip = bare_ref(&bare, &format!("refs/heads/{head}"));
+        assert_ne!(tip, first, "{lines:?}");
+        let parents = run(&repo, &["git", "rev-list", "--parents", "-1", &tip]);
+        assert_eq!(
+            parents.split_whitespace().skip(1).collect::<Vec<_>>(),
+            [first.as_str(), base.as_str()],
+            "a merge of the base into the head as it was"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("rerun refused")
+                && l.contains(&format!(
+                    "main merged in and pushed, head now {}",
+                    crate::recipe::short(&tip, 12)
+                ))),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        let refreshed = last_detail(&s, "land.pr-refreshed");
+        assert_eq!(refreshed["reason"], "runner-shortage");
+        assert_eq!(refreshed["number"], 7);
+        assert_eq!(refreshed["head_sha"], json!(first));
+        assert_eq!(refreshed["new_sha"], json!(tip));
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["to"], json!(tip));
+        assert_eq!(pr["refreshed"], true);
+        assert_eq!(events(&s, "land.pr-conflict"), 0);
+        assert_eq!(task_messages(&s, &task, "never retried"), 1);
+        assert_eq!(task_messages(&s, &task, "Hive merged main into"), 1);
+        assert_eq!(task_messages(&s, &task, "gh run rerun"), 0);
+        assert!(extra_worktrees(&repo).is_empty(), "the worktree is gone");
+
+        // The forge's listing still names the old head: nothing more.
+        gh.pin_head_sha(7, &first);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), tip);
+
+        // The new head is short of a runner again and GitHub refuses
+        // again; the base has nothing new, so nothing is pushed and the
+        // notice says the check waits, with no rerun by hand.
+        gh.pin_head_sha(7, "");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 2);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("rerun refused") && l.contains("nothing pushed")),
+            "{lines:?}"
+        );
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), tip);
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        assert_eq!(
+            task_messages(&s, &task, "the check waits for the next commit on main"),
+            1
+        );
+        assert_eq!(task_messages(&s, &task, "gh run rerun"), 0);
+        assert_eq!(task_messages(&s, &task, "by hand ("), 0);
+
+        // That head again: nothing more is asked or pushed.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(gh.rerun_calls().len(), 2);
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), tip);
+    }
+
+    /// GitHub never retries the run and the head has all of the base
+    /// already: nothing is pushed, and the notice says the check waits for
+    /// the next commit on the base, with no `gh run rerun` advice.
+    #[test]
+    fn a_check_no_hosted_runner_took_never_retried_with_the_base_in_pushes_nothing() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "no fix job: {lines:?}");
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), first);
+        assert_eq!(events(&s, "land.pr-refreshed"), 0);
+        assert!(
+            lines.iter().any(|l| l.contains("nothing pushed")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            task_messages(&s, &task, "the check waits for the next commit on main"),
+            1
+        );
+        assert_eq!(task_messages(&s, &task, "gh run rerun"), 0);
+        assert!(
+            extra_worktrees(&repo).is_empty(),
+            "{:?}",
+            extra_worktrees(&repo)
+        );
     }
 
     /// A cancelled check whose annotations cannot be read (the forge

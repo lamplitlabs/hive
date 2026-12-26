@@ -40,7 +40,7 @@
           "state": "current"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -92,7 +92,7 @@
           "state": "skipped"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -152,7 +152,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "passed"
@@ -225,7 +225,7 @@
           "state": "skipped"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -285,7 +285,7 @@
           "state": "ahead"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -345,7 +345,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [
             {
               "id": "hive/w/J1",
@@ -411,7 +411,7 @@
           "state": "ahead"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -471,7 +471,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -544,7 +544,7 @@
           "state": "ahead"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -604,7 +604,7 @@
           "state": "ahead"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -677,7 +677,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -750,7 +750,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [
             {
               "id": "hive/w/J1",
@@ -823,7 +823,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [
             {
               "id": "hive/w/J1",
@@ -896,7 +896,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -964,7 +964,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -1037,7 +1037,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -1110,7 +1110,7 @@
           "state": "current"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -1170,7 +1170,7 @@
           "state": "current"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -1222,7 +1222,7 @@
           "state": "ahead"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -1282,7 +1282,7 @@
           "state": "ahead"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -1341,7 +1341,7 @@
           "state": "ahead"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -1401,7 +1401,7 @@
           "state": "current"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "ahead"
@@ -1461,7 +1461,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -1535,7 +1535,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -1615,7 +1615,7 @@
           "state": "current"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [
             {
               "id": "hive/w/J1",
@@ -1694,7 +1694,7 @@
           "state": "passed"
         },
         {
-          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
           "left": [],
           "phase": "verify",
           "state": "skipped"
@@ -1746,7 +1746,7 @@
       "phase": "build"
     },
     {
-      "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked",
+      "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
       "label": "Verify",
       "phase": "verify"
     },

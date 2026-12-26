@@ -1738,18 +1738,19 @@
     },
     {
       "choices": [
+        "nemotron-3.5-asr-streaming-0.6b-int8",
         "nemotron-3.5-asr-streaming-0.6b",
         "nemotron-speech-streaming-en-0.6b"
       ],
-      "default": "nemotron-3.5-asr-streaming-0.6b",
-      "description": "the speech model the hub's microphone transcribes with, run on this machine through ONNX Runtime (no audio leaves it): nemotron-3.5-asr-streaming-0.6b understands 25+ languages and picks the one spoken (or takes voice.language); nemotron-speech-streaming-en-0.6b is English only and a little lighter. Either is about 2.5 GB, fetched once into HIVE_HOME/voice by the microphone's first use or `hive voice setup`",
+      "default": "nemotron-3.5-asr-streaming-0.6b-int8",
+      "description": "local microphone transcription. The default multilingual INT8 model is 683 MB. The original multilingual and English-only models are about 2.5 GB each. Both multilingual models detect the language or use voice.language. Download the selected model once with `hive voice setup` or the microphone. Audio stays on this machine",
       "kind": "choice",
       "min": null,
       "name": "voice.model",
       "secret": false,
       "updated_at": "2026-10-20T07:00:00Z",
       "updated_by": "init",
-      "value": "nemotron-3.5-asr-streaming-0.6b"
+      "value": "nemotron-3.5-asr-streaming-0.6b-int8"
     },
     {
       "choices": [

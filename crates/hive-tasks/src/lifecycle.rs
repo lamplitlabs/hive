@@ -119,7 +119,7 @@ impl Phase {
             Phase::Shape => "a job exists for the task, Tier 0 or Tier 1",
             Phase::Build => "every step's run has ended",
             Phase::Verify => {
-                "each step's own commits passed the project's check, and none of the task's jobs is queued, running or blocked"
+                "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked"
             }
             Phase::Review => {
                 "the task's pull request is open and the reviewer (or the owner) says merge, with GitHub's own gate passed"
@@ -252,8 +252,9 @@ pub struct TaskLifecycle {
 pub struct LifecycleJob {
     pub id: String,
     pub kind: String,
-    /// `queued`, `leased`, `blocked`, `done`, `failed` or `cancelled`.
+    /// `queued`, `waiting`, `leased`, `blocked`, `done`, `failed` or `cancelled`.
     pub status: String,
+    pub wait_until: String,
     /// The job's own branch (`jobs.branch`): what is still to deliver. The
     /// runner empties it when the branch landed, was merged or closed, or
     /// when it queued a rebase job in its place, so it alone decides
@@ -274,8 +275,10 @@ pub struct LifecycleJob {
 
 impl LifecycleJob {
     fn active(&self) -> bool {
-        matches!(self.status.as_str(), "queued" | "leased" | "blocked")
-            || (self.status == "done" && self.running)
+        matches!(
+            self.status.as_str(),
+            "queued" | "waiting" | "leased" | "blocked"
+        ) || (self.status == "done" && self.running)
     }
     /// Finished with a branch to deliver: `jobs.branch` alone, never the
     /// run's, so a step whose branch the runner handed to a rebase job (and
@@ -490,6 +493,16 @@ pub fn derive_lifecycle(
                 WaitsOn::Runner,
                 format!("{} is blocked{why}", j.id),
             )
+        } else if let Some(j) = building
+            .iter()
+            .filter(|j| j.status == "waiting")
+            .min_by_key(|j| &j.wait_until)
+        {
+            (
+                Phase::Build,
+                WaitsOn::Runner,
+                format!("{} waits until {}", j.id, j.wait_until),
+            )
         } else {
             (
                 Phase::Build,
@@ -569,6 +582,12 @@ pub fn derive_lifecycle(
                 "the runner opens the task's pull request".to_string(),
             ),
         }
+    } else if let Some(j) = planning.iter().find(|j| j.status == "waiting") {
+        (
+            Phase::Shape,
+            WaitsOn::Runner,
+            format!("{} waits until {}", j.id, j.wait_until),
+        )
     } else if let Some(j) = planning.first() {
         (
             Phase::Shape,
@@ -873,7 +892,7 @@ const TASK_JOB_IDS: &str = "SELECT j.id FROM json_each(?2) t CROSS JOIN jobs j \
 /// project index, which holds every job the project ever ran, out of it).
 pub(crate) fn jobs_sql() -> String {
     format!(
-        "SELECT j.id, j.kind, j.status, j.branch, j.created_at, j.finished_at, j.result, j.source \
+        "SELECT j.id, j.kind, j.status, j.branch, j.created_at, j.finished_at, j.result, j.source, j.wait_until \
          FROM jobs j WHERE +j.project = ?1 AND j.id IN ({TASK_JOB_IDS}) ORDER BY j.created_at, j.id"
     )
 }
@@ -913,6 +932,7 @@ impl ProjectRows {
                         created_at: r.get(4)?,
                         finished_at: r.get(5)?,
                         result: r.get(6)?,
+                        wait_until: r.get(8)?,
                         ..LifecycleJob::default()
                     },
                 ))
@@ -1262,6 +1282,22 @@ mod tests {
         let l = derive_lifecycle(&task("in_progress"), &[b], &[]);
         assert_eq!((l.phase, l.waits_on), (Phase::Build, WaitsOn::Runner));
         assert!(l.note.contains("missing-mise"), "{}", l.note);
+    }
+
+    #[test]
+    fn timed_wait_defers_review_until_the_job_resumes_and_finishes() {
+        let mut paused = job("J2", "waiting");
+        paused.wait_until = "2026-11-27T10:00:00Z".into();
+        let l = derive_lifecycle(
+            &task("in_progress"),
+            &[with_branch(job("J1", "done")), paused.clone()],
+            &[],
+        );
+        assert_eq!((l.phase, l.waits_on), (Phase::Build, WaitsOn::Runner));
+        assert!(l.note.contains(&paused.wait_until));
+        paused.kind = "lead".into();
+        let l = derive_lifecycle(&task("planned"), &[paused], &[]);
+        assert_eq!((l.phase, l.waits_on), (Phase::Shape, WaitsOn::Runner));
     }
 
     #[test]

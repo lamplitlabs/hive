@@ -312,7 +312,9 @@ the disk floor), after whatever still works in it has ended; `swept temp ...`
 names it. The artifacts, attachments, row, branch and a session's `scratch`
 workspace stay, and a reopened session starts with a fresh temp folder. The
 temp folder of a running or idle session, or of one closed inside the window,
-is listed under `hive sweep --held` with the reason.
+is listed under `hive sweep --held` with the reason. So is a temp folder that
+holds nothing but 1Password's empty `com.agilebits.op.<uid>` folder: the `op`
+helper every sweep spares makes it again, so removing it would only repeat.
 Never touched: a run in flight (this daemon's
 dispatches and every `running` run in the store), a branch a `done` job's
 pull request is open from, the checked-out branch, a locked worktree, a worktree with uncommitted
