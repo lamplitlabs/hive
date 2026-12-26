@@ -1625,6 +1625,9 @@ impl Pass<'_> {
             self.slug,
             Value::Object(d),
         );
+        if !self.superseded {
+            self.close_red(push, &counted);
+        }
         self.lines.push(format!(
             "pipeline {}: green at {} on {}{} ({}){}",
             self.slug,
@@ -1638,6 +1641,71 @@ impl Pass<'_> {
                 format!(" - the failed jobs passed when rerun at {rerun}; nothing to fix")
             }
         ));
+    }
+
+    /// Answers the red findings of `push`'s branch that this green head
+    /// made moot, so they stop waiting on the owner: every workflow that
+    /// failed there passed here, and the red verdict was recorded before
+    /// this commit was made. A red pull request is left to its review.
+    fn close_red(&mut self, push: &Push, passed: &[&Run]) {
+        if push.number > 0 {
+            return;
+        }
+        let green: BTreeSet<&str> = passed.iter().map(|r| r.workflow.as_str()).collect();
+        let red = must_rows(
+            self.conn,
+            "SELECT p.id, e.detail FROM events e \
+             JOIN posts p ON p.id = json_extract(e.detail, '$.post') \
+             WHERE e.subject = ? AND e.action = 'pipeline.failed' AND e.at < ? \
+               AND json_extract(e.detail, '$.remote') = ? \
+               AND json_extract(e.detail, '$.branch') = ? \
+               AND COALESCE(json_extract(e.detail, '$.number'), 0) = 0 \
+               AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.on_post = p.id AND a.kind IN ('answer', 'result')) \
+               AND NOT EXISTS (SELECT 1 FROM decisions c WHERE c.post_id = p.id) \
+             ORDER BY e.seq",
+            &[&self.slug, &push.at, &push.remote, &push.branch],
+        );
+        for row in red {
+            let detail: Value = serde_json::from_str(&row.str("detail")).unwrap_or_default();
+            let fixed = detail["failed"].as_array().is_some_and(|failed| {
+                !failed.is_empty()
+                    && failed
+                        .iter()
+                        .all(|w| w.as_str().is_some_and(|w| green.contains(w)))
+            });
+            if !fixed {
+                continue;
+            }
+            let answered = crate::board::create_post(
+                self.s,
+                self.now.to_string(),
+                crate::board::PostOpts {
+                    kind: "answer".into(),
+                    project: self.slug.to_string(),
+                    area: BOARD_AREA.into(),
+                    thread: BOARD_THREAD.into(),
+                    on: row.str("id"),
+                    summary: trunc(
+                        &format!(
+                            "green again at {} on {}: nothing left to do",
+                            push.short(),
+                            push.target()
+                        ),
+                        236,
+                    ),
+                    agent: crate::board::actor_agent(self.s, self.actor.to_string()),
+                    date: self.now.to_string(),
+                    ..Default::default()
+                },
+            );
+            if let Err(why) = answered {
+                self.lines.push(format!(
+                    "pipeline {}: the red finding could not be closed: {}",
+                    self.slug,
+                    crate::run::err_message(&why)
+                ));
+            }
+        }
     }
 
     fn none(&mut self, push: &Push, runs: &[Run], cancelled: usize) {
@@ -2731,6 +2799,38 @@ mod tests {
             "SELECT * FROM posts WHERE thread = 'pipeline' ORDER BY id",
             &[],
         )
+    }
+
+    #[test]
+    fn a_green_head_answers_the_red_finding_of_the_branch() {
+        let s = setup();
+        pushed(&s, "2026-10-31T09:50:00Z", SHA);
+        let (red, _) = gh(vec![run("CI", "push", "completed", "failure", 1)]);
+        tend_pipeline_with(&s, "proj", NOW, "daemon", &*red);
+        let finding = posts(&s)[0].str("id");
+        let open = || crate::lead::owner_ask_is_open(&s.conn().unwrap(), &finding);
+        assert!(open());
+
+        // A later green head on which the failed workflow did not run
+        // says nothing about it.
+        let other = "a".repeat(40);
+        pushed(&s, &plus_minutes(NOW, 1), &other);
+        let (docs, _) = gh(vec![run("Docs", "push", "completed", "success", 2)]);
+        tend_pipeline_with(&s, "proj", &plus_minutes(NOW, 2), "daemon", &*docs);
+        assert!(open());
+
+        let fixed = "b".repeat(40);
+        pushed(&s, &plus_minutes(NOW, 3), &fixed);
+        let (green, _) = gh(vec![run("CI", "push", "completed", "success", 3)]);
+        tend_pipeline_with(&s, "proj", &plus_minutes(NOW, 4), "daemon", &*green);
+        assert!(!open());
+        let all = posts(&s);
+        assert_eq!(all.len(), 2, "one finding and one answer: {all:?}");
+        assert!(
+            all.iter()
+                .any(|p| p.str("on_post") == finding && p.str("summary").contains("green again")),
+            "{all:?}"
+        );
     }
 
     #[test]
