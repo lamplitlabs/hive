@@ -564,7 +564,8 @@ until a fixture whose score moves is enabled, and the loop's stop keeps its
 own resume words. The hard stops among them are also on the Sessions strip,
 with the same buttons. A hard stop with no answers, or none recommended,
 never reaches you: it goes to the project's lead, which asks again with the
-answers written out. Among the questions the stops come first; a decision
+answers written out, unless an open question already asks you the same with
+answers. Among the questions the stops come first; a decision
 clears the planner's failed-gate and owner-review stops on the daemon's
 next tick, and a yes clears an instruction-shaped stop too. The
 **Self-improvement** tab puts the
