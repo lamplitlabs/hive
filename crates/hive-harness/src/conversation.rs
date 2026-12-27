@@ -3768,7 +3768,7 @@ impl Runtime {
 
     /// The sandbox a lockdown conversation's commands run under: writes go
     /// to the worktree, the conversation's own folder (artifacts, scratch,
-    /// attachments), the shared Cargo target the build hygiene points at,
+    /// attachments), the Cargo target the build hygiene points at,
     /// the git dir of the worktree (a worktree's `.git` is a file naming a
     /// folder under the owner's checkout's `.git`, where the objects and
     /// refs live) and the store's SQLite files (`hive` commands write the
@@ -3813,9 +3813,7 @@ impl Runtime {
         }
         l.allow_write(tmp_dir(&self.home, &row.id));
         let cwd = Path::new(&row.cwd);
-        let owned = chat_dir(&self.home, &row.id);
-        if let Some(target) = crate::buildenv::shared_target(&self.home, &row.project, cwd, &owned)
-        {
+        if let Some(target) = crate::buildenv::session_target(&self.home, &row.project, cwd) {
             l.allow_write(target);
         }
         for key in ["--git-dir", "--git-common-dir"] {
@@ -3830,20 +3828,24 @@ impl Runtime {
     }
 
     /// The build hygiene the conversation's commands run with
-    /// ([`crate::buildenv`]): a shared Cargo target per project for a
-    /// worktree Hive made, bounded compile jobs, no debug info or
-    /// incremental caches - the daemon's rules for its own children.
+    /// ([`crate::buildenv`]): a Cargo target of its own for each worktree
+    /// Hive made, shared by the sessions that work in it, bounded compile
+    /// jobs, no debug info or incremental caches - the daemon's rules for
+    /// its own children.
     fn build_env(&self, row: &Row) -> Vec<String> {
         let cwd = Path::new(&row.cwd);
-        let owned = chat_dir(&self.home, &row.id);
-        // A work session's folder holds documents, not a build: no shared
-        // target is linked into it, whatever a file in it is called.
+        // A work session's folder holds documents, not a build: no build
+        // folder is linked into it, whatever a file in it is called.
         let target = if row.is_work() {
             None
         } else {
-            crate::buildenv::shared_target(&self.home, &row.project, cwd, &owned)
+            crate::buildenv::session_target(&self.home, &row.project, cwd)
         };
         if let Some(dir) = &target {
+            // Under an owner's own export nothing builds in the folder.
+            if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+                crate::buildenv::seed(dir, cwd);
+            }
             crate::buildenv::link_target(cwd, dir);
         }
         let jobs = crate::buildenv::jobs(self.store.setting_int("daemon.build_jobs"));
@@ -11392,7 +11394,7 @@ done
     }
 
     #[test]
-    fn a_cargo_project_conversation_builds_into_the_shared_target() {
+    fn a_cargo_project_conversation_builds_into_its_worktrees_target() {
         let _env = hive_testutil::env_lock();
         let _git = PlainGit::set();
         // The test process may run under an owner's own exports; the rule
@@ -11433,7 +11435,9 @@ done
             .unwrap();
         let row = wait_idle(&m, &row.id);
         let cwd = Path::new(&row.cwd);
-        let want = home.path().join("cache/cargo-target/demo/chat");
+        let want = home
+            .path()
+            .join(format!("cache/cargo-target/demo/chat-{}", row.id));
         let env = std::fs::read_to_string(cwd.join("env.txt")).expect("env.txt");
         for line in [
             format!("CARGO_TARGET_DIR={}", want.display()),
@@ -11448,7 +11452,7 @@ done
         }
         let link = std::fs::read_to_string(cwd.join("link.txt")).expect("link.txt");
         assert_eq!(link.trim(), want.display().to_string());
-        assert!(want.is_dir(), "the shared target exists");
+        assert!(want.is_dir(), "the build folder exists");
         // The link stays out of the Changes tab: a worktree's exclude file
         // lives under the owner's .git, not its own.
         let status = git(&row.cwd, &["status", "--porcelain"]);
@@ -11460,6 +11464,112 @@ done
         m.archive(&row.id).unwrap();
         thread::sleep(Duration::from_millis(100));
         unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+    }
+
+    /// Two sessions of one project build one after the other and at the same
+    /// time, and each runs what its own worktree says. Until 2026-12-27 both
+    /// built into one folder, where Cargo took the other's crates for fresh.
+    #[test]
+    fn two_sessions_of_a_project_each_test_their_own_worktree() {
+        let _env = hive_testutil::env_lock();
+        let _git = PlainGit::set();
+        let _clear: Vec<_> = [
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_JOBS",
+            "CARGO_INCREMENTAL",
+            "CARGO_PROFILE_DEV_DEBUG",
+        ]
+        .iter()
+        .map(|k| hive_testutil::unsetenv(k))
+        .collect();
+        hive_provider_fake::register();
+        let home = tempfile::tempdir().unwrap();
+        let s = store(home.path());
+        let checkout = project_repo(home.path(), &s, "demo");
+        for (file, text) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"value\", \"app\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"value\",\n]\n\n[[package]]\nname = \"value\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "value/Cargo.toml",
+                "[package]\nname = \"value\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "value/src/lib.rs",
+                "pub fn value() -> &'static str { \"main\" }\n",
+            ),
+            (
+                "app/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nvalue = { path = \"../value\" }\n",
+            ),
+            (
+                "app/src/lib.rs",
+                "#[test]\nfn says() { println!(\"value={}\", value::value()); }\n",
+            ),
+        ] {
+            let path = checkout.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        git_in(&checkout, &["add", "-A"]);
+        git_in(&checkout, &["commit", "-q", "-m", "workspace"]);
+        let script = script(
+            home.path(),
+            json!([
+                {"command": "env | grep '^CARGO_' > env.txt; echo done"},
+                {"content": "Printed."}
+            ]),
+        );
+        unsafe { std::env::set_var("HIVE_HARNESS_FAKE_SCRIPT", &script) };
+        let m = Manager::new(&home.path().display().to_string(), s.clone())
+            .with_provider("fake", "fake-1");
+        let trees: Vec<PathBuf> = ["one", "two"]
+            .iter()
+            .map(|t| {
+                let row = m.create(t, "demo", true, "go", "owner").unwrap();
+                PathBuf::from(wait_idle(&m, &row.id).cwd)
+            })
+            .collect();
+        unsafe { std::env::remove_var("HIVE_HARNESS_FAKE_SCRIPT") };
+        assert_ne!(trees[0], trees[1]);
+        // Both trees are written before either builds, so whichever builds
+        // second has sources older than the first one's artifacts.
+        let write = |values: [&str; 2]| {
+            for (tree, value) in trees.iter().zip(values) {
+                std::fs::write(
+                    tree.join("value/src/lib.rs"),
+                    format!("pub fn value() -> &'static str {{ \"{value}\" }}\n"),
+                )
+                .unwrap();
+            }
+        };
+        let check = |tree: &Path| -> String {
+            let env = std::fs::read_to_string(tree.join("env.txt")).unwrap();
+            let out = Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()))
+                .args(["test", "-q", "--offline", "-p", "app", "--lib", "--"])
+                .arg("--nocapture")
+                .current_dir(tree)
+                .envs(env.lines().filter_map(|l| l.split_once('=')))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            text.lines()
+                .find_map(|l| Some(l.split_once("value=")?.1.trim().to_string()))
+                .unwrap_or_else(|| format!("{text}{}", String::from_utf8_lossy(&out.stderr)))
+        };
+        write(["one", "two"]);
+        let mut said = vec![check(&trees[0]), check(&trees[1])];
+        write(["three", "four"]);
+        thread::scope(|scope| {
+            let runs: Vec<_> = trees.iter().map(|t| scope.spawn(|| check(t))).collect();
+            said.extend(runs.into_iter().map(|r| r.join().unwrap()));
+        });
+        assert_eq!(said, ["one", "two", "three", "four"]);
     }
 
     #[test]

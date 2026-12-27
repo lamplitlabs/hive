@@ -51,6 +51,30 @@ is not cached, so the first build after Node is installed makes the console
 needs Node). `HIVE_HUB_SKIP_BUILD=1 cargo build` skips npm and embeds
 whatever `out/` already holds, for work on the Rust side.
 
+## Where a chat session's check builds
+
+A chat session's commands get `CARGO_TARGET_DIR` set to a folder of their
+worktree's own, `~/.hive/cache/cargo-target/<slug>/chat-<id>`, where `<id>` is
+the session that owns the worktree. A sub-session works in its parent's
+worktree and builds into the same folder. The full check,
+`sh scripts/verify-check.sh`, builds into `verify-check/` inside it, and
+`<worktree>/target` links to the folder. No other session builds there, so a
+check compiles and runs only its own worktree's sources. Until 27 December
+2026 all sessions of a project shared one folder, `chat`, and a check could
+run what another session had compiled.
+
+A new folder starts as a copy-on-write copy of the project's folder built
+into last, on a file system that can make one (APFS, or a Linux one with
+reflinks); elsewhere it starts empty. Only the packages `Cargo.lock` takes
+from a registry or a git source stay in the copy, so the first build compiles
+every workspace crate from the worktree and few or none of the dependencies.
+
+The sweep removes the folder with its worktree, or once nothing was built
+into it for `daemon.build_cache_keep_days` (an hour under the disk floor),
+and never while a build or a test uses it. The session's next turn makes a
+new one. A `CARGO_TARGET_DIR` you export to the hub's environment wins, and
+then all sessions build into that one folder.
+
 ## The site, hivefleet.dev
 
 `web/site/` is the public site: the landing page and the docs, a second

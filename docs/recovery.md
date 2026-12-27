@@ -426,6 +426,10 @@ recipe that sets `CARGO_TARGET_DIR` itself wins, and a lane unused for
 `daemon.build_cache_keep_days` (default 7) or of a project the store no
 longer lists is swept, while a live lane is pruned of dead units and stale
 incremental caches like any shared Cargo target (`hygiene.cargo_target`).
+A hub session's folder beside the lanes, `chat-<id>`, goes with the session's
+worktree, or after the same days without a build; the `chat` folder that all
+sessions once shared goes after those days too
+([development.md](development.md#where-a-chat-sessions-check-builds)).
 Hive's other Cargo caches under `~/.hive/cache` follow the same days: the
 target a project's measurements share (`cargo-target-measure/<slug>`), the
 one a scheduled check builds into (`cargo-target-check/<slug>/<schedule>`)
