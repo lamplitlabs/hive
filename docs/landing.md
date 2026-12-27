@@ -1791,7 +1791,13 @@ start with `error` (a compiler's errors come long before the tail of
 command that lists them all; secrets redacted), what the push
 landed, and the command that re-runs the failed jobs (`gh run rerun <id>
 --failed`); `none` is only recorded, since a push that ran nothing broke
-nothing. With `pipeline.watch` at `fix`, the default, a red pipeline also
+nothing. When a later push to the default branch passes, the daemon closes
+the `failed` findings it posted for older pushes to that branch: each gets a
+`result`, resolution `dropped`, that names the green commit. A finding closes
+only when every workflow that failed there succeeded on the green commit; one
+that did not run there, or has a cancelled or skipped run there, leaves it
+open. A finding about a pull request, about a newer push, or by anyone else
+stays open too. With `pipeline.watch` at `fix`, the default, a red pipeline also
 queues one fix job for the project (`task`, tier 1, priority 60, source
 `pipeline:<slug>`) whose brief carries the same evidence and the project's
 verify command: a worker takes it like any other job, and its branch is
@@ -1827,9 +1833,7 @@ plans no more and says so in the finding, so a pipeline that is red for a
 reason outside the code (a secret that expired, a runner that is off) does
 not turn into a day of workers. When several pushes of one project are
 waiting for a verdict, only the newest gets the finding and the job; the
-older ones are recorded as superseded. When a later push of the branch is
-green and every workflow that had failed passed on it, the daemon answers the
-red finding itself, so it no longer waits for anybody. `watch` keeps the findings and skips
+older ones are recorded as superseded. `watch` keeps the findings and skips
 the jobs; `off` reads nothing. A repository the active gh login cannot read
 (HTTP 403 or 404) is read as another account `gh auth status` lists when
 one can see it, and that account is remembered for the project; when none
