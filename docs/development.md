@@ -258,10 +258,11 @@ back from the public address.
   the address still shows another commit, or another installer,
   afterwards. A failed upload shows each line the CLI printed once and
   without stack frames, so the line that says why is in the job's tail.
-- An address that does not answer, or that answers with another site, is a
-  note and not a failure: no commit can fix it. After twelve runs in a row
-  without an answer, six hours, the check is red on a machine that
-  deployed before.
+- An address that does not answer, for `/commit.txt` or for `/install.sh`,
+  or that answers with another site, is a note and not a failure: no
+  commit can fix it. After twelve runs in a row without an answer, six
+  hours, the check is red on a machine that deployed before. An
+  `/install.sh` that is missing (404) or differs is a failure.
 
 `.hive/automations/site-shows-main.sh --plan` says what a run would do and
 does nothing. The script's test, `scripts/tests/site-shows-main-test.sh`,
