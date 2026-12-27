@@ -564,7 +564,8 @@ until a fixture whose score moves is enabled, and the loop's stop keeps its
 own resume words. The hard stops among them are also on the Sessions strip,
 with the same buttons. A hard stop with no answers, or none recommended,
 never reaches you: it goes to the project's lead, which asks again with the
-answers written out. Among the questions the stops come first; a decision
+answers written out, unless an open question already asks you the same with
+answers. Among the questions the stops come first; a decision
 clears the planner's failed-gate and owner-review stops on the daemon's
 next tick, and a yes clears an instruction-shaped stop too. The
 **Self-improvement** tab puts the
@@ -1316,6 +1317,15 @@ the session's worktree through `GET
 (no `..`, nothing under `.git` or the hub's private folder, symlinks that
 leave it refused), the first 512 KiB as text, binaries named as such.
 
+A `file:` link in a reply works when it names a file the session already
+offers. One it saved for you (its artifacts) opens in the canvas; a kind the
+browser cannot show downloads instead. One a Work session made or changed in
+its folder opens as **Open** in its list of files does: with the file's own
+program on the machine Hive runs on, or shown in its folder when it is not a
+document, table, slides or picture (a script, a web page). A console open on
+another machine is refused and says so. A link to any other file, a file a
+Code session's branch changed among them, reads as plain text.
+
 The **Browser** tab is the session's own browser, live: one real browser
 without a window that runs on the machine Hive runs on, which the agent
 drives with its `browser` tool ([harness.md](harness.md#the-sessions-browser))
@@ -1452,9 +1462,11 @@ microphone to a plain http page on another host.
 
 Pick a project and the agent works in its own worktree on a `hive/chat-<id>`
 branch of that project's default branch, so your checkout stays clean. A Cargo
-project builds the way the daemon's own runs do: into one shared target per
-project, `~/.hive/cache/cargo-target/<slug>/chat` (the worktree's `target/` is
-a link to it), with `CARGO_BUILD_JOBS` at `daemon.build_jobs` (else half the
+project builds the way the daemon's own runs do, outside the worktree: into
+`~/.hive/cache/cargo-target/<slug>/chat-<id>`, one folder per worktree, shared
+by a session and its sub-sessions and removed with the worktree
+([development.md](development.md#where-a-chat-sessions-check-builds)); the
+worktree's `target/` is a link to it. It builds with `CARGO_BUILD_JOBS` at `daemon.build_jobs` (else half the
 CPUs), no debug info and no incremental caches - before this one session's
 `cargo test` wrote a 5.9 GB `target/` of its own on every core and, with the
 daemon's runs beside it, took a 16 GB laptop down; a variable you export to the
@@ -1994,8 +2006,10 @@ and model, how many model calls and commands, tokens, how it ended (finished,
 or why it stopped: step limit, time limit, format errors, provider error, not
 signed in), and the transcript step by step - the model's message, the command,
 the output - live while it runs. Its **Sign-in & models** button opens
-**Settings → Harness**, which holds the sign-in card, the provider's models and
-the limits.
+**Settings → Harness**, which holds the sign-in card, the model lists, **All
+models from** the provider and the limits. **All models from** shows every model
+the provider lists, each **Available** or **Not available** to agents and why,
+with a count of both; only an available model can be picked.
 
 ## Records
 

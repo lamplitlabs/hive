@@ -9,6 +9,7 @@ pub mod client;
 pub mod commands;
 pub mod oauth;
 pub mod registry;
+pub mod watch;
 
 pub use browser::Workspace;
 pub use client::*;

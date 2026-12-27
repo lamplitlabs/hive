@@ -53,6 +53,12 @@ pub(crate) const FAILED_TWICE: &str = "the reviewer failed twice";
 /// (`review.again` with `checkout`) before the owner is asked instead of
 /// queueing another: a checkout that fails this often fails every time.
 pub(crate) const MAX_CHECKOUT_FAILURES: i64 = 3;
+/// Review jobs per pull request head that may end on a provider error
+/// (`review.again` with `provider`) without counting as a failed review:
+/// each waits longer (`failure::recover_backoff`: 5, 15, 45, 135 and 360
+/// minutes, a little over nine hours together). Past it a provider error
+/// counts like any other failure, so the wait ends.
+pub(crate) const MAX_PROVIDER_WAITS: i64 = 5;
 /// How many times the time (`minutes_per_job`) and the steps
 /// (`harness.max_steps`) of a first review a retry gets, after a review
 /// job ended without a verdict.
@@ -236,13 +242,17 @@ pub(crate) fn forge_open_prs(
 /// The pull request as its state events so far describe it: a `land.pr`
 /// names it afresh; a `review.again` keeps it and moves its head to the
 /// one the forge held when the waiting merge found it moved (the head the
-/// next review reads, and the one its attempts are counted at).
+/// next review reads, and the one its attempts are counted at). A wait for
+/// the provider (`provider`) is no new push: the failed reviews before it
+/// still belong to this head, so it leaves `seq` where it was.
 fn opened_by(pr: Option<OpenPr>, action: &str, seq: i64, detail: &Value) -> Option<OpenPr> {
     match action {
         "land.pr" => Some(OpenPr::from_event(seq, detail)),
         AGAIN_ACTION => pr.map(|mut p| {
             p.sha = detail["head_sha"].as_str().unwrap_or_default().to_string();
-            p.seq = seq;
+            if detail["provider"].as_bool() != Some(true) {
+                p.seq = seq;
+            }
             p
         }),
         _ => pr,
@@ -865,8 +875,9 @@ fn actions_after(
 /// count when the head is unknown). A review whose job could not check the
 /// head out ended with its own `review.again` (`checkout`), and so did one
 /// whose check could not run (`did_not_run`: a disk under
-/// `daemon.min_free_mb`, a verify lock that stayed held): neither is a
-/// failed reading of the pull request, and neither counts towards the
+/// `daemon.min_free_mb`, a verify lock that stayed held) or that ended on a
+/// provider error (`provider`, up to [`MAX_PROVIDER_WAITS`]): none is a
+/// failed reading of the pull request, and none counts towards the
 /// hand-over to the owner.
 fn attempts_at(q: &(impl crate::util::Querier + ?Sized), slug: &str, pr: &OpenPr) -> i64 {
     let rows = crate::util::query_rows(
@@ -877,7 +888,7 @@ fn attempts_at(q: &(impl crate::util::Querier + ?Sized), slug: &str, pr: &OpenPr
     .unwrap_or_default();
     let requeued: std::collections::BTreeSet<String> = crate::util::query_rows(
         q,
-        "SELECT COALESCE(json_extract(detail, '$.job'), '') AS job FROM events WHERE subject = ? AND action = 'review.again' AND json_extract(detail, '$.number') = ? AND (json_extract(detail, '$.checkout') = 1 OR json_extract(detail, '$.did_not_run') = 1)",
+        "SELECT COALESCE(json_extract(detail, '$.job'), '') AS job FROM events WHERE subject = ? AND action = 'review.again' AND json_extract(detail, '$.number') = ? AND (json_extract(detail, '$.checkout') = 1 OR json_extract(detail, '$.did_not_run') = 1 OR json_extract(detail, '$.provider') = 1)",
         &[&slug, &pr.number],
     )
     .unwrap_or_default()
@@ -889,6 +900,55 @@ fn attempts_at(q: &(impl crate::util::Querier + ?Sized), slug: &str, pr: &OpenPr
         .filter(|r| pr.sha.is_empty() || r.str("sha").is_empty() || r.str("sha") == pr.sha)
         .filter(|r| !requeued.contains(&r.str("job")))
         .count() as i64
+}
+
+/// Whether a review job ended because its model provider failed (`harness
+/// stopped: provider_error`): that says nothing about the pull request. The
+/// review pass alone queues the next review ([`settle_finished`]), so the
+/// recovery pass leaves such a job to it (`recover::recovery_owned_elsewhere`).
+pub(crate) fn provider_stopped(job: &Row) -> bool {
+    is_review_job(job)
+        && job.str("status") == "failed"
+        && job
+            .str("result")
+            .to_lowercase()
+            .contains("harness stopped: provider_error")
+}
+
+/// The provider waits recorded for the pull request at `head`
+/// (`review.again` with `provider`), oldest first.
+fn provider_waits_at(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+    head: &str,
+) -> Vec<Value> {
+    crate::util::query_rows(
+        q,
+        "SELECT detail FROM events WHERE subject = ? AND action = 'review.again' AND json_valid(detail)
+         AND json_extract(detail, '$.number') = ? AND json_extract(detail, '$.provider') = 1
+         AND COALESCE(json_extract(detail, '$.head_sha'), '') = ? ORDER BY seq",
+        &[&slug, &number, &head],
+    )
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|r| serde_json::from_str(&r.str("detail")).ok())
+    .collect()
+}
+
+/// When the next review of the pull request at `head` may be queued, while
+/// that is still ahead: the `due` of its newest provider wait.
+fn provider_wait_until(
+    q: &(impl crate::util::Querier + ?Sized),
+    slug: &str,
+    number: i64,
+    head: &str,
+    now: &str,
+) -> Option<String> {
+    let due = provider_waits_at(q, slug, number, head).pop()?["due"]
+        .as_str()?
+        .to_string();
+    (now < due.as_str()).then_some(due)
 }
 
 /// The errors of the review jobs that could not check the pull request's
@@ -1414,6 +1474,7 @@ pub(crate) fn tend_reviews(s: &hive_store::Store, projects: &[Row], now: &str) -
             continue;
         }
         lines.extend(answer_lapses(s, p, now));
+        lines.extend(answer_merge_yes(s, p));
         lines.extend(honour_asks(s, p, now));
         lines.extend(reopen_unrun_handovers(s, p, now));
         lines.extend(reconcile_failed_fixes(s, p, now));
@@ -1628,6 +1689,71 @@ fn answer_lapses(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String>
                 "review {slug}: #{number} the owner's {LAPSE_MERGE:?} was not asked: {e}"
             )),
         }
+    }
+    lines
+}
+
+/// The owner said yes to a merge question ([`notify_owner`]): the merge of
+/// the commit the question named is asked for, once, like a press of Merge
+/// (`review.ask`), and honoured on this pass. A head that moved since lapses
+/// that ask and the owner is asked again ([`tell_lapsed`]); the forge's gate
+/// ([`refusal_of`]) stands as for a press. Which yes counts is
+/// [`hive_board::owner_asks::yes_asks_the_merge`]: the same test keeps the
+/// decision from queueing a job. An ask that could not be written is tried
+/// again on the next pass.
+fn answer_merge_yes(s: &hive_store::Store, project: &Row) -> Vec<String> {
+    let slug = project.str("slug");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let rows = crate::util::query_rows(
+        &conn,
+        "SELECT e.detail, d.post_id, d.words, d.decided_by, p.body FROM events e
+         JOIN decisions d ON d.post_id = json_extract(e.detail, '$.post')
+         JOIN posts p ON p.id = d.post_id
+         WHERE e.subject = ? AND e.action = ? AND d.answer = 'yes' ORDER BY e.seq",
+        &[&slug, &hive_board::owner_asks::MERGE_QUESTION_ACTION],
+    )
+    .unwrap_or_default();
+    let mut lines = Vec::new();
+    for r in rows {
+        let post = r.str("post_id");
+        let key = format!("review-owner-asked-answered:{post}");
+        if s.meta(&key).is_ok_and(|m| !m.0.is_empty())
+            || !hive_board::owner_asks::yes_asks_the_merge(
+                &conn,
+                &post,
+                &r.str("body"),
+                &r.str("words"),
+                &r.str("decided_by"),
+            )
+        {
+            continue;
+        }
+        let detail: Value = serde_json::from_str(&r.str("detail")).unwrap_or(Value::Null);
+        let number = detail["number"].as_i64().unwrap_or(0);
+        let head = detail["head"].as_str().unwrap_or_default().to_string();
+        let Some((pr, action)) = pr_state(&conn, &slug, number) else {
+            continue;
+        };
+        if !matches!(
+            action.as_str(),
+            "land.merged" | "land.pr-closed" | "review.merged"
+        ) {
+            if let Err(e) =
+                hive_tasks::ask_merge(s, &slug, number, &pr.task, &head, hive_store::HUMAN_AGENT)
+            {
+                lines.push(format!(
+                    "review {slug}: #{number} the owner said yes, but the merge was not asked: {e}"
+                ));
+                continue;
+            }
+            lines.push(format!(
+                "review {slug}: #{number} the owner said yes: Merge asked for {}",
+                crate::recipe::short(&head, 12)
+            ));
+        }
+        let _ = s.set_meta(&key, &post);
     }
     lines
 }
@@ -2327,10 +2453,16 @@ fn try_merge(
         Some((Gate::Moved, _)) if pressed_for_head => refusal_of(&view, None),
         other => other,
     };
+    let off_pin = !pin.is_empty() && !view.head_sha.is_empty() && view.head_sha != pin;
     if let Some((gate, why)) = refusal {
+        // A commit Hive has not recorded (pushed straight to the forge):
+        // without this the owner's ask would wait on it with no word.
+        if gate == Gate::Moved && off_pin {
+            record_forge_head(s, &slug, number, &url, &view.head_sha, pin, &why, now);
+        }
         return Tried::Refused(gate, why);
     }
-    if !pin.is_empty() && !view.head_sha.is_empty() && view.head_sha != pin {
+    if off_pin {
         let why = format!(
             "the pull request moved since Merge was pressed: pressed {}, now {}; it is reviewed again",
             crate::recipe::short(pin, 12),
@@ -3140,9 +3272,10 @@ fn hand_waiting_to_owner(
 }
 
 /// One project's pass: review jobs that ended without a verdict become
-/// `review.failed`; then, when no review job is queued or running, the
-/// oldest open pull request gets one (or, after `MAX_ATTEMPTS` failed
-/// reviews of its head, goes to the owner). A pull request stacked on
+/// `review.failed` (or a wait, after a provider error); then, when no
+/// review job is queued or running, the oldest open pull request gets one
+/// (or, after `MAX_ATTEMPTS` failed reviews of its head, goes to the
+/// owner). A pull request stacked on
 /// another waits: the stack is reviewed bottom up, and delivery moves it
 /// onto the default branch when the one below merges.
 fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
@@ -3207,6 +3340,18 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
             // (TASK-185).
             lines.push(format!(
                 "review {slug}: #{} not queued: its merge leaves {def} unchanged, so the delivery pass closes it as landed",
+                pr.number
+            ));
+            continue;
+        }
+        let head = if view.head_sha.is_empty() {
+            &pr.sha
+        } else {
+            &view.head_sha
+        };
+        if let Some(due) = provider_wait_until(&conn, &slug, pr.number, head, now) {
+            lines.push(format!(
+                "review {slug}: #{} waits for the model provider: its last review ended on a provider error, the next is queued after {due}",
                 pr.number
             ));
             continue;
@@ -3335,7 +3480,10 @@ fn merge_on_checks(s: &hive_store::Store, project: &Row, pr: &OpenPr, now: &str)
 
 /// The newest review job of the pull request ended and no verdict (or
 /// failure) was recorded after it was queued: records `review.failed`
-/// with the job's result so the next pass may queue one more attempt.
+/// with the job's result so the next pass may queue one more attempt. A
+/// job that ended on a provider error ([`provider_stopped`]) is no attempt:
+/// it records `review.again` (`provider`, with the `due` of the next
+/// review) instead, up to [`MAX_PROVIDER_WAITS`] times at one head.
 fn settle_finished(
     s: &hive_store::Store,
     conn: &hive_store::PooledConn,
@@ -3384,6 +3532,45 @@ fn settle_finished(
         return None;
     }
     let result = job.str("result");
+    if provider_stopped(&job) {
+        let head = if queued_sha.is_empty() {
+            &pr.sha
+        } else {
+            &queued_sha
+        };
+        if pr.seq > queued_seq && *head != pr.sha {
+            // Pushed anew while the review ran: the new head is reviewed
+            // right away, and this event must not put the old one back.
+            return None;
+        }
+        let waited = provider_waits_at(conn, slug, pr.number, head).len() as i64;
+        if waited < MAX_PROVIDER_WAITS {
+            let ended = job.str("finished_at");
+            let ended = if ended.is_empty() {
+                now.to_string()
+            } else {
+                ended
+            };
+            let due = crate::failure::recover_due(ended, waited as i32);
+            let wait = waited + 1;
+            event(
+                s,
+                now,
+                ACTOR,
+                AGAIN_ACTION,
+                slug,
+                json!({"project": slug, "number": pr.number, "url": pr.url, "head_sha": head,
+                    "provider": true, "job": job.str("id"), "wait": wait, "due": due,
+                    "error": crate::util::trunc(result.trim(), 400),
+                    "note": format!("the review stopped on a model provider error, which is no verdict: a fresh review of the same head is queued after {due} (wait {wait} of {MAX_PROVIDER_WAITS})")}),
+            );
+            return Some(format!(
+                "review {slug}: #{} review {} ended on a provider error, which is no verdict: queued again after {due} (wait {wait} of {MAX_PROVIDER_WAITS})",
+                pr.number,
+                job.str("id")
+            ));
+        }
+    }
     let error = if result.trim().is_empty() {
         format!(
             "review job {} ended {status} without a verdict",
@@ -3581,10 +3768,31 @@ fn notify_owner(
     if !note.trim().is_empty() {
         body.push_str(&format!("The review:\n\n{}\n\n", note.trim()));
     }
+    // The commit the question is about: what the reviewer read, as a yes
+    // merges that one and no other.
+    let head = s
+        .conn()
+        .ok()
+        .and_then(|c| seen_head(&*c, &slug, n))
+        .map(|h| h.sha)
+        .unwrap_or_else(|| pr.sha.clone());
+    let yes = if head.is_empty() {
+        "your go-ahead is recorded; the merge itself is the Merge button on the pull request's card"
+            .to_string()
+    } else {
+        body.push_str(&format!(
+            "Commit: {}. A yes merges this commit; if the pull request has moved on by then, you are asked again. A yes with a note merges nothing: an agent acts on the note.\n\n",
+            crate::recipe::short(&head, 12)
+        ));
+        format!(
+            "Hive merges commit {} as you once GitHub allows it",
+            crate::recipe::short(&head, 12)
+        )
+    };
     body.push_str(&format!(
-        "Merge it from the task's sheet or the pull request's card in the hub, or with `hive review merge {n} --by owner --project {slug}`; close it on GitHub to drop it.\n\n{}",
+        "You can also merge it from the task's sheet or the pull request's card in the hub, or with `hive review merge {n} --by owner --project {slug}`; close it on GitHub to drop it.\n\n{}",
         hive_board::yes_no_lines(
-            ("Merge it", "your go-ahead is recorded; the merge itself is the Merge button on the pull request's card"),
+            ("Merge it", &yes),
             ("Not yet", "it stays open; close it on GitHub to drop it"),
             false,
             "read the reasons above first; a merge is yours alone and cannot be undone by Hive",
@@ -3608,6 +3816,16 @@ fn notify_owner(
     )
     .map(|p| p.str("id"))
     .unwrap_or_default();
+    if !post.is_empty() && !head.is_empty() {
+        event(
+            s,
+            now,
+            actor,
+            hive_board::owner_asks::MERGE_QUESTION_ACTION,
+            &slug,
+            json!({"project": slug, "number": n, "head": head, "post": post}),
+        );
+    }
     if !pr.task.is_empty() {
         let mut msg = format!("Pull request #{n} ({}) waits for your merge.", pr.url);
         if !reasons.is_empty() {
@@ -4451,6 +4669,17 @@ mod tests {
         .iter()
         .map(|r| serde_json::from_str(&r.str("detail")).unwrap())
         .collect()
+    }
+
+    const PROVIDER_STOP: &str = "worker exited 3: harness stopped: provider_error after 5 model calls and 6 commands; format_errors=0; error: copilot: error sending request for url (https://api.business.githubcopilot.com/chat/completions)";
+
+    /// The queued review job fails with `result` at `at`.
+    fn end_review(s: &hive_store::Store, result: &str, at: &str) {
+        exec1(
+            s,
+            "UPDATE jobs SET status = 'failed', result = ?, finished_at = ? WHERE kind = 'review' AND status = 'queued'",
+            &[&result, &at],
+        );
     }
 
     fn jobs_of(s: &hive_store::Store, kind: &str) -> Vec<Row> {
@@ -5929,6 +6158,207 @@ mod tests {
         let pr = pr_state(&*s.conn().unwrap(), "proj", 8).unwrap().0;
         let line = merge_on_checks(&s, &proj, &pr, TEST_NOW).unwrap();
         assert!(line.contains("#8 merged on its green checks"), "{line}");
+    }
+
+    #[test]
+    fn provider_errors_wait_and_queue_the_review_again() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, _view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        let at = |min: f64| crate::util::plus_minutes(TEST_NOW, min);
+        let tend = |now: &str| tend_reviews(&s, std::slice::from_ref(&proj), now);
+        let reviews = || jobs_of(&s, "review").len();
+
+        tend(TEST_NOW);
+        assert_eq!(reviews(), 1);
+        // The first stop waits 5 minutes, the second 15.
+        let mut ended = 0.0;
+        for (n, pause) in [(1, 5.0), (2, 15.0)] {
+            end_review(&s, PROVIDER_STOP, &at(ended));
+            let lines = tend(&at(ended));
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("ended on a provider error, which is no verdict")),
+                "{lines:?}"
+            );
+            let again = events(&s, AGAIN_ACTION);
+            assert_eq!(again.len(), n, "{again:?}");
+            assert_eq!(again[n - 1]["provider"], true);
+            assert_eq!(again[n - 1]["head_sha"], "abc123");
+            assert_eq!(again[n - 1]["due"], at(ended + pause));
+            assert!(
+                again[n - 1]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("error sending request"),
+                "{again:?}"
+            );
+            // The console shows an open pull request and what it waits for.
+            let shown = hive_tasks::pr_states_for(&s, "proj").unwrap();
+            assert_eq!(shown[0].state, "pr_open");
+            assert_eq!(shown[0].sha, "abc123");
+            assert!(shown[0].note.contains("provider error"), "{shown:?}");
+
+            let lines = tend(&at(ended + pause - 1.0));
+            assert_eq!(reviews(), n, "queued before the pause: {lines:?}");
+            assert!(
+                lines.iter().any(|l| l.contains(&format!(
+                    "#7 waits for the model provider: its last review ended on a provider error, the next is queued after {}",
+                    at(ended + pause)
+                ))),
+                "{lines:?}"
+            );
+            // The recovery pass leaves the job to the review pass, also
+            // once its own pause is over.
+            let lines = crate::recover::recover_failed_jobs(
+                &s,
+                proj.clone(),
+                at(ended + pause),
+                "daemon".into(),
+            );
+            assert!(lines.is_empty(), "{lines:?}");
+            assert_eq!(
+                count(
+                    &s,
+                    "SELECT COUNT(*) AS n FROM jobs WHERE kind = 'review' AND status = 'queued'",
+                    &[]
+                ),
+                0
+            );
+
+            let lines = tend(&at(ended + pause));
+            assert_eq!(reviews(), n + 1, "not queued after the pause: {lines:?}");
+            ended += pause;
+        }
+        assert!(events(&s, "review.failed").is_empty());
+        assert!(events(&s, "review.owner").is_empty());
+        assert!(events(&s, "review.merged").is_empty());
+    }
+
+    #[test]
+    fn provider_errors_past_the_bound_count_again() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        // Too large to merge on its checks alone.
+        view_with(&view, |v| {
+            v["files"] = json!([{"path": "src/a.rs", "additions": 900, "deletions": 10}]);
+        });
+        let tend = |now: &str| tend_reviews(&s, std::slice::from_ref(&proj), now);
+        let mut now = TEST_NOW.to_string();
+        tend(&now);
+        for _ in 0..MAX_PROVIDER_WAITS {
+            end_review(&s, PROVIDER_STOP, &now);
+            tend(&now);
+            now = events(&s, AGAIN_ACTION).last().unwrap()["due"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            tend(&now);
+        }
+        assert_eq!(
+            now,
+            crate::util::plus_minutes(TEST_NOW, 5.0 + 15.0 + 45.0 + 135.0 + 360.0)
+        );
+        assert!(events(&s, "review.failed").is_empty());
+        for n in 1..=MAX_ATTEMPTS as usize {
+            assert!(events(&s, "review.owner").is_empty());
+            end_review(&s, PROVIDER_STOP, &now);
+            tend(&now);
+            assert_eq!(events(&s, "review.failed").len(), n);
+            tend(&now);
+        }
+        assert_eq!(events(&s, AGAIN_ACTION).len() as i64, MAX_PROVIDER_WAITS);
+        let owner = events(&s, "review.owner");
+        assert_eq!(owner.len(), 1);
+        assert_eq!(owner[0]["reasons"][0], FAILED_TWICE);
+        assert_eq!(
+            jobs_of(&s, "review").len() as i64,
+            MAX_PROVIDER_WAITS + MAX_ATTEMPTS
+        );
+    }
+
+    /// A push while the review ran, or while the provider wait lasts, is
+    /// reviewed at once, and its own waits start again.
+    #[test]
+    fn a_new_head_does_not_wait_for_the_provider() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        for during_the_review in [true, false] {
+            let (_bin, _path, _log, view) = fake_gh();
+            let s = new_store();
+            let (proj, _repo, _bare) = push_fixture(&s);
+            land_pr(&s, 7, "job", "", "JOB-a");
+            let tend = || tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+            let push = || {
+                new_head(&s, "def456", false);
+                view_with(&view, |v| v["headRefOid"] = json!("def456"));
+            };
+            tend();
+            if during_the_review {
+                push();
+            }
+            end_review(&s, PROVIDER_STOP, TEST_NOW);
+            tend();
+            if !during_the_review {
+                assert_eq!(jobs_of(&s, "review").len(), 1);
+                push();
+                tend();
+            }
+            let queued = events(&s, "review.queued");
+            assert_eq!(queued.len(), 2, "{during_the_review}: {queued:?}");
+            assert_eq!(queued[1]["sha"], "def456");
+            end_review(&s, PROVIDER_STOP, TEST_NOW);
+            tend();
+            let again = events(&s, AGAIN_ACTION);
+            let last = again.last().unwrap();
+            assert_eq!(last["head_sha"], "def456", "{again:?}");
+            assert_eq!(last["wait"], 1, "{again:?}");
+        }
+    }
+
+    /// A provider error between two real failures neither counts nor hides
+    /// the first one: the review after it is still a retry, and the second
+    /// real failure still goes to the owner.
+    #[test]
+    fn two_other_failures_go_to_the_owner_across_a_provider_wait() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let s = new_store();
+        let (proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        view_with(&view, |v| {
+            v["files"] = json!([{"path": "src/a.rs", "additions": 900, "deletions": 10}]);
+        });
+        let tend = |now: &str| tend_reviews(&s, std::slice::from_ref(&proj), now);
+        let later = crate::util::plus_minutes(TEST_NOW, 5.0);
+        let other = "worker exited 3: harness stopped: step_limit after 150 model calls";
+        tend(TEST_NOW);
+        end_review(&s, other, TEST_NOW);
+        tend(TEST_NOW);
+        tend(TEST_NOW);
+        end_review(&s, PROVIDER_STOP, TEST_NOW);
+        tend(TEST_NOW);
+        assert!(events(&s, "review.owner").is_empty());
+        tend(&later);
+        let queued = events(&s, "review.queued");
+        assert_eq!(queued.len(), 3, "{queued:?}");
+        assert_eq!(queued[2]["budget"], RETRY_BUDGET_FACTOR, "{queued:?}");
+        end_review(&s, other, &later);
+        tend(&later);
+        tend(&later);
+        assert_eq!(events(&s, "review.failed").len(), 2);
+        let owner = events(&s, "review.owner");
+        assert_eq!(owner.len(), 1, "{owner:?}");
+        assert_eq!(owner[0]["reasons"][0], FAILED_TWICE);
     }
 
     /// Two reviews of the same head without a verdict, and the pull request
@@ -7593,6 +8023,156 @@ mod tests {
         );
         assert_eq!(events(&s, "review.owner").len(), 1);
         assert_eq!(merges(&log), 1, "only the first merge was tried");
+    }
+
+    /// The owner's yes on a merge question is the merge: of the commit the
+    /// question named, once, with no job for an agent that may not merge. A
+    /// yes with a note and a no merge nothing, and nobody else's yes counts;
+    /// a head that moved since is not merged and the owner is asked again.
+    #[test]
+    fn the_owners_yes_on_a_merge_question_merges_the_commit_it_named() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        struct Case {
+            name: &'static str,
+            answer: &'static str,
+            note: &'static str,
+            moved: bool,
+            // The new commit is on the forge only: Hive recorded no push.
+            unseen: bool,
+            merges: usize,
+            job: bool,
+        }
+        let base = Case {
+            name: "yes",
+            answer: "yes",
+            note: "",
+            moved: false,
+            unseen: false,
+            merges: 1,
+            job: false,
+        };
+        for c in [
+            Case { ..base },
+            Case {
+                name: "yes with a note",
+                note: "but fix the title first",
+                merges: 0,
+                job: true,
+                ..base
+            },
+            Case {
+                name: "no",
+                answer: "no",
+                merges: 0,
+                ..base
+            },
+            Case {
+                name: "moved",
+                moved: true,
+                merges: 0,
+                ..base
+            },
+            Case {
+                name: "moved on the forge only",
+                moved: true,
+                unseen: true,
+                merges: 0,
+                ..base
+            },
+        ] {
+            let (_bin, _path, log, view) = fake_gh();
+            let s = new_store();
+            let (proj, _repo, _bare) = push_fixture(&s);
+            land_pr(&s, 7, "job", "", "JOB-a");
+            let pr = pr_state(&s.conn().unwrap(), "proj", 7).unwrap().0;
+            let post = hand_to_owner(
+                &s,
+                &proj,
+                &pr,
+                &["touches 40 files".to_string()],
+                "read it",
+                "reviewer-1",
+                TEST_NOW,
+            );
+            let asked = events(&s, hive_board::owner_asks::MERGE_QUESTION_ACTION);
+            assert_eq!(asked.len(), 1, "{}", c.name);
+            assert_eq!(asked[0]["head"], "abc123", "{}", c.name);
+            assert_eq!(asked[0]["post"], post.as_str(), "{}", c.name);
+            let body = crate::board::post_row(&*s.conn().unwrap(), post.clone()).str("body");
+            assert!(body.contains("Commit: abc123."), "{body}");
+            let options = hive_board::ask_options(&body);
+            let picked = options
+                .options
+                .iter()
+                .find(|o| o.answer == c.answer)
+                .unwrap_or_else(|| panic!("{}: {body}", c.name));
+            let words = hive_board::jobs::option_words(picked, c.note);
+            if c.moved && !c.unseen {
+                event(
+                    &s,
+                    TEST_NOW,
+                    "daemon",
+                    "land.pr",
+                    "proj",
+                    json!({"project": "proj", "kind": "job", "job": "JOB-a", "number": 7,
+                        "url": "https://github.com/o/r/pull/7", "head": "hive/worker/JOB-a", "base": "main",
+                        "remote": "origin", "to": "def456def456def456", "opened": false, "title": "PR 7 title"}),
+                );
+            }
+            if c.moved {
+                view_with(&view, |v| v["headRefOid"] = json!("def456def456def456"));
+            }
+            // Only the owner's own word asks for a merge.
+            assert!(
+                !hive_board::owner_asks::yes_asks_the_merge(
+                    &s.conn().unwrap(),
+                    &post,
+                    &body,
+                    &words,
+                    "proj-lead"
+                ),
+                "{}",
+                c.name
+            );
+            let decision = hive_board::decide(&s, &post, c.answer, &words, hive_store::HUMAN_AGENT)
+                .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+            assert_eq!(decision.job.is_some(), c.job, "{}", c.name);
+            let tend = || tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+            let mut lines = tend();
+            if c.unseen {
+                // The first pass finds the commit on the forge and opens it
+                // for review; the next one tells the owner.
+                assert_eq!(events(&s, AGAIN_ACTION).len(), 1, "{lines:?}");
+                lines.extend(tend());
+                assert_eq!(
+                    events(&s, "review.queued").last().unwrap()["sha"],
+                    "def456def456def456",
+                    "{lines:?}"
+                );
+            }
+            assert_eq!(merges(&log), c.merges, "{}: {lines:?}", c.name);
+            let asks = events(&s, "review.ask");
+            assert_eq!(
+                asks.len(),
+                usize::from(c.merges == 1 || c.moved),
+                "{}: {lines:?}",
+                c.name
+            );
+            if let Some(ask) = asks.first() {
+                assert_eq!(ask["sha"], "abc123", "{}", c.name);
+            }
+            assert_eq!(
+                events(&s, LAPSED_ACTION).len(),
+                usize::from(c.moved),
+                "{}: {lines:?}",
+                c.name
+            );
+            // Acted on once.
+            tend();
+            assert_eq!(merges(&log), c.merges, "{}", c.name);
+            assert_eq!(events(&s, "review.ask").len(), asks.len(), "{}", c.name);
+        }
     }
 
     /// TASK-147 item 4: a lapse hands the pull request back with answers

@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { buildInbox, INBOX_SOURCE_PATHS as P, type Inbox, type InboxSources } from "./inbox-state";
-import type { Compute, HarnessStatus, Org, ProjectsPayload, RecordsPayload, Runner, ServicePayload, SettingsPayload, WorkSuggestionsPayload } from "@/lib/api";
+import type { Compute, HarnessStatus, McpServersPayload, Org, ProjectsPayload, RecordsPayload, Runner, ServicePayload, SettingsPayload, WorkSuggestionsPayload } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 
 // The hooks behind the one "for you" count. The count itself - what counts,
@@ -27,7 +27,8 @@ export function useInboxSources(): InboxSources {
   const service = useApi<ServicePayload>(P.service.path, P.service);
   const settings = useApi<SettingsPayload>(P.settings.path, P.settings);
   const harness = useApi<HarnessStatus>(P.harness.path, P.harness);
-  return useMemo(() => ({ org, proposed, reg, compute, suggested, runner, service, settings, harness }), [org, proposed, reg, compute, suggested, runner, service, settings, harness]);
+  const mcp = useApi<McpServersPayload>(P.mcp.path, P.mcp);
+  return useMemo(() => ({ org, proposed, reg, compute, suggested, runner, service, settings, harness, mcp }), [org, proposed, reg, compute, suggested, runner, service, settings, harness, mcp]);
 }
 
 export function useInbox(): Inbox {

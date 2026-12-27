@@ -917,7 +917,13 @@ branch (there was nothing to prove; a check that ran no test there - a
 filter that matched nothing because the test did not exist yet - counts as
 failing, which is how a new test proves itself), still fails with the
 change, or, for a check that prints a count, did not make the count fall; the
-summary says which. An experiment from such a card lands only when its
+summary says which. On both trees the check runs with the environment
+recipe's variables and tool pins, as the worker and the project's own check
+do. A check that exits 127 (command not found) on both trees did not judge
+the change: the run says which command is not installed on which executor,
+nothing lands, and the job is queued again for a machine that has the
+command, while attempts remain, as when the project's own check cannot
+start. An experiment from such a card lands only when its
 `card-check` fixture turned from failing to passing (or the total score rose
 by at least the tolerance; totals are compared, so one fixture may fall
 while the total rises): a tie means the check did not turn, and
@@ -961,7 +967,11 @@ baselines and variants separately.
 Open the project's **Self-improvement** tab and read **Next experiment** for
 the current candidate or blocking reason. `hive evolve status` reports the same planning state:
 gated, blocked, waiting for an eligible suggestion, writing an experiment
-card, ready but not dispatched, queued, in flight, or finalizing. When the
+card, ready but not dispatched, queued, in flight, finalizing (being scored),
+or merging. An experiment that was scored and kept only waits for its pull
+request to merge, and the planner goes on beside it: the state is then that of
+the next card, and the reason names the job and the archive id that wait. It is
+`merging` when such experiments fill `evolve.experiments_in_flight`. When the
 planner is blocked on something only the owner can do (an instruction-shaped
 post awaiting `hive decide`), that command is also the `Next human step`
 line, in `hive evolve status` and the `hive reflect` digest alike. The

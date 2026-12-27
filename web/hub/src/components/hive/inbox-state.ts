@@ -3,7 +3,8 @@ import { foldSteps, gateStep, type GateStep } from "./evolve-gate";
 import { awaitsDecision } from "../records/records-state";
 import { draftState, type DraftState } from "../records/draft-state";
 import { withGoalProposals } from "../project/goal-proposal-state";
-import { evolveGate, registeredProjects, type Compute, type ComputeRequest, type EvolveGate, type HarnessStatus, type Org, type OwnerQuestion, type ProjectCardData, type ProjectsPayload, type Proposal, type RecordRow, type RecordsPayload, type Runner, type ServicePayload, type SettingsPayload, type WorkSuggestion, type WorkSuggestionsPayload } from "../../lib/api";
+import { signInExpired } from "../connections/connections-state";
+import { evolveGate, registeredProjects, type Compute, type ComputeRequest, type EvolveGate, type HarnessStatus, type McpServersPayload, type Org, type OwnerQuestion, type ProjectCardData, type ProjectsPayload, type Proposal, type RecordRow, type RecordsPayload, type Runner, type ServicePayload, type SettingsPayload, type WorkSuggestion, type WorkSuggestionsPayload } from "../../lib/api";
 import { andList, plural } from "../../lib/format";
 import { sortOwnerQuestions } from "../../lib/owner-questions";
 import type { Loaded } from "../../lib/use-api";
@@ -38,7 +39,18 @@ export interface InboxItems {
   // The model provider in use when it isn't connected (never signed in, or
   // the sign-in expired); null when it is, or while the hub hasn't said.
   provider: { name: string; label: string; expired: boolean } | null;
+  // Tools that are on and whose sign-in expired: agents work without them
+  // until the owner signs in again. One never signed in is not listed.
+  signIns: ExpiredSignIn[];
   total: number;
+}
+
+// `mode` is where the tool is used: code (also when absent), work or both.
+export interface ExpiredSignIn {
+  id: string;
+  name: string;
+  at: string;
+  mode?: string;
 }
 
 export interface Inbox extends InboxItems {
@@ -65,6 +77,8 @@ export interface InboxSources {
   settings: Loaded<SettingsPayload>;
   // Optional: the provider's sign-in, for the "Connect a model provider" step.
   harness?: Loaded<HarnessStatus>;
+  // Optional: the tools' sign-ins; a hub without the route adds no step.
+  mcp?: Loaded<McpServersPayload>;
 }
 
 // Where each source comes from: the hub API path useInboxSources (inbox.ts)
@@ -87,9 +101,12 @@ export const INBOX_SOURCE_PATHS: Readonly<Record<keyof InboxSources, InboxSource
   service: { path: "service", refresh: 60000 },
   settings: { path: "settings" },
   harness: { path: "harness", refresh: 60000 },
+  mcp: { path: "mcp", refresh: 60000 },
 };
 
-const sum = (items: Omit<InboxItems, "total">) => items.decisions.length + items.proposals.length + items.questions.length + items.compute.length + items.work.length + items.drafts.length + items.steps.length + (items.machine ? 1 : 0) + (items.provider ? 1 : 0);
+// The steps only the owner can take: the gate's, the runner's, the model provider's and each expired sign-in.
+const stepCount = (items: Omit<InboxItems, "total">) => items.steps.length + (items.machine ? 1 : 0) + (items.provider ? 1 : 0) + items.signIns.length;
+const sum = (items: Omit<InboxItems, "total">) => items.decisions.length + items.proposals.length + items.questions.length + items.compute.length + items.work.length + items.drafts.length + stepCount(items);
 
 export function buildInbox(q: InboxSources): Inbox {
   const o = q.org.data;
@@ -117,7 +134,8 @@ export function buildInbox(q: InboxSources): Inbox {
   const hp = q.harness?.data?.provider;
   const expired = !!hp?.login?.logged_in && !!hp.login.expires_at && new Date(hp.login.expires_at).getTime() < Date.now();
   const provider = hp && (!hp.login?.logged_in || expired) ? { name: hp.name, label: hp.label, expired } : null;
-  const all = { decisions, proposals, questions, agentsDeciding, compute, work, drafts, steps, machine, provider };
+  const signIns = (q.mcp?.data?.servers ?? []).filter((s) => s.status === "enabled" && signInExpired(s)).map((s) => ({ id: s.id, name: s.name, at: s.sign_in?.expired_at || "", mode: s.mode }));
+  const all = { decisions, proposals, questions, agentsDeciding, compute, work, drafts, steps, machine, provider, signIns };
   const decisionsDown = !!q.proposed.error && !q.proposed.data;
   const computeDown = !!q.compute.error && !q.compute.data;
   return {
@@ -141,6 +159,7 @@ export function buildInbox(q: InboxSources): Inbox {
         steps: ownSteps.filter((s) => s.slug === slug),
         machine: false,
         provider: null,
+        signIns: [],
       };
       return { ...mine, total: sum(mine) };
     },
@@ -156,7 +175,7 @@ export function inboxBreakdown(items: InboxItems, empty = "nothing waits"): stri
     items.compute.length ? plural(items.compute.length, "request") : "",
     items.work.length ? plural(items.work.length, "suggestion") : "",
     items.drafts.length ? plural(items.drafts.length, "draft") : "",
-    items.steps.length + (items.machine ? 1 : 0) + (items.provider ? 1 : 0) ? plural(items.steps.length + (items.machine ? 1 : 0) + (items.provider ? 1 : 0), "step") : "",
+    stepCount(items) ? plural(stepCount(items), "step") : "",
   ].filter(Boolean);
   return parts.length ? andList(parts) : empty;
 }

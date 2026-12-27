@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useRef } from "react";
-import { BriefcaseBusinessIcon, CodeXmlIcon, type LucideIcon } from "lucide-react";
+import { BriefcaseBusinessIcon, CodeXmlIcon, HouseIcon, type LucideIcon } from "lucide-react";
 import { MODES, modeForKey, pageAfterSwitch, type Mode } from "@/lib/mode";
 import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
@@ -52,41 +52,47 @@ export function ModeSwitch({ className, rail = true }: { className?: string; rai
     box.current?.querySelector<HTMLElement>(`[data-mode-side="${next}"]`)?.focus();
   };
   return (
-    <div
-      ref={box}
-      role="radiogroup"
-      aria-label="What Hive works on"
-      onKeyDown={onKeyDown}
-      className={cn("flex rounded-lg bg-muted p-0.5", rail && "collapsed:flex-col", className)}
-    >
-      {MODES.map((m) => {
-        const Icon = MODE_ICON[m.id];
-        const on = m.id === mode;
-        return (
-          <RailTip key={m.id} label={m.label} hint={m.hint}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={on}
-              aria-label={m.label}
-              title={m.hint}
-              tabIndex={on ? 0 : -1}
-              data-mode-side={m.id}
-              onClick={() => flip(m.id)}
-              className={cn(
-                "inline-flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-                rail && "collapsed:size-9 collapsed:flex-none",
-                m.id === "work"
-                  ? "in-work:bg-card in-work:text-foreground in-work:shadow-sm"
-                  : "in-code:bg-card in-code:text-foreground in-code:shadow-sm",
-              )}
-            >
-              <Icon aria-hidden className="size-4 shrink-0" />
-              <span className={cn(rail && "collapsed:sr-only")}>{m.label}</span>
-            </button>
-          </RailTip>
-        );
-      })}
+    <div className={cn("flex flex-col gap-1", className)}>
+      <a href="/connect/" className="flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent" title="Home · Hive Connect">
+        <HouseIcon className="size-4 shrink-0" aria-hidden />
+        <span className={cn(rail && "collapsed:sr-only")}>Home · Hive Connect</span>
+      </a>
+      <div
+        ref={box}
+        role="radiogroup"
+        aria-label="What Hive works on"
+        onKeyDown={onKeyDown}
+        className={cn("flex rounded-lg bg-muted p-0.5", rail && "collapsed:flex-col")}
+      >
+        {MODES.map((m) => {
+          const Icon = MODE_ICON[m.id];
+          const on = m.id === mode;
+          return (
+            <RailTip key={m.id} label={m.label} hint={m.hint}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={on}
+                aria-label={m.label}
+                title={m.hint}
+                tabIndex={on ? 0 : -1}
+                data-mode-side={m.id}
+                onClick={() => flip(m.id)}
+                className={cn(
+                  "inline-flex h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+                  rail && "collapsed:size-9 collapsed:flex-none",
+                  m.id === "work"
+                    ? "in-work:bg-card in-work:text-foreground in-work:shadow-sm"
+                    : "in-code:bg-card in-code:text-foreground in-code:shadow-sm",
+                )}
+              >
+                <Icon aria-hidden className="size-4 shrink-0" />
+                <span className={cn(rail && "collapsed:sr-only")}>{m.label}</span>
+              </button>
+            </RailTip>
+          );
+        })}
+      </div>
     </div>
   );
 }

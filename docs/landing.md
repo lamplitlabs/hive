@@ -1472,11 +1472,18 @@ daemon starts half as many local runs at once (the machine's slots halved, never
 under one), and the experiment lane's measurements in progress count as runs
 under the cap, since their builds are load like any other.
 
+Dictating in the console adds one hold. While the hub is transcribing and
+memory is short (the kernel warns, or under 3072 MB are free), the local slots
+still offered take the owner's work alone, and local background work, a
+measurement of the experiment lane among it, waits. Running jobs are not
+interrupted. The hold reads `machine saturated: low memory during
+dictation; local background work waits`.
+
 ### The express lane for the owner's work
 
 A load hold alone (not memory, not a restart window) keeps one local slot open
 as the express lane: it leases only the owner's work - lead runs, answers,
-`task:` jobs - while the load stays under twice the load line and the run
+`task:` jobs, the jobs your own answers queued - while the load stays under twice the load line and the run
 cap has room; the idle line adds `one express slot stays open for the owner's
 work`. The fleet's own builds and checks are what push the load over the
 line, and without the lane they held the owner's tasks behind themselves. The
@@ -1796,7 +1803,13 @@ start with `error` (a compiler's errors come long before the tail of
 command that lists them all; secrets redacted), what the push
 landed, and the command that re-runs the failed jobs (`gh run rerun <id>
 --failed`); `none` is only recorded, since a push that ran nothing broke
-nothing. With `pipeline.watch` at `fix`, the default, a red pipeline also
+nothing. When a later push to the default branch passes, the daemon closes
+the `failed` findings it posted for older pushes to that branch: each gets a
+`result`, resolution `dropped`, that names the green commit. A finding closes
+only when every workflow that failed there succeeded on the green commit; one
+that did not run there, or has a cancelled or skipped run there, leaves it
+open. A finding about a pull request, about a newer push, or by anyone else
+stays open too. With `pipeline.watch` at `fix`, the default, a red pipeline also
 queues one fix job for the project (`task`, tier 1, priority 60, source
 `pipeline:<slug>`) whose brief carries the same evidence and the project's
 verify command: a worker takes it like any other job, and its branch is

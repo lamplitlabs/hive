@@ -5,6 +5,7 @@ import {
   connectionState,
   dedupeSuggestions,
   servesProjects,
+  signInExpired,
   skillAudience,
   skillFile,
   skillFileNote,
@@ -33,6 +34,37 @@ test("connectionState: Connected = done, Needs sign-in = waits, Off = paused, Fa
   assert.equal(connectionState({ status: "enabled", auth: "bearer", last_check_at: "x", last_check_ok: false, last_check_note: "connection refused\nmore" }).detail, "connection refused");
   assert.equal(connectionState({ status: "enabled", auth: "none" }).label, "Not checked yet");
   assert.equal(connectionState({ status: "enabled", auth: "none" }).status, "pending");
+});
+
+const expiredSignIn = { signed_in: false, note: "sign-in expired", state: "expired", expired_at: "2026-11-02T04:00:00Z", why: "The provider did not renew the sign-in." };
+
+test("an expired sign-in beats an old check that passed", () => {
+  const s = { status: "enabled", auth: "oauth", last_check_at: "2026-11-01T00:00:00Z", last_check_ok: true, last_check_note: "stripe 1.0: 4 tools: a, b, c, d", sign_in: expiredSignIn };
+  assert.deepEqual(connectionState(s), { kind: "sign_in", status: "waiting", label: "Sign-in expired", detail: "The provider did not renew the sign-in." });
+  assert.equal(signInExpired(s), true);
+  // The state decides, whatever signed_in says, and a hub that gives no reason shows none.
+  assert.deepEqual(connectionState({ ...s, sign_in: { signed_in: true, state: "expired" } }), { kind: "sign_in", status: "waiting", label: "Sign-in expired", detail: "" });
+  assert.equal(connectionState({ ...s, last_check_ok: false, last_check_note: "401 unauthorized" }).label, "Sign-in expired");
+});
+
+test("Off beats an expired sign-in, and only a tool one signs in to can expire", () => {
+  assert.equal(connectionState({ status: "disabled", auth: "oauth", last_check_ok: true, sign_in: expiredSignIn }).label, "Off");
+  assert.equal(signInExpired({ auth: "bearer", sign_in: expiredSignIn }), false);
+  assert.equal(signInExpired({ auth: "oauth" }), false);
+  assert.equal(signInExpired({ auth: "oauth", sign_in: null }), false);
+});
+
+test("an older hub's sign-in without a state reads as it always did", () => {
+  const s = { status: "enabled", auth: "oauth", last_check_at: "x", last_check_ok: true, last_check_note: "x: 2 tools: a, b" };
+  assert.equal(connectionState({ ...s, sign_in: { signed_in: true, note: "signed in" } }).label, "Connected");
+  assert.equal(connectionState({ ...s, sign_in: { signed_in: false, note: "not signed in" } }).label, "Needs sign-in");
+  assert.equal(signInExpired({ ...s, sign_in: { signed_in: false, note: "not signed in" } }), false);
+});
+
+test("a check that failed on the network is Failed, never expired", () => {
+  const s = { status: "enabled", auth: "oauth", last_check_at: "x", last_check_ok: false, last_check_note: "connection refused" };
+  assert.equal(connectionState({ ...s, sign_in: { signed_in: true, note: "", state: "ok", expired_at: "", why: "" } }).label, "Failed");
+  assert.equal(connectionState({ ...s, sign_in: { signed_in: false, note: "", state: "none", expired_at: "", why: "" } }).label, "Needs sign-in");
 });
 
 test("toolCount reads the check note", () => {

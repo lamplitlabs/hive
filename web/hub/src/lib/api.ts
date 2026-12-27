@@ -3639,6 +3639,7 @@ export interface EvolvePlanning {
     | "queued"
     | "leased"
     | "finalizing"
+    | "merging"
     | string;
   reason: string;
   job?: string;
@@ -4720,6 +4721,12 @@ export interface McpServer {
 export interface McpSignIn {
   signed_in: boolean;
   note: string; // the line `hive mcp show` prints
+  // Absent from an older hub, which sends only the two fields above.
+  // "none": never signed in on this machine; "ok": usable, or renews by
+  // itself; "expired": only a new sign-in helps (signed_in is then false).
+  state?: "none" | "ok" | "expired";
+  expired_at?: string; // RFC 3339 UTC, or ""
+  why?: string; // one plain line, never a secret
 }
 
 export interface McpServersPayload {

@@ -49,15 +49,28 @@ pub(crate) const YIELD_ACTION: &str = "job.yield";
 /// queued while an owner-driven work job of the same project waits, and any
 /// fleet job that yielded its lane to an owner's job queued while that job
 /// still waits (the job's `job.yield` events name it in `to`). The red
-/// default branch's fix job passes: the owner's work waits behind it.
+/// default branch's fix job passes: the owner's work waits behind it. So
+/// does a review fix a task's delivery waits on ([`awaited_fix_sql`]).
 pub(crate) fn fleet_waits_sql() -> String {
     let work = crate::jobs::work_kinds_sql();
     format!(
-        "NOT (NOT {owner} AND ((j.kind IN ({work}) AND EXISTS (SELECT 1 FROM jobs q JOIN projects qp ON qp.slug = q.project WHERE q.project = j.project AND q.status = 'queued' AND qp.status = 'active' AND q.kind IN ({work}) AND {owner_q})) OR EXISTS (SELECT 1 FROM events y JOIN jobs t ON t.id = json_extract(y.detail, '$.to') WHERE y.action = '{yield}' AND y.subject = j.id AND t.status = 'queued' AND t.project = j.project)))",
+        "NOT (NOT {owner} AND ((j.kind IN ({work}) AND NOT {awaited} AND EXISTS (SELECT 1 FROM jobs q JOIN projects qp ON qp.slug = q.project WHERE q.project = j.project AND q.status = 'queued' AND qp.status = 'active' AND q.kind IN ({work}) AND {owner_q})) OR EXISTS (SELECT 1 FROM events y JOIN jobs t ON t.id = json_extract(y.detail, '$.to') WHERE y.action = '{yield}' AND y.subject = j.id AND t.status = 'queued' AND t.project = j.project)))",
         owner = crate::jobs::OWNER_DRIVEN_SQL,
         owner_q = crate::jobs::owner_driven_sql("q"),
+        awaited = awaited_fix_sql(),
         yield = YIELD_ACTION,
     )
+}
+
+/// The `lease_job` condition (over `j`) that a review fix (`pr-fix:`) holds
+/// up an open task's delivery: the newest delivery event about the task is
+/// a `land.pr-held` naming the job in `waits_fix`. Such a fix leases ahead
+/// of the fleet's work and does not wait for the owner's queued work: on
+/// 2026-12-26 the fix of pull request 597 stayed queued over 17 hours while
+/// TASK-386 waited for it. It is not owner-driven (`OWNER_DRIVEN_SQL`):
+/// lanes, caps and the load line hold it like any fleet job.
+pub(crate) fn awaited_fix_sql() -> &'static str {
+    "(j.source LIKE 'pr-fix:%' AND EXISTS (SELECT 1 FROM events w JOIN tasks wt ON wt.id = json_extract(w.detail, '$.task') WHERE w.action = 'land.pr-held' AND w.subject = j.project AND json_valid(w.detail) AND json_extract(w.detail, '$.waits_fix') = j.id AND wt.project = j.project AND wt.status NOT IN ('done', 'cancelled') AND NOT EXISTS (SELECT 1 FROM events n WHERE n.action IN ('land.pr', 'land.pr-held', 'land.merged', 'land.pr-closed') AND n.subject = w.subject AND n.seq > w.seq AND json_valid(n.detail) AND json_extract(n.detail, '$.task') = wt.id)))"
 }
 
 /// One pass: for every project with an owner-driven work job queued and
@@ -290,7 +303,7 @@ pub(crate) fn yield_lanes_if_admitted(
         let occupied = must_rows(
             &conn,
             &format!(
-                "SELECT k.id, k.kind, k.source, {} AS machine FROM jobs k WHERE k.project = ? AND {}",
+                "SELECT k.id, k.kind, k.source, k.created_by, {} AS machine FROM jobs k WHERE k.project = ? AND {}",
                 crate::jobs::machine_of_sql("k"),
                 crate::jobs::OCCUPIED_JOB_SQL
             ),
@@ -1303,6 +1316,123 @@ mod tests {
         let gpu = std::collections::BTreeSet::from(["gpu".to_string()]);
         assert_eq!(lease_on("borealis", Vec::new(), &gpu).str("id"), task);
         assert_eq!(lease_on("cinder", improve_only, &plain).str("id"), fleet);
+    }
+
+    /// The delivery pass's hold of `task`, waiting for `fix` to reach the
+    /// pull request below it.
+    fn delivery_waits(s: &hive_store::Store, task: &str, fix: &str) {
+        crate::test_helpers::task_for_source(s, "proj", &format!("task:{task}"));
+        event_at(
+            &*s.conn().unwrap(),
+            crate::test_helpers::TEST_NOW,
+            "daemon",
+            "land.pr-held",
+            "proj",
+            json!({"project": "proj", "task": task, "work": "hive/x/2 abc on #7", "waits_on": 7, "waits_fix": fix}),
+        );
+    }
+
+    /// An owner's task queued in the project that no machine here can take.
+    fn owner_task_elsewhere(s: &hive_store::Store) {
+        let task = queue(s, "task", "task:TASK-001");
+        s.conn()
+            .unwrap()
+            .execute("UPDATE jobs SET needs = 'gpu' WHERE id = ?", [&task])
+            .unwrap();
+    }
+
+    fn lease_here(s: &hive_store::Store, agent: &str) -> String {
+        crate::jobs::lease_job(
+            s,
+            agent.into(),
+            crate::test_helpers::TEST_NOW.into(),
+            crate::jobs::LeaseOpts {
+                any_proj: true,
+                caps: Some(Default::default()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .str("id")
+    }
+
+    #[test]
+    fn a_fix_a_tasks_delivery_waits_on_leases_ahead_of_fleet_work() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 4);
+        for name in ["aurora", "borealis"] {
+            join(&s, name);
+        }
+        let fleet = queue(&s, "improve", "suggestion:abc");
+        let fix = queue(&s, "improve", "pr-fix:proj:7");
+        // The fleet's job would win on priority.
+        s.conn()
+            .unwrap()
+            .execute("UPDATE jobs SET priority = 90 WHERE id = ?", [&fleet])
+            .unwrap();
+        delivery_waits(&s, "TASK-002", &fix);
+        assert_eq!(lease_here(&s, "aurora"), fix);
+        assert_eq!(lease_here(&s, "borealis"), fleet);
+    }
+
+    #[test]
+    fn a_fix_a_tasks_delivery_waits_on_passes_the_wait_for_the_owners_queued_work() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 4);
+        for name in ["aurora", "borealis"] {
+            join(&s, name);
+        }
+        queue(&s, "improve", "suggestion:abc");
+        let fix = queue(&s, "improve", "pr-fix:proj:7");
+        owner_task_elsewhere(&s);
+        delivery_waits(&s, "TASK-002", &fix);
+        assert_eq!(lease_here(&s, "aurora"), fix);
+        // The rest of the fleet's work still waits for the owner's.
+        assert_eq!(lease_here(&s, "borealis"), "");
+    }
+
+    #[test]
+    fn a_fix_nothing_waits_on_keeps_its_order() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 4);
+        for name in ["aurora", "borealis"] {
+            join(&s, name);
+        }
+        let fleet = queue(&s, "improve", "suggestion:abc");
+        let fix = queue(&s, "improve", "pr-fix:proj:7");
+        s.conn()
+            .unwrap()
+            .execute("UPDATE jobs SET priority = 90 WHERE id = ?", [&fleet])
+            .unwrap();
+        // Holds that no longer stand: one task's work was delivered since,
+        // the other task was cancelled.
+        delivery_waits(&s, "TASK-002", &fix);
+        event_at(
+            &*s.conn().unwrap(),
+            crate::test_helpers::TEST_NOW,
+            "daemon",
+            "land.pr",
+            "proj",
+            json!({"project": "proj", "task": "TASK-002", "number": 8}),
+        );
+        delivery_waits(&s, "TASK-003", &fix);
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET status = 'cancelled' WHERE id = 'TASK-003'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(lease_here(&s, "aurora"), fleet);
+        // And the owner's queued work holds it back like any fleet job.
+        owner_task_elsewhere(&s);
+        assert_eq!(lease_here(&s, "borealis"), "");
     }
 
     #[test]

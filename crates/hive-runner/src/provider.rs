@@ -136,9 +136,12 @@ pub(crate) fn not_found_answer(stdout: String, stderr: String) -> bool {
     .any(|w| low.contains(w))
 }
 
+/// The first boot of every provider's machine. The `lib*` packages are the shared libraries a
+/// headless Chromium needs, under their Ubuntu 24.04 names: nothing that runs on the machine later
+/// has sudo to add them. cloud-init leaves out a name the release does not know and installs the rest.
 pub(crate) fn cloud_init_config(admin_key: String) -> String {
     let mut b = String::from(
-        "#cloud-config\n# Hive compute machine (agents' hands) - Ubuntu 24.04 (ADR-020, D-D). Prepared for `hive pair`, which\n# adds the hive user, its forced-command key, the linux hive binary and the sshd drop-in over the admin session.\npackage_update: true\npackage_upgrade: true\npackages:\n  - git\n  - python3\n  - ca-certificates\n  - curl\n  - gnupg\n  - build-essential\nusers:\n  - default\n",
+        "#cloud-config\n# Hive compute machine (agents' hands) - Ubuntu 24.04 (ADR-020, D-D). Prepared for `hive pair`, which\n# adds the hive user, its forced-command key, the linux hive binary and the sshd drop-in over the admin session.\npackage_update: true\npackage_upgrade: true\npackages:\n  - git\n  - python3\n  - ca-certificates\n  - curl\n  - gnupg\n  - build-essential\n  - libatk1.0-0t64\n  - libatk-bridge2.0-0t64\n  - libgbm1\n  - libasound2t64\n  - libcups2t64\n  - libpango-1.0-0\n  - libcairo2\n  - libxcomposite1\n  - libxdamage1\n  - libxfixes3\n  - libxrandr2\n  - libatspi2.0-0t64\n  - libnss3\n  - libnspr4\n  - libxkbcommon0\nusers:\n  - default\n",
     );
     let key = admin_key.trim();
     if !key.is_empty() {
@@ -746,6 +749,46 @@ hive-hostkey ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBLOCKBLOCKBLOCKBLOCKBLOCKBLOCK
         let data = std::fs::read_to_string(&path).expect("read cloud-init");
         let _ = std::fs::remove_file(path);
         assert_eq!(data, with);
+    }
+
+    /// TASK-413: neither a job nor the environment recipe has sudo on a rented machine, so what a
+    /// headless Chromium links against has to be there from the first boot.
+    #[test]
+    fn cloud_init_config_names_the_libraries_a_headless_chromium_needs() {
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUB hive-hub";
+        for admin_key in [key, ""] {
+            let config = cloud_init_config(admin_key.to_string());
+            let packages = config
+                .lines()
+                .skip_while(|line| *line != "packages:")
+                .skip(1)
+                .map_while(|line| line.strip_prefix("  - "))
+                .collect::<Vec<_>>();
+            for want in [
+                "build-essential",
+                "libatk1.0-0t64",
+                "libatk-bridge2.0-0t64",
+                "libgbm1",
+                "libasound2t64",
+                "libcups2t64",
+                "libpango-1.0-0",
+                "libcairo2",
+                "libxcomposite1",
+                "libxdamage1",
+                "libxfixes3",
+                "libxrandr2",
+                "libatspi2.0-0t64",
+                "libnss3",
+                "libnspr4",
+                "libxkbcommon0",
+            ] {
+                assert!(
+                    packages.contains(&want),
+                    "packages: lacks {want:?} (admin key: {}):\n{config}",
+                    !admin_key.is_empty()
+                );
+            }
+        }
     }
 
     #[test]

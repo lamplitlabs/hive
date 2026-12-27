@@ -190,9 +190,14 @@ A pull request that belongs to no task and no session (a conversation
 with one agent) has no **Merge** button in the console: merge it on GitHub
 or with the command. The hand-over also posts a question on the project's
 board (where agents talk to each other), *Merge pull request #7: ...?*,
-which can show on **For you**. Its **Yes** and **No** merge nothing: each
-records your answer and closes that board thread, and a **Yes** also queues
-a job, *Act on the human's yes: ...*, for an agent that is told not to merge.
+which can show on **For you**. The question names the commit it is about.
+Its **Yes** merges that commit as you, like a press of **Merge**: on the
+runner's next pass, once GitHub allows it. If the pull request has moved to
+another commit by then, nothing is merged and you are asked again. A **Yes**
+with a note merges nothing, since the note may be a condition: it queues a
+job, *Act on the human's yes: ...*, for an agent that is told not to merge.
+**No** merges nothing. A question without a *Commit:* line is from before
+this rule, and its **Yes** queues that job too.
 
 To ask for changes, it depends on whether a verdict stands:
 

@@ -691,6 +691,9 @@ pub(crate) fn hands_wanted(
         ),
         230,
     );
+    if crate::hygiene::decided_lately(s, &slug, "hands", &summary, &now) {
+        return Row::default();
+    }
     let body = format!(
         "The daemon on this machine found {queued} queued job(s) waiting for {minutes} minutes while every executor slot ({slots}) was busy or held by this machine's load or disk ({now}). It rents no machine for them: {why}. More hands would shorten the queue: pair another machine with `hive pair` (hive record show WF-executors), or a bigger machine (each machine sizes its own slots from its cores and memory, and the fleet adds them up). The human owns machines and money; this post is a measurement, not a request to act.\n"
     );
@@ -807,7 +810,8 @@ pub(crate) fn unmet_needs(s: &hive_store::Store, now: &str) -> Vec<UnmetNeeds> {
 /// a machine. Each group comes with why the daemon rents no machine for
 /// it - the rented machine's class lacks the need, or `auto_compute`'s
 /// answer - and the post says that, not a general hint (review of PR 295,
-/// item 2). Returns the posts made.
+/// item 2). One the owner decided stays quiet for a day
+/// (`hygiene::QUIET_AFTER_DECISION_HOURS`). Returns the posts made.
 pub(crate) fn needs_wanted(
     s: &hive_store::Store,
     brain: Row,
@@ -840,6 +844,9 @@ pub(crate) fn needs_wanted(
             ),
             230,
         );
+        if crate::hygiene::decided_lately(s, &slug, "needs", &summary, &now) {
+            continue;
+        }
         let body = format!(
             "{} queued job(s) of {} need a machine that offers `{}`; none of the machines paired here does, so they wait ({} min so far, {now}). The machines and what they offer: {machines}. A machine that has it can be paired with `hive pair` (a Linux machine) or added by `hive executor add`; a paired machine that does have it can be told so with `hive executor label NAME +word` (this machine: the setting `machine.labels`); or the project's needs can change in its `.hive/hive.yaml` (`needs:`) or with `hive job needs JOB_ID -`. The daemon rents no machine for them: {why}. This post is a measurement, not a request to act.\n",
             u.jobs, u.project, u.needs, u.minutes

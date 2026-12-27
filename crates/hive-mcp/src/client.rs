@@ -95,6 +95,18 @@ impl std::fmt::Display for CredentialError {
 }
 impl std::error::Error for CredentialError {}
 
+/// The server answered 401: it does not accept what Hive sent. For `auth
+/// oauth` [`open`] renews the sign-in once before it believes it.
+#[derive(Debug)]
+pub struct Unauthorized(pub String);
+
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unauthorized {}
+
 /// Everything the transport needs that came from a secret: headers and a
 /// query parameter for HTTP, environment for a child process, and the raw
 /// values so they can be scrubbed from every string that leaves the client.
@@ -280,12 +292,58 @@ fn refusal_for(msg: &Value) -> Option<Value> {
     None
 }
 
+/// Connects to `server` and lists its tools: what a run, a check and the
+/// daemon's timed check all do.
+pub fn open(
+    server: &McpServer,
+    resolver: &hive_cred::Resolver,
+    ws: &crate::browser::Workspace,
+    connect_timeout: Duration,
+) -> Result<(Client, Vec<ToolInfo>)> {
+    with_sign_in(server, resolver, ws, |wire| {
+        let mut cl = Client::connect_with(server, wire, connect_timeout)?;
+        let tools = cl.tools()?;
+        Ok((cl, tools))
+    })
+}
+
+/// Runs `attempt` with the server's credential. When an `auth oauth` server
+/// answers 401 to a token that looked good, the sign-in is renewed and tried
+/// once more; a second 401 means it is over, and it is marked expired.
+fn with_sign_in<T>(
+    server: &McpServer,
+    resolver: &hive_cred::Resolver,
+    ws: &crate::browser::Workspace,
+    attempt: impl Fn(Wire) -> Result<T>,
+) -> Result<T> {
+    let wire = prepare_in(server, resolver, ws)?;
+    let refused = wire.secrets.last().cloned().unwrap_or_default();
+    let first = match attempt(wire) {
+        Err(e) if server.auth == "oauth" && e.is::<Unauthorized>() => e,
+        other => return other,
+    };
+    if refused.is_empty() {
+        return Err(first);
+    }
+    crate::oauth::renewed_token(server, resolver, &refused)?;
+    let wire = prepare_in(server, resolver, ws)?;
+    let token = wire.secrets.last().cloned().unwrap_or_default();
+    match attempt(wire) {
+        Err(e) if e.is::<Unauthorized>() => {
+            Err(crate::oauth::mark_refused(server, &resolver.home, &token)?)
+        }
+        other => other,
+    }
+}
+
 impl Client {
     /// Connects to the server: resolves its credential, opens the
     /// transport, runs `initialize` and sends `notifications/initialized`.
     pub fn connect(server: &McpServer, resolver: &hive_cred::Resolver) -> Result<Client> {
-        let wire = prepare(server, resolver)?;
-        Self::connect_with(server, wire, CONNECT_TIMEOUT)
+        let ws = crate::browser::Workspace::from_env();
+        with_sign_in(server, resolver, &ws, |wire| {
+            Self::connect_with(server, wire, CONNECT_TIMEOUT)
+        })
     }
 
     pub fn connect_with(
@@ -363,7 +421,11 @@ impl Client {
         } else {
             format!("{e}; the server wrote: {diag}")
         };
-        anyhow!("{}", self.redact(&text))
+        let text = self.redact(&text);
+        if e.is::<Unauthorized>() {
+            return Unauthorized(text).into();
+        }
+        anyhow!("{text}")
     }
 
     /// One JSON-RPC request; the result object, or the server's error.
@@ -897,11 +959,15 @@ fn status_error(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
     let body = body.trim();
     let body: String = body.chars().take(300).collect();
     let body = body.replace('\n', " ");
-    if body.is_empty() {
-        anyhow!("HTTP {}", status.as_u16())
+    let text = if body.is_empty() {
+        format!("HTTP {}", status.as_u16())
     } else {
-        anyhow!("HTTP {}: {body}", status.as_u16())
+        format!("HTTP {}: {body}", status.as_u16())
+    };
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Unauthorized(text).into();
     }
+    anyhow!("{text}")
 }
 
 impl HttpTransport {
