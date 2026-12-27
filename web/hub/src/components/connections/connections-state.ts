@@ -3,15 +3,24 @@
 // it was last used. No React and no "@/" imports so node --test can load
 // it straight.
 
+// A sign-in the provider refused to renew, or that ran out and cannot be
+// renewed: only signing in again helps. An older hub sends no `state`, so
+// nothing reads as expired there.
+export function signInExpired(c: { auth?: string | null; sign_in?: { state?: string | null } | null }): boolean {
+  return c.auth === "oauth" && c.sign_in?.state === "expired";
+}
+
 export type ConnectionKind = "connected" | "sign_in" | "failed" | "unchecked" | "off";
 
 // What a tool card says about a connection, as the StatusBadge wants it:
 // `status` is a word statusKind maps (connected → done, waiting → waits
 // on you in marigold, neutral → grey Off, failed, pending → queued "not
 // checked yet") and `label` the words beside the icon.
-export function connectionState(c: { status?: string | null; auth?: string | null; last_check_at?: string | null; last_check_ok?: boolean | null; last_check_note?: string | null; sign_in?: { signed_in?: boolean | null; note?: string | null } | null }): { kind: ConnectionKind; status: string; label: string; detail: string } {
+export function connectionState(c: { status?: string | null; auth?: string | null; last_check_at?: string | null; last_check_ok?: boolean | null; last_check_note?: string | null; sign_in?: { signed_in?: boolean | null; note?: string | null; state?: string | null; why?: string | null } | null }): { kind: ConnectionKind; status: string; label: string; detail: string } {
   const detail = ((c.last_check_note || "").split("\n")[0] ?? "").trim();
   if ((c.status || "").toLowerCase() === "disabled") return { kind: "off", status: "neutral", label: "Off", detail };
+  // Before the last check: a check that passed last week says nothing about a sign-in that has expired since.
+  if (signInExpired(c)) return { kind: "sign_in", status: "waiting", label: "Sign-in expired", detail: (c.sign_in?.why || "").trim() };
   if (c.auth === "oauth" && c.sign_in && c.sign_in.signed_in === false) return { kind: "sign_in", status: "waiting", label: "Needs sign-in", detail: c.sign_in.note || detail };
   if (c.last_check_ok === false) {
     if (c.auth === "oauth" && /hive mcp login|sign in|signed in|unauthori[sz]ed|401/i.test(detail)) return { kind: "sign_in", status: "waiting", label: "Needs sign-in", detail };

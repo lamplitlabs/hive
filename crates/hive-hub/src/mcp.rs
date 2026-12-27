@@ -91,12 +91,16 @@ impl LoginJob {
     }
 }
 
-/// The sign-in state of an `auth oauth` server, for the console: whether a
-/// token is on this machine and the line `hive mcp show` prints.
+/// The sign-in state of an `auth oauth` server, for the console: whether it
+/// can be used, the line `hive mcp show` prints, and when and why it expired.
 fn sign_in_json(server: &McpServer, home: &str) -> Value {
+    let now = oauth::sign_in_state(server, home);
     json!({
-        "signed_in": oauth::signed_in(server, home),
+        "signed_in": now.state == "ok",
         "note": oauth::describe(server, home),
+        "state": now.state,
+        "expired_at": now.expired_at,
+        "why": now.why,
     })
 }
 
@@ -1843,6 +1847,32 @@ done
         assert_eq!(body["ok"], true);
         assert_eq!(body["tools"][0]["name"], "whoami");
         assert_eq!(body["server"]["sign_in"]["signed_in"], true);
+        assert_eq!(body["server"]["sign_in"]["state"], "ok");
+
+        // A run found the sign-in over: the list says so although the last
+        // check was good.
+        let good = oauth::load_grant(&s.home, &id).unwrap().unwrap();
+        let mut over = good.clone();
+        over.expired_at = "2026-09-06T22:00:00Z".into();
+        over.expired_why = "The provider no longer accepts this sign-in.".into();
+        oauth::save_grant(&s.home, &id, &over).unwrap();
+        let (_, body, _) = request(h.clone(), "GET", "/api/v1/mcp", "", &[]);
+        let docs = body["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap()
+            .clone();
+        assert_eq!(docs["last_check_ok"], true);
+        assert_eq!(docs["sign_in"]["signed_in"], false);
+        assert_eq!(docs["sign_in"]["state"], "expired");
+        assert_eq!(docs["sign_in"]["expired_at"], "2026-09-06T22:00:00Z");
+        assert_eq!(
+            docs["sign_in"]["why"],
+            "The provider no longer accepts this sign-in."
+        );
+        oauth::save_grant(&s.home, &id, &good).unwrap();
 
         // Logout revokes, forgets, records; the state is none again.
         let (code, body, _) = request(

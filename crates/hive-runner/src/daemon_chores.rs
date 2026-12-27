@@ -61,7 +61,7 @@ pub(crate) struct DaemonChores {
 }
 
 /// The daemon's chores: security, pipeline and the issue trackers per
-/// project, then compute.
+/// project, then the tools' sign-ins and compute.
 pub(crate) fn start(
     s: &hive_store::Store,
     actor: &str,
@@ -73,7 +73,15 @@ pub(crate) fn start(
     // The issue trackers that are due (hive-trackers): each read is a few
     // HTTP calls to an outside system, so it runs here, off the tick.
     let trackers: ProjectChore = Arc::new(hive_trackers::tend);
-    let compute: PassChore = Arc::new(move |_, now| compute.tick(&compute_ctx, now));
+    // The sign-ins of the tool connections, before compute on every pass; the
+    // watch itself decides which are due.
+    let signins = hive_mcp::watch::Watch::default();
+    let (store, who) = (s.clone(), actor.to_string());
+    let compute: PassChore = Arc::new(move |_, now| {
+        let mut lines = signins.tend(&store, &who, now);
+        lines.extend(compute.tick(&compute_ctx, now));
+        lines
+    });
     start_with(
         s,
         actor,
