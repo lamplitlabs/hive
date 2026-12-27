@@ -38,6 +38,8 @@ pub struct Job {
     pub created_by: String,
     pub lease_agent: String,
     pub lease_until: String,
+    #[serde(default)]
+    pub wait_until: String,
     pub generation: i64,
     pub attempts: i64,
     pub finished_at: String,
@@ -46,10 +48,32 @@ pub struct Job {
     pub recovery: String,
 }
 
-pub fn jobs(s: &hive_store::Store, project: &str, include_finished: bool) -> Result<Vec<Job>> {
-    let mut q = String::from(
+/// The project's jobs (every project's when `project` is empty): the open
+/// ones (queued, leased, waiting, blocked), every job with `include_finished`, or
+/// only the jobs in `status` when it is not empty - a finished status such
+/// as `failed` is read whether `include_finished` is set or not, newest
+/// first.
+pub fn jobs(
+    s: &hive_store::Store,
+    project: &str,
+    include_finished: bool,
+    status: &str,
+) -> Result<Vec<Job>> {
+    let conn = s.conn()?;
+    // A read-only `hive jobs` can be the first open after an upgrade,
+    // before a writer has added the wait_until column.
+    let wait_until = if conn
+        .prepare("SELECT * FROM jobs")?
+        .column_index("wait_until")
+        .is_ok()
+    {
+        "j.wait_until"
+    } else {
+        "''"
+    };
+    let mut q = format!(
         r#"SELECT j.id, j.project, j.kind, j.tier, j.title, j.brief, j.source, j.priority, j.status,
-		j.created_at, j.created_by, j.lease_agent, j.lease_until, j.generation, j.attempts, j.finished_at, j.result, j.branch,
+		j.created_at, j.created_by, j.lease_agent, j.lease_until, j.generation, j.attempts, j.finished_at, j.result, j.branch, {wait_until},
 		COALESCE(e.at, ''), COALESCE(e.detail, '')
 		FROM jobs j
 		LEFT JOIN events e ON e.seq = (
@@ -62,15 +86,23 @@ pub fn jobs(s: &hive_store::Store, project: &str, include_finished: bool) -> Res
         q.push_str(" AND j.project = ?");
         params.push(project.to_string());
     }
-    if !include_finished {
-        q.push_str(" AND j.status IN ('queued', 'leased', 'blocked')");
+    if !status.is_empty() {
+        q.push_str(" AND j.status = ?");
+        params.push(status.to_string());
+    } else if !include_finished {
+        q.push_str(" AND j.status IN ('queued', 'leased', 'waiting', 'blocked')");
     }
-    q.push_str(" ORDER BY j.status, j.priority DESC, j.created_at");
-    let conn = s.conn()?;
+    if matches!(status, "done" | "failed" | "cancelled") {
+        // A finished status reads newest first: the reader wants this
+        // week's failures, not the first of hundreds.
+        q.push_str(" ORDER BY j.finished_at DESC, j.created_at DESC");
+    } else {
+        q.push_str(" ORDER BY j.status, j.priority DESC, j.created_at");
+    }
     let mut stmt = conn.prepare(&q)?;
     let rows = stmt.query_map(params_from_iter(params), |r| {
-        let recover_at: String = r.get(18)?;
-        let recover_detail: String = r.get(19)?;
+        let recover_at: String = r.get(19)?;
+        let recover_detail: String = r.get(20)?;
         Ok(Job {
             id: r.get(0)?,
             project: r.get(1)?,
@@ -90,6 +122,7 @@ pub fn jobs(s: &hive_store::Store, project: &str, include_finished: bool) -> Res
             finished_at: r.get(15)?,
             result: r.get(16)?,
             branch: r.get(17)?,
+            wait_until: r.get(18)?,
             recovery: recovery_text(&recover_at, &recover_detail),
         })
     })?;
@@ -120,20 +153,46 @@ pub fn recovery_text(at: &str, detail: &str) -> String {
     }
 }
 
+/// Every status a job row can hold, in the order `hive jobs --status` names
+/// them when it refuses another.
+pub const JOB_STATUSES: [&str; 7] = [
+    "queued",
+    "leased",
+    "waiting",
+    "blocked",
+    "done",
+    "failed",
+    "cancelled",
+];
+
 pub fn run_jobs(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
     no_args(args)?;
-    let jobs = jobs(store(c)?, &c.project, bool_flag(fs, "all"))?;
+    let status = string_flag(fs, "status").trim().to_string();
+    if !status.is_empty() && !JOB_STATUSES.contains(&status.as_str()) {
+        return Err(hive_cli::errorf(
+            2,
+            &format!("hive jobs: no job status {status:?}"),
+            "",
+            &format!("pass one of {}", JOB_STATUSES.join(", ")),
+        )
+        .into());
+    }
+    let jobs = jobs(store(c)?, &c.project, bool_flag(fs, "all"), &status)?;
     if c.json {
         return json_output(c, &jobs);
     }
     if jobs.is_empty() {
-        c.println("no jobs")?;
+        if status.is_empty() {
+            c.println("no jobs")?;
+        } else {
+            c.printf(format_args!("no {status} jobs\n"))?;
+        }
     }
     for j in jobs {
-        let lease = if j.status == "leased" {
-            format!(" by {} until {}", j.lease_agent, j.lease_until)
-        } else {
-            String::new()
+        let extra = match j.status.as_str() {
+            "leased" => format!(" by {} until {}", j.lease_agent, j.lease_until),
+            "waiting" => format!(" (requeues at {})", j.wait_until),
+            _ => String::new(),
         };
         c.printf(format_args!(
             "{:<9} {:<14} {:<8} tier {}  {:<34} {}{}\n",
@@ -143,7 +202,7 @@ pub fn run_jobs(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             j.tier,
             j.id,
             trunc(&j.title, 60),
-            lease
+            extra
         ))?;
         if !j.result.is_empty() || !j.recovery.is_empty() {
             let mut detail = trunc(&j.result, 100);
@@ -462,7 +521,7 @@ mod tests {
             serde_json::json!({"outcome":"held","why":"owner must inspect"}),
         )
         .unwrap();
-        let rows = jobs(&s, "", true).unwrap();
+        let rows = jobs(&s, "", true, "").unwrap();
         let by_id: std::collections::BTreeMap<_, _> =
             rows.into_iter().map(|j| (j.id.clone(), j)).collect();
         assert_eq!(by_id["job-held"].recovery, "held: owner must inspect");
@@ -667,6 +726,103 @@ mod tests {
                 .iter()
                 .any(|c| c.agent.name == "old")
         );
+    }
+
+    #[test]
+    fn jobs_still_reads_a_store_before_its_first_wait_migration() {
+        let (_dir, s) = temporary_store();
+        exec_sql(
+            &s,
+            "ALTER TABLE jobs DROP COLUMN wait_until; \
+            INSERT INTO jobs(id,project,kind,title,status,created_at) VALUES \
+            ('job-q','proj','task','Build','queued','2026-09-06T19:00:00Z')",
+        );
+        let rows = jobs(&s, "proj", false, "").unwrap();
+        assert_eq!(rows[0].id, "job-q");
+        assert!(rows[0].wait_until.is_empty());
+    }
+
+    #[test]
+    fn waiting_job_is_open_and_filterable_with_its_wake_time() {
+        let (_dir, s) = temporary_store();
+        exec_sql(
+            &s,
+            "INSERT INTO jobs(id,project,kind,title,status,created_at,wait_until) VALUES \
+             ('job-w','proj','task','Check build','waiting','2026-09-06T19:00:00Z','2026-09-06T20:00:00Z'),\
+             ('job-q','proj','task','Build','queued','2026-09-06T19:00:00Z',''),\
+             ('job-b','proj','task','Need help','blocked','2026-09-06T19:00:00Z','')",
+        );
+        let text = invoke(Some(s.clone()), false, "proj", "jobs", &[]);
+        let line = text.out.lines().find(|l| l.contains("job-w")).unwrap();
+        assert!(line.starts_with("waiting"), "{line}");
+        assert!(
+            line.ends_with("(requeues at 2026-09-06T20:00:00Z)"),
+            "{line}"
+        );
+        let json = invoke(Some(s), true, "proj", "jobs", &["--status", "waiting"]);
+        let rows: Vec<Job> = serde_json::from_str(&json.out).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "job-w");
+        assert_eq!(rows[0].wait_until, "2026-09-06T20:00:00Z");
+        assert!(rows[0].lease_until.is_empty());
+    }
+
+    /// The lead briefs and `hive status` send the reader to `hive jobs
+    /// --status failed` (and blocked, queued): it lists that status alone,
+    /// finished or not, and refuses a status no job holds.
+    #[test]
+    fn jobs_status_lists_one_status() {
+        let (_dir, s) = temporary_store();
+        exec_sql(
+            &s,
+            "INSERT INTO jobs(id,project,kind,title,status,created_at) VALUES \
+             ('job-q','proj','task','Waits','queued','2026-09-06T19:00:00Z'),\
+             ('job-b','proj','task','Stuck on the env','blocked','2026-09-06T19:00:00Z'),\
+             ('job-f','proj','task','Broke','failed','2026-09-06T19:00:00Z'),\
+             ('job-g','proj','task','Broke later','failed','2026-09-06T18:00:00Z'),\
+             ('job-o','other','task','Broke elsewhere','failed','2026-09-06T19:00:00Z')",
+        );
+        // job-g was queued first but failed last.
+        exec_sql(
+            &s,
+            "UPDATE jobs SET finished_at = '2026-09-06T19:30:00Z' WHERE id = 'job-f'; \
+             UPDATE jobs SET finished_at = '2026-09-06T20:00:00Z' WHERE id = 'job-g'",
+        );
+        let got = invoke(
+            Some(s.clone()),
+            false,
+            "proj",
+            "jobs",
+            &["--status", "failed"],
+        );
+        // Newest failure first, by when it finished.
+        let (f, g) = (got.out.find("job-f"), got.out.find("job-g"));
+        assert!(f.is_some() && g.is_some() && g < f, "{got:?}");
+        for other in ["job-q", "job-b", "job-o"] {
+            assert!(!got.out.contains(other), "{other}: {got:?}");
+        }
+        let got = invoke(
+            Some(s.clone()),
+            false,
+            "proj",
+            "jobs",
+            &["--status", "blocked"],
+        );
+        assert!(
+            got.out.contains("job-b") && !got.out.contains("job-q"),
+            "{got:?}"
+        );
+        let got = invoke(
+            Some(s.clone()),
+            false,
+            "proj",
+            "jobs",
+            &["--status", "cancelled"],
+        );
+        assert!(got.out.contains("no cancelled jobs"), "{got:?}");
+        let got = invoke(Some(s), false, "proj", "jobs", &["--status", "stuck"]);
+        assert!(got.err.contains("no job status \"stuck\""), "{got:?}");
+        assert!(got.err.contains("failed"), "{got:?}");
     }
 
     #[test]

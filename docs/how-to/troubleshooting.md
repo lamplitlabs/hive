@@ -239,7 +239,7 @@ work stands.
   commits are kept on a branch `hive/<agent>/<job>-failed` in your checkout,
   and the job is retried ([above](#a-job-failed)).
 - **A step of the task still runs.** A task is one pull request, opened once
-  none of its jobs is queued, running or blocked. Until then a finished step
+  none of its jobs is queued, waiting, running or blocked. Until then a finished step
   reads **Opening a pull request**.
 
 ## The loop does nothing

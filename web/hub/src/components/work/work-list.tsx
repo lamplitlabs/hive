@@ -13,6 +13,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import {
+  AppWindowIcon,
   ArchiveIcon,
   ChevronRightIcon,
   FolderIcon,
@@ -92,6 +93,7 @@ function SideSession({ r, current, indent, now }: { r: ListRow<Conversation>; cu
         className={cn(sideRow, focusRing, indent ? "pr-2 pl-[2.375rem]" : "px-2.5", current && sideOn)}
         data-testid="work-side-session"
       >
+        {r.c.reusable_agent && <AppWindowIcon className="size-4 shrink-0 text-primary" aria-label="Reusable agent" />}
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {r.mark ? (
           <Mark mark={r.mark} />
@@ -281,6 +283,7 @@ export function PageSession({ r, now, sub }: { r: ListRow<Conversation>; now: nu
   return (
     <li className="min-w-0">
       <Link href={hrefs.conversations(r.c.id)} className={pageRow} data-testid="work-page-session">
+        {r.c.reusable_agent && <AppWindowIcon className="size-4 shrink-0 text-primary" aria-label="Reusable agent" />}
         <span className="grid min-w-0 flex-1 gap-0.5">
           <span className="truncate text-[15px] font-medium leading-5 text-foreground" title={title}>
             {title}

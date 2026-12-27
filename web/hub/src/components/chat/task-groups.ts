@@ -240,6 +240,7 @@ export function stepWords(jobStatus: string, running: boolean, branch?: string, 
     if (m) return { word: m.word, tone: m.tone };
   }
   switch (jobStatus) {
+    case "waiting":
     case "queued":
       return { word: "Waiting", tone: "neutral" };
     case "blocked":
@@ -320,7 +321,7 @@ export function sessionPrMood(c: Grouped, subs: Grouped[] = []): Mood | null {
 // `subs` are the conversation's sub-conversations where the caller has them.
 export function groupOf(c: Grouped, subs: Grouped[] = []): ListGroup {
   const status = c.live?.status || c.status;
-  if (prAsks(c, subs)) return "needs_review";
+  if (status === "decision" || prAsks(c, subs)) return "needs_review";
   if (status === "running" || status === "waiting") return "working";
   if (status === "archived") return "archived";
   // Its turn is over and a command it started still runs: not finished,

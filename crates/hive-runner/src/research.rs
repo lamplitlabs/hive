@@ -480,7 +480,19 @@ pub(crate) fn research_due(
     }
     let prefix = format!("{RESEARCH_SOURCE_PREFIX}{slug}:");
     let since = plus_minutes(&now, -(minutes as f64));
-    let last = must_one(&conn, "SELECT MAX(created_at) AS at FROM jobs WHERE project = ? AND kind = 'reflect' AND source LIKE ?", &[&slug, &format!("{prefix}%")]).str("at");
+    let research = must_one(
+        &conn,
+        "SELECT MAX(created_at) AS at, MAX(status IN ('queued', 'leased', 'waiting')) AS active FROM jobs WHERE project = ? AND kind = 'reflect' AND source LIKE ?",
+        &[&slug, &format!("{prefix}%")],
+    );
+    if research.int("active") != 0 {
+        return (
+            ResearchFocus::default(),
+            "research already open".into(),
+            false,
+        );
+    }
+    let last = research.str("at");
     if !last.is_empty() && last >= since {
         let ago = (crate::util::must_iso(&now) - crate::util::must_iso(&last)).num_minutes();
         return (
@@ -600,7 +612,7 @@ pub(crate) fn plan_shared_board(
     let since = plus_minutes(&now, -SHARED_BOARD_EVERY_HOURS * 60.0);
     let recent = must_one(
         &conn,
-        "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND source LIKE ? AND (status IN ('queued', 'leased', 'blocked') OR created_at >= ?)",
+        "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND source LIKE ? AND (status IN ('queued', 'leased', 'waiting', 'blocked') OR created_at >= ?)",
         &[&slug, &format!("{SHARED_BOARD_SOURCE_PREFIX}%"), &since],
     )
     .int("n");

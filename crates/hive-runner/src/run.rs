@@ -1764,7 +1764,7 @@ pub(crate) fn run_job(
         } else {
             crate::ui_evidence::prepare_dir(&home, &job.str("id"))
         };
-        let brief_text = crate::brief::write_brief(crate::brief::BriefOpts {
+        let brief = crate::brief::write_brief(crate::brief::BriefOpts {
             job: job.clone(),
             project: project.clone(),
             agent: agent.to_string(),
@@ -1791,7 +1791,7 @@ pub(crate) fn run_job(
         crate::util::exec1(
             &c,
             "INSERT OR REPLACE INTO briefs (run_id, job_id, agent, text, at) VALUES (?, ?, ?, ?, ?)",
-            &[&run_id, &job.str("id"), &agent, &brief_text, &now],
+            &[&run_id, &job.str("id"), &agent, &brief.text, &now],
         );
         if o.dry_run {
             status = "dry-run".to_string();
@@ -1804,33 +1804,23 @@ pub(crate) fn run_job(
             log.put(&summary);
             return Ok(());
         }
-        let (mut cmd, custom_worker) = match &resume {
-            // The carried conversation already holds the brief; the worker
-            // opens with what changed since and resumes its trajectory.
-            Some(r) => {
-                let (cmd, custom) = crate::exec::worker_command_as(
-                    s,
-                    &job.str("kind"),
-                    &model_class,
-                    &continuation_message(&run_id, r, &clone),
-                    &clone,
-                    &o.worker_cmd,
-                    ex.remote(),
-                    agent_spec.as_ref(),
-                );
-                (crate::exec::with_resume(cmd, &r.session.trajectory), custom)
-            }
-            None => crate::exec::worker_command_as(
-                s,
-                &job.str("kind"),
-                &model_class,
-                &brief_text,
-                &clone,
-                &o.worker_cmd,
-                ex.remote(),
-                agent_spec.as_ref(),
-            ),
+        let opening = match &resume {
+            Some(r) => brief.resume(continuation_message(&run_id, r, &clone)),
+            None => brief.text,
         };
+        let (mut cmd, custom_worker) = crate::exec::worker_command_as(
+            s,
+            &job.str("kind"),
+            &model_class,
+            &opening,
+            &clone,
+            &o.worker_cmd,
+            ex.remote(),
+            agent_spec.as_ref(),
+        );
+        if let Some(r) = &resume {
+            cmd = crate::exec::with_resume(cmd, &r.session.trajectory);
+        }
         if !custom_worker && budget_factor > 1 {
             cmd = crate::exec::with_budget_factor(cmd, budget_factor);
             log.add(format!(
@@ -1841,10 +1831,6 @@ pub(crate) fn run_job(
         // line: another agent's `pkill -f <pattern>` matched workers by the
         // words of their briefs and stopped them all (TASK-151).
         if !custom_worker {
-            let opening = match &resume {
-                Some(r) => continuation_message(&run_id, r, &clone),
-                None => brief_text.clone(),
-            };
             cmd = crate::exec::brief_off_argv(&*ex, &run_id, &opening, cmd)?;
         }
         // The owner's work job starts past its project's narrowed lanes and
@@ -1925,6 +1911,9 @@ pub(crate) fn run_job(
                 for (k, v) in &r.env {
                     env.insert(k.clone(), v.clone());
                 }
+            }
+            if !custom_worker && let Some(cursor) = brief.mention_cursor {
+                env.insert("HIVE_MENTION_CURSOR".into(), cursor.to_string());
             }
             // The run's own TMPDIR beside the clone (work/<job>.tmp); a
             // recipe that sets one itself wins, like CARGO_TARGET_DIR.
@@ -2023,7 +2012,7 @@ pub(crate) fn run_job(
         let shown = cmd
             .iter()
             .map(|x| {
-                if x == &brief_text || (resume.is_some() && x.starts_with("The runner restarted")) {
+                if x == &opening || (resume.is_some() && x.starts_with("The runner restarted")) {
                     "<brief>".to_string()
                 } else {
                     crate::util::shell_quote(x)
@@ -2092,14 +2081,39 @@ pub(crate) fn run_job(
         // The worker finished the job itself (`hive job finish`) under this
         // run's lease before the worker command ended: the job's status is
         // its verdict, whatever stopped the harness afterwards.
-        let finished_by_worker = |c: &rusqlite::Connection| {
-            let Some(cur) = try_job_row(c, &job.str("id")) else {
-                return false;
-            };
-            cur.int("generation") == job.int("generation")
-                && cur.str("lease_agent") == agent
-                && ["done", "failed", "cancelled"].contains(&cur.str("status").as_str())
-        };
+        let current_job = try_job_row(&c, &job.str("id")).unwrap_or_default();
+        let same_lease = !is_nil(&current_job)
+            && current_job.int("generation") == job.int("generation")
+            && current_job.str("lease_agent") == agent;
+        // `hive job wait` has already yielded this lease and refunded the
+        // attempt. Do not interpret a report, rescue work, check commits or
+        // retry the job, even if the harness stopped just after the wait.
+        if current_job.str("status") == "waiting" {
+            if !same_lease {
+                status = "stale".into();
+                summary = "another lease put this job on a timer".into();
+            } else {
+                status = "waiting".into();
+                summary = format!("waiting until {}", current_job.str("wait_until"));
+                let note = current_job.str("result");
+                if !note.is_empty() {
+                    summary.push_str(": ");
+                    summary.push_str(&secret_grant.redact(&note));
+                }
+                if let Ok(Some(h)) = s.held_harness_session_for_job(&job.str("id"))
+                    && h.run_id == run_id
+                {
+                    let _ = s.mark_harness_session_resumed(
+                        &h.id,
+                        "not carried on: the worker scheduled a fresh run with hive job wait",
+                    );
+                }
+            }
+            log.put(&summary);
+            return Ok(());
+        }
+        let finished_by_worker = same_lease
+            && ["done", "failed", "cancelled"].contains(&current_job.str("status").as_str());
         // A held exit that came after the finish is a stop notice on a job
         // that is already done, whichever worker gave it: the finish stands,
         // the session is settled, and the run is judged below like any
@@ -2108,9 +2122,7 @@ pub(crate) fn run_job(
         // requeued at 06:13:50Z by a restart's hold and its 161-step work
         // was lost to a fresh clone).
         let mut finished_before_hold = false;
-        if !out.timeout
-            && out.exit_code == hive_store::HARNESS_HELD_EXIT_CODE
-            && finished_by_worker(&c)
+        if !out.timeout && out.exit_code == hive_store::HARNESS_HELD_EXIT_CODE && finished_by_worker
         {
             finished_before_hold = true;
             if let Some(h) = s
@@ -2171,7 +2183,7 @@ pub(crate) fn run_job(
         // daemon posts one finding for the runs that ended together. A
         // worker that had already finished the job keeps its finish.
         if let Some(signal) = crate::signal_stop::outside_signal(out.timeout, out.exit_code)
-            && !finished_by_worker(&c)
+            && !finished_by_worker
             && !owner_cancelled.load(Ordering::SeqCst)
             && !cancel.is_cancelled()
         {
@@ -2251,12 +2263,7 @@ pub(crate) fn run_job(
             None => ex.result_text().map(|t| secret_grant.redact(&t)),
         };
         parsed = crate::brief::parse_result_text(result_raw.clone());
-        let current_job = try_job_row(&c, &job.str("id")).unwrap_or_default();
-        if !is_nil(&current_job)
-            && current_job.int("generation") == job.int("generation")
-            && current_job.str("lease_agent") == agent
-            && ["done", "failed", "cancelled"].contains(&current_job.str("status").as_str())
-        {
+        if finished_by_worker {
             worker_reported = current_job.str("status");
             let result = current_job.str("result");
             let mut stored = crate::brief::parse_result_text(Some(result.clone()));
@@ -3112,6 +3119,7 @@ pub(crate) fn run_job(
     if status != "done"
         && status != "dry-run"
         && status != "stale"
+        && status != "waiting"
         && status != "queued"
         && !ex.remote()
         && let crate::bulk::State::Missing { target, .. } =
@@ -3525,15 +3533,17 @@ pub(crate) fn run_job(
             ],
         );
     };
-    crate::executor::note_executor_run(
-        s,
-        now,
-        &ex.name(),
-        &status,
-        &summary,
-        transport_error,
-        fault,
-    );
+    if status != "waiting" {
+        crate::executor::note_executor_run(
+            s,
+            now,
+            &ex.name(),
+            &status,
+            &summary,
+            transport_error,
+            fault,
+        );
+    }
     if let Some(u) = &unfit {
         crate::recipe::mark_unfit(&c, now, &ex.name(), &u.project, &u.tool);
         crate::recipe::tools_wanted(
@@ -3566,7 +3576,9 @@ pub(crate) fn run_job(
         d.insert("cost".into(), json!(spent.cost));
         crate::util::event_at(&c, now, agent, "run.finish", &run_id, Value::Object(d));
     };
-    if status == "stale" {
+    // End only the run. The waiting job is already on the board; once no
+    // run is active it stops occupying a slot and may wake at its deadline.
+    if matches!(status.as_str(), "stale" | "waiting") {
         record_run(&status, &summary, "", commits, &verify_note);
         finish_event(&status, "");
         return Ok(run_row());
@@ -8632,6 +8644,132 @@ mod tests {
             attempts,
             "past the limit the attempt is used"
         );
+    }
+
+    #[test]
+    fn run_job_wait_yields_the_slot_and_hands_off_without_judging_the_worker() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (_, root) = new_repo(&s);
+        let job = staged_work_job(&s);
+        let job_id = job.str("id");
+        let generation = i64::from(job.int("generation"));
+        let mut gate = crate::test_helpers_heartbeat::new_lifecycle_gate("job wait");
+        // Even a commit and a success report must not be taken as a finish
+        // when the worker has already requested a fresh run at a later time.
+        let worker = format!(
+            "set -e; echo note > NOTE.md; git add NOTE.md; git commit -q -m note; {}; echo 'SUMMARY: done'",
+            gate.command
+        );
+        let run_store = s.clone();
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let handle = std::thread::spawn(move || {
+            let run = run_job(
+                &run_store,
+                job,
+                "aurora",
+                TEST_NOW,
+                RunOpts {
+                    worker_cmd: format!("sh -c {}", crate::util::shell_quote(&worker)),
+                    ..Default::default()
+                },
+            );
+            let _ = done_tx.send(());
+            run.unwrap()
+        });
+        gate.wait(&done_rx);
+        let until = crate::util::plus_minutes(TEST_NOW, 15);
+        let note = "check CI again for build 457";
+        let wait = |g| hive_board::wait_job(&s, &job_id, "aurora", &until, note, Some(g));
+        assert!(wait(generation - 1).is_err());
+        wait(generation).unwrap();
+        let later = hive_store::Store::open(hive_store::Options {
+            home: s.home.clone(),
+            now: until.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(hive_board::wake_waiting_jobs(&later).unwrap(), 0);
+        gate.release();
+        crate::test_helpers_heartbeat::wait_lifecycle_run(&done_rx);
+        let run = handle.join().unwrap();
+        assert_eq!(run.str("status"), "waiting", "run: {run:?}");
+        assert!(run.str("summary").contains(note));
+        assert!(!run.str("finished_at").is_empty());
+        assert!(run.str("branch").is_empty() && run.str("verify").is_empty());
+        assert!(!Path::new(&run.str("clone")).exists());
+        assert!(!crate::unchecked::branch_exists(
+            &root,
+            &format!("hive/aurora/{job_id}")
+        ));
+        let waiting = crate::jobs::job_row(&conn(&s), job_id.clone());
+        assert_eq!(waiting.str("status"), "waiting");
+        assert_eq!(waiting.str("result"), note);
+        assert_eq!(waiting.int("attempts"), 0);
+        assert_eq!(requeue_events(&s, &job_id), 0);
+        let worker = crate::board::agent_row(&conn(&s), "aurora".into());
+        assert_eq!(worker.int("jobs_done") + worker.int("jobs_failed"), 0);
+        assert_eq!(pick_worker(&s, TEST_NOW, "", &[]).unwrap(), "aurora");
+        assert_eq!(hive_board::wake_waiting_jobs(&later).unwrap(), 1);
+        join(&later, "rival");
+        let next = lease_one(&later, "rival", &until, &job_id, 10);
+        assert_eq!(i64::from(next.int("generation")), generation + 1);
+        let resumed = run_job(
+            &later,
+            next,
+            "rival",
+            &until,
+            RunOpts {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let brief = crate::util::must_one(
+            &conn(&later),
+            "SELECT text FROM briefs WHERE run_id = ?",
+            &[&resumed.str("id")],
+        );
+        assert!(brief.str("text").contains(note), "run: {resumed:?}");
+    }
+
+    #[test]
+    fn run_job_wait_is_fenced_by_the_current_lease_and_cancellation() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        for cancelled in [false, true] {
+            let s = new_store();
+            let run = run_worker(&s, "echo 'SUMMARY: done'", |id| {
+                // Model the board as it stands by the time this worker exits:
+                // another generation yielded, or the owner cancelled the wait.
+                let conn = conn(&s);
+                conn.execute(
+                    "UPDATE jobs SET status = 'waiting', wait_until = ?, lease_until = '', generation = generation + 1 WHERE id = ?",
+                    rusqlite::params![crate::util::plus_minutes(TEST_NOW, 15), id],
+                )
+                .unwrap();
+                if cancelled {
+                    conn.execute(
+                        "UPDATE jobs SET status = 'cancelled', wait_until = '', lease_agent = '' WHERE id = ?",
+                        [id],
+                    )
+                    .unwrap();
+                }
+            });
+            assert_eq!(run.str("status"), "stale", "run: {run:?}");
+            let job = crate::jobs::job_row(&conn(&s), run.str("job_id"));
+            assert_eq!(
+                job.str("status"),
+                if cancelled { "cancelled" } else { "waiting" }
+            );
+        }
     }
 
     #[test]

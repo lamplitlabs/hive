@@ -18,7 +18,7 @@ pub(crate) use hive_hand_core::worktree::{
 pub(crate) const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 pub(crate) const FINISHED_WORK_GRACE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 pub(crate) static SWEEP_JOB_ENTRY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})(\.[A-Za-z0-9_.-]+)?$")
+    regex::Regex::new(r"^(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,})(\.[A-Za-z0-9_.-]+)?$")
         .expect("sweep job regex")
 });
 /// The worktree a landing ran in and, with the `.tmp` suffix, the `TMPDIR`
@@ -31,10 +31,10 @@ pub(crate) static SWEEP_SCHED_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"^sched-(SCHED-[0-9]+)-([0-9]+)$").expect("sweep schedule regex")
 });
 pub(crate) static SWEEP_RUN_LOG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.log$").expect("sweep run log regex")
+    regex::Regex::new(r"^(run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,})\.log$").expect("sweep run log regex")
 });
 pub(crate) static SWEEP_BRANCH_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^hive/([^/]+)/(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})$")
+    regex::Regex::new(r"^hive/([^/]+)/(job-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,})$")
         .expect("sweep branch regex")
 });
 pub(crate) static SWEEP_KINDS: &[&str] = &[
@@ -537,6 +537,40 @@ pub(crate) fn process_alive(pid: i32) -> bool {
     pid > 0
 }
 
+/// The prefix of the folder 1Password's CLI helper (`op daemon`) keeps
+/// under the `TMPDIR` it was started with (`com.agilebits.op.<uid>`).
+const OP_HELPER_TEMP_PREFIX: &str = "com.agilebits.op.";
+
+/// True when `tmp` holds nothing but 1Password's CLI helper folder. The
+/// helper outlives the session that started it (every sweep spares it,
+/// hive-hand-core procs.rs `spared_helper`) and makes that folder again
+/// under its `TMPDIR` after it goes, so removing it frees nothing and only
+/// comes back: on 2026-12-25 the daemon.log said "swept temp" for the same
+/// four closed sessions on every pass, one of them 42 times, and each held
+/// nothing but an empty `com.agilebits.op.502`.
+fn holds_only_helper_temp(tmp: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return false;
+    };
+    let mut any = false;
+    for e in entries {
+        let Ok(e) = e else {
+            return false;
+        };
+        let helper = e
+            .file_name()
+            .to_string_lossy()
+            .starts_with(OP_HELPER_TEMP_PREFIX)
+            && e.file_type().is_ok_and(|t| t.is_dir())
+            && std::fs::read_dir(e.path()).is_ok_and(|mut d| d.next().is_none());
+        if !helper {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 pub(crate) fn round_duration(d: std::time::Duration) -> String {
     if d < Duration::from_secs(60) {
         format!("{}s", d.as_secs())
@@ -906,6 +940,7 @@ impl Sweeper {
         match job.str("status").as_str() {
             "leased" => return "job leased".into(),
             "queued" => return "job queued".into(),
+            "waiting" => return "job waiting".into(),
             _ => {}
         }
         String::new()
@@ -2839,6 +2874,18 @@ impl Sweeper {
                 );
                 continue;
             }
+            if holds_only_helper_temp(&tmp) {
+                self.held(
+                    "temp".into(),
+                    path,
+                    String::new(),
+                    format!(
+                        "session {id} {status} {} ago; only 1Password's CLI helper folder is left in it, which its op daemon makes again",
+                        round_duration(ago)
+                    ),
+                );
+                continue;
+            }
             self.remove(
                 "temp".into(),
                 path,
@@ -3233,7 +3280,7 @@ impl Sweeper {
         };
         let job = crate::util::must_one(
             &conn,
-            "SELECT id, status FROM jobs WHERE branch = ? AND status IN ('done', 'queued', 'leased') ORDER BY created_at DESC LIMIT 1",
+            "SELECT id, status FROM jobs WHERE branch = ? AND status IN ('done', 'queued', 'leased', 'waiting') ORDER BY created_at DESC LIMIT 1",
             &[&branch],
         );
         if !job.0.is_empty() {
@@ -4555,6 +4602,34 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn sweep_names_hold_job_ids_with_a_longer_suffix() {
+        // Today's ids carry 6 hex characters (util::new_id); a longer suffix
+        // must still be recognised, or the sweep would treat live clones,
+        // branches and logs as strangers.
+        let first = |re: &regex::Regex, name: &str| re.captures(name).map(|c| c[1].to_string());
+        for suffix in ["a1b2c3", "a1b2c3d4", "a1b2c3d4e5f60718"] {
+            let job = format!("job-20261218T030448Z-{suffix}");
+            assert_eq!(first(&SWEEP_JOB_ENTRY_RE, &job), Some(job.clone()));
+            let temp = format!("{job}.tmp");
+            assert_eq!(first(&SWEEP_JOB_ENTRY_RE, &temp), Some(job.clone()));
+            let branch = format!("hive/ember/{job}");
+            let c = SWEEP_BRANCH_RE.captures(&branch).expect("job branch");
+            assert_eq!((&c[1], &c[2]), ("ember", job.as_str()));
+            let run = format!("run-20261218T030448Z-{suffix}");
+            let log = format!("{run}.log");
+            assert_eq!(first(&SWEEP_RUN_LOG_RE, &log), Some(run));
+        }
+        for short in ["job-20261218T030448Z-a1b2c", "job-20261218T030448Z-A1B2C3"] {
+            assert!(!SWEEP_JOB_ENTRY_RE.is_match(short), "{short}");
+            assert!(
+                !SWEEP_BRANCH_RE.is_match(&format!("hive/ember/{short}")),
+                "{short}"
+            );
+        }
+        assert!(!SWEEP_RUN_LOG_RE.is_match("run-20261218T030448Z-a1b2c.log"));
+    }
+
+    #[test]
     fn manual_sweep_rejects_a_second_writer_in_the_same_home() {
         let _serial = crate::test_helpers::serial();
         let _env = hive_testutil::env_lock();
@@ -4582,7 +4657,9 @@ mod tests {
         // passed as the current job, so it must stay.
         let current = sweep_job(&s, "leased", "");
         sweep_run(&s, &current, "running");
-        for job in [&finished, &lost, &current] {
+        let waiting = sweep_job(&s, "waiting", "");
+        sweep_run(&s, &waiting, "waiting");
+        for job in [&finished, &lost, &current, &waiting] {
             mkdir_file(work.join(job).join("src/main.rs"), "fn main() {}\n");
             mkdir_file(work.join(format!("{job}.key")), "key");
         }
@@ -4599,11 +4676,13 @@ mod tests {
                 );
             }
         }
-        for p in [current.clone(), format!("{current}.key")] {
-            assert!(
-                crate::util::file_exists(&work.join(p).display().to_string()),
-                "current job's clone must be held"
-            );
+        for job in [&current, &waiting] {
+            for p in [job.to_string(), format!("{job}.key")] {
+                assert!(
+                    crate::util::file_exists(&work.join(p).display().to_string()),
+                    "{job}'s clone must be held"
+                );
+            }
         }
         assert!(crate::util::file_exists(
             &work.join("mine.txt").display().to_string()
@@ -7410,6 +7489,66 @@ mod tests {
         assert_eq!(swept_paths(&rep.removed, "temp"), vec![tmp(&recent)]);
         assert!(idle.join("tmp").is_dir());
         assert!(running.join("tmp").is_dir());
+    }
+
+    #[test]
+    fn sweep_leaves_a_closed_sessions_temp_that_holds_only_the_op_helper_folder() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let chat = Path::new(&s.home).join("work").join("chat");
+        let seed = |id: &str| -> PathBuf {
+            let dir = chat.join(id);
+            std::fs::create_dir_all(dir.join("tmp")).unwrap();
+            s.chat_create(&hive_store::Conversation {
+                id: id.into(),
+                title: id.into(),
+                status: "closed".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE conversations SET updated_at = ?1, last_at = ?1 WHERE id = ?2",
+                    params!["2026-09-04T10:00:00Z", id],
+                )
+                .unwrap();
+            dir.join("tmp")
+        };
+        // Only the helper's empty folder: the op daemon makes it again, so
+        // the sweep leaves it and says why under --held.
+        let helper = seed("chat-op-only");
+        std::fs::create_dir_all(helper.join("com.agilebits.op.502")).unwrap();
+        // The helper's folder beside a build: the build goes, folder and all.
+        let build = seed("chat-op-and-build");
+        std::fs::create_dir_all(build.join("com.agilebits.op.502")).unwrap();
+        mkdir_file(build.join("build").join("obj.o"), "object");
+        // A helper folder with something in it is not the empty one op remakes.
+        let full = seed("chat-op-full");
+        mkdir_file(full.join("com.agilebits.op.502").join("cache"), "x");
+        // An empty temp folder is still swept.
+        let empty = seed("chat-empty");
+
+        let out =
+            crate::test_helpers_provider::invoke_ok(&s, "sweep", "", &["--dry-run", "--held"]);
+        assert!(
+            out.lines().any(|l| l.starts_with("held temp ")
+                && l.contains(&helper.display().to_string())
+                && l.contains("only 1Password's CLI helper folder is left in it")),
+            "{out}"
+        );
+
+        let rep = sweep(&s, Vec::new(), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        let mut gone = swept_paths(&rep.removed, "temp");
+        gone.sort();
+        let mut want: Vec<String> = [&build, &empty, &full]
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        want.sort();
+        assert_eq!(gone, want);
+        assert!(helper.join("com.agilebits.op.502").is_dir());
     }
 
     #[test]

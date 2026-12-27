@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isCommand, readBlock } from "@/lib/copy";
 import { diagramLabel, isDiagram } from "@/lib/diagram";
@@ -44,12 +44,31 @@ const headings = Object.fromEntries(
   ]),
 );
 
-// A link: console pages open in the same tab; absolute links, and files the
-// hub serves under /api/ (a job's before/after report), open in a new one.
-function Anchor({ href, children }: { href?: string; children?: React.ReactNode }) {
-  const away = /^https?:\/\//.test(href || "") || /^\/api\//.test(href || "");
+// Only a transcript knows which files belong to it. A file: link must
+// become a hub URL (also for Copy Link and modified clicks), never a local
+// browser navigation. Unavailable or filtered links read as plain text.
+type FileLink = { href: string; open?: () => void; download?: string };
+export const MarkdownFiles = createContext<((url: string) => FileLink | undefined) | null>(null);
+
+function Anchor({ href = "", children }: { href?: string; children?: React.ReactNode }) {
+  const resolve = useContext(MarkdownFiles);
+  const local = /^file:/i.test(href);
+  const file = local ? resolve?.(href) : undefined;
+  const url = local ? file?.href : href;
+  if (!url) return <NoCopy.Provider value>{children}</NoCopy.Provider>;
+  const away = /^https?:\/\//.test(url) || /^\/api\//.test(url);
   return (
-    <a href={href} target={away ? "_blank" : undefined} rel={away ? "noreferrer noopener" : undefined}>
+    <a
+      href={url}
+      download={file?.download}
+      target={away && !file?.download ? "_blank" : undefined}
+      rel={away ? "noreferrer noopener" : undefined}
+      onClick={file?.open ? (e) => {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        file.open?.();
+      } : undefined}
+    >
       <NoCopy.Provider value>{children}</NoCopy.Provider>
     </a>
   );
@@ -101,10 +120,23 @@ const COMPONENTS = { a: Anchor, ...headings, code: InlineCode, pre: CodeBlock };
 // than the card's own title (TASK-176: 20 and 18 px headings under a 16 px
 // card title).
 export function Markdown({ source, className, label, compact }: { source: string; className?: string; label?: string; compact?: boolean }) {
+  const resolve = useContext(MarkdownFiles);
   if (!source?.trim()) return <p className={cn("text-sm text-muted-foreground", className)}>No text yet.</p>;
   return (
     <div className={cn("prose-hive", compact && "prose-compact", className)} {...(label ? { tabIndex: 0, role: "group", "aria-label": label } : {})}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={COMPONENTS}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        components={COMPONENTS}
+        urlTransform={(url, key, node) => {
+          // Anchor above handles the click. Images need the bytes directly.
+          if (resolve && /^file:/i.test(url)) {
+            if (node.tagName === "a" && key === "href") return url;
+            if (node.tagName === "img" && key === "src") return resolve(url)?.href;
+          }
+          return defaultUrlTransform(url) || undefined;
+        }}
+      >
         {source}
       </ReactMarkdown>
     </div>

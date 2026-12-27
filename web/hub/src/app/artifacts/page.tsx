@@ -100,7 +100,7 @@ function Workspace() {
       <section aria-label="Open artifact" className={cn("min-w-0 rounded-2xl border bg-card p-4 shadow-card lg:p-6", !id && "max-md:hidden")}>
         <Button size="sm" variant="ghost" className="-ml-2 mb-3 md:hidden" onClick={leave}><ArrowLeftIcon /> All artifacts</Button>
         {key && seriesPath(key) ? <SeriesDetail id={key} key={key} /> : currentReport ? <ReportDetail report={currentReport} /> : missingReport ? <p>{lookup.error || (lookup.loading ? "Loading report…" : "Report not found.")}</p>
-          : key ? <Detail key={key} id={key} refresh={library.reload} leave={leave} />
+          : key ? <Detail key={key} id={key} revision={library.data?.artifacts.find(item => item.id === key)?.revision} refresh={library.reload} leave={leave} />
           : loading ? <SkeletonPage rows={3} />
           : <div className="py-8 text-center"><h2 className="font-medium">{q ? "Try another search" : "Keep work here between sessions"}</h2><p className="mt-1 text-sm text-muted-foreground">Create a job tracker, checklist or app, or ask a Work agent to make one.</p></div>}
       </section>

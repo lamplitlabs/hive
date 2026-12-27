@@ -323,7 +323,7 @@ impl Handler {
             );
             return;
         };
-        crate::chat::serve_artifact_file(w, r, name, &path);
+        crate::chat::serve_artifact_file(w, r, name, &path, false);
     }
 }
 

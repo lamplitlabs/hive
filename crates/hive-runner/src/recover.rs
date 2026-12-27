@@ -533,6 +533,7 @@ pub(crate) fn recovery_carrier(q: &Querier, job: Row, root: String) -> Result<St
             created_by: job.str("created_by"),
             lease_agent: job.str("lease_agent"),
             lease_until: job.str("lease_until"),
+            wait_until: job.str("wait_until"),
             generation: job.int("generation") as i64,
             attempts: job.int("attempts") as i64,
             finished_at: job.str("finished_at"),

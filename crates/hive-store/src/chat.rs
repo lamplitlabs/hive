@@ -6,7 +6,9 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const CHAT_STATUSES: &[&str] = &["idle", "running", "waiting", "ended", "closed", "archived"];
+pub const CHAT_STATUSES: &[&str] = &[
+    "idle", "running", "waiting", "decision", "ended", "closed", "archived",
+];
 pub const CHAT_ROLES: &[&str] = &[
     "user",
     "assistant",
@@ -66,6 +68,10 @@ pub struct Conversation {
     /// Empty for a session in no project and for every `code` one.
     #[serde(default)]
     pub work_project: String,
+    /// The owner's original job, independent of the transcript and title.
+    /// Only the flag belongs in conversation summaries, never the job text.
+    #[serde(skip)]
+    pub reusable_job: String,
     /// The task that is this session's work (`TASK-012`), kept by the store
     /// itself ([`Store::session_task_sync`]): the Tasks page lists it and it
     /// follows the session. Empty for a session that has none - one in no
@@ -102,6 +108,10 @@ impl Conversation {
     pub fn is_work(&self) -> bool {
         self.mode == "work"
     }
+
+    pub fn is_reusable_agent(&self) -> bool {
+        !self.reusable_job.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -114,7 +124,7 @@ pub struct ConversationMessage {
     pub extra: Value,
 }
 
-const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown, mode, folder, work_project, task_id";
+const CHAT_COLS: &str = "id, title, project, cwd, branch, status, session_id, provider, model, auto_approve, created_by, created_at, updated_at, last_at, turns, cost, note, reasoning, parent, title_owner, lockdown, mode, folder, work_project, task_id, reusable_job";
 const MESSAGE_COLS: &str = "conversation_id, n, at, role, content, extra";
 /// When a conversation last moved: its newest message, else its last change.
 const CHAT_MOVED: &str = "COALESCE(NULLIF(last_at, ''), updated_at)";
@@ -158,6 +168,7 @@ fn scan_chat(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         folder: r.get(22)?,
         work_project: r.get(23)?,
         task_id: r.get(24)?,
+        reusable_job: r.get(25)?,
     })
 }
 
@@ -174,8 +185,8 @@ fn scan_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationMessage> 
 }
 
 impl Store {
-    /// Rebuilds a `conversations` table from before the `closed` status,
-    /// whose CHECK would refuse it. `conversation_messages` references the
+    /// Rebuilds a `conversations` table whose CHECK would refuse the
+    /// newest status. `conversation_messages` references the
     /// table, so it cannot be moved aside by name like `WIDENED_CHECKS`
     /// does (the rename would follow into the children's constraint): the
     /// current shape is built beside it, the rows copied over by column
@@ -185,7 +196,7 @@ impl Store {
         use crate::store::{table_columns, table_present, table_sql_has};
         let conn = self.conn()?;
         if !table_present(&conn, "conversations")?
-            || table_sql_has(&conn, "conversations", "'closed'")?
+            || table_sql_has(&conn, "conversations", crate::chat_ddl::CHAT_STATUS_MARKER)?
         {
             return Ok(());
         }
@@ -254,6 +265,14 @@ impl Store {
             )));
         }
         let mode = chat_mode(&c.mode)?;
+        if c.is_reusable_agent() && (mode != "work" || !c.parent.is_empty()) {
+            return Err(input_err(
+                "only a top-level Work session can be a reusable agent",
+            ));
+        }
+        if c.is_reusable_agent() && c.reusable_job.trim().is_empty() {
+            return Err(input_err("a reusable agent needs a job"));
+        }
         if mode != "work" && !c.folder.is_empty() {
             return Err(input_err(
                 "only a work session has a folder; a code session works in its project's worktree"
@@ -285,7 +304,7 @@ impl Store {
         tx.execute(
             // A session starts with no task: the store files one at its
             // first message (`session_task_sync`), whatever the caller named.
-            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')"),
+            &format!("INSERT INTO conversations ({CHAT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)"),
             params![
                 c.id,
                 c.title,
@@ -310,7 +329,8 @@ impl Store {
                 c.lockdown as i64,
                 mode,
                 c.folder,
-                c.work_project
+                c.work_project,
+                c.reusable_job.trim()
             ],
         )?;
         tx.commit()?;
@@ -1262,6 +1282,35 @@ mod tests {
     }
 
     #[test]
+    fn reusable_agent_job_survives_reopen_and_is_only_for_top_level_work() -> Result<()> {
+        let (s, home) = new_store();
+        let job = "Organize my notes by topic";
+        let mut row = Conversation {
+            reusable_job: job.into(),
+            ..chat("agent")
+        };
+        assert!(s.chat_create(&row).is_err());
+        row.mode = "work".into();
+        row.parent = "parent".into();
+        assert!(s.chat_create(&row).is_err());
+        row.parent.clear();
+        s.chat_create(&row)?;
+        s.chat_set_title(&row.id, "Notebook")?;
+        s.chat_add_message(&row.id, "user", "Review the changes", &Value::Null)?;
+        s.close()?;
+        let s = Store::open(Options {
+            home: home.path().display().to_string(),
+            ..Options::default()
+        })?;
+        let got = s.chat_get(&row.id)?.unwrap();
+        assert!(got.is_reusable_agent());
+        assert_eq!(got.reusable_job, job);
+        assert_eq!(s.chat_list_work(10)?[0].reusable_job, job);
+        assert!(!serde_json::to_string(&got)?.contains(job));
+        Ok(())
+    }
+
+    #[test]
     fn work_automations_are_idempotent_and_scoped_to_top_level_work() -> Result<()> {
         let (s, _dir) = new_store();
         s.chat_create(&work_chat("a"))?;
@@ -1362,6 +1411,64 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn decision_widens_the_closed_era_check_and_keeps_sessions_and_children() -> Result<()> {
+        let (s, home) = new_store();
+        // Recreate the v8 schema, including the indexes and archive trigger.
+        {
+            let conn = s.conn()?;
+            conn.execute("DROP TABLE conversations", [])?;
+            for stmt in crate::chat_ddl::CHAT_DDL {
+                conn.execute(&stmt.replace("'decision',", ""), [])?;
+            }
+            assert!(crate::store::table_sql_has(
+                &conn,
+                "conversations",
+                "'closed'"
+            )?);
+            assert!(!crate::store::table_sql_has(
+                &conn,
+                "conversations",
+                "'decision'"
+            )?);
+        }
+        assert!(!s.additive_complete(), "the CHECK alone needs widening");
+        s.conn()?.execute(
+            "UPDATE meta SET value = '8' WHERE key = 'records_version'",
+            [],
+        )?;
+        s.chat_create(&chat("done"))?;
+        s.chat_set_status("done", "closed", "finished")?;
+        s.chat_create(&work_chat("scheduled"))?;
+        s.chat_create(&chat("open"))?;
+        s.chat_add_message("open", "user", "Which option?", &Value::Null)?;
+        s.chat_add_message("open", "assistant", "Pick A.", &Value::Null)?;
+        let automation = s.work_automation_create("scheduled", "title", "prompt", "{}", 10)?;
+        let before = s.chat_list(false, 10)?;
+        let messages = s.chat_messages("open", 0)?;
+        s.close()?;
+
+        let s = Store::open(Options {
+            home: home.path().display().to_string(),
+            ..Options::default()
+        })?;
+        assert!(s.additive_complete());
+        assert_eq!(s.chat_list(false, 10)?, before);
+        assert_eq!(s.chat_messages("open", 0)?, messages);
+        s.chat_set_status("open", "decision", "Ready to decide")?;
+        let recent = s.chat_list_recent("9999", 10)?;
+        assert_eq!(recent.len(), 2);
+        assert!(
+            recent
+                .iter()
+                .any(|c| c.id == "open" && c.status == "decision")
+        );
+        assert_eq!(s.work_automations_due(10)?, [automation]);
+        s.chat_set_status("scheduled", "archived", "")?;
+        assert!(s.work_automations("scheduled")?.is_empty());
+        Ok(())
+    }
+
     /// A store from before the `closed` status (and the `reasoning`
     /// column) is rebuilt on open: the conversations and their messages
     /// survive, `closed` is accepted, and it is not rebuilt again.
@@ -1387,15 +1494,16 @@ mod tests {
             .expect("message");
         // Give the table the shape a store made before `closed` has: no
         // `closed` in the CHECK, no `reasoning`, `parent`, `title_owner`,
-        // `lockdown`, `mode`, `folder`, `work_project` or `task_id` column.
+        // `lockdown`, `mode`, `folder`, `work_project`, `reusable_job` or `task_id` column.
         let narrow = crate::chat_ddl::CHAT_DDL[0]
+            .replace("'decision',", "")
             .replace("'closed',", "")
             .replace(
                 "  reasoning TEXT NOT NULL DEFAULT '',  -- effort the agent runs with; '' = the provider's default\n",
                 "",
             )
             .replace(
-                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree\n  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files\n  folder TEXT NOT NULL DEFAULT '',     -- work: the folder the owner picked; '' = a folder of the session's own\n  work_project TEXT NOT NULL DEFAULT '', -- work: the Work project (work_projects.id) the session belongs to; '' = none\n  task_id TEXT NOT NULL DEFAULT ''     -- the task that is this session's work (tasks.origin = session:<id>); '' = none\n",
+                "  note TEXT NOT NULL DEFAULT '',       -- why it ended or waits, one line\n  parent TEXT NOT NULL DEFAULT '',     -- the conversation this one is a sub-conversation of; '' = top level\n  title_owner INTEGER NOT NULL DEFAULT 0, -- 1 once the owner named it by hand; the agent then leaves the title\n  lockdown INTEGER NOT NULL DEFAULT 0, -- 1 = sandbox: the agent works offline, confined to its worktree\n  mode TEXT NOT NULL DEFAULT 'code',   -- code = a project's code on a branch; work = desk work on the owner's files\n  folder TEXT NOT NULL DEFAULT '',     -- work: the folder the owner picked; '' = a folder of the session's own\n  work_project TEXT NOT NULL DEFAULT '', -- work: the Work project (work_projects.id) the session belongs to; '' = none\n  reusable_job TEXT NOT NULL DEFAULT '', -- original job of a reusable Work agent; '' = ordinary session\n  task_id TEXT NOT NULL DEFAULT ''     -- the task that is this session's work (tasks.origin = session:<id>); '' = none\n",
                 "  note TEXT NOT NULL DEFAULT ''\n",
             )
             .replacen(
@@ -1464,6 +1572,7 @@ mod tests {
         assert_eq!(got.title, "fix the login");
         assert_eq!(got.reasoning, "");
         assert!(!got.lockdown);
+        assert!(!got.is_reusable_agent());
         assert_eq!(
             (got.mode.as_str(), got.folder.as_str()),
             ("code", ""),

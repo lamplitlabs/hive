@@ -423,6 +423,10 @@ fn session_state(
     let (state, line) = match row.status.as_str() {
         "running" => ("Working", "The agent is working on it now.".to_string()),
         "waiting" => ("Waiting for you", "The agent waits for your answer.".to_string()),
+        "decision" => (
+            "Ready to decide",
+            "Choose what to implement or mark the session done.".to_string(),
+        ),
         "idle" if row.note == hive_harness::conversation::RESTART_NOTE => (
             "Stopped",
             "Hive stopped its turn to restart and nothing carried it on; send it \u{201c}continue\u{201d}."

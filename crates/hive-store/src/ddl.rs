@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_by TEXT NOT NULL DEFAULT '',
     lease_agent TEXT NOT NULL DEFAULT '',
     lease_until TEXT NOT NULL DEFAULT '',
+    wait_until TEXT NOT NULL DEFAULT '',
     generation INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     finished_at TEXT NOT NULL DEFAULT '',
@@ -181,6 +182,11 @@ pub const EVENTS_NO_DELETE_SQL: &str = "CREATE TRIGGER events_no_delete BEFORE D
 /// `ensure_records` adds each one that is missing, so an older store gains
 /// them on first open.
 pub const JOB_COLUMNS: &[crate::Column] = &[
+    crate::Column {
+        table: "jobs",
+        name: "wait_until",
+        ddl: "TEXT NOT NULL DEFAULT ''",
+    },
     crate::Column {
         table: "jobs",
         name: "agent",

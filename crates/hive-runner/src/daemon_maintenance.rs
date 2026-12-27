@@ -232,6 +232,19 @@ pub(crate) fn tend_unfit_reprobes(
     let marks = crate::recipe::unfit_marks(&conn);
     let mut lines = Vec::new();
     for (executor, projects) in marks {
+        // A machine removed since (a rented hand returned, a device revoked)
+        // is never probed again: each failed probe would move the mark's
+        // time on, so the mark never expired and the daemon said
+        // "No executor" about it every few hours, forever. Its marks go.
+        if crate::util::is_nil(&crate::executor::executor_row(s, &executor)) {
+            if crate::recipe::drop_unfit_executor(&conn, &executor) {
+                lines.push(format!(
+                    "unfit marks on {executor} dropped: the machine was removed ({})",
+                    projects.keys().cloned().collect::<Vec<_>>().join(", ")
+                ));
+            }
+            continue;
+        }
         for (project, mark) in projects {
             if !unfit_reprobe_due(&mark, &now, base) {
                 continue;
@@ -1440,6 +1453,62 @@ mod tests {
                 .map(String::as_str),
             Some("0")
         );
+    }
+
+    #[test]
+    fn daemon_reprobe_drops_marks_of_a_removed_machine_once() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        set_unfit_reprobe_minutes(&s, "60");
+        let (proj, _) = new_bare_repo(&s);
+        let slug = proj.str("slug");
+        crate::jobs::add_job(
+            &s,
+            slug.clone(),
+            "task".into(),
+            "Held job".into(),
+            "wait for daemon reprobe".into(),
+            0,
+            0,
+            "test".into(),
+            hive_store::HUMAN_AGENT.into(),
+            false,
+        )
+        .unwrap();
+        let conn = s.conn().unwrap();
+        crate::recipe::mark_unfit(&conn, TEST_NOW, "hands-gone", &slug, "cargo");
+        crate::recipe::mark_unfit(
+            &conn,
+            TEST_NOW,
+            crate::executor::LOCAL_EXECUTOR,
+            &slug,
+            "setup:Gemfile.lock",
+        );
+        // Not due yet: the local mark is left alone, the removed machine's
+        // marks go all the same.
+        let lines = tend_unfit_reprobes(&s, TEST_NOW.to_string(), "daemon".into());
+        assert_eq!(
+            lines,
+            vec![format!(
+                "unfit marks on hands-gone dropped: the machine was removed ({slug})"
+            )]
+        );
+        let marks = crate::recipe::unfit_marks(&conn);
+        assert!(!marks.contains_key("hands-gone"), "{marks:?}");
+        assert!(
+            marks.contains_key(crate::executor::LOCAL_EXECUTOR),
+            "{marks:?}"
+        );
+        // Said once: the next pass, due or not, says nothing of it.
+        let later = crate::util::plus_minutes(TEST_NOW, 600.0);
+        s.set_setting(
+            hive_store::HUMAN_AGENT,
+            "daemon.min_free_mb",
+            &i32::MAX.to_string(),
+        )
+        .unwrap();
+        let again = tend_unfit_reprobes(&s, later, "daemon".into());
+        assert!(again.iter().all(|l| !l.contains("hands-gone")), "{again:?}");
     }
 
     #[test]

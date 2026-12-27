@@ -10,34 +10,34 @@
     "ready": false
   },
   "model": {
-    "id": "nemotron-3.5-asr-streaming-0.6b",
-    "title": "Nemotron 3.5 ASR streaming 0.6B (multilingual)",
-    "languages": "25+ languages, picks the language itself or takes voice.language",
-    "size": 2599375762,
+    "id": "nemotron-3.5-asr-streaming-0.6b-int8",
+    "title": "Nemotron 3.5 · Compact multilingual",
+    "languages": "25+ languages, automatic detection or voice.language",
+    "size": 682506159,
     "have": 0,
     "ready": false,
     "files": [
       {
         "name": "config.json",
-        "size": 2995,
+        "size": 2970,
         "have": 0,
         "ready": false
       },
       {
         "name": "decoder_joint.onnx",
-        "size": 97653235,
+        "size": 24483962,
         "have": 0,
         "ready": false
       },
       {
         "name": "encoder.onnx",
-        "size": 4161952,
+        "size": 42963073,
         "have": 0,
         "ready": false
       },
       {
         "name": "encoder.onnx.data",
-        "size": 2495361024,
+        "size": 614649600,
         "have": 0,
         "ready": false
       },
@@ -51,6 +51,46 @@
   },
   "language": "auto",
   "models": [
+    {
+      "id": "nemotron-3.5-asr-streaming-0.6b-int8",
+      "title": "Nemotron 3.5 · Compact multilingual",
+      "languages": "25+ languages, automatic detection or voice.language",
+      "size": 682506159,
+      "have": 0,
+      "ready": false,
+      "files": [
+        {
+          "name": "config.json",
+          "size": 2970,
+          "have": 0,
+          "ready": false
+        },
+        {
+          "name": "decoder_joint.onnx",
+          "size": 24483962,
+          "have": 0,
+          "ready": false
+        },
+        {
+          "name": "encoder.onnx",
+          "size": 42963073,
+          "have": 0,
+          "ready": false
+        },
+        {
+          "name": "encoder.onnx.data",
+          "size": 614649600,
+          "have": 0,
+          "ready": false
+        },
+        {
+          "name": "tokenizer.model",
+          "size": 406554,
+          "have": 0,
+          "ready": false
+        }
+      ]
+    },
     {
       "id": "nemotron-3.5-asr-streaming-0.6b",
       "title": "Nemotron 3.5 ASR streaming 0.6B (multilingual)",

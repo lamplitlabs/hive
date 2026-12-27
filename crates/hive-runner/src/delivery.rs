@@ -79,7 +79,7 @@ mod experiments;
 mod landed;
 mod merge_check;
 pub(crate) mod old_copy;
-mod runner_shortage;
+pub(crate) mod runner_shortage;
 mod stale;
 
 pub(crate) use landed::lands_nothing_on_upstream;
@@ -128,6 +128,7 @@ pub(crate) fn tend_project(s: &hive_store::Store, p: &Row, now: &str) -> Vec<Str
     lines.extend(backfill_merge_evidence(s, p, now));
     lines.extend(stale::sweep(s, p, now));
     lines.extend(deliver(s, p, now));
+    lines.extend(answer_missing_branches(s, p, now));
     lines.extend(crate::forge::tend_diverged_answers(s, p, ACTOR, now));
     if let Some(line) = crate::forge::sync_default_from_upstream(s, p, ACTOR, now, false) {
         lines.push(line);
@@ -225,8 +226,10 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
         // its status says: nine of a day's task holds were a branch "not
         // something we can merge" that existed an hour later.
         if jobs.iter().any(|j| {
-            matches!(j.str("status").as_str(), "queued" | "leased" | "blocked")
-                || j.int("running") != 0
+            matches!(
+                j.str("status").as_str(),
+                "queued" | "leased" | "waiting" | "blocked"
+            ) || j.int("running") != 0
         }) {
             continue;
         }
@@ -723,7 +726,12 @@ fn held_already(
     Ok(
         last_event_at(q, slug, field, value, true)?.is_some_and(|(action, d, at)| {
             action == "land.pr-held"
-            && field_of(&d, "work") == key
+            && (field_of(&d, "work") == key
+                // A branch that cannot be replayed onto a rewritten main
+                // (`replay_rewritten_job`) fails the same way whatever the
+                // stack's top: its hold stands for the same commits under
+                // any top, not only the one it was keyed on.
+                || (d.get("rewritten").is_some() && same_work(&field_of(&d, "work"), key)))
             // A hold for a newer job carrying the same commits is read
             // again each pass (`repeated_by`): it stands while that job's
             // pull request is open or merged, not until the work changes.
@@ -1757,7 +1765,17 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
             // forgets the branch, instead of being retried every pass.
             let note = format!("branch {branch} is not in {root}");
             hold(s, now, &slug, json!({"job": id, "work": branch}), &note);
-            let said = crate::land::forget_missing_branch(s, job, ACTOR, now);
+            let mut said = crate::land::forget_missing_branch(s, job, ACTOR, now);
+            // A job the runner did not queue again would sit held with only
+            // the log saying so: the owner is asked, once, what becomes of it.
+            let asked = ask_missing_branch(s, &slug, job, &branch, now);
+            if !asked.is_empty() {
+                said = if said.is_empty() {
+                    asked
+                } else {
+                    format!("{said}; {asked}")
+                };
+            }
             lines.push(format!("job pr {slug} {id}: {note}; {said}"));
             continue;
         }
@@ -1784,7 +1802,13 @@ fn deliver(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
                 Ok(None) => {}
                 Ok(Some((_, note))) => replayed = Some(note),
                 Err(note) => {
-                    hold(s, now, &slug, json!({"job": id, "work": key}), &note);
+                    hold(
+                        s,
+                        now,
+                        &slug,
+                        json!({"job": id, "work": key, "rewritten": true}),
+                        &note,
+                    );
                     lines.push(format!("job pr {slug} {id}: held: {note}"));
                     continue;
                 }
@@ -3299,7 +3323,7 @@ fn fix_open(q: &(impl crate::util::Querier + ?Sized), slug: &str, fix: &str) -> 
         return false;
     };
     match job.str("status").as_str() {
-        "queued" | "leased" | "blocked" => true,
+        "queued" | "leased" | "waiting" | "blocked" => true,
         _ if job.int("running") != 0 => true,
         "done" if job.str("branch").is_empty() => false,
         "done" => crate::util::query_rows(
@@ -3785,6 +3809,189 @@ fn owner_asked_join(q: &(impl crate::util::Querier + ?Sized), slug: &str, task: 
 
 /// The words that mark the daemon's question after a task's joins.
 const JOIN_QUESTION: &str = "conflict with each other again after their joins";
+
+/// The `coalesce_kind` of the owner question about a job whose branch is
+/// missing from the checkout.
+const MISSING_BRANCH_ASK: &str = "missing-branch";
+/// The answers of that question.
+const MISSING_FORGET: &str = "Forget the job";
+const MISSING_RETRY: &str = "Retry it as a new job";
+/// The event that says the owner's pick on that question was acted on;
+/// its subject is the question's post id.
+const MISSING_ANSWERED: &str = "land.missing-answered";
+
+/// Asks the owner, once, what becomes of finished job `job` whose branch
+/// `branch` is not in the checkout: forget it (recommended) or do its work
+/// again as a new job. Before, the hold and the finding were all that said
+/// so, and the job stayed undelivered with no answer to tap. A job the
+/// runner queued again itself (its run was lost before the copy) is not
+/// asked about. Returns what happened, empty when nothing was asked.
+fn ask_missing_branch(
+    s: &hive_store::Store,
+    slug: &str,
+    job: &Row,
+    branch: &str,
+    now: &str,
+) -> String {
+    let id = job.str("id");
+    let Ok(conn) = s.conn() else {
+        return String::new();
+    };
+    let current = crate::util::must_one(&conn, "SELECT status FROM jobs WHERE id = ?", &[&id]);
+    if current.0.is_empty()
+        || matches!(
+            current.str("status").as_str(),
+            "queued" | "leased" | "waiting"
+        )
+    {
+        return String::new();
+    }
+    let asked = crate::util::query_one(
+        &conn,
+        "SELECT p.id FROM posts p WHERE p.project = ? AND p.kind = 'question' AND json_valid(p.extra) \
+         AND json_extract(p.extra, '$.job') = ? AND json_extract(p.extra, '$.coalesce_kind') = ? LIMIT 1",
+        &[&slug, &id, &MISSING_BRANCH_ASK],
+    );
+    drop(conn);
+    match asked {
+        Ok(None) => {}
+        // Asked already, or the store cannot say: never asked twice.
+        _ => return String::new(),
+    }
+    let title = job.str("title");
+    let body = format!(
+        "Job {id} ({title}) is finished, but its branch `{branch}` is not in the project's checkout, so nothing of it can be delivered. Without an answer it stays as it is: finished, with nothing delivered.\n\n\
+Option: {MISSING_FORGET} - nothing is delivered; the job stays finished with no branch and nobody is asked again\n\
+Option: {MISSING_RETRY} - a new job does the same work from its brief, and its branch is delivered as usual\n\
+Recommended: {MISSING_FORGET} - the work cannot be found here, and a retry is a whole new run; pick the retry only if the work is still wanted\n"
+    );
+    let mut extra = BTreeMap::new();
+    extra.insert(
+        "coalesce_key".to_string(),
+        json!(format!("{slug}\0{MISSING_BRANCH_ASK}\0{id}")),
+    );
+    extra.insert("coalesce_kind".to_string(), json!(MISSING_BRANCH_ASK));
+    extra.insert("job".to_string(), json!(id));
+    match crate::board::create_post(
+        s,
+        now.to_string(),
+        crate::board::PostOpts {
+            kind: "question".into(),
+            project: slug.to_string(),
+            area: "delivery".into(),
+            thread: id.clone(),
+            summary: crate::util::trunc(
+                &format!(
+                    "Forget or retry job {id}? Its branch is missing from the checkout: {title}"
+                ),
+                230,
+            ),
+            body,
+            for_owner: true,
+            agent: crate::board::actor_agent(s, ACTOR.to_string()),
+            date: now.to_string(),
+            extra,
+            ..Default::default()
+        },
+    ) {
+        Ok(post) => format!("asked the owner to forget or retry it ({})", post.str("id")),
+        Err(e) => {
+            eprintln!(
+                "delivery: job {id}: branch {branch} missing; the owner could not be asked: {}",
+                crate::run::err_message(&e)
+            );
+            String::new()
+        }
+    }
+}
+
+/// Acts, once each, on the owner's picks under [`ask_missing_branch`]'s
+/// questions of `project`: "forget" leaves the job as it is, "retry" marks
+/// the finished job failed for its lost branch and queues a new job of the
+/// same work (`hive job retry --as-new`). Returns the log lines.
+fn answer_missing_branches(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> {
+    let slug = project.str("slug");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let picked = crate::util::query_rows(
+        &conn,
+        "SELECT p.id AS post, json_extract(p.extra, '$.job') AS job, d.answer AS answer \
+         FROM posts p JOIN decisions d ON d.post_id = p.id \
+         WHERE p.project = ? AND p.kind = 'question' AND json_valid(p.extra) \
+         AND json_extract(p.extra, '$.coalesce_kind') = ? \
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.action = ? AND e.subject = p.id) \
+         ORDER BY p.date, p.id",
+        &[&slug, &MISSING_BRANCH_ASK, &MISSING_ANSWERED],
+    )
+    .unwrap_or_default();
+    drop(conn);
+    let mut lines = Vec::new();
+    for r in picked {
+        let (post, id, answer) = (r.str("post"), r.str("job"), r.str("answer"));
+        let (outcome, said) = if answer == MISSING_RETRY {
+            match retry_missing_branch_job(s, &id) {
+                Ok(new) => (
+                    json!({"outcome": "retried", "new_job": new}),
+                    format!("retried as job {new}"),
+                ),
+                Err(why) => (
+                    json!({"outcome": "unretried", "why": why}),
+                    format!("could not be retried: {why}"),
+                ),
+            }
+        } else if answer == MISSING_FORGET {
+            (json!({"outcome": "forgotten"}), "forgotten".to_string())
+        } else {
+            (
+                json!({"outcome": "left", "answer": answer}),
+                format!("left as it is ({answer})"),
+            )
+        };
+        let mut detail = outcome;
+        detail["project"] = json!(slug);
+        detail["job"] = json!(id);
+        detail["post"] = json!(post);
+        let Ok(conn) = s.conn() else { break };
+        crate::util::event_at(&conn, now, ACTOR, MISSING_ANSWERED, &post, detail);
+        lines.push(format!(
+            "job pr {slug} {id}: missing branch {said}: the owner picked it on {post}"
+        ));
+    }
+    lines
+}
+
+/// The owner's retry of a job whose branch is missing: a finished job is
+/// marked failed for the lost branch first (nothing of it was delivered),
+/// then retried as a new job. Returns the new job's id.
+fn retry_missing_branch_job(s: &hive_store::Store, id: &str) -> Result<String, String> {
+    let job = hive_board::job_by_id(s, id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no job {id}"))?;
+    if job.status == "done" {
+        hive_board::finish_job(
+            s,
+            id,
+            ACTOR,
+            "failed",
+            &format!("failed: its branch is missing from the checkout, so nothing of it was delivered; was: {}", crate::util::trunc(&job.result, 200)),
+            "",
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    hive_board::retry_job(
+        s,
+        hive_board::RetryInput {
+            job_id: id.to_string(),
+            as_new: true,
+            actor: ACTOR.to_string(),
+            ..Default::default()
+        },
+    )
+    .map(|r| r.job.id)
+    .map_err(|e| e.to_string())
+}
 
 /// The one question the owner gets when a task's joins reached their bound
 /// or the same conflict came back after a join: answers to pick, one
@@ -5264,6 +5471,10 @@ fn follow_open(
         inherited_cured(&conn, &slug, number, &st.head_sha, listed)
     };
     drop(conn);
+    let waiting = !conflict && !checks && cured.is_none() && !st.failing_checks.is_empty();
+    if waiting {
+        lines.extend(follow_shortage(s, project, up, pr, st, now));
+    }
     if conflict {
         lines.push(refresh_pr_branch(s, project, up, pr, st, now));
     }
@@ -5275,6 +5486,102 @@ fn follow_open(
         lines.push(refresh_inherited(s, project, up, number, st, below, now));
     }
     lines
+}
+
+/// A head already recorded as red only for want of a runner is not left
+/// there: one no rerun was asked for is asked about now, and one whose runs
+/// GitHub never retries takes its base in once the base has something new
+/// ([`refresh_shortage`]). A pass that does neither says nothing.
+fn follow_shortage(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    now: &str,
+) -> Option<String> {
+    let slug = project.str("slug");
+    let number = number_of(pr);
+    let conn = s.conn().ok()?;
+    let newest = |action: &str| -> Option<Value> {
+        let row = crate::util::query_rows(
+            &conn,
+            "SELECT detail FROM events WHERE subject = ?1 AND action = ?2 AND json_valid(detail)
+             AND json_extract(detail, '$.number') = ?3 AND json_extract(detail, '$.head_sha') = ?4
+             ORDER BY seq DESC LIMIT 1",
+            &[&slug, &action, &number, &st.head_sha],
+        )
+        .ok()?
+        .into_iter()
+        .next()?;
+        serde_json::from_str(&row.str("detail")).ok()
+    };
+    let recorded = newest("land.pr-checks")?;
+    let short_of: Vec<&str> = recorded["capacity"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    if !st
+        .failing_checks
+        .iter()
+        .all(|c| short_of.contains(&c.as_str()))
+    {
+        return None;
+    }
+    let asked = newest("land.pr-rerun");
+    drop(conn);
+    let url = field_of(pr, "url");
+    let done = match asked {
+        None => {
+            let capacity = shortages_of(s, project, up, &url, st);
+            if capacity.len() != st.failing_checks.len() {
+                return None;
+            }
+            rerun_shortages(s, project, up, pr, st, &capacity, now)
+        }
+        Some(asked) => {
+            let refused = asked["refused"].as_array()?;
+            if !refused
+                .iter()
+                .all(|r| never_retried(r["why"].as_str().unwrap_or_default()))
+            {
+                return None;
+            }
+            let done = refresh_shortage(s, project, up, pr, st, now);
+            let acted = s.conn().is_ok_and(|c| {
+                followed(
+                    &c,
+                    &slug,
+                    number,
+                    &["land.pr-refreshed", "land.pr-conflict"],
+                    &st.head_sha,
+                )
+            });
+            // Taken in or told on an earlier pass, or nothing to take yet.
+            if !acted || done.line == ALREADY_TAKEN {
+                return None;
+            }
+            done
+        }
+    };
+    if done.line.is_empty() {
+        return None;
+    }
+    let told = tell_origin(
+        s,
+        pr,
+        now,
+        &format!(
+            "Pull request #{number} ({url}) is still red for want of a GitHub-hosted runner.{}",
+            done.notice
+        ),
+    );
+    Some(format!(
+        "{} pr {slug}: #{number} still short of a runner{}{told}",
+        kind_of(pr),
+        done.line
+    ))
 }
 
 /// The pull request `pr` stacks on, when it is open on the forge and fails
@@ -5547,7 +5854,6 @@ fn refresh_pr_branch(
         st.head.clone()
     };
     let base = base_branch_of(pr, up);
-    let url = field_of(pr, "url");
     let short = crate::recipe::short(&st.head_sha, 12);
     let line = format!("{kind} pr {slug}: #{number} conflicts with {base} at {short}");
     match merge_base_into_head(s, &root, up, &head, &st.head_sha, base) {
@@ -5559,56 +5865,81 @@ fn refresh_pr_branch(
             )
         }
         Ok(Refreshed::Conflict(files)) => {
-            let mut detail = json!({"project": slug, "kind": kind, "number": number, "head": head,
-                "head_sha": st.head_sha, "base": base, "files": files});
-            // A pull request onto the default branch that stacks gets one
-            // job that merges the base in and resolves the conflict, per
-            // head, up to `CONFLICT_FIX_LIMIT`: before this the task was
-            // told and the pull request stood CONFLICTING until someone
-            // planned the fix (#359, 30 November). A conversation's is its
-            // agent's to resolve; a stacked one's base is not in a job's
-            // clone, so its origin is told as before.
-            let job =
-                if stacks(pr) && field(pr, "conversation").is_empty() && base == up.remote_branch {
-                    queue_conflict_fix(s, &slug, pr, &head, base, &st.head_sha, &files)
-                } else {
-                    Err(String::new())
-                };
-            if let Ok(id) = &job {
-                detail["job"] = json!(id);
-            }
-            event(s, now, "land.pr-conflict", &slug, detail);
-            let files = files.join(", ");
-            let next = match &job {
-                Ok(id) => format!(
-                    "Fix job {id} is queued to bring {base} into {head} and resolve them; plan no other."
-                ),
-                Err(why) => format!(
-                    "{}Bring {base} into {head}, resolve the conflicts keeping the intent of both sides, run the project's check and push; the pull request follows the branch.",
-                    if why.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{why} ")
-                    }
-                ),
-            };
-            let told = tell_origin(
-                s,
-                pr,
-                now,
-                &format!(
-                    "Pull request #{number} ({url}) conflicts with {base} at {short}: {files}. \
-                     {base} moved after {head} was pushed and does not merge in cleanly. {next}"
-                ),
-            );
-            let queued = match &job {
-                Ok(id) => format!("; fix job {id} queued"),
-                Err(_) => String::new(),
-            };
-            format!("{line}: {files}; {base} does not merge in cleanly{queued}{told}")
+            let told = note_conflict(s, project, up, pr, st, &head, base, &files, now);
+            format!("{line}: {told}")
         }
         Err(note) => format!("{line}; not refreshed: {note}"),
     }
+}
+
+/// A merge of `base` into the pull request's head conflicted in `files`:
+/// recorded once for this head (`land.pr-conflict`, with the paths), a
+/// fix job queued when the pull request stacks onto the default branch
+/// (up to [`CONFLICT_FIX_LIMIT`]), and the origin told. The pass's words
+/// after the pull request's own.
+#[allow(clippy::too_many_arguments)]
+fn note_conflict(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    head: &str,
+    base: &str,
+    files: &[String],
+    now: &str,
+) -> String {
+    let slug = project.str("slug");
+    let kind = kind_of(pr);
+    let number = number_of(pr);
+    let url = field_of(pr, "url");
+    let short = crate::recipe::short(&st.head_sha, 12);
+    let mut detail = json!({"project": slug, "kind": kind, "number": number, "head": head,
+        "head_sha": st.head_sha, "base": base, "files": files});
+    // A pull request onto the default branch that stacks gets one
+    // job that merges the base in and resolves the conflict, per
+    // head, up to `CONFLICT_FIX_LIMIT`: before this the task was
+    // told and the pull request stood CONFLICTING until someone
+    // planned the fix (#359, 30 November). A conversation's is its
+    // agent's to resolve; a stacked one's base is not in a job's
+    // clone, so its origin is told as before.
+    let job = if stacks(pr) && field(pr, "conversation").is_empty() && base == up.remote_branch {
+        queue_conflict_fix(s, &slug, pr, head, base, &st.head_sha, files)
+    } else {
+        Err(String::new())
+    };
+    if let Ok(id) = &job {
+        detail["job"] = json!(id);
+    }
+    event(s, now, "land.pr-conflict", &slug, detail);
+    let files = files.join(", ");
+    let next = match &job {
+        Ok(id) => format!(
+            "Fix job {id} is queued to bring {base} into {head} and resolve them; plan no other."
+        ),
+        Err(why) => format!(
+            "{}Bring {base} into {head}, resolve the conflicts keeping the intent of both sides, run the project's check and push; the pull request follows the branch.",
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!("{why} ")
+            }
+        ),
+    };
+    let told = tell_origin(
+        s,
+        pr,
+        now,
+        &format!(
+            "Pull request #{number} ({url}) conflicts with {base} at {short}: {files}. \
+             {base} moved after {head} was pushed and does not merge in cleanly. {next}"
+        ),
+    );
+    let queued = match &job {
+        Ok(id) => format!("; fix job {id} queued"),
+        Err(_) => String::new(),
+    };
+    format!("{files}; {base} does not merge in cleanly{queued}{told}")
 }
 
 /// Fix jobs the delivery queues for one pull request's conflicts with its
@@ -5637,7 +5968,7 @@ fn queue_conflict_fix(
         .map_err(|e| format!("No fix job could be queued: {e}."))?;
     let open = crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
         &[&slug, &source],
     )
     .map_err(|e| format!("No fix job could be queued: {e}."))?;
@@ -5887,15 +6218,21 @@ fn note_failing_checks(
     }
     if !capacity.is_empty() && capacity.len() == st.failing_checks.len() {
         event(s, now, "land.pr-checks", &slug, detail);
+        let rerun = rerun_shortages(s, project, up, pr, st, &capacity, now);
         let told = tell_origin(
             s,
             pr,
             now,
-            &runner_shortage::notice(number, &url, &short, &capacity),
+            &format!(
+                "{}{}",
+                runner_shortage::notice(number, &url, &short, &capacity),
+                rerun.notice
+            ),
         );
         return format!(
-            "{kind} pr {slug}: #{number} checks cancelled for want of a GitHub-hosted runner at {short}: {}; the code is not shown broken, no job{told}",
-            runner_shortage::named(&capacity)
+            "{kind} pr {slug}: #{number} checks cancelled for want of a GitHub-hosted runner at {short}: {}; the code is not shown broken, no job{told}{}",
+            runner_shortage::named(&capacity),
+            rerun.line
         );
     }
     let job = if stacks(pr) && field(pr, "conversation").is_empty() {
@@ -5946,14 +6283,241 @@ fn shortages_of(
     st: &crate::landing_pr::PrState,
 ) -> Vec<runner_shortage::Shortage> {
     let root = project.str("path");
-    let repo = if up.repo.is_empty() {
-        crate::review::repo_from_pr_url(url).unwrap_or_default()
-    } else {
-        up.repo.clone()
-    };
+    let repo = repo_of(up, url);
     runner_shortage::shortages(&st.failed, &mut |job| {
         crate::landing_pr::check_run_annotations(s, &root, &repo, job)
     })
+}
+
+/// The repository to ask GitHub about a pull request: the one the
+/// upstream names, else the one the pull request's url names.
+fn repo_of(up: &Upstream, url: &str) -> String {
+    if up.repo.is_empty() {
+        crate::review::repo_from_pr_url(url).unwrap_or_default()
+    } else {
+        up.repo.clone()
+    }
+}
+
+/// What [`rerun_shortages`] did, in the origin's words (`notice`, a
+/// sentence that follows the capacity notice) and the pass's (`line`).
+struct Rerun {
+    notice: String,
+    line: String,
+}
+
+/// Asks GitHub to run again the failed jobs of the workflow runs that hold
+/// the checks no hosted runner took (`gh run rerun RUN --failed`, the
+/// arguments the pipeline's rerun uses), once per head: a head already
+/// recorded in a `land.pr-rerun` is not asked again, and a rerun that goes
+/// red again on the same head stays told and waits for the owner or a new
+/// commit. A rerun that turns green merges as any green pull request does
+/// (`review.merge-wait`). Recorded as `land.pr-rerun` with the runs rerun
+/// (`runs`) and, when GitHub refused one, its words (`refused`).
+///
+/// A run GitHub never retries (CodeQL's default setup, `event: dynamic`:
+/// "This workflow run cannot be retried", pull request #580 on 23 December
+/// 2026) is not the owner's to rerun by hand either: when every refusal
+/// says so, the base is merged into the head instead ([`refresh_shortage`]),
+/// which starts the checks again on a new head.
+fn rerun_shortages(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    capacity: &[runner_shortage::Shortage],
+    now: &str,
+) -> Rerun {
+    let none = || Rerun {
+        notice: String::new(),
+        line: String::new(),
+    };
+    let slug = project.str("slug");
+    let number = number_of(pr);
+    let url = field_of(pr, "url");
+    let url = url.as_str();
+    let runs = runner_shortage::runs_of(capacity);
+    if runs.is_empty() {
+        return none();
+    }
+    match s.conn() {
+        Ok(conn) if !followed(&conn, &slug, number, &["land.pr-rerun"], &st.head_sha) => {}
+        _ => return none(),
+    }
+    let root = project.str("path");
+    let repo = repo_of(up, url);
+    let mut reran = Vec::new();
+    let mut refused: Vec<(u64, String)> = Vec::new();
+    for run in &runs {
+        let args = crate::pipeline::rerun_failed_args(*run as i64);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match crate::landing_pr::gh(s, &root, &repo, &args, Duration::from_secs(60)) {
+            Ok(_) => reran.push(*run),
+            Err(e) => refused.push((*run, crate::run::squeeze(e.trim(), 300))),
+        }
+    }
+    let mut detail = json!({"project": slug, "number": number, "head_sha": st.head_sha,
+        "runs": reran, "checks": capacity.iter().map(|c| c.name.clone()).collect::<Vec<_>>()});
+    if !refused.is_empty() {
+        detail["refused"] = json!(
+            refused
+                .iter()
+                .map(|(run, why)| json!({"run": run, "why": why}))
+                .collect::<Vec<_>>()
+        );
+    }
+    event(s, now, "land.pr-rerun", &slug, detail);
+    let listed = |runs: &[u64]| {
+        runs.iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut notice = String::new();
+    let mut line = String::new();
+    if !reran.is_empty() {
+        notice.push_str(&format!(
+            " Hive asked GitHub once to rerun the failed jobs of {} {}; when they pass, the pull request merges as any green one does, and if no runner takes them again they stay failed until a new commit or a rerun by hand.",
+            if reran.len() == 1 { "run" } else { "runs" },
+            listed(&reran)
+        ));
+        line.push_str(&format!("; failed jobs rerun ({})", listed(&reran)));
+    }
+    if !refused.is_empty() && refused.iter().all(|(_, why)| never_retried(why)) {
+        let ids: Vec<u64> = refused.iter().map(|(run, _)| *run).collect();
+        let refresh = refresh_shortage(s, project, up, pr, st, now);
+        notice.push_str(&format!(
+            " GitHub does not rerun {} {} (\"{}\"): a run of this kind is never retried, by Hive or by hand.{}",
+            if ids.len() == 1 { "run" } else { "runs" },
+            listed(&ids),
+            github_words(&refused[0].1),
+            refresh.notice
+        ));
+        line.push_str(&format!(
+            "; rerun refused ({}){}",
+            refused[0].1, refresh.line
+        ));
+    } else if !refused.is_empty() {
+        let ids: Vec<u64> = refused.iter().map(|(run, _)| *run).collect();
+        notice.push_str(&format!(
+            " Hive asked GitHub to rerun the failed jobs of {} {}, and GitHub refused: {}. Nothing asks again on this head: rerun {} by hand (`gh run rerun {} --failed`) when runners are free.",
+            if ids.len() == 1 { "run" } else { "runs" },
+            listed(&ids),
+            refused[0].1,
+            if ids.len() == 1 { "it" } else { "them" },
+            ids[0]
+        ));
+        line.push_str(&format!("; rerun refused ({})", refused[0].1));
+    }
+    Rerun { notice, line }
+}
+
+/// [`refresh_shortage`]'s line for a head it acted on before.
+const ALREADY_TAKEN: &str = "; base already taken in on this head";
+
+/// Whether GitHub's refusal of a rerun says the run is never retried: a
+/// workflow run of CodeQL's default setup (`event: dynamic`) answers
+/// "This workflow run cannot be retried" to anyone who asks.
+fn never_retried(why: &str) -> bool {
+    why.to_ascii_lowercase().contains("cannot be retried")
+}
+
+/// GitHub's own words in a refused rerun, without the `gh run rerun
+/// failed: ` the wrapper puts before them: the owner is not to run that.
+fn github_words(why: &str) -> &str {
+    why.split_once(" failed: ").map_or(why, |(_, said)| said)
+}
+
+/// A head whose runner-shortage checks GitHub will not rerun takes its base
+/// instead, as a red inherited from below does ([`refresh_inherited`]): the
+/// base merged into the head and pushed, once per head (`land.pr-refreshed`
+/// with `reason` `runner-shortage`, and the `land.pr` naming the new tip).
+/// The new head starts the checks again and is reviewed again. A merge
+/// that conflicts is told as any conflict is (`land.pr-conflict`). A base
+/// with nothing new pushes nothing: the check waits for the next commit
+/// on the base. The words follow the refusal in the origin's notice and
+/// the pass's line.
+fn refresh_shortage(
+    s: &hive_store::Store,
+    project: &Row,
+    up: &Upstream,
+    pr: &Value,
+    st: &crate::landing_pr::PrState,
+    now: &str,
+) -> Rerun {
+    let root = project.str("path");
+    let slug = project.str("slug");
+    let number = number_of(pr);
+    let head = if st.head.is_empty() {
+        field_of(pr, "head")
+    } else {
+        st.head.clone()
+    };
+    let base = base_branch_of(pr, up);
+    let waits = |why: &str| Rerun {
+        notice: format!(
+            " Nothing was pushed ({why}): the check waits for the next commit on {base}, merged into {head}, or a new push to {head}."
+        ),
+        line: format!("; {why}, nothing pushed"),
+    };
+    if head.is_empty() {
+        return waits("the pull request's branch is not known");
+    }
+    // A head the conflict pass refreshed or told about already is not
+    // merged again: the new head (or the fix job) starts the checks anew.
+    let done = s
+        .conn()
+        .map(|c| {
+            followed(
+                &c,
+                &slug,
+                number,
+                &["land.pr-refreshed", "land.pr-conflict"],
+                &st.head_sha,
+            )
+        })
+        .unwrap_or(true);
+    if done {
+        return Rerun {
+            notice: format!(
+                " This head took {base} in already or was told its conflicts with it; the next head runs the checks again."
+            ),
+            line: ALREADY_TAKEN.into(),
+        };
+    }
+    let base_sha = match fetch_head(s, &root, up, base) {
+        Ok(sha) if !sha.is_empty() => sha,
+        Ok(_) => return waits(&format!("{base} is gone from {}", up.name())),
+        Err(e) => return waits(&format!("{base} could not be read ({e})")),
+    };
+    if is_ancestor(&root, &base_sha, &st.head_sha) {
+        return waits(&format!("{base} has nothing {head} lacks"));
+    }
+    match merge_base_into_head(s, &root, up, &head, &st.head_sha, base) {
+        Ok(Refreshed::Pushed(tip)) => {
+            let why = json!({"reason": "runner-shortage"});
+            record_refreshed_for(s, project, pr, &head, &st.head_sha, &tip, base, why, now);
+            let short = crate::recipe::short(&tip, 12);
+            Rerun {
+                notice: format!(
+                    " Hive merged {base} into {head} and pushed it (head now {short}): the new head runs the checks again and is reviewed again."
+                ),
+                line: format!("; {base} merged in and pushed, head now {short}"),
+            }
+        }
+        Ok(Refreshed::Conflict(files)) => {
+            let told = note_conflict(s, project, up, pr, st, &head, base, &files, now);
+            Rerun {
+                notice: format!(
+                    " Hive tried to merge {base} into {head} to start the checks again, and it conflicts: {}.",
+                    files.join(", ")
+                ),
+                line: format!("; {base} not merged in: {told}"),
+            }
+        }
+        Err(note) => waits(&format!("{base} could not be merged into {head} ({note})")),
+    }
 }
 
 /// Queues the fix job for the failing checks of the lowest red pull
@@ -5975,7 +6539,7 @@ fn queue_check_fix(
         .map_err(|e| format!("No fix job was queued: {e}."))?;
     let open = crate::util::query_rows(
         &conn,
-        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+        "SELECT id FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
         &[&slug, &source],
     )
     .unwrap_or_default();
@@ -9040,6 +9604,357 @@ mod tests {
         );
     }
 
+    /// Pull request #572 (B-170, 21 December 2026) waited on the owner
+    /// after its approval because its `Analyze (swift)` check was cancelled
+    /// for want of a macOS runner and nothing asked GitHub to run it again.
+    /// A head whose every failing check is a runner shortage has the failed
+    /// jobs of their workflow run rerun once (`gh run rerun RUN --failed`),
+    /// recorded as `land.pr-rerun` and said in the capacity notice; a second
+    /// pass on the same head asks nothing more, and a new head that is short
+    /// again is rerun again.
+    #[test]
+    fn a_check_no_hosted_runner_took_is_rerun_once_per_head() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        let swift = json!({"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+            "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB});
+        gh.set_checks(7, &json!([swift]));
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls(), ["49758062916 --failed --repo o/r"]);
+        assert!(fix_jobs(&s, 7).is_empty(), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("no job") && l.contains("failed jobs rerun (49758062916)")),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-rerun"), 1);
+        let rerun = last_detail(&s, "land.pr-rerun");
+        assert_eq!(rerun["number"], 7);
+        assert_eq!(rerun["head_sha"], json!(first));
+        assert_eq!(rerun["runs"], json!([49758062916u64]));
+        assert_eq!(rerun["checks"], json!(["Analyze (swift)"]));
+        assert!(rerun.get("refused").is_none(), "{rerun}");
+        assert_eq!(
+            task_messages(
+                &s,
+                &task,
+                "Hive asked GitHub once to rerun the failed jobs of run 49758062916"
+            ),
+            1
+        );
+
+        // The same head again, still red: nothing more is asked.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert_eq!(events(&s, "land.pr-rerun"), 1);
+
+        // A new head short of a runner again is rerun once more.
+        run(&repo, &["git", "branch", "hand", &head]);
+        commit_on(&repo, "hand", "hand.txt");
+        run(
+            &repo,
+            &["git", "push", "-q", &bare, &format!("hand:{head}")],
+        );
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 2);
+        assert_eq!(events(&s, "land.pr-rerun"), 2);
+        assert_ne!(last_detail(&s, "land.pr-rerun")["head_sha"], json!(first));
+
+        // A check that failed a step beside it is the code's: no rerun.
+        commit_on(&repo, "hand", "hand2.txt");
+        run(
+            &repo,
+            &["git", "push", "-q", &bare, &format!("hand:{head}")],
+        );
+        run(&repo, &["git", "branch", "-D", "hand"]);
+        gh.set_checks(
+            7,
+            &json!([
+                swift,
+                {"__typename": "CheckRun", "name": "cargo test", "status": "COMPLETED", "conclusion": "FAILURE",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/1/job/2"}
+            ]),
+        );
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 2, "a red step is never rerun");
+        assert_eq!(fix_jobs(&s, 7).len(), 1);
+    }
+
+    /// GitHub refusing the rerun (no right to run workflows, the run too
+    /// old) is said to the origin in GitHub's words, with the run to rerun
+    /// by hand; still no fix job, and the head is not asked again.
+    #[test]
+    fn a_check_no_hosted_runner_took_whose_rerun_is_refused_is_said() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        tend_proj(&s, &proj, TEST_NOW);
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("HTTP 403: Resource not accessible by integration");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "no fix job: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("rerun refused")
+                && l.contains("Resource not accessible by integration")),
+            "{lines:?}"
+        );
+        let rerun = last_detail(&s, "land.pr-rerun");
+        assert_eq!(rerun["runs"], json!([]));
+        assert_eq!(rerun["refused"][0]["run"], 49758062916u64);
+        assert!(
+            rerun["refused"][0]["why"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("HTTP 403: Resource not accessible by integration"),
+            "{rerun}"
+        );
+        assert_eq!(task_messages(&s, &task, "and GitHub refused: "), 1);
+        assert_eq!(
+            task_messages(&s, &task, "Resource not accessible by integration"),
+            1
+        );
+        assert_eq!(
+            task_messages(&s, &task, "gh run rerun 49758062916 --failed"),
+            1
+        );
+        assert_eq!(task_messages(&s, &task, "Hive asked GitHub once"), 0);
+
+        // The same head again: GitHub is not asked again.
+        gh.heal();
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(gh.rerun_calls().len(), 1);
+    }
+
+    /// Pull request #580 (23 December 2026): the shortage was CodeQL's
+    /// default setup (`event: dynamic`), whose runs GitHub never retries
+    /// ("This workflow run cannot be retried"), and the notice told the
+    /// owner to rerun it by hand. A refusal that says so has the base merged
+    /// into the head and pushed instead, once per head (`land.pr-refreshed`
+    /// with `reason` `runner-shortage`): the new head runs the checks again.
+    /// With the base in already, nothing is pushed and the notice says the
+    /// check waits for the next commit on the base, with no `gh run rerun`.
+    #[test]
+    fn a_check_no_hosted_runner_took_that_github_never_retries_takes_the_base_in_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        let base = move_base_on_forge(&repo, &bare, "elsewhere.txt");
+
+        // GitHub refuses for good: the base is merged in and pushed.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "no fix job: {lines:?}");
+        let tip = bare_ref(&bare, &format!("refs/heads/{head}"));
+        assert_ne!(tip, first, "{lines:?}");
+        let parents = run(&repo, &["git", "rev-list", "--parents", "-1", &tip]);
+        assert_eq!(
+            parents.split_whitespace().skip(1).collect::<Vec<_>>(),
+            [first.as_str(), base.as_str()],
+            "a merge of the base into the head as it was"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("rerun refused")
+                && l.contains(&format!(
+                    "main merged in and pushed, head now {}",
+                    crate::recipe::short(&tip, 12)
+                ))),
+            "{lines:?}"
+        );
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        let refreshed = last_detail(&s, "land.pr-refreshed");
+        assert_eq!(refreshed["reason"], "runner-shortage");
+        assert_eq!(refreshed["number"], 7);
+        assert_eq!(refreshed["head_sha"], json!(first));
+        assert_eq!(refreshed["new_sha"], json!(tip));
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(pr["to"], json!(tip));
+        assert_eq!(pr["refreshed"], true);
+        assert_eq!(events(&s, "land.pr-conflict"), 0);
+        assert_eq!(task_messages(&s, &task, "never retried"), 1);
+        assert_eq!(task_messages(&s, &task, "Hive merged main into"), 1);
+        assert_eq!(task_messages(&s, &task, "gh run rerun"), 0);
+        assert!(extra_worktrees(&repo).is_empty(), "the worktree is gone");
+
+        // The forge's listing still names the old head: nothing more.
+        gh.pin_head_sha(7, &first);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), tip);
+
+        // The new head is short of a runner again and GitHub refuses
+        // again; the base has nothing new, so nothing is pushed and the
+        // notice says the check waits, with no rerun by hand.
+        gh.pin_head_sha(7, "");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 2);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("rerun refused") && l.contains("nothing pushed")),
+            "{lines:?}"
+        );
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), tip);
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        assert_eq!(
+            task_messages(&s, &task, "the check waits for the next commit on main"),
+            1
+        );
+        assert_eq!(task_messages(&s, &task, "gh run rerun"), 0);
+        assert_eq!(task_messages(&s, &task, "by hand ("), 0);
+
+        // That head again: nothing more is asked or pushed.
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(gh.rerun_calls().len(), 2);
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), tip);
+    }
+
+    /// GitHub never retries the run and the head has all of the base
+    /// already: nothing is pushed, and the notice says the check waits for
+    /// the next commit on the base, with no `gh run rerun` advice.
+    #[test]
+    fn a_check_no_hosted_runner_took_never_retried_with_the_base_in_pushes_nothing() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "no fix job: {lines:?}");
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), first);
+        assert_eq!(events(&s, "land.pr-refreshed"), 0);
+        assert!(
+            lines.iter().any(|l| l.contains("nothing pushed")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            task_messages(&s, &task, "the check waits for the next commit on main"),
+            1
+        );
+        assert_eq!(task_messages(&s, &task, "gh run rerun"), 0);
+        assert!(
+            extra_worktrees(&repo).is_empty(),
+            "{:?}",
+            extra_worktrees(&repo)
+        );
+
+        // The next commit on the base comes: the waiting head takes it in,
+        // once, with nothing asked of GitHub again.
+        let base = move_base_on_forge(&repo, &bare, "elsewhere.txt");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let tip = bare_ref(&bare, &format!("refs/heads/{head}"));
+        let parents = run(&repo, &["git", "rev-list", "--parents", "-1", &tip]);
+        assert_eq!(
+            parents.split_whitespace().skip(1).collect::<Vec<_>>(),
+            [first.as_str(), base.as_str()],
+            "{lines:?}"
+        );
+        assert_eq!(
+            last_detail(&s, "land.pr-refreshed")["reason"],
+            "runner-shortage"
+        );
+        assert_eq!(gh.rerun_calls().len(), 1);
+        gh.pin_head_sha(7, &first);
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+    }
+
+    /// A head recorded as short of a runner before Hive asked for reruns
+    /// (pull request #556, 17 December 2026, red for nine days) is asked
+    /// about on a later pass, and takes the base in when GitHub refuses.
+    #[test]
+    fn a_check_no_hosted_runner_took_recorded_and_never_asked_is_asked_later() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        // As the older build left it: the red recorded, no rerun asked.
+        event(
+            &s,
+            TEST_NOW,
+            "land.pr-checks",
+            "proj",
+            json!({"project": "proj", "number": 7, "head_sha": first, "checks": ["Analyze (swift)"],
+                "capacity": [{"name": "Analyze (swift)", "url": runner_shortage::PR543_JOB}]}),
+        );
+        gh.set_checks(
+            7,
+            &json!([{"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+                "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB}]),
+        );
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        move_base_on_forge(&repo, &bare, "elsewhere.txt");
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert_ne!(
+            bare_ref(&bare, &format!("refs/heads/{head}")),
+            first,
+            "{lines:?}"
+        );
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert_eq!(events(&s, "land.pr-checks"), 1);
+        assert_eq!(events(&s, "land.pr-refreshed"), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "{lines:?}");
+    }
+
     /// A cancelled check whose annotations cannot be read (the forge
     /// answers an error) is the code's, as before: the code-fix wake and
     /// its job.
@@ -9854,6 +10769,99 @@ mod tests {
         assert_eq!(events(&s, "land.pr-held"), 1);
     }
 
+    /// A finished job whose branch is missing from the checkout used to sit
+    /// held with only a log line and a finding: the owner is now asked
+    /// once, with two answers and forgetting it recommended. Forget leaves
+    /// the job as it is; retry queues a new job of the same work. Each pick
+    /// is acted on once, and a pass without one says nothing.
+    #[test]
+    fn a_branch_missing_from_the_checkout_is_offered_forget_or_retry() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        for pick in [MISSING_FORGET, MISSING_RETRY] {
+            let gh = fake_gh();
+            let s = new_store();
+            let (proj, repo, _bare) = push_fixture(&s);
+            let job = push_branch(&s, &proj, &repo, "hive/worker/gone");
+            let id = job.str("id");
+            run(&repo, &["git", "branch", "-D", "hive/worker/gone"]);
+
+            let lines = tend_proj(&s, &proj, TEST_NOW);
+            let questions = must_rows(
+                &s,
+                "SELECT * FROM posts WHERE kind = 'question' AND json_extract(extra, '$.coalesce_kind') = 'missing-branch'",
+                &[],
+            );
+            assert_eq!(questions.len(), 1, "{pick}: {lines:?}");
+            let q = &questions[0];
+            let post = q.str("id");
+            assert!(
+                lines.iter().any(|l| l.contains(&format!("asked the owner to forget or retry it ({post})"))),
+                "{pick}: {lines:?}"
+            );
+            assert_eq!(q.str("area"), "delivery");
+            assert_eq!(q.str("thread"), id.to_lowercase(), "on the job's thread");
+            assert!(
+                hive_store::post_for_owner(&q.str("extra")).unwrap(),
+                "the question is the owner's"
+            );
+            let options = hive_board::ask_options(&q.str("body"));
+            assert!(options.ready(), "{}", q.str("body"));
+            let labels: Vec<_> = options.options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(labels, [MISSING_FORGET, MISSING_RETRY], "recommended first");
+            assert!(options.options[0].recommended);
+
+            // Asked once: the next passes say nothing and ask nothing more.
+            assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+            assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
+            assert_eq!(
+                count(
+                    &s,
+                    "SELECT COUNT(*) AS n FROM posts WHERE kind = 'question' AND json_extract(extra, '$.coalesce_kind') = 'missing-branch'",
+                    &[]
+                ),
+                1
+            );
+
+            hive_board::decide_option(&s, &post, pick, "", hive_store::HUMAN_AGENT).unwrap();
+            let lines = tend_proj(&s, &proj, TEST_NOW);
+            assert_eq!(lines.len(), 1, "{pick}: {lines:?}");
+            let answered = last_detail(&s, MISSING_ANSWERED);
+            assert_eq!(answered["job"], id);
+            assert_eq!(answered["post"], post);
+            let new_jobs = must_rows(
+                &s,
+                // The board's own job for the pick (`Act on the human's
+                // pick`) is not the daemon's: only a retry is counted.
+                "SELECT * FROM jobs WHERE id != ? AND status = 'queued' AND created_by = ?",
+                &[&id, &ACTOR],
+            );
+            if pick == MISSING_FORGET {
+                assert_eq!(answered["outcome"], "forgotten", "{answered}");
+                assert!(lines[0].contains("missing branch forgotten"), "{lines:?}");
+                assert_eq!(job_row(&s, &id).str("status"), "done");
+                assert!(new_jobs.is_empty(), "nothing retried");
+            } else {
+                assert_eq!(answered["outcome"], "retried", "{answered}");
+                assert_eq!(new_jobs.len(), 1, "one new job");
+                assert_eq!(answered["new_job"], new_jobs[0].str("id"));
+                assert!(
+                    lines[0].contains(&format!("retried as job {}", new_jobs[0].str("id"))),
+                    "{lines:?}"
+                );
+                assert_eq!(job_row(&s, &id).str("status"), "failed");
+                assert!(
+                    new_jobs[0].str("brief").contains(&id),
+                    "the new job names the old one"
+                );
+            }
+            // Acted on once.
+            assert!(tend_proj(&s, &proj, TEST_NOW).is_empty(), "{pick}");
+            assert_eq!(events(&s, MISSING_ANSWERED), 1, "{pick}");
+            assert!(gh.calls().is_empty(), "{pick}: no forge call");
+        }
+    }
+
     /// The upstream's main squashed to a new root commit holding `files`
     /// (name, content) beside what main holds: pushed with force, so the
     /// tracking ref follows. Returns the new root.
@@ -10005,6 +11013,49 @@ mod tests {
         }
         assert_eq!(events(&s, "land.pr-held"), 1, "held once");
         assert!(!gh.calls().iter().any(|c| c.starts_with("pr create")));
+    }
+
+    /// A job branch whose commits cannot be replayed onto a rewritten main
+    /// stays held when the project's stack moves: another job's pull
+    /// request opening and merging changes no commit of the held branch.
+    /// Keyed on the stack's top, the hold lapsed with every pull request
+    /// the project opened or merged, and the same replay failed and was
+    /// said again (four jobs of one project, about a dozen times each in
+    /// three days, December 2026).
+    #[test]
+    fn a_job_branch_that_cannot_be_replayed_stays_held_while_the_stack_moves() {
+        let _stack = pin_stack_always();
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let job = push_branch(&s, &proj, &repo, "hive/worker/clash");
+        let id = job.str("id");
+        squash_upstream(&repo, &[("hive_worker_clash.txt", "upstream's\n")]);
+        let at = |minutes: i32| crate::util::plus_minutes(TEST_NOW, minutes);
+        tend_proj(&s, &proj, &at(0));
+        assert_eq!(events(&s, "land.pr-held"), 1);
+
+        // Another job's work replays cleanly and opens a pull request,
+        // which is the stack's top every later pass reads.
+        push_branch(&s, &proj, &repo, "hive/worker/other");
+        for minutes in 1..4 {
+            let lines = tend_proj(&s, &proj, &at(minutes));
+            assert!(
+                !lines.iter().any(|l| l.contains(&id)),
+                "pass {minutes}: {lines:?}"
+            );
+        }
+        assert_eq!(events(&s, "land.pr"), 1, "the other job opened");
+        assert_eq!(events(&s, "land.pr-held"), 1, "held once");
+        assert_eq!(
+            gh.calls()
+                .iter()
+                .filter(|c| c.starts_with("pr create"))
+                .count(),
+            1
+        );
     }
 
     /// A push that fails holds the work for a wait, not until the work

@@ -215,12 +215,13 @@ test("the mock's own jobs show every state the page draws", () => {
   const r = backgroundList(bg.jobs, bg.sessions, params(), NOW);
   assert.equal(r.body.has_more, true);
   const rows = r.body.sessions;
-  assert.deepEqual(rows.slice(0, 2).map((s) => s.job_status), ["leased", "queued"]);
+  assert.deepEqual(rows.slice(0, 2).map((s) => s.job_status), ["leased", "waiting"]);
+  assert.equal(Date.parse(rows[1].wait_until), Date.parse(NOW) + 45 * 60000);
   assert.equal(rows.filter((s) => s.job_status === "leased").length, 1);
-  assert.equal(rows.filter((s) => s.job_status === "queued").length, 1);
+  assert.equal(rows.filter((s) => s.job_status === "waiting").length, 1);
   assert.equal(r.body.working, 1);
   for (const c of CATEGORIES) assert.ok(r.body.counts[c] > 0, "the last day has a " + c + " session");
-  assert.equal(rows[1].session, "", "the queued one has no run yet");
+  assert.equal(rows[1].session, "", "the waiting one has no run yet");
   assert.ok(rows.some((s) => s.job_status === "failed") && rows.some((s) => s.runs > 1));
 
   // The whole list, paged: every fold once, and a cancelled one among them.
@@ -270,7 +271,11 @@ test("Stop ends a running job's run and cancels the job, or queues it again", ()
   const bg = backgroundFixtures(NOW);
   const id = bg.jobs.find((j) => j.status === "leased").id;
   assert.equal(stopBackground(bg, "job-nope", false, NOW), null, "not a background job: the caller looks elsewhere");
-  assert.equal(stopBackground(bg, bg.jobs.find((j) => j.status === "queued").id, false, NOW).status, 409);
+  const waiting = bg.jobs.find((j) => j.status === "waiting");
+  for (const status of ["queued", "waiting"]) {
+    const fixture = { ...bg, jobs: [{ ...waiting, status }] };
+    assert.equal(stopBackground(fixture, waiting.id, false, NOW).status, 409);
+  }
 
   const at = "2026-09-11T09:00:30Z";
   const r = stopBackground(bg, id, false, at);

@@ -43,5 +43,6 @@ pub const RECORDS_DDL: &[&str] = &[
 /// kinds (role, agent, brief, kind), which the list must keep in step with
 /// `RECORD_KINDS`. 7: `Store::widen_chat_statuses` rebuilds a
 /// `conversations` table whose status CHECK lacks `closed`. 8: Work
-/// automations, their due index and the archive trigger.
-pub const RECORDS_VERSION: &str = "8";
+/// automations, their due index and the archive trigger. 9: widen the
+/// conversations status CHECK for `decision`.
+pub const RECORDS_VERSION: &str = "9";

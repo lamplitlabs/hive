@@ -40,6 +40,12 @@ pub fn job_artifacts_dir(home: &str, job_id: &str) -> PathBuf {
 /// The files in `dir`, newest first; dotfiles and folders are not listed.
 /// A missing folder lists nothing.
 pub fn list(dir: &Path) -> Vec<Artifact> {
+    list_with_precise_modified(dir, None)
+}
+
+/// Keep sub-second precision for a page reloaded on `(modified, size)`:
+/// two writes of the same length can arrive in the same second.
+pub fn list_with_precise_modified(dir: &Path, page: Option<&str>) -> Vec<Artifact> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -59,9 +65,13 @@ pub fn list(dir: &Path) -> Vec<Artifact> {
             Some((
                 modified,
                 Artifact {
+                    modified: if Some(name.as_str()) == page {
+                        when.format("%Y-%m-%dT%H:%M:%S%.fZ").to_string()
+                    } else {
+                        when.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+                    },
                     name,
                     size: meta.len(),
-                    modified: when.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
                 },
             ))
         })

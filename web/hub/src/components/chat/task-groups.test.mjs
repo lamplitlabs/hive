@@ -39,6 +39,13 @@ const { prAsks, sessionState } = await import("./session-state.ts");
 const session = (over = {}) => ({ job: "job-1", kind: "feature", title: "Build it", job_status: "queued", agent: "", session: "", status: "", started_at: "", updated_at: "", ended_at: "", cost: 0, steps: 0, ...over });
 const task = (over = {}) => ({ id: "TASK-001", project: "one", title: "Ship it", status: "in_progress", priority: 10, lead: "one-lead", created_by: "owner", created_at: "", updated_at: "", last_at: "", messages: 0, last_message_at: "", last_author: "", needs_you: false, sessions: [], ...over });
 
+test("a decision stays in Needs you until a reply or Mark done", () => {
+  const c = { status: "decision" };
+  assert.equal(groupOf(c), "needs_review");
+  assert.equal(groupOf({ ...c, live: { status: "running" } }), "working");
+  assert.equal(groupOf({ ...c, live: { status: "closed" } }), "finished");
+});
+
 test("a task's word puts the owner's turn first, then what the agents do", () => {
   assert.equal(taskMood(task({ status: "review", needs_you: true })).word, "Asked you");
   assert.equal(taskMood(task({ status: "review", needs_you: true })).tone, "wait");

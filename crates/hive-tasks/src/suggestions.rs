@@ -405,7 +405,7 @@ pub fn review(
     )?;
     if !cur.job_id.is_empty() {
         tx.execute(
-            "UPDATE jobs SET status = 'cancelled', finished_at = ?, result = ? WHERE id = ? AND status = 'queued'",
+            "UPDATE jobs SET status = 'cancelled', finished_at = ?, result = ?, wait_until = '' WHERE id = ? AND status IN ('queued', 'waiting')",
             params![now, format!("suggestion {id} {status} by {actor}"), cur.job_id],
         )?;
     }
@@ -426,8 +426,8 @@ pub fn review(
     Ok((get(s, id)?, task))
 }
 
-/// The suggester takes a suggestion back (the owner may too); a queued
-/// review job is cancelled with it.
+/// The suggester takes a suggestion back (the owner may too); a queued or
+/// waiting review job is cancelled with it.
 pub fn withdraw(s: &hive_store::Store, id: &str, reason: &str, actor: &str) -> Result<Suggestion> {
     if actor.is_empty() {
         return Err(input(
@@ -463,7 +463,7 @@ pub fn withdraw(s: &hive_store::Store, id: &str, reason: &str, actor: &str) -> R
     )?;
     if !cur.job_id.is_empty() {
         tx.execute(
-            "UPDATE jobs SET status = 'cancelled', finished_at = ?, result = ? WHERE id = ? AND status = 'queued'",
+            "UPDATE jobs SET status = 'cancelled', finished_at = ?, result = ?, wait_until = '' WHERE id = ? AND status IN ('queued', 'waiting')",
             params![now, format!("suggestion {id} withdrawn by {actor}"), cur.job_id],
         )?;
     }

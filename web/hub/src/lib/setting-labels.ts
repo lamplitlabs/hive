@@ -1,5 +1,5 @@
 // Human names for the store's setting keys (ADR-042 D5). The key stays on
-// the row in small type and in the search, so `hive setting set KEY` is
+// the row in small type and in the search, so `hive settings set KEY` is
 // never a translation exercise; a key this map does not know gets a name
 // derived from it, so a new cap never shows as a raw identifier.
 // Format rule: crates/hive-hub/src/running.rs parses LABELS line by line -
@@ -488,7 +488,7 @@ const HELP: Record<string, string> = {
     "How long a git commit that runs the pre-commit verify gate may take before it is stopped; never below the per-command limit.",
   "harness.output_limit": "How much of one command's output the model sees.",
   "voice.model":
-    "The speech model behind the microphone button in sessions. It runs on this machine through ONNX Runtime, so no audio leaves it. The multilingual model understands 25+ languages and picks the one spoken; the English one is a little lighter. Either is about 2.5 GB, fetched once on the microphone's first use.",
+    "Compact multilingual uses less memory and downloads 683 MB. Full multilingual and English only each download about 2.5 GB. Both multilingual models detect 25+ languages. Audio stays on this machine. Save your choice, then open the microphone to download it once.",
   "voice.language":
     "What the multilingual model should expect to hear: auto detects it, or a tag like en-US, de-DE or ja-JP pins it. The English-only model ignores this.",
   "work.learn":
@@ -503,7 +503,7 @@ export function settingLabel(name: string): string {
 }
 
 // The help under a row: the curated sentence when this file has one, else
-// the store's own description of the key (what `hive setting list` prints),
+// the store's own description of the key (what `hive settings list` prints),
 // so a key the UI has no group for still says what it does. The generic
 // "Controls ..." line is the last resort for a key the store cannot describe.
 export function settingHelp(name: string, description = ""): string {

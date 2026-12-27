@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CopyIcon, DownloadIcon, LinkIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -63,21 +63,42 @@ export function ReportDetail({ report, link }: { report: Report; link?: string }
   </>;
 }
 
-function downloadDemo(app: Artifact) {
-  const url = URL.createObjectURL(new Blob([standalone(app.html)], { type: "text/html;charset=utf-8" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${app.title.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "Hive demo"}.html`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+function Player({ app }: { app: Artifact }) {
+  const [src, setSrc] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function play(exporting = false) {
+    setBusy(true);
+    try {
+      const { bundleApp } = await import("./app-bundle");
+      const html = bundleApp(app.html, app.files);
+      if (!exporting) setSrc(preview(html));
+      else {
+        const { download } = await import("./app-files");
+        download(new Blob([standalone(html)], { type: "text/html;charset=utf-8" }), app.title, "html");
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not open app");
+    } finally { setBusy(false); }
+  }
+  return <div className="mt-4 space-y-3">
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" disabled={busy} onClick={() => src ? setSrc("") : play()}>{src ? "Stop app" : "Run app"}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => play(true)}><DownloadIcon /> Export HTML</Button>
+    </div>
+    {src ? <iframe className="h-[55dvh] w-full rounded-lg border bg-white" sandbox="allow-scripts" title={app.title} srcDoc={src} />
+      : <p className="rounded-lg border bg-muted/30 p-5 text-sm text-muted-foreground">Run this version here or send someone an HTML copy. Only run apps you trust. Inputs reset when the app closes.</p>}
+  </div>;
 }
 
-export function Detail({ id, refresh, leave }: { id: string; refresh: () => Promise<void>; leave: () => void }) {
+export function Detail({ id, revision, refresh, leave }: { id: string; revision?: number; refresh: () => Promise<void>; leave: () => void }) {
   const path = `artifact-library/${encodeURIComponent(id)}`;
-  const { data: artifact, error, reload } = useApi<Artifact>(path, { refresh: 5000 });
+  const { data: artifact, error, reload } = useApi<Artifact>(path, { refresh: revision ? false : 5000 });
+  // Poll the small library summary, not a potentially 100 MB project.
+  useEffect(() => {
+    if (revision && artifact && revision > artifact.revision) void reload();
+  }, [revision, artifact, reload]);
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState<{ initial: Artifact; remove?: boolean }>();
-  const [running, setRunning] = useState<number>();
   if (error) return <div role="alert" className="text-sm">{error} <Button size="sm" variant="outline" onClick={reload}>Try again</Button></div>;
   if (!artifact) return <p role="status">Loading artifact…</p>;
 
@@ -107,14 +128,7 @@ export function Detail({ id, refresh, leave }: { id: string; refresh: () => Prom
         <Button size="icon-sm" variant="ghost" aria-label="Delete artifact" disabled={busy} onClick={() => setEdit({ initial: artifact, remove: true })}><Trash2Icon /></Button>
       </div>
     </header>
-    {app ? <div className="mt-4 space-y-3">
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={() => setRunning(running === artifact.revision ? undefined : artifact.revision)}>{running === artifact.revision ? "Stop app" : "Run app"}</Button>
-        <Button size="sm" variant="outline" onClick={() => downloadDemo(artifact)}><DownloadIcon /> Export HTML</Button>
-      </div>
-      {running === artifact.revision ? <iframe className="h-[55dvh] w-full rounded-lg border bg-white" sandbox="allow-scripts" title={artifact.title} srcDoc={preview(artifact.html)} />
-        : <p className="rounded-lg border bg-muted/30 p-5 text-sm text-muted-foreground">Run this version here or send someone an HTML copy. Only run apps you trust. Inputs reset when the app closes.</p>}
-    </div> : <Items artifact={artifact} busy={busy} save={async draft => {
+    {app ? <Player key={artifact.revision} app={artifact} /> : <Items artifact={artifact} busy={busy} save={async draft => {
       try {
         await change(artifact.revision, draft);
         return true;

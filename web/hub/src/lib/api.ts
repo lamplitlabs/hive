@@ -428,8 +428,9 @@ export interface Proposal extends Who {
 
 // A question that waits for the owner: a post marked for_owner, or one of the
 // evolution loop's "Evolution stopped; owner review needed" gates (stop). The
-// hub lists it until the owner decides it, an answer lands on it, or its
-// thread resolves. Absent on hubs that predate the route.
+// hub lists it until the owner decides it, or an answer or a closing result
+// lands on it or on its thread as a whole (not on a sibling post). Absent on
+// hubs that predate the route.
 export interface OwnerQuestion extends Who {
   id: string;
   thread_key: string;
@@ -2092,8 +2093,20 @@ export interface HarnessModel {
   default: boolean;
 }
 
+// One entry of everything the provider lists, picked or not
+// (hive-provider CatalogModel); reason says why agents cannot use it.
+export interface HarnessCatalogModel {
+  id: string;
+  name: string;
+  vendor: string;
+  available: boolean;
+  reason: string;
+}
+
 export interface HarnessModelsResponse {
   models: HarnessModel[];
+  // Absent from an older hub.
+  catalog?: HarnessCatalogModel[];
   fetched_at: string;
 }
 
@@ -2211,7 +2224,7 @@ export interface HarnessStep {
 // `live` is what the hub holds in memory: the running turn's streamed text,
 // what the agent waits for, and messages queued behind the turn.
 export type ConversationStatus =
-  "idle" | "running" | "waiting" | "ended" | "closed" | "archived";
+  "idle" | "running" | "waiting" | "decision" | "ended" | "closed" | "archived";
 export type ConversationRole =
   "user" | "assistant" | "question" | "answer" | "approval" | "note";
 
@@ -2562,6 +2575,8 @@ export interface ConversationLive {
 }
 
 export interface Conversation {
+  // A Work session that opens on its generated app instead of the transcript.
+  reusable_agent?: boolean;
   id: string;
   title: string;
   project: string;
@@ -2922,7 +2937,8 @@ export interface BackgroundSession {
   source: string;
   created_by: string;
   created_at: string;
-  job_status: string; // queued, leased, blocked, done, failed, cancelled
+  job_status: string; // queued, leased, waiting, blocked, done, failed, cancelled
+  wait_until?: string; // UTC, only for a timed wait
   agent: string;
   session: string; // run-… or "" before an agent took it
   status: string; // the session's status, "" without one
@@ -2985,6 +3001,7 @@ export interface ChatShowResponse {
 }
 
 export interface ChatCreateInput {
+  reusable_agent?: boolean;
   text: string;
   // Session and task ids whose summaries go in front of the first message.
   references?: string[];
@@ -3109,10 +3126,13 @@ export async function chatUpload(
 export async function voiceTranscribe(
   pcm: Uint8Array,
   language = "",
+  part?: { stream: string; offset: number; final: number },
+  signal?: AbortSignal,
 ): Promise<Transcript> {
   const r = await sendApi(
-    "voice/transcribe" + (language ? query({ language }) : ""),
+    "voice/transcribe" + query({ language, ...part }),
     {
+      signal,
       method: "POST",
       headers: { "Content-Type": "audio/pcm" },
       body: pcm as BodyInit,
@@ -3619,6 +3639,7 @@ export interface EvolvePlanning {
     | "queued"
     | "leased"
     | "finalizing"
+    | "merging"
     | string;
   reason: string;
   job?: string;
@@ -3807,6 +3828,7 @@ export interface TaskRevision {
 
 export interface TaskJob {
   id: string;
+  wait_until?: string;
   kind: string;
   title: string;
   status: string;

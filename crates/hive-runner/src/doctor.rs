@@ -777,7 +777,7 @@ fn start_session(s: &hive_store::Store, now: &str, since: &str, actor: &str) -> 
 pub fn open_session(s: &hive_store::Store) -> Option<(String, String)> {
     let conn = s.conn().ok()?;
     conn.query_row(
-        "SELECT id, status FROM conversations WHERE created_by = ? AND status IN ('idle','running','waiting') ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, status FROM conversations WHERE created_by = ? AND status IN ('idle','running','waiting','decision') ORDER BY created_at DESC LIMIT 1",
         [DOCTOR_ACTOR],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
     )
@@ -865,7 +865,7 @@ pub fn status_line(s: &hive_store::Store) -> Option<String> {
         None => "a doctor session is open".to_string(),
     };
     match open {
-        Some((id, status)) if status == "waiting" => {
+        Some((id, status)) if status == "waiting" || status == "decision" => {
             line.push_str(&format!("; session {id} waits on you"));
         }
         Some((id, status)) => line.push_str(&format!("; session {id} is {status}")),

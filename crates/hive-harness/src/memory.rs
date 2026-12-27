@@ -7,6 +7,8 @@
 //! with `- ` is one memory, anything else (a heading, a blank line, a
 //! comment) is kept as it is.
 
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -382,17 +384,12 @@ impl Memory {
             description: format!(
                 "Remember something for later sessions: how the person names their files, which figures and formats they use, who is who, a decision and its reason, where things are kept - one short fact per call, under {MEMORY_TEXT_LIMIT} characters, that will still hold in months. {project} Do not store passwords, keys or account numbers, what was just done, or what the files themselves say. forget removes a memory that no longer holds (give enough of its text to match one); list shows everything remembered."
             ),
-            parameters: json!({"type":"object","properties":{
-                "action":{"type":"string","enum":["remember","forget","list"],"description":"remember adds text; forget removes the one memory containing text; list shows all."},
-                "text":{"type":"string","description":"The fact to remember, or part of the memory to forget."},
-                "scope":{"type":"string","enum":enumerated,"description":scope_words}
-            },"required":["action"]}),
+            parameters: memory_parameters(enumerated, scope_words),
         }
     }
 
-    /// What the system prompt carries: each file's entries, cut at
-    /// [`MEMORY_PROMPT_LIMIT`] with a marker. Empty when nothing is
-    /// remembered. The second value names the files that contributed.
+    /// The original, file-order snapshot for callers with no task yet.
+    /// The second value names the files that contributed.
     pub fn prompt_section(&self) -> (String, Vec<String>) {
         let mut out = String::new();
         let mut files = Vec::new();
@@ -425,6 +422,86 @@ impl Memory {
         }
         (out, files)
     }
+
+    /// Recall for this task only. The query is never stored or echoed. Each
+    /// scope has its own byte budget, including its heading and any marker.
+    /// Return just the paths whose entries made it into the prompt.
+    pub fn prompt_for(&self, query: &str, budget: usize) -> (String, Vec<String>) {
+        let mut out = String::new();
+        let mut files = Vec::new();
+        if budget == 0 {
+            return (out, files);
+        }
+        let terms = keywords(query).collect::<BTreeSet<_>>();
+        for scope in self.scopes() {
+            let entries = self.entries(scope);
+            // Stable sorting in reverse file order breaks same-day ties in
+            // favour of the last addition, including undated, hand-edited notes.
+            let mut ranked: Vec<_> = entries.iter().rev().collect();
+            ranked.sort_by_cached_key(|entry| {
+                let (day, text) = split_date(entry);
+                let rule = text
+                    .strip_prefix("[correction] ")
+                    .or_else(|| text.strip_prefix("[preference] "));
+                // Count different matching words, never repetitions. A durable
+                // rule wins a tie on topic, not an unrelated or empty query.
+                let hits = keywords(rule.unwrap_or(text))
+                    .filter(|word| terms.contains(word))
+                    .collect::<BTreeSet<_>>()
+                    .len();
+                Reverse((hits, hits > 0 && rule.is_some(), day))
+            });
+
+            // Prefer whole facts to path metadata when space is tight. Skip
+            // oversized bullets instead of truncating a rule mid-sentence.
+            let heading = format!("{} memory:\n", scope.as_str());
+            let mut body = String::new();
+            let mut left = 0;
+            for entry in ranked {
+                if heading.len() + body.len() + entry.len() + 3 > budget {
+                    left += 1;
+                    continue;
+                }
+                body.push_str("- ");
+                body.push_str(entry);
+                body.push('\n');
+            }
+            if body.is_empty() {
+                continue;
+            }
+            let shown = self.shown_path(scope);
+            let full = format!("--- {} memory ({shown}) ---\n", scope.as_str());
+            let header = if full.len() + body.len() <= budget {
+                full
+            } else {
+                heading
+            };
+            out.push_str(&header);
+            out.push_str(&body);
+            if left > 0 {
+                let marker = format!("[... {left} more; memory list shows them all ...]\n");
+                if header.len() + body.len() + marker.len() <= budget {
+                    out.push_str(&marker);
+                }
+            }
+            files.push(shown);
+        }
+        (out, files)
+    }
+}
+
+/// Match whole words across punctuation (including paths and snake_case).
+/// Ignore filler but keep short technical terms such as UI, CI and rg.
+fn keywords(text: &str) -> impl Iterator<Item = String> {
+    const FILLER: &[&str] = &[
+        "an", "and", "are", "as", "at", "be", "by", "can", "do", "for", "from", "how", "in", "is",
+        "it", "me", "my", "of", "ok", "on", "or", "please", "that", "the", "this", "to", "we",
+        "with", "yes", "you",
+    ];
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().nth(1).is_some())
+        .map(str::to_lowercase)
+        .filter(|word| !FILLER.contains(&word.as_str()))
 }
 
 /// The system-prompt paragraph that carries the memory.
@@ -443,14 +520,22 @@ pub fn memory_tool() -> Tool {
     Tool {
         name: MEMORY_TOOL.to_string(),
         description: format!(
-            "Remember something for later runs and sessions in this project: a convention the files do not state, a gotcha, a decision and its reason, where things live, how to run a check - one short fact per call, under {MEMORY_TEXT_LIMIT} characters. It is read into the prompt of every later run here (scope project) or of every project (scope user). Do not store secrets, or what the repository's files already say. forget removes a memory that no longer holds (give enough of its text to match one); list shows everything remembered."
+            "Remember something for later runs and sessions in this project: a convention the files do not state, a gotcha, a decision and its reason, where things live, how to run a check - one short fact per call, under {MEMORY_TEXT_LIMIT} characters. Later runs recall relevant or recent facts here (scope project, the default); only use scope user for a rule explicitly meant for every project. Do not store secrets, transcripts, or what the repository's files already say. forget removes a memory that no longer holds (give enough of its text to match one); list shows everything remembered."
         ),
-        parameters: json!({"type":"object","properties":{
-            "action":{"type":"string","enum":["remember","forget","list"],"description":"remember adds text; forget removes the one memory containing text; list shows all."},
-            "text":{"type":"string","description":"The fact to remember, or part of the memory to forget."},
-            "scope":{"type":"string","enum":["project","user"],"description":"project (default): this repository; user: every project of this user."}
-        },"required":["action"]}),
+        parameters: memory_parameters(
+            json!(["project", "user"]),
+            "project (default): this repository; user: every project of this user.",
+        ),
     }
+}
+
+fn memory_parameters(scopes: Value, scope_words: &str) -> Value {
+    json!({"type":"object","properties":{
+        "action":{"type":"string","enum":["remember","forget","list"],"description":"remember adds text; forget removes the one memory containing text; list shows all."},
+        "text":{"type":"string","description":"The fact to remember, or part of the memory to forget."},
+        "kind":{"type":"string","enum":["correction","preference"],"description":"Optional for remember: a durable correction or preference the user explicitly gave. Save only the rule, never the conversation. Omit for ordinary facts."},
+        "scope":{"type":"string","enum":scopes,"description":scope_words}
+    },"required":["action"]})
 }
 
 /// A parsed `memory` call.
@@ -487,7 +572,19 @@ impl MemoryAction {
         let scope_given = !str_of("scope")?.is_empty();
         let scope = Scope::parse(&str_of("scope")?)?;
         match action.as_str() {
-            "remember" | "add" | "store" | "save" => Ok(MemoryAction::Remember { scope, text }),
+            "remember" | "add" | "store" | "save" => {
+                // Ordinary Markdown, so the owner can inspect, edit and forget
+                // a rule exactly as any other fact. No transcript or sidecar.
+                let text = match str_of("kind")?.to_ascii_lowercase().as_str() {
+                    "" => text,
+                    "correction" | "preference" if text.is_empty() => {
+                        return Err("nothing to remember; give text".into());
+                    }
+                    kind @ ("correction" | "preference") => format!("[{kind}] {text}"),
+                    other => return Err(format!("kind {other:?} is not correction or preference")),
+                };
+                Ok(MemoryAction::Remember { scope, text })
+            }
             "forget" | "remove" | "delete" => Ok(MemoryAction::Forget {
                 scope: scope_given.then_some(scope),
                 text,
@@ -794,6 +891,113 @@ mod tests {
         let line = m.describe();
         assert!(line.starts_with("memory: 200 for the project ("), "{line}");
         assert!(line.contains(", 1 for the user ("), "{line}");
+    }
+
+    #[test]
+    fn recall_ranks_distinct_hits_then_relevant_rules_then_recency() {
+        let (_dir, m) = memory();
+        let notes = "- [2025-01-01] src/ledger_export.rs\n\
+                     - [2025-02-01] [correction] ledger uses cents\n\
+                     - [2025-03-01] [preference] export as CSV\n\
+                     - [2026-04-01] ledger ledger ledger\n\
+                     - [2026-09-01] [correction] exportable reports\n\
+                     - [2026-04-01] export formats\n\
+                     - [2026-02-01] export defaults\n";
+        fs::create_dir_all(&m.dir).unwrap();
+        fs::write(m.path(Scope::Project), notes).unwrap();
+        let query = "Please EXPORT the Ledger. private-query-only";
+        let (text, files) = m.prompt_for(query, 1024);
+        assert_eq!(
+            text.lines()
+                .filter_map(entry_of)
+                .map(strip_date)
+                .collect::<Vec<_>>(),
+            [
+                "src/ledger_export.rs",
+                "[preference] export as CSV",
+                "[correction] ledger uses cents",
+                "export formats",
+                "ledger ledger ledger",
+                "export defaults",
+                "[correction] exportable reports"
+            ]
+        );
+        assert_eq!(files, [m.shown_path(Scope::Project)]);
+        assert!(!text.contains("private-query-only"));
+        assert_eq!(m.prompt_for(query, 1024), (text, files));
+        assert_eq!(fs::read_to_string(m.path(Scope::Project)).unwrap(), notes);
+        let (short, _) = m.prompt_for(query, 64);
+        assert!(short.contains("src/ledger_export.rs"), "{short}");
+        assert_eq!(short.lines().filter_map(entry_of).count(), 1);
+    }
+
+    #[test]
+    fn tiny_queries_fall_back_to_recent_notes_but_keep_short_technical_terms() {
+        let (_dir, m) = memory();
+        m.remember(Scope::Project, "[correction] the CI is ok")
+            .unwrap();
+        m.remember(Scope::Project, "newest note").unwrap();
+        for query in ["", "a", "the", "ok", "correction", "???"] {
+            let (text, _) = m.prompt_for(query, 64);
+            assert!(text.contains("newest note"), "{query}: {text}");
+        }
+        let (text, _) = m.prompt_for("ci?", 64);
+        assert!(text.contains("the CI is ok"), "{text}");
+    }
+
+    #[test]
+    fn budgets_are_per_shelf_in_bytes_and_never_split_a_fact() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Memory::for_work(dir.path().to_str().unwrap(), "WP-001");
+        for scope in m.scopes() {
+            m.remember(scope, "é€").unwrap();
+            m.remember(scope, &"oversized".repeat(16)).unwrap();
+        }
+        let budget = format!("project memory:\n- [{}] é€\n", today()).len();
+        let (text, files) = m.prompt_for("oversized", budget);
+        assert!(text.len() <= 3 * budget);
+        assert_eq!(text.matches("é€\n").count(), 3);
+        assert!(!text.contains("oversized"));
+        let paths: Vec<_> = m.scopes().into_iter().map(|s| m.shown_path(s)).collect();
+        assert_eq!(files, paths);
+        let (text, files) = m.prompt_for("", budget - 1);
+        assert_eq!(files, paths[1..]);
+        assert!(!text.contains("project memory"));
+        for tiny in [0, 1, 12] {
+            assert_eq!(m.prompt_for("", tiny), (String::new(), vec![]));
+        }
+    }
+
+    #[test]
+    fn explicit_rules_are_ordinary_project_bullets_that_can_be_listed_and_forgotten() {
+        let (_dir, m) = memory();
+        assert_eq!(
+            m.tool().parameters["properties"]["kind"]["enum"],
+            json!(["correction", "preference"])
+        );
+        for kind in ["correction", "preference"] {
+            let args = json!({"action":"remember", "kind":kind, "text":"prefer CSV"});
+            let MemoryAction::Remember { scope, text } =
+                MemoryAction::parse(&args.to_string()).unwrap()
+            else {
+                panic!("{args}")
+            };
+            assert_eq!(scope, Scope::Project);
+            assert_eq!(text, format!("[{kind}] prefer CSV"));
+            m.remember(scope, &text).unwrap();
+            assert_eq!(m.remember(scope, &text).unwrap().count, 1);
+            assert!(m.list().contains(&text));
+            assert!(!m.path(Scope::User).exists());
+            m.forget(None, "prefer CSV").unwrap();
+            assert_eq!(m.prompt_for("CSV", 256), (String::new(), vec![]));
+        }
+        for args in [
+            json!({"action":"remember", "kind":"correction", "text":"  "}),
+            json!({"action":"remember", "kind":"other", "text":"example"}),
+            json!({"action":"remember", "kind":false, "text":"example"}),
+        ] {
+            assert!(MemoryAction::parse(&args.to_string()).is_err());
+        }
     }
 
     #[test]

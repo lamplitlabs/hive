@@ -22,6 +22,7 @@ import {
   resultAddsWords,
   shownBackground,
   transcriptSteps,
+  waitTime,
   workingWords,
 } from "./background-state.ts";
 
@@ -48,6 +49,20 @@ const row = (over = {}) => ({
   ...over,
 });
 const step = (n, kind, content = "", over = {}) => ({ n, at: "2026-09-11T08:01:00Z", kind, content, command: "", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "", ...over });
+
+test("a timer is neither working nor finished, and uses the local day", () => {
+  const row = { job_status: "waiting", session: "previous", status: "submitted", result: "check back" };
+  assert.equal(backgroundFinished(row), false);
+  assert.equal(backgroundWorking(row), false);
+  assert.equal(backgroundMood(row).word, "Waiting");
+  assert.match(backgroundFootnote(row), /queue automatically/);
+  const due = new Date(2026, 0, 2, 10, 30);
+  const later = waitTime(due.toISOString(), +new Date(2026, 0, 1));
+  const today = waitTime(due.toISOString(), +new Date(2026, 0, 2));
+  assert.match(today, /10:30/);
+  assert.ok(later.length > today.length);
+  assert.equal(waitTime("not a date", 0), "");
+});
 
 test("the chips are the hub's six categories, each with words a person reads", () => {
   assert.deepEqual(

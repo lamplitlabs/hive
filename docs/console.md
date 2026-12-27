@@ -83,6 +83,12 @@ private data here if other people using this Hive should not see it.
   standalone copy, not a live link. It includes the source and any data
   in it. Review both before sharing. Apps can be up to 400,000 bytes;
   trackers and checklists can hold up to 500 rows.
+  An app can also be a ZIP: import one with an `index.html` at its root
+  and Hive hosts its files (up to 500 including `index.html`, 100 MB in
+  all) and runs the animated page in the same sandbox. Edit the page and
+  each file side by side, and use **Point** on a saved app to select an
+  element in the preview and send a request about it to a Work agent.
+  **Export ZIP** gives the files back for editing outside Hive.
 - **Reports**: job and session pages appear automatically. For recurring
   project jobs, one schedule link opens the latest report. Choose **Run**
   to inspect an older one. Reports use the original evidence, not a backup;
@@ -558,7 +564,8 @@ until a fixture whose score moves is enabled, and the loop's stop keeps its
 own resume words. The hard stops among them are also on the Sessions strip,
 with the same buttons. A hard stop with no answers, or none recommended,
 never reaches you: it goes to the project's lead, which asks again with the
-answers written out. Among the questions the stops come first; a decision
+answers written out, unless an open question already asks you the same with
+answers. Among the questions the stops come first; a decision
 clears the planner's failed-gate and owner-review stops on the daemon's
 next tick, and a yes clears an instruction-shaped stop too. The
 **Self-improvement** tab puts the
@@ -1074,6 +1081,15 @@ and **Lockdown** sit with them under the message box's **Options**, which
 counts the ones changed from the defaults, and **Stop** stays beside the box
 while a turn runs.
 
+When an assessment, review or plan recommends work you haven't approved,
+the Code session stays under **Needs you** as **Ready to decide**. The
+agent stops after listing the recommendations. **Implement all** drafts a
+reply. **Choose changes** starts a reply you can complete with the numbers
+or names of the changes you want. Edit either draft before you send it,
+or ask a follow-up instead. Nothing starts until you send a message.
+**Mark done** closes the session without starting work. If you ask for a
+report only, the session can finish as usual.
+
 A session has an end: the agent calls its `finish` tool with a one-line
 summary when the request is done (the brief tells it to, and to give its
 closing reply after), or you press **Finish** in the **⋯** menu (which stops a running turn), and
@@ -1083,7 +1099,7 @@ message reopens it, so nothing is lost.
 The list on the Sessions landing is one list of sessions and tasks in
 three sections, ordered by what moved last. **Needs you**: a pull request
 the reviewer handed to you (with its reasons and the **Merge** button), a
-session that asked you, needs a yes or was stopped by a restart, and a task
+session that is ready for a decision, asked you, needs a yes or was stopped by a restart, and a task
 whose lead stopped for you - counted in the tab title. **Your sessions**:
 what is running, open between turns, or on its way through a pull request
 (a task's once its jobs are done, a session's once its `hive/chat-<id>`
@@ -1198,7 +1214,18 @@ steer the child (`send`), read it (`read`) or stop it (`stop`). A parent's
 `send` reaches a child whose turn runs before that turn's next step, as your
 own steer does, and shows in the child on the right as *From <parent>*, marked
 as steered; it answers a question the child was asking if one waits, and starts
-a turn when none runs. `read` on a running child names when it last took a step
+a turn when none runs.
+
+Two sub-sessions sharing a parent and workspace can coordinate directly.
+`peers` lists the other open sub-sessions by ID, title and state. `note` sends
+a short update (up to 1,000 characters) to one of them, for example to say
+who is editing a file. The recipient gets it before its next model call in
+that turn. You see it in the transcript as **Peer update**, linked to the
+sender. A note cannot answer a question, start a turn or reopen a session.
+If the recipient takes no further step, the note expires. Only the parent
+can use `read`, `send` or `stop` on its children.
+
+`read` on a running child names when it last took a step
 and the titles of its last five steps (so does `hive session show`), since its
 transcript stays empty until it replies. `stop` stops the child's turn, the
 background processes it started and its own sub-sessions, and leaves it
@@ -1378,31 +1405,47 @@ them. When a provider breaks off mid-reply (the connection drops, the body
 stops decoding) the harness asks for the reply again, twice, before the turn
 reports the error.
 
-**Dictate** with the microphone next to the paper clip, the way the GitHub
-Copilot CLI's `/voice` works: press to record, press again (or wait for the
-five-minute limit; Escape drops the take) and the words land where the caret
-is, with the spaces a sentence needs, so you can speak a sentence into the
-middle of what you typed. The speech runs on this machine - NVIDIA's Nemotron
+**Dictate** with the microphone beside the message box. Words appear as you
+speak, at the caret or in place of selected text. Press the square to finish
+(or wait for the five-minute limit). The last words can take a moment on a
+busy machine. Wait for them, check the draft and send it yourself. Escape or
+**Cancel** stops transcription without sending anything.
+
+**Recordings** lists up to five recent takes in this browser, including ones
+that failed or were interrupted. **Retry** transcribes the audio into the
+current draft, **WAV** downloads it and the trash button deletes it. The
+browser saves audio as you speak. It drops takes older than 24 hours when
+checking the list, including after a reload. If you see **Only in this tab**,
+browser storage is unavailable: download the WAV before leaving the page.
+
+The speech runs on this machine - NVIDIA's Nemotron
 streaming ASR, the open model Copilot ships for dictation, through ONNX
 Runtime inside the hub process - so no audio leaves the computer and no
 provider is involved. The first press opens a dialog that fetches what the
 model needs into `~/.hive/voice` (ONNX Runtime 1.31.1 for this platform and
-the model, about 2.5 GB, every file checked against a pinned SHA-256, resumed
+the model, every file checked against a pinned SHA-256, resumed
 if interrupted, **Stop** keeps the parts) and shows the progress bar; a
 terminal does the same with `hive voice setup`, and `hive voice status`,
 `hive voice transcribe FILE.wav` and `hive voice remove [--all]` read,
-test and free it. Two models to choose from, in the dialog or with the
-`voice.model` setting: `nemotron-3.5-asr-streaming-0.6b` (default) hears
-25+ languages and picks the one spoken, or is told with `voice.language`
-(`auto`, or a tag such as `de-DE` or `ja-JP`); `nemotron-speech-streaming-en-0.6b`
-is English only and a little lighter. The model loads on the first press
-(about two seconds), stays in memory for ten minutes of silence and is let
-go after, so an idle hub holds no 2.5 GB. Apple-silicon Macs and x86-64 or
+test and free it. **Compact multilingual** (`nemotron-3.5-asr-streaming-0.6b-int8`,
+683 MB) is the default for new setups. A saved choice still wins. To switch,
+search Settings for `voice.model`, choose Compact multilingual, save, then
+open the microphone to download it. The original full multilingual model
+(`nemotron-3.5-asr-streaming-0.6b`) and English-only model
+(`nemotron-speech-streaming-en-0.6b`) are about 2.5 GB each. Both multilingual
+models detect the spoken language or accept `voice.language` (`auto`, or a
+tag such as `de-DE` or `ja-JP`). The hub releases the model after ten idle
+minutes. While transcribing under memory pressure, Hive defers new local
+background work without interrupting running jobs. Apple-silicon Macs and x86-64 or
 arm64 Linux have a runtime build; elsewhere the button says so. The console
 sends 16 kHz 16-bit mono PCM as the body of `POST /api/v1/voice/transcribe`
 (`audio/pcm`, or `audio/wav` for a file, up to 300 seconds) and gets
-`{transcript: {text, model, language, seconds, took_ms}}`; `GET
-/api/v1/voice` is the status the button shows, `POST /voice/setup`
+`{transcript: {text, model, language, seconds, took_ms}}`. When `GET
+/api/v1/voice` reports `streaming: true`, the console sends consecutive PCM
+parts with `stream` (32 hex digits), `offset` (preceding samples, starting
+at zero) and `final` (`0`, then `1` to flush, even with an empty last part).
+Each reply contains the words so far. If streaming fails, Stop retries the
+complete recording. `POST /voice/setup`
 (`{model?}` or `{stop: true}`) runs the download, `POST /voice/unload` frees
 the memory, `DELETE /voice/model?id=…` (or `all=1`) the disk. The microphone
 needs the hub on `127.0.0.1`, `localhost` or https - browsers give no

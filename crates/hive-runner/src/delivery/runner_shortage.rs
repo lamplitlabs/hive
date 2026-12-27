@@ -35,23 +35,47 @@ pub(super) struct Shortage {
 /// (`https://github.com/O/R/actions/runs/RUN/job/JOB`): the job id is the
 /// check run's. None for any other page (a commit status, a check another
 /// app wrote).
-pub(super) fn job_of(url: &str) -> Option<u64> {
+pub(crate) fn job_of(url: &str) -> Option<u64> {
+    run_and_job(url).map(|(_, job)| job)
+}
+
+/// The workflow run id of an Actions job's page, the `RUN` of
+/// `https://github.com/O/R/actions/runs/RUN/job/JOB`: what `gh run rerun`
+/// takes. None for any other page.
+pub(crate) fn run_of(url: &str) -> Option<u64> {
+    run_and_job(url).map(|(run, _)| run)
+}
+
+fn run_and_job(url: &str) -> Option<(u64, u64)> {
     let (_, rest) = url.split_once("/actions/runs/")?;
     let mut segs = rest.split('/');
-    segs.next()?.parse::<u64>().ok()?;
+    let run = segs.next()?.parse::<u64>().ok()?;
     if segs.next()? != "job" {
         return None;
     }
     let job = segs.next()?;
     let job = job.split(['?', '#']).next().unwrap_or(job);
-    job.parse().ok()
+    Some((run, job.parse().ok()?))
+}
+
+/// The workflow runs that hold the jobs of `shortages`, each once, in the
+/// order first named: the runs whose failed jobs `gh run rerun --failed`
+/// runs again.
+pub(super) fn runs_of(shortages: &[Shortage]) -> Vec<u64> {
+    let mut runs = Vec::new();
+    for run in shortages.iter().filter_map(|c| run_of(&c.url)) {
+        if !runs.contains(&run) {
+            runs.push(run);
+        }
+    }
+    runs
 }
 
 /// GitHub's words, among a check run's annotations, saying that no runner
 /// took the job: "The job was not acquired by Runner of type hosted even
 /// after multiple attempts", "... not acquired by Hosted Runner ...", "No
 /// hosted runner ...". None when the annotations say nothing of the sort.
-pub(super) fn shortage_said(annotations: &Value) -> Option<String> {
+pub(crate) fn shortage_said(annotations: &Value) -> Option<String> {
     annotations.as_array()?.iter().find_map(|a| {
         let message = a.get("message").and_then(Value::as_str)?.trim();
         let low = message.to_ascii_lowercase();
@@ -142,10 +166,10 @@ pub(super) fn aside(shortages: &[Shortage]) -> String {
 /// request #543 (run 49758062916, job 153285779631), as the API answered
 /// them on 16 December 2026.
 #[cfg(test)]
-pub(super) const PR543_ANNOTATIONS: &str = include_str!("testdata/pr543-annotations.json");
+pub(crate) const PR543_ANNOTATIONS: &str = include_str!("testdata/pr543-annotations.json");
 /// That job's page, as the rollup's `detailsUrl` names it.
 #[cfg(test)]
-pub(super) const PR543_JOB: &str =
+pub(crate) const PR543_JOB: &str =
     "https://github.com/lamplitlabs/hive/actions/runs/49758062916/job/153285779631";
 
 #[cfg(test)]
@@ -165,6 +189,21 @@ mod tests {
     fn an_actions_job_page_names_its_check_run() {
         assert_eq!(job_of(PR543_JOB), Some(153285779631));
         assert_eq!(job_of(&format!("{PR543_JOB}?pr=543")), Some(153285779631));
+        assert_eq!(run_of(PR543_JOB), Some(49758062916));
+        assert_eq!(run_of("https://github.com/o/r/runs/153286165130"), None);
+        let at = |url: &str| Shortage {
+            name: "a".into(),
+            url: url.into(),
+            said: "x".into(),
+        };
+        assert_eq!(
+            runs_of(&[
+                at(PR543_JOB),
+                at("https://github.com/o/r/actions/runs/49758062916/job/2"),
+                at("https://github.com/o/r/actions/runs/5/job/6"),
+            ]),
+            [49758062916, 5]
+        );
         assert_eq!(job_of("https://github.com/o/r/runs/153286165130"), None);
         assert_eq!(job_of("https://ci.example.com/build/7"), None);
         assert_eq!(job_of(""), None);

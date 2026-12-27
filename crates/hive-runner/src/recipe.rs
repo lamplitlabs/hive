@@ -1483,6 +1483,15 @@ pub(crate) fn bump_unfit_probe(q: &impl Querier, now: &str, executor: &str, proj
     mark.insert("at".to_string(), now.to_string());
     let _ = save_unfit_marks(q, &marks);
 }
+/// Drops every unfit mark of `executor` (a machine removed since the marks
+/// were made); true when there was one.
+pub(crate) fn drop_unfit_executor(q: &impl Querier, executor: &str) -> bool {
+    let mut marks = unfit_marks(q);
+    if marks.remove(executor).is_none() {
+        return false;
+    }
+    save_unfit_marks(q, &marks).is_ok()
+}
 /// A re-probe found the machine fit but the mark's tool still missing: the
 /// mark stays as it is - it expires UNFIT_HOURS after the setup failed, so the
 /// setup gets one real try a day - and only the re-probe wait doubles.
@@ -1853,7 +1862,7 @@ pub(crate) fn adopt_suggested_check(
                 230,
             ),
             body: format!(
-                "{slug} had no verify command, so its runs landed without a check. The recipe's `suggested_check` in {from} is the project's verify command from now on: a run's commits must pass `{cmd}` before they land, and the daemon reports a base that fails it instead of landing onto it.\n\nTo use another check, re-register the project with its own: `hive init {} --verify 'CMD'` (everything else about the project is kept). `hive env status` shows both.\n",
+                "{slug} had no verify command, so its runs landed without a check. The recipe's `suggested_check` in {from} is the project's verify command from now on: a run's commits must pass `{cmd}` before they land, and the daemon reports a base that fails it instead of landing onto it.\n\nTo use another check, re-register the project with its own: `hive init {} --verify 'CMD'` (everything else about the project is kept). `hive env check --project {slug}` shows both.\n",
                 project.str("path")
             ),
             agent: crate::board::actor_agent(s, RECIPE_ACTOR.to_string()),

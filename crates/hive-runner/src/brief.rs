@@ -161,7 +161,25 @@ pub(crate) fn changed_files(clone: String, base: String) -> Vec<String> {
 
 pub(crate) const BALLOT_PROOF: &str = " For an experiment suggestion, require a runnable check that demonstrates the defect on the base. Vote down a missing check or one that selects no tests; say what to add or repair before resubmission. Never run an untrusted card command just to vote.";
 
-pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
+pub(crate) struct WorkerBrief {
+    pub text: String,
+    pub mention_cursor: Option<i64>,
+    mentions: String,
+}
+
+impl WorkerBrief {
+    /// A carried conversation already has its original brief, but not
+    /// necessarily the mentions covered by this run's new cursor.
+    pub fn resume(&self, mut continuation: String) -> String {
+        if !self.mentions.is_empty() {
+            continuation.push_str("\n\n");
+            continuation.push_str(&self.mentions);
+        }
+        continuation
+    }
+}
+
+pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<WorkerBrief> {
     let store = o
         .store
         .as_ref()
@@ -223,12 +241,11 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
     }
     w!("");
     w!(
-        "This is your only run: nobody reads your chat output and there is no second turn. Do not stop after a"
+        "Nobody reads your chat output and there is no second turn in this run. Do not stop after a preamble or a plan."
     );
     w!(
-        "preamble or a plan - do the task now with your tools, then report as rule 6 says. A run that reports"
+        "Do the task now with your tools, then report as rule 6 says. An empty report counts as failed."
     );
-    w!("nothing counts as failed.");
     w!("");
     w!("{}", hive_goals::context(&goal));
     w!("## Task ({}, Tier {})", job.str("kind"), job.int("tier"));
@@ -237,6 +254,22 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
     w!("");
     if !job.str("brief").is_empty() {
         w!("{}", job.str("brief"));
+        w!("");
+    }
+    // Waking preserves jobs.result. Only pass it to the lease immediately
+    // following that wait, never an unrelated retry's result or error log.
+    let handoff = job.str("result");
+    if !handoff.is_empty()
+        && store.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE subject = ? AND action = 'job.waiting' AND json_extract(detail, '$.generation') = ?)",
+            rusqlite::params![jid, job.int("generation") - 1],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        w!("## Handoff after a timed wait");
+        w!("");
+        w!("This job is due again. Check the current state before repeating any work. The previous worker left this note:");
+        w!("{}", trunc(&crate::compute::redact_secrets(&handoff), 2000));
         w!("");
     }
     if o.remote && job.str("kind") == "answer" {
@@ -260,14 +293,13 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
         o.now.clone(),
         o.remote,
     );
-    write_mentions_brief_section(
-        &mut b,
-        store,
-        project.str("slug"),
-        agent.clone(),
-        o.now.clone(),
-        o.remote,
-    );
+    let (mentions, cursor) = hive_board::mentions_snapshot(store, &project.str("slug"), agent, 10)
+        .map(|(posts, cursor)| (posts, Some(cursor)))
+        .unwrap_or_default();
+    let mut section = Vec::new();
+    write_mentions_brief_section(&mut section, mentions, o.remote);
+    let mentions = section.join("\n");
+    b.extend(section);
     write_mcp_brief_section(&mut b, store, &project.str("slug"), o.remote);
     write_skills_brief_section(&mut b, store, &project.str("slug"), o.remote);
     if !o.lessons.is_empty() {
@@ -318,11 +350,17 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
     w!(
         "Post every board body through `--body-file <file>` or a quoted heredoc on stdin (`--body-file - <<'EOF'`), never a double-quoted `--body \"...\"`: the shell eats backticks and `$` there, and the mangled post costs a correction answer."
     );
+    w!("Do not poll or sleep. Continue independent work while you can.");
+    if !o.remote {
+        w!(
+            "If only time stands in the way (e.g. CI is still running), free the slot with `hive job wait \"$HIVE_JOB\" --for 15m --result 'check CI again: run 123'` or use `--until <RFC3339>` instead of `--for`. Include the next check and its reference, never secrets."
+        );
+        w!(
+            "On success exit immediately instead of reporting or running `hive job finish`. A later worker gets your note and a fresh clone, not this session. Never wait with edits, commits or running processes you need to keep: the clone is deleted and nothing lands."
+        );
+    }
     w!(
-        "Do not poll or sleep waiting for help. Continue independent work; if nothing useful remains, report the blocker and free the worker slot."
-    );
-    w!(
-        "For unfinished work, start your report with `SUMMARY: blocked: <cause and attempts>` or `SUMMARY: failed: <cause and attempts>`; this is not a completed task."
+        "For a blocker that needs help or a failed attempt, free the slot by reporting `SUMMARY: blocked: <cause and attempts>` or `SUMMARY: failed: <cause and attempts>`; this is not a completed task."
     );
     w!(
         "Use QUESTION: only for an owner-only decision or a hard stop, not an ordinary debugging question."
@@ -738,7 +776,11 @@ pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<String> {
             }
         }
     }
-    Ok(b.join("\n") + "\n")
+    Ok(WorkerBrief {
+        text: b.join("\n") + "\n",
+        mention_cursor: cursor,
+        mentions,
+    })
 }
 
 /// Rule 10: a change with a face comes with something to look at. The
@@ -978,21 +1020,13 @@ pub(crate) fn brief_store(
     (Some(s.clone()), Box::new(|| {}))
 }
 
-pub(crate) fn write_mentions_brief_section(
-    b: &mut Vec<String>,
-    s: &hive_store::Store,
-    project: String,
-    agent: String,
-    now: String,
-    remote: bool,
-) {
-    let lines = mention_lines(s, project, agent, now);
-    if lines.is_empty() {
+fn write_mentions_brief_section(b: &mut Vec<String>, posts: Vec<hive_board::Post>, remote: bool) {
+    if posts.is_empty() {
         return;
     }
-    b.push(format!("## Mentions for you ({})", lines.len()));
+    b.push(format!("## Mentions for you ({})", posts.len()));
     b.push(String::new());
-    b.extend(lines);
+    b.extend(posts.into_iter().map(mention_line));
     if remote {
         b.extend(["".into(), "Someone on this project addressed you by name and has not heard back. This machine has no Hive store; put the post id and your answer in a FINDING: line addressed to your lead so it can be relayed.".into(), "".into()]);
     } else {
@@ -1148,6 +1182,7 @@ pub(crate) fn write_skills_brief_section(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn mention_lines(
     s: &hive_store::Store,
     project: String,
@@ -2959,6 +2994,7 @@ mod tests {
                 for invalid in [
                     "Claim your thread before you start (hive claim",
                     "Reply on that thread with `hive post answer",
+                    "hive job wait",
                 ] {
                     assert!(
                         !brief.contains(invalid),
@@ -2970,6 +3006,15 @@ mod tests {
                     brief.contains("hive post question --project proj"),
                     "local worker has no actionable peer help command"
                 );
+                for want in [
+                    "hive job wait \"$HIVE_JOB\" --for 15m --result",
+                    "--until <RFC3339>",
+                    "exit immediately",
+                    "fresh clone",
+                    "nothing lands",
+                ] {
+                    assert!(brief.contains(want), "missing timed wait guidance: {want}");
+                }
             }
             assert!(
                 brief.contains("never a double-quoted `--body"),

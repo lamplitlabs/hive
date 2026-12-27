@@ -272,7 +272,7 @@ export function workFilesList(details) {
 // the Work project it starts in; the caller hands that project's folder
 // when none was picked.
 export function newWorkSession({ id, at, text, folder, body, home, project = null }) {
-  const firstLine = text.split("\n").find((l) => l.trim())?.trim() ?? text;
+  const firstLine = (body.reusable_agent && body.title?.trim()) || text.split("\n").find((l) => l.trim())?.trim() || text;
   const own = !folder;
   const where = own ? home + "/.hive/work/chat/" + id + "/files" : folder;
   const conversation = {
@@ -280,6 +280,7 @@ export function newWorkSession({ id, at, text, folder, body, home, project = nul
     title: firstLine.length > 120 ? firstLine.slice(0, 119) + "\u2026" : firstLine,
     project: "",
     mode: "work",
+    ...(body.reusable_agent === true ? { reusable_agent: true } : {}),
     folder: own ? "" : folder,
     work_project: project ? project.id : "",
     cwd: where,
@@ -289,7 +290,7 @@ export function newWorkSession({ id, at, text, folder, body, home, project = nul
     provider: "copilot",
     model: String(body.model ?? ""),
     reasoning: String(body.reasoning ?? ""),
-    auto_approve: body.auto_approve !== false,
+    auto_approve: body.auto_approve ?? !body.reusable_agent,
     lockdown: body.lockdown === true,
     created_by: "owner",
     created_at: at,
@@ -409,12 +410,13 @@ export function unarchiveSession(d, at) {
 }
 
 // POST chat/<id>/message to a Work session: an archived one comes back first.
-export function messageSession(d, text, at) {
+export function messageSession(d, text, at, attachments = []) {
   const said = String(text ?? "").trim();
-  if (!said) return [400, "Empty message", "text must not be empty.", "Say what the agent should do."];
+  if (!said && !attachments.length) return [400, "Empty message", "text must not be empty.", "Say what the agent should do."];
   if (d.conversation.status === "archived") setStatus(d, "idle", at);
   const n = d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1;
-  d.messages = [...d.messages, { conversation_id: d.conversation.id, n, at, role: "user", content: said, extra: {} }];
+  const extra = attachments.length ? { attachments } : {};
+  d.messages = [...d.messages, { conversation_id: d.conversation.id, n, at, role: "user", content: said, extra }];
   d.conversation.last_at = at;
   d.conversation.updated_at = at;
   return { conversation: d.conversation };

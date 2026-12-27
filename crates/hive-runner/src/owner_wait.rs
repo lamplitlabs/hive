@@ -343,7 +343,7 @@ pub fn status_lines(s: &hive_store::Store) -> Vec<String> {
                 }) {
                     "automatic retry when a compatible slot opens and load permits"
                 } else {
-                    "check hive job list --status queued"
+                    "check hive jobs --status queued"
                 };
             format!(
                 "{} {}{title} {}{age}; next: {next}",

@@ -75,11 +75,12 @@ pub(crate) fn format_minutes(minutes: i64) -> String {
     }
 }
 
-pub(crate) fn day_number(value: &str) -> i32 {
-    if value.len() < 10 {
-        return 0;
+pub(crate) fn day_number(mut value: &str) -> i32 {
+    // Cut at a char boundary: a byte slice would panic on a non-ASCII date string.
+    if let Some((idx, _)) = value.char_indices().nth(10) {
+        value = &value[..idx];
     }
-    let Ok(d) = NaiveDate::parse_from_str(&value[..10], "%Y-%m-%d") else {
+    let Ok(d) = NaiveDate::parse_from_str(value, "%Y-%m-%d") else {
         return 0;
     };
     chrono::Datelike::num_days_from_ce(&d)
@@ -304,6 +305,15 @@ pub(crate) fn setting_int(s: &hive_store::Store, key: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_number_does_not_panic_on_malformed_non_ascii_date() {
+        assert_eq!(day_number("2026-10-0\u{e9}T10:00:00Z"), 0);
+        assert_eq!(day_number(&"\u{e9}".repeat(11)), 0);
+        assert_eq!(day_number("\u{1f600}2026-10-04"), 0);
+        assert_eq!(day_number("2026-10-04T10:00:00Z"), day_number("2026-10-04"));
+        assert!(day_number("2026-10-04") > 0);
+    }
 
     #[test]
     fn git_env_drops_hook_variables() {

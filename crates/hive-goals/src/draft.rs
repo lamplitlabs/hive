@@ -747,7 +747,7 @@ pub fn signals(s: &hive_store::Store, slug: &str) -> Signals {
     let human = hive_store::HUMAN_AGENT;
     let onboarding = conn
         .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE project = ? AND kind = 'onboard' AND status IN ('queued', 'leased')",
+            "SELECT COUNT(*) FROM jobs WHERE project = ? AND kind = 'onboard' AND status IN ('queued', 'leased', 'waiting')",
             [slug],
             |r| r.get::<_, i64>(0),
         )
@@ -940,6 +940,18 @@ mod tests {
             )
             .unwrap();
         (guard, home, s)
+    }
+
+    #[test]
+    fn waiting_onboarding_holds_goal_drafting() {
+        let (_guard, _home, s) = store();
+        s.conn().unwrap().execute(
+            "INSERT INTO jobs (id, project, kind, title, status, created_at, wait_until) VALUES ('J', 'shop', 'onboard', 'Setup', 'waiting', ?, '2099-01-01T00:00:00Z')",
+            [NOW],
+        ).unwrap();
+        let signals = signals(&s, "shop");
+        assert!(signals.onboarding);
+        assert_eq!(trigger(None, &signals, NOW, 7), None);
     }
 
     fn shop_goal(s: &hive_store::Store) -> crate::Goal {

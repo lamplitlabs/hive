@@ -69,6 +69,22 @@ const reports = [
 const ok = body => ({ status: 200, body });
 const fail = (status, error) => ({ status, body: { error } });
 
+function validApp(html, files) {
+  let bytes = Buffer.byteLength(html);
+  if (files == null) return bytes <= 400_000 && Buffer.byteLength(JSON.stringify(html)) <= 500 * 1024;
+  if (Array.isArray(files) || typeof files !== "object" || Object.keys(files).length > 499) return false;
+  for (const [path, content] of Object.entries(files)) {
+    if (typeof content !== "string" || Buffer.byteLength(path) > 1024 || /^index\.html$/i.test(path)
+        || /[\\:%?#\p{Cc}]/u.test(path) || path.split("/").some(p => !p || p === "." || p === "..")) return false;
+    if (content.startsWith("data:image/")) {
+      const image = /^data:image\/[a-zA-Z0-9.+-]{1,64};base64,([a-zA-Z0-9+/]*={0,2})$/.exec(content);
+      if (!image || image[1].length % 4) return false;
+      bytes += Buffer.byteLength(image[1], "base64");
+    } else bytes += Buffer.byteLength(content);
+  }
+  return bytes <= 100_000_000;
+}
+
 function summary({ id, revision, updated_at, title, kind, items }) {
   const count = items.filter(item => kind === "tracker" ? item.status === "new" : item.done).length;
   return { id, revision, updated_at, title, kind, count, total: items.length };
@@ -102,13 +118,16 @@ export function createArtifactsMock(fresh) {
       live.splice(index, 1);
       return ok({ deleted: true });
     }
-    const { title, kind, items = [], html = "" } = (id ? body.draft : body) ?? {};
+    const draft = (id ? body.draft : body) ?? {};
+    const { title, kind, items = [], html = "" } = draft;
+    const files = draft.files ?? current?.files;
     if (typeof title !== "string" || !title.trim() || !["tracker", "checklist", "app"].includes(kind) || (current && current.kind !== kind)
         || !Array.isArray(items) || typeof html !== "string" || (kind === "app" ? !html.trim() || items.length : html || items.length > 500)
+        || (kind === "app" ? !validApp(html, files) : files != null)
         || items.some(item => typeof item?.title !== "string" || !item.title.trim())) return fail(400, "Invalid artifact");
     const artifact = {
       id: id ?? `artifact-${next++}`, revision: (current?.revision ?? 0) + 1, updated_at: new Date().toISOString(),
-      title: title.trim(), kind, html, items: items.map(item => ({ detail: "", url: "", status: "new", done: false, ...item })),
+      title: title.trim(), kind, html, ...(files == null ? {} : { files }), items: items.map(item => ({ detail: "", url: "", status: "new", done: false, ...item })),
     };
     if (current) live.splice(index, 1);
     live.unshift(artifact);

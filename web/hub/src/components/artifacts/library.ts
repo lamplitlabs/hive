@@ -36,12 +36,12 @@ export function caption(entry: Entry | Artifact) {
 export function automationRequest({ id, title, kind }: Artifact) {
   const ask = kind === "tracker"
     ? "Every day at 9 am, look for jobs matching my preferences. Ask me for those preferences first. Add new matches with their links, skip duplicates and keep my statuses and notes."
-    : kind === "checklist" ? "Help me keep the steps up to date. Preserve what I’ve checked off." : "Help me improve this self-contained HTML app.";
+    : kind === "checklist" ? "Help me keep the steps up to date. Preserve what I’ve checked off." : "Help me improve this app. Keep its source files and local assets.";
   return `Use the artifact tool to read and update “${title}” (id: ${id}). ${ask}`;
 }
 
-export function draftOf({ title, kind, items, html }: Artifact): Draft {
-  return { title, kind, items, html };
+export function draftOf({ title, kind, items, html, files }: Artifact): Draft {
+  return { title, kind, items, html, ...(files && { files }) };
 }
 
 // Use the same opaque-origin sandbox in the hub and in exported HTML.

@@ -15,6 +15,11 @@ test("record evidence links the producing job thread and ballot post, once each"
   ]);
 });
 
+test("record evidence links a job id with a longer random suffix whole", () => {
+  const links = recordEvidence("demo-app", "Done by job-20261218T025134Z-5db56b0a1b2c and job-20261218T025134Z-5db56.");
+  assert.deepEqual(links.map((l) => l.id), ["job-20261218T025134Z-5db56b0a1b2c"]);
+});
+
 test("record evidence ignores run ids and records that name nothing", () => {
   assert.deepEqual(recordEvidence("demo-app", "run `run-20261004T221729Z-b07e83` only"), []);
   assert.deepEqual(recordEvidence("demo-app", ""), []);

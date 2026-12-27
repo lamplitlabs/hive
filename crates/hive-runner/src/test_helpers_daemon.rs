@@ -752,6 +752,23 @@ impl FakeGh {
             .collect()
     }
 
+    /// Makes `run rerun` fail with `why` on stderr: GitHub refusing to
+    /// run a workflow run's jobs again.
+    pub(crate) fn fail_reruns(&self, why: &str) {
+        std::fs::write(self.dir.join("fail-rerun"), why).expect("fake gh failure");
+    }
+
+    /// The `gh run rerun` calls made so far, as their arguments after
+    /// `run rerun`.
+    pub(crate) fn rerun_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("gh.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_prefix("run rerun "))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Makes every read of pull requests (`pr list --state`, `pr view`)
     /// fail with `why` on stderr until [`FakeGh::heal`]: the forge or gh
     /// being down.
@@ -770,6 +787,7 @@ impl FakeGh {
     pub(crate) fn heal(&self) {
         let _ = std::fs::remove_file(self.dir.join("fail"));
         let _ = std::fs::remove_file(self.dir.join("fail-create"));
+        let _ = std::fs::remove_file(self.dir.join("fail-rerun"));
     }
 
     /// Sets pull request `n`'s state: `OPEN`, `MERGED` or `CLOSED`.
@@ -967,6 +985,9 @@ case "$1 $2 $3" in
     id=$(printf '%s' "$2" | sed -n 's|.*/check-runs/\([0-9]*\)/annotations$|\1|p')
     [ -n "$id" ] && [ -e "$d/annotations/$id" ] || {{ echo "gh: Server Error (HTTP 502)" >&2; exit 1; }}
     cat "$d/annotations/$id" ;;
+  "run rerun "*)
+    [ -e "$d/fail-rerun" ] && {{ cat "$d/fail-rerun" >&2; exit 1; }}
+    echo "Requested rerun (failed jobs) of run $3" ;;
   *) echo "unexpected gh $*" >&2; exit 2 ;;
 esac
 "#,

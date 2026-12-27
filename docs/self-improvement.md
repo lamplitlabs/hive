@@ -849,6 +849,26 @@ Changing one of them in `app/project/page.tsx` read 3 on the base and 2 on
 the variant. On the whole tree it read 29 (raw) at `c9844ba4`, with
 `--scale 30` for an unscoped run.
 
+`behaviour-dead-commands` (RSI sitting 61, metric, weight 2, lower is
+better, diff-scoped) counts the commands the product tells people to run
+that the program does not have. It reads the changed `docs/**/*.md`,
+`README.md`, `crates/*/src/**/*.rs` and `web/hub/src/**/*.ts(x)` files, or
+all of them when there is no diff scope or when `docs/commands.md` itself
+changed. In each file it counts the backticked `hive <command> ...` mentions
+whose command, action or flag `docs/commands.md` does not list; that page is
+generated from `hive help`, so it is what the binary answers. Code comments,
+the global flags and the aliases do not count. The fixture prints one plus
+the count. For months four lead briefs sent their readers to `hive job list
+--status failed`, which answers "unknown action 'list'"; no fixture read
+that. Sitting 61 gave `hive jobs` a `--status` flag and pointed the briefs at
+it, which took the whole tree from 7 to 3 (raw). `4cd7d706` then fixed the
+two left: the harness's no-project brief line (`conversation.rs`) named an
+"add project" command and now names `hive init PATH`, and the recipe's
+verify-adopted post (`recipe.rs`) named an "env status" action and now names
+`hive env check`. The whole tree has read 1 (no dead mention) since
+`653a2837`, so the fixture now guards against new dead mentions: a card that
+adds one to a file it changes reads 2 against the base's 1.
+
 ## Card check
 
 The card's own hypothesis, measured. A card whose `Signal:` line reads
@@ -941,7 +961,11 @@ baselines and variants separately.
 Open the project's **Self-improvement** tab and read **Next experiment** for
 the current candidate or blocking reason. `hive evolve status` reports the same planning state:
 gated, blocked, waiting for an eligible suggestion, writing an experiment
-card, ready but not dispatched, queued, in flight, or finalizing. When the
+card, ready but not dispatched, queued, in flight, finalizing (being scored),
+or merging. An experiment that was scored and kept only waits for its pull
+request to merge, and the planner goes on beside it: the state is then that of
+the next card, and the reason names the job and the archive id that wait. It is
+`merging` when such experiments fill `evolve.experiments_in_flight`. When the
 planner is blocked on something only the owner can do (an instruction-shaped
 post awaiting `hive decide`), that command is also the `Next human step`
 line, in `hive evolve status` and the `hive reflect` digest alike. The

@@ -44,6 +44,7 @@ pub(crate) mod test_helpers;
 pub mod trim;
 pub mod work;
 pub mod work_automation;
+mod worker_mentions;
 
 pub use commands::*;
 pub use compact::*;

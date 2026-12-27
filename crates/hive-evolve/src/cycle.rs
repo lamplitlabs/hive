@@ -393,7 +393,7 @@ pub fn cycle(
         if !owned_job.is_empty() {
             match hive_board::job_by_id(s, &owned_job) {
                 Ok(Some(job)) => {
-                    if job.status != "queued" && job.status != "leased" {
+                    if !matches!(job.status.as_str(), "queued" | "leased" | "waiting") {
                         let text = job.result.to_ascii_lowercase();
                         if job.status != "done"
                             || text.contains("applyerror")
