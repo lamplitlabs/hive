@@ -537,6 +537,40 @@ pub(crate) fn process_alive(pid: i32) -> bool {
     pid > 0
 }
 
+/// The prefix of the folder 1Password's CLI helper (`op daemon`) keeps
+/// under the `TMPDIR` it was started with (`com.agilebits.op.<uid>`).
+const OP_HELPER_TEMP_PREFIX: &str = "com.agilebits.op.";
+
+/// True when `tmp` holds nothing but 1Password's CLI helper folder. The
+/// helper outlives the session that started it (every sweep spares it,
+/// hive-hand-core procs.rs `spared_helper`) and makes that folder again
+/// under its `TMPDIR` after it goes, so removing it frees nothing and only
+/// comes back: on 2026-12-25 the daemon.log said "swept temp" for the same
+/// four closed sessions on every pass, one of them 42 times, and each held
+/// nothing but an empty `com.agilebits.op.502`.
+fn holds_only_helper_temp(tmp: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return false;
+    };
+    let mut any = false;
+    for e in entries {
+        let Ok(e) = e else {
+            return false;
+        };
+        let helper = e
+            .file_name()
+            .to_string_lossy()
+            .starts_with(OP_HELPER_TEMP_PREFIX)
+            && e.file_type().is_ok_and(|t| t.is_dir())
+            && std::fs::read_dir(e.path()).is_ok_and(|mut d| d.next().is_none());
+        if !helper {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 pub(crate) fn round_duration(d: std::time::Duration) -> String {
     if d < Duration::from_secs(60) {
         format!("{}s", d.as_secs())
@@ -2836,6 +2870,18 @@ impl Sweeper {
                         "session {id} {status} {} ago; its temp folder goes after {}",
                         round_duration(ago),
                         round_duration(keep)
+                    ),
+                );
+                continue;
+            }
+            if holds_only_helper_temp(&tmp) {
+                self.held(
+                    "temp".into(),
+                    path,
+                    String::new(),
+                    format!(
+                        "session {id} {status} {} ago; only 1Password's CLI helper folder is left in it, which its op daemon makes again",
+                        round_duration(ago)
                     ),
                 );
                 continue;
@@ -7443,6 +7489,66 @@ mod tests {
         assert_eq!(swept_paths(&rep.removed, "temp"), vec![tmp(&recent)]);
         assert!(idle.join("tmp").is_dir());
         assert!(running.join("tmp").is_dir());
+    }
+
+    #[test]
+    fn sweep_leaves_a_closed_sessions_temp_that_holds_only_the_op_helper_folder() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let chat = Path::new(&s.home).join("work").join("chat");
+        let seed = |id: &str| -> PathBuf {
+            let dir = chat.join(id);
+            std::fs::create_dir_all(dir.join("tmp")).unwrap();
+            s.chat_create(&hive_store::Conversation {
+                id: id.into(),
+                title: id.into(),
+                status: "closed".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE conversations SET updated_at = ?1, last_at = ?1 WHERE id = ?2",
+                    params!["2026-09-04T10:00:00Z", id],
+                )
+                .unwrap();
+            dir.join("tmp")
+        };
+        // Only the helper's empty folder: the op daemon makes it again, so
+        // the sweep leaves it and says why under --held.
+        let helper = seed("chat-op-only");
+        std::fs::create_dir_all(helper.join("com.agilebits.op.502")).unwrap();
+        // The helper's folder beside a build: the build goes, folder and all.
+        let build = seed("chat-op-and-build");
+        std::fs::create_dir_all(build.join("com.agilebits.op.502")).unwrap();
+        mkdir_file(build.join("build").join("obj.o"), "object");
+        // A helper folder with something in it is not the empty one op remakes.
+        let full = seed("chat-op-full");
+        mkdir_file(full.join("com.agilebits.op.502").join("cache"), "x");
+        // An empty temp folder is still swept.
+        let empty = seed("chat-empty");
+
+        let out =
+            crate::test_helpers_provider::invoke_ok(&s, "sweep", "", &["--dry-run", "--held"]);
+        assert!(
+            out.lines().any(|l| l.starts_with("held temp ")
+                && l.contains(&helper.display().to_string())
+                && l.contains("only 1Password's CLI helper folder is left in it")),
+            "{out}"
+        );
+
+        let rep = sweep(&s, Vec::new(), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        let mut gone = swept_paths(&rep.removed, "temp");
+        gone.sort();
+        let mut want: Vec<String> = [&build, &empty, &full]
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        want.sort();
+        assert_eq!(gone, want);
+        assert!(helper.join("com.agilebits.op.502").is_dir());
     }
 
     #[test]

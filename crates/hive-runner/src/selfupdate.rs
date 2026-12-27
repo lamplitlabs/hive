@@ -767,11 +767,13 @@ impl Bench {
             cargo_on_path: which::which(&env.cargo_cmd).is_ok(),
             bulk_missing: crate::bulk::state(home).is_missing(),
             hold: env.governor.as_ref().and_then(|limits| {
+                let pressure = crate::daemon_load::pressure();
                 crate::daemon_load::build_hold(
                     limits,
-                    &crate::daemon_load::pressure(),
+                    &pressure,
                     env.local_inflight.max(0) as usize,
                 )
+                .or_else(|| crate::daemon_load::dictation_hold(home, &pressure))
             }),
         }
     }
@@ -1510,6 +1512,7 @@ mod tests {
     use crate::test_helpers_daemon::test_wait;
     use crate::test_helpers_selfupdate::{
         head_of, reset_self_update, self_update_fixture, wait_self_update_idle,
+        wait_self_update_outcome,
     };
     use crate::util::{file_exists, query_one};
 
@@ -2424,7 +2427,7 @@ mod tests {
             lines.len() == 1 && lines[0].contains("building"),
             "start: {lines:?}"
         );
-        wait_self_update_idle();
+        wait_self_update_outcome();
         let lines = tend_binary(&s, TEST_NOW.into(), env.clone());
         assert!(
             lines.len() == 1
@@ -2459,7 +2462,7 @@ mod tests {
             lines.len() == 1 && lines[0].contains("building"),
             "retry after the window: {lines:?}"
         );
-        wait_self_update_idle();
+        wait_self_update_outcome();
         let lines = tend_binary(&s, crate::util::plus_minutes(TEST_NOW, 31.0), env.clone());
         assert!(
             lines.len() == 1 && lines[0].contains(&format!("hive rebuilt from {}", &rev[..12])),
@@ -2473,7 +2476,7 @@ mod tests {
         let next = head_of(&repo);
         let _bad = hive_testutil::setenv("FAKE_CARGO_BADVERSION", "1");
         let _ = tend_binary(&s, TEST_NOW.into(), env.clone());
-        wait_self_update_idle();
+        wait_self_update_outcome();
         let lines = tend_binary(&s, TEST_NOW.into(), env.clone());
         assert!(
             lines.len() == 1

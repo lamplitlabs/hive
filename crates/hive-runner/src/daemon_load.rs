@@ -449,6 +449,25 @@ pub(crate) fn hold_reason(limits: &Limits, pressure: &Pressure) -> Option<String
     None
 }
 
+/// Don't add a background run alongside local recognition under a kernel
+/// warning or with less than one run's memory available. This is NOT a
+/// machine-wide hold: it may not change the owner's capacity or hard limits.
+pub(crate) fn dictation_hold(home: &std::path::Path, pressure: &Pressure) -> Option<String> {
+    let tight = pressure.mem_warning
+        || pressure.mem_critical
+        || pressure
+            .free_mem_mb
+            .is_some_and(|free| free < crate::capacity::MB_PER_RUN);
+    (tight && hive_store::voice_activity::active(home))
+        .then(|| format!("{HOLD_PREFIX}low memory during dictation; local background work waits"))
+}
+
+/// For local background tasks outside the slot dispatcher, and its idle poll.
+pub(crate) fn background_hold(s: &hive_store::Store, limits: &Limits) -> Option<String> {
+    let pressure = pressure();
+    hold_reason(limits, &pressure).or_else(|| dictation_hold(s.home.as_ref(), &pressure))
+}
+
 /// Why a self-update build should wait, if it should: the machine is
 /// saturated, or every slot under the cap holds a run (the dispatcher keeps
 /// one slot free while the build waits, so it starts within one run).
@@ -863,6 +882,37 @@ mod tests {
             }
             .build_jobs(),
             1
+        );
+    }
+
+    #[test]
+    fn dictation_hold_requires_both_the_mic_and_memory_pressure() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let warned = Pressure {
+            mem_warning: true,
+            ..CALM
+        };
+        let low = Pressure {
+            free_mem_mb: Some(crate::capacity::MB_PER_RUN - 1),
+            ..CALM
+        };
+        assert!(dictation_hold(home, &warned).is_none());
+        assert!(dictation_hold(home, &low).is_none());
+        let _mic = hive_store::voice_activity::begin(home).unwrap();
+        assert!(dictation_hold(home, &warned).is_some());
+        assert!(dictation_hold(home, &low).is_some());
+        assert!(dictation_hold(home, &CALM).is_none());
+        assert!(dictation_hold(home, &Pressure::default()).is_none());
+        assert!(
+            dictation_hold(
+                home,
+                &Pressure {
+                    free_mem_mb: Some(crate::capacity::MB_PER_RUN),
+                    ..CALM
+                }
+            )
+            .is_none()
         );
     }
 

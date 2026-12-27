@@ -961,7 +961,11 @@ baselines and variants separately.
 Open the project's **Self-improvement** tab and read **Next experiment** for
 the current candidate or blocking reason. `hive evolve status` reports the same planning state:
 gated, blocked, waiting for an eligible suggestion, writing an experiment
-card, ready but not dispatched, queued, in flight, or finalizing. When the
+card, ready but not dispatched, queued, in flight, finalizing (being scored),
+or merging. An experiment that was scored and kept only waits for its pull
+request to merge, and the planner goes on beside it: the state is then that of
+the next card, and the reason names the job and the archive id that wait. It is
+`merging` when such experiments fill `evolve.experiments_in_flight`. When the
 planner is blocked on something only the owner can do (an instruction-shaped
 post awaiting `hive decide`), that command is also the `Next human step`
 line, in `hive evolve status` and the `hive reflect` digest alike. The

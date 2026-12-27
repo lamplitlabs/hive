@@ -564,7 +564,8 @@ until a fixture whose score moves is enabled, and the loop's stop keeps its
 own resume words. The hard stops among them are also on the Sessions strip,
 with the same buttons. A hard stop with no answers, or none recommended,
 never reaches you: it goes to the project's lead, which asks again with the
-answers written out. Among the questions the stops come first; a decision
+answers written out, unless an open question already asks you the same with
+answers. Among the questions the stops come first; a decision
 clears the planner's failed-gate and owner-review stops on the daemon's
 next tick, and a yes clears an instruction-shaped stop too. The
 **Self-improvement** tab puts the
@@ -1422,17 +1423,20 @@ streaming ASR, the open model Copilot ships for dictation, through ONNX
 Runtime inside the hub process - so no audio leaves the computer and no
 provider is involved. The first press opens a dialog that fetches what the
 model needs into `~/.hive/voice` (ONNX Runtime 1.31.1 for this platform and
-the model, about 2.5 GB, every file checked against a pinned SHA-256, resumed
+the model, every file checked against a pinned SHA-256, resumed
 if interrupted, **Stop** keeps the parts) and shows the progress bar; a
 terminal does the same with `hive voice setup`, and `hive voice status`,
 `hive voice transcribe FILE.wav` and `hive voice remove [--all]` read,
-test and free it. Two models to choose from, in the dialog or with the
-`voice.model` setting: `nemotron-3.5-asr-streaming-0.6b` (default) hears
-25+ languages and picks the one spoken, or is told with `voice.language`
-(`auto`, or a tag such as `de-DE` or `ja-JP`); `nemotron-speech-streaming-en-0.6b`
-is English only and a little lighter. The model loads on the first press
-(about two seconds), stays in memory for ten minutes of silence and is let
-go after, so an idle hub holds no 2.5 GB. Apple-silicon Macs and x86-64 or
+test and free it. **Compact multilingual** (`nemotron-3.5-asr-streaming-0.6b-int8`,
+683 MB) is the default for new setups. A saved choice still wins. To switch,
+search Settings for `voice.model`, choose Compact multilingual, save, then
+open the microphone to download it. The original full multilingual model
+(`nemotron-3.5-asr-streaming-0.6b`) and English-only model
+(`nemotron-speech-streaming-en-0.6b`) are about 2.5 GB each. Both multilingual
+models detect the spoken language or accept `voice.language` (`auto`, or a
+tag such as `de-DE` or `ja-JP`). The hub releases the model after ten idle
+minutes. While transcribing under memory pressure, Hive defers new local
+background work without interrupting running jobs. Apple-silicon Macs and x86-64 or
 arm64 Linux have a runtime build; elsewhere the button says so. The console
 sends 16 kHz 16-bit mono PCM as the body of `POST /api/v1/voice/transcribe`
 (`audio/pcm`, or `audio/wav` for a file, up to 300 seconds) and gets
