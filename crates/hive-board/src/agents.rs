@@ -262,9 +262,16 @@ pub fn prune_agents(
         days
     };
     let actor = if actor.is_empty() { "daemon" } else { actor };
-    let cutoff = (parse_iso(&now)? - chrono::Duration::days(days))
-        .format(TIME_LAYOUT)
-        .to_string();
+    // `prune_after_days` has no maximum: a limit the clock cannot reach back
+    // to (an owner's "never") prunes nobody. chrono's `-` panics there, and
+    // the daemon prunes before it leases, so no job would start.
+    let at = parse_iso(&now)?;
+    let Some(cutoff) =
+        chrono::Duration::try_days(days).and_then(|limit| at.checked_sub_signed(limit))
+    else {
+        return Ok(Vec::new());
+    };
+    let cutoff = cutoff.format(TIME_LAYOUT).to_string();
     let conn = s.conn()?;
     let mut stmt = conn.prepare("SELECT name, last_useful_at, last_active_at, created_at FROM agents WHERE status = 'active' AND kind NOT IN ('human', 'lead') ORDER BY name")?;
     let mut out = Vec::new();
@@ -644,6 +651,38 @@ mod tests {
         assert_eq!(pruned[0].name, "stale-worker");
         assert_eq!(s.agent("proj-lead").unwrap().unwrap().status, "active");
         assert_eq!(s.agent("stale-worker").unwrap().unwrap().status, "pruned");
+    }
+
+    /// `prune_after_days` has no maximum, so a huge number is how an owner
+    /// says "never": it prunes nobody, whether or not the clock reaches back
+    /// that far.
+    #[test]
+    fn prune_agents_with_a_limit_past_the_clock_prunes_nobody() {
+        let _serial = crate::test_helpers::serial();
+        let (_dir, _home, s) = new_home();
+        join_agent(
+            &s,
+            JoinInput {
+                name: "stale-worker".into(),
+                kind: "worker".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE agents SET last_useful_at='2026-08-01T00:00:00Z', last_active_at='2026-08-01T00:00:00Z' WHERE name = 'stale-worker'",
+                [],
+            )
+            .unwrap();
+        for days in [999_999, 999_999_999, i64::MAX] {
+            s.set_setting("human", "prune_after_days", &days.to_string())
+                .unwrap();
+            let pruned = prune_agents(&s, TEST_NOW, -1, "daemon", false).unwrap();
+            assert!(pruned.is_empty(), "{days} days: {pruned:?}");
+        }
+        assert_eq!(s.agent("stale-worker").unwrap().unwrap().status, "active");
     }
 
     #[test]
