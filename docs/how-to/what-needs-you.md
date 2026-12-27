@@ -271,9 +271,8 @@ hive settings set owner.presence away      # present when you are back
 ## When something goes wrong
 
 - **A row *Merge pull request #7: ...?* stays after the merge.** It is a
-  board question, and merging does not answer it. Its **Yes** and **No**
-  merge nothing: both clear the row, a **Yes** also queues a job for an
-  agent, and a **No** queues nothing. Either answer also closes the board
+  board question, and merging does not answer it. Once the pull request is
+  merged, its **Yes** and **No** only clear the row. Either answer also closes the board
   thread these questions share, so later ones of the project stay off its
   **For you** tab. Look for pull requests on **Sessions** and on GitHub.
 - **You said yes and nothing started.** A yes queues one job, *Act on the

@@ -518,6 +518,13 @@ daemon passes it to `gh pr merge --match-head-commit`, so a push that
 reaches GitHub after the daemon's last read is refused by GitHub and
 never merged.
 
+A **Yes** on the hand-over's question, *Merge pull request #n: <title>?*,
+is the same ask. The question names its commit (*Commit: <sha>*, recorded as
+`review.owner-asked`), and the next pass writes a `review.ask` for that
+commit, once, so everything above holds for it too. Only your own yes
+counts, and only a bare one: with a note it queues a job that acts on the
+note and merges nothing, because the note may be a condition.
+
 You are told once, as a question for you on the project's board
 (`runner/review`, shown on the Sessions strip) - *Merge pull request #n:
 <title>? Your Merge lapsed* - with *Was: commit <sha>* and *Now: commit
@@ -622,6 +629,19 @@ head until the pull request is pushed anew. The hub reads *The review of
 PR #n failed: <error>* with the Merge button after the first failure and
 *Being reviewed* again while the second job runs.
 
+A review job that stopped on a provider error (its result says `harness
+stopped: provider_error`: the model's service or the network to it failed) is
+no verdict and not one of those two. The next pass records `review.again` with
+`provider` and `due`, and one fresh review of the same head is queued once
+that time has passed: 5 minutes after the first such end, then 15, 45, 135 and
+360. Until then the pull request reads as open with that note, and the daemon
+log says *#n waits for the model provider ... the next is queued after
+<time>*. After five such waits at one head (a little over nine hours) a
+provider error counts as a failed review again, so the wait ends. A new head
+is reviewed at once and starts the count again. The recovery of failed jobs
+([Recovery](recovery.md)) leaves these jobs to the review pass, so one review
+is never queued twice.
+
 A `gh` call that fails inside a verdict command - the merge, the review that
 requests changes, the comment that hands over - is `review.failed` with the
 error, and the command exits with it; the pull request stays open for the
@@ -715,10 +735,12 @@ lists them at `GET /api/v1/events?project=X&action=review.*`.
 | `review.owner` | the pull request was handed to you | `project`, `number`, `url`, `reasons`, `note` |
 | `review.proof` | a verdict that stands said what it found of the brief's proof ([The proof of a brief](#the-proof-of-a-brief)); written beside the verdict's own event, and only when a brief names a proof | `project`, `number`, `url`, `verdict` (`merge`, `changes` or `owner`), `proof` (each check: `n`, `text`, `state` of `met`, `not_met`, `later` or `open`), `task` for a task's, `job` when a job ran the command |
 | `review.failed` | a review job ended without a verdict, or a `gh` call of a verdict failed for a reason that does not pass | `project`, `number`, `url`, `error`, `job` when it was the job's ending |
-| `review.ask` | you pressed **Merge** in the hub, or picked *Merge this commit* | `project`, `number`, `action: merge`, `task` when pressed on a task, `sha` (the commit the press was for) |
+| `review.owner-asked` | the hand-over's question was put to you | `project`, `number`, `head` (the commit a yes merges), `post` (the question) |
+| `review.ask` | you pressed **Merge** in the hub, picked *Merge this commit*, or said yes to the merge question | `project`, `number`, `action: merge`, `task` when pressed on a task, `sha` (the commit the press was for) |
 | `review.ask-lapsed` | your Merge lapsed because Hive holds another head; recorded once per ask, and the ask stays lapsed | `project`, `number`, `ask` (the `review.ask` it ends), `was` (the commit pressed for), `head` (the commit now), `why`, `refresh` (the new commit is Hive's base refresh), `post` (the question with the two answers) |
 | `review.merge-wait` | the reviewer said merge and the merge waits ([When an approved merge waits](#when-an-approved-merge-waits)); recorded again at each failed retry | `project`, `number`, `url`, `by`, `reviewer`, `head_sha`, `waiting` (`checks` or `forge`), `error` (the forge's last answer), `attempt` (failures of the forge so far), `due` (the next try; empty while checks run), `since` (when the wait began), `note` (the one line shown) |
 | `review.again` | a waiting merge found the head moved on the forge: nothing merged, the pull request is open for review again | `project`, `number`, `url`, `head_sha` (the new head), `was` (the head approved), `note` |
+| `review.again` with `provider` | a review stopped on a model provider error: no verdict, the same head is reviewed again once `due` has passed | `project`, `number`, `url`, `head_sha`, `job`, `wait` (1 to 5), `due`, `error`, `note` |
 
 The delivery's own events - `land.pr`, `land.merged`, `land.pr-closed`,
 `land.pr-held` - are listed with [Delivery](landing.md#events); a merge

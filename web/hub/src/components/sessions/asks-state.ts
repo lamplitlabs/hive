@@ -89,6 +89,8 @@ export interface ForYouInput {
   machine: boolean;
   machineWhy?: string;
   provider: { name: string; label: string; expired: boolean } | null;
+  /** Tools whose sign-in expired; agents go on without them, so none is urgent. */
+  signIns?: { id: string; name: string; at: string }[];
   /** The brain project, where proposals and questions without a slug belong. */
   brain?: string;
 }
@@ -117,6 +119,7 @@ export function forYouRows(i: ForYouInput): ForYouRow[] {
   // The runner's row leads to its controls (lib/nav hrefs.runnerControls(); spelled out because this module imports nothing at run time).
   if (i.machine) rows.push({ key: "machine", section: "problems", kind: "machine", project: "", title: "The runner isn't working", meta: i.machineWhy || "Agents can't start work on this machine", href: "/settings/#daemon", at: "", urgent: true, fix: "Fix it" });
   if (i.provider) rows.push({ key: "provider:" + i.provider.name, section: "problems", kind: "tool", project: "", title: i.provider.expired ? (i.provider.label || i.provider.name) + " sign-in expired" : "Connect " + (i.provider.label || i.provider.name), meta: i.provider.expired ? "Sign in again so agents can use their model" : "Agents have no model provider yet", href: "/settings/?connect=" + encodeURIComponent(i.provider.name) + "#harness", at: "", urgent: true, fix: i.provider.expired ? "Sign in" : "Connect" });
+  for (const t of i.signIns ?? []) rows.push({ key: "sign-in:" + t.id, section: "problems", kind: "tool", project: "", title: t.name + " sign-in expired", meta: "Agents work without this tool until you sign in again", href: "/connections/?sign_in=" + encodeURIComponent(t.id), at: t.at, fix: "Sign in" });
   for (const q of i.questions) rows.push({ key: "question:" + q.id, section: "questions", kind: "question", project: q.slug || brain, title: isStop(q) ? STOP_TITLE : q.summary, text: q.body, hardStop: hardStopField(q), at: q.date, urgent: !!q.stop, yesNo: true });
   for (const r of i.decisions) rows.push({ key: "decision:" + r.id, section: "decisions", kind: "decision", project: r.project, title: r.title, meta: r.id, at: first(r.updated_at, r.date), yesNo: true });
   // A proposed project goal (TASK-117) reads as what it is and opens as its card.

@@ -212,10 +212,11 @@ export const hrefs = {
   ) =>
     "/harness/" +
     qs({ id: f.id, project: f.project, status: f.status, agent: f.agent }),
-  // MCP servers and skills (TASK-022); `tab` opens the skills half, `project` filters both.
-  connections: (f: { project?: string; tab?: "mcp" | "skills" } = {}) =>
+  // MCP servers and skills (TASK-022); `tab` opens the skills half, `project` filters both,
+  // `signIn` (a server's id) opens that tool's sign-in.
+  connections: (f: { project?: string; tab?: "mcp" | "skills"; signIn?: string } = {}) =>
     "/connections/" +
-    qs({ project: f.project, tab: f.tab !== "mcp" ? f.tab : undefined }),
+    qs({ project: f.project, tab: f.tab !== "mcp" ? f.tab : undefined, sign_in: f.signIn }),
   votes: (f: { project?: string; status?: string; kind?: string } = {}) =>
     "/votes/" + qs(f),
   // Standing jobs and the `.hive/hive.yaml` entries that keep them; `project` narrows to one.

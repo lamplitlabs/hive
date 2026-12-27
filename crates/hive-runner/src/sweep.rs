@@ -2019,7 +2019,8 @@ impl Sweeper {
     /// a lane of a project the store no longer lists or one unused for
     /// `daemon.build_cache_keep_days` goes whole; a lane in use is held; any
     /// other has its dead units and stale incremental caches pruned like a
-    /// project's own shared Cargo target.
+    /// project's own shared Cargo target. The hub sessions' folders beside
+    /// them follow `sweep_session_cache`.
     pub(crate) fn sweep_build_cache(&mut self) {
         let home = PathBuf::from(&self.home);
         // The lane folder of each project, back to the slug its verify lock
@@ -2038,6 +2039,10 @@ impl Sweeper {
         }
         for (slug, lane) in lanes {
             let path = lane.display().to_string();
+            if is_session_cache(&lane) {
+                self.sweep_session_cache(&slug, &lane, known.contains_key(&slug));
+                continue;
+            }
             let busy = crate::buildcache::lane_busy(&lane);
             let Some(project) = known.get(&slug).cloned() else {
                 if busy {
@@ -2090,6 +2095,104 @@ impl Sweeper {
             if total.pruned() {
                 self.rep.cargo_target.push(total);
             }
+        }
+    }
+
+    /// One build folder of the hub's sessions (`chat-<id>`, `<id>` being the
+    /// session that owns the worktree; `chat`, which all of a project shared
+    /// until 2026-12-27). A session holds no lane lock, so the folder's age
+    /// is that of the last build into it, and it is removed only while
+    /// nothing uses it (`remove_side_cache`). One whose worktree is gone goes
+    /// at once, whichever way the worktree went; any other when unused for
+    /// `daemon.build_cache_keep_days` (an hour under the disk floor, or when
+    /// the project is no longer listed). A session that builds again after
+    /// that gets a new one.
+    fn sweep_session_cache(&mut self, slug: &str, lane: &Path, known: bool) {
+        let name = lane
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let now: std::time::SystemTime = self.clock.into();
+        let since = |t: std::time::SystemTime| now.duration_since(t).unwrap_or(Duration::ZERO);
+        // A seed being made is seconds old; one an hour old was left behind.
+        if let Some(begun) = hive_harness::buildenv::seed_begun(&name) {
+            let age = since(std::time::UNIX_EPOCH + Duration::from_secs(begun.max(0) as u64));
+            if age >= PRESSURE_CACHE_KEEP {
+                self.remove_side_cache(lane, slug.into(), "a copy that was never finished".into());
+            }
+            return;
+        }
+        if let Some(id) = name.strip_prefix(hive_harness::buildenv::CHAT_LANE_PREFIX)
+            && !self.session_builds_in(slug, id)
+        {
+            self.remove_side_cache(lane, slug.into(), "its worktree is gone".into());
+            return;
+        }
+        let used = cargo_target_last_built(lane).max(crate::buildcache::lane_last_used(lane));
+        let idle = used.map_or(Duration::ZERO, since);
+        let keep = if known {
+            self.cache_keep
+        } else {
+            PRESSURE_CACHE_KEEP
+        };
+        if idle >= keep {
+            let path = lane.display().to_string();
+            // A dry run already listed it with its worktree.
+            if !self.rep.removed.iter().any(|r| r.path == path) {
+                let why = format!("unused for {}", round_duration(idle));
+                self.remove_side_cache(lane, slug.into(), why);
+            }
+            return;
+        }
+        let total = self.prune_cargo_cache(slug, lane, None);
+        if total.pruned() {
+            self.rep.cargo_target.push(total);
+        }
+    }
+
+    /// Whether a session works in a folder of the session `id` that is on
+    /// disk and whose builds go to the project folder `slug`; true when the
+    /// store cannot say.
+    fn session_builds_in(&self, slug: &str, id: &str) -> bool {
+        let Ok(conn) = self.s.conn() else {
+            return true;
+        };
+        let Ok(rows) = crate::util::query_rows(
+            &conn,
+            "SELECT project, cwd FROM conversations WHERE cwd != ''",
+            &[],
+        ) else {
+            return true;
+        };
+        let owner = Path::new(&self.home).join("work").join("chat").join(id);
+        rows.iter().any(|r| {
+            let cwd = r.str("cwd");
+            hive_harness::buildenv::project_dir(&r.str("project")) == slug
+                && crate::util::is_inside(&cwd, &owner.display().to_string())
+                && Path::new(&cwd).is_dir()
+        })
+    }
+
+    /// Removes the build folder of the session worktree `cwd`, which goes in
+    /// this pass. One still in use is held, and goes in a later pass
+    /// (`sweep_session_cache`).
+    fn remove_worktree_cache(&mut self, slug: &str, cwd: &str) {
+        let chat_root = Path::new(&self.home).join("work").join("chat");
+        let Some(owner) = Path::new(cwd)
+            .strip_prefix(&chat_root)
+            .ok()
+            .and_then(|p| p.components().next())
+        else {
+            return;
+        };
+        let lane = hive_harness::buildenv::target_dir(
+            &self.home,
+            slug,
+            &owner.as_os_str().to_string_lossy(),
+        );
+        if lane.is_dir() {
+            self.remove_side_cache(&lane, slug.into(), "its worktree is gone".into());
         }
     }
 
@@ -2739,6 +2842,7 @@ impl Sweeper {
             };
             if self.o.dry_run {
                 self.rep.removed.push(item);
+                self.remove_worktree_cache(&slug, &cwd);
                 continue;
             }
             crate::proc::kill_tree_under(Path::new(&cwd));
@@ -2786,6 +2890,7 @@ impl Sweeper {
                     serde_json::json!({"project": slug, "branch": branch, "tip": tip, "conversation": id, "why": item.why}),
                 );
             }
+            self.remove_worktree_cache(&slug, &cwd);
             self.rep.removed.push(item);
         }
     }
@@ -3969,6 +4074,15 @@ fn side_cache_targets(home: &Path) -> Vec<(String, PathBuf)> {
     }
     out.sort();
     out
+}
+
+/// Whether a folder beside the build-cache lanes belongs to hub sessions.
+fn is_session_cache(lane: &Path) -> bool {
+    lane.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy();
+        n == hive_harness::buildenv::OLD_CHAT_LANE
+            || n.starts_with(hive_harness::buildenv::CHAT_LANE_PREFIX)
+    })
 }
 
 /// When the Cargo target at `target` was last built into: the newest of each
@@ -7692,6 +7806,122 @@ mod tests {
         for id in ["chat-parent", "chat-sub-a", "chat-sub-b"] {
             assert_eq!(s.chat_get(id).unwrap().unwrap().cwd, "", "{id}");
         }
+    }
+
+    /// A session's build folder goes with its worktree and not before: a
+    /// sub-session still open keeps both, a dry run lists both, and a build
+    /// that holds the folder keeps it for a later pass.
+    #[test]
+    fn a_sessions_build_folder_goes_with_its_worktree() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        let (_, root) = new_bare_repo(&s);
+        set_setting(&s, "daemon.chat_worktree_keep_days", "3");
+        let old = "2026-08-30T10:00:00Z";
+        let units = tempfile::tempdir().unwrap();
+        let folder = |id: &str| {
+            let dir = hive_harness::buildenv::target_dir(&s.home, "proj", id);
+            built_cache(&dir, "verify-check/debug", units.path(), HOUR);
+            dir
+        };
+        let wt = chat_session(&s, &root, "chat-parent", "closed", old, None);
+        chat_session(&s, &root, "chat-sub", "idle", old, Some(&wt));
+        let shared = folder("chat-parent");
+        let busy_wt = chat_session(&s, &root, "chat-busy", "closed", old, None);
+        let busy = folder("chat-busy");
+        let lock = std::fs::File::create(busy.join("verify-check/debug/.cargo-lock")).unwrap();
+        lock.lock_exclusive().unwrap();
+
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(Path::new(&wt).is_dir() && shared.is_dir(), "{rep:?}");
+        assert!(!Path::new(&busy_wt).exists());
+        assert!(busy.is_dir(), "a folder a build holds was removed");
+        assert!(
+            held_why(&rep.held, &busy).contains("a build holds it"),
+            "{:?}",
+            rep.held
+        );
+
+        lock.unlock().unwrap();
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE conversations SET status = 'closed' WHERE id = 'chat-sub'",
+                [],
+            )
+            .unwrap();
+        let would = vec![busy.display().to_string(), shared.display().to_string()];
+        for dry_run in [true, false] {
+            let opts = SweepOpts {
+                dry_run,
+                ..Default::default()
+            };
+            let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), opts).unwrap();
+            assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+            let mut went = swept_paths(&rep.removed, "cache");
+            went.sort();
+            assert_eq!(went, would, "dry run: {dry_run}");
+            assert_eq!(shared.exists(), dry_run);
+            assert_eq!(Path::new(&wt).exists(), dry_run);
+        }
+        assert!(!busy.exists());
+    }
+
+    /// Under the disk floor an open session's folder unused for an hour goes
+    /// and one built into minutes ago stays, though no session holds a lane
+    /// lock; so does the folder all sessions once shared. A seed left half
+    /// made goes after an hour.
+    #[test]
+    fn session_build_folders_are_reclaimed_by_their_last_build() {
+        let _serial = crate::test_helpers::serial();
+        let empty = tempfile::tempdir().unwrap();
+        let _roots = swap_check_work_roots(vec![empty.path().to_path_buf()]);
+        let s = sweep_store();
+        let (_, root) = new_bare_repo(&s);
+        let units = tempfile::tempdir().unwrap();
+        let lanes = crate::buildcache::cache_root(Path::new(&s.home)).join("proj");
+        let minutes = Duration::from_secs(600);
+        for (id, age) in [("chat-used", minutes), ("chat-unused", 2 * HOUR)] {
+            chat_session(&s, &root, id, "idle", "2026-09-06T09:00:00Z", None);
+            let dir = hive_harness::buildenv::target_dir(&s.home, "proj", id);
+            built_cache(&dir, "debug", units.path(), age);
+        }
+        built_cache(&lanes.join("chat"), "debug", units.path(), 2 * HOUR);
+        // Files age by the machine's clock, not by the pass's `now`.
+        let now = chrono::Utc::now().timestamp();
+        for begun in [now - 7200, now - 60] {
+            built_cache(
+                &lanes.join(format!("chat-chat-used.seed-{begun}-ab")),
+                "debug",
+                units.path(),
+                2 * HOUR,
+            );
+        }
+        let left = || {
+            let mut names: Vec<String> = std::fs::read_dir(&lanes)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+        };
+        let fresh = format!("chat-chat-used.seed-{}-ab", now - 60);
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), SweepOpts::default()).unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert_eq!(
+            left(),
+            ["chat", "chat-chat-unused", "chat-chat-used", fresh.as_str()]
+        );
+        let opts = SweepOpts {
+            pressure: true,
+            ..Default::default()
+        };
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), opts).unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert_eq!(left(), ["chat-chat-used", fresh.as_str()]);
     }
 
     #[test]

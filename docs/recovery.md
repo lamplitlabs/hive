@@ -31,7 +31,9 @@ classified from what the runner wrote. A transient failure - the machine, the
 runner or the moment: a lost run, a runner error, an unreachable executor, a
 timeout, a branch that no longer merges with the default branch or a default
 branch that was already red before the job - runs again after a growing pause (5 min, 15, 45, ... at most 6 h),
-with its stale branch removed first. A deterministic
+with its stale branch removed first. A pull request review that stopped on a
+provider error is the exception: the review pass waits and queues the next one
+itself ([When the review fails](review.md#when-the-review-fails)). A deterministic
 failure - the work: a non-zero exit, a reported failure, no report or commits
 that fail the check - becomes one corrected job whose brief carries the failure
 and the run log's tail; a task's job instead goes back to the lead to re-plan
@@ -424,6 +426,10 @@ recipe that sets `CARGO_TARGET_DIR` itself wins, and a lane unused for
 `daemon.build_cache_keep_days` (default 7) or of a project the store no
 longer lists is swept, while a live lane is pruned of dead units and stale
 incremental caches like any shared Cargo target (`hygiene.cargo_target`).
+A hub session's folder beside the lanes, `chat-<id>`, goes with the session's
+worktree, or after the same days without a build; the `chat` folder that all
+sessions once shared goes after those days too
+([development.md](development.md#where-a-chat-sessions-check-builds)).
 Hive's other Cargo caches under `~/.hive/cache` follow the same days: the
 target a project's measurements share (`cargo-target-measure/<slug>`), the
 one a scheduled check builds into (`cargo-target-check/<slug>/<schedule>`)

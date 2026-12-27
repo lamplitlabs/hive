@@ -1172,8 +1172,13 @@ The tokens live in
 signed in; the client refreshes them before they expire and, when a refresh
 fails or the server gave no refresh token, `connect` says so and names
 `hive mcp login NAME` as the fix. `show` tells whether the server is signed
-in and when the token expires; tokens never appear in any output. Endpoints
-must be `https://`, or `http://` on loopback for a server under test.
+in and when the token expires; tokens never appear in any output. Runs that
+start together renew a token once, not once each. When the provider refuses
+the sign-in, Hive notes when and why beside the tokens: `list`, `show`, the
+agents' brief and the console then say that the sign-in expired, whatever the
+last check found. The daemon checks every such connection on a timer
+(`mcp.check_minutes`, 15 by default, 0 switches it off); a server that cannot
+be reached never counts as an expired sign-in. Endpoints must be `https://`, or `http://` on loopback for a server under test.
 
 `connect` is the check: it resolves the secret, starts or reaches the server,
 and records what it learnt on the row (`last_check_at`, `last_check_ok`, a

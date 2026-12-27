@@ -10,7 +10,7 @@ import { AnswerPicker } from "./decide-buttons";
 import { questionAnswers } from "@/lib/owner-questions";
 import { HeldoutButton } from "./heldout";
 import { CommandBox, CopyButton } from "./copy";
-import { evolvePlanningView } from "./evolve-planning";
+import { evolvePlanningView, isCommand } from "./evolve-planning";
 import { RECORD_WORD, baselineRetry, gateStep, noneStep, type GateStep } from "./evolve-gate";
 import { Disclosure, Kv, Notice, Panel } from "./panel";
 import { Mono, ProjectLink, ToneBadge, When, Who } from "./who";
@@ -451,6 +451,8 @@ export function SelfImprovementPanel({ gates, error, fixtures, docs, className, 
                 <div className="text-[13px] font-medium">Your next step</div>
                 {waits && step ? (
                   <p className="text-[13px] text-muted-foreground">{sentence(step.label)}: see the setup step above.</p>
+                ) : waits && !isCommand(next) ? (
+                  <p className="text-[13px] leading-relaxed text-muted-foreground anywhere">{sentence(next)}.</p>
                 ) : waits ? (
                   <>
                     <p className="text-[13px] text-muted-foreground">Run this in a terminal on this machine. The console names the step and never starts a measurement.</p>

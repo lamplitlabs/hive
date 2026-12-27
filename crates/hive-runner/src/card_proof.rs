@@ -8,20 +8,38 @@
 //! (hive-evolve, the card-check fixture); this is the same proof for the
 //! improve jobs the planner builds from cards, run in the job's clone after
 //! its worker: the check as it stands, then the check in a scratch worktree
-//! of the run's base.
+//! of the run's base. On both trees it runs in the environment the worker and
+//! the project's check have: the recipe's variables and tool pins. A check
+//! that finds no command on either tree says nothing about the change; it is
+//! the machine's fault and is reported as one.
 use crate::exec::RunLog;
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// Why a card's check does not prove the job's change.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unproven {
+    /// The check judged the change, or cannot be run as written.
+    Change(String),
+    /// The check exited 127 on both trees: this command is missing where it
+    /// ran, so the change was not judged.
+    CommandMissing(String),
+}
 
 /// Why the job's change is not proven by its card's check, or None when it
 /// is - or when there is nothing to prove here: the rule is off, the job is
 /// no card's, or the card names no check (the planner holds those).
-/// `verify` runs a shell command in the job's clone.
+/// `in_env` puts the check itself under the recipe's variables and tool pins,
+/// so it runs under them in the base worktree too; `verify` runs a shell
+/// command in the job's clone.
 pub(crate) fn card_unproven(
     s: &hive_store::Store,
     job: &crate::util::Row,
     base: &str,
     log: &RunLog,
+    in_env: &dyn Fn(&str) -> String,
     verify: &dyn Fn(&str) -> (Option<i32>, String),
-) -> Option<String> {
+) -> Option<Unproven> {
     if !s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK) || job.str("kind") == "experiment" {
         return None;
     }
@@ -32,11 +50,16 @@ pub(crate) fn card_unproven(
         return None;
     }
     if hive_store::secret_shaped(&check) || check.contains(['\n', '\0']) || base.is_empty() {
-        return Some("the card's check cannot be run as written".into());
+        return Some(Unproven::Change(
+            "the card's check cannot be run as written".into(),
+        ));
     }
-    let (rc, out) = verify(&check);
+    let wrapped = in_env(&check);
+    let (rc, out) = verify(&wrapped);
+    // The wrapped check can be several statements: the `cd` guards them all,
+    // or a worktree that could not be entered runs them in the clone.
     let base_cmd = format!(
-        "d=$(mktemp -d) && git worktree add --detach --quiet \"$d\" {base} && (cd \"$d\" && {check}); rc=$?; git worktree remove --force \"$d\" >/dev/null 2>&1; exit $rc"
+        "d=$(mktemp -d) && git worktree add --detach --quiet \"$d\" {base} && (cd \"$d\" || exit 125\n{wrapped}\n); rc=$?; git worktree remove --force \"$d\" >/dev/null 2>&1; exit $rc"
     );
     let (base_rc, base_out) = verify(&base_cmd);
     let verdict = proof(rc, &out, base_rc, &base_out);
@@ -45,18 +68,58 @@ pub(crate) fn card_unproven(
         side(base_rc, &base_out),
         side(rc, &out)
     ));
-    match verdict {
-        Proof::Proven => None,
-        Proof::AlreadyGreen => Some(format!(
+    let why = match verdict {
+        Proof::Proven => return None,
+        Proof::CommandMissing => {
+            return Some(Unproven::CommandMissing(missing_command(
+                &check, &out, &base_out,
+            )));
+        }
+        Proof::AlreadyGreen => format!(
             "the card's check already passes on the default branch (`{check}`), so it shows nothing the change fixes"
-        )),
-        Proof::StillRed => Some(format!(
-            "the card's check still fails with the change (`{check}`)"
-        )),
-        Proof::CountNotDown(b, n) => Some(format!(
+        ),
+        Proof::StillRed => format!("the card's check still fails with the change (`{check}`)"),
+        Proof::CountNotDown(b, n) => format!(
             "the card's check counted {b} on the default branch and {n} with the change (`{check}`); the count must fall"
-        )),
-    }
+        ),
+    };
+    Some(Unproven::Change(why))
+}
+
+/// The shell's exit status for a command it did not find.
+const COMMAND_NOT_FOUND: i32 = 127;
+
+/// The command a check that exited 127 did not find, read from what the shell
+/// or `env` said last - on the changed tree, else on the base - or the check's
+/// own first word when neither said.
+fn missing_command(check: &str, out: &str, base_out: &str) -> String {
+    static NOT_FOUND: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+        [
+            // sh, bash, dash: `sh: line 1: node: command not found`.
+            Regex::new(
+                r#"(?m)(?:^|[\s:])['"`‘]?([^\s:'"`‘’]+)['"`’]?: (?:command )?not found\s*$"#,
+            )
+            .unwrap(),
+            // `env: node: No such file or directory`, a script's path.
+            Regex::new(
+                r#"(?m)(?:^|[\s:])['"`‘]?([^\s:'"`‘’]+)['"`’]?: No such file or directory\s*$"#,
+            )
+            .unwrap(),
+        ]
+    });
+    [out, base_out]
+        .into_iter()
+        .flat_map(|text| NOT_FOUND.iter().map(move |re| (re, text)))
+        .find_map(|(re, text)| re.captures_iter(text).last().map(|m| m[1].to_string()))
+        .or_else(|| {
+            Some(crate::recipe::check_tool_missing(
+                check,
+                COMMAND_NOT_FOUND,
+                "",
+            ))
+            .filter(|tool| !tool.is_empty())
+        })
+        .unwrap_or_else(|| "the check's command".into())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,10 +128,13 @@ enum Proof {
     AlreadyGreen,
     StillRed,
     CountNotDown(u64, u64),
+    CommandMissing,
 }
 
 /// Red on the base and green with the change; a check that prints a count
-/// proves the change when the count falls, as the measurement scores it.
+/// proves the change when the count falls, as the measurement scores it. A
+/// command found on neither tree is no verdict; missing on the base alone, it
+/// is what the change adds.
 fn proof(rc: Option<i32>, out: &str, base_rc: Option<i32>, base_out: &str) -> Proof {
     if let (Some(b), Some(n)) = (count(base_out), count(out)) {
         return if n < b {
@@ -79,6 +145,8 @@ fn proof(rc: Option<i32>, out: &str, base_rc: Option<i32>, base_out: &str) -> Pr
     }
     if passed(base_rc, base_out) {
         Proof::AlreadyGreen
+    } else if rc == Some(COMMAND_NOT_FOUND) && base_rc == Some(COMMAND_NOT_FOUND) {
+        Proof::CommandMissing
     } else if !passed(rc, out) {
         Proof::StillRed
     } else {
@@ -92,9 +160,12 @@ fn passed(rc: Option<i32>, out: &str) -> bool {
     hive_evolve::check_passed(rc, out)
 }
 
-/// Output that is one integer: a count.
+/// Output that is one integer: a count. The output holds stderr too, where
+/// mise writes notes of its own (`mise WARN ...`) around a check it runs;
+/// those lines are not the check's.
 fn count(out: &str) -> Option<u64> {
-    hive_evolve::check_count(out)
+    let said: Vec<&str> = out.lines().filter(|l| !l.starts_with("mise ")).collect();
+    hive_evolve::check_count(&said.join("\n"))
 }
 
 fn side(rc: Option<i32>, out: &str) -> String {
@@ -130,9 +201,52 @@ mod tests {
         // A count must fall.
         assert_eq!(proof(Some(0), "3\n", Some(0), "7\n"), Proof::Proven);
         assert_eq!(proof(Some(0), "7", Some(0), "7"), Proof::CountNotDown(7, 7));
+        // What mise says on stderr leaves a count a count.
+        let noted = "3\nmise WARN  mise version 2026.12.19 available\n";
+        assert_eq!(proof(Some(0), noted, Some(0), "7\n"), Proof::Proven);
+        // No command on either tree: no verdict on the change.
+        let gone = "sh: node: command not found";
+        assert_eq!(
+            proof(Some(127), gone, Some(127), gone),
+            Proof::CommandMissing
+        );
+        // Missing on the base only: the change adds it.
+        assert_eq!(proof(Some(0), ok, Some(127), gone), Proof::Proven);
+        assert_eq!(proof(Some(1), "failed", Some(127), gone), Proof::StillRed);
+        // Missing with the change only: the change broke it.
+        assert_eq!(proof(Some(127), gone, Some(1), "failed"), Proof::StillRed);
+        // A count is judged as a count, whatever the exit.
+        assert_eq!(
+            proof(Some(127), "7", Some(127), "7"),
+            Proof::CountNotDown(7, 7)
+        );
         assert_eq!(side(Some(0), none), "ran no test");
         assert_eq!(side(Some(2), "x"), "failed (exit 2)");
         assert_eq!(side(Some(0), "4"), "counted 4");
+    }
+
+    #[test]
+    fn the_missing_command_is_read_from_what_the_shell_said() {
+        for (out, want) in [
+            ("/bin/sh: node: command not found\n", "node"),
+            ("sh: line 1: node: command not found\n", "node"),
+            ("sh: 1: node: not found\n", "node"),
+            ("env: node: No such file or directory\n", "node"),
+            ("env: ‘node’: No such file or directory\n", "node"),
+            (
+                "cat: x.txt: No such file or directory\nsh: vitest: command not found\n",
+                "vitest",
+            ),
+            ("sh: a: not found\nsh: b: not found\n", "b"),
+        ] {
+            assert_eq!(missing_command("npm test", out, ""), want, "{out}");
+        }
+        // Said on the base only, and said nowhere.
+        assert_eq!(
+            missing_command("npm test", "", "sh: node: not found"),
+            "node"
+        );
+        assert_eq!(missing_command("CI=1 npm test", "", ""), "npm");
     }
 
     #[test]
@@ -168,6 +282,7 @@ mod tests {
             r
         };
         let log = RunLog::default();
+        let bare = |check: &str| check.to_string();
         let ran = std::cell::RefCell::new(Vec::<String>::new());
         let verify = |cmd: &str| -> (Option<i32>, String) {
             ran.borrow_mut().push(cmd.to_string());
@@ -187,6 +302,7 @@ mod tests {
                 &job("improve", "suggestion:card-check"),
                 "abc123",
                 &log,
+                &bare,
                 &verify
             ),
             None
@@ -207,12 +323,20 @@ mod tests {
                 &job("improve", "suggestion:card-path"),
                 "abc123",
                 &log,
+                &bare,
                 &verify
             ),
             None
         );
         assert_eq!(
-            card_unproven(&s, &job("improve", "task:TASK-1"), "abc123", &log, &verify),
+            card_unproven(
+                &s,
+                &job("improve", "task:TASK-1"),
+                "abc123",
+                &log,
+                &bare,
+                &verify
+            ),
             None
         );
         assert_eq!(
@@ -221,6 +345,7 @@ mod tests {
                 &job("experiment", "suggestion:card-check"),
                 "abc123",
                 &log,
+                &bare,
                 &verify
             ),
             None
@@ -233,6 +358,7 @@ mod tests {
                 &job("improve", "suggestion:card-check"),
                 "abc123",
                 &log,
+                &bare,
                 &verify
             ),
             None
@@ -249,9 +375,12 @@ mod tests {
             &job("improve", "suggestion:card-check"),
             "abc123",
             &log,
+            &bare,
             &green,
-        )
-        .unwrap();
+        );
+        let Some(Unproven::Change(why)) = why else {
+            panic!("{why:?}");
+        };
         assert!(
             why.starts_with("the card's check already passes on the default branch"),
             "{why}"

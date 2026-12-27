@@ -428,8 +428,9 @@ export interface Proposal extends Who {
 
 // A question that waits for the owner: a post marked for_owner, or one of the
 // evolution loop's "Evolution stopped; owner review needed" gates (stop). The
-// hub lists it until the owner decides it, an answer lands on it, or its
-// thread resolves. Absent on hubs that predate the route.
+// hub lists it until the owner decides it, or an answer or a closing result
+// lands on it or on its thread as a whole (not on a sibling post). Absent on
+// hubs that predate the route.
 export interface OwnerQuestion extends Who {
   id: string;
   thread_key: string;
@@ -3638,6 +3639,7 @@ export interface EvolvePlanning {
     | "queued"
     | "leased"
     | "finalizing"
+    | "merging"
     | string;
   reason: string;
   job?: string;
@@ -4719,6 +4721,12 @@ export interface McpServer {
 export interface McpSignIn {
   signed_in: boolean;
   note: string; // the line `hive mcp show` prints
+  // Absent from an older hub, which sends only the two fields above.
+  // "none": never signed in on this machine; "ok": usable, or renews by
+  // itself; "expired": only a new sign-in helps (signed_in is then false).
+  state?: "none" | "ok" | "expired";
+  expired_at?: string; // RFC 3339 UTC, or ""
+  why?: string; // one plain line, never a secret
 }
 
 export interface McpServersPayload {

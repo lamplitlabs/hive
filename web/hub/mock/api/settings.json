@@ -198,6 +198,18 @@
     },
     {
       "choices": null,
+      "default": "15",
+      "description": "minutes between two checks the daemon makes of each enabled tool connection that needs a sign-in (hive mcp, auth oauth), so that a sign-in that expired shows in the console without anybody pressing Check. A check renews the sign-in when the server allows it, connects and lists the tools. A sign-in the server refuses is shown as expired at once; a server that cannot be reached is shown as failed after three checks in a row. 0: only runs and the Check button find out",
+      "kind": "count",
+      "min": 0,
+      "name": "mcp.check_minutes",
+      "secret": false,
+      "updated_at": "",
+      "updated_by": "default",
+      "value": "15"
+    },
+    {
+      "choices": null,
       "default": "",
       "description": "the origin of a front you run yourself (https://team.example.com) the console may be reached through from anywhere; Hive ships no front (ADR-071): hive hub --front-port N then opens a second 127.0.0.1 listener for the front's relay, every read through it needs this setting and every write through it is refused unless it carries a passkey signature of a registered member (/api/v1/members, GET /api/v1/nonce) that the brain verifies itself, so the front cannot forge one. It counts only when the owner set it, never an agent. Empty (the default): nothing is served to the front and the console stays 127.0.0.1-only",
       "kind": "text",

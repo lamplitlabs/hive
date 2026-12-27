@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { attentionRows, isFirstRun, runnerKeptRunning, setupSteps } from "./sessions-state.ts";
 
-const hrefs = { settings: (s) => "/settings/#" + (s || ""), connect: (p) => "/settings/#harness-" + p };
+const hrefs = { settings: (s) => "/settings/#" + (s || ""), connect: (p) => "/settings/#harness-" + p, signIn: (id) => "/connections/?sign_in=" + id };
 const quietInbox = { machine: false, provider: null, down: [], downWhy: [] };
 const aliveDaemon = { label: "alive", pause: "off", canResume: true, setup: null };
 
@@ -51,6 +51,15 @@ test("provider and down inputs follow the runner, each with its own fix", () => 
   const unconnected = attentionRows({ ...quietInbox, provider: { name: "openai", label: "OpenAI", expired: false } }, aliveDaemon, hrefs);
   assert.equal(unconnected[0].text, "OpenAI is not connected");
   assert.equal(unconnected[0].action, "Connect");
+});
+
+test("an expired sign-in is a warning after the provider; Work says it only of a tool it uses", () => {
+  const signIns = [{ id: "MCP-6", name: "stripe" }, { id: "MCP-7", name: "excel", mode: "work" }, { id: "MCP-8", name: "drive", mode: "both" }];
+  const rows = attentionRows({ ...quietInbox, provider: { name: "copilot", label: "GitHub Copilot", expired: true }, signIns, down: ["tasks did not load"] }, aliveDaemon, hrefs);
+  assert.deepEqual(rows.map((r) => r.id), ["provider", "sign-in/MCP-6", "sign-in/MCP-7", "sign-in/MCP-8", "down/0"]);
+  assert.deepEqual(rows[1], { id: "sign-in/MCP-6", tone: "warning", text: "stripe sign-in expired", action: "Sign in", fix: { kind: "link", href: "/connections/?sign_in=MCP-6" }, why: "Agents work without this tool until you sign in again", work: false });
+  assert.deepEqual(rows.filter((r) => r.work).map((r) => r.id), ["provider", "sign-in/MCP-7", "sign-in/MCP-8"]);
+  assert.deepEqual(attentionRows({ ...quietInbox, signIns: [] }, aliveDaemon, hrefs), []);
 });
 
 test("first run is no project or no connected provider; a loading harness is not a first run", () => {

@@ -68,6 +68,7 @@ export function WorkProjectPage({ id, onOpen }: { id: string; onOpen: (c: Conver
             <PencilIcon aria-hidden /> Edit
           </Button>
         </div>
+        <a className="w-fit rounded-lg border bg-card px-3 py-2 text-sm font-medium text-primary hover:bg-accent" href={`/connect/?mode=work&source=${encodeURIComponent(project.id)}`}>Share in Hive Connect</a>
         {project.note ? (
           <p className="whitespace-pre-wrap rounded-xl border bg-card px-4 py-3 text-sm leading-relaxed text-foreground anywhere" data-testid="work-project-note-shown">
             {project.note}

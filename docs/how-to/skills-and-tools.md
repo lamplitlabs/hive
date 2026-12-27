@@ -157,6 +157,14 @@ Add it with `--auth oauth`, then run `hive mcp login NAME` once, or press
 **Sign in** on its card. The tokens stay on this machine, under
 `~/.hive/secrets/mcp-oauth/`, and Hive renews them.
 
+Some sign-ins end anyway: the provider ends them, or gives one that cannot
+be renewed. The card then says **Sign-in expired** and since when, and
+**For you** asks you to sign in again. You need not press **Check** for
+that: an agent's run that is refused says so at once, and the daemon tries
+each sign-in every 15 minutes (`mcp.check_minutes`). A server that cannot be
+reached is not called expired; after three failed checks in a row it says
+**Failed**. `hive mcp list` shows the same under *LAST CHECK*.
+
 ## 5. Choose which projects get it
 
 A skill or a server is for every project unless you name one, the narrowest

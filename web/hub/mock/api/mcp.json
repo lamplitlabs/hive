@@ -104,7 +104,29 @@
       "created_by": "human",
       "created_at": "2026-09-08T09:30:00Z",
       "updated_at": "2026-09-08T09:30:00Z",
-      "sign_in": { "signed_in": false, "note": "not signed in: hive mcp login github-remote" }
+      "sign_in": { "signed_in": false, "note": "not signed in: hive mcp login github-remote", "state": "none", "expired_at": "", "why": "" }
+    },
+    {
+      "id": "MCP-006",
+      "name": "stripe",
+      "project": "",
+      "transport": "http",
+      "command": "",
+      "args": [],
+      "url": "https://mcp.stripe.example",
+      "auth": "oauth",
+      "auth_header": "Authorization",
+      "secret_ref": "",
+      "env": {},
+      "note": "Payments, customers and invoices in Stripe. Read them to answer a billing question; change nothing without a task that says so.",
+      "status": "enabled",
+      "last_check_at": "2026-09-09T09:00:00Z",
+      "last_check_ok": true,
+      "last_check_note": "stripe 1.0.0: 4 tools: list_customers, list_invoices, list_subscriptions, search_documentation",
+      "created_by": "human",
+      "created_at": "2026-09-08T10:00:00Z",
+      "updated_at": "2026-09-09T09:00:00Z",
+      "sign_in": { "signed_in": false, "note": "sign-in expired: hive mcp login stripe", "state": "expired", "expired_at": "2026-09-11T04:00:00Z", "why": "The provider did not renew the sign-in." }
     }
   ]
 }

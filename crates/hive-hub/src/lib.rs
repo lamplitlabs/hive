@@ -58,6 +58,7 @@ pub mod clouds;
 pub mod code_deliveries;
 pub(crate) mod compute_list;
 pub mod computer;
+mod connect;
 pub mod cred;
 pub mod decisions;
 pub mod doc;

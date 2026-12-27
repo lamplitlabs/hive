@@ -1064,7 +1064,7 @@ pub(crate) fn write_mcp_brief_section(
     b.push(format!("## MCP servers you can call ({})", servers.len()));
     b.push(String::new());
     for m in &servers {
-        b.push(mcp_server_line(m));
+        b.push(mcp_server_line(m, &s.home));
     }
     b.push(String::new());
     if s.setting("harness", "native") == "native" && s.setting("harness.mcp_tools", "on") != "off" {
@@ -1077,11 +1077,15 @@ pub(crate) fn write_mcp_brief_section(
     b.push(String::new());
 }
 
-pub(crate) fn mcp_server_line(m: &hive_store::McpServer) -> String {
+pub(crate) fn mcp_server_line(m: &hive_store::McpServer, home: &str) -> String {
     let mut line = format!("- {} ({})", m.name, m.transport);
     if !m.note.is_empty() {
         line.push_str(" - ");
         line.push_str(m.note.lines().next().unwrap_or("").trim());
+    }
+    if m.auth == "oauth" && hive_mcp::oauth::sign_in_state(m, home).state == "expired" {
+        line.push_str(". Not available: its sign-in expired and only the owner can sign in again.");
+        return line;
     }
     line.push_str(&match m.last_check_ok {
         None => ". Never checked; `hive mcp connect` shows its tools.".to_string(),
@@ -2368,6 +2372,33 @@ mod tests {
         assert!(brief.contains("never change a lockfile - dependencies are Tier 2"));
         assert!(brief.contains("never install packages"));
         assert!(!brief.contains(standing));
+    }
+
+    #[test]
+    fn a_tool_whose_sign_in_expired_is_not_offered_as_working() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().display().to_string();
+        let m = hive_store::McpServer {
+            id: "MCP-001".into(),
+            name: "ledger".into(),
+            transport: "http".into(),
+            auth: "oauth".into(),
+            last_check_at: TEST_NOW.into(),
+            last_check_ok: Some(true),
+            last_check_note: "ledger 1: 2 tools".into(),
+            ..Default::default()
+        };
+        let mut grant = hive_mcp::oauth::Grant {
+            access_token: "at-0".into(),
+            ..Default::default()
+        };
+        hive_mcp::oauth::save_grant(&home, &m.id, &grant).unwrap();
+        assert!(mcp_server_line(&m, &home).contains("ledger 1: 2 tools"));
+        grant.expired_at = TEST_NOW.into();
+        hive_mcp::oauth::save_grant(&home, &m.id, &grant).unwrap();
+        let line = mcp_server_line(&m, &home);
+        assert!(line.contains("its sign-in expired"), "{line}");
+        assert!(!line.contains("2 tools"), "{line}");
     }
 
     #[test]

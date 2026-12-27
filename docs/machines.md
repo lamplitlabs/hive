@@ -148,7 +148,9 @@ reached), it asks you once per project and set of words, on the brain's
 `runner/machines` thread: pair or label a machine that offers them, or
 change the needs (`hive job needs`, the manifest, `hive init --needs`).
 The question stays open until one of those happens; a second group of the
-same words does not ask again. While a rented machine is on its way the log
+same words does not ask again. Once you answer it, yes or no, the same
+question stays quiet for 24 hours, whatever the number of jobs that wait; so
+does `hands wanted:`. While a rented machine is on its way the log
 says so (`machine wanted: compute request CR-012 is provisioning; waiting
 for the machine`) and nothing else is asked for.
 
