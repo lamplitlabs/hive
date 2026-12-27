@@ -1646,12 +1646,25 @@ impl Pass<'_> {
     /// Answers the red findings of `push`'s branch that this green head
     /// made moot, so they stop waiting on the owner: every workflow that
     /// failed there passed here, and the red verdict was recorded before
-    /// this commit was made. A red pull request is left to its review.
-    fn close_red(&mut self, push: &Push, passed: &[&Run]) {
+    /// this commit was made. A cancelled or skipped run did not run the
+    /// jobs that failed, so only a success counts, and not beside another
+    /// run of its workflow that did not pass. A red pull request is left to
+    /// its review.
+    fn close_red(&mut self, push: &Push, counted: &[&Run]) {
         if push.number > 0 {
             return;
         }
-        let green: BTreeSet<&str> = passed.iter().map(|r| r.workflow.as_str()).collect();
+        let not_passed: BTreeSet<&str> = counted
+            .iter()
+            .filter(|r| !r.passed())
+            .map(|r| r.workflow.as_str())
+            .collect();
+        let green: BTreeSet<&str> = counted
+            .iter()
+            .filter(|r| r.done() && r.conclusion == "success")
+            .map(|r| r.workflow.as_str())
+            .filter(|w| !not_passed.contains(w))
+            .collect();
         let red = must_rows(
             self.conn,
             "SELECT p.id, e.detail FROM events e \
@@ -2819,10 +2832,30 @@ mod tests {
         tend_pipeline_with(&s, "proj", &plus_minutes(NOW, 2), "daemon", &*docs);
         assert!(open());
 
+        // Nor does one on which it was cancelled or skipped, or cancelled
+        // beside a success of its own.
+        let docs = || run("Docs", "push", "completed", "success", 10);
+        let ci = |conclusion: &str, id| run("CI", "push", "completed", conclusion, id);
+        for (i, (sha, runs)) in [
+            ("c", vec![ci("cancelled", 11), docs()]),
+            ("d", vec![ci("skipped", 12), docs()]),
+            ("e", vec![ci("success", 13), ci("cancelled", 14), docs()]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = 3 + 2 * i as i32;
+            pushed(&s, &plus_minutes(NOW, at), &sha.repeat(40));
+            let (gh, _) = gh(runs);
+            tend_pipeline_with(&s, "proj", &plus_minutes(NOW, at + 1), "daemon", &*gh);
+            assert_eq!(events(&s, "pipeline.passed").len(), i + 2, "{sha}");
+            assert!(open(), "{sha}");
+        }
+
         let fixed = "b".repeat(40);
-        pushed(&s, &plus_minutes(NOW, 3), &fixed);
-        let (green, _) = gh(vec![run("CI", "push", "completed", "success", 3)]);
-        tend_pipeline_with(&s, "proj", &plus_minutes(NOW, 4), "daemon", &*green);
+        pushed(&s, &plus_minutes(NOW, 9), &fixed);
+        let (green, _) = gh(vec![ci("success", 3)]);
+        tend_pipeline_with(&s, "proj", &plus_minutes(NOW, 10), "daemon", &*green);
         assert!(!open());
         let all = posts(&s);
         assert_eq!(all.len(), 2, "one finding and one answer: {all:?}");
