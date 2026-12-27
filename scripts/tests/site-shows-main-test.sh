@@ -45,15 +45,18 @@ origin=$work/lamplitlabs/hive.git
 mkdir -p "$stub" "$bin" "$home" "$work/lamplitlabs"
 
 # curl: the public address. $stub/status is the HTTP status of /commit.txt
-# (000: no answer), $stub/live what it serves, $stub/install.sh the installer.
+# (000: no answer), $stub/live what it serves, $stub/install.sh the installer
+# (no such file: 404), $stub/install-status its HTTP status when it is not 200
+# (000: the connection drops after a part of the file).
 cat > "$bin/curl" << 'EOF'
 #!/bin/sh
-out= ; code= ; url=
+out= ; code= ; url= ; fail=
 while [ $# -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift ;;
     --write-out) code=1; shift ;;
     --max-time) shift ;;
+    --fail) fail=1 ;;
     -*) ;;
     *) url=$1 ;;
   esac
@@ -73,8 +76,20 @@ case "$url" in
     exit 0
     ;;
   */install.sh)
-    [ -f "$STUB/install.sh" ] || exit 22
+    status=$(cat "$STUB/install-status" 2> /dev/null || echo 200)
+    [ -f "$STUB/install.sh" ] || status=404
+    if [ "$status" = 000 ]; then
+      [ -n "$out" ] && printf '#!/bin/sh\n' > "$out"
+      [ -n "$code" ] && printf 200
+      exit 28
+    fi
+    if [ "$status" != 200 ]; then
+      [ -n "$code" ] && printf '%s' "$status"
+      [ -n "$fail" ] && exit 22
+      exit 0
+    fi
     emit "$STUB/install.sh"
+    [ -n "$code" ] && printf 200
     exit 0
     ;;
 esac
@@ -585,6 +600,43 @@ run
 run
 check "up to date by commit.txt, but another installer is served, twice, where this machine deploys: red" 1 \
   "install.sh is not" "$none"
+
+fresh 200 "$c3"
+rm -f "$stub/install.sh"
+deployed_before
+run
+run
+check "up to date by commit.txt, but no installer is there (404), twice: red" 1 "install.sh is not" "$none"
+
+fresh 200 "$c3"
+echo 000 > "$stub/install-status"
+deployed_before
+run
+run
+check "up to date by commit.txt, and install.sh times out twice: a note, not a wrong installer" 0 \
+  "install.sh does not answer" "$none" '[ ! -e "$state/failing" ]'
+run
+check "install.sh without an answer for the third run in a row: red" 1 "someone should look at the address" "$none"
+rm -f "$stub/install-status"
+run
+check "install.sh answers again: the count ends" 0 "Up to date" '[ ! -e "$state/unanswered" ]'
+
+fresh 200 "$c3"
+echo 503 > "$stub/install-status"
+deployed_before
+run
+run
+check "install.sh answers with a server error twice: a note" 0 "install.sh does not answer (status 503)" "$none"
+
+fresh 200 "$c1"
+echo 000 > "$stub/install-status"
+run
+check "install.sh does not answer after the upload: a note that says so" 0 "could not be read back" \
+  '[ -s "$state/deployed" ]' '[ "$(deploys)" = 1 ]'
+rm -f "$stub/install-status"
+run
+check "and the next run reads it without a second upload" 0 "Up to date" \
+  '[ "$(deploys)" = 1 ]' '[ ! -e "$state/failing" ]'
 
 fresh 200 "$c3"
 echo 'echo another installer' > "$stub/install.sh"
