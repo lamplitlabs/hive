@@ -31,7 +31,9 @@ classified from what the runner wrote. A transient failure - the machine, the
 runner or the moment: a lost run, a runner error, an unreachable executor, a
 timeout, a branch that no longer merges with the default branch or a default
 branch that was already red before the job - runs again after a growing pause (5 min, 15, 45, ... at most 6 h),
-with its stale branch removed first. A deterministic
+with its stale branch removed first. A pull request review that stopped on a
+provider error is the exception: the review pass waits and queues the next one
+itself ([When the review fails](review.md#when-the-review-fails)). A deterministic
 failure - the work: a non-zero exit, a reported failure, no report or commits
 that fail the check - becomes one corrected job whose brief carries the failure
 and the run log's tail; a task's job instead goes back to the lead to re-plan
