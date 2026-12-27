@@ -1317,6 +1317,15 @@ the session's worktree through `GET
 (no `..`, nothing under `.git` or the hub's private folder, symlinks that
 leave it refused), the first 512 KiB as text, binaries named as such.
 
+A `file:` link in a reply works when it names a file the session already
+offers. One it saved for you (its artifacts) opens in the canvas; a kind the
+browser cannot show downloads instead. One a Work session made or changed in
+its folder opens as **Open** in its list of files does: with the file's own
+program on the machine Hive runs on, or shown in its folder when it is not a
+document, table, slides or picture (a script, a web page). A console open on
+another machine is refused and says so. A link to any other file, a file a
+Code session's branch changed among them, reads as plain text.
+
 The **Browser** tab is the session's own browser, live: one real browser
 without a window that runs on the machine Hive runs on, which the agent
 drives with its `browser` tool ([harness.md](harness.md#the-sessions-browser))
@@ -1997,9 +2006,10 @@ and model, how many model calls and commands, tokens, how it ended (finished,
 or why it stopped: step limit, time limit, format errors, provider error, not
 signed in), and the transcript step by step - the model's message, the command,
 the output - live while it runs. Its **Sign-in & models** button opens
-**Settings → Harness**, which holds the sign-in card, the provider's models and
-the limits. The model list shows every model the provider lists, with a count of
-those available to agents and those not; only an available model can be picked.
+**Settings → Harness**, which holds the sign-in card, the model lists, **All
+models from** the provider and the limits. **All models from** shows every model
+the provider lists, each **Available** or **Not available** to agents and why,
+with a count of both; only an available model can be picked.
 
 ## Records
 
