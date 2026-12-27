@@ -532,9 +532,11 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   the next commit on the base; the pass that finds one there merges it in.
   A head recorded as short of a runner and never asked about (by an older
   build) is asked about on the next pass.
-  While every failing check of a head is such a shortage, the reviewer
-  queues no review of it, since none could merge it, and a review that was
-  refused for it is no `review.failed`.
+  While every check failing on a head now is such a shortage (named in the
+  recorded `capacity` and still cancelled), the reviewer queues no review of
+  it, since none could merge it, and a review that was refused for it is no
+  `review.failed`. Once another check of that head fails, or the rerun of a
+  cancelled one fails a step, the head is reviewed like any other.
 - **Anything else open** - nothing; where the review stands is the
   reviewer's ([The reviewer](review.md)).
 

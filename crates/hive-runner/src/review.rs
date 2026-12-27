@@ -309,6 +309,10 @@ pub(crate) struct PrView {
     pub checks: usize,
     /// The checks that failed, were cancelled, timed out or want action.
     pub failing_checks: Vec<String>,
+    /// The same checks with how each ended: one GitHub cancelled is not one
+    /// the code failed.
+    #[serde(skip)]
+    pub(crate) failed: Vec<crate::landing_pr::FailedCheck>,
     /// The checks still queued or running.
     pub pending_checks: Vec<String>,
 }
@@ -350,6 +354,7 @@ impl PrView {
             merge_state: forge.merge_state,
             checks: v["statusCheckRollup"].as_array().map(Vec::len).unwrap_or(0),
             failing_checks: forge.failing_checks,
+            failed: forge.failed,
             pending_checks: forge.pending_checks,
         }
     }
@@ -3153,7 +3158,7 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
     let mut lines = Vec::new();
     let mut settled_now = std::collections::BTreeSet::new();
     for pr in &open {
-        if let Some(line) = settle_finished(s, &conn, &slug, pr, now) {
+        if let Some(line) = settle_finished(s, &conn, project, pr, now) {
             lines.push(line);
             settled_now.insert(pr.number);
         }
@@ -3207,7 +3212,9 @@ fn tend_project(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String> 
             continue;
         }
         if !view.failing_checks.is_empty()
-            && red_check_owned(&conn, &slug, pr.number, &view.head_sha)
+            && red_check_owned(&conn, &slug, pr.number, &view.head_sha, || {
+                Some(view.failed.clone())
+            })
         {
             lines.push(format!(
                 "review {slug}: #{} has failing checks ({}) that wait for a fix or a runner: reviewed once they are green",
@@ -3332,10 +3339,11 @@ fn merge_on_checks(s: &hive_store::Store, project: &Row, pr: &OpenPr, now: &str)
 fn settle_finished(
     s: &hive_store::Store,
     conn: &hive_store::PooledConn,
-    slug: &str,
+    project: &Row,
     pr: &OpenPr,
     now: &str,
 ) -> Option<String> {
+    let slug = &project.str("slug");
     let (job, queued_seq) = newest_review_job(conn, slug, pr.number)?;
     let status = job.str("status");
     if matches!(status.as_str(), "queued" | "leased" | "waiting") {
@@ -3352,9 +3360,11 @@ fn settle_finished(
     {
         return None;
     }
-    // A review that ended on a red check Hive is already fixing (the merge
-    // was refused for it) is no review without a verdict: the fix's push
-    // is a new head, reviewed anew.
+    // A review that ended on a red check Hive is already fixing, or that
+    // waits for a runner (the merge was refused for it), is no review
+    // without a verdict. The forge is asked what fails now, so a shortage
+    // recorded earlier does not hide a check the code failed since; a head
+    // that moved is reviewed anew, whatever this one's checks say.
     let queued_sha = crate::util::query_rows(
         conn,
         "SELECT COALESCE(json_extract(detail, '$.sha'), '') AS sha FROM events WHERE seq = ?",
@@ -3364,7 +3374,13 @@ fn settle_finished(
     .first()
     .map(|r| r.str("sha"))
     .unwrap_or_default();
-    if red_check_owned(conn, slug, pr.number, &queued_sha) {
+    let failing_now = || {
+        pr_view(s, slug, &repo_of(project, &pr.url), pr.number)
+            .ok()
+            .filter(|v| v.head_sha == queued_sha)
+            .map(|v| v.failed)
+    };
+    if red_check_owned(conn, slug, pr.number, &queued_sha, failing_now) {
         return None;
     }
     let result = job.str("result");
@@ -3612,24 +3628,52 @@ fn notify_owner(
 /// one was cancelled for want of a runner (`capacity` names them all). A
 /// reviewer cannot merge such a head, and one that tried is not a failed
 /// review: two of those once sent a sound pull request to the owner (#601).
+///
+/// The record is written once per head, so a shortage holds only while
+/// every check failing now (`failing_now`, asked only for a shortage) is one
+/// it names and is still cancelled: another check that failed since, or the
+/// rerun of a cancelled one that failed, is the code's, and nobody else acts
+/// on it. When what fails now is unknown (None) the record stands until a
+/// pass can read it.
 pub(crate) fn red_check_owned(
     q: &(impl crate::util::Querier + ?Sized),
     slug: &str,
     number: i64,
     sha: &str,
+    failing_now: impl FnOnce() -> Option<Vec<crate::landing_pr::FailedCheck>>,
 ) -> bool {
-    !sha.is_empty()
-        && !crate::util::query_rows(
-            q,
-            "SELECT seq FROM events WHERE subject = ? AND action = 'land.pr-checks' AND json_valid(detail)
-             AND json_extract(detail, '$.number') = ? AND json_extract(detail, '$.head_sha') = ?
-             AND (COALESCE(json_extract(detail, '$.job'), '') != '' OR COALESCE(json_extract(detail, '$.inherited_from'), 0) != 0
-                  OR (json_array_length(detail, '$.capacity') > 0 AND json_array_length(detail, '$.capacity') = json_array_length(detail, '$.checks')))
-             LIMIT 1",
-            &[&slug, &number, &sha],
-        )
-        .unwrap_or_default()
-        .is_empty()
+    if sha.is_empty() {
+        return false;
+    }
+    let records: Vec<Value> = crate::util::query_rows(
+        q,
+        "SELECT detail FROM events WHERE subject = ? AND action = 'land.pr-checks' AND json_valid(detail)
+         AND json_extract(detail, '$.number') = ? AND json_extract(detail, '$.head_sha') = ? ORDER BY seq DESC",
+        &[&slug, &number, &sha],
+    )
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|r| serde_json::from_str(&r.str("detail")).ok())
+    .collect();
+    if records.iter().any(|d| {
+        d["job"].as_str().is_some_and(|j| !j.is_empty())
+            || d["inherited_from"].as_i64().is_some_and(|n| n != 0)
+    }) {
+        return true;
+    }
+    let len = |v: &Value| v.as_array().map_or(0, Vec::len);
+    let Some(short) = records
+        .iter()
+        .find(|d| len(&d["capacity"]) > 0 && len(&d["capacity"]) == len(&d["checks"]))
+        .and_then(|d| d["capacity"].as_array())
+    else {
+        return false;
+    };
+    failing_now().is_none_or(|failed| {
+        failed.iter().all(|c| {
+            c.conclusion == "CANCELLED" && short.iter().any(|s| s["name"].as_str() == Some(&c.name))
+        })
+    })
 }
 
 /// The job fixing pull request `number`'s failing checks
@@ -5599,7 +5643,7 @@ mod tests {
         assert_eq!(jobs_of(&s, "review").len(), 1);
 
         let conn = s.conn().unwrap();
-        assert!(red_check_owned(&*conn, "proj", 7, &head));
+        assert!(red_check_owned(&*conn, "proj", 7, &head, || None));
         drop(conn);
         event(
             &s,
@@ -5609,7 +5653,77 @@ mod tests {
             "proj",
             json!({"number": 8, "head_sha": head, "checks": ["Analyze (swift)", "test"], "capacity": [{"name": "Analyze (swift)"}]}),
         );
-        assert!(!red_check_owned(&*s.conn().unwrap(), "proj", 8, &head));
+        assert!(!red_check_owned(
+            &*s.conn().unwrap(),
+            "proj",
+            8,
+            &head,
+            || None
+        ));
+    }
+
+    /// `land.pr-checks` is written once per head, so a shortage it recorded
+    /// goes stale when the code fails a check of the same head later:
+    /// another check, or the rerun of the cancelled one under its old name.
+    /// Nobody else acts on that failure, so the head is reviewed, and a
+    /// review that ended without a verdict on it is a failed one.
+    #[test]
+    fn a_code_failure_after_a_recorded_shortage_is_reviewed() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, _log, view) = fake_gh();
+        let check = |name: &str, conclusion: &str| json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion});
+        let short = check("Analyze (swift)", "CANCELLED");
+        for later in [
+            json!([short, check("test", "FAILURE")]),
+            json!([check("Analyze (swift)", "FAILURE")]),
+        ] {
+            for reviewed in [false, true] {
+                let case = format!("{later}, reviewed before: {reviewed}");
+                let s = new_store();
+                let (proj, _repo, _bare) = push_fixture(&s);
+                land_pr(&s, 7, "job", "", "JOB-a");
+                let tend =
+                    |s: &hive_store::Store| tend_reviews(s, std::slice::from_ref(&proj), TEST_NOW);
+                if reviewed {
+                    view_with(&view, |_| {});
+                    tend(&s);
+                    exec1(
+                        &s,
+                        "UPDATE jobs SET status = 'done', result = 'SUMMARY: not merged: a check is failing' WHERE kind = 'review'",
+                        &[],
+                    );
+                }
+                let before = usize::from(reviewed);
+                event(
+                    &s,
+                    TEST_NOW,
+                    ACTOR,
+                    "land.pr-checks",
+                    "proj",
+                    json!({"number": 7, "head_sha": "abc123", "checks": ["Analyze (swift)"], "capacity": [{"name": "Analyze (swift)"}]}),
+                );
+
+                // Short of a runner only: no review, and no failed one.
+                view_with(&view, |v| v["statusCheckRollup"] = json!([short]));
+                let lines = tend(&s);
+                assert_eq!(jobs_of(&s, "review").len(), before, "{case}: {lines:?}");
+                assert!(events(&s, "review.failed").is_empty(), "{case}: {lines:?}");
+
+                // The code failed a check of the same head since.
+                view_with(&view, |v| v["statusCheckRollup"] = later.clone());
+                let mut lines = tend(&s);
+                if reviewed {
+                    assert_eq!(events(&s, "review.failed").len(), 1, "{case}: {lines:?}");
+                    lines = tend(&s);
+                }
+                assert_eq!(jobs_of(&s, "review").len(), before + 1, "{case}: {lines:?}");
+                assert!(
+                    lines.iter().any(|l| l.contains("#7 queued for review")),
+                    "{case}: {lines:?}"
+                );
+            }
+        }
     }
 
     /// A review job that ends without a verdict is retried with the reason
