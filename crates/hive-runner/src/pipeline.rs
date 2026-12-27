@@ -1552,46 +1552,116 @@ fn tell_owner(
     .map_err(|e| crate::run::err_message(&e))
 }
 
-/// A red push whose finding is still open.
-struct OpenRed {
+/// A red verdict the watcher recorded for a push of the branch itself.
+struct Red {
     sha: String,
+    /// The finding that says it: its own, or the open one of an earlier
+    /// push when both were red only for want of a runner. Empty when nobody
+    /// was told (a superseded push).
     post: String,
+    /// The workflows that failed there; empty when the event names none.
+    failed: Vec<String>,
+    /// Red only because GitHub found no runner.
+    unplaced: bool,
+    /// When it was pushed; an event from before `pushed_at` was recorded
+    /// counts from its verdict. `None` for a time that does not parse.
+    pushed_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+}
+
+/// The red verdicts of `push`'s branch, oldest verdict first, without those
+/// of pull requests. They are read from the `pipeline.failed` events, which
+/// name the watcher's own finding, so nobody else's post on the thread is
+/// ever among them.
+fn branch_reds(conn: &rusqlite::Connection, slug: &str, push: &Push) -> Vec<Red> {
+    must_rows(
+        conn,
+        "SELECT json_extract(detail, '$.sha') AS sha, json_extract(detail, '$.post') AS post, \
+                json_extract(detail, '$.failed') AS failed, \
+                json_extract(detail, '$.unplaced') IS NOT NULL AS unplaced, \
+                COALESCE(json_extract(detail, '$.pushed_at'), at) AS pushed_at \
+         FROM events WHERE subject = ? AND action = 'pipeline.failed' AND json_valid(detail) \
+           AND json_extract(detail, '$.remote') = ? AND json_extract(detail, '$.branch') = ? \
+           AND COALESCE(json_extract(detail, '$.number'), 0) = 0 ORDER BY seq",
+        &[&slug, &push.remote, &push.branch],
+    )
+    .iter()
+    .map(|r| Red {
+        sha: r.str("sha"),
+        post: r.str("post"),
+        failed: serde_json::from_str(&r.str("failed")).unwrap_or_default(),
+        unplaced: r.int("unplaced") != 0,
+        pushed_at: chrono::DateTime::parse_from_rfc3339(&r.str("pushed_at")).ok(),
+    })
+    .collect()
+}
+
+/// A finding of the watcher that is still open.
+struct OpenRed {
+    post: String,
+    /// The push it was posted for.
+    sha: String,
+    /// The newest push it stands for; `sha` when it stands for one.
+    last_sha: String,
     /// The workflows that failed there; empty when the event names none.
     failed: Vec<String>,
 }
 
 /// The still open findings the watcher posted for red pushes to `push`'s
-/// branch made before `push`. They are read from the `pipeline.failed`
-/// events, which name the post each one made, so nobody else's post on the
-/// thread is ever among them. The order is that of the pushes, not of the
-/// verdicts: a newer push can be red before an older one is green. An event
-/// from before `pushed_at` was recorded counts from its verdict, and a time
-/// that does not parse leaves the finding open.
+/// branch made before `push`. The order is that of the pushes, not of the
+/// verdicts: a newer push can be red before an older one is green. A finding
+/// that stands for several pushes is among them only when all of them are
+/// older, and one about a runner shortage only when no newer push of the
+/// branch is red at all, one without a finding (superseded) included. A time
+/// that does not parse leaves its own finding open.
 fn open_reds(conn: &rusqlite::Connection, slug: &str, push: &Push) -> Vec<OpenRed> {
-    let time = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
-    let Some(green_at) = time(&push.at) else {
+    let Ok(green_at) = chrono::DateTime::parse_from_rfc3339(&push.at) else {
         return Vec::new();
     };
-    must_rows(
-        conn,
-        "SELECT json_extract(detail, '$.sha') AS sha, json_extract(detail, '$.post') AS post, \
-                json_extract(detail, '$.failed') AS failed, \
-                COALESCE(json_extract(detail, '$.pushed_at'), at) AS pushed_at \
-         FROM events WHERE subject = ? AND action = 'pipeline.failed' AND json_valid(detail) \
-           AND json_extract(detail, '$.remote') = ? AND json_extract(detail, '$.branch') = ? \
-           AND COALESCE(json_extract(detail, '$.number'), 0) = 0 \
-           AND json_extract(detail, '$.post') IS NOT NULL ORDER BY seq",
-        &[&slug, &push.remote, &push.branch],
-    )
-    .iter()
-    .filter(|r| time(&r.str("pushed_at")).is_some_and(|red_at| red_at < green_at))
-    .map(|r| OpenRed {
-        sha: r.str("sha"),
-        post: r.str("post"),
-        failed: serde_json::from_str(&r.str("failed")).unwrap_or_default(),
-    })
-    .filter(|r| crate::lead::owner_ask_is_open(conn, &r.post))
-    .collect()
+    let older = |r: &Red| r.pushed_at.is_some_and(|red_at| red_at < green_at);
+    let newer = |r: &Red| r.pushed_at.is_some_and(|red_at| red_at >= green_at);
+    let reds = branch_reds(conn, slug, push);
+    let mut seen = BTreeSet::new();
+    let mut open = Vec::new();
+    // The first event that names a post is the one that posted it.
+    for first in &reds {
+        if first.post.is_empty() || !seen.insert(first.post.as_str()) {
+            continue;
+        }
+        let said: Vec<&Red> = reds.iter().filter(|r| r.post == first.post).collect();
+        let still_red = first.unplaced && reds.iter().any(newer);
+        if still_red
+            || !said.iter().all(|r| older(r))
+            || !crate::lead::owner_ask_is_open(conn, &first.post)
+        {
+            continue;
+        }
+        let last = said.iter().max_by_key(|r| r.pushed_at).unwrap_or(&first);
+        open.push(OpenRed {
+            post: first.post.clone(),
+            sha: first.sha.clone(),
+            last_sha: last.sha.clone(),
+            failed: first.failed.clone(),
+        });
+    }
+    open
+}
+
+/// The newest open finding that already says GitHub has no runner for every
+/// workflow in `failed` on `push`'s branch: a push that is red for the same
+/// want of a runner has nothing to add to it.
+fn open_shortage(
+    conn: &rusqlite::Connection,
+    slug: &str,
+    push: &Push,
+    failed: &[&Run],
+) -> Option<String> {
+    branch_reds(conn, slug, push)
+        .into_iter()
+        .rev()
+        .filter(|r| r.unplaced && !r.post.is_empty())
+        .filter(|r| failed.iter().all(|f| r.failed.contains(&f.workflow)))
+        .map(|r| r.post)
+        .find(|post| crate::lead::owner_ask_is_open(conn, post))
 }
 
 /// One verdict on one push.
@@ -1723,8 +1793,13 @@ impl Pass<'_> {
                 push.target()
             );
             let body = format!(
-                "The pipeline was red at {} and is green at {} on {}{}, a later push, so nothing is left to fix here.\n",
+                "The pipeline was red at {}{} and is green at {} on {}{}, a later push, so nothing is left to fix here.\n",
                 crate::recipe::short(&red.sha, 12),
+                if red.last_sha == red.sha {
+                    String::new()
+                } else {
+                    format!(", last at {},", crate::recipe::short(&red.last_sha, 12))
+                },
                 push.sha,
                 push.target(),
                 push.parenthetical()
@@ -2165,13 +2240,21 @@ impl Pass<'_> {
             ));
         }
         body.push_str(&format!("\n{job_note}\n"));
-        let mut post = String::new();
-        match tell_owner(self.s, self.slug, self.now, self.actor, summary, body) {
-            Ok(id) => post = id,
-            Err(why) => self.lines.push(format!(
-                "pipeline {}: the owner could not be told: {why}",
-                self.slug
-            )),
+        // A shortage on the branch is said once: while its finding is open,
+        // the next push it turns red is recorded under that finding.
+        let mut post = if unplaced && push.number == 0 {
+            open_shortage(self.conn, self.slug, push, &failed).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if post.is_empty() {
+            match tell_owner(self.s, self.slug, self.now, self.actor, summary, body) {
+                Ok(id) => post = id,
+                Err(why) => self.lines.push(format!(
+                    "pipeline {}: the owner could not be told: {why}",
+                    self.slug
+                )),
+            }
         }
         if !job_id.is_empty() {
             d.insert("job".into(), json!(job_id));
@@ -4714,6 +4797,293 @@ esac
         let (gh, _) = gh(vec![run("CI", "push", "completed", "success", 3)]);
         let _ = tend_pipeline_with(&s, "proj", "2026-10-31T10:20:00Z", "daemon", &*gh);
         assert_eq!(events(&s, "pipeline.passed")[1]["superseded"], true);
+        assert!(open_posts(&s).is_empty());
+    }
+
+    /// One pass at `now` in which each commit's runs are what `runs` says:
+    /// a workflow with a conclusion, `running`, or `no runner` for a run
+    /// GitHub cancelled before any step for want of one. A rerun is
+    /// accepted. The branch's head is the first push, long judged.
+    fn shortage_pass(
+        s: &hive_store::Store,
+        now: &str,
+        runs: &[(&str, &[(&str, &str)])],
+    ) -> Vec<String> {
+        const WORKFLOWS: [&str; 2] = ["CodeQL", "Mac build"];
+        let gh = |ask: &Ask, _: Option<&str>| -> Result<String, String> {
+            Ok(match ask {
+                Ask::Runs { sha, .. } => {
+                    let of = runs.iter().find(|(c, _)| c == sha).map_or(&[][..], |r| r.1);
+                    Value::Array(
+                        of.iter()
+                            .map(|(workflow, how)| {
+                                let n = WORKFLOWS.iter().position(|w| w == workflow).unwrap();
+                                let id = n as i64 * 10;
+                                match *how {
+                                    "running" => run(workflow, "push", "in_progress", "", id),
+                                    "no runner" => {
+                                        run(workflow, "push", "completed", "failure", id + 1)
+                                    }
+                                    how => run(workflow, "push", "completed", how, id + 2),
+                                }
+                            })
+                            .collect(),
+                    )
+                    .to_string()
+                }
+                Ask::Head { .. } => {
+                    head_json(RED_1, "hive-bot", "2026-10-31T09:00:00Z").to_string()
+                }
+                Ask::Jobs { id, .. } if id % 10 == 1 => json!({"jobs": [
+                    {"databaseId": SWIFT_JOB, "name": "Analyze (swift)", "conclusion": "cancelled",
+                     "url": format!("https://github.com/o/r/actions/runs/{id}/job/{SWIFT_JOB}"),
+                     "steps": []}
+                ]})
+                .to_string(),
+                Ask::Jobs { .. } => json!({"jobs": [
+                    {"databaseId": 5, "name": "Analyze (rust)", "conclusion": "failure",
+                     "steps": [{"name": "Analyze", "conclusion": "failure"}]}
+                ]})
+                .to_string(),
+                Ask::Log { .. } => LOG.to_string(),
+                Ask::Annotations { .. } => {
+                    crate::delivery::runner_shortage::PR543_ANNOTATIONS.to_string()
+                }
+                Ask::Rerun { .. } => String::new(),
+            })
+        };
+        tend_pipeline_with(s, "proj", now, "daemon", &gh)
+    }
+
+    /// Hive pushes `sha` at `at` and its runs end as `runs` says; the second
+    /// pass judges what the first one reran. Returns the second pass's lines
+    /// after the first one's.
+    fn push_judged(
+        s: &hive_store::Store,
+        sha: &str,
+        at: &str,
+        runs: &[(&str, &str)],
+    ) -> Vec<String> {
+        pushed(s, at, sha);
+        let mut lines = shortage_pass(s, &plus_minutes(at, 10), &[(sha, runs)]);
+        lines.extend(shortage_pass(s, &plus_minutes(at, 20), &[(sha, runs)]));
+        lines
+    }
+
+    fn findings(s: &hive_store::Store) -> Vec<String> {
+        posts(s)
+            .iter()
+            .filter(|p| p.str("kind") == "finding")
+            .map(|p| p.str("id"))
+            .collect()
+    }
+
+    const NO_RUNNER: &[(&str, &str)] = &[("CodeQL", "no runner")];
+
+    #[test]
+    fn a_runner_shortage_is_said_once_for_all_the_pushes_it_turns_red() {
+        let s = setup();
+        push_judged(&s, RED_1, "2026-10-31T09:00:00Z", NO_RUNNER);
+        let lines = push_judged(&s, RED_2, "2026-10-31T10:00:00Z", NO_RUNNER);
+        let said = findings(&s);
+        assert_eq!(said.len(), 1, "{:?}", posts(&s));
+        let failed = events(&s, "pipeline.failed");
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[0]["sha"], RED_1);
+        assert_eq!(failed[1]["sha"], RED_2);
+        assert_eq!(failed[0]["post"], json!(said[0]));
+        assert_eq!(failed[1]["post"], json!(said[0]));
+        assert_eq!(
+            lines.last().unwrap(),
+            &format!(
+                "pipeline proj: red at bbbb2222bbbb on origin/main: CodeQL failed ({})",
+                said[0]
+            )
+        );
+        assert!(jobs(&s).is_empty());
+
+        // Answered, it is said again.
+        crate::board::create_post(
+            &s,
+            "2026-10-31T10:30:00Z".into(),
+            crate::board::PostOpts {
+                kind: "answer".into(),
+                project: "proj".into(),
+                area: BOARD_AREA.into(),
+                thread: BOARD_THREAD.into(),
+                summary: "seen".into(),
+                body: "Seen.".into(),
+                on: said[0].clone(),
+                agent: crate::board::actor_agent(&s, "daemon".to_string()),
+                date: "2026-10-31T10:30:00Z".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        push_judged(&s, SHA, "2026-10-31T11:00:00Z", NO_RUNNER);
+        let again = findings(&s);
+        assert_eq!(again.len(), 2);
+        let open = open_posts(&s);
+        assert!(!open.contains(&said[0]), "{open:?}");
+        assert!(again.iter().any(|id| open.contains(id)), "{open:?}");
+    }
+
+    #[test]
+    fn a_failed_step_or_a_second_workflow_is_said_beside_an_open_shortage() {
+        let s = setup();
+        push_judged(&s, RED_1, "2026-10-31T09:00:00Z", NO_RUNNER);
+        assert_eq!(findings(&s).len(), 1);
+        // The same workflow, but a step of it ran and failed.
+        push_judged(&s, RED_2, "2026-10-31T10:00:00Z", &[("CodeQL", "failure")]);
+        assert_eq!(findings(&s).len(), 2);
+        assert_eq!(jobs(&s).len(), 1);
+        // No runner for a second workflow either.
+        let both = &[("CodeQL", "no runner"), ("Mac build", "no runner")];
+        push_judged(&s, SHA, "2026-10-31T11:00:00Z", both);
+        let said = findings(&s);
+        assert_eq!(said.len(), 3);
+        // That one names both, so either alone is said already.
+        push_judged(
+            &s,
+            GREEN,
+            "2026-10-31T12:00:00Z",
+            &[("CodeQL", "success"), ("Mac build", "no runner")],
+        );
+        assert_eq!(findings(&s), said);
+        let failed = events(&s, "pipeline.failed");
+        assert_eq!(failed.len(), 4);
+        assert_eq!(failed[3]["post"], failed[2]["post"]);
+    }
+
+    #[test]
+    fn a_pull_requests_shortage_is_neither_silenced_by_the_branchs_nor_silences_it() {
+        let s = setup();
+        push_judged(&s, RED_1, "2026-10-31T09:00:00Z", NO_RUNNER);
+        event_at(
+            &s.conn().unwrap(),
+            "2026-10-31T10:00:00Z",
+            "daemon",
+            "land.pr",
+            "proj",
+            json!({"project": "proj", "remote": "origin", "branch": "main", "head": "hive/landed", "base": "main", "number": 7, "from": FROM, "to": RED_2, "commits": 1}),
+        );
+        for now in ["2026-10-31T10:10:00Z", "2026-10-31T10:20:00Z"] {
+            shortage_pass(&s, now, &[(RED_2, NO_RUNNER)]);
+        }
+        let failed = events(&s, "pipeline.failed");
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert_eq!(failed[1]["number"], 7);
+        assert_ne!(failed[1]["post"], failed[0]["post"]);
+        push_judged(&s, SHA, "2026-10-31T11:00:00Z", NO_RUNNER);
+        assert_eq!(findings(&s).len(), 2);
+        assert_eq!(events(&s, "pipeline.failed")[2]["post"], failed[0]["post"]);
+    }
+
+    #[test]
+    fn a_later_green_head_closes_the_shared_shortage_and_a_new_one_is_said_again() {
+        let s = setup();
+        push_judged(&s, RED_1, "2026-10-31T09:00:00Z", NO_RUNNER);
+        push_judged(&s, RED_2, "2026-10-31T10:00:00Z", NO_RUNNER);
+        let said = findings(&s);
+        assert_eq!(said.len(), 1);
+        push_judged(&s, GREEN, "2026-10-31T11:00:00Z", &[("CodeQL", "success")]);
+        assert!(open_posts(&s).is_empty());
+        assert_eq!(events(&s, "pipeline.passed")[0]["closed"], json!(said));
+        let results: Vec<Row> = posts(&s)
+            .into_iter()
+            .filter(|p| p.str("kind") == "result")
+            .collect();
+        assert_eq!(results.len(), 1, "closed once: {results:?}");
+        assert!(
+            results[0]
+                .str("body")
+                .contains("red at aaaa1111aaaa, last at bbbb2222bbbb, and is green at"),
+            "{results:?}"
+        );
+
+        push_judged(&s, SHA, "2026-10-31T12:00:00Z", NO_RUNNER);
+        assert_eq!(findings(&s).len(), 2);
+        let open = open_posts(&s);
+        assert_eq!(open.len(), 1);
+        assert_ne!(open, said);
+    }
+
+    #[test]
+    fn a_green_older_than_the_newest_red_push_leaves_the_shared_shortage_open() {
+        let s = setup();
+        push_judged(&s, RED_1, "2026-10-31T09:00:00Z", NO_RUNNER);
+        let said = open_posts(&s);
+        assert_eq!(said.len(), 1);
+        // GREEN is pushed before RED_2 and still runs when RED_2 is judged.
+        let running: &[(&str, &str)] = &[("CodeQL", "running")];
+        let success: &[(&str, &str)] = &[("CodeQL", "success")];
+        pushed(&s, "2026-10-31T10:00:00Z", GREEN);
+        pushed(&s, "2026-10-31T10:05:00Z", RED_2);
+        for now in ["2026-10-31T10:20:00Z", "2026-10-31T10:30:00Z"] {
+            shortage_pass(&s, now, &[(GREEN, running), (RED_2, NO_RUNNER)]);
+        }
+        assert_eq!(events(&s, "pipeline.failed").len(), 2);
+        shortage_pass(&s, "2026-10-31T10:40:00Z", &[(GREEN, success)]);
+        let passed = events(&s, "pipeline.passed");
+        assert_eq!(passed.len(), 1);
+        assert_eq!(passed[0].get("closed"), None);
+        assert_eq!(open_posts(&s), said);
+    }
+
+    /// The newest red push has a finding of its own, for a step that failed.
+    #[test]
+    fn a_green_older_than_a_newer_code_failure_leaves_the_shortage_open() {
+        let s = setup();
+        push_judged(&s, RED_1, "2026-10-31T09:00:00Z", NO_RUNNER);
+        let running: &[(&str, &str)] = &[("CodeQL", "running")];
+        let success: &[(&str, &str)] = &[("CodeQL", "success")];
+        pushed(&s, "2026-10-31T10:00:00Z", GREEN);
+        pushed(&s, "2026-10-31T10:05:00Z", RED_2);
+        shortage_pass(
+            &s,
+            "2026-10-31T10:20:00Z",
+            &[(GREEN, running), (RED_2, &[("CodeQL", "failure")])],
+        );
+        let said = open_posts(&s);
+        assert_eq!(said.len(), 2);
+        shortage_pass(&s, "2026-10-31T10:30:00Z", &[(GREEN, success)]);
+        assert_eq!(events(&s, "pipeline.passed").len(), 1);
+        assert_eq!(open_posts(&s), said);
+        push_judged(&s, SHA, "2026-10-31T11:00:00Z", success);
+        assert!(open_posts(&s).is_empty());
+    }
+
+    /// The newest red push was superseded when it was judged, so its event
+    /// names no finding; the branch is red there all the same.
+    #[test]
+    fn a_green_older_than_a_superseded_red_push_leaves_the_shortage_open() {
+        let s = setup();
+        push_judged(&s, RED_1, "2026-10-31T09:00:00Z", NO_RUNNER);
+        let said = open_posts(&s);
+        let running: &[(&str, &str)] = &[("CodeQL", "running")];
+        let success: &[(&str, &str)] = &[("CodeQL", "success")];
+        pushed(&s, "2026-10-31T10:00:00Z", GREEN);
+        pushed(&s, "2026-10-31T10:05:00Z", RED_2);
+        pushed(&s, "2026-10-31T10:10:00Z", SHA);
+        shortage_pass(
+            &s,
+            "2026-10-31T10:20:00Z",
+            &[(GREEN, running), (RED_2, NO_RUNNER), (SHA, running)],
+        );
+        let failed = events(&s, "pipeline.failed");
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[1]["superseded"], true);
+        assert_eq!(failed[1].get("post"), None);
+        shortage_pass(
+            &s,
+            "2026-10-31T10:30:00Z",
+            &[(GREEN, success), (SHA, running)],
+        );
+        assert_eq!(events(&s, "pipeline.passed").len(), 1);
+        assert_eq!(open_posts(&s), said);
+        // The newest push passes: that one closes it.
+        shortage_pass(&s, "2026-10-31T10:40:00Z", &[(SHA, success)]);
+        assert_eq!(events(&s, "pipeline.passed")[1]["closed"], json!(said));
         assert!(open_posts(&s).is_empty());
     }
 }

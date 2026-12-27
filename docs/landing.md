@@ -1836,7 +1836,13 @@ Runner") is not the code's either: the daemon reads those annotations
 (`gh api repos/R/check-runs/JOB/annotations`), reruns the failed jobs once
 in the same way, and when the rerun finds no runner again it posts the
 finding naming the jobs and GitHub's words and plans no fix job, since no
-change to the code can make it green. A run in which any job failed a step
+change to the code can make it green. On the default branch it says so once:
+while that finding is open, a later push that is red only for want of a
+runner, in no workflow the finding does not name, gets its `pipeline.failed`
+event with the same post and no finding of its own. A new finding follows
+once the first is closed or answered, when another workflow fails too, or
+when a step ran and failed. A finding about a shortage closes only when the
+push that passes is newer than every red push of the branch. A run in which any job failed a step
 stays the code's, and so does one whose annotations cannot be read. One such
 job is open per project at a time -
 a second red push while it waits refreshes the queued job's brief instead
