@@ -917,7 +917,13 @@ branch (there was nothing to prove; a check that ran no test there - a
 filter that matched nothing because the test did not exist yet - counts as
 failing, which is how a new test proves itself), still fails with the
 change, or, for a check that prints a count, did not make the count fall; the
-summary says which. An experiment from such a card lands only when its
+summary says which. On both trees the check runs with the environment
+recipe's variables and tool pins, as the worker and the project's own check
+do. A check that exits 127 (command not found) on both trees did not judge
+the change: the run says which command is not installed on which executor,
+nothing lands, and the job is queued again for a machine that has the
+command, while attempts remain, as when the project's own check cannot
+start. An experiment from such a card lands only when its
 `card-check` fixture turned from failing to passing (or the total score rose
 by at least the tolerance; totals are compared, so one fixture may fall
 while the total rises): a tie means the check did not turn, and
