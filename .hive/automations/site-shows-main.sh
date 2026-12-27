@@ -17,8 +17,9 @@
 #
 #   up to date    the commit there is on the upstream's default branch and
 #                 nothing under the site's paths changed since it.
-#   cannot tell   the address does not answer, or answers with something
-#                 that is not this site. A note: no commit can fix that.
+#   cannot tell   the address does not answer, for commit.txt or for
+#                 install.sh, or answers with something that is not this
+#                 site. A note: no commit can fix that.
 #   behind        the paths changed since the commit there; or the commit
 #                 is not on the default branch (someone deployed a branch);
 #                 or this site is there without a commit.txt (a build from
@@ -204,12 +205,22 @@ fail() {
   exit 1
 }
 
-# installer_matches: the address serves this tree's scripts/install.sh,
-# byte for byte. People pipe that file into a shell.
-installer_matches() {
+# read_installer: sets $installer to what the address serves as install.sh.
+# People pipe that file into a shell, so it is compared byte for byte.
+#   same     this tree's scripts/install.sh
+#   other    another file, or none (404)
+#   silent   no whole answer: a timeout, a dropped connection, a server
+#            error. That says nothing about the file.
+read_installer() {
+  installer=same
   [ -s "$root/scripts/install.sh" ] || return 0
-  curl --fail --silent --location --max-time 30 --output "$tmp/install.sh" "$SITE/install.sh" 2> /dev/null &&
-    cmp -s "$tmp/install.sh" "$root/scripts/install.sh"
+  installer_status=$(curl --silent --location --max-time 30 --output "$tmp/install.sh" \
+    --write-out '%{http_code}' "$SITE/install.sh" 2> /dev/null) || installer_status=000
+  case "$installer_status" in
+    200) cmp -s "$tmp/install.sh" "$root/scripts/install.sh" || installer=other ;;
+    404) installer=other ;;
+    *) installer=silent ;;
+  esac
 }
 
 # The commit the public address shows: forty hex digits, or nothing.
@@ -258,7 +269,6 @@ if [ -n "$live" ] && ! on_upstream "$live"; then
     cannot_tell "$SITE shows $(short "$live"), which is not on $remote/$branch as last fetched, and the fetch failed"
   fi
 fi
-forget unanswered
 
 if [ -z "$live" ]; then
   why="$SITE has no commit.txt (a build from before this check)"
@@ -268,19 +278,30 @@ else
   # shellcheck disable=SC2086 # the paths are words on purpose
   if [ "$live" = "$head" ] || git diff --quiet "$live" "$head" -- $paths; then
     # On the machine that deploys, the installer is looked at every run.
-    if [ -z "$plan" ] && [ -n "$deployed" ] && ! installer_matches; then
-      fail "$SITE names $(short "$live") in commit.txt, but its install.sh is not the scripts/install.sh of that commit."
+    if [ -z "$plan" ] && [ -n "$deployed" ]; then
+      read_installer
+      if [ "$installer" = silent ]; then
+        cannot_tell "$SITE shows $(short "$live"), but its install.sh does not answer (status $installer_status)"
+      fi
+      forget unanswered
+      if [ "$installer" = other ]; then
+        fail "$SITE names $(short "$live") in commit.txt, but its install.sh is not the scripts/install.sh of that commit."
+      fi
     fi
+    forget unanswered
     say "$SITE shows $(short "$live"); nothing under $paths changed since. Up to date."
     forget failing
     exit 0
   fi
   if git merge-base --is-ancestor "$head" "$live"; then
+    forget unanswered
     say "$SITE shows $(short "$live"), which is newer than this checkout ($(short "$head")). Nothing done."
     exit 0
   fi
   why="$SITE shows $(short "$live"), and $paths changed since"
 fi
+
+forget unanswered
 
 # Only what the upstream's default branch holds goes to the public address.
 if ! git merge-base --is-ancestor "$head" "$upstream" 2> /dev/null; then
@@ -416,7 +437,15 @@ while :; do
   fi
   sleep 5
 done
-if ! installer_matches; then
+while :; do
+  read_installer
+  [ "$installer" = silent ] || break
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    fail "the upload went through and commit.txt names $(short "$head"), but $SITE/install.sh does not answer (status $installer_status), so it could not be read back."
+  fi
+  sleep 5
+done
+if [ "$installer" = other ]; then
   fail "$SITE/install.sh is not the scripts/install.sh of $(short "$head"), though commit.txt names it."
 fi
 
