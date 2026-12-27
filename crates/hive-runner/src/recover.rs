@@ -428,14 +428,17 @@ pub(crate) fn recovery_window_jobs(
     days: i32,
 ) -> Result<Vec<Row>> {
     let conn = s.conn()?;
-    query_rows(
+    let mut jobs = query_rows(
         &conn,
         "SELECT j.* FROM jobs j WHERE j.project = ? AND j.status = 'failed' AND j.finished_at >= ? AND j.kind NOT IN ('lead', 'baseline', 'experiment') AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.job_id = j.id AND r.status = 'running') ORDER BY j.finished_at, j.id",
         &[
             &slug,
             &crate::util::plus_hours(&now, -24.0 * f64::from(days)),
         ],
-    )
+    )?;
+    // The review pass waits for the provider and queues the next review.
+    jobs.retain(|job| !crate::review::provider_stopped(job));
+    Ok(jobs)
 }
 
 pub(crate) fn recovered_after(s: &hive_store::Store, id: String, finished: String) -> Result<bool> {
@@ -1171,7 +1174,7 @@ pub(crate) fn recovery_owned_elsewhere(job: Row) -> bool {
     matches!(
         job.str("kind").as_str(),
         "answer" | "lead" | "baseline" | "experiment"
-    )
+    ) || crate::review::provider_stopped(&job)
 }
 
 pub(crate) fn recovery_run_active(q: &Querier, job_id: String) -> Result<bool> {

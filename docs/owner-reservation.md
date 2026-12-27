@@ -28,8 +28,9 @@ load. While it lasted, the owner's queued tasks waited in three ways:
 
 Whenever owner-driven work is queued that this machine could run, one local
 slot is reserved for it (`daemon_load::reserve_for_owner`). Owner-driven work
-is `jobs.rs` `OWNER_DRIVEN_SQL`: lead sittings, answers, `task:` and
-`security:` jobs. The job must belong to an active project, must not be unfit
+is `jobs.rs` `OWNER_DRIVEN_SQL`: lead sittings, answers, reviews, `task:` and
+`security:` jobs, and the job your own yes or pick queued (`decide:`; one a
+lead decided for you queues with the fleet). The job must belong to an active project, must not be unfit
 here, and the local executor must offer what it needs (`jobs.rs`
 `owner_work_queued_here`).
 

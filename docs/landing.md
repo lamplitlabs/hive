@@ -1471,7 +1471,7 @@ under the cap, since their builds are load like any other.
 
 A load hold alone (not memory, not a restart window) keeps one local slot open
 as the express lane: it leases only the owner's work - lead runs, answers,
-`task:` jobs - while the load stays under twice the load line and the run
+`task:` jobs, the jobs your own answers queued - while the load stays under twice the load line and the run
 cap has room; the idle line adds `one express slot stays open for the owner's
 work`. The fleet's own builds and checks are what push the load over the
 line, and without the lane they held the owner's tasks behind themselves. The
