@@ -31,6 +31,10 @@ pub fn stdin_is_tty() -> bool {
 
 static REGISTER: Once = Once::new();
 pub fn register_commands() {
+    // The tests run from an agent's shell as often as from the owner's, and
+    // what only the owner may do is refused where a run marker is set.
+    #[cfg(test)]
+    hive_testutil::neutralize_runner_environment();
     REGISTER.call_once(|| {
         cli_register(Command { name:"agent".into(), group:"agents".into(), summary:"join with a unique name, spawn a worker, list, beat, or prune".into(), usage:"hive agent join --name NAME [--runner R] [--model M] [--session S] [--display D] [--kind session|worker]\n       hive agent spawn [--runner R] [--model M]\n       hive agent list [--all] [--json]\n       hive agent beat [--name NAME] [--json]        (a sign of life; silent agents are dead after heartbeat.dead_after)\n       hive agent prune [--days N] [--dry-run] [--now T]\n       (`hive agent` manages the running workers; `hive agents` their definitions)".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_agent, flags:Some(agent_flags) });
         cli_register(Command { name:"post".into(), group:"agents".into(), summary:"write one immutable post".into(), usage:format!("hive post KIND --area A --thread T --summary S [--body TEXT | --body-file F | < stdin] [--on POST] [--vote up|down]\n       [--expires T] [--resolution R] [--links L] [--files F] [--text-hash H] [--origin-project P] [--claim-hours H] [--for-owner] [--to SLUG[,SLUG]] [--project SLUG]\n       kinds: {}", KINDS.join(", ")), aliases:vec![], no_store:false, read_only:false, raw:false, run:run_post, flags:Some(post_flags) });
@@ -874,6 +878,21 @@ fn run_decide(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             format!("hive vote {} up|down --summary REASON", args[0]),
         ));
     }
+    // A console session's shell carries no agent name, so a yes from it used
+    // to be recorded as the owner's.
+    if let Some(marker) = hive_store::run_marker() {
+        return Err(refuse_fix(
+            2,
+            "hive decide is the human's call",
+            format!(
+                "only the owner answers, in the console or from a terminal of their own; this shell was started by Hive ({marker} is set), so the answer would be an agent's"
+            ),
+            format!(
+                "ask the owner to answer {} in the console, or with hive decide in their own terminal",
+                args[0]
+            ),
+        ));
+    }
     let d = if pick {
         decide_option(
             store(c)?,
@@ -1615,6 +1634,49 @@ mod tests {
         let _serial = crate::test_helpers::serial();
         register_commands();
         assert!(hive_cli::lookup("post").is_some());
+    }
+
+    /// Each run marker alone refuses the owner's yes, no and pick, whoever
+    /// the caller says it is, and records nothing; the same call from a
+    /// shell without one is the owner's.
+    #[test]
+    fn decide_refuses_a_shell_hive_started() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _home, s, p, _repo) = fixture();
+        let (suggestion, _, _) = seed_posts(&s);
+        let id = suggestion.id.as_str();
+        let ctx = |agent: &str| Context {
+            agent: agent.into(),
+            project: p.slug.clone(),
+            ..test_context()
+        };
+        register_commands();
+        for marker in hive_store::RUN_MARKERS {
+            let _marker = hive_testutil::setenv(marker, "run-1");
+            for agent in ["", hive_store::HUMAN_AGENT] {
+                for argv in [
+                    vec!["decide", id, "yes"],
+                    vec!["decide", id, "no"],
+                    vec!["decide", id, "--option", "Go"],
+                ] {
+                    let (out, err) = run_cmd(&s, Some(ctx(agent)), &argv);
+                    let err = err.expect_err("a marked shell must not decide");
+                    let e = err.downcast_ref::<hive_cli::Error>().unwrap();
+                    assert_eq!(e.code, 2, "{marker} {argv:?}");
+                    assert_eq!(e.what, "hive decide is the human's call");
+                    assert!(e.why.contains(marker), "{}", e.why);
+                    assert!(e.fix.contains(id), "{}", e.fix);
+                    assert_eq!(out, "");
+                }
+            }
+        }
+        assert_eq!(count_rows(&s, "decisions", "post_id = ?", &[&id]), 0);
+        assert_eq!(count_rows(&s, "jobs", "1 = 1", &[]), 0);
+
+        let (out, err) = run_cmd(&s, Some(ctx("")), &["decide", id, "yes"]);
+        assert!(err.is_ok(), "{err:?}");
+        assert!(out.starts_with("recorded yes as "), "{out}");
+        assert_eq!(count_rows(&s, "decisions", "post_id = ?", &[&id]), 1);
     }
 
     #[test]
