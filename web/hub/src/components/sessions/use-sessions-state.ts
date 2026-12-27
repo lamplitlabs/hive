@@ -47,11 +47,12 @@ export function useSessionsState() {
   // not problems in the strip; the strip keeps only inputs that failed.
   const attention = o
     ? attentionRows(
-        { machine: inbox.machine, provider: inbox.provider, down: inbox.down, downWhy: inbox.downWhy },
+        { machine: inbox.machine, provider: inbox.provider, signIns: inbox.signIns, down: inbox.down, downWhy: inbox.downWhy },
         daemon,
         {
           settings: hrefs.settings,
           connect: (name) => "/settings/?connect=" + encodeURIComponent(name) + "#harness",
+          signIn: (id) => hrefs.connections({ signIn: id }),
         },
       ).filter((row) => !firstRun || row.fix.kind === "retry")
     : [];

@@ -42,6 +42,7 @@ test("connections links carry the project filter and the skills tab", () => {
     "/connections/?tab=skills",
   );
   assert.equal(hrefs.connections({ tab: "mcp" }), "/connections/");
+  assert.equal(hrefs.connections({ signIn: "MCP-006" }), "/connections/?sign_in=MCP-006");
 });
 
 test("automations links carry only the project filter", () => {

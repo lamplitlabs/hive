@@ -54,6 +54,11 @@ test("a fresh machine keeps the clock and the owner, and its runner, service and
   assert.equal(pinFixture("update.json", { running: "1.2.0", latest: "1.3.0", newer: true, notice: "x" }, fresh).newer, false);
 });
 
+test("a tool whose sign-in expired is left out of the pictures", () => {
+  const servers = [{ name: "github" }, { name: "github-remote", sign_in: { state: "none" } }, { name: "stripe", sign_in: { state: "expired" } }];
+  assert.deepEqual(pinFixture("mcp.json", { servers }).servers.map((s) => s.name), ["github", "github-remote"]);
+});
+
 test("pinning is the same every time", () => {
   const data = { at: "2026-11-01T00:00:00Z", list: [{ updated_at: "2026-10-18T10:00:00Z" }] };
   assert.deepEqual(pinFixture("chat.json", data), pinFixture("chat.json", structuredClone(data)));

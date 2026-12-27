@@ -107,7 +107,9 @@ cadence - with these among the longest stages, and a tick that is late leases
 late, owner's work included. The tick now asks for a chores pass and goes on
 leasing: every tick asks for `compute`, a planning pass also hands over its
 projects for `security` and `pipeline`, and asks made while a pass runs merge
-into the next one. A stopping daemon still runs the pass it asked last (so an
+into the next one. The compute stage first tries the sign-ins of the tool
+connections that are due (`hive-mcp` `watch.rs`, `mcp.check_minutes`), so one
+that expired shows in the console with no run and no **Check**. A stopping daemon still runs the pass it asked last (so an
 approval seen by the last tick is provisioned) for up to five minutes before
 it cancels it between two projects. So the stages the slow-tick line can name
 are the tick's own - the leads, tasks, recoveries, evolution, schedules,

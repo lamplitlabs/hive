@@ -1,5 +1,5 @@
 // The fixtures the console's pictures are taken from (scripts/console-pictures.mjs):
-// a copy of api/ with four things pinned, so a picture says what the docs say and
+// a copy of api/ with five things pinned, so a picture says what the docs say and
 // two runs of the script write the same pictures.
 //
 // 1. The clock. The fixtures were generated at FIXTURE_NOW; the browser and the
@@ -9,8 +9,9 @@
 // 2. The owner: a made-up name and a machine named after it.
 // 3. The runner is on: a fresh heartbeat, a loaded service, nothing held.
 // 4. A model provider is connected: the sign-in renews after the clock, not before.
+// 5. No tool's sign-in has expired: the one that has is there to try, not to show.
 //
-// A picture of a machine Hive was just installed on (`fresh`) keeps 1 and 2 and
+// A picture of a machine Hive was just installed on (`fresh`) keeps 1, 2 and 5 and
 // leaves 3 and 4 as the fixtures have them: no runner yet, no service, and the
 // mock's MOCK_FRESH signs the provider out.
 
@@ -74,6 +75,7 @@ export function pinFixture(file, data, { fresh = false } = {}) {
     // Connected, and renewing a day after the clock.
     d = { ...d, provider: { ...d.provider, login: { ...d.provider.login, logged_in: true, expires_at: at(Date.parse(FIXTURE_NOW) + 86_400_000), detail: "" } } };
   }
+  if (file === "mcp.json" && Array.isArray(d.servers)) d = { ...d, servers: d.servers.filter((s) => s.sign_in?.state !== "expired") };
   if (file === "update.json") d = { ...d, newer: false, latest: d.running, notice: "" };
   return d;
 }

@@ -324,3 +324,23 @@ test("the bell counts what the strip lists, not the routine asks (TASK-149 item 
   assert.equal(bellView(rows, 1).latest.length, 1);
   assert.equal(bellView(rows, 1).count, 2, "the count is every row, the list the first few");
 });
+
+test("an expired sign-in is one row with its fix, not urgent and no hard stop", () => {
+  const rows = forYouRows({ ...empty, signIns: [{ id: "MCP-006", name: "stripe", at: "2026-11-05T04:00:00Z" }] });
+  assert.deepEqual(rows, [
+    {
+      key: "sign-in:MCP-006",
+      section: "problems",
+      kind: "tool",
+      project: "",
+      title: "stripe sign-in expired",
+      meta: "Agents work without this tool until you sign in again",
+      href: hrefs.connections({ signIn: "MCP-006" }),
+      at: "2026-11-05T04:00:00Z",
+      fix: "Sign in",
+    },
+  ]);
+  assert.equal(bellView(rows).count, 0, "the bell counts decisions, as for the model provider");
+  assert.deepEqual(forYouRows({ ...empty, signIns: [] }), []);
+  assert.deepEqual(forYouRows(empty), []);
+});

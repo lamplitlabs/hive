@@ -837,7 +837,31 @@ impl Store {
         ok: bool,
         note: &str,
     ) -> Result<McpServer> {
+        self.write_mcp_check(actor, id, ok, note, true)
+    }
+
+    /// [`Store::record_mcp_check`] for the daemon's timed check: the row is
+    /// always written, the event only when the answer changed.
+    pub fn record_mcp_timed_check(
+        &self,
+        actor: &str,
+        id: &str,
+        ok: bool,
+        note: &str,
+    ) -> Result<McpServer> {
+        self.write_mcp_check(actor, id, ok, note, false)
+    }
+
+    fn write_mcp_check(
+        &self,
+        actor: &str,
+        id: &str,
+        ok: bool,
+        note: &str,
+        always_tell: bool,
+    ) -> Result<McpServer> {
         let mut m = self.mcp_server_by_id(id)?;
+        let tell = always_tell || m.last_check_ok != Some(ok);
         let note = note.trim();
         let note = if note.chars().count() > 2000 {
             let cut: String = note.chars().take(2000).collect();
@@ -853,17 +877,19 @@ impl Store {
             "UPDATE mcp_servers SET last_check_at = ?, last_check_ok = ?, last_check_note = ? WHERE id = ?",
             params![m.last_check_at, i64::from(ok), m.last_check_note, m.id],
         )?;
-        tx.event(
-            actor,
-            "mcp.checked",
-            &m.id,
-            crate::store::Detail::json(json!({
-                "name": m.name,
-                "project": m.project,
-                "ok": ok,
-                "note": m.last_check_note,
-            }))?,
-        )?;
+        if tell {
+            tx.event(
+                actor,
+                "mcp.checked",
+                &m.id,
+                crate::store::Detail::json(json!({
+                    "name": m.name,
+                    "project": m.project,
+                    "ok": ok,
+                    "note": m.last_check_note,
+                }))?,
+            )?;
+        }
         tx.commit()?;
         Ok(m)
     }

@@ -339,6 +339,7 @@ Each section below is one family: the settings that share the part of their name
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `mcp.check_minutes` | `15` | minutes between two checks the daemon makes of each enabled tool connection that needs a sign-in (hive mcp, auth oauth), so that a sign-in that expired shows in the console without anybody pressing Check. A check renews the sign-in when the server allows it, connects and lists the tools. A sign-in the server refuses is shown as expired at once; a server that cannot be reached is shown as failed after three checks in a row. 0: only runs and the Check button find out |
 | `mcp.registry` | `https://github.com/lamplitlabs/hive/releases/download/mcp-index/mcp-index.json` | where Hive gets its own copy of the MCP registry (registry.modelcontextprotocol.io, the public list of MCP servers), which the console's Add a tool search and hive mcp search look in: the https address of the copy's manifest, mcp-index.json. The default is the copy a nightly job on Hive's repository publishes. Hive fetches it at most once a day, and only when someone searches; the search itself runs on this machine, so what is typed is sent nowhere. The registry asks apps not to read it directly, which is why Hive keeps a copy. off: no copy is fetched and the search offers Hive's own ready-made tools only; on: Hive's own copy again. Only you can set it; a value an agent set is ignored (the address decides which servers the search offers) |
 
 ## models

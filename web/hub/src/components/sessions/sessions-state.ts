@@ -21,6 +21,8 @@ export interface AttentionDaemon {
 export interface AttentionInbox {
   machine: boolean;
   provider: { name: string; label: string; expired: boolean } | null;
+  // Tools whose sign-in expired; `mode` says whether Work uses them too.
+  signIns?: { id: string; name: string; mode?: string }[];
   down: string[];
   downWhy: string[];
 }
@@ -45,17 +47,21 @@ export interface AttentionRow {
   fix: AttentionFix;
   // The technical reason, for a tooltip; "" when there is none.
   why: string;
+  // Said in Work too: Work can't use what the row names until it is fixed.
+  work?: boolean;
 }
 
 // The rows of the strip, worst first: the runner (nothing works without it),
-// then the model provider (no agent runs without one), then inputs the page
-// could not load. A runner that is simply being checked is not a problem.
+// then the model provider (no agent runs without one), then tools whose
+// sign-in expired (agents go on without them), then inputs the page could
+// not load. A runner that is simply being checked is not a problem.
 export function attentionRows(
   inbox: AttentionInbox,
   daemon: AttentionDaemon,
   hrefs: {
     settings: (section?: string) => string;
     connect: (provider: string) => string;
+    signIn: (server: string) => string;
   },
 ): AttentionRow[] {
   const rows: AttentionRow[] = [];
@@ -124,6 +130,18 @@ export function attentionRows(
       action: p.expired ? "Sign in" : "Connect",
       fix: { kind: "link", href: hrefs.connect(p.name) },
       why: "",
+      work: true,
+    });
+  }
+  for (const t of inbox.signIns ?? []) {
+    rows.push({
+      id: "sign-in/" + t.id,
+      tone: "warning",
+      text: t.name + " sign-in expired",
+      action: "Sign in",
+      fix: { kind: "link", href: hrefs.signIn(t.id) },
+      why: "Agents work without this tool until you sign in again",
+      work: t.mode === "work" || t.mode === "both",
     });
   }
   inbox.down.forEach((d, i) => {
