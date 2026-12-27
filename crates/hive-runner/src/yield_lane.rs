@@ -303,7 +303,7 @@ pub(crate) fn yield_lanes_if_admitted(
         let occupied = must_rows(
             &conn,
             &format!(
-                "SELECT k.id, k.kind, k.source, {} AS machine FROM jobs k WHERE k.project = ? AND {}",
+                "SELECT k.id, k.kind, k.source, k.created_by, {} AS machine FROM jobs k WHERE k.project = ? AND {}",
                 crate::jobs::machine_of_sql("k"),
                 crate::jobs::OCCUPIED_JOB_SQL
             ),

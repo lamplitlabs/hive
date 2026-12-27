@@ -213,7 +213,8 @@ running run and no held conversation - its row turns `pruned` with the
 reason `retired after its run; workers are not kept idle` and an
 `agent.retire` event; the name is never reused. Leads and sessions are never
 retired. A lease takes the owner's work first -
-lead runs, answers and the jobs planned from owner tasks (source `task:...`) -
+lead runs, answers, reviews, the jobs planned from owner tasks (source
+`task:...`) and the jobs the owner's own answers queued (source `decide:...`) -
 and only then the project that waited longest, by priority and age within it.
 Project fairness includes lease reservations before the worker's run thread
 records its start, so dispatch can spread work across projects without waiting

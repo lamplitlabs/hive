@@ -1469,6 +1469,7 @@ pub(crate) fn tend_reviews(s: &hive_store::Store, projects: &[Row], now: &str) -
             continue;
         }
         lines.extend(answer_lapses(s, p, now));
+        lines.extend(answer_merge_yes(s, p));
         lines.extend(honour_asks(s, p, now));
         lines.extend(reopen_unrun_handovers(s, p, now));
         lines.extend(reconcile_failed_fixes(s, p, now));
@@ -1683,6 +1684,71 @@ fn answer_lapses(s: &hive_store::Store, project: &Row, now: &str) -> Vec<String>
                 "review {slug}: #{number} the owner's {LAPSE_MERGE:?} was not asked: {e}"
             )),
         }
+    }
+    lines
+}
+
+/// The owner said yes to a merge question ([`notify_owner`]): the merge of
+/// the commit the question named is asked for, once, like a press of Merge
+/// (`review.ask`), and honoured on this pass. A head that moved since lapses
+/// that ask and the owner is asked again ([`tell_lapsed`]); the forge's gate
+/// ([`refusal_of`]) stands as for a press. Which yes counts is
+/// [`hive_board::owner_asks::yes_asks_the_merge`]: the same test keeps the
+/// decision from queueing a job. An ask that could not be written is tried
+/// again on the next pass.
+fn answer_merge_yes(s: &hive_store::Store, project: &Row) -> Vec<String> {
+    let slug = project.str("slug");
+    let Ok(conn) = s.conn() else {
+        return Vec::new();
+    };
+    let rows = crate::util::query_rows(
+        &conn,
+        "SELECT e.detail, d.post_id, d.words, d.decided_by, p.body FROM events e
+         JOIN decisions d ON d.post_id = json_extract(e.detail, '$.post')
+         JOIN posts p ON p.id = d.post_id
+         WHERE e.subject = ? AND e.action = ? AND d.answer = 'yes' ORDER BY e.seq",
+        &[&slug, &hive_board::owner_asks::MERGE_QUESTION_ACTION],
+    )
+    .unwrap_or_default();
+    let mut lines = Vec::new();
+    for r in rows {
+        let post = r.str("post_id");
+        let key = format!("review-owner-asked-answered:{post}");
+        if s.meta(&key).is_ok_and(|m| !m.0.is_empty())
+            || !hive_board::owner_asks::yes_asks_the_merge(
+                &conn,
+                &post,
+                &r.str("body"),
+                &r.str("words"),
+                &r.str("decided_by"),
+            )
+        {
+            continue;
+        }
+        let detail: Value = serde_json::from_str(&r.str("detail")).unwrap_or(Value::Null);
+        let number = detail["number"].as_i64().unwrap_or(0);
+        let head = detail["head"].as_str().unwrap_or_default().to_string();
+        let Some((pr, action)) = pr_state(&conn, &slug, number) else {
+            continue;
+        };
+        if !matches!(
+            action.as_str(),
+            "land.merged" | "land.pr-closed" | "review.merged"
+        ) {
+            if let Err(e) =
+                hive_tasks::ask_merge(s, &slug, number, &pr.task, &head, hive_store::HUMAN_AGENT)
+            {
+                lines.push(format!(
+                    "review {slug}: #{number} the owner said yes, but the merge was not asked: {e}"
+                ));
+                continue;
+            }
+            lines.push(format!(
+                "review {slug}: #{number} the owner said yes: Merge asked for {}",
+                crate::recipe::short(&head, 12)
+            ));
+        }
+        let _ = s.set_meta(&key, &post);
     }
     lines
 }
@@ -2382,10 +2448,16 @@ fn try_merge(
         Some((Gate::Moved, _)) if pressed_for_head => refusal_of(&view, None),
         other => other,
     };
+    let off_pin = !pin.is_empty() && !view.head_sha.is_empty() && view.head_sha != pin;
     if let Some((gate, why)) = refusal {
+        // A commit Hive has not recorded (pushed straight to the forge):
+        // without this the owner's ask would wait on it with no word.
+        if gate == Gate::Moved && off_pin {
+            record_forge_head(s, &slug, number, &url, &view.head_sha, pin, &why, now);
+        }
         return Tried::Refused(gate, why);
     }
-    if !pin.is_empty() && !view.head_sha.is_empty() && view.head_sha != pin {
+    if off_pin {
         let why = format!(
             "the pull request moved since Merge was pressed: pressed {}, now {}; it is reviewed again",
             crate::recipe::short(pin, 12),
@@ -3680,10 +3752,31 @@ fn notify_owner(
     if !note.trim().is_empty() {
         body.push_str(&format!("The review:\n\n{}\n\n", note.trim()));
     }
+    // The commit the question is about: what the reviewer read, as a yes
+    // merges that one and no other.
+    let head = s
+        .conn()
+        .ok()
+        .and_then(|c| seen_head(&*c, &slug, n))
+        .map(|h| h.sha)
+        .unwrap_or_else(|| pr.sha.clone());
+    let yes = if head.is_empty() {
+        "your go-ahead is recorded; the merge itself is the Merge button on the pull request's card"
+            .to_string()
+    } else {
+        body.push_str(&format!(
+            "Commit: {}. A yes merges this commit; if the pull request has moved on by then, you are asked again. A yes with a note merges nothing: an agent acts on the note.\n\n",
+            crate::recipe::short(&head, 12)
+        ));
+        format!(
+            "Hive merges commit {} as you once GitHub allows it",
+            crate::recipe::short(&head, 12)
+        )
+    };
     body.push_str(&format!(
-        "Merge it from the task's sheet or the pull request's card in the hub, or with `hive review merge {n} --by owner --project {slug}`; close it on GitHub to drop it.\n\n{}",
+        "You can also merge it from the task's sheet or the pull request's card in the hub, or with `hive review merge {n} --by owner --project {slug}`; close it on GitHub to drop it.\n\n{}",
         hive_board::yes_no_lines(
-            ("Merge it", "your go-ahead is recorded; the merge itself is the Merge button on the pull request's card"),
+            ("Merge it", &yes),
             ("Not yet", "it stays open; close it on GitHub to drop it"),
             false,
             "read the reasons above first; a merge is yours alone and cannot be undone by Hive",
@@ -3707,6 +3800,16 @@ fn notify_owner(
     )
     .map(|p| p.str("id"))
     .unwrap_or_default();
+    if !post.is_empty() && !head.is_empty() {
+        event(
+            s,
+            now,
+            actor,
+            hive_board::owner_asks::MERGE_QUESTION_ACTION,
+            &slug,
+            json!({"project": slug, "number": n, "head": head, "post": post}),
+        );
+    }
     if !pr.task.is_empty() {
         let mut msg = format!("Pull request #{n} ({}) waits for your merge.", pr.url);
         if !reasons.is_empty() {
@@ -7747,6 +7850,156 @@ mod tests {
         );
         assert_eq!(events(&s, "review.owner").len(), 1);
         assert_eq!(merges(&log), 1, "only the first merge was tried");
+    }
+
+    /// The owner's yes on a merge question is the merge: of the commit the
+    /// question named, once, with no job for an agent that may not merge. A
+    /// yes with a note and a no merge nothing, and nobody else's yes counts;
+    /// a head that moved since is not merged and the owner is asked again.
+    #[test]
+    fn the_owners_yes_on_a_merge_question_merges_the_commit_it_named() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        struct Case {
+            name: &'static str,
+            answer: &'static str,
+            note: &'static str,
+            moved: bool,
+            // The new commit is on the forge only: Hive recorded no push.
+            unseen: bool,
+            merges: usize,
+            job: bool,
+        }
+        let base = Case {
+            name: "yes",
+            answer: "yes",
+            note: "",
+            moved: false,
+            unseen: false,
+            merges: 1,
+            job: false,
+        };
+        for c in [
+            Case { ..base },
+            Case {
+                name: "yes with a note",
+                note: "but fix the title first",
+                merges: 0,
+                job: true,
+                ..base
+            },
+            Case {
+                name: "no",
+                answer: "no",
+                merges: 0,
+                ..base
+            },
+            Case {
+                name: "moved",
+                moved: true,
+                merges: 0,
+                ..base
+            },
+            Case {
+                name: "moved on the forge only",
+                moved: true,
+                unseen: true,
+                merges: 0,
+                ..base
+            },
+        ] {
+            let (_bin, _path, log, view) = fake_gh();
+            let s = new_store();
+            let (proj, _repo, _bare) = push_fixture(&s);
+            land_pr(&s, 7, "job", "", "JOB-a");
+            let pr = pr_state(&s.conn().unwrap(), "proj", 7).unwrap().0;
+            let post = hand_to_owner(
+                &s,
+                &proj,
+                &pr,
+                &["touches 40 files".to_string()],
+                "read it",
+                "reviewer-1",
+                TEST_NOW,
+            );
+            let asked = events(&s, hive_board::owner_asks::MERGE_QUESTION_ACTION);
+            assert_eq!(asked.len(), 1, "{}", c.name);
+            assert_eq!(asked[0]["head"], "abc123", "{}", c.name);
+            assert_eq!(asked[0]["post"], post.as_str(), "{}", c.name);
+            let body = crate::board::post_row(&*s.conn().unwrap(), post.clone()).str("body");
+            assert!(body.contains("Commit: abc123."), "{body}");
+            let options = hive_board::ask_options(&body);
+            let picked = options
+                .options
+                .iter()
+                .find(|o| o.answer == c.answer)
+                .unwrap_or_else(|| panic!("{}: {body}", c.name));
+            let words = hive_board::jobs::option_words(picked, c.note);
+            if c.moved && !c.unseen {
+                event(
+                    &s,
+                    TEST_NOW,
+                    "daemon",
+                    "land.pr",
+                    "proj",
+                    json!({"project": "proj", "kind": "job", "job": "JOB-a", "number": 7,
+                        "url": "https://github.com/o/r/pull/7", "head": "hive/worker/JOB-a", "base": "main",
+                        "remote": "origin", "to": "def456def456def456", "opened": false, "title": "PR 7 title"}),
+                );
+            }
+            if c.moved {
+                view_with(&view, |v| v["headRefOid"] = json!("def456def456def456"));
+            }
+            // Only the owner's own word asks for a merge.
+            assert!(
+                !hive_board::owner_asks::yes_asks_the_merge(
+                    &s.conn().unwrap(),
+                    &post,
+                    &body,
+                    &words,
+                    "proj-lead"
+                ),
+                "{}",
+                c.name
+            );
+            let decision = hive_board::decide(&s, &post, c.answer, &words, hive_store::HUMAN_AGENT)
+                .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+            assert_eq!(decision.job.is_some(), c.job, "{}", c.name);
+            let tend = || tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+            let mut lines = tend();
+            if c.unseen {
+                // The first pass finds the commit on the forge and opens it
+                // for review; the next one tells the owner.
+                assert_eq!(events(&s, AGAIN_ACTION).len(), 1, "{lines:?}");
+                lines.extend(tend());
+                assert_eq!(
+                    events(&s, "review.queued").last().unwrap()["sha"],
+                    "def456def456def456",
+                    "{lines:?}"
+                );
+            }
+            assert_eq!(merges(&log), c.merges, "{}: {lines:?}", c.name);
+            let asks = events(&s, "review.ask");
+            assert_eq!(
+                asks.len(),
+                usize::from(c.merges == 1 || c.moved),
+                "{}: {lines:?}",
+                c.name
+            );
+            if let Some(ask) = asks.first() {
+                assert_eq!(ask["sha"], "abc123", "{}", c.name);
+            }
+            assert_eq!(
+                events(&s, LAPSED_ACTION).len(),
+                usize::from(c.moved),
+                "{}: {lines:?}",
+                c.name
+            );
+            // Acted on once.
+            tend();
+            assert_eq!(merges(&log), c.merges, "{}", c.name);
+            assert_eq!(events(&s, "review.ask").len(), asks.len(), "{}", c.name);
+        }
     }
 
     /// TASK-147 item 4: a lapse hands the pull request back with answers

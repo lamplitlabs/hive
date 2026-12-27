@@ -285,6 +285,49 @@ pub fn merge_question_number(summary: &str) -> Option<i64> {
     digits.parse().ok()
 }
 
+/// The event that ties the owner's merge question (`post`) to the commit it
+/// named (`head`), written by the runner as it hands a pull request over
+/// (`review::notify_owner`).
+pub const MERGE_QUESTION_ACTION: &str = "review.owner-asked";
+
+/// Whether a yes on `post_id` asks for the merge itself: the question named
+/// the commit it is about ([`MERGE_QUESTION_ACTION`]), the yes is the
+/// owner's own, and it carries no note. The runner's next pass asks for the
+/// merge of that commit, so the yes queues no job. A note may be a condition
+/// ("yes, but fix the title first") and a merge cannot be undone: such a yes
+/// queues its job as any other and merges nothing. So does a yes on a
+/// question from before the event, whose text said that a yes only records
+/// the go-ahead. `words` are the decision's, `body` the question's.
+pub fn yes_asks_the_merge(
+    conn: &rusqlite::Connection,
+    post_id: &str,
+    body: &str,
+    words: &str,
+    decided_by: &str,
+) -> bool {
+    use rusqlite::OptionalExtension;
+    if decided_by != hive_store::HUMAN_AGENT {
+        return false;
+    }
+    let words = words.trim();
+    let bare = words.is_empty()
+        || crate::ask_options::ask_options(body)
+            .options
+            .iter()
+            .any(|o| o.answer == "yes" && crate::jobs::option_words(o, "") == words);
+    bare && conn
+        .query_row(
+            "SELECT 1 FROM events WHERE action = ? AND json_valid(detail)
+             AND json_extract(detail, '$.post') = ? AND COALESCE(json_extract(detail, '$.head'), '') != '' LIMIT 1",
+            [MERGE_QUESTION_ACTION, post_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 /// Whether `p` is the owner's merge question of a pull request that was
 /// merged or closed since it was asked (a `land.merged` or `land.pr-closed`
 /// event of that project's pull request as new as the question). A yes on
