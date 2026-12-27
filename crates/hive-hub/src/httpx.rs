@@ -475,9 +475,11 @@ async fn handle_request(
     root_ctx: CancellationToken,
     handler: HandlerFn,
     via_front: bool,
+    max_body: usize,
 ) -> Result<Response<BoxBody<Bytes, Infallible>>, Infallible> {
     let req_ctx = root_ctx.child();
     let (parts, body) = req.into_parts();
+    let body = http_body_util::Limited::new(body, max_body);
     let body_bytes = match tokio::time::timeout(Duration::from_secs(30), body.collect()).await {
         Ok(Ok(collected)) => collected.to_bytes().to_vec(),
         _ => Vec::new(),
@@ -569,6 +571,16 @@ pub fn serve_on(
     handler: HandlerFn,
     via_front: bool,
 ) -> Result<()> {
+    serve_bounded(ctx, listener, handler, via_front, usize::MAX)
+}
+
+pub(crate) fn serve_bounded(
+    ctx: &CancellationToken,
+    listener: TcpListener,
+    handler: HandlerFn,
+    via_front: bool,
+    max_body: usize,
+) -> Result<()> {
     let addr = listener.local_addr()?;
     if addr.ip().to_string() != "127.0.0.1" {
         return Err(anyhow!(
@@ -588,10 +600,11 @@ pub fn serve_on(
             tokio::select! {
                 accepted = listener.accept() => {
                     let Ok((stream, remote)) = accepted else { continue; };
+                    if max_body != usize::MAX && tasks.len() >= 32 { continue; }
                     let h = handler.clone();
                     let c = root.clone();
                     tasks.spawn(async move {
-                        let service = service_fn(move |req| handle_request(req, remote, c.clone(), h.clone(), via_front));
+                        let service = service_fn(move |req| handle_request(req, remote, c.clone(), h.clone(), via_front, max_body));
                         let mut builder = http1::Builder::new();
                         builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(5)).keep_alive(true).max_buf_size(1 << 20);
                         let _ = builder.serve_connection(TokioIo::new(stream), service).await;

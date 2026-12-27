@@ -18,6 +18,7 @@ pub type RestartNowFn = Arc<dyn Fn() -> bool + Send + Sync>;
 pub(crate) type ProviderCache = Arc<Mutex<BTreeMap<String, Arc<dyn hive_provider::Provider>>>>;
 
 pub struct Handler {
+    pub(crate) connect: Arc<crate::connect::Bridge>,
     pub store: Option<Arc<hive_store::Store>>,
     pub source: Option<Arc<dyn crate::board::TallySource>>,
     pub project: String,
@@ -135,6 +136,10 @@ impl Handler {
             return;
         }
         let p = r.path();
+        if p.starts_with("/connect/") {
+            crate::connect::local(self, w, r);
+            return;
+        }
         if let Some(route) = p.strip_prefix("/api/v1/") {
             if self.remote_api(w, r, route) {
                 return;
@@ -366,6 +371,7 @@ pub fn new_handler(
         })
     });
     Handler {
+        connect: Default::default(),
         store,
         source,
         project: String::new(),
@@ -789,6 +795,7 @@ impl Handler {
     #[cfg(test)]
     pub(crate) fn clone_for_test(&self) -> Self {
         Self {
+            connect: self.connect.clone(),
             store: self.store.clone(),
             source: self.source.clone(),
             project: self.project.clone(),
