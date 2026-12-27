@@ -478,6 +478,56 @@ fn daemon_question_key(project: &str, ask_kind: &str, summary: &str, body: &str)
     )
 }
 
+/// How long a machine question (`needs`, `hands`) the owner decided is not
+/// asked again. Only the owner pairs, labels or pays for a machine, so the
+/// same words a tick later tell them nothing new: on 2026-12-27 one docker
+/// question came back 20 times in 18 minutes, each within seconds of its
+/// answer, and every yes queued one more job.
+pub(crate) const QUIET_AFTER_DECISION_HOURS: f64 = 24.0;
+
+/// Whether a daemon question of `ask_kind` with this summary, its counts
+/// aside, was decided less than [`QUIET_AFTER_DECISION_HOURS`] before `now`.
+/// It reads the summary, not the coalesce key: the key holds the body too,
+/// which lists every machine's state and changes while the question does not.
+pub(crate) fn decided_lately(
+    s: &hive_store::Store,
+    project: &str,
+    ask_kind: &str,
+    summary: &str,
+    now: &str,
+) -> bool {
+    let Ok(conn) = s.conn() else { return false };
+    let since = plus_hours(now, -QUIET_AFTER_DECISION_HOURS);
+    let asked = without_counts(summary);
+    must_rows(
+        &conn,
+        "SELECT q.summary FROM posts a JOIN posts q ON q.id = a.on_post
+         WHERE a.project = ? AND a.kind = 'result' AND a.resolution != '' AND a.date > ?
+           AND q.project = a.project AND q.kind = 'question' AND q.agent LIKE '%daemon%'
+           AND json_valid(q.extra) AND json_extract(q.extra, '$.coalesce_kind') = ?",
+        &[&project, &since, &ask_kind],
+    )
+    .iter()
+    .any(|q| without_counts(&q.str("summary")) == asked)
+}
+
+/// `summary` with every bare number as `#`. A name that holds a digit
+/// (`app-2`) stays: it is another project's question.
+fn without_counts(summary: &str) -> String {
+    summary
+        .split_whitespace()
+        .map(|word| {
+            let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if !bare.is_empty() && bare.chars().all(|c| c.is_ascii_digit()) {
+                "#"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn infer_ask_kind(row: &Row) -> String {
     let text = format!(
         "{} {} {} {}",
@@ -860,5 +910,33 @@ mod tests {
         fresh.ask_kind = "toolkit".into();
         let post = post_daemon_owner_question(&s, fresh).unwrap().unwrap();
         assert!(hive_board::ask_options(&post.str("body")).ready());
+    }
+
+    #[test]
+    fn a_decided_machine_question_stays_quiet_for_a_day_whatever_its_counts() {
+        // 2026-12-27: one docker question came back 20 times in 18 minutes,
+        // each time seconds after the owner had answered it.
+        let _serial = serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        let summary = |jobs: i32, project: &str| {
+            format!(
+                "machine wanted: {jobs} job(s) of {project} need docker, which no active machine offers"
+            )
+        };
+        let quiet = |kind: &str, summary: &str, hours: f64| {
+            decided_lately(&s, "proj", kind, summary, &plus_hours(TEST_NOW, hours))
+        };
+        let mut wanted = ask(&summary(1, "app-2"), "proj", "machines");
+        wanted.ask_kind = "needs".into();
+        let post = post_daemon_owner_question(&s, wanted).unwrap().unwrap();
+        assert!(!quiet("needs", &summary(1, "app-2"), 0.1), "still open");
+        hive_board::decide(&s, &post.str("id"), "no", "", hive_store::HUMAN_AGENT).unwrap();
+        assert!(quiet("needs", &summary(1, "app-2"), 0.1));
+        assert!(quiet("needs", &summary(3, "app-2"), 23.0), "a new count");
+        // Another project's question, another kind, and the next day.
+        assert!(!quiet("needs", &summary(1, "app-3"), 0.1));
+        assert!(!quiet("hands", &summary(1, "app-2"), 0.1));
+        assert!(!quiet("needs", &summary(1, "app-2"), 24.1));
     }
 }
