@@ -1453,9 +1453,11 @@ microphone to a plain http page on another host.
 
 Pick a project and the agent works in its own worktree on a `hive/chat-<id>`
 branch of that project's default branch, so your checkout stays clean. A Cargo
-project builds the way the daemon's own runs do: into one shared target per
-project, `~/.hive/cache/cargo-target/<slug>/chat` (the worktree's `target/` is
-a link to it), with `CARGO_BUILD_JOBS` at `daemon.build_jobs` (else half the
+project builds the way the daemon's own runs do, outside the worktree: into
+`~/.hive/cache/cargo-target/<slug>/chat-<id>`, one folder per worktree, shared
+by a session and its sub-sessions and removed with the worktree
+([development.md](development.md#where-a-chat-sessions-check-builds)); the
+worktree's `target/` is a link to it. It builds with `CARGO_BUILD_JOBS` at `daemon.build_jobs` (else half the
 CPUs), no debug info and no incremental caches - before this one session's
 `cargo test` wrote a 5.9 GB `target/` of its own on every core and, with the
 daemon's runs beside it, took a 16 GB laptop down; a variable you export to the
