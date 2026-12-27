@@ -186,7 +186,15 @@ failed 5.6 minutes later on average and released it, 2.8 machine-hours for
 nothing.
 
 **What a rented machine has.** It starts from the image: git, Python 3,
-build tools, mise. Everything else a project's jobs need comes from the
+build tools, mise, and the shared libraries a headless Chromium needs
+(`libnss3`, `libgbm1`, `libatk1.0-0t64` and twelve more). They are installed
+at first boot because neither a job nor the environment recipe has sudo
+there; the browser itself is not, so a project that wants one pins it in its
+recipe. A machine rented before a package joined this list does not get it
+until it is provisioned again. The names are Ubuntu 24.04's: an image of
+another release may not know some of them, and those are then missing.
+
+Everything else a project's jobs need comes from the
 project's environment recipe (`docs/context/environment.md`, `hive env
 set`): the setup installs its `tools:` pins through mise on the machine's
 first job (`rust@1.95` took 22 s on a Standard_B2ms), and the registered
