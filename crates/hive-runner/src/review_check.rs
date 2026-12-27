@@ -290,6 +290,15 @@ fn budget(s: &hive_store::Store) -> Duration {
     Duration::from_secs((minutes as u64) * 60).max(Duration::from_secs(60))
 }
 
+/// The longest one test re-run alone may take, waiting for the project's
+/// verify lock and the build included: a test that timed out in the check
+/// and hangs for real must not hold the review for the job's whole budget.
+const RERUN_BOUND: Duration = Duration::from_secs(60 * 60);
+
+fn rerun_budget(s: &hive_store::Store) -> Duration {
+    budget(s).min(RERUN_BOUND)
+}
+
 /// Why a red check's output shows that some tests never gave a verdict:
 /// `scripts/verify-check.sh` heads each bad chunk `=== VERDICT: NAME chunk
 /// C (exit R, P passed, F failed, I ignored of E)`, and a chunk stopped at
@@ -298,7 +307,8 @@ fn budget(s: &hive_store::Store) -> Duration {
 /// says nothing about those, so such a check stays red. `None` when every
 /// chunk the output names ran all its tests.
 fn untested(text: &str) -> Option<String> {
-    for line in text.lines() {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
         if line.contains("chunks reported a result") && line.contains(" of ") {
             return Some("not every chunk of the check reported a result".into());
         }
@@ -311,6 +321,16 @@ fn untested(text: &str) -> Option<String> {
         let Some((name, counts)) = rest.split_once(" (exit ") else {
             continue;
         };
+        // A chunk killed at its time bound names, right under its heading,
+        // every test of it that gave no verdict (scripts/verify-check.sh);
+        // the rest ran to a verdict, and a failure among them is named
+        // too. Re-running the named tests alone then covers what the chunk
+        // did not: a test that hangs for real hangs alone as well and stays
+        // red. Pull request 584's check was red only because its one-test
+        // chunk (real_helper) ran past 600s on a loaded machine.
+        if verdict == "timeout" && timed_out_accounted(counts, &unfinished(&lines[i + 1..])) {
+            continue;
+        }
         if verdict != "FAILED" {
             return Some(format!(
                 "{name} ended {verdict}, so some of its tests never ran"
@@ -344,6 +364,49 @@ fn untested(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The tests a timed-out chunk's heading is followed by: the indented
+/// names under `killed after Ns; tests that never finished:`. Empty when
+/// the next line is not that one.
+fn unfinished<'a>(after: &[&'a str]) -> Vec<&'a str> {
+    let mut rest = after.iter();
+    match rest.next() {
+        Some(l) if l.contains("tests that never finished:") => {}
+        _ => return Vec::new(),
+    }
+    rest.take_while(|l| l.starts_with("  ") && !l.trim().is_empty())
+        .map(|l| l.trim())
+        .collect()
+}
+
+/// Whether a timed-out chunk's every test is either given a verdict in its
+/// counts (`(exit 142, P passed, F failed, I ignored of E)`) or named as
+/// unfinished, so re-running the named ones alone covers the whole chunk.
+fn timed_out_accounted(counts: &str, unfinished: &[&str]) -> bool {
+    if unfinished.is_empty() {
+        return false;
+    }
+    let num = |label: &str| -> Option<u64> {
+        counts
+            .split(", ")
+            .find_map(|p| p.strip_suffix(label))
+            .and_then(|n| n.trim().parse().ok())
+    };
+    let Some((ignored, expected)) = counts
+        .split(", ")
+        .find_map(|p| p.split_once(" ignored of "))
+        .and_then(|(i, e)| {
+            let e = e.trim_end_matches(')');
+            Some((i.trim().parse::<u64>().ok()?, e.trim().parse::<u64>().ok()?))
+        })
+    else {
+        return false;
+    };
+    let (Some(passed), Some(failed)) = (num(" passed"), num(" failed")) else {
+        return false;
+    };
+    expected > 0 && passed + failed + ignored + unfinished.len() as u64 >= expected
 }
 
 /// The tests a red check's failures may be re-run alone as, or why the
@@ -410,7 +473,7 @@ fn passes_alone(s: &hive_store::Store, slug: &str, dir: &str, vc: &str, test: &s
     let (rc, so, se) = crate::land::sh_with_timeout(
         dir.to_string(),
         crate::verify_lock::wrap(s, slug, &cmd),
-        budget(s),
+        rerun_budget(s),
     );
     let ok_line = format!("test {test} ... ok");
     matches!(rc.as_deref(), Some(0)) && format!("{so}\n{se}").lines().any(|l| l.trim() == ok_line)
@@ -724,6 +787,40 @@ mod rerun_tests {
             rerun_plan(Some(1), &verify_output(&["a::b"]), "cargo test")
                 .unwrap_err()
                 .contains("names no {test}")
+        );
+    }
+
+    /// A chunk killed at its time bound whose every test either gave a
+    /// verdict or is named as unfinished is covered by re-running the named
+    /// ones alone: pull request 584's check was red only because its
+    /// one-test real_helper chunk ran past 600s on a loaded machine.
+    #[test]
+    fn a_timed_out_chunk_that_names_every_unfinished_test_is_rerun() {
+        let name = "the_helper_this_crate_builds_answers_and_refuses_without_a_consent";
+        let pr584 = format!(
+            "=== timeout: real_helper chunk 0 (exit 142, 0 passed, 0 failed, 0 ignored of 1)\nkilled after 600s; tests that never finished:\n  {name}\n\nrunning 1 test\ntest {name} ... \nverify-check: failing tests (each binary runs from its package directory):\n  {name}\nverify-check: 1 chunk(s) failed\n"
+        );
+        assert_eq!(
+            rerun_plan(Some(1), &pr584, TMPL),
+            Ok(vec![name.to_string()])
+        );
+        // Beside an ordinary failure in another chunk, both are re-run.
+        let both = format!(
+            "=== timeout: real_helper chunk 0 (exit 142, 0 passed, 0 failed, 0 ignored of 1)\nkilled after 600s; tests that never finished:\n  {name}\n{}",
+            verify_output(&["a::b"]).replace(
+                "failing tests (each binary runs from its package directory):\n",
+                &format!("failing tests:\n  {name}\n")
+            )
+        );
+        assert_eq!(
+            rerun_plan(Some(1), &both, TMPL),
+            Ok(vec!["a::b".to_string(), name.to_string()])
+        );
+        // A timed-out chunk of many tests names them all and goes over the cap.
+        let many = "=== timeout: hive_runner chunk 4 (exit 142, 17 passed, 0 failed, 0 ignored of 20)\nkilled after 600s; tests that never finished:\n  a::slow\n  a::next\n  a::last\nverify-check: failing tests:\n  a::slow\n  a::next\n  a::last\n";
+        assert_eq!(
+            rerun_plan(Some(1), many, TMPL),
+            Err("3 tests failed; only up to 2 are re-run alone".into())
         );
     }
 

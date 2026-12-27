@@ -89,6 +89,9 @@ pub fn settings_report(s: &hive_store::Store) -> Result<Vec<SettingReport>> {
             r.value = row.value.clone();
             r.updated_at = row.updated_at.clone();
             r.updated_by = row.updated_by.clone();
+        } else if name == "voice.model" {
+            // A pre-voice store can still have the old model on disk.
+            r.value = s.setting(&name, "");
         } else if !hive_store::DEFAULT_SETTINGS.contains_key(&name) {
             r.updated_by = "default".into();
         }

@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
-import { MicButton, useDictation } from "@/components/chat/mic";
+import { useDictation } from "@/components/chat/mic";
 import { showApiError } from "@/components/hive/confirm";
 import { AnswerButton } from "@/components/hive/decide-buttons";
 import { Markdown } from "@/components/hive/markdown";
@@ -199,7 +199,7 @@ export function ChatPane({ project, taskId, task, messages, tasks, about, jobs, 
   const hintId = useId();
   const list = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement | null>(null);
-  const insertSpokenText = useDictation(box, draft, setDraft);
+  const mic = useDictation(box, setDraft, project + ":" + taskId);
   // Whether the owner is at (or near) the newest message; starts true so the
   // list opens on the latest message.
   const stick = useRef(true);
@@ -263,7 +263,7 @@ export function ChatPane({ project, taskId, task, messages, tasks, about, jobs, 
 
   const send = async () => {
     const body = draft.trim();
-    if (!body || busy) return;
+    if (!body || busy || mic.active) return;
     setBusy(true);
     const id = toast.loading("Sending…");
     try {
@@ -437,12 +437,13 @@ export function ChatPane({ project, taskId, task, messages, tasks, about, jobs, 
             className="max-h-40 min-h-10 flex-1 resize-none border-0 bg-transparent px-0 py-1.5 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
             disabled={busy}
           />
-          <MicButton disabled={busy} onText={insertSpokenText} className="mb-0.5" />
-          <Button type="submit" disabled={busy || !draft.trim()}>
+          {mic.button(busy, "mb-0.5")}
+          <Button type="submit" disabled={busy || mic.active || !draft.trim()}>
             {busy ? <Loader2Icon className="animate-spin" /> : <SendIcon />}
             Send
           </Button>
         </div>
+        {mic.strip(busy)}
         <p id={hintId} className="mt-1.5 px-1 text-xs text-muted-foreground">
           {coarse ? (taskId ? "This message is about this task." : "Tap Send when your message is ready.") : "Enter sends, Shift+Enter starts a new line. Press the microphone to dictate." + (taskId ? " This message is about this task." : "")}
         </p>

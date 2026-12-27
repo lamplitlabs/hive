@@ -38,6 +38,7 @@ export interface VoiceSetup {
 
 export interface VoiceStatus {
   supported: boolean;
+  streaming?: boolean;
   platform: string;
   runtime: { version: string; ready: boolean; size: number } | null;
   model: VoiceModel;
@@ -154,6 +155,58 @@ export function insertSpoken(
   const tail = after && !/^\s/.test(after) ? " " : "";
   const inserted = lead + s + tail;
   return { text: before + inserted + after, caret: lo + lead.length + s.length };
+}
+
+// One replacement range per take. The recognizer returns the whole phrase,
+// not a delta. Follow edits outside that range; if the owner corrects a word
+// inside it, keep their correction and only add new speech at the end.
+export class SpokenRange {
+  private words = "";
+  private edited = false;
+  private snapshot: string;
+  private start: number;
+  private end: number;
+
+  constructor(text: string, start: number, end: number) {
+    this.snapshot = text;
+    this.start = start;
+    this.end = end;
+  }
+
+  update(text: string, speech: string) {
+    const words = speech.trim();
+    if (!words || words === this.words) return;
+    const old = this.snapshot;
+    if (old !== text) {
+      let left = 0;
+      while (left < old.length && old[left] === text[left]) left++;
+      let right = old.length;
+      const shift = text.length - old.length;
+      while (right > left && right + shift > left && old[right - 1] === text[right + shift - 1]) right--;
+      if (right <= this.start) {
+        this.start += shift;
+        this.end += shift;
+      } else if (left < this.end) {
+        this.edited = true;
+        this.end = Math.max(left, this.end + shift, right + shift);
+      }
+    }
+    let next;
+    if (this.edited) {
+      // A retry may produce a different sentence. Let the owner review it
+      // rather than guessing which of their words to replace.
+      if (!words.startsWith(this.words)) return null;
+      const delta = words.slice(this.words.length);
+      next = { text: text.slice(0, this.end) + delta + text.slice(this.end), caret: this.end + delta.length };
+    } else {
+      next = insertSpoken(text, this.start, this.end, words);
+      this.start = next.caret - words.length;
+    }
+    this.words = words;
+    this.snapshot = next.text;
+    this.end = next.caret;
+    return next;
+  }
 }
 
 // Float samples from the recorder (-1..1) to the little-endian 16-bit PCM

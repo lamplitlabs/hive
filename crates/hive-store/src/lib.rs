@@ -43,6 +43,7 @@ pub mod trackers_ddl;
 pub mod variants;
 pub mod vault;
 pub mod vault_ddl;
+pub mod voice_activity;
 pub mod work_automations;
 pub mod work_projects;
 

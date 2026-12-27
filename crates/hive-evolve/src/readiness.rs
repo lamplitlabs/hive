@@ -72,27 +72,90 @@ pub(crate) fn planning_status(
             ..Default::default()
         });
     }
-    if let Some(id) = crate::plan::in_flight_experiment(s, project, true)? {
-        let job = hive_board::job_by_id(s, &id)?
+    // An experiment still being made or scored is what the loop is doing. One
+    // that is scored and kept only waits for its pull request to merge: the
+    // planner goes on beside it up to `evolve.experiments_in_flight`, so the
+    // status goes on too and names it in passing.
+    let in_flight = crate::plan::in_flight_experiments(s, project, true)?;
+    let mut merging = Vec::new();
+    for (id, _) in &in_flight {
+        let job = hive_board::job_by_id(s, id)?
             .ok_or_else(|| anyhow!("in-flight experiment disappeared"))?;
+        if let Some(archive) = scored_and_kept(s, project, &job)? {
+            merging.push((job, archive));
+            continue;
+        }
         let state = if job.status == "done" {
             "finalizing".to_string()
         } else {
             job.status.clone()
         };
-        let suggestion = job
-            .source
-            .strip_prefix("suggestion:")
-            .unwrap_or("")
-            .to_string();
         return Ok(PlanningStatus {
             state,
             reason: format!("an experiment is in flight: {id}"),
-            job: id,
-            suggestion,
+            job: job.id.clone(),
+            suggestion: suggestion_of(&job),
             ..Default::default()
         });
     }
+    let Some((newest, _)) = merging.first() else {
+        return next_card_status(s, status);
+    };
+    let waits = merging
+        .iter()
+        .map(|(job, archive)| format!("{} ({archive})", job.id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let limit = s
+        .setting_int(hive_store::EVOLVE_EXPERIMENTS_IN_FLIGHT)
+        .max(1) as usize;
+    if merging.len() >= limit {
+        return Ok(PlanningStatus {
+            state: "merging".to_string(),
+            reason: format!(
+                "scored and kept, waiting for the pull request to merge: {waits}; the next experiment starts after that (evolve.experiments_in_flight {limit})"
+            ),
+            job: newest.id.clone(),
+            suggestion: suggestion_of(newest),
+            ..Default::default()
+        });
+    }
+    let mut next = next_card_status(s, status)?;
+    let note = format!("; scored and kept, waiting for the pull request to merge: {waits}");
+    // The owner's step stays last: `status` reads it from the reason's end.
+    let at = next.reason.find("; owner: ").unwrap_or(next.reason.len());
+    next.reason.insert_str(at, &note);
+    Ok(next)
+}
+
+/// The archive id of a finished experiment that was measured and kept, whose
+/// branch still waits to be merged; None while it is made or scored.
+fn scored_and_kept(
+    s: &hive_store::Store,
+    project: &str,
+    job: &hive_board::Job,
+) -> Result<Option<String>> {
+    if job.status != "done" || job.branch.is_empty() {
+        return Ok(None);
+    }
+    Ok(crate::fleet::archived_for_job(s, project, &job.id)?
+        .filter(|a| a.kept)
+        .map(|a| a.id))
+}
+
+fn suggestion_of(job: &hive_board::Job) -> String {
+    job.source
+        .strip_prefix("suggestion:")
+        .unwrap_or("")
+        .to_string()
+}
+
+/// What the planner finds when it looks for the next card to try.
+fn next_card_status(
+    s: &hive_store::Store,
+    status: &crate::status::LoopStatus,
+) -> Result<PlanningStatus> {
+    let project = &status.project;
     let result = match hive_tally::compute_light(s, project, "", hive_tally::Thresholds::default())
     {
         Ok(r) => r,
@@ -324,7 +387,68 @@ mod tests {
     use super::*;
     use crate::test_helpers::*;
     use crate::test_helpers_measure::*;
+    use crate::test_helpers_plan::voted_suggestion_with_votes;
     use std::time::Duration;
+
+    /// A kept experiment waiting for its merge is no experiment being scored
+    /// (amistio-template, 26 December 2026: the status said "finalizing" for
+    /// one scored on the 21st while the planner had no card left to try).
+    #[test]
+    fn a_kept_experiment_waiting_to_merge_does_not_hide_the_planner() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = measure_test_lock();
+        let s = cycle_ready();
+        let first =
+            voted_suggestion_with_votes(&s, "first", "operating-layer", "README.md", &["up", "up"]);
+        let planned = crate::plan::plan_experiment(
+            &s,
+            "demo",
+            crate::plan::PlanOptions {
+                agent: "tester".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(planned.created, "{planned:?}");
+        let planning = || crate::status::status(&s, "demo").unwrap().planning;
+        let mark_done = || {
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE jobs SET status = 'done' WHERE id = ?",
+                    [&planned.job_id],
+                )
+                .unwrap()
+        };
+        mark_done();
+        assert_eq!(planning().state, "finalizing", "not scored yet");
+
+        fake_archive_outcome(&s, &planned.job_id, true).unwrap();
+        mark_done();
+        let idle = planning();
+        assert_eq!(idle.state, "waiting", "{idle:?}");
+        assert!(idle.reason.starts_with("no eligible"), "{idle:?}");
+        assert!(
+            idle.reason.contains(&format!(
+                "waiting for the pull request to merge: {}",
+                planned.job_id
+            )),
+            "{idle:?}"
+        );
+
+        let next =
+            voted_suggestion_with_votes(&s, "next", "operating-layer", "README.md", &["up", "up"]);
+        let ready = planning();
+        assert_eq!(ready.state, "ready", "{ready:?}");
+        assert_eq!(ready.suggestion, next.id);
+
+        s.set_setting("human", "evolve.experiments_in_flight", "1")
+            .unwrap();
+        let full = planning();
+        assert_eq!(full.state, "merging", "{full:?}");
+        assert_eq!(full.job, planned.job_id);
+        assert_eq!(full.suggestion, first.id);
+    }
 
     #[test]
     fn readiness_ignores_pre_adr044_card_questions() {

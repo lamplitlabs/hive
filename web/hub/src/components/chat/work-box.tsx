@@ -30,7 +30,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { lockdownHint } from "@/components/chat/lockdown-state";
 import { showApiError } from "@/components/hive/confirm";
-import { MicButton, useDictation } from "@/components/chat/mic";
+import { useDictation } from "@/components/chat/mic";
 import { EffortPicker, ModelPicker } from "@/components/chat/pickers";
 import { FolderBrowser } from "@/components/project/project-dialogs";
 import { useStartBlock } from "@/components/sessions/landing";
@@ -144,14 +144,14 @@ export function WorkBox({
   const [options, setOptions] = useState(false);
   const [busy, setBusy] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
-  const insertSpokenText = useDictation(textarea, text, setText);
+  const mic = useDictation(textarea, setText, agent ? "agent" : "task");
   const models = useApi<HarnessModelsResponse>("harness/models", { refresh: 60000 });
   // The tools a Work session starts with: connected for Work (or both), switched on.
   const mcp = useApi<McpServersPayload>("mcp", { refresh: 30000 });
   const tools = workTools(mcp.data?.servers ?? []);
   const chip = toolsChip(tools.map((t) => t.name));
   const blocked = useStartBlock(true);
-  const canStart = !!text.trim() && !busy && !blocked;
+  const canStart = !mic.active && !!text.trim() && !busy && !blocked;
 
   const start = async () => {
     const t = text.trim();
@@ -189,7 +189,7 @@ export function WorkBox({
           {[false, true].map((repeat) => (
             <Button
               key={String(repeat)} type="button" size="sm" variant={agent === repeat ? "outline" : "ghost"}
-              aria-pressed={agent === repeat} disabled={busy}
+              aria-pressed={agent === repeat} disabled={busy || mic.active}
               onClick={() => { setAgent(repeat); setBrowsing(false); textarea.current?.focus(); }}
             >
               {repeat && <AppWindowIcon aria-hidden />}
@@ -220,6 +220,7 @@ export function WorkBox({
           aria-label="What do you need done"
           data-testid="work-text"
         />
+        {mic.strip(busy)}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 pb-3">
           {/* The folder, in the place Code keeps the project. */}
           {!agent && <span className="inline-flex min-w-0 max-w-full items-center">
@@ -280,7 +281,7 @@ export function WorkBox({
             ) : null}
           </Button>
           <div className="ml-auto flex items-center gap-1.5">
-            <MicButton disabled={busy} onText={insertSpokenText} />
+            {mic.button(busy)}
             <Button type="button" className="rounded-full" data-testid="new-start" onClick={() => void start()} disabled={!canStart} title={agent ? "Create agent (⌘↵)" : "Start (⌘↵)"}>
               {busy ? <LoaderCircleIcon className="animate-spin" /> : <ArrowUpIcon />} {agent ? "Create agent" : "Start"}
             </Button>
