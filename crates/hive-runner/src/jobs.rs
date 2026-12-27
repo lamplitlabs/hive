@@ -1187,13 +1187,16 @@ pub(crate) fn lease_job(
         // between projects); then priority and age.
         let work_class = work_class_sql();
         let review = crate::review::KIND;
+        // A review fix a task's delivery waits on goes before the rest of
+        // the fleet's work.
+        let awaited = crate::yield_lane::awaited_fix_sql();
         let work_waited = if o.work_first {
             "1".to_string()
         } else {
             "j.created_at <= ?".to_string()
         };
         sql.push_str(&format!(
-            " ORDER BY CASE WHEN EXISTS (SELECT 1 FROM harness_sessions h WHERE h.job_id = j.id AND h.status = 'held' AND h.agent = ?) THEN 0 ELSE 1 END, CASE WHEN {OWNER_DRIVEN_SQL} THEN 0 ELSE 1 END, CASE WHEN j.kind = '{review}' OR (j.kind = 'answer' AND j.source NOT LIKE 'lead-role:%') THEN 0 ELSE 1 END, CASE WHEN j.needs != '' THEN 0 ELSE 1 END, CASE WHEN j.kind IN ({work_class}) AND {work_waited} THEN 0 ELSE 1 END, MAX(COALESCE((SELECT MAX(r.started_at) FROM runs r WHERE r.project = j.project), ''), COALESCE((SELECT MAX(e.at) FROM jobs k JOIN events e ON e.subject = k.id AND e.action = 'job.lease' WHERE k.project = j.project AND k.status = 'leased'), '')) ASC, j.priority DESC, j.created_at LIMIT 1"
+            " ORDER BY CASE WHEN EXISTS (SELECT 1 FROM harness_sessions h WHERE h.job_id = j.id AND h.status = 'held' AND h.agent = ?) THEN 0 ELSE 1 END, CASE WHEN {OWNER_DRIVEN_SQL} THEN 0 ELSE 1 END, CASE WHEN j.kind = '{review}' OR (j.kind = 'answer' AND j.source NOT LIKE 'lead-role:%') THEN 0 ELSE 1 END, CASE WHEN {awaited} THEN 0 ELSE 1 END, CASE WHEN j.needs != '' THEN 0 ELSE 1 END, CASE WHEN j.kind IN ({work_class}) AND {work_waited} THEN 0 ELSE 1 END, MAX(COALESCE((SELECT MAX(r.started_at) FROM runs r WHERE r.project = j.project), ''), COALESCE((SELECT MAX(e.at) FROM jobs k JOIN events e ON e.subject = k.id AND e.action = 'job.lease' WHERE k.project = j.project AND k.status = 'leased'), '')) ASC, j.priority DESC, j.created_at LIMIT 1"
         ));
         vals.push(Box::new(agent.clone()));
         if !o.work_first {
