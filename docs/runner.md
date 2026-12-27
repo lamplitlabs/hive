@@ -240,6 +240,16 @@ time, so it cannot crowd the work out. On 2026-11-27 the review of pull
 request 307 waited 40 minutes while six task jobs of its project leased
 before it, with nine pull requests stacked behind it (TASK-186).
 
+A review fix (`pr-fix:<slug>:<n>`) that a task's delivery waits on comes next,
+ahead of the fleet's other work: the task's newest delivery event is a
+`land.pr-held` naming the job in `waits_fix`. It also does not wait while the
+owner's work is queued in its project, as other fleet work does
+(`fleet_waits_sql`): a task's finished work cannot be delivered without it.
+Lanes, caps and the load line hold it like any fleet job, and a review fix
+nothing waits on keeps its ordinary place. On 2026-12-26 the fix of pull
+request 597 stayed queued over 17 hours while TASK-386 waited for it
+(TASK-395).
+
 A review also passes the load line: it is the owner's work
 (`OWNER_DRIVEN_SQL`), so the one express slot the load governor keeps open
 over a soft hold, or one past a cap full of the fleet's work, may take it, and
