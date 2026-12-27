@@ -322,6 +322,8 @@ pub fn pr_state_of(events: &[LandEvent]) -> PrState {
             }
             // A waiting merge whose head moved on the forge: nothing was
             // merged, and the new head is reviewed afresh.
+            // A review that ended on a provider error comes here too: the
+            // same head, with a note that says when it is reviewed again.
             "review.again" => {
                 keep(&mut p.sha, "head_sha");
                 p.state = "pr_open".into();

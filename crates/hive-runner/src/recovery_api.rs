@@ -521,7 +521,11 @@ pub(crate) fn inspect_recovery_failure(
                 "This {} job belongs to a separate controller.",
                 job.str("kind")
             ),
-            "Use the lead, baseline or experiment workflow; failed answers require a human or a new post.",
+            if crate::review::is_review_job(&job) {
+                "The review pass queues the next review of the pull request itself."
+            } else {
+                "Use the lead, baseline or experiment workflow; failed answers require a human or a new post."
+            },
         );
         return Ok((v, f, run));
     }
