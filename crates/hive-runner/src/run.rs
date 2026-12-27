@@ -8527,12 +8527,15 @@ mod tests {
         assert_eq!(again.str("status"), "done", "run: {again:?}\n{log}");
     }
 
-    /// One run of a card's job that adds NOTE.md, on a project whose recipe
-    /// pins a tool and sets CARD_ENV. The pinned tool, `hive-card-tool`, is on
-    /// no PATH but the one a fake `mise exec` gives; it writes the folder it
-    /// ran in to the returned file. Gives the run, its log and that file's
-    /// lines.
-    fn run_card_job_under_pins(s: &hive_store::Store, check: &str) -> (Row, String, Vec<String>) {
+    /// The worker of a card's job: it adds NOTE.md and reports.
+    const CARD_WORKER: &str = "sh -c \"echo note > NOTE.md && git add NOTE.md && git commit -q -m note && echo 'SUMMARY: done - note added'\"";
+
+    /// A card's job on a project whose recipe pins a tool and sets CARD_ENV.
+    /// The pinned tool, `hive-card-tool`, is on no PATH but the one the fake
+    /// `mise exec` in the returned folder's `bin` gives; it writes the folder
+    /// it ran in to that folder's `ran` file (`card_tool_ran`). Gives the
+    /// folder and the job's id.
+    fn card_job_under_pins(s: &hive_store::Store, check: &str) -> (std::path::PathBuf, String) {
         s.set_setting("human", hive_store::EVOLVE_REQUIRE_CHECK, "on")
             .unwrap();
         let (proj, _) = new_repo(s);
@@ -8560,8 +8563,6 @@ mod tests {
                 q(&dir.join("tools"))
             ),
         );
-        let path = std::env::var("PATH").unwrap_or_default();
-        let _path = hive_testutil::setenv("PATH", format!("{}:{path}", dir.join("bin").display()));
         assert!(which::which("hive-card-tool").is_err());
         crate::env::env_set(
             s,
@@ -8603,24 +8604,38 @@ mod tests {
             false,
         )
         .unwrap();
+        (dir, job.str("id"))
+    }
+
+    /// The folders `hive-card-tool` ran in, one per call.
+    fn card_tool_ran(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("ran"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// One run of `card_job_under_pins` on this machine. Gives the run, its
+    /// log and the folders the pinned tool ran in.
+    fn run_card_job_under_pins(s: &hive_store::Store, check: &str) -> (Row, String, Vec<String>) {
+        let (dir, job_id) = card_job_under_pins(s, check);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let _path = hive_testutil::setenv("PATH", format!("{}:{path}", dir.join("bin").display()));
+        assert!(which::which("hive-card-tool").is_err());
         let r = run_job(
             s,
-            lease_aurora(s, &job.str("id")),
+            lease_aurora(s, &job_id),
             "aurora",
             TEST_NOW,
             RunOpts {
-                worker_cmd: "sh -c \"echo note > NOTE.md && git add NOTE.md && git commit -q -m note && echo 'SUMMARY: done - note added'\"".into(),
+                worker_cmd: CARD_WORKER.into(),
                 ..Default::default()
             },
         )
         .unwrap();
         let log = std::fs::read_to_string(r.str("log")).unwrap_or_default();
-        let ran = std::fs::read_to_string(ran)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect();
-        (r, log, ran)
+        (r, log, card_tool_ran(&dir))
     }
 
     #[test]
@@ -8645,6 +8660,113 @@ mod tests {
         assert_eq!(ran.len(), 3, "{ran:?}\n{log}");
         assert_eq!(ran[0], ran[1], "{ran:?}");
         assert_ne!(ran[0], ran[2], "{ran:?}");
+    }
+
+    /// The same on another machine, over the SSH executor and the real
+    /// `hive-hand`. The hand runs the command it is sent as it is (`bash -c`
+    /// in hive-hand-core's `Hands::verify`) and knows nothing of the recipe:
+    /// the variables and pins travel in the command, put there by this side,
+    /// so the version of the hands binary does not matter to them. `mise` is
+    /// on the hand's PATH only.
+    #[test]
+    fn run_job_sends_a_hand_the_cards_check_with_the_recipes_pins_in_the_command() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let _stage = crate::test_helpers_staged_hive::stage_local_hive(&build_hive());
+        let s = new_store();
+        let (dir, job_id) = card_job_under_pins(
+            &s,
+            r#"hive-card-tool && test "$CARD_ENV" = 'from-recipe' && cat NOTE.md | grep -q note && echo 'test result: ok. 1 passed; 0 failed'"#,
+        );
+        let workroot = tempfile::tempdir().unwrap();
+        let workdir = workroot.path().join("srv");
+        let hands_home = tempfile::tempdir().unwrap();
+        let hands_path = fake_hands_path(&[dir.join("bin").display().to_string()]);
+        let hand = crate::executor::local_hand_runner(
+            crate::test_helpers_hands::hive_hand_binary(),
+            vec![
+                ("HIVE_HANDS_WORKDIR".into(), workdir.display().to_string()),
+                ("HOME".into(), hands_home.path().display().to_string()),
+                ("HIVE_HANDS_ALLOW_ANY_WORKER".into(), "1".into()),
+                ("HIVE_HANDS_KEYS_OK".into(), "yes".into()),
+                (
+                    "PATH".into(),
+                    hands_path.trim_start_matches("PATH=").to_string(),
+                ),
+            ],
+        );
+        // The shell commands that arrive at the hand's `verify`.
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = sent.clone();
+        let _ssh = crate::test_helpers_hands::install_run_ssh(move |c, argv, stdin, limit| {
+            let words = argv
+                .last()
+                .and_then(|line| line.strip_prefix("b64 "))
+                .and_then(|b| {
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).ok()
+                })
+                .map(|raw| String::from_utf8_lossy(&raw).to_string())
+                .unwrap_or_default();
+            // Every word ends in a NUL, the last one too.
+            if let ["verify", _, _, "--", cmd, ""] = words.split('\0').collect::<Vec<_>>()[..] {
+                seen.lock().unwrap().push(cmd.to_string());
+            }
+            hand(c, argv, stdin, limit)
+        });
+        crate::executor::add_executor(
+            &s,
+            TEST_NOW,
+            "hands",
+            "hive@hands",
+            workdir.to_str().unwrap(),
+            1,
+            "*",
+            crate::util::HUMAN_AGENT,
+        )
+        .unwrap();
+        let (ok, note) =
+            crate::executor::probe_executor(&s, "hands", crate::util::HUMAN_AGENT, TEST_NOW)
+                .unwrap();
+        assert!(ok, "probe: {note:?}");
+        let (r, reason) = work_once(
+            &s,
+            "aurora",
+            "",
+            &job_id,
+            TEST_NOW,
+            RunOpts {
+                executor: "hands".into(),
+                worker_cmd: CARD_WORKER.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(reason.is_empty(), "{reason}");
+        let log = std::fs::read_to_string(r.str("log")).unwrap_or_default();
+        assert_eq!(r.str("executor"), "hands", "run: {r:?}\n{log}");
+        let sent = sent.lock().unwrap();
+        let checks: Vec<&String> = sent
+            .iter()
+            .filter(|cmd| cmd.contains("hive-card-tool"))
+            .collect();
+        // With the change, then in a worktree of the default branch.
+        assert_eq!(checks.len(), 2, "{sent:?}\n{log}");
+        for cmd in checks {
+            assert!(cmd.contains("mise exec node@22.1.0 -- "), "{cmd}");
+            assert!(cmd.contains("export CARD_ENV="), "{cmd}");
+        }
+        assert_eq!(r.str("status"), "done", "run: {r:?}\n{log}");
+        assert!(
+            log.contains("on the default branch failed (exit 1), with the change passed"),
+            "{log}"
+        );
+        // The hand found the pinned tool on both trees.
+        let ran = card_tool_ran(&dir);
+        assert_eq!(ran.len(), 2, "{ran:?}\n{log}");
+        assert_ne!(ran[0], ran[1], "{ran:?}");
     }
 
     #[test]
