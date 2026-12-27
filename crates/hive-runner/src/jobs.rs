@@ -326,7 +326,9 @@ pub(crate) const WORK_WAITED_HOURS: i32 = 2;
 /// The jobs the owner is waiting on, as a clause over `j`: the lead's own
 /// runs, answers, the jobs a lead planned for an owner task
 /// (`task:TASK-NNN` or `task:TASK-NNN:label`), and the security updates the
-/// owner's standing rule queues (`security:` sources, `security.rs`). They
+/// owner's standing rule queues (`security:` sources, `security.rs`), and
+/// the job the owner's own answer queued (`decide:` sources the human
+/// created; one a lead answered queues with the fleet). They
 /// lease before the fleet's own work and alone through the express lane;
 /// they are bounded by the free slots alone, not by a project's share
 /// (`parallel_per_project`, TASK-136) nor its narrowed work lanes, and they
@@ -337,7 +339,7 @@ pub(crate) const WORK_WAITED_HOURS: i32 = 2;
 /// owner's, and queue with the fleet. A review job is the owner's too: it
 /// decides a pull request the owner is waiting on, and a review that queues
 /// behind the fleet leaves finished work unmerged for hours.
-pub(crate) const OWNER_DRIVEN_SQL: &str = "((j.kind IN ('lead', 'answer') AND j.source NOT LIKE 'lead-role:%') OR j.kind = 'review' OR j.source LIKE 'task:%' OR j.source LIKE 'security:%')";
+pub(crate) const OWNER_DRIVEN_SQL: &str = "((j.kind IN ('lead', 'answer') AND j.source NOT LIKE 'lead-role:%') OR j.kind = 'review' OR j.source LIKE 'task:%' OR j.source LIKE 'security:%' OR (j.source LIKE 'decide:%' AND j.created_by = 'human'))";
 
 /// [`OWNER_DRIVEN_SQL`] over another table alias.
 pub(crate) fn owner_driven_sql(alias: &str) -> String {
@@ -427,6 +429,7 @@ pub(crate) fn is_owner_driven(job: &Row) -> bool {
         || kind == "review"
         || starts("task:")
         || starts("security:")
+        || (starts("decide:") && job.str("created_by") == hive_store::HUMAN_AGENT)
 }
 
 /// The `fits` entry that opens a slot to owner-driven jobs alone: the
@@ -1187,13 +1190,16 @@ pub(crate) fn lease_job(
         // between projects); then priority and age.
         let work_class = work_class_sql();
         let review = crate::review::KIND;
+        // A review fix a task's delivery waits on goes before the rest of
+        // the fleet's work.
+        let awaited = crate::yield_lane::awaited_fix_sql();
         let work_waited = if o.work_first {
             "1".to_string()
         } else {
             "j.created_at <= ?".to_string()
         };
         sql.push_str(&format!(
-            " ORDER BY CASE WHEN EXISTS (SELECT 1 FROM harness_sessions h WHERE h.job_id = j.id AND h.status = 'held' AND h.agent = ?) THEN 0 ELSE 1 END, CASE WHEN {OWNER_DRIVEN_SQL} THEN 0 ELSE 1 END, CASE WHEN j.kind = '{review}' OR (j.kind = 'answer' AND j.source NOT LIKE 'lead-role:%') THEN 0 ELSE 1 END, CASE WHEN j.needs != '' THEN 0 ELSE 1 END, CASE WHEN j.kind IN ({work_class}) AND {work_waited} THEN 0 ELSE 1 END, MAX(COALESCE((SELECT MAX(r.started_at) FROM runs r WHERE r.project = j.project), ''), COALESCE((SELECT MAX(e.at) FROM jobs k JOIN events e ON e.subject = k.id AND e.action = 'job.lease' WHERE k.project = j.project AND k.status = 'leased'), '')) ASC, j.priority DESC, j.created_at LIMIT 1"
+            " ORDER BY CASE WHEN EXISTS (SELECT 1 FROM harness_sessions h WHERE h.job_id = j.id AND h.status = 'held' AND h.agent = ?) THEN 0 ELSE 1 END, CASE WHEN {OWNER_DRIVEN_SQL} THEN 0 ELSE 1 END, CASE WHEN j.kind = '{review}' OR (j.kind = 'answer' AND j.source NOT LIKE 'lead-role:%') THEN 0 ELSE 1 END, CASE WHEN {awaited} THEN 0 ELSE 1 END, CASE WHEN j.needs != '' THEN 0 ELSE 1 END, CASE WHEN j.kind IN ({work_class}) AND {work_waited} THEN 0 ELSE 1 END, MAX(COALESCE((SELECT MAX(r.started_at) FROM runs r WHERE r.project = j.project), ''), COALESCE((SELECT MAX(e.at) FROM jobs k JOIN events e ON e.subject = k.id AND e.action = 'job.lease' WHERE k.project = j.project AND k.status = 'leased'), '')) ASC, j.priority DESC, j.created_at LIMIT 1"
         ));
         vals.push(Box::new(agent.clone()));
         if !o.work_first {
@@ -1362,7 +1368,11 @@ mod tests {
                 1,
                 10,
                 source.into(),
-                "proj-lead".into(),
+                if source.ends_with(":human") {
+                    hive_store::HUMAN_AGENT.into()
+                } else {
+                    "proj-lead".into()
+                },
                 false,
             )
             .unwrap()
@@ -1385,6 +1395,11 @@ mod tests {
             ("task", "TASK:TASK-002"),
             ("task", "Security:proj:lockfile"),
             ("lead", "LEAD-ROLE:proj:ops:20260906T100000Z"),
+            // The job of an answer is the owner's when the owner gave it,
+            // and the fleet's when a lead did.
+            ("task", "decide:POST-1:human"),
+            ("task", "DECIDE:POST-2:human"),
+            ("task", "decide:POST-3"),
         ]
         .map(|(kind, source)| add(kind, source));
         let mut by_sql = crate::util::must_rows(
@@ -1406,7 +1421,7 @@ mod tests {
             .collect::<Vec<_>>();
         by_row.sort();
         assert_eq!(by_sql, by_row);
-        assert_eq!(by_row.len(), 9, "{by_row:?}");
+        assert_eq!(by_row.len(), 11, "{by_row:?}");
     }
 
     /// TASK-140: a queued job of a closed task is never leased; the lease

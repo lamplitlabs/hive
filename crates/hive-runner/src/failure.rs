@@ -756,6 +756,14 @@ mod tests {
                 FAILURE_STRUCTURAL,
             ),
             (
+                "card check tool missing",
+                "1 commit(s) but the card's check could not run on hands-1: `node` is not installed there (check exit 127 on the default branch and with the change); nothing landed",
+                "failed",
+                "",
+                false,
+                FAILURE_STRUCTURAL,
+            ),
+            (
                 "recipe services",
                 "recipe.md lists services (postgres) that no machine starts; proj waits until an owner clears the list",
                 "error",

@@ -394,12 +394,9 @@ pub fn connect_and_record(
     resolver: &hive_cred::Resolver,
     connect_timeout: Duration,
 ) -> Result<Checked> {
-    let outcome = client::prepare(server, resolver)
-        .and_then(|wire| Client::connect_with(server, wire, connect_timeout))
-        .and_then(|mut cl| {
-            let tools = cl.tools()?;
-            Ok((cl.server.clone(), tools))
-        });
+    let ws = crate::browser::Workspace::from_env();
+    let outcome = client::open(server, resolver, &ws, connect_timeout)
+        .map(|(cl, tools)| (cl.server.clone(), tools));
     match outcome {
         Ok((info, tools)) => {
             let note = client::check_note(&info, &tools);
@@ -476,7 +473,13 @@ fn open(c: &Context, key: &str) -> Result<(McpServer, Client)> {
     Ok((server, cl))
 }
 
-fn last_check(m: &McpServer) -> String {
+fn last_check(m: &McpServer, home: &str) -> String {
+    if m.auth == "oauth" {
+        let now = crate::oauth::sign_in_state(m, home);
+        if now.state == "expired" {
+            return format!("sign-in expired {}", now.expired_at);
+        }
+    }
     match m.last_check_ok {
         None => "never".to_string(),
         Some(true) => format!("ok {}", m.last_check_at),
@@ -565,7 +568,10 @@ fn print_server(c: &mut Context, m: &McpServer) -> Result<()> {
     };
     printf(c, format_args!("  auth:       {auth}\n"))?;
     printf(c, format_args!("  status:     {}\n", m.status))?;
-    printf(c, format_args!("  last check: {}\n", last_check(m)))?;
+    printf(
+        c,
+        format_args!("  last check: {}\n", last_check(m, &c.home)),
+    )?;
     if !m.last_check_note.is_empty() {
         printf(c, format_args!("              {}\n", m.last_check_note))?;
     }
@@ -644,6 +650,7 @@ pub fn run_mcp(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             )
         }
         "list" => {
+            let home = c.home.clone();
             let list = store(c)?.mcp_servers(&c.project)?;
             if c.json {
                 return hive_cli::write_json(&mut c.out, &ServersOut { servers: &list });
@@ -662,7 +669,7 @@ pub fn run_mcp(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                         m.transport.clone(),
                         m.auth.clone(),
                         m.status.clone(),
-                        last_check(m),
+                        last_check(m, &home),
                         m.note
                             .lines()
                             .next()
@@ -3833,7 +3840,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("docs needs a sign-in"), "{e}");
-        assert!(e.contains("refreshing it failed"), "{e}");
+        assert!(e.contains("did not renew the sign-in"), "{e}");
         assert!(e.contains("unknown refresh token"), "{e}");
         assert!(!e.contains("rt-stale"), "{e}");
         assert!(e.contains("fix: hive mcp login docs"), "{e}");

@@ -62,6 +62,7 @@ const sources = (over = {}) => ({
   service: loaded(service()),
   settings: loaded(settings()),
   harness: loaded({ provider: { name: "copilot", label: "GitHub Copilot", device_login: true, token_login: false, login: { logged_in: true } }, providers: [] }),
+  mcp: loaded({ servers: [] }),
   ...over,
 });
 
@@ -163,8 +164,32 @@ test("a source that failed to load is named down with its reason, not counted as
   assert.deepEqual(stale.down, []);
 });
 
+const tool = (id, name, state, over = {}) => ({ id, name, status: "enabled", auth: "oauth", last_check_ok: true, sign_in: { signed_in: state === "ok", note: "", state, expired_at: state === "expired" ? "2026-11-05T04:00:00Z" : "", why: "" }, ...over });
+
+test("a tool that is on and whose sign-in expired is one step, until it is signed in again", () => {
+  const base = buildInbox(sources()).total;
+  const servers = [tool("MCP-1", "stripe", "expired"), tool("MCP-2", "vercel", "ok"), tool("MCP-3", "github-remote", "none"), tool("MCP-4", "hostinger", "expired", { status: "disabled" })];
+  const expired = buildInbox(sources({ mcp: loaded({ servers }) }));
+  assert.deepEqual(expired.signIns, [{ id: "MCP-1", name: "stripe", at: "2026-11-05T04:00:00Z", mode: undefined }]);
+  assert.equal(expired.total, base + 1, "never signed in, signed in and switched off add nothing");
+  assert.equal(expired.machine, false, "agents go on without the tool");
+  assert.equal(inboxBreakdown(expired).endsWith("and 3 steps"), true, inboxBreakdown(expired));
+  assert.equal(expired.forProject("demo-app").signIns.length, 0, "no project's own step");
+  const mended = buildInbox(sources({ mcp: loaded({ servers: [tool("MCP-1", "stripe", "ok")] }) }));
+  assert.deepEqual(mended.signIns, []);
+  assert.equal(mended.total, base);
+});
+
+test("a hub without the tools' route, or without the state, adds no step", () => {
+  const base = buildInbox(sources()).total;
+  assert.deepEqual(buildInbox(sources({ mcp: undefined })).signIns, []);
+  assert.equal(buildInbox(sources({ mcp: { data: undefined, error: "HTTP 404" } })).total, base);
+  const older = { id: "MCP-1", name: "stripe", status: "enabled", auth: "oauth", sign_in: { signed_in: false, note: "not signed in" } };
+  assert.equal(buildInbox(sources({ mcp: loaded({ servers: [older] }) })).total, base);
+});
+
 test("inboxBreakdown says nothing waits, or lists each kind pluralised with the machine and provider folded into steps", () => {
-  const zero = { decisions: [], proposals: [], questions: [], agentsDeciding: 3, compute: [], work: [], drafts: [], steps: [], machine: false, provider: null, total: 0 };
+  const zero = { decisions: [], proposals: [], questions: [], agentsDeciding: 3, compute: [], work: [], drafts: [], steps: [], machine: false, provider: null, signIns: [], total: 0 };
   assert.equal(inboxBreakdown(zero), "nothing waits");
   assert.equal(inboxBreakdown(zero, "all clear"), "all clear");
   assert.equal(inboxBreakdown({ ...zero, proposals: [{}], questions: [{}, {}] }), "1 proposal and 2 questions");

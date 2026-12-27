@@ -15,10 +15,11 @@ import { WORK_GREETING } from "@/lib/work";
 //
 // In Work the hub itself runs the one agent, on the owner's files: the
 // runner, the projects and the fleet's inputs are Code's, so only a missing
-// model provider is said here, and there is no project to set up.
+// model provider and an expired sign-in of a Work tool are said here, and
+// there is no project to set up.
 export function SessionsAlerts({ work = false }: { work?: boolean }) {
   const { attention, service, setup, firstRun, harness, daemon } = useSessionsState();
-  if (work) return <AttentionStrip rows={attention.filter((r) => r.id === "provider")} service={service} onRetry={retryInputs} />;
+  if (work) return <AttentionStrip rows={attention.filter((r) => r.work)} service={service} onRetry={retryInputs} />;
   return (
     <>
       <AttentionStrip rows={attention} service={service} onRetry={retryInputs} />

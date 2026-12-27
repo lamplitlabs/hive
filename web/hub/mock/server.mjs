@@ -321,6 +321,14 @@ async function init() {
   state.questions = await loadJson("questions.json");
   state.events = (await loadJson("events.json")).events;
   state.mcp = (await loadJson("mcp.json")).servers;
+  // An expired sign-in is dated back from now: it ran out five hours ago, two
+  // days after the check that still says it worked.
+  const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  for (const s of state.mcp)
+    if (s.sign_in?.state === "expired") {
+      s.sign_in.expired_at = hoursAgo(5);
+      s.last_check_at = hoursAgo(53);
+    }
   state.mcpLogins = new Map();
   // The MCP registry the Add a tool wizard searches: saved real entries,
   // standing for Hive's copy of the registry on this computer.
@@ -6119,6 +6127,9 @@ function mcpRowFrom(body, base, project) {
     row.sign_in = row.sign_in ?? {
       signed_in: false,
       note: "not signed in: hive mcp login " + row.name,
+      state: "none",
+      expired_at: "",
+      why: "",
     };
   else delete row.sign_in;
   return row;
@@ -6345,6 +6356,9 @@ function mcpLoginStart(server, body, res) {
           id +
           (useDevice ? " (device flow)" : "") +
           "; the token expires in 8h",
+      state: "ok",
+      expired_at: "",
+      why: "",
     };
     server.updated_at = now();
     emit(
@@ -6373,6 +6387,9 @@ function mcpLogout(server, res) {
   server.sign_in = {
     signed_in: false,
     note: "not signed in: hive mcp login " + server.name,
+    state: "none",
+    expired_at: "",
+    why: "",
   };
   if (had) {
     server.updated_at = now();
@@ -6581,6 +6598,12 @@ function mcpWrite(req, res, segs, q, body) {
 }
 
 const CANNED_TOOLS = {
+  stripe: [
+    ["list_customers", "List the customers of the account."],
+    ["list_invoices", "List invoices, newest first."],
+    ["list_subscriptions", "List subscriptions and their state."],
+    ["search_documentation", "Search Stripe's documentation."],
+  ],
   excel: [
     ["create_workbook", "Create a new Excel workbook."],
     ["read_data_from_excel", "Read the cells of a sheet."],
@@ -6627,7 +6650,7 @@ function mcpConnectOutcome(server) {
       ok: false,
       code: 409,
       error: server.name + " needs a sign-in",
-      why: "no sign-in on this machine yet",
+      why: server.sign_in?.state === "expired" ? "the sign-in on this machine expired" : "no sign-in on this machine yet",
       fix: "hive mcp login " + server.name,
     };
   }

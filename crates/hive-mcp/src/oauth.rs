@@ -182,6 +182,17 @@ pub struct Grant {
     pub expires_at: u64,
     #[serde(default)]
     pub signed_in_at: String,
+    /// When Hive found that this sign-in is over (RFC 3339), empty while it
+    /// is good. Only a new sign-in helps then; new tokens clear it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expired_at: String,
+    /// Why it is over, in one plain sentence for a person.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expired_why: String,
+    /// What the provider answered, for the command line, without a secret;
+    /// empty when the sentence says it all.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expired_said: String,
 }
 
 impl Grant {
@@ -1248,16 +1259,36 @@ fn apply_tokens(grant: &mut Grant, tr: TokenResponse, now: u64) {
     if !tr.scope.is_empty() {
         grant.scope = tr.scope;
     }
+    grant.expired_at.clear();
+    grant.expired_why.clear();
+    grant.expired_said.clear();
+}
+
+/// How a renewal that brought no new token ended.
+enum RefreshError {
+    /// The authorization server says this sign-in is over.
+    Over(String),
+    /// Anything else: no network, a busy server, a secret that could not be
+    /// read. The sign-in may still be good, so nothing is marked expired.
+    Unclear(anyhow::Error),
+}
+
+/// The OAuth errors (RFC 6749, 5.2) that no later try turns into a token.
+fn sign_in_is_over(error: &str) -> bool {
+    matches!(
+        error,
+        "invalid_grant" | "invalid_client" | "unauthorized_client"
+    )
 }
 
 fn refresh(
     http: &reqwest::blocking::Client,
     grant: &mut Grant,
     resolver: &hive_cred::Resolver,
-) -> Result<()> {
-    let secret = client_secret(grant, resolver)?;
+) -> std::result::Result<(), RefreshError> {
+    let secret = client_secret(grant, resolver).map_err(RefreshError::Unclear)?;
     let rt = grant.refresh_token.clone();
-    let tr = token_call(
+    let outcome = token_call_raw(
         http,
         grant,
         &secret,
@@ -1266,9 +1297,29 @@ fn refresh(
             ("refresh_token", rt.as_str()),
             ("resource", grant.resource.as_str()),
         ],
-    )?;
-    apply_tokens(grant, tr, now_unix());
-    Ok(())
+    )
+    .map_err(RefreshError::Unclear)?;
+    match outcome {
+        TokenOutcome::Tokens(tr) => {
+            apply_tokens(grant, tr, now_unix());
+            Ok(())
+        }
+        TokenOutcome::Refused {
+            status,
+            error,
+            text,
+        } => {
+            let said = format!(
+                "token endpoint {} answered HTTP {status}: {text}",
+                grant.token_endpoint
+            );
+            if sign_in_is_over(&error) {
+                Err(RefreshError::Over(said))
+            } else {
+                Err(RefreshError::Unclear(anyhow!("{said}")))
+            }
+        }
+    }
 }
 
 /// Who Hive is to the authorization server when the server registered
@@ -1388,6 +1439,7 @@ pub fn begin(
             .map(|g| g.scope.clone())
             .unwrap_or_default()
     };
+    let (scope, asks_renewal) = with_renewal(scope, &opts.scope, &d.meta.scopes_supported);
     let mut grant = Grant {
         resource: d.resource.clone(),
         issuer: d.issuer.clone(),
@@ -1551,7 +1603,11 @@ pub fn begin(
     let reuse = hand.is_none()
         && previous
             .as_ref()
-            .is_some_and(|g| g.registered && !g.client_id.is_empty());
+            .is_some_and(|g| g.registered && !g.client_id.is_empty())
+        // A client registered without the right to renew cannot ask for it.
+        && !(asks_renewal
+            && d.meta.registers_clients()
+            && previous.as_ref().is_some_and(|g| g.refresh_token.is_empty()));
     let preferred_port = if let Some(h) = hand.as_ref() {
         h.redirect_port
     } else if reuse {
@@ -1772,6 +1828,7 @@ pub fn finish(
     };
     apply_tokens(&mut grant, tr, now_unix());
     grant.signed_in_at = hive_store::now();
+    let _lock = GrantLock::take(home, &server_id)?;
     let path = save_grant(home, &server_id, &grant)?;
     Ok(Login { grant, path })
 }
@@ -1804,6 +1861,7 @@ pub struct Logout {
 /// effort) and forgets the grant.
 pub fn logout(server: &McpServer, resolver: &hive_cred::Resolver) -> Result<Logout> {
     let home = resolver.home.as_str();
+    let _lock = GrantLock::take(home, &server.id)?;
     let Some(grant) = load_grant(home, &server.id)? else {
         return Ok(Logout::default());
     };
@@ -1867,50 +1925,221 @@ pub fn logout(server: &McpServer, resolver: &hive_cred::Resolver) -> Result<Logo
     Ok(out)
 }
 
-/// The access token for `server`, refreshed first when it is about to
-/// expire. Without a usable grant the error is a [`LoginNeeded`].
-pub fn access_token(server: &McpServer, resolver: &hive_cred::Resolver) -> Result<String> {
-    let home = resolver.home.as_str();
-    let needed = |why: String| -> anyhow::Error {
-        LoginNeeded {
-            server: server.name.clone(),
-            why,
-        }
-        .into()
-    };
-    let Some(mut grant) = load_grant(home, &server.id)? else {
-        return Err(needed("no sign-in on this machine yet".into()));
-    };
-    if !grant.signed_in() {
-        return Err(needed("the last sign-in left no token".into()));
+/// Adds `offline_access` when the authorization server offers it and nobody
+/// chose the scope by hand: without it some servers (Vercel) give a sign-in
+/// that ends after an hour. True when the scope asks for renewal.
+fn with_renewal(scope: String, chosen: &str, offered: &[String]) -> (String, bool) {
+    const RENEW: &str = "offline_access";
+    if scope.split_whitespace().any(|s| s == RENEW) {
+        return (scope, true);
     }
-    let now = now_unix();
-    let stale = grant.expires_at != 0 && now + REFRESH_MARGIN >= grant.expires_at;
-    if !stale {
-        return Ok(grant.access_token);
+    if !chosen.is_empty() || scope.is_empty() || !offered.iter().any(|s| s == RENEW) {
+        return (scope, false);
     }
-    if grant.refresh_token.is_empty() {
-        return Err(needed(
-            "the token expired and the server gave no refresh token".into(),
-        ));
-    }
-    let http = http_client()?;
-    if let Err(e) = refresh(&http, &mut grant, resolver) {
-        let secrets = grant.secrets();
-        let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-        return Err(needed(format!(
-            "the token expired and refreshing it failed: {}",
-            hive_cred::redact(&e.to_string(), &refs)
-        )));
-    }
-    save_grant(home, &server.id, &grant)?;
-    Ok(grant.access_token)
+    (format!("{scope} {RENEW}"), true)
 }
 
-/// Whether a sign-in to `server` left a token on this machine. Says nothing
-/// about the token still being good; [`access_token`] finds that out.
+/// Holds `<id>.lock` beside the grant while one process renews it. Many
+/// runs start at once, and a server that gives a new refresh token with
+/// every renewal ends the whole sign-in when an old one comes back.
+struct GrantLock(std::fs::File);
+
+impl GrantLock {
+    fn take(home: &str, server_id: &str) -> Result<GrantLock> {
+        let path = grant_path(home, server_id).with_extension("lock");
+        let dir = path.parent().expect("grant path has a parent");
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        fs2::FileExt::lock_exclusive(&file)
+            .with_context(|| format!("cannot lock {}", path.display()))?;
+        Ok(GrantLock(file))
+    }
+}
+
+impl Drop for GrantLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+/// The access token for `server`, refreshed first when it is about to
+/// expire. A sign-in that is missing or over is a [`LoginNeeded`]; a renewal
+/// that failed for another reason (no network) is a plain error.
+pub fn access_token(server: &McpServer, resolver: &hive_cred::Resolver) -> Result<String> {
+    token_after(server, resolver, "")
+}
+
+/// [`access_token`] once `server` turned `refused` down: a renewed token,
+/// or [`LoginNeeded`] with the sign-in marked expired.
+pub fn renewed_token(
+    server: &McpServer,
+    resolver: &hive_cred::Resolver,
+    refused: &str,
+) -> Result<String> {
+    token_after(server, resolver, refused)
+}
+
+fn login_needed(server: &McpServer, why: &str) -> anyhow::Error {
+    LoginNeeded {
+        server: server.name.clone(),
+        why: why.to_string(),
+    }
+    .into()
+}
+
+/// The grant's token when it can be used as it is: good by the clock and
+/// not the one the server just refused.
+fn usable(grant: &Grant, refused: &str) -> bool {
+    let stale = grant.expires_at != 0 && now_unix() + REFRESH_MARGIN >= grant.expires_at;
+    !stale && (refused.is_empty() || grant.access_token != refused)
+}
+
+/// Why a sign-in is over, as a person reads it.
+const RAN_OUT: &str = "The sign-in ran out, and the provider gave no way to renew it.";
+const NOT_RENEWED: &str = "The provider did not renew the sign-in.";
+const REFUSED: &str = "The provider no longer accepts this sign-in.";
+
+/// The plain sentence with what the provider answered behind it.
+fn why_line(why: &str, said: &str) -> String {
+    if said.is_empty() {
+        return why.to_string();
+    }
+    format!("{} ({said})", why.trim_end_matches('.'))
+}
+
+/// The grant to work with, or why a person has to sign in.
+fn live_grant(server: &McpServer, home: &str) -> Result<Grant> {
+    let Some(grant) = load_grant(home, &server.id)? else {
+        return Err(login_needed(server, "no sign-in on this machine yet"));
+    };
+    if !grant.signed_in() {
+        return Err(login_needed(server, "the last sign-in left no token"));
+    }
+    if !grant.expired_at.is_empty() {
+        let why = why_line(&grant.expired_why, &grant.expired_said);
+        return Err(login_needed(server, &why));
+    }
+    Ok(grant)
+}
+
+fn token_after(
+    server: &McpServer,
+    resolver: &hive_cred::Resolver,
+    refused: &str,
+) -> Result<String> {
+    let home = resolver.home.as_str();
+    let grant = live_grant(server, home)?;
+    if usable(&grant, refused) {
+        return Ok(grant.access_token);
+    }
+    // Read again under the lock: whoever held it may have renewed the token,
+    // found the sign-in over, or a person may have signed in.
+    let _lock = GrantLock::take(home, &server.id)?;
+    let mut grant = live_grant(server, home)?;
+    if usable(&grant, refused) {
+        return Ok(grant.access_token);
+    }
+    let (why, said) = if grant.refresh_token.is_empty() {
+        let why = if refused.is_empty() { RAN_OUT } else { REFUSED };
+        (why, String::new())
+    } else {
+        let secrets = grant.secrets();
+        let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+        match refresh(&http_client()?, &mut grant, resolver) {
+            Ok(()) => {
+                save_grant(home, &server.id, &grant)?;
+                return Ok(grant.access_token);
+            }
+            Err(RefreshError::Unclear(e)) => bail!(
+                "the sign-in to {} could not be renewed just now: {}",
+                server.name,
+                hive_cred::redact(&e.to_string(), &refs)
+            ),
+            Err(RefreshError::Over(said)) => (NOT_RENEWED, hive_cred::redact(&said, &refs)),
+        }
+    };
+    grant.expired_at = hive_store::now();
+    grant.expired_why = why.to_string();
+    grant.expired_said = said;
+    save_grant(home, &server.id, &grant)?;
+    Err(login_needed(server, &why_line(why, &grant.expired_said)))
+}
+
+/// Marks the sign-in over because `server` refused `token`, a token that was
+/// just renewed. A newer sign-in is left alone.
+pub fn mark_refused(server: &McpServer, home: &str, token: &str) -> Result<anyhow::Error> {
+    let _lock = GrantLock::take(home, &server.id)?;
+    if let Some(mut grant) = load_grant(home, &server.id)?
+        && grant.access_token == token
+        && grant.expired_at.is_empty()
+    {
+        grant.expired_at = hive_store::now();
+        grant.expired_why = REFUSED.to_string();
+        save_grant(home, &server.id, &grant)?;
+    }
+    Ok(login_needed(server, REFUSED))
+}
+
+/// Where a sign-in stands, for the console and the command line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignInState {
+    /// `none` (never signed in here), `ok` (good, or renews by itself) or
+    /// `expired` (only a new sign-in helps).
+    pub state: &'static str,
+    /// RFC 3339, empty unless expired.
+    pub expired_at: String,
+    /// Why it expired, in one plain sentence.
+    pub why: String,
+    /// What the provider answered, when it did.
+    pub said: String,
+}
+
+/// Reads the state from the grant alone, without a call: what the last run
+/// or check found, and a token past its time that nothing can renew.
+pub fn sign_in_state(server: &McpServer, home: &str) -> SignInState {
+    let grant = match load_grant(home, &server.id) {
+        Ok(Some(g)) if g.signed_in() => g,
+        _ => {
+            return SignInState {
+                state: "none",
+                ..SignInState::default()
+            };
+        }
+    };
+    if !grant.expired_at.is_empty() {
+        return SignInState {
+            state: "expired",
+            expired_at: grant.expired_at,
+            why: grant.expired_why,
+            said: grant.expired_said,
+        };
+    }
+    if grant.refresh_token.is_empty() && grant.expires_in(now_unix()).is_some_and(|s| s <= 0) {
+        return SignInState {
+            state: "expired",
+            expired_at: chrono::DateTime::from_timestamp(grant.expires_at as i64, 0)
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_default(),
+            why: RAN_OUT.into(),
+            said: String::new(),
+        };
+    }
+    SignInState {
+        state: "ok",
+        ..SignInState::default()
+    }
+}
+
+/// Whether `server` has a sign-in on this machine that is not known to be
+/// over.
 pub fn signed_in(server: &McpServer, home: &str) -> bool {
-    matches!(load_grant(home, &server.id), Ok(Some(g)) if g.signed_in())
+    sign_in_state(server, home).state == "ok"
 }
 
 /// One line on the sign-in state for `hive mcp show` and the hub.
@@ -1918,6 +2147,11 @@ pub fn describe(server: &McpServer, home: &str) -> String {
     match load_grant(home, &server.id) {
         Ok(Some(g)) if g.signed_in() => {
             let life = match g.expires_in(now_unix()) {
+                _ if !g.expired_at.is_empty() => format!(
+                    "; the sign-in expired, found {}: {}",
+                    g.expired_at,
+                    why_line(&g.expired_why, &g.expired_said)
+                ),
                 Some(s) if s <= 0 && g.refresh_token.is_empty() => {
                     "; the token expired and there is no refresh token".to_string()
                 }
@@ -2039,6 +2273,32 @@ mod tests {
         assert_eq!(
             p.get("error_description").unwrap(),
             r#"a "quoted" word, with a comma"#
+        );
+    }
+
+    #[test]
+    fn a_sign_in_asks_to_be_renewed_where_the_server_offers_it() {
+        let offered = ["openid".to_string(), "offline_access".to_string()];
+        assert_eq!(
+            with_renewal("openid".into(), "", &offered),
+            ("openid offline_access".into(), true)
+        );
+        assert_eq!(
+            with_renewal("openid offline_access".into(), "", &[]),
+            ("openid offline_access".into(), true)
+        );
+        // Not offered, chosen by hand, or no scope at all: left as it is.
+        assert_eq!(
+            with_renewal("openid".into(), "", &offered[..1]),
+            ("openid".into(), false)
+        );
+        assert_eq!(
+            with_renewal("openid".into(), "openid", &offered),
+            ("openid".into(), false)
+        );
+        assert_eq!(
+            with_renewal(String::new(), "", &offered),
+            (String::new(), false)
         );
     }
 

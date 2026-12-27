@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { BookOpenIcon, KeyRoundIcon, LogOutIcon, MoreHorizontalIcon, PencilIcon, PlugZapIcon, PlusIcon, PowerIcon, PowerOffIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -24,7 +24,7 @@ import { SkillDialog, SkillViewDialog, refreshSkills } from "@/components/connec
 import { ToolMark } from "@/components/connections/tool-mark";
 import { TrackerDetails, TrackerPanelLead, TrackersSection, useOpenTracker } from "@/components/connections/trackers";
 import { WorkPresets, missingWorkPresets } from "@/components/connections/work-presets";
-import { connectionState, dedupeSuggestions, servesProjects, skillAudience, skillFrom, skillKeptByTitle, skillReach, skillServesTitle, skillUseText, skillsInView, skillsViewNote, toolCountText, unconnectedSuggestions, type SkillOrigin } from "@/components/connections/connections-state";
+import { connectionState, dedupeSuggestions, servesProjects, skillAudience, skillFrom, skillKeptByTitle, skillReach, skillServesTitle, skillUseText, signInExpired, skillsInView, skillsViewNote, toolCountText, unconnectedSuggestions, type SkillOrigin } from "@/components/connections/connections-state";
 import { ToolkitGallery, refreshToolkit } from "@/components/project/toolkit";
 import { query, skillRepoPath, writes, type McpAuth, type McpOptions, type McpServer, type McpServersPayload, type McpTransport, type ProjectsPayload, type Skill, type SkillsPayload, type ToolSuggestion, type ToolkitPayload, type ToolkitProject } from "@/lib/api";
 import { num, plural } from "@/lib/format";
@@ -167,6 +167,22 @@ export function ConnectionsPageClient() {
   const [editMcp, setEditMcp] = useState<McpServer | null>(null);
   const [connecting, setConnecting] = useState<McpServer | null>(null);
   const [signingIn, setSigningIn] = useState<McpServer | null>(null);
+  // ?sign_in=<server id> (the expired sign-in's row on Sessions) opens that
+  // tool's sign-in once its row is here; a reload shouldn't open it again.
+  const askedSignIn = sp.get("sign_in") || "";
+  const allServers = servers.data?.servers;
+  useEffect(() => {
+    if (!askedSignIn || !allServers) return;
+    const id = window.setTimeout(() => {
+      const q = new URLSearchParams(window.location.search);
+      q.delete("sign_in");
+      const s = q.toString();
+      router.replace(pathname + (s ? "?" + s : ""), { scroll: false });
+      const asked = allServers.find((x) => x.id === askedSignIn);
+      if (asked?.auth === "oauth" && (signInExpired(asked) || !asked.sign_in?.signed_in)) setSigningIn(asked);
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [askedSignIn, allServers, pathname, router]);
   const [addSkill, setAddSkill] = useState(false);
   const [editSkill, setEditSkill] = useState<Skill | null>(null);
   const [viewSkill, setViewSkill] = useState<Skill | null>(null);
@@ -518,7 +534,8 @@ function ServerCard({ s, work, selected, onOpen, onConnect, onEdit, onSignIn }: 
   const { on, busy, signingOut, toggle, signOut } = useServerWrites(s);
   const state = connectionState(s);
   const oauth = s.auth === "oauth";
-  const signedIn = !!s.sign_in?.signed_in;
+  const expired = signInExpired(s);
+  const signedIn = !!s.sign_in?.signed_in && !expired;
   const tools = toolCountText(s.last_check_note);
   return (
     <ItemCard onOpen={onOpen} active={selected} ariaLabel={"Open " + s.name} className={cn("gap-3 rounded-lg p-4 sm:p-4", !on && OFF_CARD)}>
@@ -530,7 +547,8 @@ function ServerCard({ s, work, selected, onOpen, onConnect, onEdit, onSignIn }: 
           </ItemCardTitle>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
             <StatusBadge status={state.status} label={state.label} size="sm" title={state.detail || undefined} />
-            {tools ? <span className="tnum">{tools}</span> : null}
+            {/* What the last check found is old news once the sign-in expired: since when says more. */}
+            {expired ? s.sign_in?.expired_at ? <When d={s.sign_in.expired_at} /> : null : tools ? <span className="tnum">{tools}</span> : null}
           </div>
         </div>
         <DropdownMenu>
@@ -589,7 +607,8 @@ function ServerDetails({ s, work, onConnect, onEdit, onSignIn }: { s: McpServer;
   const { on, busy, signingOut, toggle, signOut } = useServerWrites(s);
   const state = connectionState(s);
   const oauth = s.auth === "oauth";
-  const signedIn = !!s.sign_in?.signed_in;
+  const expired = signInExpired(s);
+  const signedIn = !!s.sign_in?.signed_in && !expired;
   const where = endpoint(s);
   const auth = s.auth !== "none" ? authLabel(s.auth) + (s.auth_header ? " (" + s.auth_header + ")" : "") : authLabel("none");
   const tools = toolNames(s.last_check_note || "");
@@ -626,7 +645,7 @@ function ServerDetails({ s, work, onConnect, onEdit, onSignIn }: { s: McpServer;
           Last check
         </SectionHeading>
         <CheckLine server={s} />
-        {tools.length ? (
+        {tools.length && !expired ? (
           <ul className="mt-2 flex flex-wrap gap-1" aria-label="Tools">
             {tools.map((t) => (
               <li key={t} className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs">
@@ -673,6 +692,16 @@ function CheckLine({ server }: { server: McpServer }) {
   const reason = c.tone === "bad" ? checkReason(c.detail) : "";
   const shown = tools.slice(0, 3);
   const rest = tools.length - shown.length;
+  // A check that passed before the sign-in expired says how it was, not how it is.
+  if (c.tone === "ok" && signInExpired(server))
+    return (
+      <p className="flex min-w-0 items-start gap-2 text-sm leading-relaxed text-muted-foreground">
+        <PlugZapIcon className="mt-[3px] size-3.5 shrink-0 text-muted-foreground/60" aria-hidden />
+        <span className="min-w-0 anywhere">
+          Worked <When d={server.last_check_at} />. The sign-in has expired since.
+        </span>
+      </p>
+    );
   return (
     <p className="flex min-w-0 items-start gap-2 text-sm leading-relaxed" title={server.last_check_note || undefined}>
       <PlugZapIcon className={cn("mt-[3px] size-3.5 shrink-0", c.tone === "ok" ? "text-ok" : c.tone === "bad" ? "text-bad" : "text-muted-foreground/60")} aria-hidden />
@@ -696,6 +725,14 @@ function CheckLine({ server }: { server: McpServer }) {
 // The sign-in an `auth: oauth` server has on this machine, from the grant
 // file the daemon reads - not from the last check, which may be older.
 function SignInLine({ server }: { server: McpServer }) {
+  const at = server.sign_in?.expired_at;
+  if (signInExpired(server))
+    return (
+      <p className="flex min-w-0 items-start gap-2 text-sm leading-relaxed text-muted-foreground">
+        <KeyRoundIcon className="mt-[3px] size-3.5 shrink-0 text-muted-foreground/60" aria-hidden />
+        <span className="min-w-0 anywhere">Expired{at ? <> <When d={at} /></> : null}. Sign in again to use this tool.</span>
+      </p>
+    );
   const signedIn = !!server.sign_in?.signed_in;
   // The daemon's note names the terminal command when nothing is signed in;
   // here the Sign in button is the step, so the line only states the fact.

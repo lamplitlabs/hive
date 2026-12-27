@@ -1799,6 +1799,7 @@ fn decision_job_conn(
         || authorizes_command(&target.body)
         || is_stop_question(target)
         || crate::owner_asks::is_settled_merge_question(conn, target)
+        || crate::owner_asks::yes_asks_the_merge(conn, &target.id, &target.body, words, decided_by)
     {
         return Ok(None);
     }

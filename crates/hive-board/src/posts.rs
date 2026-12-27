@@ -214,7 +214,12 @@ pub fn owner_question_dedupe_key(summary: &str) -> Option<String> {
     Some(normalize_owner_question_summary(summary))
 }
 
+/// A release version stays as written: the question about one version is not
+/// the question about another, while other numbers (a count of runs) are the
+/// same question asked again.
 pub fn normalize_owner_question_summary(summary: &str) -> String {
+    static VERSION_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\bv?\d+\.\d+\.\d+\b").unwrap());
     static PATH_RE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)(?:[a-z]:)?(?:\.{0,2}/|/)[^\s,;:]+").unwrap());
     static UUID_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -240,6 +245,12 @@ pub fn normalize_owner_question_summary(summary: &str) -> String {
             format!(" {{path}}/{tail} ")
         })
         .into_owned();
+    // Set the versions aside so that no later rule rewrites them.
+    let versions: Vec<String> = VERSION_RE
+        .find_iter(&text)
+        .map(|m| m.as_str().to_string())
+        .collect();
+    text = VERSION_RE.replace_all(&text, "\u{1}").into_owned();
     for (re, placeholder) in [
         (&*UUID_RE, " {id} "),
         (&*HASH_RE, " {id} "),
@@ -249,7 +260,24 @@ pub fn normalize_owner_question_summary(summary: &str) -> String {
     ] {
         text = re.replace_all(&text, placeholder).into_owned();
     }
+    for version in versions {
+        text = text.replacen('\u{1}', &version, 1);
+    }
     SPACE_RE.replace_all(text.trim(), " ").into_owned()
+}
+
+/// The open question to the owner in `project` that asking `summary` again
+/// would fold onto; none when a question of that summary is never folded
+/// ([`owner_question_dedupe_key`]).
+pub fn open_owner_question_like(
+    conn: &Connection,
+    project: &str,
+    summary: &str,
+) -> Result<Option<Post>> {
+    match owner_question_dedupe_key(summary) {
+        Some(normalized) => open_owner_question_with_summary(conn, project, &normalized),
+        None => Ok(None),
+    }
 }
 
 fn open_owner_question_with_summary(
@@ -264,12 +292,14 @@ fn open_owner_question_with_summary(
              SELECT 1 FROM posts r
              WHERE r.on_post = q.id AND r.kind IN ('answer', 'result')
          )
-         -- A thread resolved or answered after the question closes it too
-         -- (a declined toolkit thread): asking again after it is a new ask.
+         -- A thread resolved or answered as a whole after the question
+         -- closes it too (a declined toolkit thread): asking again after it
+         -- is a new ask. A post that names a sibling settles that one alone.
          AND NOT EXISTS (
              SELECT 1 FROM posts r
              WHERE r.project = q.project AND r.area = q.area AND r.thread = q.thread
                AND (r.resolution != '' OR r.kind = 'answer')
+               AND r.on_post IN ('', q.id)
                AND (r.date > q.date OR (r.date = q.date AND r.id > q.id))
          )
          ORDER BY q.date DESC, q.id DESC"
@@ -413,8 +443,7 @@ pub(crate) fn create_post_conn(
     let mut replaces: Option<Post> = None;
     if input.kind == "question"
         && input.for_owner
-        && let Some(normalized) = owner_question_dedupe_key(&summary)
-        && let Some(existing) = open_owner_question_with_summary(conn, &input.project, &normalized)?
+        && let Some(existing) = open_owner_question_like(conn, &input.project, &summary)?
         && is_bare_owner_ask(&existing)
         && crate::ask_options::ask_options(&input.body).ready()
     {
@@ -423,9 +452,7 @@ pub(crate) fn create_post_conn(
     if replaces.is_none()
         && input.kind == "question"
         && input.for_owner
-        && let Some(normalized) = owner_question_dedupe_key(&summary)
-        && let Some(mut existing) =
-            open_owner_question_with_summary(conn, &input.project, &normalized)?
+        && let Some(mut existing) = open_owner_question_like(conn, &input.project, &summary)?
     {
         let existing_id = existing.id.clone();
         if !dedupe_recorded_lately(conn, s, &existing_id, &agent_name)? {
@@ -673,7 +700,7 @@ pub(crate) fn create_post_conn(
 
 /// Whether an open owner ask names no answers the owner could pick, even
 /// with the answers the board supplies itself (the daemon's, the loop's).
-fn is_bare_owner_ask(p: &Post) -> bool {
+pub fn is_bare_owner_ask(p: &Post) -> bool {
     !crate::ask_options::ask_options(&crate::owner_asks::with_default_owner_answers(
         &p.kind, &p.agent, &p.summary, &p.body, false,
     ))
@@ -1073,6 +1100,22 @@ mod tests {
         assert_eq!(recorded(), 3);
     }
 
+    /// An open question about one unpublished release does not swallow the
+    /// question about the next one.
+    #[test]
+    fn owner_question_dedupe_keeps_release_versions_apart() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let ask = |tag: &str| {
+            owner_question(&s, "demo", &format!("Tag {tag} was not published. Run it?"))
+        };
+        let first = ask("v0.1.24");
+        let next = ask("v0.1.38");
+        assert_ne!(next.id, first.id);
+        assert!(!next.deduped);
+        assert_eq!(ask("v0.1.38").id, next.id);
+    }
+
     #[test]
     fn owner_question_dedupe_allows_answered_and_different_project() {
         let _serial = crate::test_helpers::serial();
@@ -1109,6 +1152,29 @@ mod tests {
         .unwrap();
         let after_answer = owner_question(&s, "demo", "Pick a deployment window");
         assert_ne!(after_answer.id, first.id);
+    }
+
+    /// The lookup finds the question asking again would fold onto, and none
+    /// for a summary the board never folds, even while one just like it is
+    /// open.
+    #[test]
+    fn the_open_question_like_a_summary_is_the_one_asking_again_folds_onto() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let like = |summary: &str| {
+            open_owner_question_like(&s.conn().unwrap(), "demo", summary)
+                .unwrap()
+                .map(|p| p.id)
+        };
+        let red = owner_question(&s, "demo", "demo red at 868edfa29bca: CodeQL failed");
+        let again = "demo red at bbbee175a5ad: CodeQL failed";
+        assert_eq!(like(again), Some(red.id.clone()));
+        assert_eq!(owner_question(&s, "demo", again).id, red.id);
+        assert_eq!(like("demo red at bbbee175a5ad: Windows check failed"), None);
+
+        let stop = hive_store::EVOLUTION_STOP_SUMMARY;
+        owner_question(&s, "demo", stop);
+        assert_eq!(like(stop), None);
     }
 
     /// TASK-149 item 11: asking a bare owner question again, with answers,
@@ -1182,6 +1248,49 @@ mod tests {
             ask("Yes: Rotate it - a\nNo: Keep it - b\nRecommended: Yes - c").id,
             reask.id
         );
+    }
+
+    /// TASK-389: a result or an answer that names another post of the
+    /// thread leaves the owner's question open, so asking it again folds
+    /// onto it. One that names no post still closes it: asked after that,
+    /// it is a new question.
+    #[test]
+    fn a_reask_folds_onto_a_question_whose_siblings_were_settled() {
+        let _serial = crate::test_helpers::serial();
+        let (_home_dir, _, s, _project, _repo) = fixture();
+        let post = |kind: &str, summary: &str, on: &str, resolution: &str, minute: u32| {
+            create_post(
+                &s,
+                PostInput {
+                    kind: kind.into(),
+                    project: "demo".into(),
+                    area: "runner".into(),
+                    thread: "pipeline".into(),
+                    summary: summary.into(),
+                    agent: "alice".into(),
+                    for_owner: kind == "question",
+                    on: on.into(),
+                    resolution: resolution.into(),
+                    date: format!("2026-09-06T08:{minute:02}:00Z"),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let finding = post("finding", "The nightly run skips two crates", "", "", 0);
+        let swift = post("question", "Scan the Swift code too?", "", "", 1);
+        let other = post("question", "Keep the old runner image?", "", "", 2);
+
+        post("result", "Both crates run", &finding.id, "tested", 3);
+        let again = post("question", "Scan the Swift code too?", "", "", 4);
+        assert_eq!(again.id, swift.id, "after a result on a sibling finding");
+        post("answer", "Keep it until spring", &other.id, "", 5);
+        let again = post("question", "Scan the Swift code too?", "", "", 6);
+        assert_eq!(again.id, swift.id, "after an answer to a sibling question");
+
+        post("result", "The pipeline is retired", "", "dropped", 7);
+        let after = post("question", "Scan the Swift code too?", "", "", 8);
+        assert_ne!(after.id, swift.id, "after a result for the whole thread");
     }
 
     #[test]

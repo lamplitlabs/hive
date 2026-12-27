@@ -341,10 +341,12 @@ pub(crate) fn answer(
     closed
 }
 
-/// When the daemon last answered (closed) a question of `ask_kind` on the
-/// brain project, from the store so a restarted daemon keeps the window;
-/// `None` when it never did, or when one of its questions is open now (that
-/// question still asks, so no window holds it back).
+/// When a question of `ask_kind` on the brain project was last answered, from
+/// the store so a restarted daemon keeps the window: by the daemon (the hold
+/// lifted) or by a decision (the owner said yes or no while it stood; on
+/// 2026-12-27 those did not count and the next tick asked again). `None`
+/// when none was, or when one of its questions is open now (that question
+/// still asks, so no window holds it back).
 fn last_answered(s: &hive_store::Store, brain: &Row, ask_kind: &str) -> Option<String> {
     if brain.0.is_empty() {
         return None;
@@ -357,7 +359,9 @@ fn last_answered(s: &hive_store::Store, brain: &Row, ask_kind: &str) -> Option<S
     let row = crate::util::query_one(
         &conn,
         "SELECT MAX(a.date) AS at FROM posts a JOIN posts q ON q.id = a.on_post
-         WHERE a.project = ? AND a.kind = 'answer' AND a.agent LIKE '%daemon%'
+         WHERE a.project = ?
+           AND ((a.kind = 'answer' AND a.agent LIKE '%daemon%')
+             OR (a.kind = 'result' AND a.resolution != ''))
            AND q.project = a.project AND q.kind = 'question' AND q.agent LIKE '%daemon%'
            AND json_valid(q.extra) AND json_extract(q.extra, '$.coalesce_kind') = ?",
         &[&slug, &ask_kind],
@@ -760,6 +764,61 @@ mod tests {
             t1 + pass,
         );
         assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
+    fn a_hold_the_owner_answered_is_not_asked_again_inside_the_quiet_window() {
+        // 2026-12-27: the owner answered while the hold still stood; only
+        // the daemon's own answers counted, so it asked again.
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        let b = brain(&s);
+        // The store stamps the decision TEST_NOW, so the question, asked on
+        // the second tick, must not be dated after it.
+        let now = &crate::util::plus_minutes(crate::test_helpers::TEST_NOW, -1);
+        let pass = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let gov = governor(critical(), 1, 0);
+        let load = [Hold::new(
+            &LOAD,
+            "machine saturated: load 60.0 on 12 CPUs is over the line 24",
+        )];
+        let tend = |holds: &mut IdleHolds, held: &[Hold], minutes: i32| {
+            holds.tend(
+                &s,
+                &b,
+                held,
+                &gov,
+                &waiting(1, 3600),
+                pass,
+                &crate::util::plus_minutes(now, minutes),
+                "daemon",
+                t0 + pass * minutes as u32,
+            )
+        };
+        let mut holds = IdleHolds::default();
+        tend(&mut holds, &load, 0);
+        tend(&mut holds, &load, 1);
+        let q = open(&s, &LOAD);
+        assert_eq!(q.len(), 1);
+        hive_board::decide(&s, &q[0].str("id"), "no", "", hive_store::HUMAN_AGENT).unwrap();
+        // The load dips under the line and is back. A restarted daemon has
+        // only the store to go by.
+        tend(&mut holds, &[], 2);
+        let mut restarted = IdleHolds::default();
+        for minutes in [3, 4, 60, 110] {
+            tend(&mut holds, &load, minutes);
+            tend(&mut restarted, &load, minutes);
+            assert!(
+                open(&s, &LOAD).is_empty(),
+                "asked again after {minutes} min"
+            );
+        }
+        // Still held once the window is over: asked once.
+        tend(&mut holds, &load, 130);
+        tend(&mut restarted, &load, 131);
+        assert_eq!(open(&s, &LOAD).len(), 1);
     }
 
     #[test]

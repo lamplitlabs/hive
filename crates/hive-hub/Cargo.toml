@@ -11,6 +11,8 @@ description = "Hive: the HTTP API and SSE the console uses, with the embedded co
 
 [dependencies]
 base64.workspace = true
+rand.workspace = true
+sha2.workspace = true
 hive-board.workspace = true
 hive-bus.workspace = true
 hive-cli.workspace = true

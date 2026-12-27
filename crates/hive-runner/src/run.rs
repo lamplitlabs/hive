@@ -2591,11 +2591,14 @@ pub(crate) fn run_job(
                     commits,
                     ex.owner_paths_touched(&base).join(", ")
                 );
-            } else if let Some(why) =
-                crate::card_proof::card_unproven(s, &job, &base, &log, &|cmd: &str| {
-                    ex.verify(&cancel, cmd, minutes)
-                })
-            {
+            } else if let Some(unproven) = crate::card_proof::card_unproven(
+                s,
+                &job,
+                &base,
+                &log,
+                &|check: &str| check_in_recipe_env(check, recipe.as_ref(), &pins, &clone),
+                &|cmd: &str| ex.verify(&cancel, cmd, minutes),
+            ) {
                 if stopped_by_runner(&cancel) {
                     // The runner stopped the card's proof (a forced
                     // restart): the check was cut, not red, so the work is
@@ -2606,20 +2609,40 @@ pub(crate) fn run_job(
                         "{LOST_RUN_SUMMARY} (during the check; {commits} commit(s) not judged, nothing landed)"
                     );
                     exit_code = None;
-                    log.add(format!(
-                        "the card's proof was stopped by the runner ({why}); the job returns to the queue"
-                    ));
+                    log.add(
+                        "the card's proof was stopped by the runner; the job returns to the queue",
+                    );
                     check_stopped = Some(base.clone());
                     worker_report = crate::unchecked::report_lines(
                         result_raw.as_deref().unwrap_or_default(),
                         &parsed.summary,
                     );
                 } else {
-                    // A job from a voted card lands only on its card's
-                    // proof: the check red on the default branch, green
-                    // with the change.
                     status = "failed".into();
-                    summary = format!("{commits} commit(s) but {why}; nothing landed");
+                    match unproven {
+                        // A job from a voted card lands only on its card's
+                        // proof: the check red on the default branch, green
+                        // with the change.
+                        crate::card_proof::Unproven::Change(why) => {
+                            summary = format!("{commits} commit(s) but {why}; nothing landed");
+                        }
+                        // The machine lacks what the check runs: its fault,
+                        // as when the project's own check cannot start.
+                        crate::card_proof::Unproven::CommandMissing(tool) => {
+                            let detail = "check exit 127 on the default branch and with the change";
+                            summary = format!(
+                                "{commits} commit(s) but the card's check could not run on {}: `{tool}` is not installed there ({detail}); nothing landed",
+                                ex.name()
+                            );
+                            log.add(&summary);
+                            unfit = Some(crate::executor::ExecutorUnfit {
+                                msg: summary.clone(),
+                                tool,
+                                project: project.str("slug"),
+                                detail: detail.into(),
+                            });
+                        }
+                    }
                 }
             } else {
                 let mut ok = true;
@@ -5241,27 +5264,40 @@ pub(crate) fn wrapped_check(
     pins: &[String],
     clone: &str,
 ) -> String {
-    let mut cmd = recipe
-        .map(crate::recipe::recipe_env_exports)
-        .unwrap_or_default()
-        + &project.str("verify_cmd");
-    if !pins.is_empty() {
-        cmd = crate::recipe::mise_wrap_shell(pins, &cmd, clone);
-    }
-    if check_shares_target_dir(project, recipe, clone) {
-        // The run-end check runs in the clone and the base check in a
-        // worktree beside it; the line is relative to wherever it runs.
-        cmd = crate::exec::freshen_before_check(&cmd, "the tree's");
-    }
+    let cmd = check_in_recipe_env(&project.str("verify_cmd"), recipe, pins, clone);
     crate::verify_lock::wrap(s, &project.str("slug"), &cmd)
 }
 
-/// True when the project's check builds into a Cargo target dir outside the
-/// clone - the recipe's `CARGO_TARGET_DIR` or the one the verify command
-/// names - and so shares it with every other clone and landing of the
-/// project (`exec::check_shares_cargo_target_dir`).
+/// `check` - the project's or a card's - with the tools the worker had: the
+/// recipe's env exports first, all of it under the recipe's tool pins when it
+/// has any.
+fn check_in_recipe_env(
+    check: &str,
+    recipe: Option<&crate::recipe::Recipe>,
+    pins: &[String],
+    clone: &str,
+) -> String {
+    let mut cmd = recipe
+        .map(crate::recipe::recipe_env_exports)
+        .unwrap_or_default()
+        + check;
+    if !pins.is_empty() {
+        cmd = crate::recipe::mise_wrap_shell(pins, &cmd, clone);
+    }
+    if check_shares_target_dir(check, recipe, clone) {
+        // A check runs in the clone and in a worktree of the base; the line
+        // is relative to wherever it runs.
+        cmd = crate::exec::freshen_before_check(&cmd, "the tree's");
+    }
+    cmd
+}
+
+/// True when `check` builds into a Cargo target dir outside the clone - the
+/// recipe's `CARGO_TARGET_DIR` or the one the check names - and so shares it
+/// with every other clone and landing of the project
+/// (`exec::check_shares_cargo_target_dir`).
 fn check_shares_target_dir(
-    project: &Row,
+    check: &str,
     recipe: Option<&crate::recipe::Recipe>,
     clone: &str,
 ) -> bool {
@@ -5269,7 +5305,7 @@ fn check_shares_target_dir(
         recipe
             .and_then(|r| r.env.get("CARGO_TARGET_DIR"))
             .map(String::as_str),
-        &project.str("verify_cmd"),
+        check,
         clone,
     )
 }
@@ -5284,7 +5320,7 @@ fn check_with_freshen(
     whose: &str,
 ) -> String {
     let vc = project.str("verify_cmd");
-    if check_shares_target_dir(project, recipe, clone) {
+    if check_shares_target_dir(&vc, recipe, clone) {
         crate::exec::freshen_before_check(&vc, whose)
     } else {
         vc
@@ -8489,6 +8525,168 @@ mod tests {
         .unwrap();
         let log = std::fs::read_to_string(again.str("log")).unwrap_or_default();
         assert_eq!(again.str("status"), "done", "run: {again:?}\n{log}");
+    }
+
+    /// One run of a card's job that adds NOTE.md, on a project whose recipe
+    /// pins a tool and sets CARD_ENV. The pinned tool, `hive-card-tool`, is on
+    /// no PATH but the one a fake `mise exec` gives; it writes the folder it
+    /// ran in to the returned file. Gives the run, its log and that file's
+    /// lines.
+    fn run_card_job_under_pins(s: &hive_store::Store, check: &str) -> (Row, String, Vec<String>) {
+        s.set_setting("human", hive_store::EVOLVE_REQUIRE_CHECK, "on")
+            .unwrap();
+        let (proj, _) = new_repo(s);
+        join(s, "aurora");
+        let dir = std::path::Path::new(&s.home).join("fake-mise");
+        let ran = dir.join("ran");
+        let script = |path: std::path::PathBuf, body: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        let q = |p: &std::path::Path| crate::util::shell_quote(&p.display().to_string());
+        script(
+            dir.join("tools/hive-card-tool"),
+            format!("#!/bin/sh\npwd -P >> {}\n", q(&ran)),
+        );
+        script(
+            dir.join("bin/mise"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = exec ] || exit 0\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nPATH={}:$PATH exec \"$@\"\n",
+                q(&dir.join("tools"))
+            ),
+        );
+        let path = std::env::var("PATH").unwrap_or_default();
+        let _path = hive_testutil::setenv("PATH", format!("{}:{path}", dir.join("bin").display()));
+        assert!(which::which("hive-card-tool").is_err());
+        crate::env::env_set(
+            s,
+            proj,
+            recipe_with(
+                Some(&["node@22.1.0"]),
+                None,
+                None,
+                Some(&[("CARD_ENV", "from-recipe")]),
+                "",
+            ),
+            crate::util::HUMAN_AGENT.into(),
+            "store".into(),
+            "".into(),
+        )
+        .unwrap();
+        let conn = s.conn().unwrap();
+        conn.execute(
+            "INSERT INTO posts (id, project, area, thread, kind, agent, date, summary, body, created_at) VALUES ('card-note', 'proj', 'a', 'card-note', 'suggestion', 'w', '2026-11-08T00:00:00Z', 's', ?1, '2026-11-08T00:00:00Z')",
+            [format!("Class: product\nFile: NOTE.md\nVariable: v\nSignal: check:{check}\n")],
+        )
+        .unwrap();
+        crate::util::exec1(
+            &conn,
+            "UPDATE projects SET verify_cmd = 'true' WHERE slug = 'proj'",
+            &[],
+        );
+        drop(conn);
+        let (job, _) = crate::jobs::add_job(
+            s,
+            "proj".into(),
+            "improve".into(),
+            "a note".into(),
+            "add a note".into(),
+            1,
+            0,
+            "suggestion:card-note".into(),
+            crate::util::HUMAN_AGENT.into(),
+            false,
+        )
+        .unwrap();
+        let r = run_job(
+            s,
+            lease_aurora(s, &job.str("id")),
+            "aurora",
+            TEST_NOW,
+            RunOpts {
+                worker_cmd: "sh -c \"echo note > NOTE.md && git add NOTE.md && git commit -q -m note && echo 'SUMMARY: done - note added'\"".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let log = std::fs::read_to_string(r.str("log")).unwrap_or_default();
+        let ran = std::fs::read_to_string(ran)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        (r, log, ran)
+    }
+
+    #[test]
+    fn run_job_runs_the_cards_check_under_the_recipes_pins_on_both_trees() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (r, log, ran) = run_card_job_under_pins(
+            &s,
+            r#"hive-card-tool && test "$CARD_ENV" = 'from-recipe' && cat NOTE.md | grep -q "note" && hive-card-tool && echo 'test result: ok. 1 passed; 0 failed'"#,
+        );
+        assert_eq!(r.str("status"), "done", "run: {r:?}\n{log}");
+        assert!(
+            log.contains("on the default branch failed (exit 1), with the change passed"),
+            "{log}"
+        );
+        // Twice in the clone, once in the base worktree, where the missing
+        // note ends the check before its second call.
+        assert_eq!(ran.len(), 3, "{ran:?}\n{log}");
+        assert_eq!(ran[0], ran[1], "{ran:?}");
+        assert_ne!(ran[0], ran[2], "{ran:?}");
+    }
+
+    #[test]
+    fn run_job_calls_a_card_check_without_its_command_on_both_trees_an_environment_fault() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (r, log, _) =
+            run_card_job_under_pins(&s, "test -d . && hive-no-such-tool --run NOTE.md");
+        let summary = r.str("summary");
+        assert_eq!(r.str("status"), "failed", "run: {r:?}\n{log}");
+        assert!(
+            summary.contains(
+                "the card's check could not run on local: `hive-no-such-tool` is not installed there"
+            ),
+            "{summary}\n{log}"
+        );
+        assert!(summary.contains("nothing landed"), "{summary}");
+        assert!(
+            !summary.contains("still fails with the change"),
+            "{summary}"
+        );
+        assert_eq!(
+            crate::failure::classify_failure(summary, "failed".into(), String::new(), false)
+                .class
+                .0,
+            crate::failure::FAILURE_STRUCTURAL
+        );
+        // As when the project's check cannot start: the machine is marked,
+        // and the job waits for one that has the tool.
+        let conn = s.conn().unwrap();
+        let marks = crate::recipe::unfit_marks(&conn);
+        assert_eq!(
+            marks["local"]["proj"].get("tool").map(String::as_str),
+            Some("hive-no-such-tool"),
+            "{marks:?}"
+        );
+        let j = crate::jobs::job_row(&conn, r.str("job_id"));
+        assert_eq!(j.str("status"), "queued", "job: {j:?}\n{log}");
     }
 
     #[test]

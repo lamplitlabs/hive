@@ -2104,13 +2104,7 @@ fn attach_mcp_servers_in(
     }
     let resolver = hive_mcp::resolver(home);
     for server in servers {
-        let connected = hive_mcp::prepare_in(&server, &resolver, ws)
-            .and_then(|wire| hive_mcp::Client::connect_with(&server, wire, MCP_CONNECT_TIMEOUT))
-            .and_then(|mut cl| {
-                let tools = cl.tools()?;
-                Ok((cl, tools))
-            });
-        match connected {
+        match hive_mcp::open(&server, &resolver, ws, MCP_CONNECT_TIMEOUT) {
             Ok((cl, tools)) => {
                 let browser = hive_mcp::browser::describe(&server, ws)
                     .map(|d| format!("; {d}"))
