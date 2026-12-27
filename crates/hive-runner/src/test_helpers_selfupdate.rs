@@ -76,6 +76,24 @@ pub(crate) fn wait_self_update_idle() {
     panic!("the build did not finish");
 }
 
+/// Waits until the build thread has finished and queued its outcome line
+/// for the next pass. The line sits in the shared state until a pass takes
+/// it, so a pass from another thread (a daemon an earlier test left
+/// running) would take it first; this says so instead of the bare
+/// `[]` the next pass would return.
+pub(crate) fn wait_self_update_outcome() {
+    wait_self_update_idle();
+    let queued = !SELF_UPDATE_STATE
+        .read()
+        .expect("self-update state poisoned")
+        .lines
+        .is_empty();
+    assert!(
+        queued,
+        "the build finished but its outcome line is gone: another self-update pass took it (a daemon left running by an earlier test?)"
+    );
+}
+
 pub(crate) fn self_update_fixture() -> (
     crate::test_helpers::TestStore,
     String,

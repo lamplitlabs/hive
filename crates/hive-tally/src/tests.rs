@@ -3313,6 +3313,40 @@ fn signal_unlanded_under_hook_git_env() {
 }
 
 #[test]
+fn waiting_job_keeps_its_suggestion_open_without_planning_a_duplicate() {
+    let _serial = crate::test_helpers::serial();
+    let f = test_fixture::new_fixture(true);
+    let sid = &f.ids["eligible"];
+    f.st.conn().unwrap().execute(
+        "INSERT INTO jobs (id, project, kind, title, source, status, created_at, wait_until) VALUES ('J-wait', 'fixture', 'improve', 'Check CI', ?, 'waiting', ?, '2026-09-10T13:00:00Z')",
+        params![format!("suggestion:{sid}"), FIXTURE_NOW],
+    ).unwrap();
+    let th = Thresholds {
+        now: FIXTURE_NOW.into(),
+        ..Default::default()
+    };
+    let tally = compute(&f.st, "fixture", "", th.clone()).unwrap();
+    let suggestion = tally.suggestions.iter().find(|sg| sg.id == *sid).unwrap();
+    assert_eq!(in_flight_gate(suggestion), "waiting as job J-wait");
+    let text = digest_for(&f.st, "fixture", "", th.clone(), "", "").unwrap();
+    assert!(
+        text.contains("Check CI (requeues at 2026-09-10T13:00:00Z)"),
+        "{text}"
+    );
+
+    f.st.conn()
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET status='queued', wait_until='' WHERE id='J-wait'",
+            [],
+        )
+        .unwrap();
+    let tally = compute(&f.st, "fixture", "", th).unwrap();
+    let suggestion = tally.suggestions.iter().find(|sg| sg.id == *sid).unwrap();
+    assert_eq!(in_flight_gate(suggestion), "queued as job J-wait");
+}
+
+#[test]
 fn plan_gate_outcomes() {
     let _serial = crate::test_helpers::serial();
     reset_landed_cache();

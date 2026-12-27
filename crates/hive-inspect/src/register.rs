@@ -159,7 +159,7 @@ fn jobs_flags(fs: &mut FlagSet) {
     fs.string_var(
         "status",
         "",
-        "only jobs in this status: queued, leased, blocked, done, failed or cancelled",
+        "only jobs in this status: queued, leased, waiting, blocked, done, failed or cancelled",
     );
 }
 

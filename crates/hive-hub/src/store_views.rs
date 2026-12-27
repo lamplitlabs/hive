@@ -405,12 +405,13 @@ impl Handler {
             .collect::<Vec<_>>();
         let counts = self.addition_rows(
             r,
-            "SELECT status,count(*) AS n FROM jobs WHERE status IN ('queued','leased','blocked') GROUP BY status",
+            "SELECT status,count(*) AS n FROM jobs WHERE status IN ('queued','leased','waiting','blocked') GROUP BY status",
             vec![],
         )?;
         let mut jobs = map_from_pairs(vec![
             ("queued", json!(0)),
             ("leased", json!(0)),
+            ("waiting", json!(0)),
             ("blocked", json!(0)),
             ("running", json!(running)),
             ("runs_today", json!(0)),

@@ -55,6 +55,7 @@ pub(crate) static DAEMON_WAKE: &[&str] = &[
     "setting",
     "job.add",
     "job.queued",
+    "job.waiting",
     "job.requeue",
     "job.recover",
     "schedule.run",
@@ -1022,10 +1023,11 @@ pub(crate) fn rented_landed_nothing(
     project: &str,
 ) -> Option<String> {
     // The project's finished work runs (improve, task) on rented machines.
+    // A timed wait ends a run but leaves the job open with nothing to land yet.
     // The owner's reviews, a lead's sitting or an answer commit nothing to
     // land, so they neither hold renting back nor free it.
     let from = format!(
-        "FROM runs r JOIN compute_requests c ON c.executor = r.executor JOIN jobs j ON j.id = r.job_id WHERE c.executor != '' AND r.project = ?1 AND r.status != 'running' AND j.kind IN ({})",
+        "FROM runs r JOIN compute_requests c ON c.executor = r.executor JOIN jobs j ON j.id = r.job_id WHERE c.executor != '' AND r.project = ?1 AND r.status NOT IN ('running', 'waiting') AND j.kind IN ({})",
         crate::jobs::work_kinds_sql()
     );
     // One that landed is enough: it ended `done` with commits (handed to
@@ -1553,7 +1555,7 @@ pub(crate) fn hold_lifted(
     flag_max_jobs: i32,
 ) -> bool {
     let limits = crate::daemon_load::limits(s, machine, flag_max_jobs);
-    crate::daemon_load::hold_reason(&limits, &crate::daemon_load::pressure()).is_none()
+    crate::daemon_load::background_hold(s, &limits).is_none()
 }
 
 /// What an idle sleep watches between its polls.
@@ -1565,6 +1567,14 @@ pub(crate) struct IdleWatch<'a> {
     pub(crate) compute_wake: &'a crossbeam_channel::Receiver<()>,
     /// Time between polls: `DISPATCH_TICK_SECONDS` in the daemon.
     pub(crate) poll: Duration,
+}
+
+/// A timed wait has no worker to signal completion. Check the persisted clock
+/// before sleeping, including after a restart with an otherwise empty queue.
+fn next_job_wake_in(s: &hive_store::Store) -> Option<Duration> {
+    let due = hive_board::next_job_wake(s).ok()??;
+    let remaining = crate::util::parse_iso(&due).ok()? - crate::util::parse_iso(&s.now()).ok()?;
+    Some(remaining.to_std().unwrap_or_default())
 }
 
 /// Waits `d` while nothing runs, waking early when the queue changes, the
@@ -1586,7 +1596,11 @@ pub(crate) fn idle_wait(
         if now_i >= deadline {
             return true;
         }
-        let wait = std::cmp::min(w.poll, deadline.saturating_duration_since(now_i));
+        let poll = w.poll.min(deadline.saturating_duration_since(now_i));
+        let wait = next_job_wake_in(w.s).map_or(poll, |due| poll.min(due));
+        if wait.is_zero() {
+            return true;
+        }
         let timer = crossbeam_channel::after(wait);
         crossbeam_channel::select! {
             recv(w.done) -> _ => return false,
@@ -1715,7 +1729,7 @@ const NO_LEASE_PROBE: &str = "(no job: idle reason probe)";
 /// Whether a worker's lease could take a job this tick: one of an active
 /// project that is not a lead sitting (the leads lease their own), queued
 /// or with a lapsed lease the lease puts back first - and, while the daily
-/// cap is full, one of the owner's own (`OWNER_DRIVEN_SQL`). `taken` and
+/// cap is full or this slot is reserved, one of the owner's own (`OWNER_DRIVEN_SQL`). `taken` and
 /// `dry_run` count the cap as `take_job_first` does. When the store cannot
 /// say, the lease is tried.
 fn worker_lease_possible(
@@ -1723,16 +1737,19 @@ fn worker_lease_possible(
     now: &str,
     taken: &[String],
     dry_run: bool,
+    owner_only: bool,
 ) -> bool {
     let Ok(c) = s.conn() else {
         return true;
     };
     let mut sql = "SELECT COUNT(*) AS n FROM jobs j JOIN projects p ON p.slug = j.project WHERE p.status = 'active' AND j.kind != ? AND (j.status = 'queued' OR (j.status = 'leased' AND j.lease_until != '' AND j.lease_until < ?))".to_string();
-    if !dry_run {
-        let cap = crate::run::daily_cap(s);
-        if cap > 0 && crate::run::jobs_today_with(s, now, taken) >= cap {
-            sql.push_str(&format!(" AND {}", crate::jobs::OWNER_DRIVEN_SQL));
-        }
+    let cap = if dry_run || owner_only {
+        0
+    } else {
+        crate::run::daily_cap(s)
+    };
+    if owner_only || (cap > 0 && crate::run::jobs_today_with(s, now, taken) >= cap) {
+        sql.push_str(&format!(" AND {}", crate::jobs::OWNER_DRIVEN_SQL));
     }
     let lead = crate::lead::LEAD_KIND.to_string();
     let now = now.to_string();
@@ -2250,6 +2267,14 @@ fn daemon_with_cadence(
             report(&o, &mut inflight, &mut completed, &mut all_errors, d);
         }
         let finished_this_tick = inflight_before_reap.saturating_sub(inflight.len());
+        // Before planning and the fast 'no work' check, not just in lease_job:
+        // a waiting job may be the fleet's only work.
+        if let Err(e) = hive_board::wake_waiting_jobs(s) {
+            say(
+                &o,
+                format!("could not return waiting jobs to the queue: {e}"),
+            );
+        }
         // A console restart asked with runs in flight drains: once they have
         // all ended, go. (The drain-budget stop is below, with the rest.)
         if restart.console_draining() && inflight.is_empty() {
@@ -2443,6 +2468,7 @@ fn daemon_with_cadence(
         // Local slots the load governor closed this tick (machine saturated):
         // like disk_trimmed, not offered to the queue.
         let mut load_held = 0usize;
+        let mut dictating = false;
         // Whether the one slot left open is the owner's express slot: the
         // fleet's queued work could not have had it.
         let mut express_slot = false;
@@ -2820,7 +2846,7 @@ fn daemon_with_cadence(
                         }
                         let busy = crate::util::must_one(
                             c,
-                            "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased') LIMIT 1",
+                            "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting') LIMIT 1",
                             &[slug],
                         );
                         if !busy.0.is_empty() && !paused {
@@ -3232,6 +3258,14 @@ fn daemon_with_cadence(
                         // The owner's reservation under the cap: the first
                         // local slot offered takes owner-driven work alone.
                         owner_reserved = reservation.is_some();
+                        // Restrict the remaining local slots, not the capacity:
+                        // retain the owner's normal room and every existing cap.
+                        // This brief pause isn't a reason to rent more machines.
+                        if verdict.room > 0 {
+                            load_hold =
+                                crate::daemon_load::dictation_hold(s.home.as_ref(), &pressure);
+                            dictating = load_hold.is_some();
+                        }
                     }
                 }
                 match &load_hold {
@@ -3292,7 +3326,7 @@ fn daemon_with_cadence(
                     for i in order {
                         let slot = &slots[i];
                         let owner_only = slot == crate::executor::LOCAL_EXECUTOR
-                            && (express_slot || owner_slot_pending);
+                            && (express_slot || owner_slot_pending || dictating);
                         let fits = if owner_only {
                             &owner_lane
                         } else {
@@ -3370,7 +3404,7 @@ fn daemon_with_cadence(
                             // for a job no row carries, so the idle line
                             // keeps its reason.
                             if o.agent.is_empty()
-                                && !worker_lease_possible(s, &now, &taken, o.dry_run)
+                                && !worker_lease_possible(s, &now, &taken, o.dry_run, owner_only)
                             {
                                 match crate::run::take_job_first(
                                     s,
@@ -4003,7 +4037,8 @@ fn daemon_with_cadence(
             leave = ("done", "loop limit reached");
             break;
         }
-        let tick = crossbeam_channel::after(Duration::from_secs(DISPATCH_TICK_SECONDS as u64));
+        let poll = Duration::from_secs(DISPATCH_TICK_SECONDS as u64);
+        let tick = crossbeam_channel::after(next_job_wake_in(s).map_or(poll, |due| poll.min(due)));
         let done = cancel.done();
         if !inflight.is_empty() {
             if o.max_loops > 0 && inflight.len() == 1 {
@@ -4069,7 +4104,7 @@ fn daemon_with_cadence(
             if !full_pass && let Some(end) = pass_finished {
                 wait = wait.min(spacing.saturating_sub(end.elapsed()));
             }
-            let held = load_held > 0 && active_queued_count(s) > 0;
+            let held = (load_held > 0 || dictating) && active_queued_count(s) > 0;
             if !sleep_idle_wait(&mut wake_events, wait, held) {
                 leave = ("interrupted", "stopping on signal");
                 break;
@@ -5700,9 +5735,13 @@ mod tests {
         );
         ran_there("run-review", "j-review", "done", 0);
         assert_eq!(rented_landed_nothing(&*s.conn().unwrap(), "proj"), None);
+        // A timed handoff alone cannot block the next rental. After the
+        // same job resumes, count only its actual outcome.
+        queued_job(&s, "j-a", "proj", "task", "owner");
+        ran_there("run-wait", "j-a", "waiting", 0);
+        assert_eq!(rented_landed_nothing(&*s.conn().unwrap(), "proj"), None);
         // It ran two work jobs of proj: one failed, one finished with a
         // commit for the landing.
-        queued_job(&s, "j-a", "proj", "task", "owner");
         exec1(
             &s,
             "UPDATE jobs SET status = 'failed' WHERE id = 'j-a'",
@@ -5720,7 +5759,7 @@ mod tests {
         };
         assert!(
             why.starts_with("no rented machine has landed work for proj yet (2 run(s) on "),
-            "the review is not counted: {why}"
+            "neither the review nor the timed wait is counted: {why}"
         );
         assert!(
             why.ends_with("the way out is a machine asked for by hand (`hive compute request --project proj`) whose work lands"),
@@ -6478,6 +6517,34 @@ mod tests {
     }
 
     #[test]
+    fn idle_daemon_notices_a_due_timer_without_a_queue_change_or_bus() {
+        let _serial = crate::test_helpers::serial();
+        let s = store_with_projects(&["proj"]);
+        let machine = crate::daemon_load::Machine::detect();
+        let watch = IdleWatch {
+            s: &s,
+            machine: &machine,
+            flag_max_jobs: 0,
+            done: crossbeam_channel::never(),
+            compute_wake: &crossbeam_channel::never(),
+            poll: Duration::from_secs(1),
+        };
+        assert_eq!(next_job_wake_in(&s), None);
+        s.conn().unwrap().execute("INSERT INTO jobs (id, project, kind, title, created_at, status, wait_until) VALUES ('timer', 'proj', 'task', 'deferred', ?, 'waiting', ?)", [s.now(), crate::util::plus_minutes(&s.now(), 1.0)]).unwrap();
+        assert_eq!(next_job_wake_in(&s), Some(Duration::from_secs(60)));
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE jobs SET wait_until = ? WHERE id = 'timer'",
+                [s.now()],
+            )
+            .unwrap();
+        let began = std::time::Instant::now();
+        assert!(idle_wait(&watch, &mut None, Duration::from_secs(5), false));
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn an_idle_sleep_under_a_hold_wakes_when_the_load_drops() {
         let _serial = crate::test_helpers::serial();
         let s = store_with_projects(&["proj"]);
@@ -7009,6 +7076,40 @@ mod tests {
             let text = live.wait_for(&|t| t.contains(&format!("leased {second}")), "second lease");
             assert_eq!(text.matches(&format!("leased {first}")).count(), 1);
             assert_eq!(text.matches(&format!("leased {second}")).count(), 1);
+        }));
+        live.finish(result);
+    }
+
+    #[test]
+    fn dictation_under_pressure_keeps_the_owner_lane_and_releases_the_fleet_on_recovery() {
+        let _serial = crate::test_helpers::serial();
+        let _login = crate::login_gate::swap_login_gate(Box::new(|_| String::new()));
+        let _tight = crate::daemon_load::pin_pressure(crate::daemon_load::Pressure {
+            free_mem_mb: Some(2048),
+            ..crate::daemon_load::CALM
+        });
+        // Start the signal before the first dispatch tick can inspect it.
+        let mut mic = None;
+        let live = LiveGovernor::start_with_cadence(
+            |s| mic = hive_store::voice_activity::begin(s.home.as_ref()),
+            Duration::from_millis(100),
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(mic.is_some());
+            let fleet = live.add("Fleet", "test");
+            let owner = live.add("Owner", "task:TASK-001");
+            let text = live.wait_for(
+                &|t| t.contains(&format!("leased {owner}")) && t.contains("during dictation"),
+                "the owner's job during dictation",
+            );
+            assert!(!text.contains(&format!("leased {fleet}")), "{text}");
+            // There's a free slot; easing memory pressure alone is enough to
+            // resume. The owner's worker and recognition are both still live.
+            let _calm = crate::daemon_load::pin_pressure(crate::daemon_load::CALM);
+            live.wait_for(
+                &|t| t.contains(&format!("leased {fleet}")),
+                "the fleet's job after memory recovered",
+            );
         }));
         live.finish(result);
     }
@@ -10726,7 +10827,35 @@ mod tests {
             "INSERT INTO jobs (id, project, kind, title, status, source, created_at) VALUES ('daily-reflect', 'proj', 'reflect', 'Already reflected', 'done', ?, ?), ('held-ballot', 'proj', 'ballot', 'Already voted', 'done', ?, ?)",
             &[&reflect, &TEST_NOW, &ballot, &TEST_NOW],
         );
+        // The sweep asks each agent program on this machine for its version
+        // (up to 8s each) when its note is missing or an hour old. A note
+        // measured just now naming the same programs skips that probe, so
+        // the first pass does not take longer on a machine with more
+        // programs installed.
+        let user_home = crate::util::home_dir();
+        if !user_home.is_empty() {
+            let found = crate::runners::detect(std::path::Path::new(&user_home));
+            crate::runners::RunnersNote {
+                measured_at: crate::runners::iso(crate::run::wall_clock()),
+                runners: found
+                    .iter()
+                    .map(|d| crate::runners::RunnerNote {
+                        id: d.runner.id.to_string(),
+                        binary: d.binary.display().to_string(),
+                        dir: d.dir.display().to_string(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+            .save(&s)
+            .unwrap();
+        }
         let cancel = hive_bus::CancellationToken::new();
+        // A failed assert below stops the daemon too: left running, its
+        // passes go on calling the self-update pass, which takes the lines
+        // a later self-update test waits for ("retry outcome: []").
+        let _stop = CancelOnDrop(cancel.clone());
         let out = OutBuf::new();
         let (done_tx, done_rx) = crossbeam_channel::bounded(1);
         {
@@ -10747,10 +10876,9 @@ mod tests {
         }
         // The first pass writes the sweep note on its way to the finish; a
         // moment later it has ended and the daemon is back in its idle wait.
-        // The sweep walks the machine's runner session dirs and asks each
-        // runner for its version (up to 8s), so the note gets the same 30s
-        // as the other tests that wait on it, not 10s.
-        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(30));
+        // The wait is for that note, however loaded the machine is: the
+        // deadline only bounds a daemon that never gets there.
+        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(180));
         loop {
             let (_, exists) = s.meta("hygiene").unwrap();
             if exists {
@@ -10766,7 +10894,7 @@ mod tests {
         // full-workspace test load the first pass can outlast any sleep, and
         // posts created mid-pass are retired by it without the second pass
         // this test is about.
-        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(20));
+        let deadline = std::time::Instant::now() + test_wait(Duration::from_secs(120));
         while !out.string().contains("idle: ") {
             assert!(
                 std::time::Instant::now() <= deadline,

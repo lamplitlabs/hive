@@ -16,7 +16,7 @@ pub(crate) fn open_card_job(
     let id: Option<String> = conn
         .query_row(
             r#"SELECT id FROM jobs WHERE project = ? AND kind = 'reflect' AND source LIKE 'suggestion:%'
-		AND title LIKE ? AND status IN ('queued', 'leased', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1"#,
+		AND title LIKE ? AND status IN ('queued', 'waiting', 'leased', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1"#,
             params![project, format!("{CARD_JOB_TITLE}%")],
             |r| r.get(0),
         )

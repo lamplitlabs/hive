@@ -175,14 +175,15 @@ fn all_projects_section(s: &Store, cx: &mut Context) -> Result<()> {
     ));
     for p in &projects {
         let conn = s.conn()?;
-        let (queued, running, blocked): (i64, i64, i64) = conn.query_row(
-            "SELECT SUM(status='queued'), SUM(status='leased'), SUM(status='blocked') FROM jobs WHERE project = ?",
+        let (queued, running, waiting, blocked): (i64, i64, i64, i64) = conn.query_row(
+            "SELECT SUM(status='queued'), SUM(status='leased'), SUM(status='waiting'), SUM(status='blocked') FROM jobs WHERE project = ?",
             [&p.slug],
             |r| {
                 Ok((
                     r.get::<_, Option<i64>>(0)?.unwrap_or(0),
                     r.get::<_, Option<i64>>(1)?.unwrap_or(0),
                     r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    r.get::<_, Option<i64>>(3)?.unwrap_or(0),
                 ))
             },
         )?;
@@ -193,7 +194,7 @@ fn all_projects_section(s: &Store, cx: &mut Context) -> Result<()> {
         )?;
         let _ = writeln!(
             cx.text,
-            "- {} ({}): status {}{}; jobs queued {queued}, running {running}, blocked {blocked}; open tasks {open_tasks}",
+            "- {} ({}): status {}{}; jobs queued {queued}, running {running}, waiting {waiting}, blocked {blocked}; open tasks {open_tasks}",
             p.slug,
             p.name,
             p.status,
@@ -381,17 +382,22 @@ fn jobs_section(s: &Store, project: Option<&str>, cx: &mut Context) -> Result<()
     cx.headlines.push(format!("Jobs by status: {by_status}."));
     for (status, label, limit) in [
         ("leased", "Running now", 6),
+        (
+            "waiting",
+            "Waiting for automatic requeue (no worker slot held)",
+            6,
+        ),
         ("blocked", "Blocked", 6),
         ("queued", "Queued, highest priority first", 6),
         ("failed", "Failed most recently", 5),
     ] {
-        let order = if status == "queued" {
-            "priority DESC, created_at"
-        } else {
-            "COALESCE(NULLIF(finished_at,''), created_at) DESC"
+        let order = match status {
+            "queued" => "priority DESC, created_at",
+            "waiting" => "wait_until, created_at",
+            _ => "COALESCE(NULLIF(finished_at,''), created_at) DESC",
         };
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, project, kind, title, status, created_at, finished_at, lease_agent, substr(result,1,300) FROM jobs WHERE status = ?{filter} ORDER BY {order} LIMIT {limit}"
+            "SELECT id, project, kind, title, wait_until, created_at, finished_at, lease_agent, substr(result,1,300) FROM jobs WHERE status = ?{filter} ORDER BY {order} LIMIT {limit}"
         ))?;
         let mut params: Vec<String> = vec![status.to_string()];
         params.extend(args.iter().cloned());
@@ -424,18 +430,20 @@ fn jobs_section(s: &Store, project: Option<&str>, cx: &mut Context) -> Result<()
             continue;
         }
         let _ = writeln!(cx.text, "{label}:");
-        for (id, proj, kind, title, st, created, finished, agent, result) in rows {
+        for (id, proj, kind, title, wait_until, created, finished, agent, result) in rows {
             let when = if finished.is_empty() {
                 &created
             } else {
                 &finished
             };
-            let who = if agent.is_empty() {
+            let who = if agent.is_empty() || status == "waiting" {
                 String::new()
             } else {
                 format!(", {agent}")
             };
-            let tail = if st == "failed" || st == "blocked" {
+            let tail = if status == "waiting" {
+                format!(" (requeues at {wait_until})")
+            } else if status == "failed" || status == "blocked" {
                 let r = first_line(&result);
                 if r.is_empty() {
                     String::new()
@@ -454,7 +462,7 @@ fn jobs_section(s: &Store, project: Option<&str>, cx: &mut Context) -> Result<()
             cx.items.push(Item {
                 id,
                 source: "job".into(),
-                kind: st,
+                kind: status.into(),
                 summary: title,
                 date: when.clone(),
                 project: proj,

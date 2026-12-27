@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::sync::RwLock;
 
-pub(crate) const JOB_COLS: &str = "id, project, kind, tier, title, brief, source, priority, status, created_at, created_by, lease_agent, lease_until, generation, attempts, finished_at, result, branch, agent, needs";
+pub(crate) const JOB_COLS: &str = "id, project, kind, tier, title, brief, source, priority, status, created_at, created_by, lease_agent, lease_until, generation, attempts, finished_at, result, branch, agent, needs, wait_until";
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Job {
@@ -23,6 +23,7 @@ pub struct Job {
     pub created_by: String,
     pub lease_agent: String,
     pub lease_until: String,
+    pub wait_until: String,
     pub generation: i64,
     pub attempts: i64,
     pub finished_at: String,
@@ -58,6 +59,7 @@ pub(crate) fn scan_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         branch: row.get(17)?,
         agent: row.get(18)?,
         needs: row.get(19)?,
+        wait_until: row.get(20)?,
     })
 }
 
@@ -269,7 +271,7 @@ pub(crate) fn add_job_conn(
     check_task_source_of_project(conn, &input.project, &input.source)?;
     if !input.no_dedupe && !input.source.is_empty() {
         let id: Option<String> = conn
-            .query_row("SELECT id FROM jobs WHERE source = ? AND status IN ('queued', 'leased', 'blocked')", [&input.source], |r| r.get(0))
+            .query_row("SELECT id FROM jobs WHERE source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked')", [&input.source], |r| r.get(0))
             .optional()?;
         if let Some(id) = id {
             return Ok((job_by_id_conn(conn, &id)?.expect("dedupe job"), false));
@@ -557,6 +559,106 @@ pub fn set_project_needs(
     Ok(canonical)
 }
 
+/// Give up a slot without spending a failure attempt. The run still owns
+/// its generation until it exits, so even a very short wait cannot race it.
+pub fn wait_job(
+    s: &hive_store::Store,
+    job_id: &str,
+    agent: &str,
+    until: &str,
+    result: &str,
+    generation: Option<i64>,
+) -> Result<Job> {
+    let due = chrono::DateTime::parse_from_rfc3339(until)
+        .map_err(|_| {
+            refuse(
+                2,
+                "Give a future time with a time zone, such as 2027-01-01T10:00:00Z",
+            )
+        })?
+        .with_timezone(&chrono::Utc);
+    // The store clock has second precision. Never round an explicit time down.
+    let until = chrono::DateTime::from_timestamp(
+        due.timestamp() + i64::from(due.timestamp_subsec_nanos() > 0),
+        0,
+    )
+    .ok_or_else(|| refuse(2, "Wait time out of range"))?
+    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let tx = s.begin()?;
+    if until.len() != 20 || until <= s.now() {
+        return Err(refuse(2, "A job can only wait until a future time"));
+    }
+    let job = job_by_id_conn(&tx, job_id)?.ok_or_else(|| refuse(2, format!("No job {job_id}")))?;
+    if !matches!(job.status.as_str(), "queued" | "leased" | "waiting") {
+        return Err(refuse(
+            2,
+            format!("Job {job_id} is {}; only open work can wait", job.status),
+        ));
+    }
+    if generation.is_some_and(|g| g != job.generation || job.status != "leased") {
+        return Err(refuse(2, format!("Stale lease for job {job_id}")));
+    }
+    if agent != hive_store::HUMAN_AGENT && (agent.is_empty() || agent != job.lease_agent) {
+        return Err(refuse(
+            2,
+            format!("Only the owner or the agent holding job {job_id} can make it wait"),
+        ));
+    }
+    refuse_closed_task_job(&tx, &job, "put on a timer")?;
+    tx.execute("UPDATE jobs SET status = 'waiting', wait_until = ?, result = ?, finished_at = '', lease_until = '',
+        attempts = CASE WHEN status = 'leased' THEN max(attempts - 1, 0) ELSE attempts END WHERE id = ?",
+        params![until, result, job_id])?;
+    event_conn(
+        &tx,
+        s,
+        agent,
+        "job.waiting",
+        job_id,
+        json!({"until": until, "generation": job.generation}),
+    )?;
+    let job = job_by_id_conn(&tx, job_id)?.expect("waiting job");
+    tx.commit()?;
+    Ok(job)
+}
+
+const WAKEABLE: &str = "status = 'waiting' AND wait_until != '' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running')";
+
+/// Also used to bound daemon sleeps when no other work is arriving.
+pub fn next_job_wake(s: &hive_store::Store) -> Result<Option<String>> {
+    Ok(s.conn()?.query_row(
+        &format!("SELECT min(wait_until) FROM jobs WHERE {WAKEABLE}"),
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn wake_waiting_jobs(s: &hive_store::Store) -> Result<usize> {
+    let now = s.now();
+    if next_job_wake(s)?.is_none_or(|due| due > now) {
+        return Ok(0);
+    }
+    // Repeat the predicate under the write lock. A second daemon, a new
+    // deadline or a cancellation can have won between these two reads.
+    let tx = s.begin()?;
+    let mut stmt = tx.prepare(&format!("UPDATE jobs SET status = 'queued', wait_until = '', lease_agent = '' WHERE {WAKEABLE} AND wait_until <= ? RETURNING id"))?;
+    let ids = stmt
+        .query_map([&now], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for id in &ids {
+        event_conn(
+            &tx,
+            s,
+            "daemon",
+            "job.queued",
+            id,
+            json!({"reason":"wait elapsed"}),
+        )?;
+    }
+    tx.commit()?;
+    Ok(ids.len())
+}
+
 pub fn finish_job(
     s: &hive_store::Store,
     job_id: &str,
@@ -626,10 +728,10 @@ pub(crate) fn finish_job_conn(
         s.now()
     };
     if replace_branch {
-        conn.execute("UPDATE jobs SET status = ?, result = ?, branch = ?, finished_at = ?, lease_agent = CASE WHEN ? = 'queued' THEN '' ELSE lease_agent END, lease_until = '' WHERE id = ?",
+        conn.execute("UPDATE jobs SET status = ?, result = ?, branch = ?, finished_at = ?, lease_agent = CASE WHEN ? = 'queued' THEN '' ELSE lease_agent END, lease_until = '', wait_until = '' WHERE id = ?",
             params![status, result, branch, finished, status, job_id])?;
     } else {
-        conn.execute("UPDATE jobs SET status = ?, result = ?, branch = COALESCE(NULLIF(?, ''), branch), finished_at = ?, lease_agent = CASE WHEN ? = 'queued' THEN '' ELSE lease_agent END, lease_until = '' WHERE id = ?",
+        conn.execute("UPDATE jobs SET status = ?, result = ?, branch = COALESCE(NULLIF(?, ''), branch), finished_at = ?, lease_agent = CASE WHEN ? = 'queued' THEN '' ELSE lease_agent END, lease_until = '', wait_until = '' WHERE id = ?",
             params![status, result, branch, finished, status, job_id])?;
     }
     event_conn(
@@ -685,7 +787,8 @@ pub fn finish_run_job(s: &hive_store::Store, input: RunJobResult) -> Result<Job>
     // in the queue, whatever stopped the run (TASK-152 review). Only the
     // cancelled state is final here: a worker's own `done` before a stop is
     // work the next run checks, and the queue is where it waits.
-    if (input.status == "done" && (prev == "cancelled" || prev == "failed"))
+    if prev == "waiting"
+        || (input.status == "done" && (prev == "cancelled" || prev == "failed"))
         || (input.status == "queued" && prev == "cancelled")
     {
         return Err(refuse(
@@ -814,7 +917,7 @@ fn retry_job_conn(
         .ok_or_else(|| refuse(2, format!("No job {}", py_repr(&input.job_id))))?;
     match job.status.as_str() {
         "failed" | "cancelled" => {}
-        "queued" | "leased" => {
+        "queued" | "leased" | "waiting" => {
             return Err(refuse(
                 2,
                 format!("Job {} is {}; it is already running", job.id, job.status),
@@ -856,7 +959,10 @@ fn retry_job_conn(
     let carrier = recovery_carrier(conn, &job, &root)?;
     if !carrier.is_empty() {
         let current = job_by_id_conn(conn, &carrier)?.expect("recovery carrier job");
-        if current.status != "queued" && current.status != "leased" && current.status != "blocked" {
+        if !matches!(
+            current.status.as_str(),
+            "queued" | "leased" | "waiting" | "blocked"
+        ) {
             return Err(refuse(
                 2,
                 format!(
@@ -992,10 +1098,10 @@ pub fn recovery_carrier(conn: &Connection, job: &Job, root: &str) -> Result<Stri
 	)
 	SELECT j.id FROM jobs j WHERE j.id != ? AND j.project = ? AND (
 		(j.id IN (SELECT id FROM chain) AND (
-			j.status IN ('queued', 'leased', 'blocked', 'done', 'cancelled')
+			j.status IN ('queued', 'leased', 'waiting', 'blocked', 'done', 'cancelled')
 			OR EXISTS (SELECT 1 FROM runs r WHERE r.job_id = j.id AND r.status = 'running')))
 		OR (? != '' AND j.source = ? AND (
-			j.status IN ('queued', 'leased', 'blocked')
+			j.status IN ('queued', 'leased', 'waiting', 'blocked')
 			OR EXISTS (SELECT 1 FROM runs r WHERE r.job_id = j.id AND r.status = 'running')
 			OR (j.status IN ('done', 'cancelled') AND (j.created_at >= ? OR j.finished_at >= ?)))))
 		AND (j.status != 'cancelled' OR NOT EXISTS (
@@ -1937,7 +2043,7 @@ pub fn agent_gate(s: &hive_store::Store, marker: &str, actor: &str, now: &str) -
 
 pub fn onboarding_job(s: &hive_store::Store, slug: &str) -> Result<Option<Job>> {
     let conn = s.conn()?;
-    let id: Option<String> = conn.query_row("SELECT id FROM jobs WHERE source = ? AND status IN ('queued', 'leased', 'blocked', 'done') ORDER BY created_at DESC, id DESC LIMIT 1", [format!("onboard:{slug}")], |r| r.get(0)).optional()?;
+    let id: Option<String> = conn.query_row("SELECT id FROM jobs WHERE source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked', 'done') ORDER BY created_at DESC, id DESC LIMIT 1", [format!("onboard:{slug}")], |r| r.get(0)).optional()?;
     id.map_or(Ok(None), |id| job_by_id_conn(&conn, &id))
 }
 
@@ -4270,6 +4376,50 @@ mod tests {
                 [id],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn wait_survives_reopening_and_wakes_once_without_reviving_cancelled_work() {
+        let (dir, s, _) = fixture();
+        let id = queue_job(&s, "deferred", "").id;
+        let other = queue_job(&s, "cancel me", "").id;
+        let until = "2026-09-06T11:01:00+01:00";
+        for bad in ["", "abc", TEST_NOW, "2026-09-05T12:00:00Z"] {
+            assert!(wait_job(&s, &id, "human", bad, "", None).is_err());
+        }
+        let job = wait_job(&s, &id, "human", until, "check CI again", None).unwrap();
+        assert_eq!(job.wait_until, "2026-09-06T10:01:00Z");
+        assert_eq!(job.status, "waiting");
+        assert!(job.finished_at.is_empty());
+        assert_eq!(queue_job(&s, "deferred", "").id, id);
+        wait_job(&s, &other, "human", until, "", None).unwrap();
+        finish_job(&s, &other, "human", "cancelled", "", "", None).unwrap();
+        drop(s);
+        let reopen = |now: &str| {
+            hive_store::Store::open(hive_store::Options {
+                home: dir.path().display().to_string(),
+                now: now.into(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let early = reopen("2026-09-06T10:00:20Z");
+        assert_eq!(wake_waiting_jobs(&early).unwrap(), 0);
+        assert_eq!(
+            next_job_wake(&early).unwrap().as_deref(),
+            Some(job.wait_until.as_str())
+        );
+        let due = reopen(&job.wait_until);
+        assert_eq!(wake_waiting_jobs(&due).unwrap(), 1);
+        assert_eq!(wake_waiting_jobs(&due).unwrap(), 0);
+        assert_eq!(next_job_wake(&due).unwrap(), None);
+        let resumed = job_by_id(&due, &id).unwrap().unwrap();
+        assert_eq!(resumed.status, "queued");
+        assert_eq!(resumed.result, "check CI again");
+        assert!(resumed.wait_until.is_empty());
+        let cancelled = job_by_id(&due, &other).unwrap().unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(cancelled.wait_until.is_empty());
     }
 
     #[test]

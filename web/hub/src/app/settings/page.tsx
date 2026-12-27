@@ -313,6 +313,11 @@ function withExtraDefaults(rows: Setting[]): Setting[] {
 const ON_OFF = { on: "On", off: "Off" };
 const SETTING_LABELS: Record<string, { on?: string; off?: string; choices?: Record<string, string> }> = {
   stop: { on: "Paused: nothing new starts", off: "Running" },
+  "voice.model": { choices: {
+    "nemotron-3.5-asr-streaming-0.6b-int8": "Compact multilingual",
+    "nemotron-3.5-asr-streaming-0.6b": "Full multilingual",
+    "nemotron-speech-streaming-en-0.6b": "English only",
+  } },
   "owner.presence": { choices: { present: "I'm here", away: "I'm away: Hive adds tools and skills on its own" } },
   landing: { choices: { agents: "Agents merge it themselves", human: "I merge it myself" } },
   "landing.push": { choices: { off: "Don't push, I push myself", main: "Push the main branch", pr: "Open a pull request" } },

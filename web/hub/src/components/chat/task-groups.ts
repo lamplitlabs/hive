@@ -240,6 +240,7 @@ export function stepWords(jobStatus: string, running: boolean, branch?: string, 
     if (m) return { word: m.word, tone: m.tone };
   }
   switch (jobStatus) {
+    case "waiting":
     case "queued":
       return { word: "Waiting", tone: "neutral" };
     case "blocked":

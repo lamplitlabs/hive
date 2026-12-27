@@ -336,7 +336,7 @@ pub(crate) fn card_job_counts(
     while let Some(row) = rows.next()? {
         let status: String = row.get(0)?;
         let result: String = row.get(1)?;
-        if status == "queued" || status == "leased" || status == "blocked" {
+        if matches!(status.as_str(), "queued" | "waiting" | "leased" | "blocked") {
             c.queued += 1;
         } else if status == "done" && result.trim().to_ascii_lowercase().starts_with("no card") {
             c.no_card += 1;
@@ -834,9 +834,11 @@ fn capacity_notice(extra: &str, summary: &str, area: &str, thread: &str) -> bool
 }
 
 /// Mirror the Hub's collect_owner_questions: a direct reply can have the
-/// same timestamp, only questions take later thread answers, and old gate
-/// resolutions must not hide a new pause. Ordinary agent answers cannot
-/// lift the flat-fixture pause. The inbox is independent of the date range.
+/// same timestamp, only questions take later thread answers, a post that
+/// names a sibling settles only that sibling (the loop's own gate questions
+/// aside), and old gate resolutions must not hide a new pause. Ordinary
+/// agent answers cannot lift the flat-fixture pause. The inbox is
+/// independent of the date range.
 pub(crate) fn owner_inbox(s: &hive_store::Store, project: &str) -> Result<OwnerInbox> {
     let mut o = OwnerInbox::default();
     let major_auto = s.setting("dependencies.major_updates", "ask") == "auto";
@@ -854,14 +856,15 @@ pub(crate) fn owner_inbox(s: &hive_store::Store, project: &str) -> Result<OwnerI
             AND a.area = q.area AND a.thread = q.thread AND a.kind = 'answer'
             AND q.kind = 'question' AND (a.date, a.id) > (q.date, q.id)
             AND (a.date > q.date OR a.on_post = q.id)
+            AND (q.summary IN (?2, ?3) OR a.on_post IN ('', q.id))
             AND (q.summary != ?3 OR a.agent = 'human' OR a.agent LIKE 'human:%'
                 OR a.summary LIKE 'Evolution healed:%' OR a.summary LIKE 'Evolution resumed:%'
                 OR a.summary LIKE 'Reviewed by the loop:%'))
         AND NOT EXISTS (SELECT 1 FROM posts r WHERE r.project = q.project
             AND r.area = q.area AND r.thread = q.thread AND r.resolution != ''
-            AND CASE WHEN q.kind != 'question' THEN r.on_post IN ('', q.id)
-                     WHEN q.summary IN (?2, ?3) THEN (r.date, r.id) > (q.date, q.id)
-                     ELSE 1 END)"#,
+            AND CASE WHEN q.kind = 'question' AND q.summary IN (?2, ?3)
+                     THEN (r.date, r.id) > (q.date, q.id)
+                     ELSE r.on_post IN ('', q.id) END)"#,
     )?;
     let mut rows = stmt.query(params![
         project,
@@ -1443,6 +1446,46 @@ mod tests {
             (w.landed, w.attempts, w.improver_landings, w.settlements),
             (0, 0, 0, 3)
         );
+    }
+
+    /// TASK-389: the inbox keeps the hub's rule - a result or an answer that
+    /// names a sibling post leaves a question open; one on the question or
+    /// on no post settles it.
+    #[test]
+    fn active_inbox_keeps_a_question_whose_siblings_were_settled() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = cycle_guard();
+        let s = cycle_ready();
+        let conn = s.conn().unwrap();
+        let post = |id: &str, kind: &str, minute: u32, on: &str, resolution: &str| {
+            let extra = if kind == "question" {
+                r#"{"for_owner":true}"#
+            } else {
+                "{}"
+            };
+            let date = format!("2026-09-06T08:{minute:02}:00Z");
+            conn.execute(
+                "INSERT INTO posts (id, project, area, thread, kind, agent, date, summary, on_post, resolution, extra, created_at)
+                VALUES (?1, 'demo', 'runner', 'pipeline', ?2, 'lead', ?3, ?1, ?4, ?5, ?6, ?3)",
+                params![id, kind, date, on, resolution, extra],
+            )
+            .unwrap();
+        };
+        let open = || owner_inbox(&s, "demo").unwrap().questions;
+        post("q1", "question", 1, "", "");
+        post("q2", "question", 2, "", "");
+        post("f1", "finding", 3, "", "");
+        assert_eq!(open(), 2);
+        post("r1", "result", 4, "f1", "tested");
+        assert_eq!(open(), 2, "a result on a sibling finding");
+        post("a1", "answer", 5, "q1", "");
+        assert_eq!(open(), 1, "an answer to a sibling question");
+        post("r2", "result", 6, "q2", "answered");
+        assert_eq!(open(), 0, "a result on the question itself");
+        post("q3", "question", 7, "", "");
+        assert_eq!(open(), 1);
+        post("a2", "answer", 8, "", "");
+        assert_eq!(open(), 0, "an answer that names no post");
     }
 
     #[test]

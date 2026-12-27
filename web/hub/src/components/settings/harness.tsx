@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { DocText } from "@/components/hive/doc-text";
 import { Disclosure, ErrorNotice, Notice } from "@/components/hive/panel";
@@ -18,7 +20,7 @@ import { Mono, ToneBadge } from "@/components/hive/who";
 import { EMPTY_CHOICE, SettingKey, SettingSaveDialog } from "@/components/settings/setting-row";
 import { connectedWords, ProviderGlyph, ProviderWizard } from "@/components/settings/provider-wizard";
 import { contextChip, HARNESS_TOGGLES, modelFamily, settingsNamed } from "@/components/settings/settings-state";
-import { errorText, writes, type HarnessModel, type HarnessModelsResponse, type HarnessPrompt, type HarnessProviderInfo, type HarnessStatus, type Runner, type Setting, type SettingsPayload } from "@/lib/api";
+import { errorText, writes, type HarnessCatalogModel, type HarnessModel, type HarnessModelsResponse, type HarnessPrompt, type HarnessProviderInfo, type HarnessStatus, type Runner, type Setting, type SettingsPayload } from "@/lib/api";
 import { fmtDate, num, rel } from "@/lib/format";
 import { logoFor } from "@/lib/logos";
 import { hrefs } from "@/lib/nav";
@@ -641,6 +643,60 @@ function ProviderBlock({ h, runner, expired, commands, onReload }: { h: HarnessS
   );
 }
 
+type CatalogView = "all" | "on" | "off";
+
+// Every model the provider lists, so a model that exists but is not
+// switched on (for example in GitHub's Copilot settings) shows up with why.
+function ModelCatalog({ rows, provider }: { rows: HarnessCatalogModel[]; provider: string }) {
+  const [view, setView] = useState<CatalogView>("all");
+  const on = rows.filter((m) => m.available).length;
+  const off = rows.length - on;
+  const shown = rows.filter((m) => view === "all" || (view === "on") === m.available);
+  return (
+    <Block
+      title={"All models from " + provider}
+      note={`${num(rows.length)} listed · ${num(on)} available to agents · ${num(off)} not. Only available models can be picked above.`}
+      right={
+        <Tabs value={view} onValueChange={(v) => setView(v as CatalogView)}>
+          <TabsList variant="segmented" aria-label="Which models to show">
+            <TabsTrigger value="all">All {num(rows.length)}</TabsTrigger>
+            <TabsTrigger value="on">Available {num(on)}</TabsTrigger>
+            <TabsTrigger value="off">Not available {num(off)}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      }
+    >
+      <div className="mt-3 max-h-96 overflow-auto rounded-md border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Model</TableHead>
+              <TableHead className="hidden md:table-cell">Id</TableHead>
+              <TableHead>State</TableHead>
+              <TableHead className="hidden md:table-cell">Why</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {shown.map((m) => (
+              <TableRow key={m.id}>
+                <TableCell className="whitespace-normal font-medium">
+                  {m.name || m.id}
+                  {m.reason ? <span className="mt-0.5 block text-xs font-normal text-muted-foreground md:hidden">{m.reason}</span> : null}
+                </TableCell>
+                <TableCell className="hidden font-mono text-xs text-muted-foreground md:table-cell">{m.id}</TableCell>
+                <TableCell>
+                  <ToneBadge tone={m.available ? "ok" : "warn"}>{m.available ? "Available" : "Not available"}</ToneBadge>
+                </TableCell>
+                <TableCell className="hidden whitespace-normal text-[13px] text-muted-foreground md:table-cell">{m.reason}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </Block>
+  );
+}
+
 export function HarnessSettingsCard({ className }: { className?: string }) {
   const h = useApi<HarnessStatus>("harness", { refresh: 15000 });
   const runner = useApi<Runner>("runner", { refresh: 15000 });
@@ -720,6 +776,8 @@ export function HarnessSettingsCard({ className }: { className?: string }) {
               </div>
             ) : null}
           </Block>
+
+          {models.data?.catalog?.length ? <ModelCatalog rows={models.data.catalog} provider={providerInfo(d.provider.name, d.provider.label).title} /> : null}
 
           <Block title="Limits per run" note="A run stops when it reaches any of these. Change one, then Save.">
             <div className="grid gap-5 sm:grid-cols-3">{budgets.map((s) => <LimitInput key={s.name} s={s} />)}</div>

@@ -57,6 +57,8 @@ pub struct Job {
     pub created_at: String,
     pub finished_at: String,
     pub result: String,
+    /// UTC deadline of a timed wait; empty otherwise.
+    pub wait_until: String,
 }
 
 #[derive(Debug)]
@@ -408,28 +410,33 @@ pub fn list(s: &hive_store::Store, project: &str, status: &str) -> Result<Vec<Ta
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+pub(crate) const JOB_COLS: &str = "id, kind, title, status, lease_agent, branch, priority, created_at, finished_at, result, wait_until";
+
+pub(crate) fn scan_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    Ok(Job {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        title: r.get(2)?,
+        status: r.get(3)?,
+        agent: r.get(4)?,
+        branch: r.get(5)?,
+        priority: r.get(6)?,
+        created_at: r.get(7)?,
+        finished_at: r.get(8)?,
+        result: r.get(9)?,
+        wait_until: r.get(10)?,
+    })
+}
+
 pub fn jobs(s: &hive_store::Store, id: &str) -> Result<Vec<Job>> {
     let conn = s.conn()?;
     let (exact, like) = hive_store::task_source_params(id);
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, kind, title, status, lease_agent, branch, priority, created_at, finished_at, result FROM jobs WHERE {} ORDER BY created_at",
+        "SELECT {JOB_COLS} FROM jobs WHERE {} ORDER BY created_at",
         hive_store::task_source_clause("source")
     ))?;
     Ok(stmt
-        .query_map([exact, like], |r| {
-            Ok(Job {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                title: r.get(2)?,
-                status: r.get(3)?,
-                agent: r.get(4)?,
-                branch: r.get(5)?,
-                priority: r.get(6)?,
-                created_at: r.get(7)?,
-                finished_at: r.get(8)?,
-                result: r.get(9)?,
-            })
-        })?
+        .query_map([exact, like], scan_job)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -504,7 +511,7 @@ pub fn amend(
     let (exact, like) = hive_store::task_source_params(id);
     let replanned = tx.execute(
         &format!(
-            "UPDATE jobs SET brief = brief || ? WHERE {} AND status = 'queued'",
+            "UPDATE jobs SET brief = brief || ? WHERE {} AND status IN ('queued', 'waiting')",
             hive_store::task_source_clause("source")
         ),
         params![
@@ -554,8 +561,8 @@ pub fn cancel(s: &hive_store::Store, id: &str, reason: &str, actor: &str) -> Res
     )?;
     let (exact, like) = hive_store::task_source_params(id);
     let clause = hive_store::task_source_clause("source");
-    // A cancelled task has no open jobs (TASK-140): the queued and the
-    // blocked ones end here - a blocked job left behind was once put back
+    // A cancelled task has no open jobs (TASK-140): the queued, waiting
+    // and blocked ones end here - a blocked job left behind was once put back
     // in the queue three days later and ran 100 minutes for nothing - and
     // the run of a leased one is asked to stop the way the owner's cancel
     // of a run does (its harness session's cancel request; the runner's
@@ -567,7 +574,7 @@ pub fn cancel(s: &hive_store::Store, id: &str, reason: &str, actor: &str) -> Res
         |r| r.get(0),
     )?;
     let cancelled = tx.execute(
-        &format!("UPDATE jobs SET status = 'cancelled', finished_at = ?, result = ?, lease_agent = '', lease_until = '' WHERE {clause} AND status IN ('queued', 'blocked')"),
+        &format!("UPDATE jobs SET status = 'cancelled', finished_at = ?, result = ?, lease_agent = '', lease_until = '', wait_until = '' WHERE {clause} AND status IN ('queued', 'waiting', 'blocked')"),
         params![now, format!("task cancelled: {reason}"), exact, like])?;
     let leased: i64 = tx.query_row(
         &format!("SELECT COUNT(*) FROM jobs WHERE {clause} AND status = 'leased'"),
@@ -638,6 +645,27 @@ pub fn set_status(s: &hive_store::Store, id: &str, status: &str, actor: &str) ->
     }
     let now = s.now();
     let tx = s.begin()?;
+    // A timed pause is a promise to run this same job again. Do not close
+    // its task underneath it (cancelling the task ends the wait instead).
+    if status == "done" {
+        let (exact, like) = hive_store::task_source_params(id);
+        let waiting: bool = tx.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE {} AND status = 'waiting')",
+                hive_store::task_source_clause("source")
+            ),
+            params![exact, like],
+            |r| r.get(0),
+        )?;
+        if waiting {
+            return Err(input(
+                2,
+                format!("{id} still has a waiting job"),
+                "a waiting job will resume automatically; cancel the task to stop it",
+                format!("hive task show {id}"),
+            ));
+        }
+    }
     tx.execute(
         "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
         params![status, now, id],

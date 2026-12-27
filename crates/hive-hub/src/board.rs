@@ -780,8 +780,9 @@ impl BoardData {
     /// question, or a finding, handoff or suggestion an agent addressed to
     /// the owner, such as the security watcher's "a major upgrade: your
     /// call" - and the evolution loop's stop questions (asks for the owner by
-    /// construction). One is open until the owner decides it, an answer
-    /// lands on it or later in its thread, or its thread closes. A stop
+    /// construction). One is open until the owner decides it, or an answer
+    /// or a result with a resolution lands on it or on its thread as a
+    /// whole; one that names a sibling post settles only that sibling. A stop
     /// question ignores a closure dated before it: decisions close the
     /// loop-gate thread, and the loop keeps posting new stops into it.
     /// Card-needed asks are the planner's own work since ADR-044 and never
@@ -841,16 +842,22 @@ impl BoardData {
                 if !(stop || for_owner) {
                     continue;
                 }
-                // A later answer in the thread settles a question; a
+                // A later answer that names no post settles a question; a
                 // finding on a running thread (one security thread holds
-                // many) only its own answer or the owner's decision.
+                // many) only its own answer or the owner's decision. An
+                // answer to a sibling question settles neither. The loop's
+                // stop takes any later answer on its gate thread.
                 // The loop's flat-fixture pause is the owner's like its
                 // stop: an agent's answer does not resume the loop
                 // (hive-evolve flat_gate), so it does not fold the row away.
                 let flat = kind == "question" && summary == hive_store::EVOLUTION_FLAT_SUMMARY;
                 if decided.contains(&id)
                     || (!flat && answered.contains(&id))
-                    || (!flat && kind == "question" && later_hub_answer_date(thread_posts, i))
+                    || (stop && later_hub_answer_date(thread_posts, i))
+                    || (!stop
+                        && !flat
+                        && kind == "question"
+                        && later_thread_answer(thread_posts, i))
                     || (flat && flat_pause_reviewed(thread_posts, i))
                 {
                     continue;
@@ -875,22 +882,19 @@ impl BoardData {
                 {
                     hard_stop = "was asked by the daemon".into();
                 }
-                // A question goes with its thread; a finding, handoff or
-                // suggestion on a running thread (one security thread
-                // holds many) is settled by its own answer or decision, or
-                // by a result that closes the thread as a whole - never by
-                // the owner's decision on a sibling, whose result post
-                // names that sibling. The loop's stop and its flat-fixture
-                // pause share the loop-gate thread with every earlier gate
-                // question and its decision, so only a result after the
-                // question settles it (TASK-149): a Yes on last week's pause
-                // does not hide this week's.
+                // An ask on a running thread (one security or pipeline
+                // thread holds many) is settled by its own answer, result
+                // or decision, or by a result that closes the thread as a
+                // whole - never by a result that names a sibling, though
+                // the thread's own status then reads closed. The loop's stop
+                // and its flat-fixture pause share the loop-gate thread with
+                // every earlier gate question and its decision, so only a
+                // result after the question settles it (TASK-149): a Yes on
+                // last week's pause does not hide this week's.
                 let resolved = if stop || flat {
                     thread_posts[i + 1..]
                         .iter()
                         .any(|p| !str_key(p, "resolution").is_empty())
-                } else if kind == "question" {
-                    status == "closed"
                 } else {
                     thread_posts.iter().any(|p| {
                         let on = str_key(p, "on_post");
@@ -1497,6 +1501,18 @@ fn flat_pause_reviewed(posts: &[&PostRow], index: usize) -> bool {
                 || summary.starts_with("Evolution healed:")
                 || summary.starts_with("Evolution resumed:")
                 || summary.starts_with("Reviewed by the loop:"))
+    })
+}
+
+/// Whether an answer dated after the post at `index` speaks to its thread as
+/// a whole: it names no post. An answer that names a post settles that post
+/// alone, so a sibling question stays open.
+fn later_thread_answer(posts: &[&PostRow], index: usize) -> bool {
+    let date = str_key(posts[index], "date");
+    posts[index + 1..].iter().any(|post| {
+        str_key(post, "kind") == "answer"
+            && str_key(post, "on_post").is_empty()
+            && str_key(post, "date") > date
     })
 }
 
@@ -2932,6 +2948,118 @@ mod tests {
         hive_board::decide(&s, &unfixable.id, "no", "keep watching", "human").unwrap();
         let data = h.snapshot("one", "").unwrap();
         assert!(data.questions.is_empty(), "{:#?}", data.questions);
+    }
+
+    /// The open questions of project "one", in the order they are listed.
+    fn listed_questions(s: &hive_store::Store) -> Vec<String> {
+        http::handler(s)
+            .snapshot("one", "")
+            .unwrap()
+            .questions
+            .iter()
+            .map(|q| str_key(q, "id"))
+            .collect()
+    }
+
+    /// A store with project "one", and a poster into its runner/pipeline
+    /// thread: kind, summary, `on`, resolution, minute. A question is the
+    /// owner's and carries its answers.
+    fn pipeline_thread(
+        s: &hive_store::Store,
+        repo: &std::path::Path,
+    ) -> impl Fn(&str, &str, &str, &str, u32) -> hive_board::Post {
+        hive_board::add_project(
+            s,
+            repo.to_str().unwrap(),
+            "One",
+            "",
+            false,
+            "",
+            "human",
+            "one",
+        )
+        .unwrap();
+        join(s, "alpha");
+        let s = s.clone();
+        move |kind, summary, on, resolution, minute| {
+            let question = kind == "question";
+            hive_board::create_post(
+                &s,
+                hive_board::PostInput {
+                    kind: kind.into(),
+                    project: "one".into(),
+                    area: "runner".into(),
+                    thread: "pipeline".into(),
+                    agent: "alpha".into(),
+                    for_owner: question,
+                    summary: summary.into(),
+                    body: if question {
+                        "Yes: Switch it on\nNo: Leave it off\nRecommended: No - it costs minutes"
+                            .into()
+                    } else {
+                        String::new()
+                    },
+                    on: on.into(),
+                    resolution: resolution.into(),
+                    date: format!("2026-09-06T08:{minute:02}:00Z"),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        }
+    }
+
+    /// TASK-389: runner/pipeline holds many findings, each settled by a
+    /// result that names it. None of those settles the owner's question on
+    /// the same thread, nor does an answer to another question there.
+    #[test]
+    fn an_owner_question_outlives_the_settling_of_its_siblings() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        let repo = repo();
+        let post = pipeline_thread(&s, repo.path());
+        let finding = post("finding", "The nightly run skips two crates", "", "", 0);
+        let swift = post("question", "Scan the Swift code too?", "", "", 1);
+        let other = post("question", "Keep the old runner image?", "", "", 2);
+        let listed = [other.id.clone(), swift.id.clone()];
+        assert_eq!(listed_questions(&s), listed);
+
+        post("result", "Both crates run", &finding.id, "tested", 3);
+        assert_eq!(
+            listed_questions(&s),
+            listed,
+            "a result on a sibling finding settles only that finding"
+        );
+        post("answer", "Keep it until spring", &other.id, "", 4);
+        assert_eq!(
+            listed_questions(&s),
+            [swift.id.as_str()],
+            "an answer to a sibling question settles only that question"
+        );
+        hive_board::decide(&s, &swift.id, "no", "not now", "human").unwrap();
+        assert!(listed_questions(&s).is_empty());
+    }
+
+    /// The other half of the rule: a result or an answer on the question
+    /// itself settles it, and so does one that names no post.
+    #[test]
+    fn a_result_or_answer_on_the_question_or_on_no_post_settles_it() {
+        let _serial = crate::test_helpers::serial();
+        for (kind, resolution) in [("result", "declined"), ("answer", "")] {
+            for targeted in [true, false] {
+                let s = http::additions_store(false);
+                let repo = repo();
+                let post = pipeline_thread(&s, repo.path());
+                let swift = post("question", "Scan the Swift code too?", "", "", 1);
+                assert_eq!(listed_questions(&s), [swift.id.as_str()]);
+                let on = if targeted { swift.id.as_str() } else { "" };
+                post(kind, "Leave it off", on, resolution, 2);
+                assert!(
+                    listed_questions(&s).is_empty(),
+                    "{kind}, targeted: {targeted}"
+                );
+            }
+        }
     }
 
     #[test]

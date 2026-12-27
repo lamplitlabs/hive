@@ -1923,7 +1923,7 @@ impl Pass<'_> {
                 .unwrap_or(0);
             let open = must_rows(
                 self.conn,
-                "SELECT id, status FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') ORDER BY created_at DESC, id DESC LIMIT 1",
+                "SELECT id, status FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') ORDER BY created_at DESC, id DESC LIMIT 1",
                 &[&self.slug, &source],
             )
             .into_iter()

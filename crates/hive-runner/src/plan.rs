@@ -231,8 +231,14 @@ fn ballot_since(s: &hive_store::Store, slug: &str, now: &str) -> Option<String> 
     let prefix = format!("ballot:{slug}:");
     let conn = s.conn().ok()?;
     let start = (prefix.len() + 1) as i32;
-    let last = must_one(&conn, "SELECT MAX(substr(source, ?)) AS m FROM jobs WHERE project = ? AND kind = 'ballot' AND source LIKE ?", &[&start, &slug, &format!("{prefix}%")]).str("m");
-    if !last.is_empty() && last > stamp_of(&since) {
+    // A timestamped source changes every round. A paused ballot still owns
+    // this round, even if the normal ballot interval has already passed.
+    let last = must_one(
+        &conn,
+        "SELECT MAX(substr(source, ?)) AS m, MAX(status IN ('queued', 'leased', 'waiting')) AS active FROM jobs WHERE project = ? AND kind = 'ballot' AND source LIKE ?",
+        &[&start, &slug, &format!("{prefix}%")],
+    );
+    if last.int("active") != 0 || last.str("m") > stamp_of(&since) {
         return None;
     }
     Some(since)
@@ -1054,7 +1060,7 @@ pub(crate) fn plan_jobs_with_tally(
         );
         let done_today = must_one(
             &conn,
-            "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = 'reflect' AND (source = ? OR (source = ? AND created_at LIKE ?))",
+            "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = 'reflect' AND (source = ? OR (source = ? AND created_at LIKE ?) OR (status IN ('queued', 'leased', 'waiting') AND (source LIKE 'reflect:%' OR source LIKE 'onboard-reflect:%')))",
             &[
                 &slug,
                 &source,
@@ -1914,7 +1920,18 @@ mod tests {
         );
         crate::util::exec1(
             &s.conn().expect("conn"),
-            "UPDATE jobs SET status = 'done', finished_at = ?, created_at = ? WHERE id = ?",
+            "UPDATE jobs SET status = 'waiting', wait_until = ?, created_at = ? WHERE id = ?",
+            &[
+                &crate::util::plus_minutes(TEST_NOW, 60.0),
+                &crate::util::plus_minutes(TEST_NOW, -61.0),
+                &jobs[0].str("id"),
+            ],
+        );
+        let (_, reason, ok) = crate::research::research_due(&s, "proj".into(), TEST_NOW.into());
+        assert!(!ok && reason == "research already open", "{reason}");
+        crate::util::exec1(
+            &s.conn().expect("conn"),
+            "UPDATE jobs SET status = 'done', wait_until = '', finished_at = ?, created_at = ? WHERE id = ?",
             &[
                 &TEST_NOW,
                 &crate::util::plus_minutes(TEST_NOW, -30.0),
@@ -2996,6 +3013,13 @@ mod tests {
             &[],
         );
         assert_eq!(idle_part(TEST_NOW), "ballot in 20m (fleet idle)");
+        crate::util::exec1(
+            &s.conn().expect("conn"),
+            "UPDATE jobs SET status = 'waiting', lease_agent = '', wait_until = ? WHERE kind = 'ballot'",
+            &[&crate::util::plus_minutes(TEST_NOW, 60.0)],
+        );
+        assert!(crate::research::fleet_idle(&s));
+        assert!(ballot_since(&s, "proj", &crate::util::plus_minutes(TEST_NOW, 21.0)).is_none());
         crate::util::exec1(
             &s.conn().expect("conn"),
             "UPDATE jobs SET status = 'done', finished_at = ? WHERE kind = 'ballot'",

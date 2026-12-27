@@ -185,6 +185,7 @@ struct JobRow {
     source: String,
     created_by: String,
     job_status: String,
+    wait_until: String,
     lease_agent: String,
     job_agent: String,
     created_at: String,
@@ -212,7 +213,7 @@ fn row_sql(brief: bool, where_: &str) -> String {
                 j.lease_agent, j.agent, j.created_at, j.finished_at, j.result, {brief}, j.branch, \
                 coalesce(hs.id, ''), coalesce(hs.status, ''), coalesce(hs.agent, ''), \
                 coalesce(hs.started_at, ''), coalesce(hs.updated_at, ''), coalesce(hs.ended_at, ''), \
-                coalesce(hs.steps, 0), coalesce(hs.cost, 0.0) \
+                coalesce(hs.steps, 0), coalesce(hs.cost, 0.0), j.wait_until \
          FROM jobs j LEFT JOIN harness_sessions hs ON hs.id = ( \
               SELECT h.id FROM harness_sessions h WHERE h.job_id = j.id \
               ORDER BY h.started_at DESC, h.id DESC LIMIT 1) \
@@ -244,13 +245,14 @@ fn scan_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         ended_at: r.get(19)?,
         steps: r.get(20)?,
         cost: r.get(21)?,
+        wait_until: r.get(22)?,
     })
 }
 
 impl JobRow {
     /// The row as the page reads it, for a fold of `runs` jobs.
     fn json(&self, runs: i64) -> Value {
-        json!({
+        let mut row = json!({
             "job": self.job,
             "project": self.project,
             "kind": self.kind,
@@ -270,7 +272,11 @@ impl JobRow {
             "cost": self.cost,
             "runs": runs,
             "result": one_line(&self.result, RESULT_CHARS),
-        })
+        });
+        if self.job_status == "waiting" {
+            row["wait_until"] = json!(self.wait_until);
+        }
+        row
     }
 }
 
@@ -776,6 +782,28 @@ mod tests {
             "ended_at": at[2],
             "trajectory": "",
         })
+    }
+
+    #[test]
+    fn a_waiting_job_shows_its_deadline_but_is_not_working() {
+        let _serial = crate::test_helpers::serial();
+        let s = additions_store(false);
+        add(
+            &s,
+            job("later", "review", "waiting", "2026-11-01T09:00:00Z"),
+        );
+        let until = "2026-11-01T10:00:00Z";
+        s.conn()
+            .unwrap()
+            .execute("UPDATE jobs SET wait_until=? WHERE id='later'", [until])
+            .unwrap();
+        let body = list(&s, "");
+        assert_eq!(body["working"], 0);
+        assert_eq!(body["sessions"][0]["job_status"], "waiting");
+        assert_eq!(body["sessions"][0]["wait_until"], until);
+        let (code, detail, _) = get(&handler(&s), &format!("{LIST}/later"));
+        assert_eq!(code, 200);
+        assert_eq!(detail["session"]["wait_until"], until);
     }
 
     #[test]

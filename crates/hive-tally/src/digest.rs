@@ -777,10 +777,10 @@ pub fn digest_for(
         w!("JOBS (the runner's queue for this project; hive jobs for every project)");
         n = 0;
         for j in open_jobs(s, project)? {
-            let extra = if j.status == "leased" {
-                format!(" by {} until {}", j.lease_agent, j.lease_until)
-            } else {
-                String::new()
+            let extra = match j.status.as_str() {
+                "leased" => format!(" by {} until {}", j.lease_agent, j.lease_until),
+                "waiting" => format!(" (requeues at {})", j.wait_until),
+                _ => String::new(),
             };
             w!(
                 "  {:<7} {:<8} {:<28} tier {}  {}{}",
@@ -849,11 +849,22 @@ struct JobRow {
     title: String,
     lease_agent: String,
     lease_until: String,
+    wait_until: String,
     tier: i32,
 }
 fn open_jobs(s: &hive_store::Store, project: &str) -> Result<Vec<JobRow>> {
     let conn = s.conn()?;
-    let mut stmt = conn.prepare("SELECT id, kind, status, tier, title, lease_agent, lease_until FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'blocked') ORDER BY status, priority DESC, created_at")?;
+    // `hive board` opens read-only and cannot add columns to an older store.
+    let wait_until = if conn
+        .prepare("SELECT * FROM jobs")?
+        .column_index("wait_until")
+        .is_ok()
+    {
+        "wait_until"
+    } else {
+        "''"
+    };
+    let mut stmt = conn.prepare(&format!("SELECT id, kind, status, tier, title, lease_agent, lease_until, {wait_until} FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') ORDER BY status, priority DESC, created_at"))?;
     Ok(stmt
         .query_map([project], |r| {
             Ok(JobRow {
@@ -864,6 +875,7 @@ fn open_jobs(s: &hive_store::Store, project: &str) -> Result<Vec<JobRow>> {
                 title: r.get(4)?,
                 lease_agent: r.get(5)?,
                 lease_until: r.get(6)?,
+                wait_until: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)

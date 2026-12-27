@@ -122,16 +122,16 @@ pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
 /// room to flush.
 pub const LEAD_IN_SECONDS: f32 = 0.5;
 pub const TAIL_SECONDS: f32 = 0.5;
+pub(crate) const LEAD_IN_SAMPLES: usize = (SAMPLE_RATE as f32 * LEAD_IN_SECONDS) as usize;
+pub(crate) const TAIL_SAMPLES: usize = (SAMPLE_RATE as f32 * TAIL_SECONDS) as usize;
 
 /// `samples` with [`LEAD_IN_SECONDS`] of silence before and
 /// [`TAIL_SECONDS`] after.
 pub fn with_margins(samples: &[f32]) -> Vec<f32> {
-    let lead = (SAMPLE_RATE as f32 * LEAD_IN_SECONDS) as usize;
-    let tail = (SAMPLE_RATE as f32 * TAIL_SECONDS) as usize;
-    let mut out = Vec::with_capacity(lead + samples.len() + tail);
-    out.resize(lead, 0.0);
+    let mut out = Vec::with_capacity(LEAD_IN_SAMPLES + samples.len() + TAIL_SAMPLES);
+    out.resize(LEAD_IN_SAMPLES, 0.0);
     out.extend_from_slice(samples);
-    out.resize(lead + samples.len() + tail, 0.0);
+    out.resize(LEAD_IN_SAMPLES + samples.len() + TAIL_SAMPLES, 0.0);
     out
 }
 

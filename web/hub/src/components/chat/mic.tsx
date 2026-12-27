@@ -1,14 +1,15 @@
 "use client";
 
-// The microphone in the composer: hold the model on this machine, press
-// to record, press again to transcribe; the words land where the caret
-// is. The first press sets the speech model up (NVIDIA Nemotron through
+// The microphone in the composer: hold the model on this machine, press to
+// dictate at the caret and press again to finish. The first press sets the speech model up (NVIDIA Nemotron through
 // ONNX Runtime, the model GitHub Copilot's CLI dictates with) - a 2.5 GB
 // download the dialog here shows and can stop. Nothing recorded leaves
 // the computer: the hub transcribes in its own process.
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
+  ChevronDownIcon,
+  DownloadIcon,
   LoaderCircleIcon,
   MicIcon,
   MicOffIcon,
@@ -45,345 +46,307 @@ import { cn } from "@/lib/utils";
 import {
   VOICE_SAMPLE_RATE,
   gigs,
-  insertSpoken,
+  SpokenRange,
   micState,
   micTitle,
-  pcm16,
   recordingProblem,
-  resample,
   setupLine,
   setupPercent,
-  type Transcript,
   type VoiceStatus,
 } from "@/lib/voice";
 
+import { Dictation } from "@/lib/dictation";
+import { Recorder } from "./recorder";
+import {
+  appendRecording, deleteRecording, listRecordings, readRecording, recordingWav, type Recording,
+} from "@/lib/recordings";
+
 const VOICE_PATH = "voice";
 
-// What a composer needs to take dictation: the transcript lands where the
-// caret is (or over the selection) and the caret moves past it, so the
-// next take follows on. Every text box that sends to an agent uses this
-// with a MicButton beside it, so dictating works the same everywhere.
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+// Each composer owns its take. Neither navigation nor a late reply should
+// put words in a different draft. The audio alone survives a page reload.
 export function useDictation(
   textarea: RefObject<HTMLTextAreaElement | null>,
-  text: string,
   setText: (next: string) => void,
-): (t: Transcript) => void {
-  return (t: Transcript) => {
-    const el = textarea.current;
-    const start = el?.selectionStart ?? text.length;
-    const end = el?.selectionEnd ?? text.length;
-    const next = insertSpoken(text, start, end, t.text);
-    setText(next.text);
-    requestAnimationFrame(() => {
-      const node = textarea.current;
-      if (!node) return;
-      node.focus();
-      node.setSelectionRange(next.caret, next.caret);
-    });
-  };
-}
-
-// The recorder: the microphone through an AudioContext, mono float frames
-// gathered until stop, then 16 kHz PCM. A ScriptProcessor is used because
-// it needs no worklet file to ship with the export; the deprecation is a
-// warning, and every browser the hub runs in still has it.
-class Recorder {
-  private chunks: Float32Array[] = [];
-  private ctx: AudioContext | null = null;
-  private stream: MediaStream | null = null;
-  private node: ScriptProcessorNode | null = null;
-  private source: MediaStreamAudioSourceNode | null = null;
-  rate = VOICE_SAMPLE_RATE;
-
-  async start(): Promise<void> {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error(
-        "This browser gives pages no microphone. Open the hub on 127.0.0.1 or over https.",
-      );
-    }
-    // Plain `audio: true`: the browser's default microphone with its own
-    // echo cancellation and gain, which is what dictation wants, and the
-    // request every device answers (constraint sets stall some). The wait
-    // is bounded so a prompt left open does not leave the button stuck.
-    const asked = navigator.mediaDevices.getUserMedia({ audio: true });
-    this.stream = await Promise.race([
-      asked,
-      new Promise<MediaStream>((_, reject) =>
-        setTimeout(
-          () =>
-            reject(
-              new Error(
-                "The browser did not open the microphone within 30 seconds. Allow it for this site and try again.",
-              ),
-            ),
-          30_000,
-        ),
-      ),
-    ]).catch((e) => {
-      // A late answer must not leave a live track behind.
-      void asked.then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
-      throw e;
-    });
-    let ctx: AudioContext;
-    try {
-      ctx = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
-    } catch {
-      ctx = new AudioContext();
-    }
-    this.ctx = ctx;
-    this.rate = ctx.sampleRate;
-    this.source = ctx.createMediaStreamSource(this.stream);
-    this.node = ctx.createScriptProcessor(4096, 1, 1);
-    this.node.onaudioprocess = (e) => {
-      this.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-    };
-    this.source.connect(this.node);
-    // A processor with no destination never runs in some browsers; a muted
-    // gain keeps the graph alive without playing the microphone back.
-    const mute = ctx.createGain();
-    mute.gain.value = 0;
-    this.node.connect(mute);
-    mute.connect(ctx.destination);
-    if (ctx.state === "suspended") await ctx.resume();
-  }
-
-  // Seconds captured so far.
-  seconds(): number {
-    const n = this.chunks.reduce((a, c) => a + c.length, 0);
-    return n / this.rate;
-  }
-
-  async stop(): Promise<Float32Array> {
-    this.node?.disconnect();
-    this.source?.disconnect();
-    this.stream?.getTracks().forEach((t) => t.stop());
-    const ctx = this.ctx;
-    this.ctx = null;
-    this.node = null;
-    this.source = null;
-    this.stream = null;
-    if (ctx && ctx.state !== "closed") await ctx.close().catch(() => {});
-    const n = this.chunks.reduce((a, c) => a + c.length, 0);
-    const all = new Float32Array(n);
-    let at = 0;
-    for (const c of this.chunks) {
-      all.set(c, at);
-      at += c.length;
-    }
-    this.chunks = [];
-    return resample(all, this.rate, VOICE_SAMPLE_RATE);
-  }
-}
-
-export function MicButton({
-  disabled,
-  onText,
-  className,
-}: {
-  disabled: boolean;
-  // The words, to put where the caret is.
-  onText: (t: Transcript) => void;
-  className?: string;
-}) {
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
+  scope = "",
+) {
+  const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "finishing">("idle");
   const [elapsed, setElapsed] = useState(0);
+  const [saved, setSaved] = useState<boolean>();
+  const [issue, setIssue] = useState("");
   const [dialog, setDialog] = useState(false);
-  const recorder = useRef<Recorder | null>(null);
-  // The status is read once the button is on the page, then only while
-  // a setup runs (every 2 s) or the dialog is open. `peek` sees the last
-  // answer before this render's hook does, so the first poll rate is right.
+  const [open, setOpen] = useState(false);
+  const [takes, setTakes] = useState<Recording[]>([]);
+  const current = useRef<AbortController | null>(null);
+  const stop = useRef<() => void>(() => {});
+  // Work keeps the one-time task and reusable agent drafts when toggled.
+  // Keep their insertion ranges separate too, including after cancellation.
+  const ranges = useRef(new Map<string, Map<string, SpokenRange>>());
+  const latest = useRef("");
+  const active = phase !== "idle";
+  const recording = phase === "recording";
   const watch = !!peek<VoiceStatus>(VOICE_PATH)?.setting_up || dialog;
-  const status = useApi<VoiceStatus>(VOICE_PATH, {
-    refresh: watch ? 2000 : 60000,
-  });
-  const st = status.data;
-  const state = micState(st, recording, transcribing);
-  // A setup that finished while the dialog was closed deserves a word.
+  const st = useApi<VoiceStatus>(VOICE_PATH, { refresh: watch ? 2000 : 60000 }).data;
+  const state = micState(st, recording, active && !recording);
   const lastPhase = useRef("");
   useEffect(() => {
-    const phase = st?.setup?.phase ?? "";
-    if (lastPhase.current && lastPhase.current !== phase && !dialog) {
-      if (phase === "done")
-        toast.success("The speech model is ready", {
-          description: "Press the microphone to dictate.",
-        });
-      else if (phase === "failed")
-        toast.error("The speech model setup failed", {
-          description: st?.setup?.error ?? "",
-        });
+    const next = st?.setup?.phase ?? "";
+    if (lastPhase.current && lastPhase.current !== next && !dialog) {
+      if (next === "done") toast.success("The speech model is ready", { description: "Press the microphone to dictate." });
+      if (next === "failed") toast.error("The speech model setup failed", { description: st?.setup?.error });
     }
-    lastPhase.current = phase;
+    lastPhase.current = next;
   }, [st?.setup?.phase, st?.setup?.error, dialog]);
 
-  const maxSeconds = st?.max_seconds ?? 300;
-  // The recording clock, which also stops the take at the route's limit.
-  const stopRef = useRef<() => Promise<void>>(async () => {});
-  useEffect(() => {
-    if (!recording) return;
-    const t = setInterval(() => {
-      const s = recorder.current?.seconds() ?? 0;
-      setElapsed(s);
-      if (s >= maxSeconds) void stopRef.current();
-    }, 250);
-    return () => clearInterval(t);
-  }, [recording, maxSeconds]);
+  const refresh = useCallback(async () => {
+    const rows = await listRecordings();
+    for (const id of ranges.current.keys()) {
+      if (id !== latest.current && !rows.some((r) => r.id === id)) ranges.current.delete(id);
+    }
+    setTakes(rows);
+  }, []);
+  useLayoutEffect(() => {
+    const refreshList = () => { void refresh(); };
+    refreshList();
+    window.addEventListener("focus", refreshList);
+    const timer = setInterval(refreshList, 60_000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refreshList);
+      current.current?.abort();
+      stop.current = () => {};
+      current.current = null;
+      setPhase("idle");
+      setIssue("");
+      setOpen(false);
+    };
+  }, [scope, refresh]);
 
-  const stopAndTranscribe = useCallback(async () => {
-    const r = recorder.current;
-    recorder.current = null;
-    setRecording(false);
-    if (!r) return;
-    let samples: Float32Array;
-    try {
-      samples = await r.stop();
-    } catch (e) {
-      toast.error("The recording could not be read", {
-        description: String((e as Error)?.message ?? e),
+  const cancel = useCallback(() => {
+    current.current?.abort();
+    stop.current = () => {};
+    current.current = null;
+    setPhase("idle");
+    setIssue("Transcription stopped");
+    void refresh();
+  }, [refresh]);
+  useEffect(() => {
+    if (!active) return;
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") cancel(); };
+    window.addEventListener("keydown", escape);
+    window.addEventListener("pagehide", cancel);
+    return () => {
+      window.removeEventListener("keydown", escape);
+      window.removeEventListener("pagehide", cancel);
+    };
+  }, [active, cancel]);
+
+  const begin = async (retry?: Recording) => {
+    const el = textarea.current;
+    if (!el || current.current) return;
+    const control = new AbortController();
+    const { signal } = control;
+    current.current = control;
+    const id = retry?.id ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const started = retry?.started ?? Date.now();
+    latest.current = id;
+    const drafts = ranges.current.get(id) ?? new Map<string, SpokenRange>();
+    const draft = (el.value && drafts.get(scope)) || new SpokenRange(el.value, el.selectionStart, el.selectionEnd);
+    drafts.set(scope, draft);
+    ranges.current.set(id, drafts);
+    setIssue("");
+    setOpen(false);
+    setSaved(retry?.persistent);
+    setElapsed(retry ? retry.samples / VOICE_SAMPLE_RATE : 0);
+    setPhase(retry ? "finishing" : "starting");
+
+    const insert = (words: string, final = false) => {
+      if (signal.aborted || textarea.current !== el) return;
+      const next = draft.update(el.value, words);
+      if (next === null && final) {
+        // A different final sentence cannot safely be merged into manual edits.
+        toast.message("Your edits were kept", { description: words, duration: 15000,
+          action: { label: "Copy", onClick: () => void navigator.clipboard.writeText(words) } });
+      }
+      if (!next) return;
+      const before = el.value;
+      const from = el.selectionStart, to = el.selectionEnd;
+      setText(next.text);
+      requestAnimationFrame(() => {
+        if (signal.aborted || textarea.current !== el || el.value !== next.text) return;
+        if (document.activeElement === el && from !== before.length && from === to) {
+          const shift = next.text.length - before.length;
+          if (from < next.caret - shift && from !== next.caret - shift - words.length) {
+            el.setSelectionRange(from, to);
+            return;
+          }
+        }
+        el.setSelectionRange(next.caret, next.caret);
+        if (final && document.activeElement === document.body) el.focus({ preventScroll: true });
       });
+    };
+    const complete = async (result: Promise<{ text: string }>) => {
+      setPhase("finishing");
+      try {
+        const { text } = await result;
+        if (!text.trim()) throw new Error("No words heard");
+        insert(text, true);
+      } catch (e) {
+        if (signal.aborted) return;
+        const error = errorText(e);
+        setIssue(error.error || "Transcription failed");
+        setOpen(true);
+        void load(VOICE_PATH, true);
+      } finally {
+        if (!signal.aborted) {
+          current.current = null;
+          setPhase("idle");
+          void refresh();
+        }
+      }
+    };
+    if (retry) {
+      await complete(readRecording(id).then((pcm) => {
+        signal.throwIfAborted();
+        if (!pcm.length) throw new Error("Recording no longer available");
+        return voiceTranscribe(pcm, "", undefined, signal);
+      }));
       return;
     }
-    const seconds = samples.length / VOICE_SAMPLE_RATE;
-    const problem = recordingProblem(seconds, maxSeconds);
-    if (problem) {
-      toast.error("Nothing to transcribe", { description: problem });
-      return;
-    }
-    setTranscribing(true);
+    const recorder = new Recorder();
+    signal.addEventListener("abort", () => recorder.stop(), { once: true });
     try {
-      const t = await voiceTranscribe(pcm16(samples));
-      if (t.text) onText(t);
-      else
-        toast.message("No words heard", {
-          description: "The model found no speech in " + seconds.toFixed(1) + " seconds of audio.",
+      if (!st) await load(VOICE_PATH, true);
+      if (signal.aborted) return;
+      const status = st ?? peek<VoiceStatus>(VOICE_PATH);
+      if (!status?.supported || !status.ready || status.setting_up) {
+        current.current = null;
+        setPhase("idle");
+        setDialog(true);
+        return;
+      }
+      const max = status.max_seconds ?? 300;
+      const take = new Dictation(max, status.streaming ? id : undefined,
+        (pcm, part) => voiceTranscribe(pcm, "", part, signal), insert);
+      let stopped = false;
+      const finish = () => {
+        if (stopped || signal.aborted) return;
+        stopped = true;
+        stop.current = () => {};
+        recorder.stop();
+        const problem = recordingProblem(take.seconds, max);
+        void complete(problem ? Promise.reject(new Error(problem)) : take.finish(signal));
+      };
+      stop.current = finish;
+      await recorder.start((pcm) => {
+        if (stopped || signal.aborted) return;
+        const added = take.append(pcm);
+        void appendRecording(id, started, added).then((r) => {
+          if (current.current === control) setSaved(r.persistent);
         });
+        setElapsed(Math.floor(take.seconds));
+        if (take.full) finish();
+      }, finish, signal);
+      if (!signal.aborted && !stopped) setPhase("recording");
     } catch (e) {
-      const t = errorText(e);
-      toast.error("Transcription failed", {
-        description: [t.why, t.fix].filter(Boolean).join(" ") || t.error,
-      });
-      // A refusal because the files are gone: re-read the status so the
-      // button turns back into the setup.
-      void load(VOICE_PATH, true);
-    } finally {
-      setTranscribing(false);
+      recorder.stop();
+      if (signal.aborted) return;
+      current.current = null;
+      stop.current = () => {};
+      setPhase("idle");
+      toast.error("No microphone", { description: errorText(e).error });
     }
-  }, [maxSeconds, onText]);
-  useEffect(() => {
-    stopRef.current = stopAndTranscribe;
-  }, [stopAndTranscribe]);
-
-  const press = async () => {
-    if (disabled || transcribing) return;
-    if (recording) {
-      await stopAndTranscribe();
-      return;
-    }
-    if (!st) {
-      // First press before the status arrived: read it now, and open the
-      // setup unless everything is already in place.
-      await load(VOICE_PATH, true);
-    }
-    const cur = st ?? peek<VoiceStatus>(VOICE_PATH);
-    if (!cur || !cur.supported || !cur.ready || cur.setting_up) {
-      setDialog(true);
-      return;
-    }
-    const r = new Recorder();
-    try {
-      await r.start();
-    } catch (e) {
-      const msg = String((e as Error)?.message ?? e);
-      toast.error("No microphone", {
-        description: /denied|permission|NotAllowed/i.test(msg)
-          ? "The browser did not allow the microphone. Allow it for this site and try again."
-          : msg,
-      });
-      return;
-    }
-    recorder.current = r;
-    setElapsed(0);
-    setRecording(true);
   };
 
-  // Escape while recording drops the take.
-  useEffect(() => {
-    if (!recording) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      const r = recorder.current;
-      recorder.current = null;
-      setRecording(false);
-      void r?.stop();
-      toast.message("Recording dropped");
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [recording]);
-
-  useEffect(
-    () => () => {
-      void recorder.current?.stop();
-    },
-    [],
-  );
-
-  const Icon =
-    state === "recording"
-      ? SquareIcon
-      : state === "transcribing" || state === "fetching"
-        ? LoaderCircleIcon
-        : state === "unsupported"
-          ? MicOffIcon
-          : MicIcon;
-  return (
+  const Icon = recording ? SquareIcon : active || state === "fetching" ? LoaderCircleIcon
+    : state === "unsupported" ? MicOffIcon : MicIcon;
+  const button = (disabled: boolean, className?: string) => (
     <>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button
-            type="button"
-            size="icon"
-            variant={state === "recording" ? "destructive" : "ghost"}
-            onClick={() => void press()}
-            disabled={disabled || state === "transcribing"}
-            aria-label={
-              state === "recording"
-                ? "Stop recording and transcribe"
-                : state === "fetching"
-                  ? "Speech model setup in progress"
-                  : "Dictate"
-            }
-            aria-pressed={state === "recording"}
-            className={cn(
-              "shrink-0 text-muted-foreground hover:text-foreground",
-              state === "recording" && "text-destructive-foreground hover:text-destructive-foreground",
-              className,
-            )}
-          >
-            <Icon
-              className={cn(
-                (state === "transcribing" || state === "fetching") && "animate-spin",
-                state === "recording" && "fill-current",
-              )}
-            />
+          <Button type="button" size="icon" variant={recording ? "destructive" : "ghost"}
+            onClick={() => recording ? stop.current() : void begin()}
+            disabled={!recording && (disabled || active)}
+            aria-label={recording ? "Stop recording and transcribe" : active ? "Transcribing" : "Dictate"}
+            aria-pressed={recording}
+            className={cn("shrink-0 text-muted-foreground hover:text-foreground",
+              recording && "text-destructive-foreground hover:text-destructive-foreground", className)}>
+            <Icon className={cn(Icon === LoaderCircleIcon && "animate-spin", recording && "fill-current")} />
           </Button>
         </TooltipTrigger>
         <TooltipContent>{micTitle(state, st)}</TooltipContent>
       </Tooltip>
-      {state === "recording" ? (
-        <span
-          className="flex items-center gap-1.5 text-xs text-destructive tnum"
-          aria-live="polite"
-        >
-          <span className="size-2 animate-pulse rounded-full bg-destructive" aria-hidden />
-          {Math.floor(elapsed / 60)}:{String(Math.floor(elapsed % 60)).padStart(2, "0")}
-        </span>
-      ) : null}
       <VoiceSetupDialog open={dialog} onOpenChange={setDialog} status={st} />
     </>
   );
+
+  const strip = (disabled: boolean) => active || takes.length || issue ? (
+    <div className="mx-2 mb-1 min-w-0 border-t px-1 py-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {active && <>
+          <span className="flex items-center gap-1.5 tnum text-foreground">
+            {recording && <span className="size-2 rounded-full bg-destructive" />}{clock(elapsed)}
+          </span>
+          <span role="status" className="font-medium text-foreground">
+            {recording ? "Dictating" : phase === "starting" ? "Starting…" : "Transcribing…"}
+          </span>
+          <span>{saved === false ? "Only in this tab" : saved ? "Saved on this device" : ""}</span>
+          {phase !== "recording" && <Button size="sm" variant="ghost" type="button" onClick={cancel}>Cancel</Button>}
+        </>}
+        {issue && <span className="anywhere text-foreground" role="status">{issue}</span>}
+        {(takes.length > 0 || active) && <Button type="button" size="sm" variant="ghost" aria-expanded={open}
+          className="ml-auto h-8 text-xs text-foreground" onClick={() => { void refresh(); setOpen(!open); }}>
+          Recordings <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
+        </Button>}
+      </div>
+      {open && <Recordings takes={takes} disabled={active || disabled} retry={begin}
+        onDelete={async (id) => {
+          await deleteRecording(id);
+          ranges.current.delete(id);
+          if (latest.current === id) setIssue("");
+          await refresh();
+        }} />}
+    </div>
+  ) : null;
+  return { active, button, strip };
 }
 
+function Recordings({ takes, disabled, retry, onDelete }: {
+  takes: Recording[];
+  disabled: boolean;
+  retry: (take: Recording) => void;
+  onDelete: (id: string) => Promise<void>;
+}) {
+  const download = async (take: Recording) => {
+    const bytes = await readRecording(take.id);
+    if (!bytes.length) return toast.error("Recording no longer available");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(recordingWav(bytes));
+    link.download = `dictation-${new Date(take.started).toISOString().replaceAll(":", "-")}.wav`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  };
+  return (
+    <div className="grid gap-1 pb-2">
+      <p>Up to 5 recordings stay on this device for 24 hours. Retry puts the words in this draft.</p>
+      {takes.map((take) => (
+        <div className="flex flex-wrap items-center gap-1" key={take.id}>
+          <span className="mr-auto tnum">
+            {new Date(take.started).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})} · {clock(take.samples / VOICE_SAMPLE_RATE)}
+            {!take.persistent && " · Only in this tab"}
+          </span>
+          <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => retry(take)}>Retry</Button>
+          <Button type="button" size="sm" variant="ghost" aria-label="Download WAV" onClick={() => void download(take)}><DownloadIcon /> WAV</Button>
+          <Button type="button" size="icon" variant="ghost" aria-label="Delete recording" disabled={disabled}
+            onClick={() => void onDelete(take.id).catch(() => toast.error("Could not delete the recording"))}><Trash2Icon /></Button>
+        </div>
+      ))}
+    </div>
+  );
+}
 // The setup: which model, how big, how far the download is, stop and
 // remove. Opens from a press when the files are missing, and from the
 // tooltip's gear otherwise.

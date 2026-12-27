@@ -44,7 +44,7 @@ pub(crate) fn tend_suggestions(
     for g in open.iter().filter(|g| g.status == "reviewing") {
         let still_open = !must_rows(
             &conn,
-            "SELECT id FROM jobs WHERE id = ? AND status IN ('queued', 'leased', 'blocked') LIMIT 1",
+            "SELECT id FROM jobs WHERE id = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') LIMIT 1",
             &[&g.job_id],
         )
         .is_empty();
@@ -328,9 +328,19 @@ mod tests {
         );
         assert!(brief.contains("The README promises it."), "{brief}");
         assert!(brief.contains("suggested by `scout`"), "{brief}");
-        // A second tick queues nothing more.
+        // Neither a queued review nor one paused mid-review needs replacing.
         let lines = tend_suggestions(&s, "proj", TEST_NOW, "daemon");
         assert!(lines.is_empty(), "{lines:?}");
+        conn.execute(
+            "UPDATE jobs SET status = 'waiting', wait_until = ? WHERE id = ?",
+            rusqlite::params![crate::util::plus_minutes(TEST_NOW, 60.0), after.job_id],
+        )
+        .unwrap();
+        let lines = tend_suggestions(&s, "proj", TEST_NOW, "daemon");
+        assert!(lines.is_empty(), "{lines:?}");
+        let paused = suggestions::get(&s, &g.id).unwrap();
+        assert_eq!(paused.job_id, after.job_id);
+        assert_eq!(paused.reviews, after.reviews);
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM jobs WHERE source = 'suggestion:SUG-001'",

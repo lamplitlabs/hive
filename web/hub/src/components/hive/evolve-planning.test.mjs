@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evolvePlanningView } from "./evolve-planning.ts";
+import { evolvePlanningView, isCommand } from "./evolve-planning.ts";
 
 test("planning labels distinguish eligibility, dispatch and finalization", () => {
   for (const [state, label] of [
@@ -12,6 +12,7 @@ test("planning labels distinguish eligibility, dispatch and finalization", () =>
     ["queued", "Waiting to start"],
     ["leased", "Experiment running"],
     ["finalizing", "Scoring an experiment"],
+    ["merging", "Waiting for a merge"],
   ]) {
     const view = evolvePlanningView({ state, reason: "The actual controller reason" });
     assert.equal(view.label, label);
@@ -46,6 +47,11 @@ test("blocked planning retains the gate rather than claiming no owner step", () 
 test("queued and finalizing are not completed cycles", () => {
   assert.match(evolvePlanningView({ state: "queued", reason: "queued" }).next, /nothing is stopped and a slot is free/);
   assert.match(evolvePlanningView({ state: "finalizing", reason: "accepting artifacts" }).next, /doesn't mean the change was kept/);
+});
+
+test("a next step in words is not offered as a command", () => {
+  assert.equal(isCommand("hive evolve seed --project my-app"), true);
+  assert.equal(isCommand("open that class in the constitution's editable scope through an amendment, or vote the card down"), false);
 });
 
 test("older hubs and unknown states remain explicitly unavailable", () => {

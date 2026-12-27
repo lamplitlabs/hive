@@ -2754,6 +2754,10 @@ mod ssh_connect_retry_tests {
 
     #[test]
     fn every_session_to_a_machine_shares_one_connection() {
+        // HIVE_HOME is process-wide: `new_store` (under `serial()` alone)
+        // sets and reverts it, and a daemon test resets the sockets of the
+        // home it sees, so the socket written below must not meet either.
+        let _serial = crate::test_helpers::serial();
         let _guard = hive_testutil::env_lock();
         let home = tempfile::Builder::new()
             .prefix("ph")

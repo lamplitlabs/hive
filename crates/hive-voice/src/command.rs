@@ -241,6 +241,7 @@ fn run(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
                     "Name a WAV file (16-bit or float, any rate; mono or stereo).",
                 )
             })?;
+            let _activity = hive_store::voice_activity::begin(home.as_ref());
             let engine = Engine::default();
             let t = engine.transcribe(&paths, spec, &language, &samples)?;
             if c.json {

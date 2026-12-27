@@ -80,6 +80,7 @@ function row(job, sessions, runs) {
     created_by: job.created_by,
     created_at: job.created_at,
     job_status: job.status,
+    ...(job.status === "waiting" ? { wait_until: job.wait_until } : {}),
     agent: first(job.lease_agent, job.agent, s?.agent),
     session: s?.id ?? "",
     status: s?.status ?? "",

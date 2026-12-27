@@ -456,7 +456,7 @@ Read more: [The reviewer](review.md),
   upstream as a pull request, and brings the merged result back to the
   checkout.
 - **What starts it.** A finished job with a branch. For a task, the
-  moment none of its jobs is queued, running or blocked.
+  moment none of its jobs is queued, waiting, running or blocked.
 - **Who acts.** The runner, for every job: a job's agent commits and
   never pushes. A session's agent is told to run `hive land --branch`
   itself when the work is ready, which pushes the branch and opens the

@@ -1274,12 +1274,14 @@ Usage: hive harness run (-p TEXT | --task-file F|-) [-C DIR] [--model M] [--step
 
 ### job
 
-Add, finish, retry, or stop a job by hand.
+Add, wait, finish, retry, or stop a job by hand.
 
 ```text
-hive job  add, finish, retry, or stop a job by hand
+hive job  add, wait, finish, retry, or stop a job by hand
 
 Usage: hive job add --title T [--kind K] [--brief B] [--tier 0|1] [--priority N] [--source S] [--run-as AGENT] [--needs WORDS] [--project SLUG]
+       hive job wait JOB_ID (--for 15m | --until RFC3339) [--result TEXT]
+       hive job finish JOB_ID waiting (--for 15m | --until RFC3339) [--result TEXT]
        hive job finish JOB_ID done|failed|cancelled|blocked|queued [--result TEXT] [--branch B]
        hive job retry JOB_ID [--as-new] [--brief TEXT] [--result TEXT]
        hive job needs JOB_ID WORDS|-
@@ -1292,6 +1294,8 @@ Flags:
         the branch the work is on (finish)
   -brief string
         what the worker reads (add); retry note (retry)
+  -for string
+        requeue the same job after a duration, e.g. 30s, 15m, 2h or 1d (wait)
   -kind string
         job kind: onboard, task, improve, answer, ballot, clean, reflect, experiment, lead, baseline, review (default "task")
   -needs string
@@ -1301,7 +1305,7 @@ Flags:
   -requeue
         put the stopped job back in the queue instead of cancelling it (stop)
   -result string
-        the outcome text (finish); retry note (retry)
+        the outcome text (finish); note for the next run (wait, retry)
   -run-as string
         the custom agent the worker runs as, one that hive agents list shows for the project (add)
   -source string
@@ -1310,6 +1314,8 @@ Flags:
         0 or 1 (add) (default 1)
   -title string
         one line (add)
+  -until string
+        requeue the same job at a future RFC3339 time, e.g. 2030-01-02T15:00:00Z (wait)
 ```
 
 ### land
@@ -1663,7 +1669,7 @@ Flags:
   -all
         include finished jobs or pruned agents
   -status string
-        only jobs in this status: queued, leased, blocked, done, failed or cancelled
+        only jobs in this status: queued, leased, waiting, blocked, done, failed or cancelled
 ```
 
 ### projects

@@ -240,7 +240,8 @@ altogether, use the kill switch ([the rules guide](rules.md)).
 - **The loop is on and nothing happens.** The `Experiment planning` line
   says why. `waiting - no eligible, untried, in-scope suggestion with net
   votes > 0; vote with hive ballot` means no suggestion on the board is one
-  the loop may try. The **Votes** page shows each suggestion and what holds
+  the loop may try. When a kept experiment also waits for its pull request
+  to merge, the line names it. The **Votes** page shows each suggestion and what holds
   it. No experiment is measured while the setting `landing` is `human`.
 - **Results stay flat.** The loop asks `Evolution paused: the fixtures do
   not tell variants apart`. Add a test case that counts something in your

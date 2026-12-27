@@ -799,7 +799,7 @@ pub(crate) fn is_review_job(job: &Row) -> bool {
 fn active_review_job(q: &(impl crate::util::Querier + ?Sized), slug: &str) -> Option<Row> {
     crate::util::query_rows(
         q,
-        "SELECT * FROM jobs WHERE project = ? AND kind = 'review' AND status IN ('queued', 'leased') ORDER BY created_at LIMIT 1",
+        "SELECT * FROM jobs WHERE project = ? AND kind = 'review' AND status IN ('queued', 'leased', 'waiting') ORDER BY created_at LIMIT 1",
         &[&slug],
     )
     .unwrap_or_default()
@@ -3338,7 +3338,7 @@ fn settle_finished(
 ) -> Option<String> {
     let (job, queued_seq) = newest_review_job(conn, slug, pr.number)?;
     let status = job.str("status");
-    if matches!(status.as_str(), "queued" | "leased") {
+    if matches!(status.as_str(), "queued" | "leased" | "waiting") {
         return None;
     }
     if !actions_after(
@@ -3638,7 +3638,7 @@ fn open_check_fix(
 ) -> Option<Row> {
     crate::util::query_rows(
         q,
-        "SELECT * FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'blocked') ORDER BY created_at, id LIMIT 1",
+        "SELECT * FROM jobs WHERE project = ? AND source = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') ORDER BY created_at, id LIMIT 1",
         &[&slug, &format!("{FIX_SOURCE_PREFIX}{slug}:{number}")],
     )
     .unwrap_or_default()
@@ -4640,15 +4640,17 @@ mod tests {
         // Queued: nothing more is queued, nothing is asked of GitHub.
         let lines = tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
         assert!(lines.is_empty(), "{lines:?}");
-        exec1(
-            &s,
-            "UPDATE jobs SET status = 'leased' WHERE id = ?",
-            &[&job.str("id")],
-        );
-        let lines = tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
-        assert!(lines.is_empty(), "{lines:?}");
-        assert_eq!(jobs_of(&s, "review").len(), 1);
-        assert_eq!(calls(&log), ["pr view 7"]);
+        for status in ["leased", "waiting"] {
+            exec1(
+                &s,
+                "UPDATE jobs SET status = ? WHERE id = ?",
+                &[&status, &job.str("id")],
+            );
+            let lines = tend_reviews(&s, std::slice::from_ref(&proj), TEST_NOW);
+            assert!(lines.is_empty(), "{status}: {lines:?}");
+            assert_eq!(jobs_of(&s, "review").len(), 1);
+            assert_eq!(calls(&log), ["pr view 7"]);
+        }
 
         // The verdict came (merged by the agent): the next pass reviews #8.
         event(

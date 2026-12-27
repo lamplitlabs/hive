@@ -66,6 +66,10 @@ pub(crate) struct OwnerQuestion {
     /// empty when it names two answers or more and one recommended, else
     /// [`hive_board::AskOptions::missing`]. Such an ask is the lead's.
     pub needs_options: String,
+    /// For a hard stop that lacks answers: the open question that already
+    /// asks the owner the same with answers to pick ([`mark_carried`]).
+    /// Asking again would only fold onto it, so the lead has nothing to do.
+    pub carried_by: String,
 }
 
 /// What an ask's body still lacks before it may reach the owner (TASK-129);
@@ -468,7 +472,13 @@ pub(crate) fn write_lead_owner_questions_section(
                 q.id, kind, q.area, q.thread, q.agent, q.summary, q.hard_stop
             );
             // The loop's stop carries its own answers in the console.
-            if !q.needs_options.is_empty() && q.summary != hive_evolve::STOP_SUMMARY {
+            if !q.carried_by.is_empty() {
+                let _ = writeln!(
+                    b,
+                    "  already asked with answers to pick in {}: nothing to do here",
+                    q.carried_by
+                );
+            } else if !q.needs_options.is_empty() && q.summary != hive_evolve::STOP_SUMMARY {
                 bare += 1;
                 let _ = writeln!(b, "  not shown to the owner: {}", q.needs_options);
             }
@@ -647,7 +657,7 @@ pub(crate) fn task_jobs(
     let like = format!("%{COVERS_LINE}%{}%", t.id);
     let rows = crate::util::query_rows(
         &conn,
-        "SELECT id, kind, title, status, lease_agent, branch, priority, created_at, finished_at, result, brief FROM jobs WHERE project = ? AND kind != ? AND brief LIKE ? ORDER BY created_at",
+        "SELECT id, kind, title, status, wait_until, lease_agent, branch, priority, created_at, finished_at, result, brief FROM jobs WHERE project = ? AND kind != ? AND brief LIKE ? ORDER BY created_at",
         &[&t.project, &LEAD_KIND, &like],
     )?;
     let mut added = false;
@@ -662,6 +672,7 @@ pub(crate) fn task_jobs(
             kind: r.str("kind"),
             title: r.str("title"),
             status: r.str("status"),
+            wait_until: r.str("wait_until"),
             agent: r.str("lease_agent"),
             branch: r.str("branch"),
             priority: r.int("priority"),
@@ -681,7 +692,7 @@ pub(crate) fn tally_jobs(jobs: Vec<hive_tasks::Job>) -> JobsTally {
     let mut t = JobsTally::default();
     for j in &jobs {
         match j.status.as_str() {
-            "queued" | "leased" | "blocked" => t.active += 1,
+            "queued" | "leased" | "waiting" | "blocked" => t.active += 1,
             "done" => {
                 t.finished += 1;
                 if !j.branch.is_empty() {
@@ -1099,7 +1110,7 @@ fn owner_changed_due(
             }
             let active = task_jobs(s, &t)?
                 .into_iter()
-                .filter(|j| j.status == "queued" || j.status == "leased")
+                .filter(|j| matches!(j.status.as_str(), "queued" | "leased" | "waiting"))
                 .collect::<Vec<_>>();
             // The owner's words alone already reach the lead as unread
             // messages; they make the task due only while a job of it is
@@ -1118,10 +1129,9 @@ fn owner_changed_due(
             let jobs = active
                 .into_iter()
                 .map(|j| {
-                    let state = if j.status == "leased" {
-                        "running"
-                    } else {
-                        "queued"
+                    let state = match j.status.as_str() {
+                        "leased" => "running",
+                        status => status,
                     };
                     format!("{} ({state})", j.id)
                 })
@@ -1269,7 +1279,7 @@ pub(crate) fn owner_addressed_questions(
     slug: String,
     now: String,
 ) -> Vec<OwnerQuestion> {
-    crate::plan::open_questions(s, slug, now)
+    let mut questions: Vec<OwnerQuestion> = crate::plan::open_questions(s, slug.clone(), now)
         .into_iter()
         .filter(|q| {
             crate::plan::is_owner_addressed_post(q.clone())
@@ -1303,10 +1313,42 @@ pub(crate) fn owner_addressed_questions(
                 no: String::new(),
                 hard_stop,
                 needs_options: ask_needs_options(&body),
+                carried_by: String::new(),
                 agent,
             }
         })
-        .collect()
+        .collect();
+    if let Ok(conn) = s.conn() {
+        mark_carried(&conn, &slug, &mut questions);
+    }
+    questions
+}
+
+/// Names on each bare hard stop of `asks` the open question of `slug` that
+/// carries it: the one asking again would fold onto, when it offers answers
+/// to pick. The daemon files a new note for every red push, and one question
+/// stands for all of them, so each question is looked up once.
+fn mark_carried(conn: &rusqlite::Connection, slug: &str, asks: &mut [OwnerQuestion]) {
+    let mut carriers = std::collections::BTreeMap::<String, String>::new();
+    for q in asks {
+        if q.hard_stop.is_empty() || q.needs_options.is_empty() {
+            continue;
+        }
+        let Some(key) = hive_board::owner_question_dedupe_key(&q.summary) else {
+            continue;
+        };
+        q.carried_by = carriers
+            .entry(key)
+            .or_insert_with(|| {
+                hive_board::open_owner_question_like(conn, slug, &q.summary)
+                    .ok()
+                    .flatten()
+                    .filter(|twin| !hive_board::is_bare_owner_ask(twin))
+                    .map(|twin| twin.id)
+                    .unwrap_or_default()
+            })
+            .clone();
+    }
 }
 
 /// Tests: how often `owner_addressed_asks` read a project's asks, by store
@@ -1366,6 +1408,7 @@ pub(crate) fn hand_bare_asks_once(
             .chain(owner_addressed_asks(s, slug.clone()))
             .filter(|q| {
                 !q.needs_options.is_empty()
+                    && q.carried_by.is_empty()
                     && !hive_board::daemon_owner_question(&q.kind, &q.agent, &q.summary)
                     && q.summary != hive_evolve::STOP_SUMMARY
             })
@@ -1399,9 +1442,11 @@ pub(crate) fn times_presented_to_lead(s: &hive_store::Store, slug: &str, post_id
 
 /// Whether ask `q` is one the lead acts on: a routine ask, or a hard stop
 /// that names no answers to pick (which it asks again with them). The
-/// daemon's own questions and the loop's stop are not.
+/// daemon's own questions and the loop's stop are not, nor is a hard stop
+/// that an open question already asks with answers.
 fn lead_acts_on(q: &OwnerQuestion) -> bool {
-    if hive_board::daemon_owner_question(&q.kind, &q.agent, &q.summary) {
+    if hive_board::daemon_owner_question(&q.kind, &q.agent, &q.summary) || !q.carried_by.is_empty()
+    {
         return false;
     }
     q.hard_stop.is_empty()
@@ -1481,7 +1526,7 @@ pub(crate) fn owner_addressed_asks(s: &hive_store::Store, slug: String) -> Vec<O
     // The CASE keeps `json_extract` from a row whose extra is not JSON,
     // where it is an error; `post_for_owner` below stays the rule for what
     // the mark must say.
-    must_rows(
+    let mut asks: Vec<OwnerQuestion> = must_rows(
         &conn,
         &format!(
             "SELECT p.id, p.area, p.thread, p.agent, p.kind, p.summary, p.body, p.extra FROM posts p \
@@ -1510,9 +1555,12 @@ pub(crate) fn owner_addressed_asks(s: &hive_store::Store, slug: String) -> Vec<O
             yes,
             no,
             hard_stop: hive_board::hard_stop_ask(&r.str("kind"), &r.str("summary"), &r.str("body")),
+            carried_by: String::new(),
         }
     })
-    .collect()
+    .collect();
+    mark_carried(&conn, &slug, &mut asks);
+    asks
 }
 
 pub(crate) fn mentions_project_lead(p: Row) -> bool {
@@ -1712,7 +1760,7 @@ pub(crate) fn tend_lead_with(
     let Ok(conn) = s.conn() else { return lines };
     if !must_one(
         &conn,
-        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status IN ('queued', 'leased') AND source NOT LIKE 'lead-role:%'",
+        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status IN ('queued', 'leased', 'waiting') AND source NOT LIKE 'lead-role:%'",
         &[&slug, &LEAD_KIND],
     )
     .0
@@ -1783,7 +1831,8 @@ pub(crate) fn tend_lead_with(
         // Its findings (the security watcher's) are the lead's to decide.
         // A hard stop that names no answers to pick wakes the lead too: it
         // never reaches the owner until the lead asks again with them - but
-        // only for its first few sittings (TASK-149 item 11).
+        // only for its first few sittings (TASK-149 item 11), and not at
+        // all while an open question already asks the same with answers.
         if !lead_acts_on(q)
             || recently_presented_to_lead(s, slug.clone(), now.clone(), q.id.clone())
         {
@@ -1945,7 +1994,7 @@ pub(crate) fn tend_idle_lead(
     // A role lead's sitting is the daemon's own clockwork, like a reflect or a
     // ballot: it says nothing about whether the project has work, so it
     // neither keeps the project "busy" nor counts as work created.
-    let quiet = must_one(&conn, "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased') AND source NOT LIKE 'lead-role:%' LIMIT 1", &[&slug]).0.is_empty()
+    let quiet = must_one(&conn, "SELECT 1 AS x FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting') AND source NOT LIKE 'lead-role:%' LIMIT 1", &[&slug]).0.is_empty()
         && must_one(&conn, "SELECT 1 AS x FROM jobs WHERE project = ? AND created_at >= ? AND kind NOT IN ('reflect', 'ballot') AND source NOT LIKE 'lead-role:%' LIMIT 1", &[&slug, &plus_hours(&now, -(hours as f64))]).0.is_empty();
     if !quiet {
         return Vec::new();
@@ -2156,7 +2205,7 @@ pub(crate) fn tend_tasks(
                 lines.push(format!("task {} planned: {} job(s)", t.id, jobs.len()));
             }
             if status == "planned"
-                && (finished + failed > 0 || any_leased(jobs.clone()))
+                && (finished + failed > 0 || any_started(&jobs))
                 && hive_tasks::set_status(s, &t.id, "in_progress", &actor).is_ok()
             {
                 status = "in_progress".into();
@@ -2554,14 +2603,14 @@ fn last_word_has_choices(s: &hive_store::Store, task_id: String) -> bool {
         && !matches!(last.str("choices").as_str(), "" | "[]" | "null")
 }
 
-/// Whether the project lead's sitting runs right now.
+/// Whether the project lead has started a sitting and not yet finished it.
 fn lead_sitting_now(s: &hive_store::Store, slug: String) -> bool {
     let Ok(conn) = s.conn() else {
         return false;
     };
     !must_one(
         &conn,
-        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status = 'leased' AND source NOT LIKE 'lead-role:%' LIMIT 1",
+        "SELECT 1 AS x FROM jobs WHERE project = ? AND kind = ? AND status IN ('leased', 'waiting') AND source NOT LIKE 'lead-role:%' LIMIT 1",
         &[&slug, &LEAD_KIND],
     )
     .0
@@ -2802,7 +2851,10 @@ fn reopen_unplanned(s: &hive_store::Store, t: &hive_tasks::Task, actor: &str) ->
     let conn = s.conn().ok()?;
     if !t.job_id.is_empty() {
         let job = crate::jobs::job_row(&conn, t.job_id.clone());
-        if matches!(job.str("status").as_str(), "queued" | "leased" | "blocked") {
+        if matches!(
+            job.str("status").as_str(),
+            "queued" | "leased" | "waiting" | "blocked"
+        ) {
             return None;
         }
     }
@@ -3128,8 +3180,9 @@ pub(crate) fn lead_job_for(
     (String::new(), Row::new(), reasons.join("; "))
 }
 
-pub(crate) fn any_leased(jobs: Vec<hive_tasks::Job>) -> bool {
-    jobs.iter().any(|j| j.status == "leased")
+fn any_started(jobs: &[hive_tasks::Job]) -> bool {
+    jobs.iter()
+        .any(|j| matches!(j.status.as_str(), "leased" | "waiting"))
 }
 
 pub(crate) fn job_row_kind(s: &hive_store::Store, id: String) -> String {
@@ -3478,15 +3531,16 @@ mod tests {
             hive_tasks::set_status(&s, &t.id, "planned", "proj-lead").expect("planned");
         }
         let status = |id: &str| hive_tasks::get(&s, id).unwrap().0.status;
-        // While the sitting runs, nothing is decided: it may queue the job
-        // after setting the status.
-        crate::util::exec1(
-            &*s.conn().unwrap(),
-            "UPDATE jobs SET status = 'leased' WHERE id = ?",
-            &[&lead.str("id")],
-        );
-        let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
-        assert_eq!(status(&second.id), "planned", "{lines:?}");
+        // A sitting can pause before queueing the job it just planned.
+        for state in ["leased", "waiting"] {
+            crate::util::exec1(
+                &*s.conn().unwrap(),
+                "UPDATE jobs SET status = ? WHERE id = ?",
+                &[&state, &lead.str("id")],
+            );
+            let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+            assert_eq!(status(&second.id), "planned", "{state}: {lines:?}");
+        }
         let before = crate::util::plus_minutes(TEST_NOW, -1.0);
         let finish = |lead: &Row| {
             crate::util::exec1(
@@ -3584,6 +3638,19 @@ mod tests {
         }
         let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
         assert_eq!(status(&fourth.id), "planned", "{lines:?}");
+        let until = crate::util::plus_minutes(TEST_NOW, 60.0);
+        crate::util::exec1(
+            &*s.conn().unwrap(),
+            "UPDATE jobs SET status = 'waiting', wait_until = ? WHERE id = ?",
+            &[&until, &shared.str("id")],
+        );
+        let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+        for task in [&third, &fourth] {
+            assert_eq!(status(&task.id), "in_progress", "{lines:?}");
+            let jobs = task_jobs(&s, task).unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].wait_until, until);
+        }
         run_job(&s, &shared, "done", "did both", "2026-09-06T10:00:00Z");
         let lines = tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
         assert_eq!(status(&third.id), "review", "{lines:?}");
@@ -5752,5 +5819,200 @@ mod tests {
             .filter(|t| t.contains("owner question(s)"))
             .collect();
         assert_eq!(titles.len(), BARE_HARD_STOP_WAKES, "{titles:?}");
+    }
+
+    /// Posts to proj's board for the owner, `hours` before TEST_NOW.
+    fn post_for_owner(
+        s: &hive_store::Store,
+        hours: f64,
+        kind: &str,
+        agent: &str,
+        thread: &str,
+        summary: &str,
+        body: &str,
+    ) -> String {
+        crate::board::create_post(
+            s,
+            plus_hours(TEST_NOW, -hours),
+            crate::board::PostOpts {
+                kind: kind.into(),
+                project: "proj".into(),
+                area: "ops".into(),
+                thread: thread.into(),
+                summary: summary.into(),
+                body: body.into(),
+                for_owner: true,
+                agent: crate::board::actor_agent(s, agent.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .str("id")
+    }
+
+    const RED_ASKED: &str =
+        "pipeline of proj red at 868edfa29bca: CodeQL failed after the push to origin/main";
+    const RED_AGAIN: &str =
+        "pipeline of proj red at bbbee175a5ad: CodeQL failed after the push to origin/main";
+    const RED_ANSWERS: &str = "Hard stop: tier 2\n\nOption: Untick Swift - it is no longer scanned\nOption: Keep Swift - scanning stays\nRecommended: Untick Swift - the scan often never starts";
+    const RED_BODY: &str = "Hard stop: tier 2\n\nNo runner was found, so there is no code to fix.";
+
+    fn lead_briefs(s: &hive_store::Store) -> Vec<String> {
+        must_rows(
+            &s.conn().unwrap(),
+            "SELECT brief FROM jobs WHERE kind = ? ORDER BY created_at",
+            &[&LEAD_KIND],
+        )
+        .into_iter()
+        .map(|r| r.str("brief"))
+        .collect()
+    }
+
+    /// The daemon files a bare note for every red push. While a question
+    /// that offers answers already asks the same, a new note plans no lead
+    /// job; once the owner answered that question, the note wakes the lead.
+    #[test]
+    fn a_bare_hard_stop_whose_question_stands_wakes_no_lead_until_it_is_answered() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        new_bare_repo(&s);
+        join(&s, "aurora");
+        let standing = post_for_owner(
+            &s,
+            2.0,
+            "question",
+            "aurora",
+            "codeql",
+            RED_ASKED,
+            RED_ANSWERS,
+        );
+        let note = post_for_owner(
+            &s, 1.0, "finding", "daemon", "pipeline", RED_AGAIN, RED_BODY,
+        );
+        let asks = owner_addressed_asks(&s, "proj".into());
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0].id, note);
+        assert!(!asks[0].hard_stop.is_empty(), "{asks:?}");
+        assert!(!asks[0].needs_options.is_empty(), "{asks:?}");
+        assert_eq!(asks[0].carried_by, standing, "{asks:?}");
+
+        let _ = tend_lead(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+        assert!(lead_briefs(&s).is_empty(), "{:?}", lead_briefs(&s));
+
+        crate::board::create_post(
+            &s,
+            TEST_NOW.into(),
+            crate::board::PostOpts {
+                kind: "answer".into(),
+                project: "proj".into(),
+                area: "ops".into(),
+                thread: "codeql".into(),
+                on: standing,
+                summary: "Keep Swift".into(),
+                agent: crate::board::actor_agent(&s, hive_store::HUMAN_AGENT.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _ = tend_lead(
+            &s,
+            "proj".into(),
+            plus_hours(TEST_NOW, 1.0),
+            "daemon".into(),
+        );
+        let briefs = lead_briefs(&s);
+        assert_eq!(briefs.len(), 1, "{briefs:?}");
+        assert!(briefs[0].contains(&note), "{}", briefs[0]);
+        assert!(
+            briefs[0].contains("not shown to the owner:"),
+            "{}",
+            briefs[0]
+        );
+    }
+
+    /// Without a standing question, or with one that offers no answers
+    /// either, or one about something else, the bare note wakes the lead.
+    #[test]
+    fn a_bare_hard_stop_no_question_carries_wakes_the_lead() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        for other in [
+            None,
+            Some((RED_ASKED, RED_BODY)),
+            Some(("Rotate the deploy token?", RED_ANSWERS)),
+        ] {
+            let s = new_store();
+            new_bare_repo(&s);
+            join(&s, "aurora");
+            if let Some((summary, body)) = other {
+                post_for_owner(&s, 2.0, "question", "aurora", "codeql", summary, body);
+            }
+            let note = post_for_owner(
+                &s, 1.0, "finding", "daemon", "pipeline", RED_AGAIN, RED_BODY,
+            );
+            let asks = owner_addressed_asks(&s, "proj".into());
+            assert_eq!(asks[0].carried_by, "", "{other:?}: {asks:?}");
+            let _ = tend_lead(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
+            let briefs = lead_briefs(&s);
+            assert_eq!(briefs.len(), 1, "{other:?}: {briefs:?}");
+            assert!(briefs[0].contains(&note), "{other:?}: {}", briefs[0]);
+        }
+    }
+
+    /// The brief of a lead that sits for something else names the standing
+    /// question on such a note, a finding or a question, and does not tell
+    /// the lead to ask it again.
+    #[test]
+    fn the_lead_brief_names_the_question_that_carries_a_bare_hard_stop() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        new_bare_repo(&s);
+        join(&s, "aurora");
+        // A question that names an owner-only file is the owner's without
+        // the mark, and the board folds only marked ones: both stay open.
+        let bare = crate::board::create_post(
+            &s,
+            plus_hours(TEST_NOW, -3.0),
+            crate::board::PostOpts {
+                kind: "question".into(),
+                project: "proj".into(),
+                area: "ops".into(),
+                thread: "old".into(),
+                summary: RED_AGAIN.into(),
+                body: format!("File: .github/workflows/codeql.yml\n{RED_BODY}"),
+                agent: crate::board::actor_agent(&s, "aurora".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .str("id");
+        let standing = post_for_owner(
+            &s,
+            2.0,
+            "question",
+            "aurora",
+            "codeql",
+            RED_ASKED,
+            RED_ANSWERS,
+        );
+        post_for_owner(
+            &s, 1.0, "finding", "daemon", "pipeline", RED_AGAIN, RED_BODY,
+        );
+        let mut listed = owner_addressed_questions(&s, "proj".into(), TEST_NOW.into());
+        let carried = |q: &OwnerQuestion| q.carried_by == standing;
+        assert_eq!(listed.iter().filter(|q| carried(q)).count(), 1);
+        assert!(listed.iter().any(|q| q.id == bare && carried(q)));
+        listed.extend(owner_addressed_asks(&s, "proj".into()));
+        assert_eq!(listed.len(), 3, "{listed:?}");
+        assert!(!listed.iter().any(lead_acts_on), "{listed:?}");
+
+        let mut b = String::new();
+        write_lead_owner_questions_section(&mut b, "proj".into(), None, listed, 0);
+        let line = format!("  already asked with answers to pick in {standing}: nothing to do");
+        assert_eq!(b.matches(&line).count(), 2, "{b}");
+        assert!(!b.contains("not shown to the owner"), "{b}");
+        assert!(!b.contains("ask it again"), "{b}");
     }
 }

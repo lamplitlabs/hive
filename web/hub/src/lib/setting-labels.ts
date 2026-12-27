@@ -488,7 +488,7 @@ const HELP: Record<string, string> = {
     "How long a git commit that runs the pre-commit verify gate may take before it is stopped; never below the per-command limit.",
   "harness.output_limit": "How much of one command's output the model sees.",
   "voice.model":
-    "The speech model behind the microphone button in sessions. It runs on this machine through ONNX Runtime, so no audio leaves it. The multilingual model understands 25+ languages and picks the one spoken; the English one is a little lighter. Either is about 2.5 GB, fetched once on the microphone's first use.",
+    "Compact multilingual uses less memory and downloads 683 MB. Full multilingual and English only each download about 2.5 GB. Both multilingual models detect 25+ languages. Audio stays on this machine. Save your choice, then open the microphone to download it once.",
   "voice.language":
     "What the multilingual model should expect to hear: auto detects it, or a tag like en-US, de-DE or ja-JP pins it. The English-only model ignores this.",
   "work.learn":
