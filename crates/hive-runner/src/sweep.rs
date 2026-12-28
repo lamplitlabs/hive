@@ -311,15 +311,19 @@ impl Sweeper {
         if o.actor.is_empty() {
             o.actor = "daemon".into();
         }
+        // Saturating: the day settings have no maximum, and a wrapped product
+        // could turn "keep for ever" into a short window.
         let days = |name: &str, floor: i64| {
-            Duration::from_secs((s.setting_int(name).max(floor) as u64) * 24 * 3600)
+            Duration::from_secs((s.setting_int(name).max(floor) as u64).saturating_mul(24 * 3600))
         };
         let mut w = Sweeper {
             s: s.clone(),
             now: now.clone(),
             clock: chrono::DateTime::<chrono::Utc>::from(crate::run::wall_clock()),
             home: s.home.clone(),
-            grace: Duration::from_secs((s.setting_int("daemon.sweep_grace_minutes") as u64) * 60),
+            grace: Duration::from_secs(
+                (s.setting_int("daemon.sweep_grace_minutes") as u64).saturating_mul(60),
+            ),
             branches: days("daemon.sweep_branch_days", 0),
             keep: days("daemon.sweep_keep_days", 0),
             transcripts: days("daemon.transcript_keep_days", 0),
@@ -6813,6 +6817,18 @@ mod tests {
                 .any(|l| l == "swept job job-gone-queued (project gone was removed)"),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn a_huge_day_setting_keeps_everything_instead_of_overflowing() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        for key in ["daemon.transcript_keep_days", "daemon.sweep_keep_days"] {
+            set_setting(&s, key, "9223372036854775807");
+        }
+        let w = Sweeper::new(&s, TEST_NOW.into(), SweepOpts::default(), Vec::new());
+        assert_eq!(w.transcripts, Duration::from_secs(u64::MAX));
+        assert_eq!(w.keep, Duration::from_secs(u64::MAX));
     }
 
     #[test]
