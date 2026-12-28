@@ -136,6 +136,40 @@ pub(crate) fn not_found_answer(stdout: String, stderr: String) -> bool {
     .any(|w| low.contains(w))
 }
 
+/// Where the first boot puts the AppArmor profiles of [`playwright_apparmor_profile`].
+const PLAYWRIGHT_APPARMOR_PATH: &str = "/etc/apparmor.d/hive-playwright";
+
+/// The browser executables Playwright installs for the `hive` user, by profile name: Chromium and
+/// its headless shell, on amd64 and arm64, under the folder names of today's builds and of older ones
+/// (`chrome-linux`). `*` stops at a `/`. Pairing creates the user later, with this home.
+const PLAYWRIGHT_BROWSERS: [(&str, &str); 3] = [
+    (
+        "hive-playwright-chrome",
+        "/home/hive/.cache/ms-playwright/chromium-[0-9]*/chrome-linux{,64,-arm64}/chrome",
+    ),
+    (
+        "hive-playwright-headless-shell",
+        "/home/hive/.cache/ms-playwright/chromium_headless_shell-[0-9]*/chrome-headless-shell-linux{64,-arm64}/chrome-headless-shell",
+    ),
+    (
+        "hive-playwright-headless-shell-old",
+        "/home/hive/.cache/ms-playwright/chromium_headless_shell-[0-9]*/chrome-linux/headless_shell",
+    ),
+];
+
+/// Ubuntu 24.04 denies unprivileged user namespaces to every program without a profile that grants
+/// them, and Chromium's sandbox needs one. The owner approved this grant for these executables only
+/// (TASK-423): the machine-wide restriction stays on.
+fn playwright_apparmor_profile() -> String {
+    let mut b = String::from("abi <abi/4.0>,\ninclude <tunables/global>\n");
+    for (name, path) in PLAYWRIGHT_BROWSERS {
+        b.push_str(&format!(
+            "\nprofile {name} {path} flags=(unconfined) {{\n  userns,\n}}\n"
+        ));
+    }
+    b
+}
+
 /// The first boot of every provider's machine. The `lib*` packages are the shared libraries a
 /// headless Chromium needs, under their Ubuntu 24.04 names: nothing that runs on the machine later
 /// has sudo to add them. cloud-init leaves out a name the release does not know and installs the rest.
@@ -150,7 +184,21 @@ pub(crate) fn cloud_init_config(admin_key: String) -> String {
         ));
     }
     b.push_str(&format!(
+        "write_files:\n  # Lets the hive user's Playwright browsers start their sandbox, and nothing else (docs/security.md).\n  - path: {PLAYWRIGHT_APPARMOR_PATH}\n    permissions: '0644'\n    content: |\n"
+    ));
+    for line in playwright_apparmor_profile().lines() {
+        if !line.is_empty() {
+            b.push_str("      ");
+            b.push_str(line);
+        }
+        b.push('\n');
+    }
+    b.push_str(&format!(
         "runcmd:\n  # The host key on the serial console: the channel the provider vouches for (aws, gcp read it back).\n  - sh -c 'echo \"{HOSTKEY_MARKER}$(cat /etc/ssh/ssh_host_ed25519_key.pub)\" > /dev/console'\n"
+    ));
+    // Without AppArmor 4 the profile cannot load; it is removed so that a later boot does not fail on it.
+    b.push_str(&format!(
+        "  # An image without AppArmor 4 goes on without the profile.\n  - sh -c 'apparmor_parser -r {PLAYWRIGHT_APPARMOR_PATH} || rm -f {PLAYWRIGHT_APPARMOR_PATH}'\n"
     ));
     b.push_str(&format!(
         "  # The work directory the forced command roots every path in; pairing sets the owner.\n  - mkdir -p {HANDS_WORKDIR}\nfinal_message: \"hive compute machine ready after $UPTIME seconds\"\n"
@@ -786,6 +834,85 @@ hive-hostkey ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBLOCKBLOCKBLOCKBLOCKBLOCKBLOCK
                     packages.contains(&want),
                     "packages: lacks {want:?} (admin key: {}):\n{config}",
                     !admin_key.is_empty()
+                );
+            }
+        }
+    }
+
+    /// TASK-423: Ubuntu 24.04 denies user namespaces to a program without a profile that grants them,
+    /// so Chromium says "No usable sandbox!". The owner approved the grant for the hive user's
+    /// Playwright browsers only: not the machine-wide switch, not an unsandboxed browser.
+    #[test]
+    fn cloud_init_config_grants_userns_to_the_playwright_browsers_only() {
+        const CACHE: &str = "/home/hive/.cache/ms-playwright/";
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUBHUB hive-hub";
+        for admin_key in [key, ""] {
+            let config = cloud_init_config(admin_key.to_string());
+            let section = |name: &str| {
+                config
+                    .lines()
+                    .skip_while(|line| *line != name)
+                    .skip(1)
+                    .take_while(|line| line.is_empty() || line.starts_with(' '))
+                    .collect::<Vec<_>>()
+            };
+
+            let files = section("write_files:");
+            assert_eq!(
+                files
+                    .iter()
+                    .filter_map(|line| line.trim_start().strip_prefix("- path: "))
+                    .collect::<Vec<_>>(),
+                ["/etc/apparmor.d/hive-playwright"],
+                "the first boot writes the profile and no other file:\n{config}"
+            );
+            let profile = files
+                .iter()
+                .skip_while(|line| line.trim() != "content: |")
+                .skip(1)
+                .map(|line| line.strip_prefix("      ").unwrap_or(line))
+                .collect::<Vec<_>>();
+            assert_eq!(profile.first(), Some(&"abi <abi/4.0>,"), "{config}");
+
+            let mut attached = Vec::new();
+            for (i, line) in profile.iter().enumerate() {
+                let Some(rest) = line.strip_prefix("profile ") else {
+                    continue;
+                };
+                let words = rest.split(' ').collect::<Vec<_>>();
+                assert_eq!(words[2..], ["flags=(unconfined)", "{"], "{line}");
+                assert_eq!(profile[i + 1..i + 3], ["  userns,", "}"], "{line}");
+                attached.push(words[1]);
+            }
+            assert_eq!(
+                attached,
+                [
+                    format!("{CACHE}chromium-[0-9]*/chrome-linux{{,64,-arm64}}/chrome"),
+                    format!(
+                        "{CACHE}chromium_headless_shell-[0-9]*/chrome-headless-shell-linux{{64,-arm64}}/chrome-headless-shell"
+                    ),
+                    format!("{CACHE}chromium_headless_shell-[0-9]*/chrome-linux/headless_shell"),
+                ],
+                "the profile names the browser executables and no folder:\n{config}"
+            );
+            assert_eq!(
+                config.matches("userns,").count(),
+                attached.len(),
+                "a grant outside the browsers' profiles:\n{config}"
+            );
+
+            assert!(
+                section("runcmd:").contains(&"  - sh -c 'apparmor_parser -r /etc/apparmor.d/hive-playwright || rm -f /etc/apparmor.d/hive-playwright'"),
+                "runcmd: does not load the profile, or fails where it cannot:\n{config}"
+            );
+            for absent in [
+                "apparmor_restrict_unprivileged_userns",
+                "sysctl",
+                "--no-sandbox",
+            ] {
+                assert!(
+                    !config.contains(absent),
+                    "cloud-init has {absent:?}:\n{config}"
                 );
             }
         }
