@@ -42,6 +42,8 @@ export interface AttentionRow {
   tone: AttentionTone;
   // One sentence, no trailing period ("Runner is off").
   text: string;
+  // When this blocks a new session, the fix doubles as the queue's headline.
+  startHint?: string;
   // The fix button's words ("Start runner").
   action: string;
   fix: AttentionFix;
@@ -49,6 +51,13 @@ export interface AttentionRow {
   why: string;
   // Said in Work too: Work can't use what the row names until it is fixed.
   work?: boolean;
+}
+
+// A new session needs the provider even when the background runner is off.
+// Keep all other issues in severity order, with any failed runner first.
+export function queueIssues(rows: AttentionRow[]) {
+  const primary = rows.find((row) => row.startHint) ?? rows[0];
+  return { primary, others: rows.filter((row) => row !== primary) };
 }
 
 // The rows of the strip, worst first: the runner (nothing works without it),
@@ -127,6 +136,7 @@ export function attentionRows(
       id: "provider",
       tone: "warning",
       text: p.expired ? p.label + " sign-in expired" : p.label + " is not connected",
+      startHint: (p.expired ? "Sign in to " : "Connect ") + p.label + " to start a session",
       action: p.expired ? "Sign in" : "Connect",
       fix: { kind: "link", href: hrefs.connect(p.name) },
       why: "",

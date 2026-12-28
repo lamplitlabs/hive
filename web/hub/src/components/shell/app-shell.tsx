@@ -29,7 +29,6 @@ import {
 import { AskHost } from "@/components/ask/ask-panel";
 import { ProjectAvatar } from "@/components/hive/avatar";
 import { useInbox } from "@/components/hive/inbox";
-import { useHardStops } from "@/components/sessions/hard-stops";
 import {
   Kbd,
   ShortcutHelp,
@@ -48,7 +47,7 @@ import { cn } from "@/lib/utils";
 import { AwakeTheme } from "./awake";
 import { BottomBar } from "./bottom-bar";
 import { CommandPaletteHost, setPaletteOpen } from "./command-palette";
-import { CrumbsProvider, useCurrentCrumbs } from "./crumbs";
+import { CrumbsProvider, useCodeQueue, useCurrentCrumbs } from "./crumbs";
 import { documentTitle } from "./crumbs-state";
 import { holdTitle } from "./hold-title";
 import { ModeSwitch } from "./mode-switch";
@@ -197,7 +196,7 @@ function NewMenu({ onAddProject }: { onAddProject: () => void }) {
         </RailTip>
         <DropdownMenuContent align="start" className="w-60 p-1.5">
           <DropdownMenuItem asChild className="min-h-10 gap-2.5 rounded-md">
-            <Link href={hrefs.conversations()}>
+            <Link href={hrefs.conversations() + "?new=1"}>
               <MessageSquarePlusIcon
                 aria-hidden
                 className="size-4 text-muted-foreground"
@@ -248,13 +247,12 @@ function NewMenu({ onAddProject }: { onAddProject: () => void }) {
 // A muted row that opens the command palette.
 function SearchRow() {
   return (
-    <RailTip label="Search" hint="⌘K">
+    <RailTip label="Search Hive" hint="⌘K">
       <button
         type="button"
         data-palette-trigger=""
         onClick={(e) => setPaletteOpen(true, e.currentTarget)}
-        // Named by its word, "Search"; the shortcut is in aria-keyshortcuts,
-        // and the hint drawn beside the word is for the eye only.
+        // The shortcut is in aria-keyshortcuts; the hint beside the word is visual.
         aria-haspopup="dialog"
         aria-keyshortcuts="Control+k Meta+k"
         className={cn(
@@ -268,7 +266,7 @@ function SearchRow() {
           strokeWidth={1.75}
         />
         <span className="min-w-0 flex-1 truncate text-left collapsed:sr-only">
-          Search
+          Search Hive
         </span>
         <Kbd className="collapsed:hidden" aria-hidden>
           ⌘K
@@ -280,36 +278,14 @@ function SearchRow() {
 
 // ----- nav ------------------------------------------------------------------
 
-// The count of things waiting for you, in the one warm colour; on the rail a
-// dot. A project row shows only the dot (`dot`): Sessions carries the one
-// number, so the sidebar doesn't read as a column of badges.
-function Waiting({ n, className, dot }: { n: number; className?: string; dot?: boolean }) {
-  if (!n) return null;
-  if (dot)
-    return (
-      <span
-        className={cn("size-2 shrink-0 rounded-full bg-you collapsed:absolute collapsed:top-1.5 collapsed:right-1.5 collapsed:size-1.5", className)}
-        aria-label={n + " waiting"}
-        role="img"
-      />
-    );
+// The bell or queue already shows the number; a project only needs a dot.
+function Waiting({ n }: { n: number }) {
   return (
-    <>
-      <span
-        key={n}
-        className={cn(
-          "tnum pop inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-you px-1.5 text-xs font-semibold text-[oklch(0.3_0.06_60)] collapsed:hidden",
-          className,
-        )}
-        aria-label={n + " waiting"}
-      >
-        {n}
-      </span>
-      <span
-        aria-hidden
-        className="absolute top-1.5 right-1.5 hidden size-1.5 rounded-full bg-you collapsed:block"
-      />
-    </>
+    <span
+      className="size-2 shrink-0 rounded-full bg-you collapsed:absolute collapsed:top-1.5 collapsed:right-1.5 collapsed:size-1.5"
+      aria-label={n + " waiting"}
+      role="img"
+    />
   );
 }
 
@@ -320,11 +296,9 @@ const navOn = "bg-accent text-foreground hover:bg-accent";
 function NavLink({
   item,
   active,
-  count,
 }: {
   item: NavItem;
   active: boolean;
-  count?: number;
 }) {
   const collapsed = useSidebarRail();
   const Icon = NAV_ICON[item.icon];
@@ -362,7 +336,6 @@ function NavLink({
         <span className="min-w-0 flex-1 truncate collapsed:sr-only">
           {item.label}
         </span>
-        {count ? <Waiting n={count} /> : null}
       </Link>
     </RailTip>
   );
@@ -430,20 +403,38 @@ function CodeNav({
   pathname: string;
   projects: React.ReactNode;
 }) {
-  // Sessions counts the asks only the owner may answer (the hard-stop strip on it).
-  const total = useHardStops().rows.length;
+  const queue = useCodeQueue();
+  const [task, setTask] = useState(false);
   const settingUp = useSetupOpen() === true;
   return (
     <>
       <nav aria-label="Your work">
         <ul className="grid gap-0.5">
           {PRIMARY_ITEMS.map((n) => (
-            <li key={n.href}>
+            <li key={n.href} className="relative">
               <NavLink
                 item={n}
                 active={n.match(pathname)}
-                count={n.icon === "sessions" ? total : undefined}
               />
+              {!queue && n.icon === "sessions" ? (
+                <Button asChild variant="ghost" size="icon-sm" className="absolute inset-y-0 right-0 text-muted-foreground collapsed:hidden">
+                  <Link aria-label="New session" title="New session" href={hrefs.conversations() + "?new=1"}>
+                    <PlusIcon aria-hidden className="size-4" />
+                  </Link>
+                </Button>
+              ) : null}
+              {n.icon === "tasks" ? (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="New task"
+                  title="New task"
+                  className="absolute inset-y-0 right-0 text-muted-foreground collapsed:hidden"
+                  onClick={() => setTask(true)}
+                >
+                  <PlusIcon aria-hidden className="size-4" />
+                </Button>
+              ) : null}
             </li>
           ))}
           {settingUp ? (
@@ -453,6 +444,7 @@ function CodeNav({
           ) : null}
         </ul>
       </nav>
+      <NewTaskDialog open={task} onOpenChange={setTask} />
       {projects}
       <MoreNav pathname={pathname} withGetStarted={!settingUp} />
     </>
@@ -596,7 +588,7 @@ function ProjectRow({
             <span className="min-w-0 flex-1 truncate collapsed:sr-only">
               {name}
             </span>
-            {waiting ? <Waiting n={waiting} dot /> : null}
+            {waiting ? <Waiting n={waiting} /> : null}
           </Link>
         </RailTip>
         <DropdownMenu>
@@ -629,7 +621,7 @@ function ProjectRow({
 }
 
 // The projects on this machine, each with its share of what waits for you.
-function SidebarProjects({ onAdd }: { onAdd: () => void }) {
+function SidebarProjects({ onAdd, showCounts }: { onAdd: () => void; showCounts: boolean }) {
   const params = useSearchParams();
   const pathname = usePathname();
   const current = pathname.startsWith("/project")
@@ -683,7 +675,7 @@ function SidebarProjects({ onAdd }: { onAdd: () => void }) {
             slug={p.slug}
             name={projectLabel(p)}
             current={current === p.slug}
-            waiting={inbox.forProject(p.slug).total}
+            waiting={showCounts ? inbox.forProject(p.slug).total : 0}
           />
         ))}
         {commons ? (
@@ -715,7 +707,7 @@ function SidebarProjects({ onAdd }: { onAdd: () => void }) {
                   Shared board
                 </span>
                 {commons.questions_open ? (
-                  <Waiting n={commons.questions_open} dot />
+                  <Waiting n={commons.questions_open} />
                 ) : null}
               </Link>
             </RailTip>
@@ -756,6 +748,8 @@ function Sidebar({ pathname }: { pathname: string }) {
     (pathname === "/chat" || pathname === "/chat/" || pathname === "/") &&
     !sp.get("id") &&
     !sp.get("task");
+  const [mode] = useMode();
+  const rail = useSidebarRail();
   const navBox = useRef<HTMLDivElement>(null);
   // On a short window the list scrolls; keep the page you are on in sight,
   // so Automations or Insights don't open with their own item below the
@@ -799,7 +793,7 @@ function Sidebar({ pathname }: { pathname: string }) {
       <SidebarHeader />
       {/* Code | Work, for the whole console: what the pages below are about. */}
       <Suspense fallback={<div className="mx-3 mb-3 h-9 rounded-lg bg-muted collapsed:mx-auto collapsed:h-[76px] collapsed:w-10" />}>
-        <ModeSwitch className="mx-3 mb-3 collapsed:mx-auto" />
+        <ModeSwitch className="mx-3 mb-3 collapsed:mx-auto" showHome={mode === "work"} />
       </Suspense>
       <div className="grid gap-2 px-3 pb-3 collapsed:justify-items-center collapsed:px-2">
         <Suspense
@@ -807,7 +801,7 @@ function Sidebar({ pathname }: { pathname: string }) {
             <div className="h-9 rounded-md bg-primary/80 collapsed:w-9" />
           }
         >
-          <NewMenu onAddProject={onAdd} />
+          {mode === "work" || rail ? <NewMenu onAddProject={onAdd} /> : null}
         </Suspense>
         <SearchRow />
       </div>
@@ -816,7 +810,7 @@ function Sidebar({ pathname }: { pathname: string }) {
           pathname={pathname}
           projects={
             <Suspense fallback={null}>
-              <SidebarProjects onAdd={onAdd} />
+              <SidebarProjects onAdd={onAdd} showCounts={!chat} />
             </Suspense>
           }
         />
@@ -885,7 +879,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
 
-        <BottomBar />
+        <Suspense fallback={null}>
+          <BottomBar />
+        </Suspense>
         <ShortcutHelp open={help} onOpenChange={setHelp} />
       </div>
     </CrumbsProvider>

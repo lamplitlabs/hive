@@ -7,6 +7,7 @@
 
 import Link from "next/link";
 import {
+  Activity as ReactActivity,
   useCallback,
   useContext,
   useEffect,
@@ -18,7 +19,7 @@ import {
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArchiveIcon,
-  ArrowLeftIcon,
+  PlusIcon,
   ArrowUpIcon,
   BriefcaseBusinessIcon,
   BugIcon,
@@ -36,7 +37,6 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   GitPullRequestIcon,
-  InfoIcon,
   ListEndIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -190,7 +190,8 @@ import {
   TypingDots,
   lastStepWords,
 } from "@/components/chat/activity";
-import { CHIP, InboxHeading, InboxList } from "@/components/chat/inbox-list";
+import { InboxHeading } from "@/components/chat/inbox-list";
+import { QUEUE_VIEWS, sessionQueue, type QueueView } from "@/components/chat/session-queue";
 import {
   BackgroundSessions,
   BackgroundView,
@@ -308,8 +309,6 @@ import {
   PR_NEEDS_OWNER,
   TONE_TEXT,
   WAITING_FOR_PR,
-  entryGroup,
-  listEntries,
   prMood,
   prWaitLine,
   relShort,
@@ -768,21 +767,19 @@ export function ChatPageClient() {
   // the console is in (ConversationView flips the console to match it).
   const [mode] = useMode();
   const work = mode === "work";
-  const [archivedIn, setArchivedIn] = useState<Mode | null>(null);
-  // Work's sidebar links to the sessions put away ("Archived (2)", ?archived=1).
-  const showArchived = archivedIn === mode || (work && archivedAsked);
+  // The transcript replaces the list. Keep its filters here, not on the
+  // unmounted list or in a shareable URL containing the owner's search.
+  const [view, setView] = useState<QueueView>("overview");
+  const [search, setSearch] = useState("");
+  const composing = sp.get("new") === "1";
+  const showArchived = work ? archivedAsked : view === "archived";
   // TASK-206: the poll is the default list - every open session and the
   // ones closed in the last week. "Show older" and "Show archived" fetch
   // pages and ADD them to it; the list never swaps for another one.
   const list = useApi<ChatListResponse>(chatListPath(mode), { refresh: 5000 });
   const older = useListPages("closed", mode);
   const archived = useListPages("archived", mode);
-  const toggleArchived = () => {
-    if (!showArchived && !archived.pages.loaded) void archived.more();
-    setArchivedIn(showArchived ? null : mode);
-  };
-  // Asked for by the address: fetch the first page of them once.
-  const wantArchived = work && archivedAsked && !archived.pages.loaded;
+  const wantArchived = showArchived && !archived.pages.loaded;
   const moreArchived = archived.more;
   useEffect(() => {
     if (wantArchived) void moreArchived();
@@ -837,6 +834,13 @@ export function ChatPageClient() {
       ? Math.max(1, closedLeft(list.data?.done_total, rows))
       : 0
     : closedLeft(list.data?.done_total, rows);
+  // When closed work predates the poll window, Done should not start with
+  // an empty state and a contradictory “2 closed” button.
+  const wantOlder = !work && view === "done" && !older.pages.loaded && olderLeft > 0;
+  const moreClosed = older.more;
+  useEffect(() => {
+    if (wantOlder) void moreClosed();
+  }, [wantOlder, moreClosed]);
   const current = rows.find((c) => c.id === id);
   const attention =
     rows.filter((c) => ["waiting", "decision"].includes(c.live?.status || c.status)).length +
@@ -866,7 +870,7 @@ export function ChatPageClient() {
   ) : null;
 
   // An open conversation or task takes the whole page: no list column
-  // beside it ("All sessions" goes back), the transcript at a reading width
+  // beside it (the shell takes you back), the transcript at a reading width
   // and its work panel only when shown. The window's height is its own, so
   // the composer stays on screen: the window less the top bar and the
   // page's bottom padding, so nothing runs past it (TASK-171).
@@ -914,33 +918,14 @@ export function ChatPageClient() {
       </>
     );
 
-  // The console opens here ("/" forwards to /chat/, TASK-129): one column,
-  // read top to bottom. What is broken (and, on a new machine, the setup
-  // steps), the new-session box, then the sessions themselves - what waits
-  // on you first (the decisions only you can make fold to a line there),
-  // what is in progress, and what is done folded away.
-  return (
-    <div className="mx-auto grid w-full min-w-0 max-w-[48rem] gap-6 pb-12">
-      <SessionsGreeting work={work} />
-      {notices}
-      <SessionsAlerts work={work} />
-      {work ? (
-        <WorkBox
-          onCreated={(c) => open(c.id)}
-          busyElsewhere={rows.filter(atWork).length}
-        />
-      ) : (
-        <NewConversation
-          projects={projects.data}
-          onCreated={(c) => open(c.id)}
-          onTaskCreated={(t) => openTask(t)}
-          busyElsewhere={rows.filter(atWork).length}
-        />
-      )}
-      {work ? (
-        // Work lists every session there is, the way a chat program does:
-        // in the sidebar on a wide window, here where there is none. The
-        // sections below (waiting, in progress, done) are Code's.
+  const firstSession = list.data && !rows.length && !tasks.length;
+  if (work) {
+    return (
+      <div className="mx-auto grid w-full min-w-0 max-w-[48rem] gap-6 pb-12">
+        <SessionsGreeting work />
+        {notices}
+        <SessionsAlerts work />
+        <WorkBox onCreated={(c) => open(c.id)} busyElsewhere={rows.filter(atWork).length} />
         <WorkLanding
           archived={showArchived ? archived.pages.conversations : null}
           archivedBusy={archived.busy}
@@ -948,28 +933,64 @@ export function ChatPageClient() {
           onArchivedMore={() => void archived.more()}
           onBack={() => void list.reload()}
         />
-      ) : (
+        {firstSession ? <NewSessionTip work /> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto grid w-full min-w-0 max-w-[52rem] gap-5 pt-4 pb-12 lg:pt-7">
+      <header className="flex flex-wrap items-center gap-3">
+        <h1 className="mr-auto text-[28px] leading-9 font-semibold tracking-tight max-lg:sr-only">Sessions</h1>
+        <div className="relative min-w-0 flex-1 sm:max-w-64 max-lg:mr-auto">
+          <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Find a session or task"
+            placeholder="Find sessions"
+            className="h-10 pl-9"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }}
+          />
+        </div>
+        <Button
+          className="h-10 gap-1.5 px-3 sm:px-4"
+          variant={composing ? "outline" : "default"}
+          aria-expanded={composing}
+          aria-controls="session-editor"
+          onClick={() => router.replace(pathname + (composing ? "" : "?new=1"), { scroll: false })}
+        >
+          {composing ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
+          {composing ? "Hide editor" : "New session"}
+        </Button>
+      </header>
+      {notices}
+      <SessionsAlerts />
+      {/* Hide rather than discard a half-written request. Activity also
+          releases the microphone and subscriptions while it is closed. */}
+      <ReactActivity mode={composing ? "visible" : "hidden"}>
+        <div id="session-editor" className="grid min-w-0 gap-4">
+          <NewConversation projects={projects.data} onCreated={(c) => open(c.id)} onTaskCreated={openTask} />
+          {firstSession ? <NewSessionTip work={false} /> : null}
+        </div>
+      </ReactActivity>
       <SessionInbox
         rows={rows}
         tasks={tasks}
-        loading={list.loading && !list.data}
+        loading={showArchived ? !archived.pages.loaded && archived.busy : (list.loading && !list.data) || (wantOlder && older.busy)}
+        view={view}
+        search={search}
+        onView={setView}
+        onClear={() => setSearch("")}
         onOpen={open}
         onOpenTask={openTask}
-        showArchived={showArchived}
-        onToggleArchived={toggleArchived}
+        onOpenJob={openJob}
         olderLeft={olderLeft}
-        olderBusy={older.busy || (showArchived && archived.busy)}
-        onOlder={() => void older.more()}
-        archivedMore={showArchived && archived.pages.hasMore}
-        onArchivedMore={() => void archived.more()}
-        // The asks at a hard stop and the background sessions are the
-        // fleet's: Work has one agent per session and no fleet.
-        decisions={work ? null : <HardStops />}
-        background={work ? null : <BackgroundSessions onOpen={openJob} />}
+        olderBusy={showArchived ? archived.busy : older.busy}
+        onOlder={() => void (showArchived ? archived : older).more()}
+        archivedMore={archived.pages.hasMore || !archived.pages.loaded}
       />
-      )}
-      {/* The explainer is for a new owner: it goes once there is a session. */}
-      {list.data && !rows.length && !tasks.length ? <NewSessionTip work={work} /> : null}
     </div>
   );
 }
@@ -1043,244 +1064,87 @@ function WorkLanding({
 
 // ----- the list -------------------------------------------------------------
 
-// The landing's sessions in three plain sections: what waits on you (the
-// decisions only you can make sit at its top, folded to one line), what is
-// in progress, and what is done (folded until asked). Tasks and
-// conversations share one row - the state, the title, where it runs and
-// how far along, and its word - and open full-page. A task's steps and a
-// session's sub-sessions show inside it, not here.
-type Bucket = "you" | "active" | "done";
-
-function bucketOf(e: ListEntry<Conversation>): Bucket {
-  const g = entryGroup(e);
-  if (g === "needs_review") return "you";
-  if (e.kind === "task") {
-    if (taskState(e.task) === "asks") return "you";
-  } else if (
-    [
-      sessionState(e.family.c, e.family.children),
-      ...e.family.children.map((k) => sessionState(k)),
-    ].some((st) => st === "asks" || st === "stopped")
-  )
-    return "you";
-  if (g === "finished" || g === "archived") return "done";
-  return "active";
-}
-
-const DONE_SHOWN = 5;
-const ACTIVE_SHOWN = 8;
-// A search box joins the list once it is long enough to need one.
-const SEARCH_FROM = 10;
-
-function entryText(e: ListEntry<Conversation>): string {
-  return e.kind === "task"
-    ? [e.task.title, e.task.id, e.task.project].join(" ")
-    : [e.family.c.title, e.family.c.project, e.family.c.folder || "", ...e.family.children.map((k) => k.title)].join(" ");
-}
-
 function SessionInbox({
-  rows,
-  tasks,
-  loading,
-  onOpen,
-  onOpenTask,
-  showArchived,
-  onToggleArchived,
-  olderLeft,
-  olderBusy,
-  onOlder,
-  archivedMore,
-  onArchivedMore,
-  decisions,
-  background,
+  rows, tasks, loading, view, search, onView, onClear, onOpen, onOpenTask,
+  onOpenJob, olderLeft, olderBusy, onOlder, archivedMore,
 }: {
   rows: Conversation[];
   tasks: ChatTask[];
   loading: boolean;
+  view: QueueView;
+  search: string;
+  onView: (view: QueueView) => void;
+  onClear: () => void;
   onOpen: (id: string) => void;
   onOpenTask: (id: string) => void;
-  showArchived: boolean;
-  onToggleArchived: () => void;
-  /** Closed sessions older than the list holds; "Show older" adds a page of them. */
+  onOpenJob: (id: string) => void;
   olderLeft: number;
   olderBusy: boolean;
   onOlder: () => void;
-  /** More archived sessions than the pages held. */
   archivedMore: boolean;
-  onArchivedMore: () => void;
-  /** The hard-stop strip: it renders nothing when nothing waits. */
-  decisions: ReactNode;
-  /** What the fleet does on its own, under the owner's sessions; nothing when it has done nothing. */
-  background: ReactNode;
 }) {
   const now = useNow(15000);
-  const [showDone, setShowDone] = useState(false);
-  const [allDone, setAllDone] = useState(false);
-  const [allActive, setAllActive] = useState(false);
-  const [query, setQuery] = useState("");
-  const entries = useMemo(() => listEntries(rows, tasks), [rows, tasks]);
-  // A search looks through every section, done ones too, and shows every match.
-  const q = query.trim().toLowerCase();
-  const found = q ? entries.filter((e) => entryText(e).toLowerCase().includes(q)) : entries;
-  const by = (k: Bucket) => found.filter((e) => bucketOf(e) === k);
-  const you = by("you");
-  const active = by("active");
-  const done = by("done");
-  const doneOpen = showDone || (!!q && done.length > 0);
-  const activeShown = allActive || q ? active : active.slice(0, ACTIVE_SHOWN);
-  const row = (e: ListEntry<Conversation>) => (
-    <InboxRow
-      key={e.kind === "task" ? "t:" + e.task.id : "c:" + e.family.c.id}
-      e={e}
-      now={now}
-      onOpen={onOpen}
-      onOpenTask={onOpenTask}
-    />
-  );
+  const searching = !!search.trim();
+  const groups = useMemo(() => sessionQueue(rows, tasks, search), [rows, tasks, search]);
+  const overview = view === "overview";
+  const more = view === "archived" ? archivedMore : (view === "done" || (overview && searching)) && olderLeft > 0;
+  const sections = overview
+    ? ["you", "active", ...(searching ? ["done" as const] : [])] as const
+    : [view];
+  const empty = sections.every((key) => !groups[key].length);
   return (
-    <div className="grid min-w-0 gap-6">
-      <section className="grid min-w-0 gap-2.5" aria-labelledby="inbox-you">
-        {/* No count here: the sidebar's number is the decisions card's,
-            and the rows under it count themselves. Two numbers for "what
-            waits for you" read as a contradiction. */}
-        {you.length ? (
-          <InboxHeading id="inbox-you">Needs you</InboxHeading>
-        ) : (
-          <h2 id="inbox-you" className="sr-only">
-            Needs you
-          </h2>
-        )}
-        {decisions}
-        {you.length ? <InboxList>{you.map(row)}</InboxList> : null}
-      </section>
-      <section className="grid min-w-0 gap-2.5" aria-labelledby="inbox-active">
-        <div className="flex min-w-0 items-center gap-3">
-          <InboxHeading id="inbox-active" count={active.length || undefined}>
-            Your sessions
-          </InboxHeading>
-          {entries.length >= SEARCH_FROM ? (
-            <div className="relative ml-auto w-full max-w-56">
-              <SearchIcon
-                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden
-              />
-              <Input
-                type="search"
-                value={query}
-                onChange={(ev) => setQuery(ev.target.value)}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Escape") setQuery("");
-                }}
-                placeholder="Find a session"
-                aria-label="Find a session or task"
-                className="h-8 rounded-full bg-card pl-8 text-sm"
-              />
-            </div>
-          ) : null}
-        </div>
-        {loading ? (
-          <SkeletonRows n={4} />
-        ) : active.length ? (
-          <>
-            <InboxList>{activeShown.map(row)}</InboxList>
-            {activeShown.length < active.length ? (
-              <button
-                type="button"
-                className="justify-self-start text-xs text-link underline-offset-4 hover:underline"
-                onClick={() => setAllActive(true)}
-              >
-                Show {active.length - activeShown.length} more
-              </button>
+    <>
+      <div role="group" aria-label="Filter sessions" className="-mt-1 flex min-w-0 flex-wrap items-center justify-between gap-x-2 border-b sm:justify-start sm:gap-x-7">
+        {(Object.keys(QUEUE_VIEWS) as QueueView[]).map((key) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={view === key}
+            onClick={() => onView(key)}
+            className="-mb-px flex min-h-11 items-center gap-1.5 border-b-2 border-transparent py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-pressed:border-primary aria-pressed:text-primary sm:text-sm"
+          >
+            {QUEUE_VIEWS[key]}
+            {key === "active" && groups.active.length > 0 ? (
+              <span className="tnum text-xs">{num(groups.active.length)}</span>
             ) : null}
-          </>
-        ) : q ? (
-          <p className="rounded-xl border border-dashed px-4 py-5 text-center text-sm text-muted-foreground">
-            {you.length || done.length
-              ? "Nothing in progress matches; see above and under Done."
-              : "No session or task matches \u201c" + query.trim() + "\u201d."}
-          </p>
-        ) : (
-          <p className="rounded-xl border border-dashed px-4 py-5 text-center text-sm text-muted-foreground">
-            {entries.length
-              ? "Nothing in progress. Start something above."
-              : "No sessions yet. What you start above shows up here."}
-          </p>
-        )}
-      </section>
-      {/* What the fleet does on its own sits under the owner's sessions and
-          over the done ones: it is work in progress too. A search is for the
-          owner's own sessions, so it steps aside while one is typed. */}
-      {q ? null : background}
-      {!loading && (done.length || showArchived || olderLeft) ? (
-        <section className="grid min-w-0 gap-2.5" aria-labelledby="inbox-done">
-          <div className="flex min-w-0 items-center gap-3">
-            <button
-              type="button"
-              id="inbox-done"
-              aria-expanded={doneOpen}
-              onClick={() => setShowDone(!doneOpen)}
-              className="tap-target inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <ChevronRightIcon
-                aria-hidden
-                className={cn(
-                  "size-4 transition-transform motion-reduce:transition-none",
-                  doneOpen && "rotate-90",
-                )}
-              />
-              Done
-              <span className="tnum text-xs">{done.length}</span>
-            </button>
-            {doneOpen ? (
-              <button
-                type="button"
-                className="tap-target ml-auto text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-                onClick={onToggleArchived}
-              >
-                {showArchived ? "Hide archived" : "Show archived"}
-              </button>
-            ) : null}
-          </div>
-          {doneOpen && done.length ? (
+          </button>
+        ))}
+      </div>
+      <HardStops />
+      {loading ? <SkeletonRows n={4} /> : empty ? (
+        <div role="status" className="flex flex-col items-center gap-2 py-8 text-center text-sm text-muted-foreground">
+          {searching ? (
             <>
-              <InboxList>
-                {(allDone || q ? done : done.slice(0, DONE_SHOWN)).map(row)}
-              </InboxList>
-              {!allDone && !q && done.length > DONE_SHOWN ? (
-                <button
-                  type="button"
-                  className="justify-self-start text-xs text-link underline-offset-4 hover:underline"
-                  onClick={() => setAllDone(true)}
-                >
-                  Show {done.length - DONE_SHOWN} more
-                </button>
-              ) : null}
+              <p>No matching sessions or tasks in {QUEUE_VIEWS[view]}.</p>
+              <Button variant="outline" size="sm" onClick={onClear}>Clear search</Button>
             </>
-          ) : null}
-          {doneOpen && (olderLeft || archivedMore) ? (
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 justify-self-start text-xs text-link underline-offset-4 hover:underline disabled:opacity-60"
-              disabled={olderBusy}
-              onClick={() => {
-                // The page lands under what is shown: show it all.
-                setAllDone(true);
-                if (olderLeft) onOlder();
-                else onArchivedMore();
-              }}
-            >
-              {olderBusy ? <LoaderCircleIcon className="size-3 animate-spin" aria-hidden /> : null}
-              {olderLeft ? "Show older (" + num(olderLeft) + " closed)" : "Show more archived"}
-            </button>
-          ) : null}
+          ) : more ? "No results on this page." : view === "archived" ? "No archived sessions." : view === "done" ? "No completed work here yet."
+            : view === "active" ? "Nothing in progress." : "You’re all caught up. Start a new session when you’re ready."}
+        </div>
+      ) : sections.map((key) => groups[key].length ? (
+        <section key={key} aria-label={key === "you" ? "Needs you" : QUEUE_VIEWS[key]} className="grid min-w-0 gap-2">
+          {overview && key !== "you" ? <InboxHeading id={"inbox-" + key}>{QUEUE_VIEWS[key]}</InboxHeading> : null}
+          <ul role="list" className="min-w-0 divide-y border-b">
+            {groups[key].map((e) => (
+              <InboxRow key={e.kind === "task" ? "t:" + e.task.id : "c:" + e.family.c.id}
+                e={e} now={now} onOpen={onOpen} onOpenTask={onOpenTask} />
+            ))}
+          </ul>
         </section>
+      ) : null)}
+      {more ? (
+        <Button variant="outline" className="justify-self-start" disabled={olderBusy} onClick={onOlder}>
+          {olderBusy ? <LoaderCircleIcon className="animate-spin" aria-hidden /> : null}
+          {view === "archived" ? "Show more archived" : "Show older (" + num(olderLeft) + " closed)"}
+        </Button>
       ) : null}
-    </div>
+      {overview && !searching ? <BackgroundSessions onOpen={onOpenJob} /> : null}
+    </>
   );
 }
 
 // One session or task: its state icon, the title, one quiet line saying
-// where it runs and what it holds, its word as a chip, and when it moved.
+// where it runs and what it holds, its status, and when it moved.
 // A pull request the owner has to merge keeps its Merge row under it - a
 // session's while nobody is moving its branch, since the Merge is for the
 // commit the review read.
@@ -1309,7 +1173,7 @@ function InboxRow({
     // A Work session has no project: it is named by the folder it works in.
     c && modeOf(c) === "work" ? folderWords(c) : project || "No project yet",
     task ? (task.sessions.length ? plural(task.sessions.length, "step") + " with the team" : "With the team") : "",
-    subs.length ? plural(subs.length, "sub-session") : "",
+    subs.length && !carriesOn(c!, subs) ? plural(subs.length, "sub-session") : "",
     pr ? "PR #" + pr.number : "",
   ].filter(Boolean);
   return (
@@ -1318,7 +1182,7 @@ function InboxRow({
         type="button"
         onClick={() => (task ? onOpenTask(task.id) : onOpen(c!.id))}
         className={cn(
-          "group flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors duration-120 ease-out-soft hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none motion-reduce:transition-none",
+          "flex w-full min-w-0 items-center gap-3 rounded-lg px-1 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring motion-reduce:transition-none",
           sealed && "lockdown-surface",
         )}
         data-lockdown={sealed || undefined}
@@ -1329,9 +1193,8 @@ function InboxRow({
             {title}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
-            {project ? <ProjectAvatar slug={project} name={project} size={20} /> : null}
             <span className="truncate">
-              {(c?.live?.status || c?.status) === "decision" ? <span className="font-medium text-you-ink sm:hidden">{m.word} · </span> : null}
+              <span className={cn("font-medium sm:hidden", m.tone === "wait" ? "text-you-ink" : TONE_TEXT[m.tone])}>{m.word} · </span>
               {meta.join(" · ")}
             </span>
             {sealed ? (
@@ -1341,8 +1204,8 @@ function InboxRow({
         </span>
         <span
           className={cn(
-            "hidden shrink-0 rounded-full px-2 py-0.5 text-xs font-medium sm:inline-flex",
-            CHIP[m.tone],
+            "hidden max-w-[35%] truncate text-xs font-medium sm:block",
+            m.tone === "wait" ? "text-you-ink" : TONE_TEXT[m.tone],
           )}
         >
           {m.word}
@@ -1350,10 +1213,6 @@ function InboxRow({
         <span className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
           {relShort(at, now)}
         </span>
-        <ChevronRightIcon
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground motion-reduce:transition-none"
-        />
       </button>
       {pr && (task ? PR_NEEDS_OWNER.has(pr.state) : prAsks(c!, subs)) ? (
         <PrRow pr={pr} project={project} />
@@ -1483,12 +1342,10 @@ function NewConversation({
   projects,
   onCreated,
   onTaskCreated,
-  busyElsewhere,
 }: {
   projects?: ProjectsPayload;
   onCreated: (c: Conversation) => void;
   onTaskCreated: (id: string) => void;
-  busyElsewhere: number;
 }) {
   const [text, setText] = useState("");
   const [project, setProject] = useState(LET_AGENT_DECIDE);
@@ -1501,6 +1358,8 @@ function NewConversation({
   const [options, setOptions] = useState(false);
   const [busy, setBusy] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
+  // Runs on reveal, including when the editor already holds a draft.
+  useEffect(() => { textarea.current?.focus(); }, []);
   const mic = useDictation(textarea, setText);
   const list = (projects?.projects ?? []).filter(
     (p) => p.status !== "inactive",
@@ -1599,7 +1458,6 @@ function NewConversation({
           }}
           placeholder="What should your agents work on? For example: add a dark mode toggle to the settings page."
           className="min-h-32 resize-none rounded-2xl border-0 bg-transparent px-5 pt-4 pb-2 text-base shadow-none hover:border-0 focus-visible:ring-0 md:text-base dark:bg-transparent"
-          autoFocus
           aria-label="What should the agent do"
         />
         {mic.strip(busy)}
@@ -1656,7 +1514,8 @@ function NewConversation({
               data-testid="new-start"
               onClick={() => void start()}
               disabled={!canStart}
-              title="Start (⌘↵)"
+              title={blocked || "Start (⌘↵)"}
+              aria-description={blocked || undefined}
             >
               {busy ? (
                 <LoaderCircleIcon className="animate-spin" />
@@ -1791,22 +1650,6 @@ function NewConversation({
           </Button>
         ))}
       </div>
-      {blocked ? (
-        <p
-          className="flex items-start gap-1.5 px-1 text-[13px] text-you-ink"
-          role="status"
-          data-testid="start-blocked"
-        >
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          {blocked}
-        </p>
-      ) : null}
-      {busyElsewhere ? (
-        <p className="px-1 text-xs text-muted-foreground">
-          {plural(busyElsewhere, "other session")}{" "}
-          {busyElsewhere === 1 ? "is" : "are"} working right now.
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -2041,7 +1884,6 @@ function ConversationView({
     <ConversationBody
       d={d}
       projects={projects}
-      onBack={onBack}
       apply={apply}
       pull={pull}
       loadSession={loadSession}
@@ -2065,7 +1907,6 @@ function mergeMessages(
 function ConversationBody({
   d,
   projects,
-  onBack,
   apply,
   pull,
   loadSession,
@@ -2074,7 +1915,6 @@ function ConversationBody({
 }: {
   d: Loaded;
   projects?: ProjectsPayload;
-  onBack: () => void;
   apply: (r: { conversation: Conversation }, sent?: SentMessage) => void;
   pull: () => Promise<void>;
   loadSession: (sid: string) => Promise<void>;
@@ -2500,21 +2340,6 @@ function ConversationBody({
         className={cn("enter flex min-w-0 items-center gap-3", agent && "max-sm:flex-wrap max-sm:gap-2")}
         data-lockdown={sealed || undefined}
       >
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="-ml-1.5 hidden shrink-0 text-muted-foreground hover:text-foreground lg:inline-flex"
-              onClick={onBack}
-              aria-label="All sessions"
-            >
-              <ArrowLeftIcon />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>All sessions</TooltipContent>
-        </Tooltip>
         <span className={cn("shrink-0 max-sm:hidden", sealed && "lockdown-ring")} aria-hidden={sealed || undefined}>
           <HiveMascot
             mood={mood.pip}

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ClockIcon, ShieldAlertIcon, XIcon } from "lucide-react";
+import { ArrowRightIcon, CheckIcon, ChevronRightIcon, ClockIcon, HandIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Confirm } from "@/components/hive/confirm";
@@ -36,7 +36,7 @@ import { isGoalProposal } from "@/components/project/goal-proposal-state";
 // asks the hard stops keep for the owner - money, what can't be undone,
 // credentials, publication, the project goal - still wait on a person.
 // Everything else is the project lead's to decide. One line under the
-// new-session box ("7 decisions only you can make", Review) that unfolds to a
+// new-session box ("7 decisions need you", Review) that unfolds to a
 // compact list; a
 // question shows one button per answer, the Recommended one first (nothing
 // is typed); absent when nothing waits. A
@@ -84,28 +84,44 @@ export function HardStops() {
   }, []);
   const unfolded = shown || linked || !!answerKey || !!openDecision;
 
+  function toggleReview() {
+    setShown(!unfolded);
+    setLinked(false);
+    // A notification or decision URL forces the strip open. Let Hide dismiss
+    // that target without resetting any unrelated session filters.
+    if (answerKey || openDecision) {
+      const params = new URLSearchParams(sp.toString());
+      if (answerKey) params.delete("answer");
+      if (openDecision) params.delete("open");
+      const query = params.toString();
+      router.replace(window.location.pathname + (query ? "?" + query : ""), { scroll: false });
+    }
+  }
+
   if (!inbox.ready || rows.length === 0) return null;
   return (
-    <section id="hard-stops" aria-labelledby="hard-stops-title" className="min-w-0 rounded-xl border border-you/40 bg-you/5 p-3 sm:p-4">
-      <div className={cn("flex min-w-0 items-center gap-3", unfolded && "mb-3")}>
-        <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-you/20 text-you-ink">
-          <ShieldAlertIcon className="size-[18px]" strokeWidth={1.75} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 id="hard-stops-title" className="text-[15px] font-semibold leading-tight text-foreground">
-            {hardStopWords(rows.length)}
-          </h2>
-          <p className="mt-0.5 text-[13px] leading-snug text-muted-foreground">Money, credentials and anything that can&apos;t be undone. Your agents decide the rest.</p>
-        </div>
-        <Button type="button" size="sm" variant={unfolded ? "ghost" : "default"} aria-expanded={unfolded} aria-controls="hard-stops-list" onClick={() => { setShown(!unfolded); setLinked(false); }}>
-          {unfolded ? "Hide" : "Review"}
-          <ChevronDownIcon aria-hidden className={cn("transition-transform motion-reduce:transition-none", unfolded ? "rotate-180" : "")} />
-        </Button>
-      </div>
+    <section id="hard-stops" aria-labelledby="hard-stops-title" className={cn("min-w-0 rounded-lg border border-you/40 bg-you-soft", unfolded && "pb-3")}>
+      <h2>
+        <button
+          type="button"
+          aria-expanded={unfolded}
+          aria-controls="hard-stops-list"
+          onClick={toggleReview}
+          className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left font-semibold text-you-ink hover:bg-you/10 focus-visible:outline-2 focus-visible:outline-ring sm:px-4"
+        >
+          <HandIcon aria-hidden className="size-[17px] shrink-0" />
+          <span id="hard-stops-title" className="min-w-0 flex-1 text-sm text-foreground">{hardStopWords(rows.length)}</span>
+          <span className="flex items-center gap-1 text-[13px]">
+            {unfolded ? "Hide" : "Review"}
+            <ChevronRightIcon aria-hidden className={cn("size-4 transition-transform motion-reduce:transition-none", unfolded && "rotate-90")} />
+          </span>
+        </button>
+      </h2>
+      {unfolded ? <p className="mb-3 px-3 text-[13px] leading-snug text-muted-foreground sm:px-4">Money, credentials and anything that can&apos;t be undone. Your agents decide the rest.</p> : null}
       {/* The list and the decision record's panel share a row (SidePanel's
           layout): on a wide screen the panel docks to the right of the
           list, not under it (TASK-149 item 19); below 1024 px it is a sheet. */}
-      <div id="hard-stops-list" className={cn("min-w-0 items-start gap-0", unfolded ? "flex" : "hidden")} data-hard-stops-layout>
+      <div id="hard-stops-list" className={cn("min-w-0 items-start gap-0 px-3 sm:px-4", unfolded ? "flex" : "hidden")} data-hard-stops-layout>
         <div className="min-w-0 flex-1">
           <ListRows ariaLabel="Decisions only you can make" fit>
             {rows.map((r) => (

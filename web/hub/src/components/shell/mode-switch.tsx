@@ -41,7 +41,7 @@ export function useSwitchMode(): [Mode, (next: Mode) => void] {
 // the folded sidebar it stands as two icons, one above the other. Which side
 // looks chosen is CSS on <html data-mode> (the `in-work:` / `in-code:`
 // variants), so the first paint after a reload is already right.
-export function ModeSwitch({ className, rail = true }: { className?: string; rail?: boolean }) {
+export function ModeSwitch({ className, rail = true, showHome = true }: { className?: string; rail?: boolean; showHome?: boolean }) {
   const [mode, flip] = useSwitchMode();
   const box = useRef<HTMLDivElement | null>(null);
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -53,10 +53,12 @@ export function ModeSwitch({ className, rail = true }: { className?: string; rai
   };
   return (
     <div className={cn("flex flex-col gap-1", className)}>
-      <a href="/connect/" className="flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent" title="Home · Hive Connect">
-        <HouseIcon className="size-4 shrink-0" aria-hidden />
-        <span className={cn(rail && "collapsed:sr-only")}>Home · Hive Connect</span>
-      </a>
+      {showHome ? (
+        <a href="/connect/" className="flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent" title="Home · Hive Connect">
+          <HouseIcon className="size-4 shrink-0" aria-hidden />
+          <span className={cn(rail && "collapsed:sr-only")}>Home · Hive Connect</span>
+        </a>
+      ) : null}
       <div
         ref={box}
         role="radiogroup"

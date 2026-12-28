@@ -328,7 +328,7 @@ export function CommandPaletteHost() {
               value="new session start an agent chat"
               keywords={["create", "agent", "work"]}
               className={itemStyle}
-              onSelect={() => go(hrefs.conversations())}
+              onSelect={() => go(mode === "code" ? hrefs.conversations() + "?new=1" : hrefs.conversations())}
             >
               <MessageSquarePlusIcon aria-hidden="true" className={itemIcon} /> Start a session
             </CommandItem>
