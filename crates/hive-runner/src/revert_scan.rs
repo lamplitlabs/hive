@@ -54,10 +54,11 @@ pub(crate) fn tend_revert_scan(
         return Vec::new();
     }
     let keep_days = s.setting_int("evolve.keep_days").max(1);
-    let since = match crate::util::parse_iso(now) {
-        Ok(t) => crate::util::format_iso(t - chrono::Duration::days(keep_days * 2)),
-        Err(err) => return vec![format!("revert scan: invalid now {now}: {err}")],
-    };
+    if let Err(err) = crate::util::parse_iso(now) {
+        return vec![format!("revert scan: invalid now {now}: {err}")];
+    }
+    // plus_hours is held to the calendar: keep_days has no maximum.
+    let since = crate::util::plus_hours(now, -48.0 * keep_days as f64);
     let mut lines = Vec::new();
     for project in projects {
         let slug = project.str("slug");
@@ -431,6 +432,17 @@ mod tests {
             lines.iter().any(|l| l.contains("history rewritten")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn a_keep_window_longer_than_the_calendar_still_scans() {
+        let _serial = serial();
+        let s = crate::test_helpers::new_store();
+        let (project, _root) = new_bare_repo(&s);
+        s.set_setting("human", "evolve.mode", "variants").unwrap();
+        s.set_setting("human", "evolve.keep_days", "9223372036854775807")
+            .unwrap();
+        assert!(tend_revert_scan(&s, &[project], NOW, "daemon").is_empty());
     }
 
     #[test]

@@ -38,6 +38,7 @@
 
 use crate::store::{Store, configure_conn, table_present};
 use anyhow::{Result, anyhow};
+use chrono::Datelike;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -154,18 +155,19 @@ pub fn archive_has_table(conn: &Connection, table: &str) -> Result<bool> {
     table_present(conn, table)
 }
 
-/// The time `days` before `now`. A number of days that reaches back past
-/// year 0 answers the start of year 0: older than any row, so nothing is cold.
+/// `days` before `now`, held at year 0: the day settings declare no maximum,
+/// and chrono's `-` panics past its range on an owner's "never" typed as a
+/// huge number. No row is that old, so nothing moves.
 fn days_before(now: &str, days: i64) -> Result<String> {
     let at = chrono::DateTime::parse_from_rfc3339(now)
         .map_err(|e| anyhow!("archive: now {now:?} is not a time: {e}"))?
         .with_timezone(&chrono::Utc);
-    let before = chrono::Duration::try_days(days)
+    let then = chrono::Duration::try_days(days)
         .and_then(|d| at.checked_sub_signed(d))
-        .filter(|t| chrono::Datelike::year(t) >= 0);
-    Ok(match before {
-        Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        None => "0000-01-01T00:00:00Z".to_string(),
+        .filter(|then| then.year() >= 0);
+    Ok(match then {
+        Some(then) => then.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        None => "0000-01-01T00:00:00Z".into(),
     })
 }
 
@@ -708,6 +710,28 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
+    }
+
+    #[test]
+    fn a_window_longer_than_the_calendar_archives_nothing() {
+        let _serial = crate::test_helpers::serial();
+        for key in [
+            "daemon.archive_days",
+            "evolve.keep_days",
+            "daemon.transcript_keep_days",
+        ] {
+            for huge in ["1000000000", "9223372036854775807"] {
+                let (_dir, s) = open();
+                seed(&s);
+                s.set_setting("human", key, huge).unwrap();
+                let rep = s.archive_old_rows(false, "human").unwrap();
+                if key == "daemon.transcript_keep_days" {
+                    assert_eq!(rep.harness_steps, 0, "{key}={huge}");
+                } else {
+                    assert_eq!(rep.total(), 0, "{key}={huge}");
+                }
+            }
+        }
     }
 
     #[test]
