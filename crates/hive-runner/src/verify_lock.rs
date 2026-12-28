@@ -283,6 +283,22 @@ mod tests {
             .unwrap()
     }
 
+    /// Waits on what happened, not on the clock: the deadline only bounds a
+    /// script that never gets there, however loaded the machine is.
+    fn wait_for(what: &str, done: &dyn Fn() -> bool) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Whether the wrapped script writing its stderr to `err` said it waits
+    /// for the lock: its ticket is in the queue by then.
+    fn said_it_waits(err: &std::path::Path) -> bool {
+        std::fs::read_to_string(err).is_ok_and(|e| e.contains("another verification holds"))
+    }
+
     #[test]
     fn verify_lock_wraps_only_when_the_setting_asks() {
         let _serial = crate::test_helpers::serial();
@@ -365,15 +381,7 @@ mod tests {
         );
         let home_a = home.path().to_path_buf();
         let a = std::thread::spawn(move || sh(&home_a, &first));
-        // Waits on what happened, not on the clock: the first run is inside
-        // the lock once it wrote its line.
-        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + std::time::Duration::from_secs(60);
-            while !done() {
-                assert!(Instant::now() < deadline, "{what}");
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        };
+        // The first run is inside the lock once it wrote its line.
         wait_for("the first run never took the lock", &|| {
             std::fs::read_to_string(&log).is_ok_and(|l| l.contains("first-start"))
         });
@@ -384,7 +392,7 @@ mod tests {
         let home_b = home.path().to_path_buf();
         let b = std::thread::spawn(move || sh(&home_b, &second));
         wait_for("the second run never waited for the lock", &|| {
-            std::fs::read_to_string(&err).is_ok_and(|e| e.contains("another verification holds"))
+            said_it_waits(&err)
         });
         std::fs::write(&go, "").unwrap();
         let b = b.join().unwrap();
@@ -412,72 +420,92 @@ mod tests {
         );
     }
 
+    /// The queued scripts of a test, stopped when it ends: a failed assert
+    /// leaves none of them polling for a lock nobody releases.
+    #[cfg(unix)]
+    struct Waiters(Vec<std::process::Child>);
+
+    #[cfg(unix)]
+    impl Drop for Waiters {
+        fn drop(&mut self) {
+            for c in &mut self.0 {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
     /// Waiters take the lock in the order they queued, an end check ahead
     /// of the commit hooks that queued before it. The test holds the lock
-    /// itself and releases it when, polling once a second, the second hook
-    /// would look first, then the end check, then the first hook: without
-    /// the queue the second hook wins. With it the end check that came last
-    /// runs first, then the hooks in their order (TASK-143 item 4).
+    /// itself and releases it once all three said they wait for it. The
+    /// later a waiter's turn is, the more often it polls, so without the
+    /// queue the second hook looks first and wins. With it the end check
+    /// that came last runs first, then the hooks in their order (TASK-143
+    /// item 4).
     #[cfg(unix)]
     #[test]
     fn verify_lock_serves_end_checks_first_then_hooks_in_their_order() {
-        use std::time::Duration;
         let home = tempfile::tempdir().unwrap();
         let home_s = home.path().display().to_string();
         let locks = home.path().join("locks");
         std::fs::create_dir_all(&locks).unwrap();
         let lock = locks.join("verify-demo.lock");
+        let queue = locks.join("verify-demo.lock.queue");
         // Not a pid: no waiter takes the test for a dead holder.
         std::os::unix::fs::symlink("the-test", &lock).unwrap();
         let log = home.path().join("order.log");
         let log_s = log.display().to_string();
-        let waiter = |name: &str, turn: u8| {
-            wrap_with_lock_turn(
+        let mut waiters = Waiters(Vec::new());
+        // Starts a waiter polling every `poll` seconds and returns once it is
+        // in the queue, however slowly this machine starts a process. Each
+        // poll counts as one second of `minutes`, so all three wait at least
+        // four minutes before they give up.
+        let mut queue_up = |name: &str, turn: u8, run: &str, poll: &str, minutes: i64| {
+            let script = wrap_with_lock_turn(
                 &format!("echo {name} >> '{log_s}'; sleep 1"),
                 "verify-demo.lock",
-                1,
+                minutes,
                 turn,
             )
-            .replace("sleep 5", "sleep 1")
-            .replace("+ 5))", "+ 1))")
-        };
-        let spawn = |script: String, run: &str| {
-            Command::new("/bin/sh")
+            .replace("sleep 5", &format!("sleep {poll}"))
+            .replace("+ 5))", "+ 1))");
+            let err = home.path().join(format!("{name}.err"));
+            let child = Command::new("/bin/sh")
                 .arg("-c")
                 .arg(script)
                 .env("HIVE_HOME", home.path())
                 .env("HIVE_VERIFY_RUN", run)
+                .stderr(std::fs::File::create(&err).unwrap())
                 .spawn()
-                .unwrap()
+                .unwrap();
+            waiters.0.push(child);
+            wait_for(&format!("{name} never queued for the lock"), &|| {
+                said_it_waits(&err)
+            });
         };
-        let t0 = Instant::now();
-        let at = |ms: u64| {
-            let due = Duration::from_millis(ms);
-            if let Some(left) = due.checked_sub(t0.elapsed()) {
-                std::thread::sleep(left);
-            }
-        };
-        // Polls at 0, 1, 2 s; 1.3, 2.3 s; 1.6, 2.6 s. Released at 2.1 s,
-        // the second hook looks first (2.3 s), the end check next (2.6 s).
-        let hook1 = spawn(waiter("hook-1", HOOK_TURN), "");
-        at(1300);
-        let hook2 = spawn(waiter("hook-2", HOOK_TURN), "");
-        at(1600);
-        let end = spawn(waiter("end", END_TURN), "run-x");
-        at(1900);
+        queue_up("hook-1", HOOK_TURN, "", "1", 4);
+        // A ticket's time is in whole seconds: the second hook comes in a
+        // later one, so its ticket sorts behind the first hook's.
+        let ticket = std::fs::read_dir(&queue).unwrap().next().unwrap().unwrap();
+        let ticket = ticket.file_name().to_string_lossy().to_string();
+        let queued_at: u64 = ticket.split('-').nth(1).unwrap().parse().unwrap();
+        wait_for("the clock never passed the first hook's second", &|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|d| d.as_secs() > queued_at)
+        });
+        queue_up("hook-2", HOOK_TURN, "", "0.2", 20);
+        queue_up("end", END_TURN, "run-x", "2", 2);
         assert!(
             runs_waiting(&home_s).contains("run-x"),
             "the end check's ticket names its run"
         );
-        at(2100);
         std::fs::remove_file(&lock).unwrap();
-        for c in [hook1, hook2, end] {
-            let out = c.wait_with_output().unwrap();
-            assert!(out.status.success());
+        for c in &mut waiters.0 {
+            assert!(c.wait().unwrap().success());
         }
         let order = std::fs::read_to_string(&log).unwrap();
         assert_eq!(order, "end\nhook-1\nhook-2\n");
-        let queue = locks.join("verify-demo.lock.queue");
         assert_eq!(
             std::fs::read_dir(&queue).unwrap().count(),
             0,
