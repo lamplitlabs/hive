@@ -170,6 +170,7 @@ import { WORK_SESSIONS_STAY, movedShort, relAgo } from "@/lib/work-list";
 import { pickUpLine, rememberedOf } from "@/lib/work-memory";
 import { WorkFilesPanel } from "@/components/chat/work-files";
 import { modeOf, type Mode } from "@/lib/mode";
+import { ShareButton } from "@/components/share/share";
 import { setConsoleMode, useMode } from "@/lib/use-mode";
 import { chatListPath, folderWords, workNoteKind } from "@/lib/work";
 import {
@@ -2333,11 +2334,10 @@ function ConversationBody({
   ].filter(Boolean);
   const section = (
     <section className="flex min-h-0 min-w-0 flex-col gap-3 lg:flex-1">
-      {/* One quiet header: back, Pip, the title, one line of where it
-          stands, and two buttons - the work panel and a menu for the rest
-          (rename, finish, restart, archive, and the branch and credits). */}
+      {/* Keep the title and status above the actions on phones so Share
+          and Show work never squeeze the project name out of view. */}
       <header
-        className={cn("enter flex min-w-0 items-center gap-3", agent && "max-sm:flex-wrap max-sm:gap-2")}
+        className="enter flex min-w-0 items-center gap-3 max-sm:flex-wrap max-sm:gap-2"
         data-lockdown={sealed || undefined}
       >
         <span className={cn("shrink-0 max-sm:hidden", sealed && "lockdown-ring")} aria-hidden={sealed || undefined}>
@@ -2348,7 +2348,7 @@ function ConversationBody({
             title={mood.word}
           />
         </span>
-        <div className="grid min-w-0 flex-1 gap-0.5">
+        <div className="grid min-w-0 flex-1 gap-0.5 max-sm:basis-full">
           {editing ? (
             <form
               className="flex min-w-0 items-center gap-1.5"
@@ -2466,6 +2466,7 @@ function ConversationBody({
             ) : null}
           </p>
         </div>
+        <ShareButton mode={modeOf(c)} source={(workSession ? c.work_project : c.project) || ""} sessionId={c.id} />
         {/* A new session that starts with this conversation; any session can
             be split, also a finished or an archived one. On a phone it is
             the first line of the menu beside it. */}

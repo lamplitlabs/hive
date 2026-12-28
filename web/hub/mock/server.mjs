@@ -1545,6 +1545,9 @@ function createTask(project, title, brief, priority = 10) {
       id: "job-" + Date.now(),
       kind: "plan",
       title: "Plan " + t.id + " into jobs",
+      created_at: t.created_at,
+      leased_at: t.created_at,
+      finished_at: t.updated_at,
       status: "done",
       agent: t.lead,
       branch: "",
@@ -2936,8 +2939,8 @@ async function handle(req, res) {
           task_id: m.task_id,
         });
       }
-      t.status = body.status;
-      t.updated_at = now();
+      t.status = t._detail.task.status = body.status;
+      t.updated_at = t._detail.task.updated_at = now();
       emit(
         "human",
         "task." + (body.status === "done" ? "done" : "resumed"),
@@ -2969,7 +2972,14 @@ async function handle(req, res) {
       };
       state.messages.push(m);
       const t = m.task_id && state.tasks.find((x) => x.id === m.task_id);
-      if (t) t._detail.messages.push(m);
+      if (t) {
+        t._detail.messages.push(m);
+        // As in hive-tasks::messages, the owner's reply ends a review.
+        if (t.status === "review") {
+          t.status = t._detail.task.status = "in_progress";
+          t.updated_at = t._detail.task.updated_at = m.at;
+        }
+      }
       emit("human", "message.created", m.id, {
         project: m.project,
         task_id: m.task_id,

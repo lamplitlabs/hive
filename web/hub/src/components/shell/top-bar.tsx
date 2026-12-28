@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { Fragment, useEffect, useState, useSyncExternalStore } from "react";
-import { ArrowLeftIcon, ChevronRightIcon, CircleHelpIcon, HouseIcon, SearchIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, CircleHelpIcon, UsersIcon, SearchIcon } from "lucide-react";
+import { useShare } from "@/components/share/share";
 import { AskTrigger } from "@/components/ask/ask-panel";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -93,6 +94,7 @@ export function Breadcrumbs({ className }: { className?: string }) {
 export function TopBar({ onHelp }: { onHelp: () => void }) {
   const queue = useCodeQueue();
   const [mode] = useMode();
+  const share = useShare();
   const scrolled = useScrolled();
   return (
     <header
@@ -100,10 +102,17 @@ export function TopBar({ onHelp }: { onHelp: () => void }) {
       className="sticky top-0 z-40 hidden h-(--topbar-h) shrink-0 items-center gap-3 border-b border-transparent bg-background/80 px-4 backdrop-blur transition-colors duration-120 ease-out-soft data-scrolled:border-border lg:flex motion-reduce:transition-none"
     >
       {mode === "code" ? (
-        <a href="/connect/" className={cn("flex h-9 items-center gap-2 rounded-md text-sm text-muted-foreground hover:text-foreground", queue && "mr-auto")} aria-label="Hive Connect" title="Home · Hive Connect">
-          <HouseIcon aria-hidden className="size-4" />
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={share}
+          className={cn("flex h-9 items-center gap-2 rounded-md text-sm text-muted-foreground hover:text-foreground", queue && "mr-auto")}
+          aria-label="Hive Connect"
+          title="Hive Connect"
+        >
+          <UsersIcon aria-hidden className="size-4" />
           {queue ? "Hive Connect" : null}
-        </a>
+        </button>
       ) : null}
       {queue ? null : <Breadcrumbs className="min-w-0 flex-1" />}
       <div className="flex shrink-0 items-center gap-1">
