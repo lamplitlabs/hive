@@ -194,6 +194,20 @@ recipe. A machine rented before a package joined this list does not get it
 until it is provisioned again. The names are Ubuntu 24.04's: an image of
 another release may not know some of them, and those are then missing.
 
+The first boot also lets those browsers start their sandbox. Chromium's
+sandbox needs a user namespace, and Ubuntu 24.04 denies one to any program
+without an AppArmor profile that grants it: the browser stops with `No
+usable sandbox!`. The profile, `/etc/apparmor.d/hive-playwright`, grants it
+to Playwright's Chromium and its headless shell where Playwright installs
+them for the `hive` user (`/home/hive/.cache/ms-playwright`), on amd64 and
+arm64, and to no other path. The restriction stays on for every other
+program, and a recipe that moves the browsers (`PLAYWRIGHT_BROWSERS_PATH`,
+`XDG_CACHE_HOME`) moves them out of the profile's reach. An image without
+AppArmor 4 starts without the profile. A machine rented before this gets it
+only when it is provisioned again, and `hive pair` does not add it to a
+machine of your own. What the grant opens is in
+[security.md](security.md#the-machines-you-pair).
+
 Everything else a project's jobs need comes from the
 project's environment recipe (`docs/context/environment.md`, `hive env
 set`): the setup installs its `tools:` pins through mise on the machine's
