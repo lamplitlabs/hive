@@ -1026,6 +1026,11 @@ pub fn get(s: &hive_store::Store, id: &str) -> Result<Schedule> {
 }
 
 pub fn list(s: &hive_store::Store, project: &str, status: &str) -> Result<Vec<Schedule>> {
+    crate::tasks::known_status(
+        status,
+        SCHEDULE_STATUSES,
+        "hive schedule list --status active",
+    )?;
     let mut q = format!("SELECT {COLS} FROM schedules WHERE 1=1");
     let mut args = Vec::new();
     if !project.is_empty() {

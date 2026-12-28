@@ -118,6 +118,11 @@ pub fn list_compute(
     project: &str,
     status: &str,
 ) -> Result<Vec<ComputeRequest>> {
+    crate::tasks::known_status(
+        status,
+        COMPUTE_STATUSES,
+        "hive compute list --status pending",
+    )?;
     let mut q = format!("SELECT {COMPUTE_COLS} FROM compute_requests WHERE 1=1");
     let mut args = Vec::new();
     if !project.is_empty() {

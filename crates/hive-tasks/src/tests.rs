@@ -8213,3 +8213,20 @@ fn a_sessions_task_is_no_twin_of_a_filed_one_and_fills_no_agents_cap() {
     let err = file(&s, "demo", "session 3", "why", 0, "other", &job).unwrap_err();
     assert!(err.to_string().contains("Already a task"), "{err}");
 }
+
+#[test]
+fn a_mistyped_status_filter_is_refused_not_answered_with_an_empty_list() {
+    let t = new_store();
+    let s = &t.store;
+    let errors = [
+        crate::tasks::list(s, "", "opne").err(),
+        crate::schedules::list(s, "", "opne").err(),
+        crate::leads::list(s, "", "opne").err(),
+        crate::compute::list_compute(s, "", "opne").err(),
+    ];
+    for e in errors {
+        let e = e.expect("refused").to_string();
+        assert!(e.contains("Unknown status \"opne\""), "{e}");
+    }
+    assert!(crate::tasks::list(s, "", "open").unwrap().is_empty());
+}
