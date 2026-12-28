@@ -680,12 +680,7 @@ pub(crate) fn inspect_recovery_failure(
         );
         return Ok((v, f, run));
     }
-    let queued = must_one(
-        q,
-        "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'queued'",
-        &[&job.str("project")],
-    )
-    .int("n");
+    let queued = must_one(q, crate::recover::QUEUE_ROOM_SQL, &[&job.str("project")]).int("n");
     if queued >= crate::recover::RECOVER_QUEUE_ROOM {
         hold(
             &mut v,

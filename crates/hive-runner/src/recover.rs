@@ -12,6 +12,10 @@ type Querier = dyn crate::util::Querier;
 
 pub(crate) const RECOVER_PER_TICK: i32 = 5;
 pub(crate) const RECOVER_QUEUE_ROOM: i32 = 5;
+/// The queued jobs of a project that take up that room (`n`, `?` = slug). A
+/// paused role lead's sitting never leases (`lead::lead_job_for`), so it
+/// would hold the room, and every retry, until the lead is resumed.
+pub(crate) const QUEUE_ROOM_SQL: &str = "SELECT COUNT(*) AS n FROM jobs j WHERE j.project = ? AND j.status = 'queued' AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.status = 'paused' AND l.project = j.project AND j.source LIKE 'lead-role:' || l.project || ':' || l.role || ':%')";
 pub(crate) const ENVIRONMENT_BLOCK_BACKOFF: Duration = Duration::from_secs(60 * 60);
 const RECOVERY_BRIEF_HEADING: &str = "\n\n## Earlier attempt (ADR-036)\n\n";
 const RECOVERY_BRIEF_END: &str =
@@ -159,12 +163,7 @@ fn recovery_pass(
         ..Default::default()
     };
     let conn = s.conn()?;
-    let mut queued = query_one(
-        &conn,
-        "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'queued'",
-        &[&slug],
-    )?
-    .int("n");
+    let mut queued = query_one(&conn, QUEUE_ROOM_SQL, &[&slug])?.int("n");
     let mut actions = 0;
     for job in failed {
         if job.str("kind") == "answer" {
@@ -807,13 +806,7 @@ pub(crate) fn recover_one(
             return Ok(());
         }
         if !owner_task_job(&job)
-            && query_one(
-                q,
-                "SELECT COUNT(*) AS n FROM jobs WHERE project = ? AND status = 'queued'",
-                &[&job.str("project")],
-            )?
-            .int("n")
-                >= RECOVER_QUEUE_ROOM
+            && query_one(q, QUEUE_ROOM_SQL, &[&job.str("project")])?.int("n") >= RECOVER_QUEUE_ROOM
         {
             return Err(crate::util::fail(
                 2,
@@ -3377,6 +3370,54 @@ mod tests {
             &crate::util::plus_hours(TEST_NOW, -1.0),
         );
         assert!(!super::recovery_pending(&s, "job-off".into()).unwrap());
+    }
+
+    #[test]
+    fn a_paused_leads_queued_sittings_take_no_queue_room() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        let (p, _) = new_bare_repo(&s);
+        exec1(
+            &s,
+            "INSERT INTO leads (id, project, role, title, brief, every_minutes, agent, next_at, created_by, created_at, updated_at)
+             VALUES ('LEAD-001', 'proj', 'docs', 'Docs lead', '', 60, 'proj-lead-docs', ?, 'human', ?, ?)",
+            &[&TEST_NOW, &TEST_NOW, &TEST_NOW],
+        );
+        for i in 0..RECOVER_QUEUE_ROOM {
+            exec1(
+                &s,
+                "INSERT INTO jobs (id, project, kind, tier, title, brief, source, status, created_at)
+                 VALUES (?, 'proj', 'lead', 0, 'sitting', 'sitting', ?, 'queued', ?)",
+                &[
+                    &format!("job-sitting-{i}"),
+                    &format!("lead-role:proj:docs:{i}"),
+                    &TEST_NOW,
+                ],
+            );
+        }
+        insert_recover_failed_job(
+            &s,
+            "job-waits",
+            "improve",
+            "manual",
+            "runner error: connection reset",
+            &crate::util::plus_minutes(TEST_NOW, -30.0),
+        );
+        let status = || crate::jobs::job_row(&conn(&s), "job-waits".into()).str("status");
+
+        // An active lead's sittings will run: they are a real backlog.
+        super::recover_failed_jobs(&s, p.clone(), TEST_NOW.into(), "daemon".into());
+        assert_eq!(status(), "failed");
+
+        exec1(&s, "UPDATE leads SET status = 'paused'", &[]);
+        super::recover_failed_jobs(
+            &s,
+            p,
+            crate::util::plus_minutes(TEST_NOW, 1.0),
+            "daemon".into(),
+        );
+        assert_eq!(status(), "queued");
     }
 
     #[test]
