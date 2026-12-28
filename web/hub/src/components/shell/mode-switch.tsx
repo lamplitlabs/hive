@@ -2,11 +2,12 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useRef } from "react";
-import { BriefcaseBusinessIcon, CodeXmlIcon, HouseIcon, type LucideIcon } from "lucide-react";
+import { BriefcaseBusinessIcon, CodeXmlIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import { MODES, modeForKey, pageAfterSwitch, type Mode } from "@/lib/mode";
 import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
 import { RailTip } from "./rail-tip";
+import { useShare } from "@/components/share/share";
 
 export const MODE_ICON: Record<Mode, LucideIcon> = {
   code: CodeXmlIcon,
@@ -43,6 +44,7 @@ export function useSwitchMode(): [Mode, (next: Mode) => void] {
 // variants), so the first paint after a reload is already right.
 export function ModeSwitch({ className, rail = true }: { className?: string; rail?: boolean }) {
   const [mode, flip] = useSwitchMode();
+  const share = useShare();
   const box = useRef<HTMLDivElement | null>(null);
   const onKeyDown = (e: React.KeyboardEvent) => {
     const next = modeForKey(e.key, mode);
@@ -53,10 +55,12 @@ export function ModeSwitch({ className, rail = true }: { className?: string; rai
   };
   return (
     <div className={cn("flex flex-col gap-1", className)}>
-      <a href="/connect/" className="flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent" title="Home · Hive Connect">
-        <HouseIcon className="size-4 shrink-0" aria-hidden />
-        <span className={cn(rail && "collapsed:sr-only")}>Home · Hive Connect</span>
-      </a>
+      <RailTip label="Hive Connect">
+        <button type="button" aria-haspopup="dialog" onClick={share} className="flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent">
+          <UsersIcon className="size-4 shrink-0" aria-hidden />
+          <span className={cn(rail && "collapsed:sr-only")}>Hive Connect</span>
+        </button>
+      </RailTip>
       <div
         ref={box}
         role="radiogroup"
