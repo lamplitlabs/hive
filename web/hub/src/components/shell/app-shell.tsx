@@ -49,6 +49,7 @@ import { AwakeTheme } from "./awake";
 import { BottomBar } from "./bottom-bar";
 import { CommandPaletteHost, setPaletteOpen } from "./command-palette";
 import { CrumbsProvider, useCurrentCrumbs } from "./crumbs";
+import { ShareProvider } from "@/components/share/share";
 import { documentTitle } from "./crumbs-state";
 import { holdTitle } from "./hold-title";
 import { ModeSwitch } from "./mode-switch";
@@ -844,6 +845,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <CrumbsProvider>
       {/* The whole page, top bar included, moves over for the side column (a form, a wizard, a thing opened to read: ui/panel.tsx), so nothing lies on top of it. --dock-w is 0 while the column is closed. */}
+      <ShareProvider>
       <div
         className="flex min-h-dvh min-w-0 flex-1 flex-col pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pr-0 lg:pl-[264px] lg:transition-[padding] lg:duration-200 lg:ease-out-soft motion-reduce:transition-none collapsed:lg:pl-16 min-[80rem]:pr-(--dock-w)"
         style={{ "--topbar-h": TOPBAR_H } as React.CSSProperties}
@@ -888,6 +890,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <BottomBar />
         <ShortcutHelp open={help} onOpenChange={setHelp} />
       </div>
+      </ShareProvider>
     </CrumbsProvider>
   );
 }

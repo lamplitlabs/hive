@@ -301,6 +301,22 @@ with `hive executor token`, or else the brain's own Copilot login when that
 login reaches no repository; with `--with-token` it takes a token from
 stdin. [machines.md](machines.md#pairing-hands) has every step.
 
+**A machine Hive rents** is paired the same way, and its first boot loosens
+one rule of Ubuntu 24.04. An AppArmor profile,
+`/etc/apparmor.d/hive-playwright`, lets Playwright's Chromium and its
+headless shell under `/home/hive/.cache/ms-playwright` create user
+namespaces, which Chromium's own sandbox needs. The machine-wide restriction
+(`kernel.apparmor_restrict_unprivileged_userns`) stays on for every other
+program.
+
+What that opens: AppArmor knows a program by its path, and the `hive` user
+can write that folder. A job that wanted user namespaces could put another
+program at one of those paths and get them. That exposes more of the kernel
+to a local root exploit, on a rented machine that only runs Hive jobs. A
+machine you pair or enrol yourself does not get the profile. The test
+`provider::tests::cloud_init_config_grants_userns_to_the_playwright_browsers_only`
+in `hive-runner` holds the grant to those paths.
+
 **A machine enrolled with a join code** (`hive-hand join`) holds an ed25519
 device key in its own directory (`~/.hive-hand`, mode 0700; the private key
 0600) and a small `device.json`. It opens no port, and enrolling puts no

@@ -1241,6 +1241,7 @@ pub fn for_agent(s: &hive_store::Store, agent: &str) -> Result<Option<Lead>> {
 }
 
 pub fn list(s: &hive_store::Store, project: &str, status: &str) -> Result<Vec<Lead>> {
+    crate::tasks::known_status(status, LEAD_STATUSES, "hive lead list --status active")?;
     let mut q = format!("SELECT {COLS} FROM leads WHERE 1=1");
     let mut args = Vec::new();
     if !project.is_empty() {

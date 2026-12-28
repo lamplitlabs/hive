@@ -47,6 +47,18 @@ export const isOwner = (author: string): boolean => author === "human" || author
 // owes the reply, so the line under the owner's message stands.
 export const isReport = (m: { job_id?: string | null }): boolean => !!m.job_id;
 
+// Oldest first. Only the latest conversation turn can ask for a decision:
+// a new message supersedes old choices, but a worker's report does not.
+export function taskDecision<T extends { author: string; job_id?: string | null; choices?: readonly unknown[] }>(
+  status: string,
+  messages: readonly T[],
+): T | undefined {
+  if (status === "done" || status === "cancelled") return undefined;
+  const latest = messages.findLast((m) => !isReport(m));
+  if (!latest || isOwner(latest.author)) return undefined;
+  return status === "review" || latest.choices?.length ? latest : undefined;
+}
+
 export function taskMessageState(m: TaskStatusMessage, later: TaskStatusMessage[], lead: string | undefined, work: LeadWork | null | undefined, nowMs: number): TaskMessageState {
   if (later.some((x) => !isOwner(x.author) && !isReport(x))) return { kind: "answered" };
   const state = work?.state ?? "idle";

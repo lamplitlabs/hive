@@ -170,6 +170,7 @@ import { WORK_SESSIONS_STAY, movedShort, relAgo } from "@/lib/work-list";
 import { pickUpLine, rememberedOf } from "@/lib/work-memory";
 import { WorkFilesPanel } from "@/components/chat/work-files";
 import { modeOf, type Mode } from "@/lib/mode";
+import { ShareButton } from "@/components/share/share";
 import { setConsoleMode, useMode } from "@/lib/use-mode";
 import { chatListPath, folderWords, workNoteKind } from "@/lib/work";
 import {
@@ -2641,6 +2642,7 @@ function ConversationBody({
             ) : null}
           </p>
         </div>
+        <ShareButton mode={modeOf(c)} source={(workSession ? c.work_project : c.project) || ""} sessionId={c.id} />
         {/* A new session that starts with this conversation; any session can
             be split, also a finished or an archived one. On a phone it is
             the first line of the menu beside it. */}
