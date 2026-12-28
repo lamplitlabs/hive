@@ -1120,7 +1120,7 @@ function SessionInbox({
               <Button variant="outline" size="sm" onClick={onClear}>Clear search</Button>
             </>
           ) : more ? "No results on this page." : view === "archived" ? "No archived sessions." : view === "done" ? "No completed work here yet."
-            : view === "active" ? "Nothing in progress." : "You’re all caught up. Start a new session when you’re ready."}
+            : view === "active" ? "Nothing in progress." : "No sessions waiting or in progress. Start a new session when you’re ready."}
         </div>
       ) : sections.map((key) => groups[key].length ? (
         <section key={key} aria-label={key === "you" ? "Needs you" : QUEUE_VIEWS[key]} className="grid min-w-0 gap-2">

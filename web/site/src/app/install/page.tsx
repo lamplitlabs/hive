@@ -302,7 +302,7 @@ export default function InstallPage() {
           console, for a service or a script.
         </p>
         <p>
-          On a new machine the page says <strong>Welcome to Hive</strong> and shows the card <strong>Set up Hive</strong> with three steps, in this
+          On a new machine the page shows the card <strong>Set up Hive</strong> with three steps, in this
           order: <strong>Connect a model provider</strong>, <strong>Add a project</strong> and <strong>Keep Hive running</strong>. Hive is installed.{" "}
           <a href="#first-task">Your first task</a>, below, takes those three steps with you.
         </p>

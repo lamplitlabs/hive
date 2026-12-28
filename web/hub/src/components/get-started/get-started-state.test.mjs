@@ -30,7 +30,7 @@ test("a new machine: nothing done, the first setup step is next, the page counts
   assert.equal(g.complete, false);
   assert.equal(g.lead, "0 of 4 steps done. Do them in order: each one makes the next possible.");
   assert.equal(g.work.state, "todo");
-  assert.deepEqual(g.work.actions.map((a) => a.label + " " + a.href), ["Start a session /chat/", "Give a task /tasks/?new=1"]);
+  assert.deepEqual(g.work.actions.map((a) => a.label + " " + a.href), ["Start a session /chat/?new=1", "Give a task /tasks/?new=1"]);
   assert.deepEqual(g.optional.map((x) => x.id + ":" + x.state), ["machine:open", "anywhere:open", "mac-app:open"]);
 });
 
