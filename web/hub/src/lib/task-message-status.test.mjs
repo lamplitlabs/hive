@@ -1,12 +1,44 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STALE_AFTER_MS, taskMessageLine, taskMessageState } from "./task-message-status.ts";
+import { STALE_AFTER_MS, taskDecision, taskMessageLine, taskMessageState } from "./task-message-status.ts";
 
 const AT = "2026-10-25T14:05:00Z";
 const NOW = Date.parse(AT) + 10_000;
 const lead = "amistio-template-lead";
 const owner = (read_by = []) => ({ author: "human", at: AT, read_by });
 const idle = { state: "idle" };
+
+const question = { author: lead, at: AT, choices: [{ label: "Approve" }] };
+const report = { author: "worker", at: AT, job_id: "job-1" };
+
+test("the latest agent question survives newer worker reports", () => {
+  const latest = { ...question, id: "new", choices: [{ label: "Revise" }] };
+  for (const status of ["open", "planned", "in_progress", "review"]) {
+    assert.equal(taskDecision(status, [question, latest, report]), latest);
+  }
+});
+
+test("a new agent message replaces old choices and needs a decision only in review", () => {
+  const update = { author: lead, at: AT, body: "Ready to check" };
+  assert.equal(taskDecision("open", [question, update]), undefined);
+  assert.equal(taskDecision("in_progress", [question, { ...update, choices: [] }]), undefined);
+  assert.equal(taskDecision("review", [question, update, report]), update);
+});
+
+test("an owner reply clears the decision even in review", () => {
+  assert.equal(taskDecision("open", [question, owner()]), undefined);
+  assert.equal(taskDecision("review", [question, { ...owner(), author: "owner" }, report]), undefined);
+});
+
+test("closed tasks never ask for a decision", () => {
+  assert.equal(taskDecision("done", [question]), undefined);
+  assert.equal(taskDecision("cancelled", [question]), undefined);
+});
+
+test("review needs a conversation message, not just a report", () => {
+  assert.equal(taskDecision("review", []), undefined);
+  assert.equal(taskDecision("review", [report]), undefined);
+});
 
 test("an agent's message after the owner's is the answer: nothing to say", () => {
   const s = taskMessageState(owner(), [{ author: lead, at: "2026-10-25T14:12:00Z" }], lead, idle, NOW);

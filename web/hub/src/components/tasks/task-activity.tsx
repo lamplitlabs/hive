@@ -5,8 +5,8 @@
 // you asked and said on the right, the lead's words on the left, each run
 // as a chapter under the agent who did it with the commands it ran, live
 // while it works - with the task's own messages laid over the feed's
-// lines, so an answer is a button and your latest word says whether the
-// lead has read it.
+// lines. The current decision lives above the log in TaskView; past
+// choices stay here as history.
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -15,18 +15,17 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { DeliveryLine, reportWhere } from "@/components/chat/chat-pane";
 import { JobEvidence, JobReportLink } from "@/components/chat/job-evidence";
-import { AnswerButton } from "@/components/hive/decide-buttons";
 import { Markdown } from "@/components/hive/markdown";
 import { Disclosure, EmptyState, ErrorNotice, SkeletonRows } from "@/components/hive/panel";
 import { ShowEarlier } from "@/components/hive/show-earlier";
 import { Avatar, Mono, ToneBadge, When } from "@/components/hive/who";
 import { useFollowEnd } from "@/lib/follow-end";
 import { fmtDate, plural, sentence } from "@/lib/format";
-import { choiceLook, orderChoices } from "@/lib/message-choices";
+import { orderChoices } from "@/lib/message-choices";
 import { hrefs } from "@/lib/nav";
 import { postKindWord } from "@/lib/words";
 import { cn } from "@/lib/utils";
-import { enc, type ActivityItem, type Message, type MessageChoice, type Task, type TaskActivity, type TaskActivityMeta, type TaskDetail, type TaskJob } from "@/lib/api";
+import { enc, type ActivityItem, type Message, type Task, type TaskActivity, type TaskActivityMeta, type TaskDetail, type TaskJob } from "@/lib/api";
 import { chapterLineCount, durationText, eventTouchesTask, exitBadge, groupActivity, isOwnerName, lastAt, runOutcome, runSummaryLine, systemLine, whoWord, type ActivityBlock } from "@/lib/task-activity";
 import { isOwner, isReport } from "@/lib/task-message-status";
 import { ACTIVITY_FEED, invalidate, useFeed, useLiveEvents, useNow } from "@/lib/use-api";
@@ -37,16 +36,15 @@ import { Ago } from "./task-work";
 const LIVE_THROTTLE_MS = 2500;
 
 // The task's messages as the conversation holds them, laid over the feed's
-// clipped lines: `messages` carry the whole text and the choices with their
-// actions; `pick` answers one; `newBefore` is the first message this browser
+// clipped lines: `messages` carry the whole text and the choices; `decisionId`
+// identifies the pinned question; `newBefore` is the first message this browser
 // has not seen; `footer` is what the view adds under the feed while nothing
 // runs (a worker still starting); `jumpOn` changing scrolls to the end.
 export interface TaskChat {
   messages: Message[];
   jobs: TaskJob[];
   lead: TaskDetail["lead_work"];
-  pick: (c: MessageChoice) => Promise<void>;
-  busy: boolean;
+  decisionId?: string;
   newBefore?: string | null;
   /** Opens a job's evidence (its artifacts) on the canvas; without it the report links to the newest file. */
   onEvidence?: (j: TaskJob) => void;
@@ -91,14 +89,12 @@ export function TaskActivityPane({ task, chat, footer, className, jumpOn }: { ta
   );
 
   // The task's messages, whole, keyed for the feed's message lines: the
-  // body the feed clipped, the choices with their actions, which word is
-  // the lead's latest (its choices are live) and which is yours (it says
+  // body the feed clipped, past choices, and your latest word (it says
   // whether the lead has read it).
   const overlay = useMemo<Overlay>(() => {
-    const messages = [...chat.messages].sort((a, b) => a.at.localeCompare(b.at));
+    const messages = chat.messages;
     const index = new Map(messages.map((m, i) => [m.id, i]));
-    const lastWord = [...messages].reverse().find((m) => !isReport(m));
-    const lastOwner = [...messages].reverse().find((m) => isOwner(m.author));
+    const lastOwner = messages.findLast((m) => isOwner(m.author));
     return {
       byId: new Map(messages.map((m) => [m.id, m])),
       jobs: new Map(chat.jobs.map((j) => [j.id, j])),
@@ -106,7 +102,6 @@ export function TaskActivityPane({ task, chat, footer, className, jumpOn }: { ta
         const i = index.get(id);
         return i === undefined ? [] : messages.slice(i + 1);
       },
-      lastWord: lastWord?.id,
       lastOwner: lastOwner?.id,
     };
   }, [chat.messages, chat.jobs]);
@@ -177,7 +172,6 @@ interface Overlay {
   byId: Map<string, Message>;
   jobs: Map<string, TaskJob>;
   later: (id: string) => Message[];
-  lastWord?: string;
   lastOwner?: string;
 }
 
@@ -209,21 +203,17 @@ function Line({ item, task, chat, overlay }: { item: ActivityItem; task: Task; c
 }
 
 // A message as the conversation shows it: yours on the right with whether
-// the lead has read it; the lead's on the left, its choices as buttons
-// while it is the latest word and the task still takes an answer; a
+// the lead has read it; the lead's on the left with past choices; a
 // worker's report on a step with how that step landed and its run. The
 // feed's own line stands in when the task's messages have not arrived.
 function MessageLine({ item, task, chat, overlay }: { item: ActivityItem; task: Task; chat: TaskChat; overlay: Overlay }) {
   const m = overlay.byId.get(item.reference || item.id.replace(/^msg:/, ""));
-  const open = task.status !== "done" && task.status !== "cancelled";
   const who = m?.author ?? item.who;
   const owner = isOwnerName(who);
   const report = m ? isReport(m) : item.what === "report";
   const jobId = m?.job_id || item.job_id || "";
   const job = jobId ? overlay.jobs.get(jobId) : undefined;
-  const choices = m?.choices ?? [];
-  const live = !!m && overlay.lastWord === m.id && !owner && !report && open && choices.length > 0;
-  const labels = m ? orderChoices(choices).map((c) => c.label) : (item.choices ?? []);
+  const labels = m ? orderChoices(m.choices).map((c) => c.label) : (item.choices ?? []);
   let note: string | undefined;
   let meta: ReactNode;
   if (report) {
@@ -256,14 +246,7 @@ function MessageLine({ item, task, chat, overlay }: { item: ActivityItem; task: 
         </div>
       ) : null}
       <Bubble who={who} at={m?.at ?? item.at} note={note} meta={meta} icon={report ? <CornerDownRightIcon className="size-3 shrink-0 text-primary" aria-hidden /> : undefined} body={m?.body ?? item.text} truncated={m ? false : item.truncated}>
-        {live && m ? (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1" role="group" aria-label="Answers to pick">
-            {orderChoices(choices).map((c, ci, all) => (
-              <AnswerButton key={c.label} label={c.label} recommended={choiceLook(all, c) === "recommended"} filled={choiceLook(all, c) === "default"} effect={c.note} size="sm" className="h-8 rounded-full" disabled={chat.busy} onClick={() => void chat.pick(c)} />
-            ))}
-            <span className="text-xs text-muted-foreground">or write below</span>
-          </div>
-        ) : labels.length && !owner ? (
+        {labels.length && !owner && !(m && m.id === chat.decisionId) ? (
           <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1" aria-label="Answers it offered">
             {labels.map((c) => (
               <span key={c} className="rounded-full border bg-card px-2.5 py-0.5 text-xs text-muted-foreground">
