@@ -1,5 +1,7 @@
 "use client";
 
+import { ShareButton } from "@/components/share/share";
+
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -247,7 +249,7 @@ function ProjectScreen() {
           </div>
           {isCommons || !card ? null : (
             <div className="flex shrink-0 items-center gap-2 max-sm:w-full max-sm:justify-end sm:pt-1">
-              <a className="rounded-lg border bg-card px-3 py-2 text-sm font-medium text-primary hover:bg-accent" href={`/connect/?mode=code&source=${encodeURIComponent(slug)}`}>Share in Hive Connect</a>
+              <ShareButton mode="code" source={slug} />
               {card.present ? null : (
                 <Button variant="outline" onClick={() => setMoving(true)}>
                   <FolderInputIcon /> Point to its folder
