@@ -58,6 +58,7 @@ import {
 import { waitTime } from "@/components/chat/background-state";
 import { mergeSteps } from "@/components/harness/harness";
 import { Confirm, showApiError } from "@/components/hive/confirm";
+import { AnswerButton } from "@/components/hive/decide-buttons";
 import { Markdown } from "@/components/hive/markdown";
 import { HiveMascot } from "@/components/hive/mascots";
 import {
@@ -93,6 +94,7 @@ import {
   writes,
   type HarnessSessionResponse,
   type HarnessStep,
+  type Message,
   type MessageChoice,
   type Task,
   type TaskDetail,
@@ -102,7 +104,8 @@ import {
 import { makeTab } from "@/lib/canvas";
 import { plural, sentence } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
-import { isOwner, isReport } from "@/lib/task-message-status";
+import { choiceLook, orderChoices } from "@/lib/message-choices";
+import { taskDecision } from "@/lib/task-message-status";
 import { invalidate, useApi, useNow } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
 import { agentName, priorityWord } from "@/lib/words";
@@ -220,13 +223,20 @@ function TaskBody({
   const t = d.task;
   const progress = taskProgress(t);
   const closed = isClosed(t);
-  const review = t.status === "review";
+  const messages = useMemo(
+    () => [...d.messages].sort((a, b) => a.at.localeCompare(b.at)),
+    [d.messages],
+  );
+  // Unlike the paged activity log, task detail holds the question even
+  // after hundreds of newer steps. A worker report isn't an answer.
+  const decision = taskDecision(t.status, messages);
+  const needsAnswer = t.status === "review" || !!decision;
   const working =
     progress.working.length > 0 || d.jobs.some((j) => j.status === "leased");
   const mood = taskMoodOf({
     status: t.status,
     lead: t.lead,
-    needs_you: review,
+    needs_you: needsAnswer,
     working,
     waiting_for_pr: d.jobs.some((j) => jobWaitingForPr(j.status, j.branch)),
     pr: d.delivery?.state,
@@ -261,10 +271,6 @@ function TaskBody({
   const [finish, setFinish] = useState(false);
   const [busy, setBusy] = useState("");
   const [showWork, setShowWork] = useWorkPanel();
-  const messages = useMemo(
-    () => [...d.messages].sort((a, b) => a.at.localeCompare(b.at)),
-    [d.messages],
-  );
   const texts = useMemo(
     () => [
       t.brief,
@@ -273,7 +279,8 @@ function TaskBody({
     ],
     [t.brief, messages, runSteps],
   );
-  // Sending (a word or a pick) pulls the conversation back to its end.
+  // A typed message jumps to the end. A pick in the pinned panel leaves
+  // readers who scrolled up at their place in the log.
   const [jump, setJump] = useState(0);
 
   // The same mark the board's chat keeps for this task, so a message read
@@ -306,7 +313,6 @@ function TaskBody({
       if (c.action === "done")
         await writes.setTaskStatus(t.id, "done", c.label);
       else await writes.sendMessage(t.project, c.label, t.id);
-      setJump((n) => n + 1);
       refreshTask();
       await reload();
     } catch (e) {
@@ -493,22 +499,14 @@ function TaskBody({
       {error ? (
         <Notice tone="warn">{"Live updates paused: " + error}</Notice>
       ) : null}
-      {review ? (
-        <div className="surface-you flex min-w-0 items-start gap-2 rounded-xl border px-3.5 py-3 text-sm leading-relaxed text-foreground">
-          <MessageCircleQuestionIcon
-            className="mt-0.5 size-4 shrink-0 text-you-ink"
-            aria-hidden
-          />
-          <span className="min-w-0 anywhere">
-            {sentence(leadName) +
-              " stopped and waits for your decision. " +
-              (messages.some(
-                (m) => !isOwner(m.author) && !isReport(m) && m.choices?.length,
-              )
-                ? "Pick an answer under its message, or write one below."
-                : "Write your answer below.")}
-          </span>
-        </div>
+      {needsAnswer ? (
+        <TaskDecision
+          key={decision?.id}
+          message={decision}
+          leadName={leadName}
+          busy={!!busy}
+          pick={pick}
+        />
       ) : null}
       <TaskDeliveryLine delivery={d.delivery} taskId={t.id} className="mt-0" />
       {closed ? (
@@ -551,8 +549,7 @@ function TaskBody({
             messages,
             jobs: d.jobs,
             lead: d.lead_work,
-            pick,
-            busy: !!busy,
+            decisionId: decision?.id,
             newBefore,
             onEvidence: (j) => openWork(jobEvidenceTab(j)),
           }}
@@ -581,7 +578,7 @@ function TaskBody({
 
       <TaskComposer
         t={t}
-        review={review}
+        review={needsAnswer}
         closed={closed}
         onSent={() => {
           setJump((n) => n + 1);
@@ -627,6 +624,70 @@ function TaskBody({
 
   return (
     <Pane main={section} wide={ctl.wide} panel={showWork ? canvas : undefined} />
+  );
+}
+
+function TaskDecision({
+  message,
+  leadName,
+  busy,
+  pick,
+}: {
+  message?: Message;
+  leadName: string;
+  busy: boolean;
+  pick: (choice: MessageChoice) => Promise<void>;
+}) {
+  const choices = orderChoices(message?.choices);
+  return (
+    <section
+      aria-label="Your decision"
+      className="surface-you flex min-w-0 shrink-0 items-start gap-2 rounded-xl border px-3.5 py-3 text-sm leading-relaxed text-foreground max-lg:sticky max-lg:top-14 max-lg:z-20 max-lg:bg-[linear-gradient(var(--you-soft),var(--you-soft))] max-lg:bg-background!"
+    >
+      <MessageCircleQuestionIcon
+        className="mt-0.5 size-4 shrink-0 text-you-ink"
+        aria-hidden
+      />
+      <div className="min-w-0 flex-1">
+        <h2 className="font-semibold anywhere">
+          {sentence(leadName)} needs your decision
+        </h2>
+        {message?.body ? (
+          <Markdown
+            source={message.body}
+            compact
+            label="Question from the lead"
+            className="scroll-thin mt-0.5 max-h-[16dvh] overflow-y-auto [&>:last-child]:mb-0"
+          />
+        ) : null}
+        {choices.length ? (
+          <div
+            className="scroll-thin -mx-1 mt-1.5 flex max-h-[22dvh] flex-wrap gap-1.5 overflow-y-auto p-1"
+            role="group"
+            aria-label="Answers to pick"
+          >
+            {choices.map((c) => {
+              const look = choiceLook(choices, c);
+              return (
+                <AnswerButton
+                  key={c.label}
+                  label={c.label}
+                  recommended={look === "recommended"}
+                  filled={look === "default"}
+                  effect={c.note}
+                  size="sm"
+                  className="h-auto min-h-9 max-w-full rounded-2xl py-1.5 whitespace-normal anywhere lg:min-h-8"
+                  disabled={busy}
+                  onClick={() => void pick(c)}
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <p>Write your answer below.</p>
+        )}
+      </div>
+    </section>
   );
 }
 
