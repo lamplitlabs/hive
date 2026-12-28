@@ -94,6 +94,20 @@ pub(crate) fn scan_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
+/// A list filter names one of `statuses` or nothing: a mistyped one would
+/// otherwise read as an empty list.
+pub(crate) fn known_status(status: &str, statuses: &[&str], fix: &str) -> Result<()> {
+    if status.is_empty() || statuses.contains(&status) {
+        return Ok(());
+    }
+    Err(input(
+        2,
+        format!("Unknown status {status:?}"),
+        format!("statuses are {}", statuses.join(", ")),
+        fix,
+    ))
+}
+
 pub(crate) fn input(
     code: i32,
     what: impl AsRef<str>,
@@ -391,6 +405,7 @@ pub fn get(s: &hive_store::Store, id: &str) -> Result<(Task, Vec<Revision>)> {
 }
 
 pub fn list(s: &hive_store::Store, project: &str, status: &str) -> Result<Vec<Task>> {
+    known_status(status, STATUSES, "hive task list --status open")?;
     let mut q = format!("SELECT {TASK_COLS} {TASK_FROM} WHERE 1=1");
     let mut args = Vec::new();
     if !project.is_empty() {
