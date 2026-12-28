@@ -273,6 +273,12 @@ test("the mock server lists the session tasks, refuses their writes and keeps th
     // A task somebody filed still takes them.
     assert.equal((await post(api + "tasks/TASK-001/amend", { brief: "Other words" })).status, 200);
     assert.equal((await post(api + "messages", { project: "demo-app", task_id: "TASK-001", body: "and the header" })).status, 201);
+    // A reply to a task in review clears the pending decision on return.
+    assert.equal((await get(api + "tasks/TASK-003")).task.status, "review");
+    assert.equal((await post(api + "messages", { project: "demo-lib", task_id: "TASK-003", body: "Go ahead" })).status, 201);
+    assert.equal((await get(api + "tasks/TASK-003")).task.status, "in_progress");
+    assert.equal((await post(api + "tasks/TASK-003/status", { status: "done", words: "Looks good" })).status, 200);
+    assert.equal((await get(api + "tasks/TASK-003")).task.status, "done");
 
     // The Sessions page: every session once, its task named on its row, and no group for a session's task.
     const sessions = await get(api + "chat?mode=code");
