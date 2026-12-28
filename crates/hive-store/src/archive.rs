@@ -154,13 +154,19 @@ pub fn archive_has_table(conn: &Connection, table: &str) -> Result<bool> {
     table_present(conn, table)
 }
 
+/// The time `days` before `now`. A number of days that reaches back past
+/// year 0 answers the start of year 0: older than any row, so nothing is cold.
 fn days_before(now: &str, days: i64) -> Result<String> {
     let at = chrono::DateTime::parse_from_rfc3339(now)
         .map_err(|e| anyhow!("archive: now {now:?} is not a time: {e}"))?
         .with_timezone(&chrono::Utc);
-    Ok((at - chrono::Duration::days(days))
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string())
+    let before = chrono::Duration::try_days(days)
+        .and_then(|d| at.checked_sub_signed(d))
+        .filter(|t| chrono::Datelike::year(t) >= 0);
+    Ok(match before {
+        Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        None => "0000-01-01T00:00:00Z".to_string(),
+    })
 }
 
 fn quoted(list: &[&str]) -> String {
@@ -201,7 +207,7 @@ fn plans(s: &Store, conn: &Connection, rep: &mut ArchiveReport) -> Result<Vec<Pl
     let floor = [
         rep.days,
         s.setting_int("daemon.recover_days"),
-        2 * s.setting_int("evolve.keep_days"),
+        s.setting_int("evolve.keep_days").saturating_mul(2),
     ]
     .into_iter()
     .max()
@@ -834,6 +840,41 @@ mod tests {
         assert!(!archive_path(s.db_path()).exists());
         assert!(!s.archive_due(NOW));
         assert!(s.tend_archive(NOW, "hive-daemon").is_empty());
+    }
+
+    /// A number of days that reaches back past the calendar means "keep
+    /// everything", from each setting that feeds the cutoff. It used to
+    /// panic, which lost the whole maintenance pass's report on every pass.
+    #[test]
+    fn a_retention_longer_than_the_calendar_keeps_every_row() {
+        let _serial = crate::test_helpers::serial();
+        for days in ["4000000", "200000000000", "9223372036854775807"] {
+            for key in [ARCHIVE_DAYS, "evolve.keep_days"] {
+                let (_dir, s) = open();
+                seed(&s);
+                s.set_setting("human", key, days).unwrap();
+                let lines = s.tend_archive(NOW, "hive-daemon");
+                assert_eq!(lines.len(), 1, "{key}={days}: {lines:?}");
+                assert!(
+                    lines[0].contains("moved 0 events"),
+                    "{key}={days}: {lines:?}"
+                );
+                let rep = s.last_archive().unwrap();
+                assert_eq!(rep.total(), 0, "{key}={days}: {rep:?}");
+                assert!(!s.archive_due(NOW), "{key}={days}: done for the month");
+            }
+            // Transcripts alone: the other rows still move.
+            let (_dir, s) = open();
+            seed(&s);
+            s.set_setting("human", "daemon.transcript_keep_days", days)
+                .unwrap();
+            let rep = s.archive_old_rows(false, "human").unwrap();
+            assert_eq!(
+                (rep.events, rep.runs, rep.harness_steps),
+                (4, 1, 0),
+                "{days}: {rep:?}"
+            );
+        }
     }
 
     /// A side file made before the store gained a column (harness_steps.image
