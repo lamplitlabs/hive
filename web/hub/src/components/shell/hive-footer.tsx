@@ -38,20 +38,20 @@ export function HiveFooter({ phone = false }: { phone?: boolean }) {
             () => toast.success("Hive version copied"),
             () => toast.error("Couldn't copy the version", { description: running }),
           )}
-          className={cn("flex min-h-8 min-w-0 items-center gap-1.5 rounded-md text-[13px] font-medium hover:text-link focus-visible:ring-2 focus-visible:ring-ring", !phone && "collapsed:hidden")}
+          className={cn("flex min-h-8 min-w-0 items-center gap-1.5 rounded-md text-[13px] font-medium hover:text-link focus-visible:ring-2 focus-visible:ring-ring", !phone && "text-muted-foreground collapsed:hidden")}
         >
-          <HiveMark className="size-5 rounded-md" />
+          {phone ? <HiveMark className="size-5 rounded-md" /> : null}
           Hive
           <span className="tnum truncate text-xs text-muted-foreground">{phone ? label : label.split(" · ")[0]}</span>
         </button>
         <RailTip label="Sweep unused files" hint={[running && `Hive ${running}`, hint].filter(Boolean).join(". ")}>
           <Button
-            variant="outline"
+            variant={phone ? "outline" : "ghost"}
             size="xs"
             aria-label="Sweep unused files"
             aria-expanded={confirming}
             onClick={() => setConfirming(true)}
-            className={cn("relative ml-auto h-8 shrink-0 rounded-lg px-2.5", !phone && "collapsed:size-9 collapsed:px-0")}
+            className={cn("relative ml-auto h-8 shrink-0 rounded-lg px-2.5", !phone && "text-muted-foreground collapsed:size-9 collapsed:px-0")}
           >
             <BroomIcon aria-hidden className="size-4" />
             <span className={phone ? undefined : "collapsed:hidden"}>Sweep</span>

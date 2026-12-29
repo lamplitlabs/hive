@@ -312,7 +312,8 @@ The card goes away once a provider is signed in and a project is added.
 Its link **See every step** opens the [Get started](#get-started) page,
 which keeps the same steps for good.
 Until a provider is signed in (or while its sign-in has expired), the
-new-session box keeps **Start** off and says why under it, pointing at
+editor behind **New session** keeps **Start** off and says why under it,
+pointing at
 the step that fixes it, rather than letting a session start that no agent
 can work on.
 After that Sessions shows a notice with the same step behind its button:
@@ -375,19 +376,25 @@ The console speaks plainly - the runner, not the daemon; machines, not
 executors; private tests, not held-out fixtures - and keeps ids, commands and
 the store's own terms in tooltips and folded **Technical details**.
 
-Sessions greets you (**Welcome back**, or **Welcome to Hive** on a new
-machine) and leads with the box that starts a session. Around it, only what
-needs a person now, and nothing when nothing does:
+In Code, Sessions leads with what waits for you. Its top line has **Find
+sessions** and **New session**, which opens the editor that starts one
+(`/chat/?new=1`, where **New session** elsewhere in the console leads);
+**Hide editor** puts it away and keeps a half-written request. Work keeps
+its box in sight ([Work sessions](#work-sessions)). Around the list, only
+what needs a person now, and nothing when nothing does:
 
-- **The broken strip**, over the box: one line for each thing that stops
-  work - the runner is off, paused or not responding, or no model provider
-  is signed in (a sign-in that expired, a login that was never made) - each
-  with the button that fixes it (**Start runner**, **Sign in**).
-- **Set up Hive**, over the box on a new machine only: the three-step card
+- **The broken strip**, under the top line: what stops work - the runner is
+  off, paused or not responding, or no model provider is signed in (a
+  sign-in that expired, a login that was never made) - with the button or
+  link that fixes it (**Start runner**, *Sign in to GitHub Copilot to start
+  a session*). It is one line: what keeps a session from starting comes
+  first, and *2 other issues* unfolds the rest, each with its own button.
+- **Set up Hive**, above the list on a new machine only: the three-step card
   of [Starting the console](#starting-the-console), one step at a time (the
   next step's button is the dark one).
-- **Decisions only you can make**, under the box, folded to one line with
-  its count and **Review**, which unfolds the list (a notification's link
+- **Decisions**, between the filters and the list, folded to one line with
+  their count (*7 decisions need you*) and **Review**, which unfolds the
+  list (a notification's link
   and `/chat/#hard-stops` open it unfolded): the asks at a hard stop - money, what
   cannot be undone, credentials and publication - across projects, each with
   its buttons (**Approve**/**Deny** for a compute request, **Accept** and
@@ -397,21 +404,25 @@ needs a person now, and nothing when nothing does:
   A decision record opens in a side panel with its three answers: accept,
   defer or decline with your own words - the same `hive record accept` the
   terminal runs, recorded as `human` with the words in the record's history.
-  The sidebar's **Sessions** item and the bell count these asks, and a
+  The bell counts these asks on every page but this one, where the line
+  says the number; the sidebar's **Sessions** item carries no count. A
   notification for one opens the strip (`/chat/#hard-stops`).
   Everything else that once waited on For you is the project lead's to
   decide, and it is listed on the project's **For you** tab.
 
-Under the box Sessions lists the sessions and tasks themselves, in three
-plain sections: **Needs you** (the decisions line above, then each session
-that asked you or stopped, and each pull request the reviewer handed to you,
-with its **Merge** button), **Your sessions** (what works or is open) and
-**Done** (folded; **Show archived** inside it). Each row is the state, the
+Four filters choose what the list shows. **Overview**, where it opens, has
+what waits for you first (each session that asked you or stopped, each task
+whose lead did, and each pull request the reviewer handed to you, with its
+**Merge** button), then **In progress** (what works or is open). **In
+progress**, with its count, **Done** and **Archived** show one kind each.
+**Find sessions** searches the filter you are on by title, project and task
+id, a sub-session's title too; on **Overview** it finds finished work as
+well. Each row is the state, the
 title, one line of where it runs and what it holds (*2 steps with the
 team*, *1 sub-session*, *PR #12*), its word as a chip and when it moved. A
 task's steps and a session's sub-sessions show inside it, not in the list.
 
-Between **Your sessions** and **Done** sits **Background**: what the agents do
+At the foot of **Overview** sits **Background**: what the agents do
 on their own, with no session or task of yours behind it. Each piece of work
 is a session too, in the same row - its state, its title, the project, what
 kind of work it is, how often it ran and which agent does it, its word (**Starting**,
@@ -468,23 +479,26 @@ what each earlier job came to; each opens as its own session. There is no
 box to write in: nobody asked for this work, so to steer it you start a
 session or give a task.
 
-An open session or task takes the whole page: no list beside it (**All
-sessions** goes back), the transcript at a reading width, and a quiet header
+An open session or task takes the whole page: no list beside it
+(**Sessions** in the top bar goes back), the transcript at a reading width,
+and a quiet header
 - the title, its state and project, **Show work** and a **⋯** menu with the
 rest. **Runs** lists the agents at work across projects.
 
-Where the rest of the old Home and For you went: the greeting and its
-**New task** / **New session** buttons are the sidebar's **New**; **Needs you**
+Where the rest of the old Home and For you went: the greeting's
+**New task** and **New session** buttons are the **+** beside **Tasks** and
+**Sessions** in the sidebar (one **New** when it is folded); **Needs you**
 and the For you page's filters became the decisions line (hard stops only) and
 each project's **For you** tab (everything else); **Projects** is the sidebar's
-project list with its waiting counts; **This week**'s numbers are on
+project list, with a dot where something waits; **This week**'s numbers are on
 **Insights**; the *Runs on a generated goal* nudge is the **Goal** panel on
 the project's **Overview**. A task whose lead stopped for you is on **Tasks**
-under **Asked you**, and a pull request handed to you on **Sessions** under
-**Needs you**. [Notifications](#notifications) can tell you, with a
+under **Asked you**, and a pull request handed to you at the top of
+**Overview** on **Sessions**. [Notifications](#notifications) can tell you,
+with a
 sound, the moment a new ask arrives.
 
-![Sessions: Welcome back, a box to tell an agent what you need, then Needs you with the seven hard-stop decisions folded behind Review and the sessions waiting on you: two that asked you, three that need a yes and one with a merge conflict](how-to/images/console-sessions.webp)
+![Sessions: Find sessions and New session at the top, the filters Overview, In progress, Done and Archived, the line 7 decisions need you with Review, then the sessions waiting on you, what is in progress, and Background](how-to/images/console-sessions.webp)
 
 ## Insights
 
@@ -1082,7 +1096,7 @@ counts the ones changed from the defaults, and **Stop** stays beside the box
 while a turn runs.
 
 When an assessment, review or plan recommends work you haven't approved,
-the Code session stays under **Needs you** as **Ready to decide**. The
+the Code session stays at the top of **Overview** as **Ready to decide**. The
 agent stops after listing the recommendations. **Implement all** drafts a
 reply. **Choose changes** starts a reply you can complete with the numbers
 or names of the changes you want. Edit either draft before you send it,
@@ -1096,17 +1110,18 @@ closing reply after), or you press **Finish** in the **⋯** menu (which stops a
 the session is marked *Done* with the summary as its note; your next
 message reopens it, so nothing is lost.
 
-The list on the Sessions landing is one list of sessions and tasks in
-three sections, ordered by what moved last. **Needs you**: a pull request
+The list on the Sessions landing is one list of sessions and tasks behind
+four filters, ordered by what moved last. First in **Overview**, what needs
+you: a pull request
 the reviewer handed to you (with its reasons and the **Merge** button), a
 session that is ready for a decision, asked you, needs a yes or was stopped by a restart, and a task
-whose lead stopped for you - counted in the tab title. **Your sessions**:
+whose lead stopped for you - counted in the tab title. **In progress**:
 what is running, open between turns, or on its way through a pull request
 (a task's once its jobs are done, a session's once its `hive/chat-<id>`
 branch holds commits the default branch lacks - before the pull request is
 opened, while it is open or being reviewed, while changes are made and
-while a merge you asked for runs). **Done**: finished, folded until opened,
-five shown and *Show N more* for the rest, with **Show archived** (put away
+while a merge you asked for runs). **Done**: finished, with *Show older*
+for the rest. **Archived**: what you put away (put away
 is your word, so an archived session stays there whatever its branch
 holds). A `done` or `cancelled` task with no pull request open is there
 whatever branches its steps still name: a finished task gets no new pull
@@ -1128,14 +1143,14 @@ on its **Sub-sessions** tab.
 A session's pull request asks you only while nobody is moving its branch.
 The reviewer's hand-over is about the commit it read, and so is the
 **Merge** button. Write to the session again and its agent is at work on
-that same branch: the row leaves **Needs you** for **Your sessions** and
+that same branch: the row leaves what needs you for **In progress** and
 reads *Working* (or *Asked you*, when the agent has a question of its own),
 without the **Merge** row. When the turn is over and it committed, the row
 reads *Updating the pull request*: the branch holds commits the pull request
 has not got, Hive pushes them once the last one is ten minutes old
 ([Landing](landing.md)), and the reviewer reads the new commit afresh - the
-row is *Waiting for review*, then *Being reviewed*, and comes back under
-**Needs you** only if that review hands it to you again. A turn that
+row is *Waiting for review*, then *Being reviewed*, and comes back to
+the top of **Overview** only if that review hands it to you again. A turn that
 committed nothing leaves the pull request as it was, so *Needs your review*
 and the **Merge** row are back the moment it ends; so they are when the
 push of the new commits is held. A sub-session works on its session's
@@ -1147,7 +1162,7 @@ runs. A command its agent left running in the background, or a sub-session
 still at work, keeps the spinner on its row and on its header, and the word
 counts what runs - *2 commands running*, *1 sub-session working*, *2
 commands, 1 sub-session* - where it would say *Idle* or *Done*; such a
-session stays under **Your sessions**, not folded into **Done**. What waits
+session stays under **In progress**, not under **Done**. What waits
 on you comes first: a question, a pull request that needs you (also over a
 command left running; a sub-session still at work on its branch holds it
 back, as above) and a stop by a restart keep their own words. On the
@@ -1556,7 +1571,8 @@ tasks in progress whatever their age, plus a week of closed and finished ones,
 with `done_total` counting every closed session; `?closed=1` or `?archived=1`
 is a page of 50 of those, newest first (the closed ones from a week back), with `has_more` and `next_before` for
 `&before=`, the closed page with the finished tasks of its stretch - the
-list's *Show older* and *Show archived* add those pages under it) - `POST` to start (`parent` with
+list's **Done** and **Archived** filters read those pages) - `POST` to start
+(`parent` with
 a session's id makes a sub-session of it: 409 when there is no such
 session, refused when it is archived, two levels down or has eight open
 ones; `split_from` with a session's id starts a top-level session that
@@ -2071,7 +2087,7 @@ everywhere: *The task list didn't load (HTTP 502). Check that Hive is
 running, then try again.*, with **Try again** beside it. An empty list is a
 grey tile with the list's icon, a one-line title and, where there is one,
 the button that fills it; the list on **Sessions** says it in one line
-under the box that starts a session. On **Tasks**, **Phases** with *Every
+under its filters. On **Tasks**, **Phases** with *Every
 project* offers the projects to pick from. On **Memory**, **Edit** and
 **Forget** are always in sight on each entry.
 

@@ -139,7 +139,7 @@ function workStep(sessions: Known, tasks: Known): GuideStep {
           : "Checking your sessions and tasks…",
     state,
     actions: [
-      { label: "Start a session", href: "/chat/" },
+      { label: "Start a session", href: "/chat/?new=1" },
       { label: "Give a task", href: "/tasks/?new=1" },
     ],
     guide: guide("how-to/tasks.md"),

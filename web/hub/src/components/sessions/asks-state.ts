@@ -241,7 +241,6 @@ export function bellView(rows: ForYouRow[], n = 5): { count: number; latest: Har
   return { count: strip.length, latest: strip.slice(0, n) };
 }
 
-// "1 decision only you can make" / "3 decisions only you can make".
 export function hardStopWords(n: number): string {
-  return (n === 1 ? "1 decision" : n.toLocaleString("en-US") + " decisions") + " only you can make";
+  return n === 1 ? "1 decision needs you" : n.toLocaleString("en-US") + " decisions need you";
 }

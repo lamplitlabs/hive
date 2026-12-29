@@ -15,18 +15,19 @@ You are the owner: a yes, a no or an answer carries authority only when it
 comes from you. The console opens on **Sessions**, and three places hold
 what waits for you:
 
-- **Sessions** shows, above the session list, **Decisions only you can
-  make**: the asks across projects that spend money, cannot be undone,
-  touch a credential or publish something. The strip is absent when there
-  are none. The sidebar's **Sessions** item shows its count, and the bell
-  in the top bar opens its five most pressing rows.
+- **Sessions** shows, above the session list, one line such as **3 decisions
+  need you**, with **Review**: the asks across projects that spend money,
+  cannot be undone, touch a credential or publish something. The line is
+  absent when there are none. On every other page the bell in the top bar
+  shows their number; it opens the five most pressing.
 - Each project's **For you** tab lists every ask of that project, hard stop
-  or not. The sidebar shows each project's count beside its name. What is
+  or not. The sidebar shows a dot beside a project with something waiting
+  (not while you are on Sessions). What is
   not a hard stop is for the project's lead to decide; it stays there for
   you to read or answer.
 - **Tasks** has the column **Asked you**: tasks whose lead (the agent that
   owns the project) stopped on a question for you.
-- **Sessions** also has the section **Needs you**: pull requests handed to
+- **Sessions** also puts first, in **Overview**, the pull requests handed to
   you, each reading **Needs your review**, and sessions whose agent waits
   for you. Such a session's page reads **Asked you** or **Needs a yes**
   ([Work with an agent in a session](sessions.md)).
@@ -52,7 +53,8 @@ console tab is open.
 
 ## 2. Read what waits
 
-The strip on **Sessions** marks each row with its hard stop: **Money**,
+**Review** on **Sessions** opens the list, which marks each row with its
+hard stop: **Money**,
 **Can't be undone**, **Credentials** or **Publication**, or **Only you**
 for the rest (a Tier 2 decision, the project goal, the constitution, the
 self-improvement loop's stop or pause).
@@ -262,8 +264,8 @@ hive settings set owner.presence away      # present when you are back
 
 ## Check that it worked
 
-- **Sessions** shows no **Decisions only you can make** strip, and no
-  project in the sidebar carries a count.
+- **Sessions** shows no line that says decisions need you, and on the other
+  pages no project in the sidebar carries a dot.
 - On **Tasks**, the column **Asked you** reads *Nothing waits for you.*
 - In a terminal, no line of `hive proposals` starts with `awaiting`, and
   `hive task list --status review` prints `No tasks.`

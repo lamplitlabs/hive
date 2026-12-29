@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FILES_ITEM, GET_STARTED_ITEM, MORE_GROUPS, NAV_GROUPS, NAV_ITEMS, PRIMARY_ITEMS, SETTINGS_ITEM, WORK_ITEMS, WORK_MEMORY_ITEM, WORK_SIDE_ITEMS, activeIn, activeItem, machineName, moreGroups, pagesFor, primaryItems, shortcutWords } from "./nav-items.ts";
+import { FILES_ITEM, GET_STARTED_ITEM, MORE_GROUPS, NAV_GROUPS, NAV_ITEMS, PRIMARY_ITEMS, SETTINGS_ITEM, WORK_ITEMS, WORK_MEMORY_ITEM, WORK_SIDE_ITEMS, activeIn, activeItem, isCodeQueue, machineName, moreGroups, pagesFor, primaryItems, shortcutWords } from "./nav-items.ts";
 import { GO } from "../../lib/shortcuts.ts";
+
+test("the Code queue supplies its own title, New session and decision count, not a detail or Work", () => {
+  for (const path of ["/", "/chat", "/chat/"]) {
+    assert.equal(isCodeQueue("code", path, new URLSearchParams("filter=waiting")), true);
+    assert.equal(isCodeQueue("work", path, new URLSearchParams()), false);
+    assert.equal(isCodeQueue("code", path, new URLSearchParams("new=1")), true);
+    for (const query of ["id=s1", "task=t1", "job=j1"]) {
+      assert.equal(isCodeQueue("code", path, new URLSearchParams(query)), false);
+    }
+  }
+  assert.equal(isCodeQueue("code", "/tasks/", new URLSearchParams()), false);
+});
 
 test("four groups in the spec's order: no label, Knowledge, Projects is rendered live, System", () => {
   assert.deepEqual(

@@ -359,8 +359,9 @@ through removing Hive in order.
 
 ## Something is stuck. Where do I look?
 
-**Sessions**, where the console opens, shows the decisions only you can
-make, and each project's **For you** tab shows everything that waits for
+**Sessions**, where the console opens, shows how many decisions need you,
+with **Review**, and each project's **For you** tab shows everything that
+waits for
 your answer there. Sessions also shows a notice while no runner
 runs, with the button **Start runner**: until the runner runs, a task waits
 in the queue. `hive status` shows the runner, the queue and what holds each

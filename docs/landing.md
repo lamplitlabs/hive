@@ -1062,8 +1062,8 @@ pull request ([Work for a closed task](#work-for-a-closed-task)): unless
 one of it is still open, a step of a `done` or `cancelled` task that still
 names its branch reads *Done*, the task reads *Done* or *Cancelled*, and
 its delivery line says nothing of steps waiting. The Sessions page's list
-puts a pull request handed to you under **Needs you**, with its **Merge**
-button, and the rest under **Your sessions** with the pull request's word on
+puts a pull request handed to you first in **Overview**, with its **Merge**
+button, and the rest under **In progress** with the pull request's word on
 the row (*Waiting for review*, *Being reviewed*, *Merging*)
 ([Sessions](console.md#sessions)). The old *Waiting to
 land* and *Reviewing* groups are gone with the local landing they described.

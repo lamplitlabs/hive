@@ -20,15 +20,16 @@ The sidebar on the left is the same on every page.
   is of **Code**, where agents work on your software projects. **Work**
   is for desk work on your own files and has three pages of its own
   ([Do desk work on your files](work-mode.md)).
-- **New** opens a short menu: **New session**, **New task** and
-  **Add project**.
+- **+** beside **Sessions** starts a session (on Sessions itself it is the
+  **New session** button), **+** beside **Tasks** gives a task, and **Add a
+  project** is beside **Projects**. With the sidebar folded to its icons,
+  one **New** button holds all three.
 - **Search** (⌘K, or Ctrl-K) finds pages, projects, tasks and records. A
   question typed there goes to **Ask**.
 - **Sessions** and **Tasks** are the pages you use every day; the console
-  opens on **Sessions**, which carries a count: the decisions only you can
-  make.
+  opens on **Sessions**.
 - **Projects** lists each project, with a dot when something waits for you
-  there.
+  there. On Sessions the dots stay away: the list there says what waits.
 - **More** folds away every other page: **Records**, **Reports**,
   **Votes**, **Memory**, **Runs**, **Machines**, **Connections**,
   **Automations** and **Insights**. It opens by itself when you are on one
@@ -57,32 +58,36 @@ card under the header.
 
 ## Sessions first
 
-![Sessions: Welcome back, a box to tell an agent what you need with Start and Options, then Needs you: the seven decisions only you can make, folded behind Review, and the sessions waiting on you: two that asked you, three that need a yes and one with a merge conflict](images/console-sessions.webp)
+![Sessions: Find sessions and New session at the top, the filters Overview, In progress, Done and Archived, the line 7 decisions need you with Review, then the sessions waiting on you, what is in progress, and Background](images/console-sessions.webp)
 
-The console opens on **Sessions**, with a greeting and one box: what
-should your agents work on? Type it, pick the project and press **Start**;
-everything else is under **Options**. Around the box Sessions shows only
-what needs you now, and nothing when nothing does.
+The console opens on **Sessions**, and what waits for you comes first.
+**New session** at the top opens the editor: say what your agents should
+work on, pick the project and press **Start**; everything else is under
+**Options**. **Hide editor** puts it away and keeps what you wrote.
 
-- **A notice for each thing that stops work**, over the box: the runner is
-  off or paused, or the model provider's sign-in has expired. Its button
-  fixes it: **Start runner** or **Sign in**.
-- **Set up Hive**, over the box on a new machine only: three steps to a
+- **A notice when something stops work**, at the top: the runner is off or
+  paused, or the model provider's sign-in has expired. Its button or link
+  fixes it. More than one shows the most pressing and **1 other issue**,
+  which opens the rest.
+- **Set up Hive**, on a new machine only: three steps to a
   working machine, one at a time
   ([Set up your first project](first-project.md)).
-- **Decisions only you can make**, under the box, as one line with
+- **Four filters**: **Overview** shows what waits for you and then what is
+  **In progress**; **In progress**, **Done** and **Archived** show one kind
+  each. **Find sessions** searches the filter you are on by title, project
+  or task id; from **Overview** it looks through finished work too.
+- **Decisions need you**, above the list, is one line with their number and
   **Review**: the asks that spend money, cannot be undone, touch a
   credential or publish something. **Review** unfolds them, each row with
   its own buttons. Everything else is for the project's lead to decide; a
   project's **For you** tab lists all of its asks.
-- **Your sessions**, under that, lists what is working or open, one row
-  each, and **Done** folds away what finished. Open one and it takes the
-  page: the conversation in the middle, **Show work** for the changes,
+- **The list** has one row for each session or task. Open one and it takes
+  the page: the conversation in the middle, **Show work** for the changes,
   terminal and files, and **⋯** for rename, finish, restart and archive.
 
 Two more things wait for you on other pages: a task whose lead stopped for
 you is on **Tasks** under **Asked you**, and a pull request handed to you is
-under **Needs you** on Sessions, with its **Merge** button.
+at the top of **Overview** on Sessions, with its **Merge** button.
 [Answer what waits for you](what-needs-you.md) goes through each kind.
 
 ## Tasks
