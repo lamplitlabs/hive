@@ -16,8 +16,10 @@ import { PageHeader } from "@/components/hive/page-header";
 import { EmptyState, ErrorNotice, SkeletonRows } from "@/components/hive/panel";
 import { StatusBadge } from "@/components/hive/status-badge";
 import { When } from "@/components/hive/who";
+import { ReportLink } from "@/components/chat/job-evidence";
+import { hasReportPage, leftFiles, REPORT_PAGE, reportTip } from "@/components/chat/job-evidence-state";
 import { SESSION_STATE_ICON, SESSION_STATE_WORD, sessionState } from "@/components/chat/session-state";
-import type { WorkFiles, WorkFilesResponse, WorkFilesSession } from "@/lib/api";
+import { chatArtifactHref, type WorkFiles, type WorkFilesResponse, type WorkFilesSession } from "@/lib/api";
 import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 import { useMode } from "@/lib/use-mode";
@@ -33,7 +35,8 @@ export function FilesPageClient() {
   const [, setMode] = useMode();
   const router = useRouter();
 
-  const sessions = useMemo(() => q.data?.sessions ?? [], [q.data]);
+  // A session's report is no file of its work: it gets a link, not a row.
+  const sessions = useMemo(() => (q.data?.sessions ?? []).map((s) => ({ ...s, artifacts: leftFiles(s.artifacts ?? []), report: hasReportPage(s.artifacts) })), [q.data]);
   const shown = useMemo(() => filterWorkSessions(sessions, search), [sessions, search]);
 
   // A new session from here is a Work one, whatever the console shows now.
@@ -94,7 +97,7 @@ export function FilesPageClient() {
 
 // One session's group: the head names the session and its folder, the body
 // lists what it changed there and what it left beside the session.
-function SessionFiles({ session: row, onChanged }: { session: WorkFilesSession; onChanged: () => void }) {
+function SessionFiles({ session: row, onChanged }: { session: WorkFilesSession & { report: boolean }; onChanged: () => void }) {
   // A file put back answers with the session's files as they stand now:
   // shown at once, until the next read of the page brings its own.
   const [put, setPut] = useState<{ over: WorkFilesSession; files: WorkFiles } | null>(null);
@@ -132,6 +135,7 @@ function SessionFiles({ session: row, onChanged }: { session: WorkFilesSession; 
             ) : null}
           </span>
         </span>
+        {row.report ? <ReportLink href={chatArtifactHref(s.id, REPORT_PAGE)} tip={reportTip("session")} className="text-[13px]" /> : null}
         {gone ? null : (
           <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => void open("")} title="Open the folder on the machine Hive runs on">
             {busy === "open:" ? <LoaderCircleIcon className="animate-spin" /> : <FolderOpenIcon />}

@@ -228,7 +228,7 @@ export function WorkFileRows({
   );
 }
 
-// The files the agent left beside a Work session (a report, a preview): not
+// The files the agent left beside a Work session (a preview, a draft): not
 // in the folder, so they open in the browser or download.
 export function WorkArtifactRows({ id, artifacts }: { id: string; artifacts: WorkArtifact[] }) {
   return (

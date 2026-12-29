@@ -53,7 +53,9 @@ export function isCodeQueue(mode: Mode, pathname: string, params: Pick<URLSearch
   return mode === "code" && onSessions(pathname) && !params.get("id") && !params.get("task") && !params.get("job");
 }
 
-const ARTIFACTS_ITEM: NavItem = { href: "/artifacts/", label: "Artifacts", hint: "Live trackers, checklists, apps and reports on this Hive", icon: "artifacts", match: under("/artifacts") };
+const ARTIFACTS_ITEM: NavItem = { href: "/artifacts/", label: "Artifacts", hint: "Live trackers, checklists and apps on this Hive", icon: "artifacts", match: under("/artifacts") };
+// Work has no fleet tasks to report on, so its row opens the report pages.
+const WORK_REPORTS_ITEM: NavItem = { href: "/reports/?view=pages", label: "Reports", hint: "The page each finished session, job and schedule left", icon: "reports", match: under("/reports") };
 
 export const NAV_GROUPS: NavGroup[] = [
   {
@@ -111,9 +113,9 @@ export const WORK_ITEMS: NavItem[] = [
 // Work's Memory: the same page as Code's, showing what Work sessions read.
 export const WORK_MEMORY_ITEM: NavItem = { href: "/memory/", label: "Memory", hint: "What your Work sessions remember about you and your projects", icon: "memory", match: under("/memory") };
 // The rows of Work's sidebar above the projects and the sessions.
-export const WORK_SIDE_ITEMS: NavItem[] = [FILES_ITEM, ARTIFACTS_ITEM, WORK_ITEMS[2], WORK_MEMORY_ITEM];
+export const WORK_SIDE_ITEMS: NavItem[] = [FILES_ITEM, ARTIFACTS_ITEM, WORK_REPORTS_ITEM, WORK_ITEMS[2], WORK_MEMORY_ITEM];
 // What the phone's More sheet adds in Work: its bar holds Sessions, Files and Tools.
-const WORK_MORE: NavGroup[] = [{ label: null, items: [ARTIFACTS_ITEM, WORK_MEMORY_ITEM] }];
+const WORK_MORE: NavGroup[] = [{ label: null, items: [ARTIFACTS_ITEM, WORK_REPORTS_ITEM, WORK_MEMORY_ITEM] }];
 
 // The first group's pages make the phone's bottom bar; the rest go under More.
 export const PRIMARY_ITEMS: NavItem[] = NAV_GROUPS[0].items;

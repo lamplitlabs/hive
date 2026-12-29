@@ -11,6 +11,7 @@ const {
   evidenceEmptyText,
   hasJobEvidence,
   hasReportPage,
+  leftFiles,
   isImageName,
   jobEvidenceCount,
   jobEvidenceLabel,
@@ -125,4 +126,10 @@ test("a finished task shows the report of the step that did the work", () => {
   assert.equal(reportJob([step("a", "failed", 0), step("b", "cancelled", 0)]).id, "b");
   assert.equal(reportJob([step("a", "leased", 0)]), undefined);
   assert.equal(reportJob([]), undefined);
+});
+
+test("a session's artifacts are the files it left, never its report", () => {
+  const files = [{ name: "report.html" }, { name: "report.json" }, { name: "after.png" }, { name: "test-report.md" }];
+  assert.deepEqual(leftFiles(files).map((f) => f.name), ["after.png", "test-report.md"]);
+  assert.deepEqual(leftFiles([{ name: "report.html" }]), []);
 });

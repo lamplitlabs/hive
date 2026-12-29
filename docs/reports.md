@@ -190,8 +190,11 @@ puts it back.
   there is none and what that costs; the landing post ends with a link to it.
   Links to files the hub serves open in a new tab.
 - **See the report** sits under a worker's report in a task, beside its
-  evidence files; above a session's **Artifacts** list; and in a run's panel
-  on the **Runs** page.
+  evidence files; above a session's **Artifacts** list, which leaves the
+  report itself out; beside a Work session and on the **Files** page; and in
+  a run's panel on the **Runs** page.
+- **Report pages** on the console's **Reports** page lists the pages of every
+  finished session, job and schedule.
 - The page itself lists the files of the job's or the session's folder like
   any other artifact, so it also opens on the canvas.
 

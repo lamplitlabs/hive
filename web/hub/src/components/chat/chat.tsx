@@ -293,6 +293,7 @@ import { accessRow } from "@/components/chat/access-state";
 import { ReportLink } from "@/components/chat/job-evidence";
 import {
   hasReportPage,
+  leftFiles,
   REPORT_PAGE,
   REPORT_WORD,
   reportTip,
@@ -2895,7 +2896,7 @@ function ConversationBody({
       counts={{
         changes: workSession ? 0 : changeCount,
         files: workSession ? changeCount : 0,
-        artifacts: d.artifacts.length,
+        artifacts: leftFiles(d.artifacts).length,
         subs: d.children.length,
       }}
       panels={{
@@ -4631,10 +4632,10 @@ function ArtifactsPanel({
           className="justify-self-start px-1 text-[13px]"
         />
       ) : null}
-      {d.artifacts.length ? (
+      {leftFiles(d.artifacts).length ? (
         <ArtifactList
           id={d.conversation.id}
-          artifacts={d.artifacts}
+          artifacts={leftFiles(d.artifacts)}
           view={view}
           onView={(v) =>
             v.kind === "artifact"
@@ -4647,7 +4648,7 @@ function ArtifactsPanel({
           icon={<PaperclipIcon className="size-[18px]" />}
           hint="It knows the folder as $HIVE_ARTIFACTS."
         >
-          Files the agent saves for you - screenshots, reports, pages - show up
+          Files the agent saves for you - screenshots, documents, pages - show up
           here.
         </EmptyState>
       )}
