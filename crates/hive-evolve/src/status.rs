@@ -457,13 +457,15 @@ pub fn recent_baseline_failure(s: &hive_store::Store, project: &str, now: &str) 
 
 /// How long the daemon holds a failed baseline before planning it again:
 /// `lane.short_retry_minutes` for a transient cause, `baseline.retry_hours`
-/// otherwise.
+/// otherwise. Neither setting has a maximum, and chrono panics on a wait it
+/// cannot hold, so such a wait (an owner's "never") is the longest one.
 fn baseline_retry_after(s: &hive_store::Store, reason: &str) -> chrono::Duration {
     if baseline_failure_transient(reason) {
-        chrono::Duration::minutes(baseline_short_retry_minutes(s))
+        chrono::Duration::try_minutes(baseline_short_retry_minutes(s))
     } else {
-        chrono::Duration::hours(baseline_retry_hours(s))
+        chrono::Duration::try_hours(baseline_retry_hours(s))
     }
+    .unwrap_or(chrono::Duration::MAX)
 }
 
 /// The newest finished baseline job of a project when it failed: its
@@ -486,8 +488,8 @@ fn last_failed_baseline(s: &hive_store::Store, project: &str) -> Result<Option<(
 
 /// When the daemon plans the baseline again after the failure that holds
 /// it (RFC3339): the failure's time plus the hold `baseline_retry_after`
-/// gives it. "" when no failure holds the baseline at `now` or the time
-/// does not parse. The console counts down to it instead of assuming a
+/// gives it. "" when no failure holds the baseline at `now`, the time does
+/// not parse, or the hold ends past the calendar. The console counts down to it instead of assuming a
 /// retry period of its own.
 pub fn baseline_retry_at(s: &hive_store::Store, project: &str, now: &str) -> Result<String> {
     if recent_baseline_failure_hold(s, project, now)?.is_none() {
@@ -497,9 +499,10 @@ pub fn baseline_retry_at(s: &hive_store::Store, project: &str, now: &str) -> Res
         return Ok(String::new());
     };
     Ok(DateTime::parse_from_rfc3339(&finished)
+        .ok()
+        .and_then(|t| t.checked_add_signed(baseline_retry_after(s, &result)))
         .map(|t| {
-            (t + baseline_retry_after(s, &result))
-                .with_timezone(&chrono::Utc)
+            t.with_timezone(&chrono::Utc)
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
         })
         .unwrap_or_default())
@@ -1329,6 +1332,65 @@ mod tests {
             status(&s, "demo").unwrap().baseline_retry_at,
             "2026-09-06T14:02:00Z"
         );
+        unsafe { std::env::remove_var("HIVE_NOW") };
+    }
+
+    /// `baseline.retry_hours` and `lane.short_retry_minutes` have no maximum:
+    /// a wait chrono cannot hold, or one that ends past its calendar, holds
+    /// the failed baseline and names no time.
+    #[test]
+    fn a_huge_baseline_retry_holds_instead_of_panicking() {
+        let _serial = crate::test_helpers::serial();
+        let _status_guard = STATUS_TEST_LOCK.lock().unwrap();
+        let _guard = hive_testutil::env_lock();
+        for (setting, unit, reason) in [
+            ("baseline.retry_hours", "hours", "measurement failed"),
+            (
+                "lane.short_retry_minutes",
+                "minutes",
+                "runner error: provider unreachable",
+            ),
+        ] {
+            let s = test_store();
+            disable_project_hook();
+            unsafe { std::env::set_var("HIVE_NOW", "2026-09-06T11:00:00Z") };
+            test_project(&s, "demo");
+            let (job, _) = hive_board::add_job(
+                &s,
+                hive_board::JobInput {
+                    project: "demo".into(),
+                    kind: "baseline".into(),
+                    title: "Record baseline".into(),
+                    source: "baseline:demo".into(),
+                    created_by: "daemon".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            hive_board::finish_job(&s, &job.id, "aurora", "failed", reason, "", None).unwrap();
+            // The first is a valid duration that ends past the calendar, the
+            // second is past what a duration holds.
+            let past_calendar = if unit == "hours" {
+                "2400000000"
+            } else {
+                "144000000000"
+            };
+            for huge in [past_calendar, "9000000000000000000"] {
+                s.set_setting("human", setting, huge).unwrap();
+                let now = "2026-09-07T11:00:00Z";
+                assert_eq!(
+                    recent_baseline_failure_hold(&s, "demo", now).unwrap(),
+                    Some(("2026-09-06T11:00:00Z".into(), format!("{huge} {unit}"))),
+                    "{setting} = {huge}"
+                );
+                assert_eq!(
+                    baseline_retry_at(&s, "demo", now).unwrap(),
+                    "",
+                    "{setting} = {huge}"
+                );
+                assert_eq!(status(&s, "demo").unwrap().baseline_retry_at, "");
+            }
+        }
         unsafe { std::env::remove_var("HIVE_NOW") };
     }
 
