@@ -856,7 +856,15 @@ pub(crate) fn plan_jobs_with_tally(
                 continue;
             }
             let check = hive_tally::card_check_of(&p.str("body"));
-            let proof = if check.is_empty() || !s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK) {
+            let require_check = s.setting_bool(hive_store::EVOLVE_REQUIRE_CHECK);
+            // What card_proof.rs refuses to run after the worker ("the card's
+            // check cannot be run as written") costs no worker: the lane goes
+            // to the next card.
+            if require_check && (hive_store::secret_shaped(&check) || check.contains(['\n', '\0']))
+            {
+                continue;
+            }
+            let proof = if check.is_empty() || !require_check {
                 String::new()
             } else {
                 format!(
@@ -2197,6 +2205,81 @@ mod tests {
             1,
             "no second drop post"
         );
+    }
+
+    #[test]
+    fn a_card_whose_check_cannot_run_is_not_planned() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        let s = new_store();
+        let (_, root) = new_repo(&s);
+        std::fs::create_dir_all(std::path::Path::new(&root).join("src")).unwrap();
+        for file in ["secret", "nul", "runs"] {
+            std::fs::write(
+                std::path::Path::new(&root).join(format!("src/{file}.rs")),
+                format!("fn {file}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        crate::test_helpers::run(&root, &["git", "add", "-A"]);
+        crate::test_helpers::run(&root, &["git", "commit", "-q", "-m", "seed"]);
+        set_setting(&s, "quorum", "1");
+        set_setting(&s, "evolve.draft_hours", "0");
+        // A lane for every card: only the check decides which one is planned.
+        crate::capacity::pin_per_project(&s, 3);
+        set_setting(&s, hive_store::EVOLVE_REQUIRE_CHECK, "on");
+        for agent in ["alice", "bob"] {
+            join(&s, agent);
+        }
+        suppress_planner_reflect(&s);
+        // Shaped like a credential, built here so that no scanner finds one.
+        let token = format!("sk-{}", "a1".repeat(12));
+        let mut sources = Vec::new();
+        for (file, check) in [
+            ("secret", format!("API_KEY={token} cargo test -p a secret")),
+            ("nul", "cargo test -p a \0nul".to_string()),
+            ("runs", "cargo test -p a runs".to_string()),
+        ] {
+            let card = crate::board::create_post(&s, TEST_NOW.into(), crate::board::PostOpts { kind: "suggestion".into(), project: "proj".into(), area: "evolution".into(), thread: format!("card-{file}"), agent: crate::board::actor_agent(&s, "alice".into()), session: "s".into(), summary: format!("{file} page handles the server error"), body: format!("Class: product\nFile: src/{file}.rs\nVariable: the {file} message\nHypothesis: the user sees the {file} failure\nSignal: check:{check}"), ..Default::default() }).expect("card");
+            crate::board::create_post(
+                &s,
+                TEST_NOW.into(),
+                crate::board::PostOpts {
+                    kind: "vote".into(),
+                    project: "proj".into(),
+                    area: "evolution".into(),
+                    thread: card.str("thread"),
+                    agent: crate::board::actor_agent(&s, "bob".into()),
+                    session: "v-bob".into(),
+                    on: card.str("id"),
+                    vote: "up".into(),
+                    summary: "yes".into(),
+                    ..Default::default()
+                },
+            )
+            .expect("vote");
+            sources.push(format!("suggestion:{}", card.str("id")));
+        }
+        let planned = || -> Vec<String> {
+            plan_jobs(&s, "proj".into(), TEST_NOW.into(), "daemon".into())
+                .expect("plan jobs")
+                .iter()
+                .filter(|j| j.str("kind") == "improve")
+                .map(|j| j.str("source"))
+                .collect()
+        };
+        assert_eq!(
+            planned(),
+            [sources[2].clone()],
+            "only the card whose check can run gets a worker"
+        );
+        // With the rule off the check is never run, so it holds no card back.
+        set_setting(&s, hive_store::EVOLVE_REQUIRE_CHECK, "off");
+        let mut rest = planned();
+        rest.sort();
+        let mut held = sources[..2].to_vec();
+        held.sort();
+        assert_eq!(rest, held, "the held cards are planned with the rule off");
     }
 
     #[test]
