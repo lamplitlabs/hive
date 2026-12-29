@@ -166,7 +166,9 @@ test("flipping the switch leaves a page the new mode does not have", () => {
   assert.equal(pageAfterSwitch("/project/", false, "work"), "/chat/");
   assert.equal(pageAfterSwitch("/records/", false, "work"), "/chat/");
   assert.equal(pageAfterSwitch("/automations/", false, "work"), "/chat/");
-  // Tools, Memory and Settings are in both.
+  // Reports, Tools, Memory and Settings are in both.
+  assert.equal(pageAfterSwitch("/reports/", false, "work"), null);
+  assert.equal(pageAfterSwitch("/reports/", false, "code"), null);
   assert.equal(pageAfterSwitch("/connections/", false, "work"), null);
   assert.equal(pageAfterSwitch("/connections/", false, "code"), null);
   assert.equal(pageAfterSwitch("/memory/", false, "work"), null);
@@ -188,6 +190,8 @@ test("a page is in a mode when that mode's sidebar leads to it", () => {
   assert.equal(pageInMode("/files/", "code"), false);
   assert.equal(pageInMode("/tasks/", "work"), false);
   assert.equal(pageInMode("/tasks/", "code"), true);
+  assert.equal(pageInMode("/reports/", "work"), true);
+  assert.equal(pageInMode("/reports/", "code"), true);
   assert.equal(pageInMode("/connections/", "work"), true);
   assert.equal(pageInMode("/connections/", "code"), true);
   assert.equal(pageInMode("/memory/", "work"), true);
