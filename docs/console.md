@@ -55,8 +55,9 @@ off** (`last`, the default: each browser remembers its own), **Code** or
 still flips it for the visit.
 
 Flipping the switch keeps you on a page both modes have (Sessions' own
-list, Tools, Settings) and leads to Sessions from one the new mode does
-not have, or from an open session, which belongs to one mode. Opening a
+list, Artifacts, Reports, Tools, Memory, Settings) and leads to Sessions
+from one the new mode does not have, or from an open session, which
+belongs to one mode. Opening a
 session by its address flips the console to that session's mode. Code
 keeps running while you are in Work: the bell still counts what waits for
 you and says "in Code", and **See all** leads back there; the foot of the
