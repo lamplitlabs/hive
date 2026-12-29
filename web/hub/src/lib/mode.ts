@@ -142,9 +142,9 @@ export function modeForKey(key: string, mode: Mode): Mode | null {
   }
 }
 
-// The pages Work has: Sessions, Files, Tools, Memory (what Work sessions
-// read), and Settings (shared).
-const WORK_PAGES = ["/chat", "/files", "/artifacts", "/connections", "/memory", "/settings"];
+// The pages Work has: Sessions, Files, Artifacts, Reports, Tools
+// (/connections), Memory (what Work sessions read), and Settings (shared).
+const WORK_PAGES = ["/chat", "/files", "/artifacts", "/reports", "/connections", "/memory", "/settings"];
 // The one page only Work links to.
 const WORK_ONLY = ["/files"];
 
@@ -154,7 +154,8 @@ const under = (pathname: string, prefix: string) => pathname === prefix || pathn
 // on the page. An open session belongs to one mode, so flipping away from it
 // leads to the other mode's Sessions; a page the new mode does not have
 // (Tasks or a project in Work, Files in Code) leads there too. Sessions'
-// own list, Tools, Memory and Settings are in both and stay.
+// own list, Artifacts, Reports, Tools, Memory and Settings are in both and
+// stay.
 export function pageAfterSwitch(pathname: string, sessionOpen: boolean, to: Mode): string | null {
   const home = "/chat/";
   const p = pathname.replace(/\/+$/, "") || "/";
