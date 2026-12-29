@@ -49,7 +49,7 @@ function useNotifyLog(): NotifyLog {
 // Every one of these decisions is about a project, so in Work the bell says
 // "in Code" and a click on a row (or See all) switches the console to Code,
 // where the row's page and the strip are (lib/work.ts bellWords, bellLeadsTo).
-export function Bell({ className }: { className?: string }) {
+export function Bell({ className, showCount = true }: { className?: string; showCount?: boolean }) {
   const [mode, setMode] = useMode();
   const words = (n: number) => bellWords(mode, waitingWords(n));
   const lead = () => {
@@ -75,7 +75,7 @@ export function Bell({ className }: { className?: string }) {
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" className={cn("relative text-muted-foreground hover:text-foreground", className)} aria-label={words(n) + (unread > 0 ? ", " + unread + " unread notification" + (unread === 1 ? "" : "s") : "") + ". Open the latest."}>
               <BellIcon aria-hidden className="size-[18px]" strokeWidth={1.75} />
-              {n > 0 ? (
+              {showCount && n > 0 ? (
                 <span aria-hidden className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-you px-1 text-xs font-semibold leading-none text-[oklch(0.3_0.06_60)] tnum">
                   {n > 99 ? "99+" : n}
                 </span>

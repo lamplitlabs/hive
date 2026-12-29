@@ -2,17 +2,19 @@
 
 import Link from "next/link";
 import { Fragment, useEffect, useState, useSyncExternalStore } from "react";
-import { ArrowLeftIcon, ChevronRightIcon, CircleHelpIcon, SearchIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, CircleHelpIcon, UsersIcon, SearchIcon } from "lucide-react";
+import { useShare } from "@/components/share/share";
 import { AskTrigger } from "@/components/ask/ask-panel";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Kbd } from "@/components/hive/shortcut-help";
 import { useEventStream } from "@/lib/use-api";
+import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
 import { Bell } from "./bell";
 import { CommandPalette } from "./command-palette";
 import { backHref, phoneTitle } from "./crumbs-state";
-import { useCurrentCrumbs } from "./crumbs";
+import { useCodeQueue, useCurrentCrumbs } from "./crumbs";
 
 export const TOPBAR_H = "48px";
 
@@ -90,16 +92,32 @@ export function Breadcrumbs({ className }: { className?: string }) {
 // page; the breadcrumbs on the left, Ask, the bell, the live dot (only
 // while the stream is down) and the shortcut help on the right. The border shows once the page scrolls.
 export function TopBar({ onHelp }: { onHelp: () => void }) {
+  const queue = useCodeQueue();
+  const [mode] = useMode();
+  const share = useShare();
   const scrolled = useScrolled();
   return (
     <header
       data-scrolled={scrolled ? "" : undefined}
       className="sticky top-0 z-40 hidden h-(--topbar-h) shrink-0 items-center gap-3 border-b border-transparent bg-background/80 px-4 backdrop-blur transition-colors duration-120 ease-out-soft data-scrolled:border-border lg:flex motion-reduce:transition-none"
     >
-      <Breadcrumbs className="min-w-0 flex-1" />
+      {mode === "code" ? (
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={share}
+          className={cn("flex h-9 items-center gap-2 rounded-md text-sm text-muted-foreground hover:text-foreground", queue && "mr-auto")}
+          aria-label="Hive Connect"
+          title="Hive Connect"
+        >
+          <UsersIcon aria-hidden className="size-4" />
+          {queue ? "Hive Connect" : null}
+        </button>
+      ) : null}
+      {queue ? null : <Breadcrumbs className="min-w-0 flex-1" />}
       <div className="flex shrink-0 items-center gap-1">
         <AskTrigger variant="bar" className="text-[13px] hover:text-foreground" />
-        <Bell />
+        <Bell showCount={!queue} />
         <LiveStatus compact quiet />
         <Tooltip>
           <TooltipTrigger asChild>
@@ -133,6 +151,7 @@ const readTitleServer = () => "";
 export function PhoneBar() {
   const crumbs = useCurrentCrumbs();
   const docTitle = useSyncExternalStore(subscribeTitle, readTitle, readTitleServer);
+  const queue = useCodeQueue();
   const title = phoneTitle(crumbs, docTitle);
   const back = backHref(crumbs);
   return (
@@ -149,7 +168,8 @@ export function PhoneBar() {
       <p className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight" title={title}>
         {title}
       </p>
-      <CommandPalette variant="icon" aria-label="Search (Command K)">
+      {queue ? <Bell showCount={false} className="size-10" /> : null}
+      <CommandPalette variant="icon" aria-label="Search Hive (Command K)">
         <SearchIcon aria-hidden className="size-5" />
       </CommandPalette>
       <AskTrigger variant="icon" />

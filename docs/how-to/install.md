@@ -230,11 +230,11 @@ The first time, it makes the store and says so in a line that starts
 line that starts `Serving on http://127.0.0.1:8765` and opens the console
 in your browser. It keeps running until you press Ctrl-C.
 
-The page says **Welcome to Hive** and shows the card **Set up Hive** with
+The page shows the card **Set up Hive** with
 three steps: **Connect a model provider**, **Add a project** and **Keep
 Hive running**.
 
-![The console on a machine Hive was just installed on: Welcome to Hive, and the card Set up Hive with its three steps, none done yet](images/console-first-run.webp)
+![The console on a machine Hive was just installed on: Sessions with the card Set up Hive with its three steps, none done yet](images/console-first-run.webp)
 
 Hive is installed. [Set up your first project](first-project.md) takes
 those three steps with you.

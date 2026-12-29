@@ -13,6 +13,7 @@ import { hrefs } from "@/lib/nav";
 import { useApi } from "@/lib/use-api";
 import { useMode } from "@/lib/use-mode";
 import { cn } from "@/lib/utils";
+import { useCodeQueue } from "./crumbs";
 import { ModeSwitch } from "./mode-switch";
 import { NAV_ICON } from "./nav-icons";
 import { activeIn, GET_STARTED_ITEM, moreGroups, primaryItems, SETTINGS_ITEM, type NavItem } from "./nav-items";
@@ -109,7 +110,8 @@ export function BottomBar() {
   const work = mode === "work";
   const hardStops = useHardStops().rows.length;
   // The asks at a hard stop are the fleet's: Work's Sessions does not count them.
-  const total = work ? 0 : hardStops;
+  const queue = useCodeQueue();
+  const total = work || queue ? 0 : hardStops;
   const [more, setMore] = useState(false);
   const [adding, setAdding] = useState(false);
   const primary = primaryItems(mode);

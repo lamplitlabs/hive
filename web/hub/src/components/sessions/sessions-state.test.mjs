@@ -1,10 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attentionRows, isFirstRun, runnerKeptRunning, setupSteps } from "./sessions-state.ts";
+import { attentionRows, isFirstRun, queueIssues, runnerKeptRunning, setupSteps } from "./sessions-state.ts";
 
 const hrefs = { settings: (s) => "/settings/#" + (s || ""), connect: (p) => "/settings/#harness-" + p, signIn: (id) => "/connections/?sign_in=" + id };
 const quietInbox = { machine: false, provider: null, down: [], downWhy: [] };
 const aliveDaemon = { label: "alive", pause: "off", canResume: true, setup: null };
+
+test("the Code queue leads with a direct sign-in, keeping runner, tool and retry fixes in order", () => {
+  const rows = attentionRows({
+    ...quietInbox,
+    provider: { name: "copilot", label: "GitHub Copilot", expired: true },
+    signIns: [{ id: "docs", name: "Docs" }],
+    down: ["tasks did not load"],
+  }, { ...aliveDaemon, label: "stopped", setup: "start" }, hrefs);
+  const { primary, others } = queueIssues(rows);
+  assert.equal(primary.startHint, "Sign in to GitHub Copilot to start a session");
+  assert.deepEqual(primary.fix, { kind: "link", href: hrefs.connect("copilot") });
+  assert.deepEqual(others.map((r) => r.id), ["runner", "sign-in/docs", "down/0"]);
+  assert.equal(queueIssues(others).primary, rows[0]);
+  assert.equal(queueIssues([primary]).others.length, 0);
+});
 
 test("a healthy runner with a provider shows no attention rows", () => {
   assert.deepEqual(attentionRows(quietInbox, aliveDaemon, hrefs), []);
