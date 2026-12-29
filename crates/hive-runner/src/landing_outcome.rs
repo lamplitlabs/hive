@@ -37,7 +37,11 @@ pub(crate) fn tend_landing_outcomes(
         .max(1);
     let due_before = match offset_hours(&now, -hours) {
         Ok(v) => v,
-        Err(err) => return vec![format!("landing outcome: invalid now {now}: {err}")],
+        Err(err) => {
+            return vec![format!(
+                "landing outcome: evolve.outcome_hours {hours} before {now}: {err}"
+            )];
+        }
     };
     let since = match offset_hours(&now, -(24 * 14)) {
         Ok(v) => v,
@@ -345,11 +349,11 @@ fn first_improver_path(detail: &Value) -> Option<&str> {
 }
 
 fn offset_hours(at: &str, hours: i64) -> anyhow::Result<String> {
-    Ok(
-        (DateTime::parse_from_rfc3339(at)?.with_timezone(&Utc) + Duration::hours(hours))
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string(),
-    )
+    let at = DateTime::parse_from_rfc3339(at)?.with_timezone(&Utc);
+    let moved = Duration::try_hours(hours)
+        .and_then(|d| at.checked_add_signed(d))
+        .ok_or_else(|| anyhow::anyhow!("{hours} hours is out of range"))?;
+    Ok(moved.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 fn short_sha(sha: &str) -> String {
@@ -668,6 +672,50 @@ mod tests {
         );
         let lines = tend_landing_outcomes(&s, &[project], NOW.into(), "daemon".into());
         assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// Hours past what a duration holds, and hours a duration holds but the
+    /// calendar does not: both once stopped the pass with a panic.
+    #[test]
+    fn a_huge_outcome_hours_is_one_plain_line() {
+        let _serial = serial();
+        let (s, project) = brain_store();
+        let job = suggestion_job(&s);
+        landing(&s, LANDING_AT, &job, vec!["crates/hive-runner/src/lib.rs"]);
+        for hours in ["9223372036854775807", "9000000000"] {
+            s.set_setting("human", "evolve.outcome_hours", hours)
+                .unwrap();
+            let lines = tend_landing_outcomes(
+                &s,
+                std::slice::from_ref(&project),
+                NOW.into(),
+                "daemon".into(),
+            );
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].contains("evolve.outcome_hours")
+                    && lines[0].contains(hours)
+                    && lines[0].contains("out of range"),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM events WHERE action = 'land.measured'",
+                &[]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn offset_hours_counts_both_ways() {
+        assert_eq!(offset_hours(NOW, -24).unwrap(), "2026-09-04T11:00:00Z");
+        assert_eq!(offset_hours(NOW, 2).unwrap(), "2026-09-05T13:00:00Z");
+        assert!(offset_hours("yesterday", 1).is_err());
+        assert!(offset_hours(NOW, i64::MIN).is_err());
+        assert!(offset_hours(NOW, i64::MAX).is_err());
     }
 
     #[test]
