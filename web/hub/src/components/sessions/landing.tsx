@@ -62,7 +62,7 @@ export function useStartBlock(work = false): string {
   const { setup } = useSessionsState();
   const p = setup.provider;
   if (!p) return "";
-  if (p.expired) return work ? p.label + " sign-in expired. Sign in again above, then start." : "Sign in above, then start.";
+  if (p.expired) return p.label + " sign-in expired. Sign in again above, then start.";
   // Work shows no setup steps: the line above the box has the Connect button.
   if (!p.loggedIn) return work ? "Connect a model provider first (above): an agent needs one to think with." : "Connect a model provider first (step 1 above): agents need one to think with.";
   return "";
