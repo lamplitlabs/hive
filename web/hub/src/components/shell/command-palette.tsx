@@ -399,7 +399,7 @@ export function CommandPaletteHost() {
               <BookOpenIcon aria-hidden="true" className={itemIcon} /> Records
             </CommandItem>
             <CommandItem
-              value="page artifacts apps checklists trackers reports"
+              value="page artifacts apps checklists trackers"
               className={itemStyle}
               onSelect={() => go("/artifacts/")}
             >

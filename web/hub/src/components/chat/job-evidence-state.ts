@@ -122,6 +122,13 @@ export function hasReportPage(
   return !!artifacts?.some((a) => a.name === REPORT_PAGE);
 }
 
+// What a session's Artifacts list holds: the files the agent left, without the
+// report. That is Hive's page about the work and has a link of its own;
+// report.json is only what the page is built from.
+export function leftFiles<T extends Pick<ChatArtifact, "name">>(artifacts: T[]): T[] {
+  return artifacts.filter((a) => a.name !== REPORT_PAGE && a.name !== "report.json");
+}
+
 // The tooltip of a report link: whose report it is and where it opens.
 export function reportTip(of: "job" | "session" | "run"): string {
   return (

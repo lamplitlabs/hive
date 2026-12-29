@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { automationRequest, caption, draftOf, entryKey, preview, seriesPath, standalone } from "./library.ts";
-
-test("the same scheduled artifact follows later runs, not other projects or individual sessions", () => {
-  const run = { kind: "report", id: "a", source: "jobs", schedule: "schedule:SCHED-1", project: "test" };
-  assert.equal(entryKey(run), entryKey({ ...run, id: "b" }));
-  assert.notEqual(entryKey(run), entryKey({ ...run, project: "other" }));
-  assert.equal(seriesPath(entryKey(run), 40), "artifact-reports?schedule=schedule%3ASCHED-1&project=test&limit=40&offset=40");
-  assert.equal(entryKey({ ...run, schedule: undefined }), "jobs:a");
-  assert.equal(seriesPath("chat:a"), null);
-});
+import { automationRequest, caption, draftOf, preview, standalone } from "./library.ts";
 
 test("handoff keeps tracker identity without copying the job list into a prompt", () => {
   const tracker = { kind: "tracker", title: "My jobs", id: "5678", revision: 2, items: [{ title: "Private job", status: "new" }], html: "" };

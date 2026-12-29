@@ -1,28 +1,13 @@
-import type { Artifact, Draft, Report, Summary } from "./types";
+import type { Artifact, Draft, Summary } from "./types";
 
-export type Entry = Summary | Report;
-export type Kind = Entry["kind"];
-export const names = { tracker: "Job tracker", checklist: "Checklist", app: "App", report: "Report" };
-export const filters = { all: "All", tracker: "Trackers", checklist: "Checklists", app: "Apps", report: "Reports" };
+export const names = { tracker: "Job tracker", checklist: "Checklist", app: "App" };
+export const filters = { all: "All", tracker: "Trackers", checklist: "Checklists", app: "Apps" };
 
-export function entryKey(entry: Entry) {
-  if (entry.kind !== "report") return entry.id;
-  return entry.schedule ? `${entry.schedule}:${entry.project}` : `${entry.source}:${entry.id}`;
+export function artifactLink(id: string) {
+  return `/artifacts/?id=${encodeURIComponent(id)}`;
 }
 
-export function seriesPath(id: string, offset = 0) {
-  const parts = /^(schedule:[^:]+):(.+)$/.exec(id);
-  if (!parts) return null;
-  return `artifact-reports?schedule=${encodeURIComponent(parts[1])}&project=${encodeURIComponent(parts[2])}&limit=40&offset=${offset}`;
-}
-
-export function artifactLink(key: string) {
-  return `/artifacts/?id=${encodeURIComponent(key)}`;
-}
-
-export function caption(entry: Entry | Artifact) {
-  if (entry.kind === "report" && entry.schedule) return `${entry.project} · Scheduled report`;
-  if (entry.kind === "report") return [entry.project, entry.source === "chat" ? "Session report" : "Job report"].filter(Boolean).join(" · ");
+export function caption(entry: Summary | Artifact) {
   if (entry.kind === "app") return "Interactive app";
   const total = "total" in entry ? entry.total : entry.items.length;
   if (entry.kind === "checklist") {

@@ -13,6 +13,8 @@
 import type { ReactNode } from "react";
 import { ArrowLeftIcon, DownloadIcon } from "lucide-react";
 import { PlanList, Workbench, type Bench } from "@/components/chat/canvas";
+import { ReportLink } from "@/components/chat/job-evidence";
+import { hasReportPage, leftFiles, REPORT_PAGE, reportTip } from "@/components/chat/job-evidence-state";
 import { stepInShell } from "@/components/chat/shell-state";
 import { ArtifactBody, fileKind } from "@/components/chat/changes";
 import { WorkFilesPanel } from "@/components/chat/work-files";
@@ -89,6 +91,7 @@ export function WorkSide({
       </section>
     );
   }
+  const left = leftFiles(artifacts);
   return (
     <section className={box} style={{ animationDelay: "60ms" }} aria-label={label} data-canvas data-testid="work-side">
       <div className="scroll-thin grid max-h-[70dvh] min-h-0 min-w-0 flex-1 content-start gap-4 overflow-y-auto px-3 py-3 lg:max-h-none">
@@ -101,11 +104,12 @@ export function WorkSide({
           </div>
         ) : null}
         <WorkFilesPanel id={id} files={files} onChanged={onChanged} />
-        {artifacts.length ? (
+        {hasReportPage(artifacts) ? <ReportLink href={chatArtifactHref(id, REPORT_PAGE)} tip={reportTip("session")} className="justify-self-start px-1 text-[13px]" /> : null}
+        {left.length ? (
           <div className="grid min-w-0 gap-1.5">
             <p className="px-1 text-xs font-medium text-muted-foreground">Left for you to look at</p>
             <div className="min-w-0 rounded-lg border">
-              <WorkArtifactRows id={id} artifacts={artifacts.map((a) => ({ name: a.name, size: a.size, at: a.modified }))} />
+              <WorkArtifactRows id={id} artifacts={left.map((a) => ({ name: a.name, size: a.size, at: a.modified }))} />
             </div>
           </div>
         ) : null}

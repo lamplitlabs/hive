@@ -43,7 +43,8 @@ Work** and **Switch to Code**.
   requests.
 - **Work** is desk work on your own files: a spreadsheet, a document, a
   folder of scans. Its sidebar reads like a chat program's: **New
-  session**, the pages **Files**, **Artifacts**, **Tools** and **Memory**, then your
+  session**, the pages **Files**, **Artifacts**, **Reports**, **Tools** and
+  **Memory**, then your
   **Projects** and every session you ever started, and **Settings** in
   the owner's row.
 
@@ -89,11 +90,10 @@ private data here if other people using this Hive should not see it.
   each file side by side, and use **Point** on a saved app to select an
   element in the preview and send a request about it to a Work agent.
   **Export ZIP** gives the files back for editing outside Hive.
-- **Reports**: job and session pages appear automatically. For recurring
-  project jobs, one schedule link opens the latest report. Choose **Run**
-  to inspect an older one. Reports use the original evidence, not a backup;
-  the job evidence retention setting still applies. The separate **Reports**
-  page continues to show finished tasks and their releases.
+
+Reports are not artifacts: the page a finished session, job or schedule left
+is under [Reports](#reports). A link to a report copied when Artifacts still
+listed them opens it there.
 
 A local Work automation can update the same artifact at every wake. For
 example: “Create an Azure cost app from the cost exports in this folder.
@@ -2043,8 +2043,9 @@ and a diagram of the change drawn in text
 
 ## Reports
 
-**Reports** (`/reports/`, under Knowledge) lists every done task, newest
-first, as a report: what each of its jobs merged and where (the merged
+**Reports** (`/reports/`, under **More** in Code and in the sidebar in Work)
+has two tabs. **Finished tasks** lists every done task, newest first, as a
+report: what each of its jobs merged and where (the merged
 commit, the pull request, or "not merged"), the first release tag that
 contains the merged commit (the nearest one), whether the project's check passed, and the
 evidence the agent left in its job folder. Open a task to see its brief and
@@ -2056,7 +2057,16 @@ and the search box matches task words, job ids, agents and release tags.
 A session's own task (see [Tasks](#tasks)) is not listed: it has no jobs,
 and what the session did is on the session's own work report.
 
-The page reads `GET /api/v1/reports[?project=SLUG][&limit=N]` (newest first,
+**Report pages** (`/reports/?view=pages`, where Work's **Reports** row opens)
+lists the page each finished session and job left, beside the one that is
+open. For recurring project jobs, one schedule entry opens the latest report;
+choose **Run** to inspect an older one. The project picker and the search box
+narrow the list, and **Copy link** points back to this Hive. These are the
+original pages, not a backup: the job evidence retention setting still
+applies. The list reads `GET /api/v1/artifact-reports`, which a remote front
+cannot open.
+
+**Finished tasks** reads `GET /api/v1/reports[?project=SLUG][&limit=N]` (newest first,
 50 by default, at most 200): each done task with its jobs, and for each job
 its landing (`land.merged`, `land.landed` or `land.pr` with the commit,
 pull request and verify line), the release tag (`git name-rev --tags` on the

@@ -95,13 +95,13 @@ test("Work's rail and phone bar are Sessions, Files and Tools; Memory sits besid
   assert.deepEqual(primaryItems("work"), WORK_ITEMS);
   assert.deepEqual(primaryItems("code"), PRIMARY_ITEMS);
   // The open sidebar lists the sessions themselves, so it has no Sessions
-  // row: Files, Tools and Memory stand over the projects and the sessions.
-  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.label), ["Files", "Artifacts", "Tools", "Memory"]);
-  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.href), ["/files/", "/artifacts/", "/connections/", "/memory/"]);
+  // row: Files, Artifacts, Reports, Tools and Memory stand over the projects and the sessions.
+  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.label), ["Files", "Artifacts", "Reports", "Tools", "Memory"]);
+  assert.deepEqual(WORK_SIDE_ITEMS.map((i) => i.href), ["/files/", "/artifacts/", "/reports/?view=pages", "/connections/", "/memory/"]);
   assert.ok(WORK_MEMORY_ITEM.match("/memory/") && WORK_MEMORY_ITEM.match("/memory/?key=work-sessions"));
   assert.ok(!WORK_ITEMS.some((i) => i.match("/memory/")), "no bar page claims Memory");
   // The phone's bar has no room for a fourth page: Memory is under More.
-  assert.deepEqual(moreGroups("work").map((g) => g.items.map((i) => i.label)), [["Artifacts", "Memory"]]);
+  assert.deepEqual(moreGroups("work").map((g) => g.items.map((i) => i.label)), [["Artifacts", "Reports", "Memory"]]);
   assert.equal(activeIn("work", "/memory/")?.hint, WORK_MEMORY_ITEM.hint, "Memory reads as Work's in Work");
   assert.notEqual(activeIn("code", "/memory/")?.hint, WORK_MEMORY_ITEM.hint, "and as Code's in Code");
   assert.deepEqual(moreGroups("code"), MORE_GROUPS);
