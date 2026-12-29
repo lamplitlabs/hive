@@ -5,7 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import type { Org } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { useMode } from "@/lib/use-mode";
-import { pagesFor } from "./nav-items";
+import { isCodeQueue, pagesFor } from "./nav-items";
 import { defaultCrumbs, type Crumb } from "./crumbs-state";
 
 export type { Crumb } from "./crumbs-state";
@@ -39,6 +39,11 @@ const PAGES = {
   code: pagesFor("code").map((i) => ({ href: i.href, label: i.label })),
   work: pagesFor("work").map((i) => ({ href: i.href, label: i.label })),
 };
+
+export function useCodeQueue(): boolean {
+  const [mode] = useMode();
+  return isCodeQueue(mode, usePathname(), useSearchParams());
+}
 
 // The crumbs the bars show: the page's own, else the route's default.
 export function useCurrentCrumbs(): Crumb[] {

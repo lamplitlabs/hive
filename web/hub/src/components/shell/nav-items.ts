@@ -48,6 +48,11 @@ export type NavGroup = { label: string | null; items: NavItem[] };
 const under = (prefix: string) => (p: string) => p === prefix || p.startsWith(prefix + "/") || p.startsWith(prefix + "?");
 const onSessions = (p: string) => p === "/" || p === "" || under("/chat")(p);
 
+// Only the Code queue carries the page's own title, New session and decision count.
+export function isCodeQueue(mode: Mode, pathname: string, params: Pick<URLSearchParams, "get">): boolean {
+  return mode === "code" && onSessions(pathname) && !params.get("id") && !params.get("task") && !params.get("job");
+}
+
 const ARTIFACTS_ITEM: NavItem = { href: "/artifacts/", label: "Artifacts", hint: "Live trackers, checklists, apps and reports on this Hive", icon: "artifacts", match: under("/artifacts") };
 
 export const NAV_GROUPS: NavGroup[] = [

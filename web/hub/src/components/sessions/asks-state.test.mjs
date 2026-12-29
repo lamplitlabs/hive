@@ -233,8 +233,8 @@ test("only the hard stops reach the strip, by the hub's one rule: its hard_stop,
   // The console has no word list of its own: a row from an older hub, with no
   // mark, is the owner's (TASK-149 item 15) - never "destructive" by its words.
   assert.deepEqual(hardStopRows(forYouRows({ ...empty, questions: [{ id: "Q", summary: "Delete the old branch?", date: "" }] })).map((r) => r.stopKind), ["owner"]);
-  assert.equal(hardStopWords(1), "1 decision only you can make");
-  assert.equal(hardStopWords(3), "3 decisions only you can make");
+  assert.equal(hardStopWords(1), "1 decision needs you");
+  assert.equal(hardStopWords(7), "7 decisions need you");
 });
 
 test("a question the hub marks hard_stop reaches the strip whatever its words (TASK-129)", () => {

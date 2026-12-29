@@ -22,7 +22,7 @@ export function SessionsAlerts({ work = false }: { work?: boolean }) {
   if (work) return <AttentionStrip rows={attention.filter((r) => r.work)} service={service} onRetry={retryInputs} />;
   return (
     <>
-      <AttentionStrip rows={attention} service={service} onRetry={retryInputs} />
+      <AttentionStrip compact={!firstRun} rows={attention} service={service} onRetry={retryInputs} />
       {firstRun ? <SetupCard snapshot={setup} harness={harness.data} service={service} daemon={daemon} /> : null}
     </>
   );
