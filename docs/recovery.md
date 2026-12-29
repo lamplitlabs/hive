@@ -67,7 +67,8 @@ Tier 1 run could only repeat. An `answer` job is never recovered: a question is
 tried once, and a failed answer leaves the thread to a human or a new post.
 Recovery adds to a project's queue only while fewer
 than five jobs wait there, so recovered work interleaves with fresh work
-instead of flooding it. A chain is recovered at most `daemon.recover_limit`
+instead of flooding it. A paused role lead's queued sittings do not count:
+they cannot run until the lead is resumed. A chain is recovered at most `daemon.recover_limit`
 times (default 3) within `daemon.recover_days` (default 7), then held with one
 finding, posted once per held chain; `hive status` shows one `recovery   <slug>: ...`
 line per project with failures, `hive jobs --all` shows each failed job's
