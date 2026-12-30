@@ -537,10 +537,10 @@ You are told once, as a question for you on the project's board
 - **Wait for the review of the new commit** - asks nothing; the reviewer
   reads the new commit and merges it, or hands it back to you.
 
-The second is recommended, unless the new commit is Hive's own refresh
-(the base merged in to cure a conflict), when the work you approved is
-unchanged and *Merge this commit* is. Only your own pick merges; an answer
-queues no job. The same text goes where you pressed - a message on the
+The second is recommended, unless the new commit is Hive's own (the base
+merged in to cure a conflict, or an empty commit that starts the checks
+again), when the work you approved is unchanged and *Merge this commit* is.
+Only your own pick merges; an answer queues no job. The same text goes where you pressed - a message on the
 task's conversation, or a note in the chat's transcript for a chat's pull
 request: *Pull request #n was not merged: your Merge was for commit <sha>,
 and <why it moved> - it is at <sha> now.* The daemon log says *not merged
@@ -737,7 +737,7 @@ lists them at `GET /api/v1/events?project=X&action=review.*`.
 | `review.failed` | a review job ended without a verdict, or a `gh` call of a verdict failed for a reason that does not pass | `project`, `number`, `url`, `error`, `job` when it was the job's ending |
 | `review.owner-asked` | the hand-over's question was put to you | `project`, `number`, `head` (the commit a yes merges), `post` (the question) |
 | `review.ask` | you pressed **Merge** in the hub, picked *Merge this commit*, or said yes to the merge question | `project`, `number`, `action: merge`, `task` when pressed on a task, `sha` (the commit the press was for) |
-| `review.ask-lapsed` | your Merge lapsed because Hive holds another head; recorded once per ask, and the ask stays lapsed | `project`, `number`, `ask` (the `review.ask` it ends), `was` (the commit pressed for), `head` (the commit now), `why`, `refresh` (the new commit is Hive's base refresh), `post` (the question with the two answers) |
+| `review.ask-lapsed` | your Merge lapsed because Hive holds another head; recorded once per ask, and the ask stays lapsed | `project`, `number`, `ask` (the `review.ask` it ends), `was` (the commit pressed for), `head` (the commit now), `why`, `refresh` (the new commit is Hive's own: its base merged in, or an empty commit), `post` (the question with the two answers) |
 | `review.merge-wait` | the reviewer said merge and the merge waits ([When an approved merge waits](#when-an-approved-merge-waits)); recorded again at each failed retry | `project`, `number`, `url`, `by`, `reviewer`, `head_sha`, `waiting` (`checks` or `forge`), `error` (the forge's last answer), `attempt` (failures of the forge so far), `due` (the next try; empty while checks run), `since` (when the wait began), `note` (the one line shown) |
 | `review.again` | a waiting merge found the head moved on the forge: nothing merged, the pull request is open for review again | `project`, `number`, `url`, `head_sha` (the new head), `was` (the head approved), `note` |
 | `review.again` with `provider` | a review stopped on a model provider error: no verdict, the same head is reviewed again once `due` has passed | `project`, `number`, `url`, `head_sha`, `job`, `wait` (1 to 5), `due`, `error`, `note` |

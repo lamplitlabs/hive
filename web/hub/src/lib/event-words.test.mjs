@@ -10,6 +10,8 @@ const ADDED = [
   "land.pr",
   "land.pr-checks",
   "land.pr-rerun",
+  "land.pr-restarted",
+  "land.pr-restart-limit",
   "land.pr-closed",
   "land.pr-conflict",
   "land.pr-held",
@@ -93,6 +95,10 @@ test("a pull request event names the pull request and its branch", () => {
     eventVerb({ action: "land.pr-refreshed", subject: "demo-app", detail: { number: 7, base: "develop" } }),
     "brought pull request #7 up to date with develop",
   );
+  assert.equal(
+    eventVerb({ action: "land.pr-restarted", subject: "demo-app", detail: { number: 41, base: "main" } }),
+    "pushed an empty commit onto pull request #41 so that its checks run again",
+  );
   assert.equal(eventVerb({ action: "review.owner", subject: "demo-app", detail: { number: 9 } }), "asked you to decide on pull request #9");
   assert.equal(eventVerb({ action: "review.changes", subject: "demo-app", detail: { number: 9 } }), "asked for changes on pull request #9");
 });
@@ -101,6 +107,9 @@ test("land.pr says whether it opened, refreshed or moved the pull request", () =
   const at = (d) => eventVerb({ action: "land.pr", subject: "demo-app", detail: { number: 5, base: "main", ...d } });
   assert.equal(at({ opened: true }), "opened pull request #5");
   assert.equal(at({ opened: false, refreshed: true }), "brought pull request #5 up to date with main");
+  assert.equal(at({ opened: false, refreshed: false, to: "b2", restarted: "b2" }), "started the checks again on pull request #5");
+  // A later push copies the field; it names another commit then.
+  assert.equal(at({ opened: false, to: "c3", restarted: "b2" }), "updated pull request #5 with new work");
   assert.equal(at({ opened: false, retargeted_from: "hive/task/TASK-1" }), "moved pull request #5 onto main");
   assert.equal(at({ opened: false }), "updated pull request #5 with new work");
 });
@@ -138,6 +147,14 @@ test("other events keep their own second lines", () => {
   assert.equal(
     eventDetailText({ action: "land.pr-rerun", detail: { checks: ["Analyze (swift)"], runs: [], refused: [{ run: 1, why: "HTTP 403" }] } }),
     "GitHub refused the rerun: HTTP 403",
+  );
+  assert.equal(
+    eventDetailText({ action: "land.pr-restarted", detail: { checks: ["Analyze (swift)"], nth: 1, limit: 2 } }),
+    "No GitHub runner took Analyze (swift); 1 of 2 empty commits",
+  );
+  assert.equal(
+    eventDetailText({ action: "land.pr-restart-limit", detail: { checks: ["Analyze (swift)"], pushed: 2, limit: 2 } }),
+    "No GitHub runner took Analyze (swift); 2 of 2 empty commits",
   );
   assert.equal(eventDetailText({ action: "land.pr-conflict", detail: { files: ["src/a.ts"] } }), "Both changed src/a.ts");
   assert.equal(eventDetailText({ action: "review.failed", detail: { error: "gh: not found" } }), "gh: not found");
