@@ -635,6 +635,11 @@ cancelled` while it ran) - keeps nothing and does not put the job back in
 the queue; nor does a
 stop during a card's proof (`evolve.require_check`) count as the card's check
 failing - it is a stopped check like any other (crates/hive-runner/src/unchecked.rs).
+A run-end check on this machine that the disk refused (under
+`daemon.min_free_mb`, exit 71, still so after the runner swept its stale
+clones) keeps the commits the same way, and the job waits in the queue until
+the disk is over the floor. Unlike a stop it costs the job an attempt: on the
+last one the job fails, with its commits on the `-failed` branch.
 On a hand the stop ends the ssh session the
 worker or the check runs in and the run's clean-up tells the hand to clean
 the job, which ends what the worker left running there; until 2026-11-05 a

@@ -1536,6 +1536,10 @@ pub(crate) fn run_job(
     // restart): the base the commits stand on, so they can be kept on a
     // branch for the job's next run to check (unchecked.rs).
     let mut check_stopped: Option<String> = None;
+    // That check was refused for lack of disk, not stopped by the runner:
+    // the work is kept the same way, but the run costs the job its attempt,
+    // so a disk that never clears ends in a failure and not in a loop.
+    let mut check_refused = false;
     // The worker's report lines, kept with that work for the next run.
     let mut worker_report = String::new();
     // This run checks the work an earlier run's check left unfinished
@@ -2805,6 +2809,24 @@ pub(crate) fn run_job(
                         result_raw.as_deref().unwrap_or_default(),
                         &parsed.summary,
                     );
+                } else if verify_rc == Some(crate::verify_lock::DISK_FULL_EXIT)
+                    && !ex.remote()
+                    && job.int("attempts") < MAX_ATTEMPTS
+                {
+                    // The disk went under the floor while the worker worked:
+                    // nothing judged its commits, so they are kept for the
+                    // job's next run to check, which the dispatch holds back
+                    // until the disk is over the floor again.
+                    status = "lost".into();
+                    summary = format!("{commits} commit(s) but {verify_note}");
+                    exit_code = None;
+                    log.add("the check did not run for lack of disk room; the job returns to the queue with its work kept");
+                    check_stopped = Some(base.clone());
+                    check_refused = true;
+                    worker_report = crate::unchecked::report_lines(
+                        result_raw.as_deref().unwrap_or_default(),
+                        &parsed.summary,
+                    );
                 } else if !ok {
                     status = "failed".into();
                     summary = format!("{commits} commit(s) but {verify_note}; nothing landed");
@@ -3346,14 +3368,18 @@ pub(crate) fn run_job(
             kept_note = format!(
                 "{commits} commit(s) kept on branch {kept_branch}; the job's next run checks and lands them"
             );
-            summary = format!(
-                "{LOST_RUN_SUMMARY} ({}; {kept_note})",
-                if summary.contains("during the landing") {
-                    "during the landing"
-                } else {
-                    "during the check"
-                }
-            );
+            summary = if check_refused {
+                format!("{summary}; {kept_note}")
+            } else {
+                format!(
+                    "{LOST_RUN_SUMMARY} ({}; {kept_note})",
+                    if summary.contains("during the landing") {
+                        "during the landing"
+                    } else {
+                        "during the check"
+                    }
+                )
+            };
         } else if ex.remote() {
             work_not_fetched = true;
             summary.push_str("; its commits could not be fetched, so the clone is kept");
@@ -3660,7 +3686,12 @@ pub(crate) fn run_job(
         // after a runner that died under it, until the attempts run out.
         // Finished work kept for the next run's check: back to the queue
         // at no cost of an attempt, like a hold - the work is not redone.
-        "lost" if unchecked_kept || stopped_clone_kept || daemon_stopped_remote => {
+        // A check refused for lack of disk is the exception: it takes the
+        // arm below and costs its attempt.
+        "lost"
+            if (unchecked_kept || stopped_clone_kept || daemon_stopped_remote)
+                && !check_refused =>
+        {
             job_status = "queued".into();
             crate::util::exec1(
                 &c,
@@ -7376,6 +7407,13 @@ mod tests {
             false,
         )
         .unwrap();
+        // Its last attempt: until then the work waits for the next run's
+        // check (run_job_refused_its_check_for_disk_keeps_the_commits_...).
+        crate::util::exec1(
+            &s.conn().unwrap(),
+            "UPDATE jobs SET attempts = ? WHERE id = ?",
+            &[&(MAX_ATTEMPTS - 1), &job.str("id")],
+        );
         let job = crate::jobs::lease_job(
             &s,
             "aurora".into(),
@@ -7872,6 +7910,103 @@ mod tests {
         let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
         assert_eq!(j.str("status"), "done", "job: {j:?}");
         assert_eq!(j.str("branch"), landed, "job: {j:?}");
+    }
+
+    /// The disk goes under the floor while the worker works: its finished
+    /// commits wait on a branch for the next run to check and land, instead
+    /// of failing the job (job-20261230T000043Z-755fc5, 2026-12-30).
+    #[test]
+    fn run_job_refused_its_check_for_disk_keeps_the_commits_and_the_next_run_lands_them() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (_, root) = new_repo(&s);
+        join(&s, "aurora");
+        crate::util::exec1(
+            &s.conn().unwrap(),
+            "UPDATE projects SET verify_cmd = 'true' WHERE slug = 'proj'",
+            &[],
+        );
+        let floor = |mb: &str| {
+            s.set_setting("human", "daemon.min_free_mb", mb).unwrap();
+        };
+        floor("999999999");
+        let (job, _) = crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "task".into(),
+            "harmless commit".into(),
+            "add a note".into(),
+            1,
+            0,
+            "test".into(),
+            crate::util::HUMAN_AGENT.into(),
+            false,
+        )
+        .unwrap();
+        let job_id = job.str("id");
+        let lease = || {
+            crate::jobs::lease_job(
+                &s,
+                "aurora".into(),
+                TEST_NOW.into(),
+                crate::jobs::LeaseOpts {
+                    job_id: job_id.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let go = |worker: &str| {
+            run_job(
+                &s,
+                lease(),
+                "aurora",
+                TEST_NOW,
+                RunOpts {
+                    worker_cmd: format!("sh -c {}", crate::util::shell_quote(worker)),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let r = go(
+            "echo note > NOTE.md && git add NOTE.md && git commit -q -m note && echo 'SUMMARY: added a note'",
+        );
+        let kept = crate::unchecked::unchecked_branch("aurora", &job_id);
+        assert_eq!(r.str("status"), "lost", "run: {r:?}");
+        assert_eq!(
+            r.str("summary"),
+            format!(
+                "1 commit(s) but verify exit 71 (disk full: under daemon.min_free_mb, verification did not run); 1 commit(s) kept on branch {kept}; the job's next run checks and lands them"
+            )
+        );
+        assert!(crate::unchecked::branch_exists(&root, &kept));
+        let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
+        assert_eq!(j.str("status"), "queued", "job: {j:?}");
+        assert_eq!(j.int("attempts"), 1, "it costs its attempt: {j:?}");
+
+        // Room again: the next run checks the kept commits, no worker runs.
+        floor("0");
+        let worker_ran = std::path::Path::new(&s.home).join("worker-ran");
+        let again = go(&format!(
+            "touch {}; exit 1",
+            crate::util::shell_quote(&worker_ran.display().to_string())
+        ));
+        assert_eq!(again.str("status"), "done", "run: {again:?}");
+        assert!(!worker_ran.exists(), "the task was done again");
+        assert!(
+            again.str("summary").contains("added a note"),
+            "the first worker's report: {again:?}"
+        );
+        let j = crate::jobs::job_row(&s.conn().unwrap(), job_id.clone());
+        assert_eq!(j.str("status"), "done", "job: {j:?}");
+        let note = format!("{}:NOTE.md", j.str("branch"));
+        assert_eq!(run(&root, &["git", "show", &note]).trim(), "note");
+        assert!(!crate::unchecked::branch_exists(&root, &kept));
     }
 
     /// The queued jobs a test adds for the TASK-179 lease cases: the one

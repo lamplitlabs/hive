@@ -9,6 +9,10 @@
 //! writes [`UNCHECKED_EVENT`] down; the job's next run on this machine takes
 //! that branch instead of starting a worker, and checks and lands it as the
 //! stopped run would have.
+//!
+//! A check the full disk refused (exit 71, `daemon.min_free_mb`) judged
+//! nothing either, so its commits are kept the same way; that run costs the
+//! job an attempt, and the last attempt fails.
 
 use crate::util::Row;
 
