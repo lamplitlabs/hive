@@ -213,6 +213,38 @@ pub(crate) fn setting_up(
         .collect()
 }
 
+/// Why the queue stands on the disk although it is over the floor: most of
+/// the queued jobs belong to projects whose run takes more than the space
+/// above the floor. Not "all": one small project that fits, whose only job
+/// waits for something else, hid a queue of 52 on 2026-12-30.
+pub(crate) fn queue_waits(s: &hive_store::Store) -> Option<String> {
+    let adm = Admission::new(local_headroom(s, &[])?);
+    let waiting = adm.waiting();
+    let conn = s.conn().ok()?;
+    let rows = must_rows(
+        &conn,
+        "SELECT j.project, COUNT(*) AS n FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' GROUP BY j.project ORDER BY j.project",
+        &[],
+    );
+    let (mut queued, mut held, mut names) = (0, 0, Vec::new());
+    for r in &rows {
+        let (slug, n) = (r.str("project"), r.int("n"));
+        queued += n;
+        if let Some(mb) = waiting.get(&slug) {
+            held += n;
+            names.push(format!("{slug} ({mb} MB)"));
+        }
+    }
+    (held * 2 > queued).then(|| {
+        format!(
+            "{held} of {queued} queued job(s) need more disk than the {} MB above daemon.min_free_mb {}: {}; free disk on this machine, or lower the floor",
+            adm.remaining_mb.max(0),
+            adm.room.floor_mb,
+            names.join(", ")
+        )
+    })
+}
+
 /// What the work filesystem pays for this tick, or `None` when the admission
 /// is off (`daemon.setup_mb` 0).
 pub(crate) fn local_headroom(

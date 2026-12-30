@@ -424,6 +424,8 @@ fn disk_reading(s: &hive_store::Store) -> Reading {
             } else {
                 format!("the disk is under the floor, so nothing new starts. {ladder}")
             }
+        } else if let Some(waits) = crate::diskroom::queue_waits(s) {
+            format!("the disk is over the floor, but {waits}")
         } else {
             "fine: the disk is over the floor".into()
         },
@@ -955,6 +957,51 @@ mod tests {
     /// Jobs queued, nothing started or finished for doctor.after_minutes:
     /// one `doctor.checked` event and one finding; a second tick writes
     /// neither again.
+    /// 2026-12-30: 158 MB above the floor, 51 of 52 jobs in projects that need
+    /// more, one small project that fits, and the doctor called the disk fine.
+    #[test]
+    fn the_disk_is_named_when_most_of_the_queue_does_not_fit_above_the_floor() {
+        let _serial = serial();
+        let s = store_with_projects(&["proj", "small"]);
+        for (k, v) in [("daemon.min_free_mb", "10240"), ("daemon.setup_mb", "1024")] {
+            s.set_setting(hive_store::HUMAN_AGENT, k, v).unwrap();
+        }
+        exec1(
+            &s,
+            "INSERT INTO runs (id, job_id, agent, project, started_at, finished_at, status, executor, work_mb) VALUES ('r-small', 'j-old', 'w', 'small', ?, ?, 'done', 'local', 4)",
+            &[&TEST_NOW, &TEST_NOW],
+        );
+        exec1(
+            &s,
+            "INSERT INTO briefs (run_id, job_id, agent, text, at) VALUES ('r-small', 'j-old', 'w', 'b', ?)",
+            &[&TEST_NOW],
+        );
+        queued_job(&s, "job-a", "proj", "task", "t");
+        queued_job(&s, "job-b", "proj", "task", "t");
+        queued_job(&s, "job-s", "small", "task", "t");
+        {
+            let _free = crate::executor::pin_free_mb(10_398);
+            let r = disk_reading(&s);
+            assert_eq!(
+                r.means,
+                "the disk is over the floor, but 2 of 3 queued job(s) need more disk than the 158 MB above daemon.min_free_mb 10240: proj (1024 MB); free disk on this machine, or lower the floor"
+            );
+            assert!(cause_of(&[r]).starts_with("disk: "));
+            // With most of the queue able to start, the disk is not the cause.
+            queued_job(&s, "job-t", "small", "task", "t");
+            assert!(disk_reading(&s).means.starts_with("fine"));
+            exec1(&s, "DELETE FROM jobs WHERE id = 'job-t'", &[]);
+            // The admission off holds nothing.
+            s.set_setting(hive_store::HUMAN_AGENT, "daemon.setup_mb", "0")
+                .unwrap();
+            assert!(disk_reading(&s).means.starts_with("fine"));
+            s.set_setting(hive_store::HUMAN_AGENT, "daemon.setup_mb", "1024")
+                .unwrap();
+        }
+        let _free = crate::executor::pin_free_mb(500_000);
+        assert!(disk_reading(&s).means.starts_with("fine"));
+    }
+
     #[test]
     fn a_standstill_past_after_minutes_writes_one_check_and_one_finding() {
         let _serial = serial();

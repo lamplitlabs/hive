@@ -1030,6 +1030,9 @@ pub fn unfit_phrase(tool: &str) -> String {
     match tool {
         "services" => "needs services".into(),
         "hands outdated" => tool.into(),
+        _ if tool.starts_with("network:") => {
+            format!("could not reach the network to install {}", &tool[8..])
+        }
         _ if tool.starts_with("setup:") => format!("cannot set up {}", &tool[6..]),
         _ => format!("lacks {}", tool.strip_prefix("tool:").unwrap_or(tool)),
     }
@@ -1082,7 +1085,14 @@ pub fn executors_line(s: &hive_store::Store) -> Result<String> {
         let mut unfit: BTreeMap<String, String> = BTreeMap::new();
         if let Some(mm) = marks.get(&e.name) {
             for (project, mark) in mm {
-                if now - parse_utc(&mark.at)? < Duration::hours(24) {
+                // recipe.rs NETWORK_UNFIT_MINUTES: a network that was away
+                // holds the project for minutes, not a day.
+                let lasts = if mark.tool.starts_with("network:") {
+                    Duration::minutes(5)
+                } else {
+                    Duration::hours(24)
+                };
+                if now - parse_utc(&mark.at)? < lasts {
                     unfit.insert(project.clone(), mark.tool.clone());
                 }
             }

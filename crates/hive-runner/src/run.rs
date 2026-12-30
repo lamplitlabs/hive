@@ -1207,6 +1207,20 @@ fn prepare_setup(
                     return Err(crate::executor::ExecutorUnfit { msg: format!("{} pins tools but `mise` is not installed on {} ({}); {} jobs run elsewhere until it is and `hive executor probe {}` passes", crate::recipe::RECIPE_PATH, ex.name(), t, project.str("slug"), ex.name()), tool: crate::recipe::RECIPE_UNFIT_MISE.to_string(), project: project.str("slug"), detail: t }.into());
                 }
                 let failed = crate::recipe::mise_failed_pin(&pins, &mout);
+                if crate::recipe::network_failure(&t) {
+                    return Err(crate::executor::ExecutorUnfit {
+                        msg: format!(
+                            "mise could not reach the network for {failed} on {} ({t}); the job goes back to the queue and {} is tried there again in {} minutes",
+                            ex.name(),
+                            project.str("slug"),
+                            crate::recipe::NETWORK_UNFIT_MINUTES
+                        ),
+                        tool: format!("{}{failed}", crate::recipe::NETWORK_UNFIT_PREFIX),
+                        project: project.str("slug"),
+                        detail: t,
+                    }
+                    .into());
+                }
                 return Err(crate::executor::ExecutorUnfit { msg: format!("mise could not install {} on {} ({}); {} jobs run elsewhere until it can and `hive executor probe {}` passes", failed, ex.name(), t, project.str("slug"), ex.name()), tool: format!("tool:{failed}"), project: project.str("slug"), detail: t }.into());
             }
         }
@@ -3569,16 +3583,19 @@ pub(crate) fn run_job(
     }
     if let Some(u) = &unfit {
         crate::recipe::mark_unfit(&c, now, &ex.name(), &u.project, &u.tool);
-        crate::recipe::tools_wanted(
-            s,
-            crate::board::brain_project(&c),
-            &ex.name(),
-            &u.tool,
-            &u.project,
-            &u.detail,
-            now,
-            agent,
-        );
+        // A network that was away is nothing to install on the machine.
+        if !u.tool.starts_with(crate::recipe::NETWORK_UNFIT_PREFIX) {
+            crate::recipe::tools_wanted(
+                s,
+                crate::board::brain_project(&c),
+                &ex.name(),
+                &u.tool,
+                &u.project,
+                &u.detail,
+                now,
+                agent,
+            );
+        }
     }
     let run_row = || crate::util::must_one(&c, "SELECT * FROM runs WHERE id = ?", &[&run_id]);
     let finish_event = |st: &str, br: &str| {
@@ -8636,6 +8653,57 @@ mod tests {
         .unwrap();
         let log = std::fs::read_to_string(r.str("log")).unwrap_or_default();
         (r, log, card_tool_ran(&dir))
+    }
+
+    /// 2026-12-29: a DNS failure of some minutes marked the machine unfit for
+    /// the project, and its queue waited an hour for the next probe.
+    #[test]
+    fn run_job_pauses_a_project_for_minutes_when_mise_has_no_network() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = hive_testutil::env_lock();
+        if which::which("ssh-keygen").is_err() {
+            return;
+        }
+        let s = new_store();
+        let (dir, job_id) = card_job_under_pins(&s, "true");
+        std::fs::write(
+            dir.join("bin/mise"),
+            "#!/bin/sh\necho 'mise ERROR node@22.1.0: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        let _path = hive_testutil::setenv("PATH", format!("{}:{path}", dir.join("bin").display()));
+        let r = run_job(
+            &s,
+            lease_aurora(&s, &job_id),
+            "aurora",
+            TEST_NOW,
+            RunOpts {
+                worker_cmd: CARD_WORKER.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.str("status"), "error", "{r:?}");
+        assert!(
+            r.str("summary")
+                .contains("could not reach the network for node@22.1.0"),
+            "{r:?}"
+        );
+        let conn = s.conn().unwrap();
+        let j = crate::jobs::job_row(&conn, job_id);
+        assert_eq!((j.str("status"), j.int("attempts")), ("queued".into(), 0));
+        let held = |hours: f64| {
+            crate::recipe::unfit_projects(&conn, "local", &crate::util::plus_hours(TEST_NOW, hours))
+        };
+        assert_eq!(held(0.05)["proj"], "network:node@22.1.0");
+        assert!(held(0.1).is_empty(), "still held after six minutes");
+        let posts = crate::util::must_one(
+            &conn,
+            "SELECT COUNT(*) AS n FROM posts WHERE body LIKE '%hive executor probe%'",
+            &[],
+        );
+        assert_eq!(posts.int("n"), 0, "the owner was asked to install a tool");
     }
 
     #[test]
