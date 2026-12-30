@@ -60,6 +60,8 @@
 //! turn. Failing checks are recorded (`land.pr-checks`) and told the same
 //! way, once per head, never queued as a job: the next job on the work is
 //! the fix.
+//! A head red only for checks GitHub never reruns, on a base that stands
+//! still, gets an empty commit (`land.pr-restarted`, [`restart`]).
 //!
 //! A project without an upstream (two of the fifteen live ones, both on a
 //! feature branch with no remote) can have no pull request: its ready
@@ -79,6 +81,7 @@ mod experiments;
 mod landed;
 mod merge_check;
 pub(crate) mod old_copy;
+mod restart;
 pub(crate) mod runner_shortage;
 mod stale;
 
@@ -1182,13 +1185,28 @@ fn merges_alone(dir: &str, start: &str, rev: &str) -> Alone {
     }
 }
 
-/// The commits `sha` has past `start`, merges left out; empty when git
-/// cannot say.
+/// Ends a `git rev-list --full-history` that asks for work: only commits
+/// that change a file. An empty one (Hive's own that starts the checks
+/// again, [`restart`]) has no patch, so `git cherry` finds it nowhere else
+/// and a branch holding it would never count as carried.
+const WITH_CHANGES: [&str; 2] = ["--", ":/"];
+
+/// The commits `sha` has past `start`, merges and empty commits left out;
+/// empty when git cannot say.
 fn commits_past(root: &str, start: &str, sha: &str) -> Vec<String> {
     let listed = crate::util::git_timeout(
         root,
         Duration::from_secs(30),
-        &["rev-list", "--no-merges", sha, "--not", start, "--"],
+        &[
+            "rev-list",
+            "--no-merges",
+            "--full-history",
+            sha,
+            "--not",
+            start,
+            WITH_CHANGES[0],
+            WITH_CHANGES[1],
+        ],
     );
     if !listed.ok() {
         return Vec::new();
@@ -2259,7 +2277,7 @@ struct Repeat {
 const REPEAT_UNREAD: &str = "whether another job carries its commits could not be read: ";
 
 /// The commits a job made itself on its branch at `sha`: those after the
-/// default branch along the first parents, merges left out - the stack's
+/// default branch along the first parents, merges and empty commits left out - the stack's
 /// top merged in by `take_in` is a merge, and what it brought sits on its
 /// second parent, so it is not the job's. `Err` when git failed.
 fn own_commits(root: &str, def: &str, sha: &str) -> Result<Vec<String>, String> {
@@ -2270,7 +2288,10 @@ fn own_commits(root: &str, def: &str, sha: &str) -> Result<Vec<String>, String> 
             "rev-list",
             "--first-parent",
             "--no-merges",
+            "--full-history",
             &format!("refs/heads/{def}..{sha}"),
+            WITH_CHANGES[0],
+            WITH_CHANGES[1],
         ],
     );
     if !listed.ok() {
@@ -5490,8 +5511,9 @@ fn follow_open(
 
 /// A head already recorded as red only for want of a runner is not left
 /// there: one no rerun was asked for is asked about now, and one whose runs
-/// GitHub never retries takes its base in once the base has something new
-/// ([`refresh_shortage`]). A pass that does neither says nothing.
+/// GitHub never retries takes its base in once the base has something new,
+/// or gets one empty commit when the base stands still
+/// ([`refresh_shortage`]). A pass that does none of it says nothing.
 fn follow_shortage(
     s: &hive_store::Store,
     project: &Row,
@@ -5548,25 +5570,19 @@ fn follow_shortage(
             {
                 return None;
             }
-            let done = refresh_shortage(s, project, up, pr, st, now);
-            let acted = s.conn().is_ok_and(|c| {
-                followed(
-                    &c,
-                    &slug,
-                    number,
-                    &["land.pr-refreshed", "land.pr-conflict"],
-                    &st.head_sha,
-                )
-            });
-            // Taken in or told on an earlier pass, or nothing to take yet.
-            if !acted || done.line == ALREADY_TAKEN {
-                return None;
-            }
-            done
+            refresh_shortage(s, project, up, pr, st, now)
         }
     };
-    if done.line.is_empty() {
-        return None;
+    let says = format!(
+        "{} pr {slug}: #{number} still short of a runner{}",
+        kind_of(pr),
+        done.line
+    );
+    match done.did {
+        // Acted on or told on an earlier pass, or nothing to do yet.
+        Did::Nothing => return None,
+        Did::Failed => return Some(says),
+        Did::Acted => {}
     }
     let told = tell_origin(
         s,
@@ -5577,11 +5593,7 @@ fn follow_shortage(
             done.notice
         ),
     );
-    Some(format!(
-        "{} pr {slug}: #{number} still short of a runner{}{told}",
-        kind_of(pr),
-        done.line
-    ))
+    Some(format!("{says}{told}"))
 }
 
 /// The pull request `pr` stacks on, when it is open on the forge and fails
@@ -5783,7 +5795,6 @@ fn record_refreshed_for(
     now: &str,
 ) {
     let slug = project.str("slug");
-    let root = project.str("path");
     let kind = kind_of(pr);
     let number = number_of(pr);
     let mut refreshed = json!({"project": slug, "kind": kind, "number": number, "head": head,
@@ -5794,8 +5805,25 @@ fn record_refreshed_for(
         }
     }
     event(s, now, "land.pr-refreshed", &slug, refreshed);
+    let marks = [("refreshed", json!(true))];
+    record_tip(s, project, pr, head_sha, tip, &marks, now);
+}
+
+/// The `land.pr` of a head Hive itself moved from `head_sha` to `tip`, so
+/// the next push of the work leases on what the pull request holds; `marks`
+/// say how it moved.
+fn record_tip(
+    s: &hive_store::Store,
+    project: &Row,
+    pr: &Value,
+    head_sha: &str,
+    tip: &str,
+    marks: &[(&str, Value)],
+    now: &str,
+) {
+    let slug = project.str("slug");
     let commits = crate::util::git_timeout(
-        &root,
+        &project.str("path"),
         Duration::from_secs(30),
         &["rev-list", "--count", &format!("{head_sha}..{tip}")],
     )
@@ -5806,14 +5834,16 @@ fn record_refreshed_for(
     let mut detail = pr.clone();
     for (k, v) in [
         ("project", json!(slug)),
-        ("kind", json!(kind)),
+        ("kind", json!(kind_of(pr))),
         ("from", json!(head_sha)),
         ("to", json!(tip)),
         ("commits", json!(commits)),
         ("opened", json!(false)),
-        ("refreshed", json!(true)),
     ] {
         detail[k] = v;
+    }
+    for (k, v) in marks {
+        detail[*k] = v.clone();
     }
     event(s, now, "land.pr", &slug, detail);
 }
@@ -6304,6 +6334,18 @@ fn repo_of(up: &Upstream, url: &str) -> String {
 struct Rerun {
     notice: String,
     line: String,
+    did: Did,
+}
+
+/// Whether a pass did something about a head short of a runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Did {
+    /// Nothing: it waits, or an earlier pass did it.
+    Nothing,
+    /// It tried and could not: for the log, not for the origin.
+    Failed,
+    /// It did, and the origin is told.
+    Acted,
 }
 
 /// Asks GitHub to run again the failed jobs of the workflow runs that hold
@@ -6332,6 +6374,7 @@ fn rerun_shortages(
     let none = || Rerun {
         notice: String::new(),
         line: String::new(),
+        did: Did::Nothing,
     };
     let slug = project.str("slug");
     let number = number_of(pr);
@@ -6410,11 +6453,12 @@ fn rerun_shortages(
         ));
         line.push_str(&format!("; rerun refused ({})", refused[0].1));
     }
-    Rerun { notice, line }
+    Rerun {
+        notice,
+        line,
+        did: Did::Acted,
+    }
 }
-
-/// [`refresh_shortage`]'s line for a head it acted on before.
-const ALREADY_TAKEN: &str = "; base already taken in on this head";
 
 /// Whether GitHub's refusal of a rerun says the run is never retried: a
 /// workflow run of CodeQL's default setup (`event: dynamic`) answers
@@ -6436,7 +6480,8 @@ fn github_words(why: &str) -> &str {
 /// The new head starts the checks again and is reviewed again. A merge
 /// that conflicts is told as any conflict is (`land.pr-conflict`). A base
 /// with nothing new pushes nothing: the check waits for the next commit
-/// on the base. The words follow the refusal in the origin's notice and
+/// on the base, and after half an hour without one the head gets an empty
+/// commit ([`restart::restart`]). The words follow the refusal in the origin's notice and
 /// the pass's line.
 fn refresh_shortage(
     s: &hive_store::Store,
@@ -6460,6 +6505,7 @@ fn refresh_shortage(
             " Nothing was pushed ({why}): the check waits for the next commit on {base}, merged into {head}, or a new push to {head}."
         ),
         line: format!("; {why}, nothing pushed"),
+        did: Did::Nothing,
     };
     if head.is_empty() {
         return waits("the pull request's branch is not known");
@@ -6473,7 +6519,7 @@ fn refresh_shortage(
                 &c,
                 &slug,
                 number,
-                &["land.pr-refreshed", "land.pr-conflict"],
+                &["land.pr-refreshed", "land.pr-conflict", restart::RESTARTED],
                 &st.head_sha,
             )
         })
@@ -6481,9 +6527,10 @@ fn refresh_shortage(
     if done {
         return Rerun {
             notice: format!(
-                " This head took {base} in already or was told its conflicts with it; the next head runs the checks again."
+                " This head took {base} in already, was told its conflicts with it or got an empty commit; the next head runs the checks again."
             ),
-            line: ALREADY_TAKEN.into(),
+            line: "; already acted on for this head".into(),
+            did: Did::Nothing,
         };
     }
     let base_sha = match fetch_head(s, &root, up, base) {
@@ -6492,7 +6539,41 @@ fn refresh_shortage(
         Err(e) => return waits(&format!("{base} could not be read ({e})")),
     };
     if is_ancestor(&root, &base_sha, &st.head_sha) {
-        return waits(&format!("{base} has nothing {head} lacks"));
+        let mut waiting = waits(&format!("{base} has nothing {head} lacks"));
+        let minutes = restart::WAIT_MINUTES;
+        let limit = restart::LIMIT;
+        match restart::restart(s, project, up, pr, st, &head, now) {
+            restart::Restart::No => {}
+            restart::Restart::Later => waiting.notice.push_str(&format!(
+                " If {base} gets nothing new within {minutes} minutes, Hive pushes one empty commit onto {head} so that the checks run again."
+            )),
+            restart::Restart::Failed(note) => {
+                waiting.line = format!("; no empty commit pushed: {note}");
+                waiting.did = Did::Failed;
+            }
+            restart::Restart::Pushed(tip, nth) => {
+                let short = crate::recipe::short(&tip, 12);
+                return Rerun {
+                    notice: format!(
+                        " GitHub does not rerun the check and {base} got nothing new for {minutes} minutes, so Hive pushed one empty commit onto {head} (head now {short}; {nth} of at most {limit} on this pull request): the new head runs the checks again and is reviewed again."
+                    ),
+                    line: format!(
+                        "; {base} has nothing new, empty commit {nth} of {limit} pushed, head now {short}"
+                    ),
+                    did: Did::Acted,
+                };
+            }
+            restart::Restart::Spent => {
+                return Rerun {
+                    notice: format!(
+                        " Hive has pushed its {limit} empty commits onto this pull request and pushes no more: the check waits for the next commit on {base}, merged into {head}, or a new push to {head}."
+                    ),
+                    line: format!("; all {limit} empty commits used, nothing pushed"),
+                    did: Did::Acted,
+                };
+            }
+        }
+        return waiting;
     }
     match merge_base_into_head(s, &root, up, &head, &st.head_sha, base) {
         Ok(Refreshed::Pushed(tip)) => {
@@ -6504,6 +6585,7 @@ fn refresh_shortage(
                     " Hive merged {base} into {head} and pushed it (head now {short}): the new head runs the checks again and is reviewed again."
                 ),
                 line: format!("; {base} merged in and pushed, head now {short}"),
+                did: Did::Acted,
             }
         }
         Ok(Refreshed::Conflict(files)) => {
@@ -6514,6 +6596,7 @@ fn refresh_shortage(
                     files.join(", ")
                 ),
                 line: format!("; {base} not merged in: {told}"),
+                did: Did::Acted,
             }
         }
         Err(note) => waits(&format!("{base} could not be merged into {head} ({note})")),
@@ -9908,6 +9991,212 @@ mod tests {
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(events(&s, "land.pr-refreshed"), 1);
+    }
+
+    /// #7 red only for `Analyze (swift)`, a CodeQL run no hosted runner took
+    /// and GitHub never reruns, with all of its base in already. Returns the
+    /// store, the project, the checkout, the upstream, the task, its branch
+    /// and the head the refusal was recorded for.
+    #[allow(clippy::type_complexity)]
+    fn never_retried_fixture(
+        gh: &FakeGh,
+    ) -> (TestStore, Row, String, String, String, String, String) {
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = task_branch(&task);
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &format!("refs/heads/{head}"));
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(7, &json!([cancelled_swift()]));
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(bare_ref(&bare, &format!("refs/heads/{head}")), first);
+        assert_eq!(events(&s, "land.pr-rerun"), 1);
+        (s, proj, repo, bare, task, head, first)
+    }
+
+    fn cancelled_swift() -> Value {
+        json!({"__typename": "CheckRun", "name": "Analyze (swift)", "status": "COMPLETED",
+            "conclusion": "CANCELLED", "detailsUrl": runner_shortage::PR543_JOB})
+    }
+
+    fn minutes_on(minutes: i32) -> String {
+        crate::util::plus_minutes(TEST_NOW, minutes)
+    }
+
+    /// Pull request #637 (30 December 2026): red only for a check GitHub
+    /// never reruns, and nothing could move main because everything else
+    /// stacked on it. After half an hour the head gets one empty commit.
+    #[test]
+    fn a_never_retried_check_on_an_unmoved_base_gets_one_empty_commit() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let (s, proj, repo, bare, task, head, first) = never_retried_fixture(&gh);
+        let tip = || bare_ref(&bare, &format!("refs/heads/{head}"));
+        // The checkout signs its commits, as the owner's does.
+        let keys = tempfile::tempdir().unwrap();
+        let key = keys.path().join("key").display().to_string();
+        run(
+            &repo,
+            &["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", &key],
+        );
+        for (k, v) in [
+            ("gpg.format", "ssh"),
+            ("user.signingkey", key.as_str()),
+            ("commit.gpgsign", "true"),
+        ] {
+            run(&repo, &["git", "config", k, v]);
+        }
+
+        // The base still has its half hour.
+        let lines = tend_proj(&s, &proj, &minutes_on(29));
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(tip(), first);
+        // A check that still runs may yet fail: no new head under it.
+        gh.set_checks(
+            7,
+            &json!([cancelled_swift(), {"__typename": "CheckRun", "name": "cargo test", "status": "IN_PROGRESS"}]),
+        );
+        let lines = tend_proj(&s, &proj, &minutes_on(30));
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(tip(), first);
+        gh.set_checks(7, &json!([cancelled_swift()]));
+
+        let lines = tend_proj(&s, &proj, &minutes_on(30));
+        let new = tip();
+        assert_ne!(new, first, "{lines:?}");
+        assert_eq!(
+            run(&repo, &["git", "rev-list", "--parents", "-1", &new]).trim(),
+            format!("{new} {first}"),
+            "one commit on the head"
+        );
+        assert_eq!(
+            run(&repo, &["git", "rev-parse", &format!("{new}^{{tree}}")]),
+            run(&repo, &["git", "rev-parse", &format!("{first}^{{tree}}")]),
+            "it changes no file"
+        );
+        let raw = run(&repo, &["git", "cat-file", "commit", &new]);
+        assert!(raw.contains("author Hive <hive@localhost>"), "{raw}");
+        assert!(raw.contains("gpgsig "), "signed: {raw}");
+        assert_eq!(events(&s, restart::RESTARTED), 1);
+        let d = last_detail(&s, restart::RESTARTED);
+        assert_eq!(d["number"], 7);
+        assert_eq!(d["head_sha"], first);
+        assert_eq!(d["new_sha"], new);
+        assert_eq!(d["checks"], json!(["Analyze (swift)"]));
+        assert_eq!((&d["nth"], &d["limit"]), (&json!(1), &json!(2)));
+        let pr = last_detail(&s, "land.pr");
+        assert_eq!(
+            (&pr["to"], &pr["restarted"], &pr["refreshed"]),
+            (&json!(new), &json!(new), &json!(false))
+        );
+        assert_eq!(task_messages(&s, &task, "pushed one empty commit onto"), 1);
+        assert_eq!(gh.rerun_calls().len(), 1);
+        assert!(fix_jobs(&s, 7).is_empty(), "{lines:?}");
+        assert!(extra_worktrees(&repo).is_empty());
+        // The empty commit is nobody's work to find elsewhere.
+        assert_eq!(commits_past(&repo, &first, &new), Vec::<String>::new());
+        assert_eq!(
+            commits_past(&repo, "main", &new),
+            commits_past(&repo, "main", &first)
+        );
+
+        // The forge's listing still names the old head: nothing more.
+        gh.pin_head_sha(7, &first);
+        let lines = tend_proj(&s, &proj, &minutes_on(90));
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(tip(), new);
+        assert_eq!(events(&s, restart::RESTARTED), 1);
+    }
+
+    /// Two empty commits a pull request, then the origin is told once that
+    /// there are no more, and a base that moves is still taken in.
+    #[test]
+    fn the_empty_commits_of_a_pull_request_end_at_the_limit_said_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gh = fake_gh();
+        let (s, proj, repo, bare, task, head, _first) = never_retried_fixture(&gh);
+        let tip = || bare_ref(&bare, &format!("refs/heads/{head}"));
+        // Every new head is refused once, then waits its own half hour.
+        for minutes in [30, 31, 60, 61] {
+            tend_proj(&s, &proj, &minutes_on(minutes));
+        }
+        assert_eq!(events(&s, restart::RESTARTED), 2);
+        assert_eq!(last_detail(&s, restart::RESTARTED)["nth"], 2);
+        let last = tip();
+        let said = "pushes no more";
+        for minutes in [62, 100, 200, 2000] {
+            tend_proj(&s, &proj, &minutes_on(minutes));
+        }
+        assert_eq!(tip(), last, "no push past the limit");
+        assert_eq!(events(&s, restart::RESTARTED), 2);
+        assert_eq!(events(&s, restart::LIMIT_REACHED), 1);
+        let d = last_detail(&s, restart::LIMIT_REACHED);
+        assert_eq!((&d["pushed"], &d["head_sha"]), (&json!(2), &json!(last)));
+        assert_eq!(task_messages(&s, &task, said), 1);
+        assert_eq!(task_messages(&s, &task, "pushed one empty commit onto"), 2);
+
+        let base = move_base_on_forge(&repo, &bare, "elsewhere.txt");
+        tend_proj(&s, &proj, &minutes_on(2001));
+        assert!(is_ancestor(&repo, &base, &tip()), "the base is taken in");
+        for minutes in [2002, 2100] {
+            tend_proj(&s, &proj, &minutes_on(minutes));
+        }
+        assert_eq!(events(&s, restart::RESTARTED), 2);
+        assert_eq!(events(&s, restart::LIMIT_REACHED), 1);
+        assert_eq!(task_messages(&s, &task, said), 1);
+    }
+
+    /// A check that really failed is the code's: an empty commit would only
+    /// run it again. Seen from the start or only after the refusal, and
+    /// also when the cancelled check itself fails later.
+    #[test]
+    fn a_head_with_a_really_failing_check_gets_no_empty_commit() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let failed = |name: &str| {
+            json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED",
+                "conclusion": "FAILURE", "detailsUrl": runner_shortage::PR543_JOB})
+        };
+        for checks in [
+            json!([cancelled_swift(), failed("cargo test")]),
+            json!([failed("Analyze (swift)")]),
+        ] {
+            let gh = fake_gh();
+            let (s, proj, _repo, bare, _task, head, first) = never_retried_fixture(&gh);
+            gh.set_checks(7, &checks);
+            for minutes in [30, 300] {
+                let lines = tend_proj(&s, &proj, &minutes_on(minutes));
+                assert_eq!(
+                    bare_ref(&bare, &format!("refs/heads/{head}")),
+                    first,
+                    "{checks}: {lines:?}"
+                );
+            }
+            assert_eq!(events(&s, restart::RESTARTED), 0, "{checks}");
+            assert_eq!(events(&s, restart::LIMIT_REACHED), 0, "{checks}");
+        }
+        // Both at once, before anything was recorded.
+        let gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        gh.track_remote(&bare);
+        let task = task_with_two_branches(&s, &proj, &repo);
+        let head = format!("refs/heads/{}", task_branch(&task));
+        tend_proj(&s, &proj, TEST_NOW);
+        let first = bare_ref(&bare, &head);
+        gh.set_annotations(153285779631, runner_shortage::PR543_ANNOTATIONS);
+        gh.set_checks(7, &json!([cancelled_swift(), failed("cargo test")]));
+        gh.fail_reruns("run 49758062916 cannot be rerun; This workflow run cannot be retried");
+        for minutes in [0, 30, 300] {
+            tend_proj(&s, &proj, &minutes_on(minutes));
+        }
+        assert_eq!(bare_ref(&bare, &head), first);
+        assert_eq!(events(&s, restart::RESTARTED), 0);
     }
 
     /// A head recorded as short of a runner before Hive asked for reruns
