@@ -107,8 +107,9 @@ what the status filter shows.
 A task's priority is for the lead: it sees the higher one first, and a stuck
 task comes back to it sooner: an urgent one after 15 minutes at the earliest,
 a high one after 30, any other after 60. Priority does not order the queue. A
-free slot takes the oldest queued job it can run, whoever asked for it. The
-owner's work (the lead's runs, answers, the jobs planned from tasks,
+free slot takes the oldest queued job it can run, whoever asked for it. The one
+exception is a held job: the agent that held it resumes it before older work.
+The owner's work (the lead's runs, answers, the jobs planned from tasks,
 pull-request reviews and security updates) has room of its own instead: while
 it waits, the runner keeps one slot on this machine for it alone, also when
 the machine is loaded.

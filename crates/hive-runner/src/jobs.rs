@@ -1194,8 +1194,12 @@ pub(crate) fn lease_job(
         }
         // All restrictions above decide which work fits this slot. Neither
         // priority nor the last project to run changes the remaining order.
+        // The one exception: a job held by the agent it would go to comes
+        // first. A held job re-enters the queue at the back, and its holder,
+        // once busy with an older job of the fleet's, no longer keeps it:
+        // another agent would start it over (TASK-467).
         sql.push_str(&format!(
-            " ORDER BY {} LIMIT 1",
+            " ORDER BY CASE WHEN EXISTS (SELECT 1 FROM harness_sessions h WHERE h.job_id = j.id AND h.status = 'held' AND h.agent = candidate) THEN 0 ELSE 1 END, {} LIMIT 1",
             hive_store::queue_order_sql()
         ));
         let refs: Vec<&dyn rusqlite::ToSql> = vals.iter().map(|v| &**v).collect();
@@ -3545,7 +3549,7 @@ mod tests {
     }
 
     #[test]
-    fn fifo_keeps_held_work_for_its_agent_but_does_not_promote_it() {
+    fn a_holder_resumes_its_held_job_before_older_work_and_the_rest_stays_fifo() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
@@ -3570,25 +3574,90 @@ mod tests {
         let other_work = queue(&s, "other", "task", "task:TASK-2", 90);
         let other_review = queue(&s, "other", crate::review::KIND, "review:other:9", 60);
         let review = queue(&s, "proj", crate::review::KIND, "review:proj:8", 60);
-        // Only frost can resume the held session.
+        // Only frost can resume the held sessions; two of them keep the
+        // queue's order between themselves, whatever their priority.
         let held = queue(&s, "proj", "task", "task:TASK-3", 10);
-        crate::util::exec1(
-            &*s.conn().unwrap(),
-            "INSERT INTO harness_sessions (id, run_id, job_id, agent, project, status, started_at, updated_at) VALUES ('hs-frost', 'run-frost', ?1, 'frost', 'proj', 'held', ?2, ?2)",
-            &[&held, &crate::test_helpers::TEST_NOW],
-        );
+        let held_later = queue(&s, "other", "task", "task:TASK-4", 95);
+        hold_session(&s, "h-later", &held_later, "frost");
+        hold_session(&s, "h-first", &held, "frost");
         let answer = queue(&s, "other", "answer", "answer:other:q1", 70);
-        assert_eq!(lease("frost").str("id"), work);
-        assert_eq!(lease("aurora").str("id"), other_work);
-        assert_eq!(lease("borealis").str("id"), other_review);
-        assert_eq!(lease("cinder").str("id"), review);
-        assert_eq!(lease("dusk").str("id"), answer);
+        assert_eq!(lease("frost").str("id"), held);
+        assert_eq!(lease("aurora").str("id"), work);
+        assert_eq!(lease("borealis").str("id"), other_work);
+        assert_eq!(lease("cinder").str("id"), other_review);
+        assert_eq!(lease("dusk").str("id"), review);
+        assert_eq!(lease("ember").str("id"), answer);
         crate::util::exec1(
             &*s.conn().unwrap(),
             "UPDATE jobs SET status = 'done', lease_agent = '' WHERE id = ?",
-            &[&work],
+            &[&held],
         );
+        assert_eq!(lease("frost").str("id"), held_later);
+    }
+
+    /// TASK-467: a held job re-enters the queue at the back. Its holder took
+    /// the older job of another project instead, and was then busy with
+    /// fleet work, so the next agent took the held job and started it over.
+    #[test]
+    fn a_held_job_goes_to_its_holder_before_an_older_job_of_another_project() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        add_second_project(&s, "other");
+        crate::capacity::pin_per_project(&s, 4);
+        for name in ["aurora", "frost"] {
+            join(&s, name);
+        }
+        let older = queue(&s, "other", "improve", "suggestion:older", 5);
+        let held = queue(&s, "proj", "task", "task:TASK-1", 5);
+        hold_session(&s, "h-frost", &held, "frost");
+        let lease = |agent: &str| {
+            super::lease_job(
+                &s,
+                agent.into(),
+                crate::test_helpers::TEST_NOW.into(),
+                super::LeaseOpts {
+                    any_proj: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
         assert_eq!(lease("frost").str("id"), held);
+        assert_eq!(lease("aurora").str("id"), older);
+    }
+
+    /// The daemon's dispatch picks a lead's sitting and a worker's job in one
+    /// query, so the holder is the agent each job would go to, not the
+    /// worker the slot was offered to.
+    #[test]
+    fn a_held_lead_sitting_goes_first_when_the_dispatch_picks_the_agent() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 4);
+        join(&s, "aurora");
+        crate::lead::ensure_lead(&s, "proj".into()).unwrap();
+        let older = queue(&s, "proj", "task", "task:TASK-1", 5);
+        let sitting = queue(&s, "proj", crate::lead::LEAD_KIND, "lead:proj", 5);
+        hold_session(&s, "h-lead", &sitting, "proj-lead");
+        let lease = || {
+            super::lease_job(
+                &s,
+                "aurora".into(),
+                crate::test_helpers::TEST_NOW.into(),
+                super::LeaseOpts {
+                    any_proj: true,
+                    busy_leads: Some(Vec::new()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let first = lease();
+        assert_eq!(first.str("id"), sitting, "{first:?}");
+        assert_eq!(first.str("lease_agent"), "proj-lead");
+        assert_eq!(lease().str("id"), older);
     }
 
     fn fake_probe_ssh(

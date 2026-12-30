@@ -86,7 +86,8 @@ a GPU before the Mac with Xcode - so the scarce machine stays free for the
 work only it can do, and among equals the least loaded one, counting the
 slot about to be filled. Each machine then leases the oldest queued job that
 fits it, whatever its priority; a job that needs something does not come
-before an older one that needs nothing.
+before an older one that needs nothing. Only a held job goes ahead: the agent
+that held it resumes it before older work.
 `machine.reserve on` (this machine) or `hive executor reserve
 NAME` (a hand; `--off` to release it) makes a machine take needy jobs only -
 the Mac works the iOS app and the Linux hands take everything else. A

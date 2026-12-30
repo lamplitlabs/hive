@@ -747,8 +747,9 @@ the session's own) and, on a session's task, `session` (`id` and the
 session's `status` now); a session's JSON names its task as `task_id`.
 
 A free slot takes the oldest queued job it can run, yours or the fleet's
-([Runner](runner.md)); no priority moves a job ahead. Your work (a lead run, an
-answer, a review, or a job planned from a task: `task:TASK-NNN`, or
+([Runner](runner.md)); no priority moves a job ahead. The one exception is a
+held job: the agent that held it resumes it before older work. Your work (a
+lead run, an answer, a review, or a job planned from a task: `task:TASK-NNN`, or
 `task:TASK-NNN:<label>` when one task needs several jobs) still has room of its
 own: while the machine is saturated one local slot stays open to it alone, and
 in a project where a code job of yours waits, the fleet's own code jobs wait
