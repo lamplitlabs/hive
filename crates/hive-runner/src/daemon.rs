@@ -2050,7 +2050,7 @@ fn daemon_with_cadence(
             format!("closed {lost} run(s) a previous runner left in progress as lost"),
         );
     }
-    // ADR-038: the framework's records travel in the binary; a store that lacks them gets them here.
+    // ADR-038: the framework's records travel in the binary; a store that lacks them, or holds an unedited earlier version, gets them here.
     match hive_records::ensure_framework(s, &actor) {
         Err(err) => say(&o, format!("framework records: {err:#}")),
         Ok(seeded) => {
@@ -2068,7 +2068,7 @@ fn daemon_with_cadence(
                 say(
                     &o,
                     format!(
-                        "revised framework record(s) {} to the text of {}",
+                        "revised framework record(s) {} to the version of {}",
                         seeded.revised.join(", "),
                         seeded.from
                     ),

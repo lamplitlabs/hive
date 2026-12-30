@@ -1,0 +1,595 @@
+{
+  "version": 1,
+  "records": {
+    "ARCH-overview": {
+      "body": [
+        "d33391e589734670",
+        "146b2031ceba96de",
+        "60ab3c2c751b0b7f",
+        "5e1b706b4af3263d"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "GUIDE-docs": {
+      "body": [
+        "649d7bbf88041d2f",
+        "e2090edad7ac6009",
+        "7be855ba95b1e341"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "GUIDE-integration-existing": {
+      "body": [
+        "e65c97f6faf35682",
+        "ad4f1e641b5d8cbe"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "GUIDE-new-repo": {
+      "body": [
+        "ee6b92b6bc5a93dd",
+        "e18a416da39df7f6",
+        "1870872bb017d2dc",
+        "a038657bb0025dde"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "GUIDE-readme-setup-browsers": {
+      "body": [
+        "d2e8bf814890352f",
+        "7b6ef33bc293f038",
+        "cae917273c4cc9b1",
+        "aaa944ca1a18f698"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "GUIDE-spec-driven-pitfalls": {
+      "body": [
+        "bb77cca770505a78",
+        "439e592486e9889c"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "INSTR-agents": {
+      "body": [
+        "0fbad9761de94384",
+        "712951bfb40abad3",
+        "53fecf4731430d55",
+        "66ee3c8e224b0721",
+        "cb9e6d7f34b4c491"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "INSTR-claude": {
+      "body": [
+        "e86b5d110519e883",
+        "0a7929d87ec1785d",
+        "b6c91623abe74b60",
+        "3710bd4e33f9ed32",
+        "126c9aeef04c5a01"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "INSTR-copilot-instructions": {
+      "body": [
+        "77f2817dd036a1e7",
+        "362c9f30168bf901",
+        "27361e5c82fd845b",
+        "0e9e768caf7684b3",
+        "5e3d5bfac4f3d369"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "PROMPT-bootstrap-control-plane-in-new-repo": {
+      "body": [
+        "5c8091013544a60f",
+        "ea4c551ce9b88fcf",
+        "6cd6df7bfb70da31"
+      ],
+      "frontmatter": [
+        "d81ec2eb093f4689",
+        "79d5eb378fff7039"
+      ]
+    },
+    "PROMPT-code-style": {
+      "body": [
+        "6f74298f696e5760"
+      ],
+      "frontmatter": [
+        "6d655f260b8ea843"
+      ]
+    },
+    "PROMPT-eli5": {
+      "body": [
+        "980a65953e007520",
+        "255b6eddc3c32020"
+      ],
+      "frontmatter": [
+        "75a763ba65563f38"
+      ]
+    },
+    "PROMPT-feature-prompt-template": {
+      "body": [
+        "29cf744514851f74"
+      ],
+      "frontmatter": [
+        "c238b94bce447f79"
+      ]
+    },
+    "PROMPT-integration-prompts": {
+      "body": [
+        "3ee662319baa873f",
+        "979478ca3c57b544"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "PROMPT-project-board-observability-dashboard": {
+      "body": [
+        "6e34c853dfa98377",
+        "09121b10184c42c2"
+      ],
+      "frontmatter": [
+        "f94a8bc6a1c0a82b",
+        "6cfa10a85f045366"
+      ]
+    },
+    "PROMPT-review": {
+      "body": [
+        "bd89e387faaf17e0"
+      ],
+      "frontmatter": [
+        "98336ef298698665"
+      ]
+    },
+    "PROMPT-rollback": {
+      "body": [
+        "d15c3d8b1c9b2bf6",
+        "6b5b56b3de869cca",
+        "71b8107024c1388b"
+      ],
+      "frontmatter": [
+        "387008a12b21988f"
+      ]
+    },
+    "PROMPT-template-sync": {
+      "body": [
+        "14fc5b53ceb82398",
+        "fab33a3120ba5c1e"
+      ],
+      "frontmatter": [
+        "146a74dcaa92f4df",
+        "148aba486be3e00c"
+      ]
+    },
+    "SKILL-hive-bootstrap": {
+      "body": [
+        "713d5330c7d9420f"
+      ],
+      "frontmatter": [
+        "0330356b6e7e79a3"
+      ]
+    },
+    "SKILL-hive-code-context": {
+      "body": [
+        "a62eee686f70e1e6"
+      ],
+      "frontmatter": [
+        "27aad5b99137cf68"
+      ]
+    },
+    "SKILL-hive-decision": {
+      "body": [
+        "05cbf7bb4a40769c",
+        "8f685f5d8da9b3e6"
+      ],
+      "frontmatter": [
+        "2724284106998202"
+      ]
+    },
+    "SKILL-hive-delegation-advisor": {
+      "body": [
+        "26744a481b94e557"
+      ],
+      "frontmatter": [
+        "a6d4b3797e7b45ab"
+      ]
+    },
+    "SKILL-hive-evolve": {
+      "body": [
+        "c6f9c2fe4be5ee4c"
+      ],
+      "frontmatter": [
+        "6b03119026f4966c"
+      ]
+    },
+    "SKILL-hive-feature": {
+      "body": [
+        "1be4d3ddb451ebfe"
+      ],
+      "frontmatter": [
+        "4ebc448f4e95a7ca"
+      ]
+    },
+    "SKILL-hive-memory": {
+      "body": [
+        "2f1f8903f146e2cd"
+      ],
+      "frontmatter": [
+        "d088e5fb5e6d40c5"
+      ]
+    },
+    "SKILL-hive-plan": {
+      "body": [
+        "634d2797144d5ed7"
+      ],
+      "frontmatter": [
+        "e12845e565052858"
+      ]
+    },
+    "SKILL-hive-queue-doctor": {
+      "body": [
+        "cbe704f8e415bd13"
+      ],
+      "frontmatter": [
+        "2af9bface2162d40"
+      ]
+    },
+    "SKILL-hive-reflect": {
+      "body": [
+        "1354bbbc2d049001"
+      ],
+      "frontmatter": [
+        "f2c38dbbe7e93d7b"
+      ]
+    },
+    "SKILL-hive-review": {
+      "body": [
+        "da5ffdd0b20e2569"
+      ],
+      "frontmatter": [
+        "d9deb76d1b5eb265"
+      ]
+    },
+    "SKILL-hive-rollback": {
+      "body": [
+        "5b1e18f0dfe7e687"
+      ],
+      "frontmatter": [
+        "74aace917b465c0b"
+      ]
+    },
+    "SKILL-hive-sandbox": {
+      "body": [
+        "c516aac5f5a27405"
+      ],
+      "frontmatter": [
+        "4395c1578b711b04"
+      ]
+    },
+    "SKILL-hive-template-sync": {
+      "body": [
+        "1534a7a55acc7538"
+      ],
+      "frontmatter": [
+        "cf666ce990849963"
+      ]
+    },
+    "TPL-adr": {
+      "body": [
+        "5be1047d6abe0e05",
+        "86111da6251e9a3a",
+        "6901815ea8b74a51"
+      ],
+      "frontmatter": [
+        "ec7f7f9cb068e996"
+      ]
+    },
+    "TPL-context-environment": {
+      "body": [
+        "140178d8e0c7b152",
+        "f92ac0382fd95256"
+      ],
+      "frontmatter": [
+        "b729ea4cb048801e"
+      ]
+    },
+    "TPL-evolution-archive": {
+      "body": [
+        "e4abadef31a7c434",
+        "aa033af7395c4da9"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "TPL-evolution-constitution": {
+      "body": [
+        "1c87ff7b953adbfe",
+        "6e39ed3638166507",
+        "62bd403350392ff2"
+      ],
+      "frontmatter": [
+        "a30d86c5f9bbae24"
+      ]
+    },
+    "TPL-evolution-evaluators": {
+      "body": [
+        "6d67f53f1263185e",
+        "361c1ca92323f141",
+        "d065d5a08bf19bb3"
+      ],
+      "frontmatter": [
+        "cc3f9ab7910fc9f6"
+      ]
+    },
+    "TPL-feature": {
+      "body": [
+        "bcda0723d7877655",
+        "07ebab8a429c3088"
+      ],
+      "frontmatter": [
+        "aac32848d1f8cef6"
+      ]
+    },
+    "TPL-memory": {
+      "body": [
+        "16f882686e023553"
+      ],
+      "frontmatter": [
+        "ab723aee4b2bb557"
+      ]
+    },
+    "TPL-plan": {
+      "body": [
+        "740d53773c60e90c"
+      ],
+      "frontmatter": [
+        "3dbbffdc8fc0fc07"
+      ]
+    },
+    "TPL-wu": {
+      "body": [
+        "97fc0b5f0f647b68",
+        "de6cbdd7b4904ef5"
+      ],
+      "frontmatter": [
+        "f2154b0bc8d8d094"
+      ]
+    },
+    "WF-amend": {
+      "body": [
+        "1024d1163951383a",
+        "beb9c6c6aa8cc353"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-board": {
+      "body": [
+        "f5873cd02ffa8b97",
+        "f3217fed26f28528"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-bootstrap-control-plane": {
+      "body": [
+        "a1cb85f325e6969a",
+        "a2e7589412640122",
+        "9bfc1cded005e4ea"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-bootstrap-orchestrator": {
+      "body": [
+        "84dbf12a35ba9a5e",
+        "a75eaaca174218e8"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-bug-fix": {
+      "body": [
+        "a1d828bd07cc01da",
+        "6c8117eed1022c37"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-code-context": {
+      "body": [
+        "eb5db67c88d0f1b1",
+        "6db5e091dec565b8"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-code-context-release": {
+      "body": [
+        "152c9c625f40e679",
+        "7212a8f5d5b903d3"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-commons": {
+      "body": [
+        "f738f0d8722bb3df",
+        "d68b7112295adb4e"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-dashboard": {
+      "body": [
+        "058559dfa3484543",
+        "2520ed2f31cfe4e6",
+        "53e5bf508cb05802"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-decision": {
+      "body": [
+        "b71e45be34ac7057",
+        "5c8b0c0309aeea30",
+        "0e4e7a3d6712df99"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-evolve": {
+      "body": [
+        "e1878e121c354d1c",
+        "1e8231fa680e882a"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-executors": {
+      "body": [
+        "3300fafaddfdac0f",
+        "141ce6446a753ffa",
+        "ae096c3d2cfefc1a"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-fleet": {
+      "body": [
+        "3264274ee72c55a7",
+        "15fc9b92dca50b56",
+        "612a38d07d4d52fd"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-hive": {
+      "body": [
+        "351fa2a69dfb2898",
+        "4f6fca26f0bbac62",
+        "75564032481c442c",
+        "33eae2240ce9cad8"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-memory-update": {
+      "body": [
+        "bad1192ae848b925",
+        "fe9f103ff5385479"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-new-feature": {
+      "body": [
+        "337c5e06311114ab",
+        "5496ee85b9131dc2"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-nudge": {
+      "body": [
+        "ecb46b3a4904d8ed",
+        "b9ad60ad021ed932"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-prompt-generation": {
+      "body": [
+        "86ce162b7ca0f3e8",
+        "a1eeedf6fc88f9ed"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-prune": {
+      "body": [
+        "7c9a5ce04e459794",
+        "55a134fb9c01fc41",
+        "9081c8d63d8251a6"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-reflect": {
+      "body": [
+        "a7a840db0d6125ce",
+        "4390b3ff9163bc5c"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-rollback": {
+      "body": [
+        "58ef879e28d41075",
+        "9142358198714f94"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-sandboxed-agent-execution": {
+      "body": [
+        "20b5736290b2b7c3",
+        "430750883d932692"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    },
+    "WF-template-sync": {
+      "body": [
+        "28734d1a42cbb8f3",
+        "512d628c8c52c29c"
+      ],
+      "frontmatter": [
+        "08f44b07b5901a25"
+      ]
+    }
+  }
+}

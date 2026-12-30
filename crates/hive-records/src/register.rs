@@ -126,7 +126,7 @@ pub fn run_seed(c: &mut Context, _fs: &FlagSet, args: &[String]) -> Result<()> {
             }
             if !result.revised.is_empty() {
                 c.printf(format_args!(
-                    "revised {} framework record(s) that held an earlier shipped text: {}\n",
+                    "revised {} framework record(s) that held an earlier shipped text or front matter: {}\n",
                     result.revised.len(),
                     result.revised.join(", ")
                 ))?;
@@ -217,7 +217,13 @@ pub fn run_seed(c: &mut Context, _fs: &FlagSet, args: &[String]) -> Result<()> {
                     summary.skipped.join(", ")
                 ))?;
             }
-            c.println("commit the file; the next build carries it")?;
+            if summary.ledger_added > 0 {
+                c.printf(format_args!(
+                    "appended {} shipped version(s) to {}\n",
+                    summary.ledger_added, summary.ledger
+                ))?;
+            }
+            c.println("commit both files; the next build carries them")?;
         }
         _ => {}
     }

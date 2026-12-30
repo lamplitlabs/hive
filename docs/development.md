@@ -410,9 +410,13 @@ header and a thing opened to read a sheet. What still floats is small and
 passing: menus, tooltips, notices and the search palette.
 When a framework record changes in the brain (a guide, skill, workflow,
 prompt or template), run `hive seed export` and commit
-`crates/hive-records/seed/bundle.json` with it: that file is what a fresh copy
-seeds from, and `hive seed status` names the records that drifted
-(`framework_bundle_carries_the_framework` checks the file is in export form).
+`crates/hive-records/seed/bundle.json` and `shipped.json` beside it: the first
+is what a fresh copy seeds from, the second is how a store tells an earlier
+shipped text from an edited one (**Share Hive**, below), and `hive seed
+status` names the records that drifted. The export appends to `shipped.json`
+by itself. `framework_bundle_carries_the_framework` checks the bundle is in
+export form, and `the_ledger_holds_what_the_bundle_ships` fails after a hand
+edit of the bundle and prints the hashes to append.
 The existing mock includes live, idle, dead, legacy, pruned and multi-session
 roster cases. `MOCK_AGENT_RETURN_MS=12000` exercises a returning worker twelve
 seconds after the first roster read; use a free loopback port via
@@ -646,10 +650,9 @@ and `hive record draft` print a note on stderr when a Draft or Proposed ADR
 has no such section, has no diagram, still holds the template's example
 diagram, or has a diagram that is badly drawn. The record is written all the
 same, and `--quiet` silences the note. A
-store that already holds `TPL-adr` keeps its own text, since `hive seed
-apply` writes only the records a store lacks: it takes the new template
-when the owner adopts a draft of it (`hive record adopt TPL-adr`) or amends
-it.
+store that holds an earlier shipped `TPL-adr` nobody edited takes the new
+template on the next start; one that was edited keeps its own text until
+the owner adopts a draft of it (`hive record adopt TPL-adr`) or amends it.
 
 ## Upgrading from older Hive
 
@@ -671,18 +674,27 @@ agents read (`hive guide`), the skills, workflows and prompts, the templates
 every ADR, plan and constitution is copied from - travel inside it
 (`crates/hive-records/seed/bundle.json`, embedded at build; ADR-038). The first
 `hive hub`, `hive daemon` or `hive init` on a machine writes the records
-the store lacks under the commons, once; a record already there, whatever
-its text, is kept. So someone who clones this repository and builds it has a
-working Hive with no checkout of Hive registered: their projects onboard,
-their loops seed a constitution from the bundled template, their agents read
-the same guide.
+the store lacks under the commons, once. So someone who clones this
+repository and builds it has a working Hive with no checkout of Hive
+registered: their projects onboard, their loops seed a constitution from the
+bundled template, their agents read the same guide.
+
+A later build brings newer texts, and each start of the hub or the daemon
+(and `hive seed apply`) looks at the records already there. The body and the
+front matter are judged each by its own: one that is still an earlier
+shipped version takes the build's as a new revision, one that was edited is
+kept. `crates/hive-records/seed/shipped.json` tells the two apart: it holds
+the hash of every body and front matter the bundle shipped, the current one
+last, and entries are only ever added. A record amended back to an earlier
+shipped text counts as unedited, so it takes the current one again; to stay
+on an old text, change a line of it.
 
 ```bash
 git clone https://github.com/lamplitlabs/hive.git hive && cd hive
 cargo install --path crates/hive --root ~/.hive --locked
 hive hub                # add a project, click Keep Hive running - that is the whole setup
 hive seed status        # what this build carries against what the store has
-hive seed apply         # write what is missing by hand (the hub and the daemon do it on start)
+hive seed apply         # write what is missing or outdated by hand (the hub and the daemon do it on start)
 ```
 
 The brain - a registered Hive checkout (`hive init PATH --brain`) - is for
