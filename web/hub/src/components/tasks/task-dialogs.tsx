@@ -28,12 +28,13 @@ import { reviewLine } from "./tasks-state";
 // how urgent it is. The hub creates TASK-NNN and logs task.created; the daemon
 // wakes on the owner's write and plans at once, so the project's lead
 // starts on it right away, the way a chat message starts its agent.
-// The priority levels (PRIORITIES) in the words the owner thinks in.
+// The priority levels (PRIORITIES) in the words the owner thinks in. They
+// order the lead's list and how soon it re-checks, never the job queue (oldest first).
 const URGENCY: Record<number, [string, string]> = {
-  0: ["Low", "When nothing else is waiting"],
-  10: ["Normal", "In turn with the other work"],
-  30: ["High", "Ahead of the agents' own ideas"],
-  50: ["Urgent", "Ahead of almost everything else"],
+  0: ["Low", "Last on the lead's list"],
+  10: ["Normal", "In the middle of the lead's list"],
+  30: ["High", "High on the lead's list, checked again sooner if stuck"],
+  50: ["Urgent", "Top of the lead's list, checked again soonest if stuck"],
 };
 
 export function NewTaskButton({ project, onCreated, size = "sm", variant = "default" }: { project?: string; onCreated?: (t: Task) => void; size?: "sm" | "default"; variant?: "default" | "outline" }) {

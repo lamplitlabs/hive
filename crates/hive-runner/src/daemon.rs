@@ -9942,6 +9942,14 @@ mod tests {
             false,
         )
         .unwrap();
+        // The day's reflect is done: queued by the first pass, it would be
+        // older than the requeued experiment and lease before it (FIFO).
+        exec1(
+            &s,
+            "INSERT INTO jobs (id, project, kind, title, status, source, created_at)
+             VALUES ('reflected', 'proj', 'reflect', 'Already reflected', 'done', ?, ?)",
+            &[&format!("reflect:proj:{}", &TEST_NOW[..10]), &TEST_NOW],
+        );
         let worker = format!("sh -c 'echo \"SUMMARY: {OUTAGE}\"; exit 3'");
         let status = |s: &hive_store::Store| {
             crate::jobs::job_row(&*s.conn().unwrap(), job.str("id")).str("status")

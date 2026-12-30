@@ -388,16 +388,17 @@ fn jobs_section(s: &Store, project: Option<&str>, cx: &mut Context) -> Result<()
             6,
         ),
         ("blocked", "Blocked", 6),
-        ("queued", "Queued, highest priority first", 6),
+        ("queued", "Queued, oldest first", 6),
         ("failed", "Failed most recently", 5),
     ] {
+        let fifo = hive_store::queue_order_sql();
         let order = match status {
-            "queued" => "priority DESC, created_at",
+            "queued" => fifo.as_str(),
             "waiting" => "wait_until, created_at",
             _ => "COALESCE(NULLIF(finished_at,''), created_at) DESC",
         };
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, project, kind, title, wait_until, created_at, finished_at, lease_agent, substr(result,1,300) FROM jobs WHERE status = ?{filter} ORDER BY {order} LIMIT {limit}"
+            "SELECT id, project, kind, title, wait_until, created_at, finished_at, lease_agent, substr(result,1,300) FROM jobs j WHERE status = ?{filter} ORDER BY {order} LIMIT {limit}"
         ))?;
         let mut params: Vec<String> = vec![status.to_string()];
         params.extend(args.iter().cloned());

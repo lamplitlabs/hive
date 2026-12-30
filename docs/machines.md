@@ -84,10 +84,10 @@ them), then the machines kept for certain projects (`--projects`), then the
 machine that offers the *least* - a plain Linux hand before the hand with
 a GPU before the Mac with Xcode - so the scarce machine stays free for the
 work only it can do, and among equals the least loaded one, counting the
-slot about to be filled. Each machine then leases the oldest highest-priority
-job that fits it, with one change to the usual order: a job that needs
-something comes before a job that needs nothing, because fewer machines can
-take it. `machine.reserve on` (this machine) or `hive executor reserve
+slot about to be filled. Each machine then leases the oldest queued job that
+fits it, whatever its priority; a job that needs something does not come
+before an older one that needs nothing.
+`machine.reserve on` (this machine) or `hive executor reserve
 NAME` (a hand; `--off` to release it) makes a machine take needy jobs only -
 the Mac works the iOS app and the Linux hands take everything else. A
 machine whose queue holds jobs it cannot take says so in its idle line
@@ -229,9 +229,8 @@ a rented Linux machine of the size's class (`linux/amd64`) meets and whose
 session is not held on this machine. The log and the request count those
 (`1 job(s) a rented linux/amd64 machine could run waited 33 min ... (21
 queued in all)`); a queue of `needs macos` work rents nothing. The jobs go
-in the order a slot takes them - the owner's work first, then by priority,
-then the oldest - so a low-priority job of another project does not take
-the machine the owner's project waits for. When a job's needs are what
+in the order a slot takes them: the oldest first, whatever their project or
+priority. When a job's needs are what
 brought the daemon to rent, it rents only for the projects whose needs no
 paired machine meets, never for another project's plain job. And once a
 rented machine has run a project's work (improve and task runs; a review or

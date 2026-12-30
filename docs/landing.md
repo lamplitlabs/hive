@@ -1924,9 +1924,9 @@ update -p x --precise 1.2.3`, `uv lock --upgrade-package`, `go get`, `bundle
 update --conservative` - and nothing else: change no other package, never a
 blanket update, rebuild a committed bundle when the repository has one, run
 the project's check, one commit. Because the owner is waiting on it, a
-security job leases with the owner's own work, ahead of the fleet's and
-alone through the load governor's express lane; its worker brief names the
-lockfile change as the job instead of forbidding it (every other job still
+security job counts as the owner's own work: it may take the load governor's
+express lane, and on any other slot it waits its turn, oldest job first; its
+worker brief names the lockfile change as the job instead of forbidding it (every other job still
 reads "never change a lockfile - dependencies are Tier 2"). A patched version
 younger than the rule is not queued yet: the daemon logs the date it becomes
 eligible (`security.waiting`) and queues it on the first pass after that.

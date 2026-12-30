@@ -251,8 +251,7 @@ an answer or a review. The share it counts is bound by this machine's slots
 less one (`kept_share`): the share counts the paired machines' slots too, and
 at a share as large as this machine five owner tasks filled a five-slot
 machine, kept nothing, and a review waited for a task to end. One project now
-runs four of the owner's work jobs on a five-slot machine, not five. An
-answer to the owner sorts with the reviews, not behind every queued one.
+runs four of the owner's work jobs on a five-slot machine, not five.
 
 When one of the owner's jobs (a lead's sitting, an answer, a job planned from
 an owner task, a security update) has waited in the queue for ten minutes

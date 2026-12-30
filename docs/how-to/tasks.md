@@ -35,11 +35,11 @@ hive task new --project my-app --title 'Rate-limit the public API' \
   --brief-file brief.md --priority 30
 ```
 
-It answers `TASK-001 created in my-app: Rate-limit the public API`. The
-brief can also be text (`--brief '...'`) or come from stdin
-(`< brief.md`). `--priority` is a number, and a higher one is more urgent: the
-console's **Low**, **Normal**, **High** and **Urgent** are 0, 10, 30 and
-50. The console starts at **Normal**, the command at 0.
+It answers `TASK-001 created in my-app: Rate-limit the public API`. The brief
+can also be text (`--brief '...'`) or come from stdin (`< brief.md`).
+`--priority` is a number, and the lead looks at a higher one first: the
+console's **Low**, **Normal**, **High** and **Urgent** are 0, 10, 30 and 50.
+The console starts at **Normal**, the command at 0.
 
 ### A brief an agent can act on
 
@@ -104,19 +104,21 @@ filter lists them thirty at a time. A search on the board looks through
 the done tasks as well as the open ones; in the **List** view it searches
 what the status filter shows.
 
-The lead is told to give a task's jobs the task's priority, and among jobs
-the runner ranks alike otherwise a higher priority runs first. Before
-priority comes whose work it is. The owner's work (the lead's runs, answers,
-the jobs planned from tasks, pull-request reviews and security updates) goes
-ahead of the agents' own. While it waits, the runner keeps one slot on this
-machine for it alone, also when the machine is loaded.
+A task's priority is for the lead: it sees the higher one first, and a stuck
+task comes back to it sooner: an urgent one after 15 minutes at the earliest,
+a high one after 30, any other after 60. Priority does not order the queue. A
+free slot takes the oldest queued job it can run, whoever asked for it. The
+owner's work (the lead's runs, answers, the jobs planned from tasks,
+pull-request reviews and security updates) has room of its own instead: while
+it waits, the runner keeps one slot on this machine for it alone, also when
+the machine is loaded.
 
 While a job from a task is queued in a project, the agents' own jobs that
 change code there stay in the queue. When that project already runs as many
 jobs as it may, the runner asks the youngest of the agents' runs there to
 hold after its current step and carry on later; it asks none of the owner's.
-To move waiting work up later, write on the task again: the runner raises
-the task's queued jobs to priority 80, once per message.
+Writing on the task again wakes the lead, which answers you. It does not move
+the task's queued jobs.
 
 ## 3. Follow the work
 

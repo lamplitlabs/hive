@@ -19,7 +19,7 @@
 //! Two more rules, from 2026-11-03, when a role lead's sitting (kind `lead`,
 //! not a work kind) was held fifty-eight times in a row for one owner task:
 //! each time it held, the daemon leased it straight back into the freed lane
-//! (lead jobs lease first on every slot) and asked it to hold again, while
+//! (lead jobs leased first on every slot then) and asked it to hold again, while
 //! the task never started. So a job that yielded to the owner's job waits,
 //! whatever its kind, until that job has started or left the queue. And the
 //! runner's restart window is no reason to leave a fleet run in the way:

@@ -292,7 +292,7 @@ pub fn task_tool(project: &str) -> Tool {
             "title":{"type":"string","description":"create: the outcome, in one line (under 200 characters)."},
             "brief":{"type":"string","description":"create: what to do, why, and how it is proved (end with `Proof:` and one check per line) - the lead plans from this alone."},
             "project":{"type":"string","description":"create, list: the project slug (default: this run's project)."},
-            "priority":{"type":"integer","description":"create: higher is sooner; 0 is the default."},
+            "priority":{"type":"integer","description":"create: the lead sees a higher one first; queued jobs run oldest first whatever it is. 0 is the default."},
             "status":{"type":"string","description":"list: only tasks in this status."},
             "id":{"type":"string","description":"show: the task id (TASK-001)."}
         },"required":["action"]}),

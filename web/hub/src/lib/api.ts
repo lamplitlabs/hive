@@ -3730,7 +3730,7 @@ export interface Task {
   project: string;
   title: string;
   status: TaskStatus;
-  priority: number; // higher runs sooner (decide jobs are 40, onboarding 20)
+  priority: number; // kept on the job (decide jobs are 40, onboarding 20); the queue runs oldest first
   lead: string; // agent name, "<slug>-lead" once assigned, else ""
   job_id: string;
   created_by: string;
