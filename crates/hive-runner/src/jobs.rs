@@ -106,11 +106,9 @@ pub(crate) struct LeaseOpts {
     /// project frozen on this machine by a setup failure and its repair
     /// job): `(project, source)` pairs.
     pub only_source: Vec<(String, String)>,
-    /// The slot is one the daemon keeps for the work class: a queued
-    /// improve, task or experiment job goes before the meta kinds whatever
-    /// project waited longest, and the meta kinds get the slot only when no
-    /// work is there to take it.
-    pub work_first: bool,
+    /// A local daemon slot can also take a sitting, as its own lead. These
+    /// leads are already in flight. A standalone worker never runs as a lead.
+    pub busy_leads: Option<Vec<String>>,
     /// What the machine taking the job offers (executor::caps): a job runs
     /// only where every word it needs is offered. `None` leases without
     /// looking at needs (a lease by job id from a test or a tool).
@@ -310,26 +308,13 @@ pub(crate) fn store_kinds_sql() -> String {
         .join(",")
 }
 
-/// The work class as a SQL list: [`WORK_KINDS`] and the lane's experiments,
-/// the jobs that change the product; the rest (reflect, ballot, lead,
-/// answer, clean...) is the meta work around them.
-pub(crate) fn work_class_sql() -> String {
-    format!("{},'experiment'", work_kinds_sql())
-}
-
-/// Hours a work-class job waits before every lease puts the work class
-/// ahead of the meta kinds, whatever the slot: reflects and ballots are many
-/// and short, and four slots cycling through them kept an improve job
-/// queued for a day while the project fairness saw every project served.
-pub(crate) const WORK_WAITED_HOURS: i32 = 2;
-
 /// The jobs the owner is waiting on, as a clause over `j`: the lead's own
 /// runs, answers, the jobs a lead planned for an owner task
 /// (`task:TASK-NNN` or `task:TASK-NNN:label`), and the security updates the
 /// owner's standing rule queues (`security:` sources, `security.rs`), and
 /// the job the owner's own answer queued (`decide:` sources the human
 /// created; one a lead answered queues with the fleet). They
-/// lease before the fleet's own work and alone through the express lane;
+/// alone can lease through the express lane;
 /// they are bounded by the free slots alone, not by a project's share
 /// (`parallel_per_project`, TASK-136) nor its narrowed work lanes, and they
 /// fit every restart window
@@ -836,7 +821,10 @@ pub(crate) fn owner_commit_cap(s: &hive_store::Store, project: &str) -> Option<i
 pub(crate) fn job_wait_since(q: &Querier, job: &Row) -> String {
     let since = one_dyn(
         q,
-        "SELECT COALESCE(MAX(at), '') AS at FROM events WHERE subject = ? AND action IN ('job.add', 'job.queued', 'job.requeue')",
+        &format!(
+            "SELECT {} AS at FROM jobs j WHERE j.id = ?",
+            hive_store::QUEUE_AT_SQL
+        ),
         &[&job.str("id")],
     )
     .map(|r| r.str("at"))
@@ -962,8 +950,7 @@ pub(crate) fn lease_job(
         // priority 80 one at a time, some 105 minutes "lanes full", while
         // the other slots ran lead sittings and a ballot elsewhere (TASK-136).
         // The bounds that remain are the slots themselves (the daemon leases
-        // only into a free one, the owner's work first (ORDER BY below), the
-        // project that waited longest first among owners), the last free slot
+        // only into a free one, oldest eligible job first), the last free slot
         // kept back (keep_slot) and the verify lock's bound
         // (owner_work_bound), both below. The share still spreads the fleet's
         // work, plans it (plan.rs) and gates research.
@@ -971,11 +958,29 @@ pub(crate) fn lease_job(
         // (`on_machine`, machine_of_sql): a run on another machine uses that
         // machine's slots and its verify lock, not these (TASK-144,
         // TASK-156).
+        // Choose the lead and job in the same transaction as a worker job.
+        // Asking the leads separately first lets every new sitting jump the
+        // queue. A paused role has no eligible agent, not the project lead.
+        let dispatch_leads =
+            o.busy_leads.is_some() && !is_lead && machine == crate::executor::LOCAL_EXECUTOR;
+        let candidate = if dispatch_leads {
+            "CASE WHEN j.kind != 'lead' THEN ?
+                  WHEN j.source NOT LIKE 'lead-role:%' THEN j.project || '-lead'
+                  ELSE (SELECT l.agent FROM leads l
+                        WHERE l.project = j.project AND l.status = 'active'
+                          AND instr(j.source, 'lead-role:' || l.project || ':' || l.role || ':') = 1)
+             END"
+        } else {
+            "?"
+        };
         let mut sql = format!(
-            "SELECT j.* FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND ({OWNER_DRIVEN_SQL} OR (SELECT COUNT(*) FROM jobs k WHERE k.project = j.project AND {OCCUPIED_JOB_SQL} AND {on_machine}) < ?)"
+            "SELECT j.*, {candidate} AS candidate FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND ({OWNER_DRIVEN_SQL} OR (SELECT COUNT(*) FROM jobs k WHERE k.project = j.project AND {OCCUPIED_JOB_SQL} AND {on_machine}) < ?)"
         );
-        let mut vals: Vec<Box<dyn rusqlite::ToSql>> =
-            vec![Box::new(machine.clone()), Box::new(limit)];
+        let mut vals: Vec<Box<dyn rusqlite::ToSql>> = vec![
+            Box::new(agent.clone()),
+            Box::new(machine.clone()),
+            Box::new(limit),
+        ];
         // A project whose checks take turns runs only as many of the fleet's
         // work jobs as fit the commit cap (project_lanes); its research,
         // ballots and answers keep the plain limit, and so does the owner's
@@ -1083,10 +1088,26 @@ pub(crate) fn lease_job(
             vals.push(Box::new(project.clone()));
             vals.push(Box::new(source.clone()));
         }
-        if is_lead {
+        if agent.is_empty() && !dispatch_leads {
+            // An idle probe on a hand cannot take even a newly arrived job.
+            return Ok(());
+        }
+        if dispatch_leads {
+            sql.push_str(&format!(
+                " AND candidate != '' AND (j.kind != 'lead' OR
+                  (EXISTS (SELECT 1 FROM agents a WHERE a.name = candidate AND a.status = 'active' AND a.kind = 'lead')
+                   AND NOT EXISTS (SELECT 1 FROM jobs k WHERE k.lease_agent = candidate AND {OCCUPIED_JOB_SQL})"
+            ));
+            for name in o.busy_leads.as_deref().unwrap_or_default() {
+                sql.push_str(" AND candidate != ?");
+                vals.push(Box::new(name.clone()));
+            }
+            sql.push_str("))");
+        } else if is_lead {
             // The project lead takes its project's lead jobs except the
             // role leads' sittings; a role lead takes its own sittings only.
             match hive_tasks::leads::for_agent(s, &agent)? {
+                Some(lead) if lead.status != "active" => return Ok(()),
                 Some(lead) => {
                     sql.push_str(" AND j.kind = ? AND j.project = ? AND j.source LIKE ?");
                     vals.push(Box::new(crate::lead::LEAD_KIND.to_string()));
@@ -1108,19 +1129,17 @@ pub(crate) fn lease_job(
         // Nobody reviews their own suggested work: a review job stays in the
         // queue for an agent other than the suggester.
         sql.push_str(&format!(
-            " AND NOT EXISTS (SELECT 1 FROM task_suggestions g WHERE j.source = '{}' || g.id AND g.suggested_by = ?)",
+            " AND NOT EXISTS (SELECT 1 FROM task_suggestions g WHERE j.source = '{}' || g.id AND g.suggested_by = candidate)",
             hive_tasks::suggestions::SOURCE_PREFIX
         ));
-        vals.push(Box::new(agent.clone()));
         // A job held for the runner's restart or the owner's work waits for
         // the agent that held it, whose commits only it can carry on, while
         // that agent is active and free or busy with the owner's work (the
         // work it yielded to); otherwise anyone takes it and starts over.
         sql.push_str(&format!(
-            " AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN agents a ON a.name = h.agent WHERE h.job_id = j.id AND h.status = 'held' AND h.agent != ? AND a.status = 'active' AND NOT EXISTS (SELECT 1 FROM jobs k WHERE k.lease_agent = a.name AND {OCCUPIED_JOB_SQL} AND NOT {}))",
+            " AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN agents a ON a.name = h.agent WHERE h.job_id = j.id AND h.status = 'held' AND h.agent != candidate AND a.status = 'active' AND NOT EXISTS (SELECT 1 FROM jobs k WHERE k.lease_agent = a.name AND {OCCUPIED_JOB_SQL} AND NOT {}))",
             owner_driven_sql("k")
         ));
-        vals.push(Box::new(agent.clone()));
         // A job held on this machine (its run's executor is local) carries
         // on from the clone and conversation kept here; a hand keeps no
         // clone between runs, so a hand's slot passes it rather than start
@@ -1173,46 +1192,18 @@ pub(crate) fn lease_job(
         {
             sql.push_str(&format!(" AND j.kind IN ({})", no_code_kinds_sql()));
         }
-        // The work this agent holds first - its clone and conversation carry
-        // on only under it; then the owner's work; then a review or an
-        // answer to the owner, on every slot, work-first ones too (TASK-186:
-        // nothing a work job makes lands before the pull requests ahead of
-        // it are reviewed, one review per project is queued at a time so it
-        // cannot crowd the work out, and it leases on this machine alone,
-        // STORE_KINDS; the owner's answer shares the term so it does not
-        // wait behind every project's review, review of TASK-186 item c - a
-        // role lead's answer is not the owner's and keeps its place); then
-        // the jobs that
-        // need this kind of machine (fewer machines can take them, so the
-        // ones that can do, and the plain jobs go to the others); then the
-        // work class, on a slot kept for it or once a work job has waited
-        // WORK_WAITED_HOURS; then the project that waited longest (fairness
-        // between projects); then priority and age.
-        let work_class = work_class_sql();
-        let review = crate::review::KIND;
-        // A review fix a task's delivery waits on goes before the rest of
-        // the fleet's work.
-        let awaited = crate::yield_lane::awaited_fix_sql();
-        let work_waited = if o.work_first {
-            "1".to_string()
-        } else {
-            "j.created_at <= ?".to_string()
-        };
+        // All restrictions above decide which work fits this slot. Neither
+        // priority nor the last project to run changes the remaining order.
         sql.push_str(&format!(
-            " ORDER BY CASE WHEN EXISTS (SELECT 1 FROM harness_sessions h WHERE h.job_id = j.id AND h.status = 'held' AND h.agent = ?) THEN 0 ELSE 1 END, CASE WHEN {OWNER_DRIVEN_SQL} THEN 0 ELSE 1 END, CASE WHEN j.kind = '{review}' OR (j.kind = 'answer' AND j.source NOT LIKE 'lead-role:%') THEN 0 ELSE 1 END, CASE WHEN {awaited} THEN 0 ELSE 1 END, CASE WHEN j.needs != '' THEN 0 ELSE 1 END, CASE WHEN j.kind IN ({work_class}) AND {work_waited} THEN 0 ELSE 1 END, MAX(COALESCE((SELECT MAX(r.started_at) FROM runs r WHERE r.project = j.project), ''), COALESCE((SELECT MAX(e.at) FROM jobs k JOIN events e ON e.subject = k.id AND e.action = 'job.lease' WHERE k.project = j.project AND k.status = 'leased'), '')) ASC, j.priority DESC, j.created_at LIMIT 1"
+            " ORDER BY {} LIMIT 1",
+            hive_store::queue_order_sql()
         ));
-        vals.push(Box::new(agent.clone()));
-        if !o.work_first {
-            vals.push(Box::new(crate::util::plus_minutes(
-                &now,
-                -(WORK_WAITED_HOURS * 60),
-            )));
-        }
         let refs: Vec<&dyn rusqlite::ToSql> = vals.iter().map(|v| &**v).collect();
         let r = one_dyn(q, &sql, &refs)?;
         if r.0.is_empty() {
             return Ok(());
         }
+        let agent = r.str("candidate");
         let held = one_dyn(
             q,
             &format!(
@@ -3310,11 +3301,7 @@ mod tests {
     }
 
     #[test]
-    fn two_owner_projects_share_the_free_slots_turn_about() {
-        // Review of PR 276: the owner's work leases past its project's
-        // share, so with the owner's tasks queued in two projects one of
-        // them could take every slot while the other's waited. The slots go
-        // turn about instead: the project that leased longest ago first.
+    fn owner_tasks_fill_free_slots_in_queue_order_across_projects() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
@@ -3345,8 +3332,7 @@ mod tests {
         for name in agents {
             join(&s, name);
         }
-        // One lease a minute, as the daemon's ticks would: the fairness
-        // between projects reads when each project last leased.
+        // The last project served no longer changes the next lease.
         let leased = agents
             .iter()
             .enumerate()
@@ -3366,19 +3352,17 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             leased,
-            [&mine[0], &theirs[0], &mine[1], &theirs[1], &mine[2]].map(String::clone),
-            "the owner's two projects take the slots turn about"
+            [&mine[0], &mine[1], &mine[2], &mine[3], &theirs[0]].map(String::clone),
+            "no project jumps the queue"
         );
-        // Past the share of two in one project, and in neither all five.
-        assert_eq!(super::occupied_work_jobs(&s, "proj"), 3);
-        assert_eq!(super::occupied_work_jobs(&s, "other"), 2);
-        // The fleet's job waits behind both projects' owner work.
+        assert_eq!(super::occupied_work_jobs(&s, "proj"), 4);
+        assert_eq!(super::occupied_work_jobs(&s, "other"), 1);
         let conn = s.conn().unwrap();
         assert_eq!(super::job_row(&conn, fleet).str("status"), "queued");
     }
 
     #[test]
-    fn lease_takes_the_owners_jobs_before_the_fleets_work_and_alone_through_the_owner_lane() {
+    fn lease_is_fifo_but_only_owner_work_fits_the_owner_lane() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
@@ -3387,16 +3371,6 @@ mod tests {
         for name in ["aurora", "borealis", "cinder", "dusk"] {
             join(&s, name);
         }
-        // `proj` ran most recently, so project fairness alone would send the
-        // next worker to `other`, whose improve job also carries the higher
-        // priority. The owner's task job in `proj` still goes first.
-        s.conn()
-            .unwrap()
-            .execute(
-                "INSERT INTO runs (id, job_id, agent, project, started_at, finished_at, status) VALUES ('run-old', 'job-old', 'aurora', 'proj', '2026-09-01T00:00:00Z', '2026-09-01T00:10:00Z', 'done')",
-                [],
-            )
-            .unwrap();
         let fleet = queue(&s, "other", "improve", "lead-idle:other:1", 40);
         let owner = queue(&s, "proj", "task", "task:TASK-001:ui", 1);
         let lease = |agent: &str, fits: Vec<(String, String)>| {
@@ -3413,13 +3387,15 @@ mod tests {
             .unwrap()
         };
         let first = lease("aurora", Vec::new());
-        assert_eq!(first.str("id"), owner, "owner's job first: {first:?}");
-        // The owner lane passes nothing but owner-driven jobs: the fleet's
-        // improve job waits even though a slot is free.
-        let lane = lease("borealis", super::owner_lane_fits());
+        assert_eq!(first.str("id"), fleet);
+        assert_eq!(lease("borealis", super::owner_lane_fits()).str("id"), owner);
+        let waiting = queue(&s, "proj", "reflect", "research:proj:1", 1);
+        let lane = lease("cinder", super::owner_lane_fits());
         assert!(lane.0.is_empty(), "owner lane leased fleet work: {lane:?}");
-        let second = lease("borealis", Vec::new());
-        assert_eq!(second.str("id"), fleet, "{second:?}");
+        assert_eq!(
+            super::job_row(&s.conn().unwrap(), waiting).str("status"),
+            "queued"
+        );
         // An answer the owner waits on goes through the lane.
         let answer = queue(&s, "other", "answer", "question:Q-1", 1);
         let lane = lease("cinder", super::owner_lane_fits());
@@ -3443,143 +3419,74 @@ mod tests {
     }
 
     #[test]
-    fn lease_puts_the_work_class_first_on_a_kept_slot_or_once_it_has_waited_two_hours() {
+    fn fifo_uses_the_latest_queue_entry_and_breaks_same_second_ties_by_event_order() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
         add_second_project(&s, "other");
         crate::capacity::pin_per_project(&s, 4);
-        for name in ["aurora", "borealis", "cinder", "dusk"] {
-            join(&s, name);
-        }
-        // `proj` ran most recently: project fairness sends the next worker
-        // to `other`, whose reflect also carries the higher priority.
-        s.conn()
-            .unwrap()
-            .execute(
-                "INSERT INTO runs (id, job_id, agent, project, started_at, finished_at, status) VALUES ('run-old', 'job-old', 'aurora', 'proj', '2026-09-01T00:00:00Z', '2026-09-01T00:10:00Z', 'done')",
-                [],
-            )
-            .unwrap();
-        let reflect = queue(&s, "other", "reflect", "reflect:other:1", 40);
-        let improve = queue(&s, "proj", "improve", "lead-idle:proj:1", 1);
-        let lease = |agent: &str, now: &str, work_first: bool| {
-            super::lease_job(
+        let retry = queue(&s, "proj", "review", "review:proj:307", 90);
+        let oldest = queue(&s, "other", "reflect", "research:other:1", 1);
+        let next = queue(&s, "proj", "task", "task:TASK-1", 80);
+        let now = crate::test_helpers::TEST_NOW;
+        let c = s.conn().unwrap();
+        // All three were created in the same second. A retry joins the tail,
+        // even if the earlier run and its requeue took less than a second.
+        crate::util::event_at(
+            &*c,
+            now,
+            "runner",
+            "job.requeue",
+            &retry,
+            serde_json::Value::Null,
+        );
+        for (agent, id) in [("aurora", oldest), ("borealis", next), ("cinder", retry)] {
+            join(&s, agent);
+            let job = super::lease_job(
                 &s,
                 agent.into(),
                 now.into(),
                 super::LeaseOpts {
                     any_proj: true,
-                    work_first,
                     ..Default::default()
                 },
             )
-            .unwrap()
-        };
-        // A plain slot keeps the fairness: the reflect goes first.
-        let first = lease("aurora", crate::test_helpers::TEST_NOW, false);
-        assert_eq!(first.str("id"), reflect, "{first:?}");
-        crate::util::exec1(
-            &*s.conn().unwrap(),
-            "UPDATE jobs SET status = 'queued', lease_agent = '', lease_until = '' WHERE id = ?",
-            &[&reflect],
-        );
-        // A slot kept for the work class takes the improve job over it.
-        let kept = lease("borealis", crate::test_helpers::TEST_NOW, true);
-        assert_eq!(kept.str("id"), improve, "{kept:?}");
-        // With no work queued the kept slot serves the meta kinds.
-        let meta = lease("cinder", crate::test_helpers::TEST_NOW, true);
-        assert_eq!(meta.str("id"), reflect, "{meta:?}");
-        for id in [&improve, &reflect] {
-            crate::util::exec1(
-                &*s.conn().unwrap(),
-                "UPDATE jobs SET status = 'queued', lease_agent = '', lease_until = '' WHERE id = ?",
-                &[id],
-            );
+            .unwrap();
+            assert_eq!(job.str("id"), id);
         }
-        // Two hours on, a plain slot puts the waiting improve job first too.
-        let later =
-            crate::util::plus_minutes(crate::test_helpers::TEST_NOW, super::WORK_WAITED_HOURS * 60);
-        let waited = lease("dusk", &later, false);
-        assert_eq!(waited.str("id"), improve, "{waited:?}");
     }
 
-    /// TASK-186: a queued review goes before the project's work jobs, even
-    /// a task job that has waited three hours (past WORK_WAITED_HOURS) and
-    /// one that needs this kind of machine, on a plain slot and on a slot
-    /// kept for the work class alike. On 27 November the review of pull
-    /// request 307 waited 40 minutes while six task jobs leased before it.
     #[test]
-    fn a_queued_review_leases_before_work_that_waited_on_any_slot() {
+    fn expired_lease_rejoins_after_an_older_waiting_job_on_an_owner_slot() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
-        for name in ["aurora", "borealis", "cinder", "dusk"] {
-            join(&s, name);
-        }
-        let work = queue(&s, "proj", "task", "task:TASK-1", 80);
-        let review = queue(&s, "proj", crate::review::KIND, "review:proj:307", 60);
+        let review = queue(&s, "proj", "review", "review:proj:307", 90);
+        let waiting = queue(&s, "proj", "task", "task:TASK-1", 2);
         let later = crate::util::plus_minutes(crate::test_helpers::TEST_NOW, 3 * 60);
-        let lease = |agent: &str, work_first: bool| {
-            super::lease_job(
-                &s,
-                agent.into(),
-                later.clone(),
-                super::LeaseOpts {
-                    any_proj: true,
-                    work_first,
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-        };
-        let requeue = |id: &str| {
-            crate::util::exec1(
-                &*s.conn().unwrap(),
-                "UPDATE jobs SET status = 'queued', lease_agent = '', lease_until = '' WHERE id = ?",
-                &[&id],
-            );
-        };
-        // One free plain slot: the review, though the task job waited three
-        // hours and carries the higher priority.
-        let first = lease("aurora", false);
-        assert_eq!(first.str("id"), review, "{first:?}");
-        requeue(&review);
-        // A slot kept for the work class takes the review first too.
-        let kept = lease("borealis", true);
-        assert_eq!(kept.str("id"), review, "{kept:?}");
-        // The work job is next, not held back by the review.
-        let next = lease("cinder", true);
-        assert_eq!(next.str("id"), work, "{next:?}");
-        requeue(&review);
-        requeue(&work);
-        // A work job that needs this kind of machine does not pass it either.
         crate::util::exec1(
             &*s.conn().unwrap(),
-            "UPDATE jobs SET needs = 'macos' WHERE id = ?",
-            &[&work],
+            "UPDATE jobs SET status = 'leased', lease_agent = 'old', lease_until = ? WHERE id = ?",
+            &[&crate::test_helpers::TEST_NOW, &review],
         );
-        let needs = lease("dusk", true);
-        assert_eq!(needs.str("id"), review, "{needs:?}");
-        requeue(&review);
-        // The express slot over the load line (the owner lane) takes the
-        // owner's work alone, and the review first among it: a review
-        // passes the load line there (docs/runner.md).
-        join(&s, "ember");
-        let express = super::lease_job(
+        join(&s, "aurora");
+        let job = super::lease_job(
             &s,
-            "ember".into(),
+            "aurora".into(),
             later.clone(),
             super::LeaseOpts {
                 any_proj: true,
-                work_first: true,
-                keep_slot: true,
                 fits: super::owner_lane_fits(),
                 ..Default::default()
             },
         )
         .unwrap();
-        assert_eq!(express.str("id"), review, "{express:?}");
+        assert_eq!(job.str("id"), waiting);
+        let c = s.conn().unwrap();
+        assert_eq!(
+            super::job_wait_since(&c, &super::job_row(&c, review)),
+            later
+        );
     }
 
     /// Review of TASK-186, item a: the share counts the paired machines'
@@ -3637,12 +3544,8 @@ mod tests {
         assert_eq!(super::kept_share(&s), 1);
     }
 
-    /// Review of TASK-186, item e: two projects' reviews both go before the
-    /// owner's work in either project; an owner's answer sorts
-    /// with them (item c), so it is not behind every queued review; the job
-    /// an agent's held session waits on still goes first for that agent.
     #[test]
-    fn reviews_of_two_projects_and_the_owners_answer_lease_before_work_held_jobs_first() {
+    fn fifo_keeps_held_work_for_its_agent_but_does_not_promote_it() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
@@ -3667,31 +3570,25 @@ mod tests {
         let other_work = queue(&s, "other", "task", "task:TASK-2", 90);
         let other_review = queue(&s, "other", crate::review::KIND, "review:other:9", 60);
         let review = queue(&s, "proj", crate::review::KIND, "review:proj:8", 60);
-        // A low-priority owner task `frost` held a session on: frost takes
-        // it before any review.
+        // Only frost can resume the held session.
         let held = queue(&s, "proj", "task", "task:TASK-3", 10);
         crate::util::exec1(
             &*s.conn().unwrap(),
             "INSERT INTO harness_sessions (id, run_id, job_id, agent, project, status, started_at, updated_at) VALUES ('hs-frost', 'run-frost', ?1, 'frost', 'proj', 'held', ?2, ?2)",
             &[&held, &crate::test_helpers::TEST_NOW],
         );
-        assert_eq!(lease("frost").str("id"), held);
-        // The answer to the owner, queued last at a higher priority, goes
-        // before both reviews; before item c it went after every one.
         let answer = queue(&s, "other", "answer", "answer:other:q1", 70);
-        assert_eq!(lease("aurora").str("id"), answer);
-        // The two reviews next.
-        let reviews = [lease("borealis").str("id"), lease("cinder").str("id")];
-        assert!(
-            reviews.contains(&review) && reviews.contains(&other_review),
-            "{reviews:?}"
+        assert_eq!(lease("frost").str("id"), work);
+        assert_eq!(lease("aurora").str("id"), other_work);
+        assert_eq!(lease("borealis").str("id"), other_review);
+        assert_eq!(lease("cinder").str("id"), review);
+        assert_eq!(lease("dusk").str("id"), answer);
+        crate::util::exec1(
+            &*s.conn().unwrap(),
+            "UPDATE jobs SET status = 'done', lease_agent = '' WHERE id = ?",
+            &[&work],
         );
-        // Then the work, not held back by either review.
-        let rest = [lease("dusk").str("id"), lease("ember").str("id")];
-        assert!(
-            rest.contains(&work) && rest.contains(&other_work),
-            "{rest:?}"
-        );
+        assert_eq!(lease("frost").str("id"), held);
     }
 
     fn fake_probe_ssh(
@@ -12389,7 +12286,7 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
     }
 
     #[test]
-    fn a_machine_leases_only_what_it_can_serve_and_the_needy_jobs_first() {
+    fn a_machine_leases_in_fifo_order_among_jobs_it_can_serve() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
@@ -12406,18 +12303,16 @@ dropin=absent\ndropin_dir=yes\nremotes=0\ngit=present\nmise=missing\ngitconfig=m
             take(&s, "mac-2", Some(&["macos", "arm64", "xcode"]), true),
             ""
         );
-        // A Linux hand: the job that needs Linux before the plain one, by age
-        // notwithstanding (plain is older).
-        assert_eq!(take(&s, "linux-1", Some(&["linux", "amd64"]), false), linux);
-        assert_eq!(take(&s, "linux-2", Some(&["linux", "amd64"]), false), plain);
+        // Both fit this Linux hand. The older plain job goes first.
+        assert_eq!(take(&s, "linux-1", Some(&["linux", "amd64"]), false), plain);
+        assert_eq!(take(&s, "linux-2", Some(&["linux", "amd64"]), false), linux);
         // A Mac without Xcode cannot take a job that needs Xcode; unreserved it
         // takes a plain job.
         let plain2 = queued(&s, "plain2", "");
         let mac2 = queued(&s, "mac2", "macos,xcode");
         assert_eq!(take(&s, "mac-3", Some(&["macos", "arm64"]), false), plain2);
         assert_eq!(take(&s, "mac-4", Some(&["macos", "arm64"]), false), "");
-        // No caps: no filter (lease by id and the tests' own leases), the
-        // needy jobs still first and the older of them before the newer.
+        // Without a capability filter, keep queue order.
         let win = queued(&s, "win", "windows");
         assert_eq!(take(&s, "any", None, false), mac2);
         assert_eq!(take(&s, "any-2", None, false), win);

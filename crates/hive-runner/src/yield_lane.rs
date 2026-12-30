@@ -1,8 +1,7 @@
 //! The owner's work goes first in its own project.
 //!
-//! `lease_job` already takes an owner-driven job (a `task:` job, a lead's
-//! sitting, an answer) before the fleet's own work, but a project's work
-//! lanes (`project_lanes`, per-project share) count every run alike:
+//! Before `lease_job` takes the oldest eligible job, it checks the project's
+//! work lanes (`project_lanes`, per-project share). They count every run alike:
 //! when the fleet's improve jobs hold them, the owner's task waits for them
 //! to finish - once four hours, behind one `redbase` job, while the daemon
 //! leased fifty other runs around it. So each tick the daemon looks for an
@@ -20,7 +19,7 @@
 //! Two more rules, from 2026-11-03, when a role lead's sitting (kind `lead`,
 //! not a work kind) was held fifty-eight times in a row for one owner task:
 //! each time it held, the daemon leased it straight back into the freed lane
-//! (lead jobs lease first on every slot) and asked it to hold again, while
+//! (lead jobs leased first on every slot then) and asked it to hold again, while
 //! the task never started. So a job that yielded to the owner's job waits,
 //! whatever its kind, until that job has started or left the queue. And the
 //! runner's restart window is no reason to leave a fleet run in the way:
@@ -64,8 +63,8 @@ pub(crate) fn fleet_waits_sql() -> String {
 
 /// The `lease_job` condition (over `j`) that a review fix (`pr-fix:`) holds
 /// up an open task's delivery: the newest delivery event about the task is
-/// a `land.pr-held` naming the job in `waits_fix`. Such a fix leases ahead
-/// of the fleet's work and does not wait for the owner's queued work: on
+/// a `land.pr-held` naming the job in `waits_fix`. Such a fix does not
+/// wait for the owner's queued work before entering FIFO order: on
 /// 2026-12-26 the fix of pull request 597 stayed queued over 17 hours while
 /// TASK-386 waited for it. It is not owner-driven (`OWNER_DRIVEN_SQL`):
 /// lanes, caps and the load line hold it like any fleet job.
@@ -1357,7 +1356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fix_a_tasks_delivery_waits_on_leases_ahead_of_fleet_work() {
+    fn a_fix_a_tasks_delivery_waits_on_keeps_its_place_in_the_queue() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
@@ -1367,14 +1366,14 @@ mod tests {
         }
         let fleet = queue(&s, "improve", "suggestion:abc");
         let fix = queue(&s, "improve", "pr-fix:proj:7");
-        // The fleet's job would win on priority.
+        // Priority cannot move the newer fix ahead.
         s.conn()
             .unwrap()
-            .execute("UPDATE jobs SET priority = 90 WHERE id = ?", [&fleet])
+            .execute("UPDATE jobs SET priority = 90 WHERE id = ?", [&fix])
             .unwrap();
         delivery_waits(&s, "TASK-002", &fix);
-        assert_eq!(lease_here(&s, "aurora"), fix);
-        assert_eq!(lease_here(&s, "borealis"), fleet);
+        assert_eq!(lease_here(&s, "aurora"), fleet);
+        assert_eq!(lease_here(&s, "borealis"), fix);
     }
 
     #[test]

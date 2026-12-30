@@ -1706,7 +1706,7 @@ function AutomationForm({
                   className="tnum"
                 />
                 <p className="text-xs text-muted-foreground">
-                  Higher runs first when the queue is full. 0 is normal.
+                  A note on its jobs. Queued jobs run oldest first, whatever the number.
                 </p>
               </div>
               <div className="grid content-start gap-1.5">

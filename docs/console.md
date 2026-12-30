@@ -681,7 +681,7 @@ goal is there.
 Write a brief, set a priority, amend or cancel it later; each revision is kept.
 The project's lead agent starts on it at once - your write wakes the daemon
 and it plans right away, not at the next `daemon.pass_seconds` - turns it
-into jobs at the task's priority (urgent runs first) and reports back on the
+into jobs and reports back on the
 task thread. A task
 is a group of conversations - yours with the lead, and one agent session per
 job the lead cut - and the **Sessions** page lists it that way, under **Tasks**
@@ -746,13 +746,14 @@ on every task (`""` yours, `chat:<session>` filed by a session's agent,
 the session's own) and, on a session's task, `session` (`id` and the
 session's `status` now); a session's JSON names its task as `task_id`.
 
-Your work leases before the fleet's own: a lead run, an answer, or a job
-planned from a task (`task:TASK-NNN`, or `task:TASK-NNN:<label>` when one task
-needs several jobs) goes to the next free worker ahead of improve jobs and
-ballots whatever project waited longest, and while the machine is saturated one
-local slot stays open to that work alone. Write on the task thread again while
-its jobs are queued and the daemon raises them to priority 80 (`task.nudged` in
-the timeline), once per message - a nudge moves the work, not only the lead.
+A free slot takes the oldest queued job it can run, yours or the fleet's
+([Runner](runner.md)); no priority moves a job ahead. Your work (a lead run, an
+answer, a review, or a job planned from a task: `task:TASK-NNN`, or
+`task:TASK-NNN:<label>` when one task needs several jobs) still has room of its
+own: while the machine is saturated one local slot stays open to it alone, and
+in a project where a code job of yours waits, the fleet's own code jobs wait
+too. Writing on the task thread again wakes the lead, which answers you; it
+does not move the task's queued jobs.
 
 Nothing waits on you: a task the lead parked comes back to it on a doubling
 schedule (15 min for urgent, then 30, 60, ...) until the blocker is gone, and

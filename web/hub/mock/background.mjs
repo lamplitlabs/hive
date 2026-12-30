@@ -3,8 +3,8 @@
 // runs on its own (self-improvement, reviews, research, lead sittings, votes,
 // clean-up), one row per piece of work. A row is a fold - every job of one
 // project, kind and title that is not an owner's task's - described by the
-// job of it that is most alive: one an agent works on now, else one that
-// still waits, else the newest that ended.
+// job that comes first: running, then queued in FIFO order, then paused
+// or otherwise held up, then the newest that ended.
 // Pure (no server state, no clock) so mock/background.test.mjs can drive it;
 // the mock's own jobs and runs are in mock/background-fixtures.mjs.
 
@@ -57,8 +57,17 @@ const ofTask = (j) => (j.source || "").startsWith(TASK_SOURCE_PREFIX);
 const bad = (error, why, fix) => ({ status: 400, body: { error, why, fix } });
 // Newest first: greatest created_at, then greatest id.
 const newestFirst = (a, b) => (a.created_at === b.created_at ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.created_at < b.created_at ? 1 : -1);
-// Which job stands for its fold: working before waiting before ended.
-const alive = (j) => (j.status === "leased" ? 2 : FINISHED.has(j.status) ? 0 : 1);
+const queuedAt = (j) => j.queued_at || j.created_at;
+const ready = (j) => j.status === "queued" && !j.lead_paused;
+const group = (j) => (j.status === "leased" ? 0 : ready(j) ? 1 : FINISHED.has(j.status) ? 3 : 2);
+
+// The same order picks the job that stands for its fold and lists the folds.
+function backgroundOrder(a, b) {
+  const byGroup = group(a) - group(b);
+  if (byGroup) return byGroup;
+  if (!ready(a)) return newestFirst(a, b);
+  return Date.parse(queuedAt(a)) - Date.parse(queuedAt(b)) || a.queue_seq - b.queue_seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
 
 // The run a job's row describes: its latest.
 function latestRun(sessions, job) {
@@ -80,6 +89,8 @@ function row(job, sessions, runs) {
     created_by: job.created_by,
     created_at: job.created_at,
     job_status: job.status,
+    ...(job.status === "queued" ? { queued_at: queuedAt(job) } : {}),
+    ...(job.status === "queued" && job.lead_paused ? { lead_paused: true } : {}),
     ...(job.status === "waiting" ? { wait_until: job.wait_until } : {}),
     agent: first(job.lease_agent, job.agent, s?.agent),
     session: s?.id ?? "",
@@ -97,21 +108,24 @@ function row(job, sessions, runs) {
 // Every fold of `project` ("" for all): the job that stands for it and how many jobs it holds.
 function folds(jobs, project) {
   const by = new Map();
-  for (const j of jobs) {
-    if (ofTask(j) || (project && j.project !== project)) continue;
+  for (const [index, job] of jobs.entries()) {
+    if (ofTask(job) || (project && job.project !== project)) continue;
+    // In place of an events table, a mock job can supply its queue sequence;
+    // otherwise its position in the fixtures stands in for the job's rowid.
+    const j = ready(job) ? { ...job, queue_seq: job.queue_seq ?? index + 1 } : job;
     const key = j.project + "\n" + j.kind + "\n" + j.title;
     const f = by.get(key);
     if (!f) by.set(key, { job: j, runs: 1 });
     else {
       f.runs++;
-      if (alive(j) > alive(f.job) || (alive(j) === alive(f.job) && newestFirst(j, f.job) < 0)) f.job = j;
+      if (backgroundOrder(j, f.job) < 0) f.job = j;
     }
   }
   return [...by.values()];
 }
 
 // The list the Sessions page polls. Without `before`: every fold still going
-// (the leased first, then newest first; none counts against `limit`), then
+// (leased, ready FIFO, then held up; none counts against `limit`), then
 // the newest `limit` finished ones. With `before` (`<created_at>~<job id>`):
 // the finished folds older than it and nothing else. `counts` (the folds of
 // the last 24 hours or still going) and `working` follow `project` and never
@@ -143,13 +157,13 @@ export function backgroundList(jobs, sessions, q, nowIso) {
     if (f.job.status === "leased") working++;
   }
 
-  const picked = all.filter((f) => !category || categoryOf(f.job.kind) === category).sort((a, b) => newestFirst(a.job, b.job));
+  const picked = all.filter((f) => !category || categoryOf(f.job.kind) === category).sort((a, b) => backgroundOrder(a.job, b.job));
   let open = picked.filter((f) => !FINISHED.has(f.job.status));
   let done = picked.filter((f) => FINISHED.has(f.job.status));
   if (cursor) {
     open = [];
     done = done.filter((f) => f.job.created_at < cursor.at || (f.job.created_at === cursor.at && f.job.id < cursor.id));
-  } else open = [...open.filter((f) => f.job.status === "leased"), ...open.filter((f) => f.job.status !== "leased")];
+  }
   const hasMore = done.length > limit;
   done = done.slice(0, limit);
   const last = done[done.length - 1];
@@ -213,8 +227,10 @@ export function stopBackground(bg, id, requeue, nowIso) {
     steps.push({ n: steps.length, at: nowIso, kind: "exit", content: "cancelled", command: "", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "" });
     delete bg.pending?.[run.id];
   }
-  if (requeue) Object.assign(job, { status: "queued", lease_agent: "", finished_at: "", result: "" });
-  else Object.assign(job, { status: "cancelled", finished_at: nowIso, result: "cancelled by the owner" });
+  if (requeue) {
+    const seq = bg.jobs.reduce((n, j) => Math.max(n, j.queue_seq ?? 0), bg.jobs.length) + 1;
+    Object.assign(job, { status: "queued", queued_at: nowIso, queue_seq: seq, lease_agent: "", finished_at: "", result: "" });
+  } else Object.assign(job, { status: "cancelled", finished_at: nowIso, result: "cancelled by the owner" });
   return { status: 200, body: { job: job.id, run: run?.id ?? "", executor: run?.executor || "local", requeue }, run: run?.id ?? "" };
 }
 

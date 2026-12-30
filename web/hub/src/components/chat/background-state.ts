@@ -61,6 +61,7 @@ const FINISHED = new Set(["done", "failed", "cancelled"]);
 
 export const backgroundFinished = (s: Pick<BackgroundSession, "job_status">): boolean => FINISHED.has(s.job_status);
 export const backgroundWorking = (s: Pick<BackgroundSession, "job_status">): boolean => s.job_status === "leased";
+export const backgroundPaused = (s: Pick<BackgroundSession, "job_status" | "lead_paused">): boolean => s.job_status === "queued" && !!s.lead_paused;
 
 // How a run's summary opens when its agent followed the brief: one of four
 // outcome words, then the end of the line or a separator - the same rule
@@ -97,7 +98,7 @@ export interface BackgroundMood {
 // One word per state, the same on the row, the header and the tab. A
 // finished job reads by what its agent reported: a run that found nothing
 // to do is not a failure, and one that says it was blocked is not done.
-export function backgroundMood(s: Pick<BackgroundSession, "job_status" | "status" | "result">): BackgroundMood {
+export function backgroundMood(s: Pick<BackgroundSession, "job_status" | "lead_paused" | "status" | "result">): BackgroundMood {
   const outcome = outcomeOf(s.result).code;
   switch (s.job_status) {
     case "leased":
@@ -105,7 +106,7 @@ export function backgroundMood(s: Pick<BackgroundSession, "job_status" | "status
     case "waiting":
       return { word: "Waiting", tone: "neutral", icon: "queued", pip: "curious", dot: "bg-muted-foreground/50" };
     case "queued":
-      return { word: "Queued", tone: "neutral", icon: "queued", pip: "curious", dot: "bg-muted-foreground/50" };
+      return { word: backgroundPaused(s) ? "Paused" : "Queued", tone: "neutral", icon: "queued", pip: "curious", dot: "bg-muted-foreground/50" };
     case "blocked":
       return { word: "Blocked", tone: "neutral", icon: "paused", pip: "curious", dot: "bg-warn" };
     case "done":
@@ -139,9 +140,17 @@ export function waitTime(until: string | undefined, now: number): string {
   });
 }
 
+// Why a job without a timer hasn't started.
+export function backgroundWaitReason(s: Pick<BackgroundSession, "job_status" | "lead_paused">): string {
+  if (backgroundPaused(s)) return "This lead is paused.";
+  if (s.job_status === "blocked") return "Held back until what it needs is there.";
+  return "Waiting for a free agent. It starts by itself.";
+}
+
 // The quiet line under an open session: whose work this is and what the
 // owner can do about it. A session that has not started was not "ran".
-export function backgroundFootnote(s: Pick<BackgroundSession, "job_status" | "session">): string {
+export function backgroundFootnote(s: Pick<BackgroundSession, "job_status" | "lead_paused" | "session">): string {
+  if (backgroundPaused(s)) return "An agent can take this job once the lead resumes.";
   if (s.job_status === "waiting") return "This job will return to the queue automatically. No agent is needed while it waits.";
   if (backgroundWorking(s)) return "Agents run this on their own. Stop ends this run; to change what they work on, start a session or give a task.";
   // Over, with no run of it in the store: closed before an agent took it
@@ -153,8 +162,11 @@ export function backgroundFootnote(s: Pick<BackgroundSession, "job_status" | "se
   return "Agents queued this on their own and will run it without you. To change what they work on, start a session or give a task.";
 }
 
-// The moment a row is dated by: when it ended, else when it last moved.
-export function backgroundAt(s: Pick<BackgroundSession, "ended_at" | "updated_at" | "started_at" | "created_at">): string {
+// A retry's queue age starts when it rejoined, not when its last run ended.
+export const backgroundQueuedAt = (s: Pick<BackgroundSession, "queued_at" | "created_at">): string => s.queued_at || s.created_at;
+
+export function backgroundAt(s: Pick<BackgroundSession, "job_status" | "queued_at" | "ended_at" | "updated_at" | "started_at" | "created_at">): string {
+  if (s.job_status === "queued") return backgroundQueuedAt(s);
   return s.ended_at || s.updated_at || s.started_at || s.created_at || "";
 }
 

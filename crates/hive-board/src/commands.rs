@@ -165,7 +165,11 @@ fn job_flags(fs: &mut FlagSet) {
         "what the worker reads (add); retry note (retry)",
     );
     fs.int_var("tier", 1, "0 or 1 (add)");
-    fs.int_var("priority", 0, "higher runs first (add)");
+    fs.int_var(
+        "priority",
+        0,
+        "a number kept on the job; it does not order the queue, which runs oldest first (add)",
+    );
     fs.string_var(
         "source",
         "",

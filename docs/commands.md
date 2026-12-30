@@ -206,7 +206,7 @@ Flags:
   -limit int
         delivery rows to show (default 50)
   -priority int
-        priority, higher first (--job)
+        a number kept on the job; it does not order the queue, which runs oldest first (--job)
   -run-as string
         the custom agent the job runs as, one that hive agents list shows for the project (--job)
   -script string
@@ -488,7 +488,7 @@ Flags:
   -note string
         why (pause, end)
   -priority int
-        priority, higher first (add)
+        a number kept on its jobs; it does not order the queue, which runs oldest first (add)
   -run-as string
         the custom agent every job it queues runs as, one that hive agents list shows for the project (add)
   -script string
@@ -578,7 +578,7 @@ Flags:
   -note string
         why this revision (amend)
   -priority int
-        priority, higher first (new, suggest, review accept)
+        the lead sees a higher one first and checks it again sooner when it is stuck; queued jobs run oldest first whatever it is (new, suggest, review accept)
   -reason string
         why (cancel, review, withdraw)
   -recommend string
@@ -1301,7 +1301,7 @@ Flags:
   -needs string
         the machine the job must run on, as words every machine either offers or not: macos, linux, arm64, xcode, docker (add; default: the project's needs)
   -priority int
-        higher runs first (add)
+        a number kept on the job; it does not order the queue, which runs oldest first (add)
   -requeue
         put the stopped job back in the queue instead of cancelling it (stop)
   -result string

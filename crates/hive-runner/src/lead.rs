@@ -4,9 +4,7 @@
 )]
 #![cfg_attr(test, allow(dead_code))]
 
-use crate::util::{
-    Row, contains, event_at, must_one, must_rows, plural, plus_hours, stamp_of, trunc,
-};
+use crate::util::{Row, event_at, must_one, must_rows, plural, plus_hours, stamp_of, trunc};
 use anyhow::anyhow;
 use serde_json::json;
 use std::fmt::Write as _;
@@ -289,79 +287,14 @@ pub(crate) fn lead_brief(
     b
 }
 
-/// Priority the queued jobs of a task rise to when the owner writes about it
-/// again: above the planner's improve jobs and the ballot, so a nudge moves
-/// the work and not only the lead.
-pub(crate) const NUDGE_PRIORITY: i32 = 80;
-const NUDGE_ACTION: &str = "task.nudged";
-
 pub(crate) fn write_owner_pace_section(b: &mut String, slug: String) {
     let _ = write!(
         b,
         "## Working with the owner\n\n\
 - The owner's answer, however short, is the answer. `use your judgement`, `do not ask me`, `go ahead` mean: decide now, write the decision in one message, and plan. Never ask a question twice; never put a task in `review` for the owner's input a second time.\n\
 - A task that mixes a reserved decision (an ADR, credentials, a new external surface, money) with ordinary work is not blocked by it: plan the Tier 0 and Tier 1 parts in this run (the schema, the UI, the tests, the docs) and queue one doc job that drafts the decision record for the owner to accept by merging. The owner waits for working code, not for a question. Only a hard stop blocks a task.\n\
-- The owner's jobs lease before the fleet's own work, and through the express slot while the machine is saturated. When the owner writes again about a task whose jobs are queued, the daemon raises those jobs to priority {NUDGE_PRIORITY}; your part is one message saying what is in flight and what lands next. A task of `{slug}` the owner has written about twice without seeing a commit is your first concern.\n\n"
+- A free slot leases the oldest queued job it can run, whoever asked for it: no priority and no new message moves a job ahead, so never tell the owner their work is next because it is theirs or because they wrote again. The owner's work still has room of its own: the express slot and the slot reserved for the owner take the owner's jobs alone, and while a job of the owner's that changes code waits in a project, the fleet's own code jobs there wait too. When the owner writes again about a task whose jobs are queued, your part is one message saying what is in flight and what lands next. A task of `{slug}` the owner has written about twice without seeing a commit is your first concern.\n\n"
     );
-}
-
-/// The owner wrote again about a task whose jobs are queued: raise them to
-/// [`NUDGE_PRIORITY`], once per message, so the nudge moves the work itself
-/// and not only the lead's reply. Runs before the lead job check, so a nudge
-/// during a lead run still counts.
-pub(crate) fn bump_nudged_tasks(
-    s: &hive_store::Store,
-    slug: String,
-    lead: String,
-    now: String,
-    actor: String,
-) -> Vec<String> {
-    let Ok(msgs) = hive_tasks::messages(s, &slug, "", "", &lead) else {
-        return Vec::new();
-    };
-    let Ok(conn) = s.conn() else {
-        return Vec::new();
-    };
-    let mut lines = Vec::new();
-    for m in msgs
-        .into_iter()
-        .filter(|m| m.author != lead && !m.task_id.is_empty() && !m.is_report())
-    {
-        let seen = must_one(
-            &conn,
-            "SELECT 1 AS x FROM events WHERE action = ? AND subject = ? AND json_extract(detail, '$.message') = ?",
-            &[&NUDGE_ACTION, &m.task_id, &m.id],
-        );
-        if !seen.0.is_empty() {
-            continue;
-        }
-        let (exact, like) = hive_store::task_source_params(&m.task_id);
-        let raised = conn
-            .execute(
-                &format!(
-                    "UPDATE jobs SET priority = ? WHERE {} AND status = 'queued' AND priority < ?",
-                    hive_store::task_source_clause("source")
-                ),
-                rusqlite::params![NUDGE_PRIORITY, exact, like, NUDGE_PRIORITY],
-            )
-            .unwrap_or(0);
-        if raised == 0 {
-            continue;
-        }
-        event_at(
-            &conn,
-            &now,
-            &actor,
-            NUDGE_ACTION,
-            &m.task_id,
-            json!({"message": m.id, "jobs": raised, "priority": NUDGE_PRIORITY}),
-        );
-        lines.push(format!(
-            "task {} nudged by the owner ({}): {} queued job(s) raised to priority {}",
-            m.task_id, m.id, raised, NUDGE_PRIORITY
-        ));
-    }
-    lines
 }
 
 pub(crate) fn write_lead_agents_section(b: &mut String, slug: String, lines: &[String]) {
@@ -1750,13 +1683,6 @@ pub(crate) fn tend_lead_with(
             crate::run::err_message(&e)
         )),
     }
-    lines.extend(bump_nudged_tasks(
-        s,
-        slug.clone(),
-        lead.name.clone(),
-        now.clone(),
-        actor.clone(),
-    ));
     let Ok(conn) = s.conn() else { return lines };
     if !must_one(
         &conn,
@@ -3095,89 +3021,6 @@ fn tell_owner(
     body.push_str("\n\nPick how we go on, or write what you want instead.");
     hive_tasks::reply_with_choices(s, &t.id, lead, &body, &review_choices())?;
     Ok(())
-}
-
-/// `held` is passed on to `take_job`: projects the slot may not take now.
-/// `fits` names the project and kind pairs the slot may lease (empty: any)
-/// and is left to `lease_job` to decide: the project lead's sittings are
-/// the owner's work and fit every restart window, a role lead's sitting
-/// (`lead-role:` source) is the fleet's and fits by its pair. Refusing
-/// every sitting here while no `lead` pair fit the window kept the project
-/// lead from planning the owner's task through the day's restarts.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn lead_job_for(
-    s: &hive_store::Store,
-    busy: &[String],
-    dry_run: bool,
-    now: String,
-    slot: String,
-    taken: &[String],
-    held: &std::collections::BTreeMap<String, String>,
-    fits: &[(String, String)],
-) -> (String, Row, String) {
-    // A lead's sitting works this machine's store (jobs::STORE_KINDS): it never leases on a
-    // hand, so a hand's slot asks for none. Asked anyway, every queued sitting put its own
-    // "does not serve" line on the idle note of a rented machine (2026-12-11, CR-11138).
-    if !slot.is_empty() && slot != crate::executor::LOCAL_EXECUTOR {
-        return (String::new(), Row::new(), String::new());
-    }
-    let Ok(conn) = s.conn() else {
-        return (String::new(), Row::new(), String::new());
-    };
-    let rows = must_rows(
-        &conn,
-        "SELECT j.id, j.project, j.source FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.kind = ? AND j.status = 'queued' AND p.status = 'active' ORDER BY j.priority DESC, j.created_at",
-        &[&LEAD_KIND],
-    );
-    let mut reasons = Vec::new();
-    for r in rows {
-        // A role lead's sitting runs as the role's own agent; everything
-        // else a project's lead job is the project lead's.
-        let lead = match crate::lead_roles::role_lead_of_job(s, &r) {
-            Some(role_lead) => {
-                if role_lead.status != "active" {
-                    continue;
-                }
-                role_lead.agent
-            }
-            None if hive_tasks::leads::split_source(&r.str("source")).is_some() => continue,
-            None => lead_name(r.str("project")),
-        };
-        if contains(busy, &lead) {
-            continue;
-        }
-        if !s
-            .agent(&lead)
-            .ok()
-            .flatten()
-            .is_some_and(|a| a.kind == LEAD_KIND && a.status == "active")
-        {
-            continue;
-        }
-        match crate::run::take_job(
-            s,
-            &lead,
-            &r.str("project"),
-            &r.str("id"),
-            dry_run,
-            &now,
-            &slot,
-            taken,
-            held,
-            fits,
-        ) {
-            Ok((job, _, why)) => {
-                if !job.0.is_empty() {
-                    return (lead, job, String::new());
-                }
-                if !why.is_empty() {
-                    reasons.push(why);
-                }
-            }
-            Err(e) => reasons.push(crate::run::err_message(&e)),
-        }
-    }
-    (String::new(), Row::new(), reasons.join("; "))
 }
 
 fn any_started(jobs: &[hive_tasks::Job]) -> bool {
@@ -4530,93 +4373,6 @@ mod tests {
     }
 
     #[test]
-    fn owner_nudge_raises_the_tasks_queued_jobs_once() {
-        let _serial = crate::test_helpers::serial();
-        let _guard = hive_testutil::env_lock();
-        let s = new_store();
-        new_bare_repo(&s);
-        let task = hive_tasks::new(
-            &s,
-            "proj",
-            "MCP setup",
-            "the harness should call MCP servers",
-            3,
-            crate::util::HUMAN_AGENT,
-        )
-        .expect("task");
-        let mut ids = Vec::new();
-        for source in [
-            format!("task:{}", task.id),
-            format!("task:{}:hub-ui", task.id),
-            "lead-idle:proj:2026-10-11:1".to_string(),
-        ] {
-            let (job, _) = crate::jobs::add_job(
-                &s,
-                "proj".into(),
-                "task".into(),
-                source.clone(),
-                "brief".into(),
-                1,
-                5,
-                source,
-                "proj-lead".into(),
-                false,
-            )
-            .expect("job");
-            ids.push(job.str("id"));
-        }
-        let conn = s.conn().expect("conn");
-        crate::util::exec1(
-            &conn,
-            "UPDATE jobs SET status = 'leased', lease_agent = 'aurora' WHERE id = ?",
-            &[&ids[1]],
-        );
-        let msg = hive_tasks::send_message(
-            &s,
-            "proj",
-            &task.id,
-            crate::util::HUMAN_AGENT,
-            "Any progress? Do not ask me anything, just build it.",
-        )
-        .expect("nudge");
-        let lines = tend_lead(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
-        let priority = |id: &str| crate::jobs::job_row(&conn, id.to_string()).int("priority");
-        assert_eq!(
-            priority(&ids[0]),
-            NUDGE_PRIORITY,
-            "queued task job not raised: {lines:?}"
-        );
-        assert_eq!(priority(&ids[1]), 5, "a leased job keeps its priority");
-        assert_eq!(
-            priority(&ids[2]),
-            5,
-            "the fleet's own job is not the owner's"
-        );
-        let events = crate::util::must_rows(
-            &conn,
-            "SELECT detail FROM events WHERE action = 'task.nudged' AND subject = ?",
-            &[&task.id],
-        );
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert!(
-            events[0].str("detail").contains(&msg.id),
-            "event names the message: {events:?}"
-        );
-        assert!(
-            lines.iter().any(|l| l.contains("nudged by the owner")),
-            "{lines:?}"
-        );
-        // The same message raises nothing twice, even after the job is requeued lower.
-        crate::util::exec1(
-            &conn,
-            "UPDATE jobs SET priority = 5 WHERE id = ?",
-            &[&ids[0]],
-        );
-        tend_lead(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
-        assert_eq!(priority(&ids[0]), 5, "second bump from one message");
-    }
-
-    #[test]
     fn workers_report_back_to_the_task_at_once_and_to_the_lead_as_reports() {
         let _serial = serial();
         let _guard = hive_testutil::env_lock();
@@ -4632,7 +4388,7 @@ mod tests {
         )
         .unwrap();
         let ui = task_job(&s, "Composer UI", &format!("task:{}", t.id));
-        let api = task_job(&s, "Composer route", &format!("task:{}:api", t.id));
+        task_job(&s, "Composer route", &format!("task:{}:api", t.id));
         tend_tasks(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
         run_job(
             &s,
@@ -4663,20 +4419,6 @@ mod tests {
         assert!(
             lead_jobs(&s).is_empty(),
             "a report alone woke the lead: {lines:?}"
-        );
-        let conn = s.conn().expect("conn");
-        assert_eq!(
-            crate::jobs::job_row(&conn, api.str("id")).int("priority"),
-            50,
-            "a report is no nudge"
-        );
-        assert!(
-            must_rows(
-                &conn,
-                "SELECT 1 AS x FROM events WHERE action = ? AND subject = ?",
-                &[&NUDGE_ACTION, &t.id]
-            )
-            .is_empty()
         );
         // The same ending reports once.
         tend_lead(&s, "proj".into(), TEST_NOW.into(), "daemon".into());
@@ -4842,7 +4584,9 @@ mod tests {
             "Follow-ups of a finished task",
             "--brief \"Follow-up of <id>: ...\"`, then its jobs under `task:<the new id>`",
             "the daemon sends a planned task that no job names back to you",
-            &format!("raises those jobs to priority {NUDGE_PRIORITY}"),
+            "A free slot leases the oldest queued job it can run, whoever asked for it",
+            "never tell the owner their work is next",
+            "the express slot and the slot reserved for the owner take the owner's jobs alone",
             "spend what is left of this run as the maintainer",
             "Do not commit while the default branch is red",
             "## Goal review",

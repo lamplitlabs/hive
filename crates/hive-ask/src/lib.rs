@@ -494,6 +494,30 @@ mod tests {
     }
 
     #[test]
+    fn queued_jobs_are_listed_oldest_first_whatever_their_priority() {
+        let (_h, s) = store();
+        for (id, title, priority, at) in [
+            ("job-new", "Newer urgent job", 90, "2026-10-12T10:00:00Z"),
+            ("job-old", "Older plain job", 0, "2026-10-12T09:00:00Z"),
+        ] {
+            s.conn().unwrap().execute(
+                "INSERT INTO jobs (id,project,kind,title,status,priority,created_at) VALUES (?,'demo','task',?,'queued',?,?)",
+                rusqlite::params![id, title, priority, at],
+            ).unwrap();
+        }
+        let cx = context::build(&s, Some("demo"), "jobs").unwrap();
+        assert!(cx.text.contains("Queued, oldest first"), "{}", cx.text);
+        let queued: Vec<&str> = cx
+            .items
+            .iter()
+            .filter(|i| i.source == "job" && i.kind == "queued")
+            .map(|i| i.id.as_str())
+            .filter(|id| id.starts_with("job-new") || id.starts_with("job-old"))
+            .collect();
+        assert_eq!(queued, ["job-old", "job-new"]);
+    }
+
+    #[test]
     fn context_for_every_project_lists_them() {
         let (_h, s) = store();
         let cx = context::build(&s, None, "disk").unwrap();

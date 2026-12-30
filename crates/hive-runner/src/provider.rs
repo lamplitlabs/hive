@@ -1422,17 +1422,25 @@ hive-hostkey ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBLOCKBLOCKBLOCKBLOCKBLOCKBLOCK
         assert!(!why.contains("does not serve"), "{why}");
         // A slot of the rented machine asks for no lead sitting: it works the brain's store.
         queue("macproj", crate::lead::LEAD_KIND, "a sitting", "");
-        let (_, _, why) = crate::lead::lead_job_for(
+        let (job, _, why) = crate::run::take_job_on_slot(
             &s,
-            &[],
+            "cirrus",
+            "",
+            "",
             false,
-            TEST_NOW.into(),
-            "hands-cr-001".into(),
+            TEST_NOW,
+            "hands-cr-001",
             &[],
             &Default::default(),
             &[],
+            Some(&[]),
+            false,
+        )
+        .unwrap();
+        assert!(
+            job.0.is_empty() && !why.contains("does not serve"),
+            "a lead sitting was asked on a hand: {why}"
         );
-        assert_eq!(why, "", "a lead sitting was asked on a hand");
     }
 
     /// A machine the daemon rented before TASK-266 was paired for its one project; the compute

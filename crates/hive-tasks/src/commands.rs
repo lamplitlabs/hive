@@ -142,7 +142,11 @@ fn schedule_flags(fs: &mut FlagSet) {
     );
     fs.string_var("brief-file", "", "file holding the brief; - for stdin");
     fs.int_var("tier", 1, "0 or 1 (add)");
-    fs.int_var("priority", 0, "priority, higher first (add)");
+    fs.int_var(
+        "priority",
+        0,
+        "a number kept on its jobs; it does not order the queue, which runs oldest first (add)",
+    );
     fs.int_var("times", 0, "end after this many jobs; 0 keeps going (add)");
     fs.string_var(
         "run-as",
@@ -174,7 +178,7 @@ fn task_flags(fs: &mut FlagSet) {
     fs.int_var(
         "priority",
         0,
-        "priority, higher first (new, suggest, review accept)",
+        "the lead sees a higher one first and checks it again sooner when it is stuck; queued jobs run oldest first whatever it is (new, suggest, review accept)",
     );
     fs.string_var("status", "", "filter by status (list, suggestions)");
     fs.string_var("note", "", "why this revision (amend)");

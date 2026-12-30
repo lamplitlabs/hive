@@ -64,11 +64,11 @@ reviews of one project go one after another, oldest pull request first.
 The job is kind `review`, source `review:<slug>:<number>`, title `Review PR
 #<n>: <title>`, recorded as `review.queued` with the pull request, the head
 commit (`sha`) and the complexity reasons already computed from `gh pr view`
-(the files and the head branch; size is not one). It leases with the owner's own work - the
-express lane, ahead of the fleet's improve and research jobs - because a
-pull request that waits is work the owner is waiting on. The reasons are
-computed again by every verdict command, so the brief and the command
-agree.
+(the files and the head branch; size is not one). It counts as the owner's own
+work, because a pull request that waits is work the owner is waiting on: it
+may take the express lane, and on any other slot it waits its turn, oldest job
+first. The reasons are computed again by every verdict command, so the brief
+and the command agree.
 
 The job runs like any other ([Runner](runner.md)): a clone of the project at
 its default branch, the worker's harness, the project's recipe, the run's

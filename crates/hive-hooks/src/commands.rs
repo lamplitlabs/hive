@@ -97,7 +97,11 @@ fn hook_flags(fs: &mut FlagSet) {
     );
     fs.string_var("brief", "", "the brief of the job a --job hook queues");
     fs.int_var("tier", 1, "0 or 1 (--job)");
-    fs.int_var("priority", 0, "priority, higher first (--job)");
+    fs.int_var(
+        "priority",
+        0,
+        "a number kept on the job; it does not order the queue, which runs oldest first (--job)",
+    );
     fs.string_var(
         "run-as",
         "",

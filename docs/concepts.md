@@ -108,10 +108,11 @@ turns it into **jobs**, the steps. Each job is one agent's run:
 4. The commits are copied to a branch `hive/<agent>/<job>` in your
    checkout, and the clone is removed.
 
-A task is one conversation: your words, the lead's replies and every run as
-a chapter, live. You steer by typing into it. Your own work is leased
-before the fleet's. A **session** is the other way to work: a conversation
-with one agent, in a worktree of its own on a `hive/chat-<id>` branch.
+A task is one conversation: your words, the lead's replies and every run as a
+chapter, live. You steer by typing into it. Queued jobs run oldest first, and
+one slot is kept for your own work. A **session** is the other way to work: a
+conversation with one agent, in a worktree of its own on a `hive/chat-<id>`
+branch.
 
 All of that is **Code**, one of the console's two modes. In **Work** a
 session does desk work on your own files instead: no project, no branch

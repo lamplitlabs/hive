@@ -8,7 +8,7 @@
 // by step (live while it works), and what it came to.
 //
 // The list is GET /api/v1/chat/background (one row per piece of work: the
-// same job queued again folds into its newest), the open view GET
+// same work queued again folds into one row), the open view GET
 // /api/v1/chat/background/{job} plus the run's steps from
 // /harness/sessions/{id}. The words and the order are in
 // background-state.ts.
@@ -38,7 +38,10 @@ import {
   backgroundFootnote,
   backgroundKindWord,
   backgroundMood,
+  backgroundPaused,
+  backgroundQueuedAt,
   backgroundTitle,
+  backgroundWaitReason,
   backgroundWorking,
   endedEarlyWords,
   foldKey,
@@ -301,7 +304,7 @@ function BackgroundRow({
             <span className="truncate">{meta.join(" · ")}</span>
           </span>
         </span>
-        <span className={cn("hidden shrink-0 rounded-full px-2 py-0.5 text-xs font-medium sm:inline-flex", CHIP[m.tone])}>
+        <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-xs font-medium sm:inline-flex", !backgroundPaused(s) && "hidden", CHIP[m.tone])}>
           {m.word}
         </span>
         <span className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
@@ -722,10 +725,7 @@ function Waiting({ s }: { s: BackgroundDetail["session"] }) {
     <div className="flex min-w-0 items-center gap-2.5 px-1.5 text-[13px] text-muted-foreground">
       <ClockIcon className="size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0">
-        {s.job_status === "blocked"
-          ? "Held back until what it needs is there."
-          : "Waiting for a free agent. It starts by itself."}{" "}
-        Queued <When d={s.created_at} />.
+        {backgroundWaitReason(s)} Queued <When d={backgroundQueuedAt(s)} />.
       </span>
     </div>
   );
@@ -796,7 +796,7 @@ function BriefPanel({
   ];
   if (run?.model) rows.push(["Model", run.model]);
   if (run) rows.push(["Machine", machineName(run.executor)]);
-  rows.push(["Queued", <When key="q" d={s.created_at} exact />]);
+  rows.push(["Queued", <When key="q" d={backgroundQueuedAt(s)} exact />]);
   if (run) rows.push(["Started", <When key="s" d={run.started_at} exact />]);
   if (s.ended_at) rows.push(["Ended", <When key="e" d={s.ended_at} exact />]);
   if (runs > 1) rows.push(["Runs", num(runs)]);

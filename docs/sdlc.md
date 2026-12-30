@@ -113,9 +113,9 @@ Read more: [Concepts](concepts.md#the-cast),
 ## The phases
 
 Each phase below has the same seven parts, so that one part can be read
-across all ten. The owner's work goes first in every phase: a lead's run,
-an answer, a job planned from a task, a review and a security update are
-leased before the agents' own work.
+across all ten. In every phase a free slot takes the oldest queued job it
+can run. The owner's work (a lead's run, an answer, a job planned from a
+task, a review and a security update) also has a slot kept for it alone.
 
 Read more: [The express lane for the owner's work](landing.md#the-express-lane-for-the-owners-work),
 [Commands](commands.md), [Settings](settings.md).
@@ -230,7 +230,7 @@ Read more: [Give a task and steer it](how-to/tasks.md),
   change, where, and how the worker proves it. The brief ends with its
   proof as a list, one check per line under `Proof:`, which the reviewer
   of the pull request checks off. The lead is told to cut few, whole
-  jobs, each a slice with its tests, at the task's priority.
+  jobs, each a slice with its tests.
 - **The gate to the next phase.** A job exists and is Tier 0 or Tier 1; a
   job marked Tier 2 is refused. The rest is what the lead is told, not a
   check: to queue no job for a task whose open question the owner has
@@ -257,9 +257,9 @@ Read more: [Give a task and steer it](how-to/tasks.md),
 ### Build
 
 - **What it is for.** It makes the change: one job, one agent, one run.
-- **What starts it.** A queued job and a free slot. The runner leases the
-  owner's work first, then the project that waited longest, by priority
-  and age.
+- **What starts it.** A queued job and a free slot. The runner leases
+  the oldest job the slot can run; a slot kept for the owner takes the
+  owner's work alone.
 - **Who acts.** A worker, on the harness built into `hive`, on this
   machine or on a hand.
 - **What it leaves behind.** The run, with its transcript, its tokens and
@@ -784,7 +784,7 @@ Read more: [The loop](#the-loop), [Gates in one table](#gates-in-one-table).
 
 | What a team does | Traditional form | In Hive |
 | --- | --- | --- |
-| Backlog and prioritising | a product owner orders a backlog | A task carries a priority, and a higher one runs first. The owner's work is leased before the agents' own. Suggestion cards are ordered by their votes, product cards first ([Suggestions](self-improvement.md#suggestions)). |
+| Backlog and prioritising | a product owner orders a backlog | A task carries a priority: the lead sees the higher one first and checks it again sooner when it is stuck. Queued jobs run oldest first, whatever their priority. Suggestion cards are ordered by their votes, product cards first ([Suggestions](self-improvement.md#suggestions)). |
 | Sprint or iteration planning | the team commits to a set of items for a fixed period | Not in Hive. The lead plans a task when it arrives, and the planner looks again every pass. `jobs_per_day` caps a day of the agents' own work. |
 | Stand-ups and status reports | a daily meeting, a written report | Not in Hive as a meeting. The task's conversation, `hive status`, the reports and `hive ask` say where the work stands ([Ask](console.md#ask), [Reports](console.md#reports)). |
 | Hand-offs between roles | a meeting, a ticket, a document | A written brief for each job. A `handoff` post for work a worker began and left unfinished, which another worker takes ([The board](board.md)). |
