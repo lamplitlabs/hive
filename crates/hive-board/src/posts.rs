@@ -202,12 +202,14 @@ pub fn normalize_thread(thread: &str) -> String {
 /// other, so none of them got a question of its own. The question about a
 /// held card the lead decides is about its own card in the same way: two
 /// cards whose summaries differ by a number ("above 45", "above 55") are two
-/// questions, each on its card's thread.
+/// questions, each on its card's thread. So is the question about a finished
+/// task's leftover branch: the pick on it deletes that branch and no other.
 pub fn owner_question_dedupe_key(summary: &str) -> Option<String> {
     let summary = summary.trim();
     if summary == hive_store::EVOLUTION_STOP_SUMMARY
         || summary.starts_with(hive_store::STUCK_THREAD_SUMMARY)
         || summary.starts_with(hive_store::HELD_CARD_SUMMARY)
+        || summary.starts_with(hive_store::LEFTOVER_BRANCH_SUMMARY)
     {
         return None;
     }

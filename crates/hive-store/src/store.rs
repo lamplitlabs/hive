@@ -39,6 +39,10 @@ pub const STUCK_THREAD_SUMMARY: &str = "Stuck thread:";
 /// the project's lead decides it; a held card at a hard stop is asked of
 /// the owner under another summary.
 pub const HELD_CARD_SUMMARY: &str = "Held card:";
+/// The start of the daemon's question about one finished task's leftover
+/// branch (hive-runner delivery/stale.rs). Two branches are two questions,
+/// though their summaries differ only in ids.
+pub const LEFTOVER_BRANCH_SUMMARY: &str = "Leftover branch:";
 /// The flat-fixture gate's pause question (hive-evolve flat_gate): the
 /// owner's, like the stop.
 pub const EVOLUTION_FLAT_SUMMARY: &str =

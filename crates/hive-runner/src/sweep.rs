@@ -3623,7 +3623,9 @@ impl Sweeper {
                             || name.starts_with("daemon-signal-"))
                             && name.ends_with(".log"))
                 }
-                "patch" => name.ends_with(".patch"),
+                // A range with merges is saved as a bundle beside its patch
+                // (delivery/stale.rs); the two go together.
+                "patch" => name.ends_with(".patch") || name.ends_with(".bundle"),
                 _ => true,
             };
             if !matches {
