@@ -324,6 +324,41 @@ fn by_owner(fs: &FlagSet) -> bool {
             .is_empty()
 }
 
+/// Refuses the owner's verdict from a shell Hive started: a console
+/// session's shell carries no `HIVE_JOB`, so [`by_owner`] took its verdict
+/// for the owner's, and any run could pass `--by owner`. A reviewing job's
+/// own verdict, without the flag, is not the owner's and goes on.
+fn need_owners_shell(fs: &FlagSet, verdict: &str, number: i64) -> Result<()> {
+    if !by_owner(fs) {
+        return Ok(());
+    }
+    let Some(marker) = hive_store::run_marker() else {
+        return Ok(());
+    };
+    let fix = if marker == "HIVE_JOB" {
+        format!(
+            "give the review's own verdict without --by owner, or hand it over: hive review owner {number} --note \"<your findings>\""
+        )
+    } else if verdict == "merge" {
+        format!(
+            "ask the owner to merge #{number}: Merge in the console, on GitHub, or hive review merge {number} --by owner in their own terminal"
+        )
+    } else {
+        format!(
+            "ask the owner to run it in their own terminal: hive review {verdict} {number} --note \"...\" --by owner"
+        )
+    };
+    Err(hive_cli::errorf(
+        2,
+        &format!("The owner's {verdict} verdict on #{number} is the owner's to give"),
+        &format!(
+            "this shell was started by Hive ({marker} is set), so the verdict would be an agent's recorded as the owner's"
+        ),
+        &fix,
+    )
+    .into())
+}
+
 pub(crate) fn cmd_review(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
     if args.is_empty() {
         return Err(usage(""));
@@ -779,6 +814,7 @@ fn merge(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
         )
         .into());
     }
+    need_owners_shell(fs, "merge", number)?;
     need_undecided(
         s,
         &slug,
@@ -1210,6 +1246,7 @@ fn changes(c: &mut Context, fs: &FlagSet, number: i64) -> Result<()> {
         )
         .into());
     }
+    need_owners_shell(fs, "changes", number)?;
     let owner = by_owner(fs);
     // The owner may arrive before review maintenance sees recovery's hold.
     // Keep the normal verdict gate: only a real handoff opens it.
@@ -1334,6 +1371,14 @@ mod tests {
     use crate::test_helpers_daemon::*;
     use crate::test_helpers_provider::invoke;
     use serde_json::{Value, json};
+
+    /// The crate's test store with every run marker cleared, so these tests
+    /// are the owner's terminal from an agent's shell too: the shared one
+    /// clears `HIVE_JOB` alone.
+    fn new_store() -> TestStore {
+        hive_testutil::neutralize_runner_environment();
+        crate::test_helpers::new_store()
+    }
 
     fn fake_gh() -> (
         tempfile::TempDir,
@@ -1848,6 +1893,57 @@ mod tests {
             assert!(events(&s, "review.owner").is_empty());
         }
         assert_eq!(job_by_source(&s, "pr-fix:proj:7").len(), 2);
+    }
+
+    /// A shell Hive started never gives the owner's verdict: not a console
+    /// session's or a schedule's (no `HIVE_JOB`, so without a flag it was
+    /// taken for the owner's), and not a job's with `--by owner`. Nothing is
+    /// read, recorded or merged; the same command without a marker merges.
+    #[test]
+    fn a_shell_hive_started_never_gives_the_owners_verdict() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let (_bin, _path, log, view) = fake_gh();
+        let s = new_store();
+        let (_proj, _repo, _bare) = push_fixture(&s);
+        land_pr(&s, 7, "job", "", "JOB-a");
+        std::fs::write(
+            &view,
+            view_json(7, "hive/worker/JOB-a", &[("src/a.rs", 5, 2)], "OPEN"),
+        )
+        .unwrap();
+        let flagged: [&[&str]; 2] = [
+            &["merge", "7", "--by", "owner"],
+            &["changes", "7", "--note", "x", "--by", "owner"],
+        ];
+        let bare: [&[&str]; 2] = [&["merge", "7"], &["changes", "7", "--note", "x"]];
+        for marker in hive_store::RUN_MARKERS {
+            let _marker = hive_testutil::setenv(marker, "run-1");
+            // A job's verdict without the flag is the reviewer's own.
+            let unflagged = bare.iter().filter(|_| marker != "HIVE_JOB");
+            for args in flagged.iter().chain(unflagged) {
+                let (out, err, code) = invoke(&s, "review", "proj", args);
+                assert_eq!(code, 2, "{marker} {args:?}: {out}{err}");
+                assert!(err.contains("is the owner's to give"), "{err}");
+                assert!(err.contains(&format!("{marker} is set")), "{err}");
+            }
+        }
+        assert!(calls(&log).is_empty(), "{:?}", calls(&log));
+        for action in ["review.merged", "review.changes", "review.failed"] {
+            assert!(events(&s, action).is_empty(), "{action}");
+        }
+        assert!(job_by_source(&s, "pr-fix:proj:7").is_empty());
+
+        // The reviewing job's own changes verdict goes on.
+        {
+            let _job = hive_testutil::setenv("HIVE_JOB", "job-review-7");
+            let (out, err, code) = invoke(&s, "review", "proj", bare[1]);
+            assert_eq!(code, 0, "{out}{err}");
+        }
+        // And the owner's own terminal merges.
+        let (out, err, code) = invoke(&s, "review", "proj", flagged[0]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert_eq!(events(&s, "review.merged").len(), 1);
     }
 
     /// TASK-147: one verdict per push binds the reviewer only. After the
