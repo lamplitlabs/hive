@@ -119,7 +119,8 @@ export const VERB: Record<string, string> = {
   "land.sync-skipped": "left main behind the forge because the checkout has unsaved changes",
   // sweep.rs, delivery/stale.rs, ui_evidence.rs.
   "land.swept": "removed a finished branch that was no longer needed",
-  "land.stale": "told you a finished task's work never reached main",
+  "land.stale": "asked you whether to keep a finished task's branch that never reached main",
+  "land.stale-answered": "acted on your answer about a finished task's leftover branch",
   "land.report-asked": "asked a chat for the before-and-after report its change needs",
   // review.rs: the pull request review loop.
   "review.queued": "asked an agent to review a pull request",
@@ -652,6 +653,12 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
   if (a === "land.failed-verify" || a === "land.upstream-red") {
     const failures = names(o.failures);
     if (failures.length) return "Failing: " + firstFive(failures);
+  }
+  // The pick on a leftover branch: what became of it, with the saved files.
+  if (a === "land.stale-answered" && str(o.why)) {
+    const said: Record<string, string> = { deleted: "Deleted", gone: "Already gone", refused: "Not deleted", kept: "Kept" };
+    const outcome = said[str(o.outcome)];
+    return outcome ? outcome + ": " + str(o.why) : str(o.why);
   }
   if ((a === "land.refused" || a === "land.swept" || a === "land.fast-forward" || a === "land.sync-skipped") && str(o.why)) return str(o.why);
   if (a === "review.failed" && str(o.error)) return str(o.error);
