@@ -1719,7 +1719,7 @@ hive record accept ADR-019 --words 'Approved because ...'   # or Accept in the c
 hive record deliver ADR-019 delivered
 hive record lead-time --project my-app       # proposed-to-delivered days
 hive migrate --records --repo . --ref HEAD    # import a repository's committed Markdown records by hand
-hive seed apply                               # write the framework's bundled records a store lacks (ADR-038)
+hive seed apply                               # write the framework's bundled records a store lacks, or holds in an unedited earlier version (ADR-038)
 hive export --db ~/hive-backup.sqlite        # a copy outside every project
 hive backup --to az://myaccount/hive-backups  # a gzip copy off this machine (see Backups of the store)
 ```
