@@ -1921,8 +1921,8 @@ pub(crate) struct Outrun {
     pub was: String,
     pub head: String,
     pub why: String,
-    /// The new head is Hive's own refresh (its base merged in): nothing
-    /// new to review in the work itself.
+    /// The new head is Hive's own (its base merged in, or an empty commit
+    /// that starts the checks again): nothing new to review in the work.
     pub refresh: bool,
 }
 
@@ -1977,14 +1977,26 @@ fn ask_outrun(
         was,
         head,
         why: moved_because(&action, &detail),
-        refresh: action == "land.pr" && detail["refreshed"].as_bool() == Some(true),
+        refresh: action == "land.pr"
+            && (restarted(&detail) || detail["refreshed"].as_bool() == Some(true)),
     })
+}
+
+/// Whether the head a `land.pr` recorded is an empty commit Hive pushed to
+/// start the checks again (`delivery/restart.rs`): `restarted` names it.
+fn restarted(detail: &Value) -> bool {
+    detail["restarted"]
+        .as_str()
+        .is_some_and(|sha| !sha.is_empty() && detail["to"] == sha)
 }
 
 /// Why a pull request's head moved, read from the event that recorded the
 /// new one, in the owner's words.
 fn moved_because(action: &str, detail: &Value) -> String {
     match action {
+        "land.pr" if restarted(detail) => {
+            "Hive pushed an empty commit onto it so that its checks run again".to_string()
+        }
         "land.pr" if detail["refreshed"].as_bool() == Some(true) => {
             "Hive merged its base into it so that it can merge".to_string()
         }
@@ -2038,7 +2050,7 @@ fn tell_lapsed(
         &[&merge, &wait],
         if outrun.refresh { 0 } else { 1 },
         if outrun.refresh {
-            "the new commit only merges the base in; the work you approved is unchanged"
+            "the new commit is Hive's own and adds no work; what you approved is unchanged"
         } else {
             "the new commit changes what you approved; let it be reviewed first"
         },
@@ -7389,6 +7401,22 @@ mod tests {
                 "{told:?}"
             );
         }
+    }
+
+    /// An empty commit of Hive's own moved the head: the words say so, not
+    /// that the base was merged in, and only for that very commit - a later
+    /// `land.pr` copies the field with another `to`.
+    #[test]
+    fn a_head_hive_restarted_says_an_empty_commit_moved_it() {
+        let empty = json!({"to": "e1", "restarted": "e1", "refreshed": false});
+        assert!(moved_because("land.pr", &empty).contains("an empty commit"));
+        let later = json!({"to": "m2", "restarted": "e1", "refreshed": true});
+        assert!(moved_because("land.pr", &later).contains("merged its base"));
+        let work = json!({"to": "w3", "restarted": "e1"});
+        assert_eq!(
+            moved_because("land.pr", &work),
+            "new commits were pushed to it"
+        );
     }
 
     /// The ask stores the head the owner pressed Merge for, and that is

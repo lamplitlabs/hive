@@ -82,6 +82,9 @@ export const VERB: Record<string, string> = {
   "land.pr": "opened a pull request",
   "land.pr-checks": "saw the checks fail on a pull request",
   "land.pr-rerun": "reran checks no GitHub runner took on a pull request",
+  // restart.rs: a check GitHub never reruns, on a main that stands still.
+  "land.pr-restarted": "pushed an empty commit onto a pull request so that its checks run again",
+  "land.pr-restart-limit": "stopped restarting the checks of a pull request, its empty commits are used up",
   "land.pr-closed": "saw a pull request closed without being merged",
   "land.pr-conflict": "found a pull request conflicts with main and cannot merge",
   "land.pr-held": "held back a pull request until the work changes",
@@ -344,6 +347,7 @@ const RECOVERED: Record<string, string> = {
 // land.pr: one event for a new pull request and for each update of it.
 function landPr(d: Record<string, unknown>): string {
   if (d.opened !== false) return VERB["land.pr"];
+  if (str(d.restarted) && d.restarted === d.to) return "started the checks again on a pull request";
   if (d.refreshed === true) return "brought a pull request up to date with main";
   if (str(d.retargeted_from)) return "moved a pull request onto main";
   return "updated a pull request with new work";
@@ -628,6 +632,13 @@ export function eventDetailText(e: Pick<StoreEvent, "action" | "detail">): strin
     if (first) return "GitHub refused the rerun: " + first;
     const checks = names(o.checks);
     if (checks.length) return "Rerun: " + firstFive(checks);
+  }
+  if (a === "land.pr-restarted" || a === "land.pr-restart-limit") {
+    const checks = names(o.checks);
+    const nth = a === "land.pr-restarted" ? o.nth : o.pushed;
+    const count = typeof nth === "number" && typeof o.limit === "number" ? nth + " of " + o.limit + " empty commits" : "";
+    const said = [checks.length ? "No GitHub runner took " + firstFive(checks) : "", count].filter(Boolean).join("; ");
+    if (said) return said;
   }
   if (a === "land.pr-conflict" || a === "land.rebase") {
     const files = names(o.files);
