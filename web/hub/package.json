@@ -65,6 +65,6 @@
     "@hono/node-server": "2.1.8",
     "hono": "4.13.28",
     "zod": "4.6.6",
-    "minimatch": "11.0.10"
+    "minimatch": "11.0.28"
   }
 }
