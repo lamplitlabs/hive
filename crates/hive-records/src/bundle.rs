@@ -111,6 +111,9 @@ pub const SHIPPED_BEFORE: &[(&str, u64)] = &[
     // could not read and a join's brief left out a carried branch
     // (TASK-139).
     ("WF-hive", 0x4f6f_ca26_f0bb_ac62),
+    // b4013a06 (TASK-139): the project that ran least recently leased first,
+    // before the queue ran oldest first (pull request 634).
+    ("WF-hive", 0x7556_4032_481c_442c),
 ];
 
 /// FNV-1a over the body's bytes: stable across builds and platforms, so a
@@ -630,9 +633,9 @@ mod tests {
         );
     }
 
-    /// WF-hive as fc998ab9 shipped it: the current text without what
-    /// TASK-139 added.
-    fn wf_hive_at_fc998ab9() -> String {
+    /// WF-hive as b4013a06 shipped it: the current text with the lease order
+    /// from before pull request 634.
+    fn wf_hive_at_b4013a06() -> String {
         let b = framework_bundle().unwrap();
         let body = b
             .records
@@ -641,6 +644,18 @@ mod tests {
             .unwrap()
             .body
             .clone();
+        let old = body.replace(
+            "the oldest\neligible job goes first, across projects and job kinds, whatever its\npriority; the express slot, the reserved local slot and the per-project\nlimits still apply; leases expire and carry a generation number), **clones**\nthe project's default branch into",
+            "the project\nthat ran least recently goes first, one that never ran first of all, and\npriority decides only within a project, so a brain with many voted-up cards\nnever starves the other projects on the machine; leases expire and carry a\ngeneration number), **clones** the project's default branch into",
+        );
+        assert_ne!(old, body, "the oldest-first text is in the bundle");
+        old
+    }
+
+    /// WF-hive as fc998ab9 shipped it: the b4013a06 text without what
+    /// TASK-139 added.
+    fn wf_hive_at_fc998ab9() -> String {
+        let body = wf_hive_at_b4013a06();
         let old = body
             .replace(
                 ", and while the\nstore cannot say which are open (`branch_kept` names why; a later pass\ndeletes it)",
@@ -662,6 +677,9 @@ mod tests {
         let _serial = crate::test_helpers::serial();
         let old = wf_hive_at_fc998ab9();
         assert_eq!(body_hash(&old), 0x4f6f_ca26_f0bb_ac62, "the fc998ab9 text");
+        let last = body_hash(&wf_hive_at_b4013a06());
+        assert_eq!(last, 0x7556_4032_481c_442c, "the b4013a06 text");
+        assert!(SHIPPED_BEFORE.contains(&("WF-hive", last)));
         let b = framework_bundle().unwrap();
         let shipped = b
             .records
