@@ -141,6 +141,23 @@ before it runs, not after (TASK-140):
   watch also stops a run whose task is cancelled before its harness session
   exists. The run ends `cancelled by the owner`.
 
+A step that finished anyway and whose branch is not on the default branch
+when its task is `done` stays in the checkout, and you are asked once for
+that branch at that commit whether to keep or delete it (`land.stale`,
+TASK-479). *Keep the branch* is recommended and changes nothing. The daemon
+acts on the pick itself (`land.stale-answered`); no job is queued, because a
+worker has only a clone and cannot reach the checkout. It deletes the branch
+only when you picked it yourself, the branch still stands at the commit you
+were asked about, no open pull request, job or reopened task needs it, and no
+worktree has it checked out or is rebasing it. The commits are saved first under
+`~/.hive/patches/<slug>/`, as a patch, with a git bundle beside it when they
+hold a merge (a patch leaves merges out); both are kept for
+`daemon.sweep_keep_days`. When any of this fails the branch stays, and the task's
+conversation says why, once. A commit added to the branch later is a new
+question. The copy of the branch on a remote is never touched. To get a
+deleted branch back, run `git fetch <file>.bundle <branch>:<branch>`, or
+`git am <file>.patch` on a new branch.
+
 The measured share: of the 260 landings on one machine in the seven days
 before this flow, 22 (8%) were task work and 238 were everything else -
 suggestion jobs 120, security updates 39, lead idle work 21, role leads 17,
@@ -645,7 +662,7 @@ pass too.
 
 ## Events
 
-Every event's subject is the project slug; `hive watch --project X --action
+An event's subject is the project slug unless its row says otherwise; `hive watch --project X --action
 'land.*'` streams them (`--since 0 --detail` replays them), and the hub lists
 them at `GET /api/v1/events?project=X&action=land.*`.
 
@@ -668,6 +685,8 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.fast-forward` | the local default branch moved to the upstream, or could not | `project`, `branch`, `upstream`, `behind`, `ok`; `from`, `to`, `how` (`checkout`, `ref`) when it moved; `why` when it could not; a diverged branch is recorded once for each pair of tips, with `why`, `from`, `to` and `ahead` |
 | `land.realigned` | the local default branch held no work of its own and was moved to an upstream whose history was rewritten | `project`, `branch`, `upstream`, `from`, `to` (the full commit ids), `backup` (the ref that keeps the old tip), `ahead`, `behind` |
 | `land.settled` | a finished job's branch was let go without a pull request: the owner dropped it on the question about an old copy on the upstream, or it was a security update whose alerts a pull request merged since closed (TASK-266) | `project`, `job`, `branch`, `outcome` (`dropped`, `overtaken`); a drop adds `post` (the question) and `remote_copy` (the copy's commit), an overtaken job `why` |
+| `land.stale` | a done task's step branch is not on the default branch and no pull request carries it; you were asked once for that job and commit | `project`, `task`, `job`, `branch`, `sha`, `question` (the post; `post` is the same); an event without `question` is from before TASK-479, when a finding only told you, and such a branch is asked about once more |
+| `land.stale-answered` | the daemon acted on the pick on that question; the subject is the question's post id, not the project | `project`, `job`, `branch`, `sha`, `decided_by`, `outcome` (`kept`, `deleted`, `refused`: picked for deletion but left in place, `gone`: somebody deleted it first), `why`, `patch` and `bundle` (the files the commits were saved in, when it was deleted) |
 | `land.sync-skipped` | the local default branch was left behind the upstream because the checkout is dirty and `landing.auto_stash` is off | `project`, `branch`, `upstream`, `behind`, `why`; at most once an hour per project |
 
 The reviewer's events (`review.queued`, `review.merged`, `review.changes`,

@@ -126,6 +126,8 @@ pub(crate) fn tend_project(s: &hive_store::Store, p: &Row, now: &str) -> Vec<Str
     }
     lines.extend(poll_open(s, p, now));
     lines.extend(backfill_merge_evidence(s, p, now));
+    // The picks first: a branch the owner let go is not read again.
+    lines.extend(stale::answer(s, p, now));
     lines.extend(stale::sweep(s, p, now));
     lines.extend(deliver(s, p, now));
     lines.extend(answer_missing_branches(s, p, now));
@@ -9377,6 +9379,399 @@ mod tests {
             "main"
         ));
         assert!(!stale::forge_says_landed(note, ""));
+    }
+
+    /// A done task whose one step left `branch` behind, never delivered.
+    /// Returns (task, job, tip).
+    fn leftover_step(
+        s: &hive_store::Store,
+        proj: &Row,
+        repo: &str,
+        branch: &str,
+    ) -> (String, String, String) {
+        let task = task_with_branches(s, proj, repo, "Try it", &[branch]);
+        exec1(s, "UPDATE tasks SET status = 'done' WHERE id = ?", &[&task]);
+        let tip = ref_of(repo, &format!("refs/heads/{branch}"));
+        (task, job_row_by_branch(s, branch), tip)
+    }
+
+    fn stale_questions(s: &hive_store::Store) -> Vec<Row> {
+        must_rows(
+            s,
+            "SELECT * FROM posts WHERE kind = 'question' AND json_extract(extra, '$.coalesce_kind') = 'stale-branch' ORDER BY date, id",
+            &[],
+        )
+    }
+
+    fn has_branch(repo: &str, branch: &str) -> bool {
+        !rev(repo, &format!("refs/heads/{branch}")).is_empty()
+    }
+
+    /// Asks about the leftover branch and has the owner pick "Delete the
+    /// branch"; returns the question's id.
+    fn picked_delete(s: &hive_store::Store, proj: &Row) -> String {
+        tend_proj(s, proj, TEST_NOW);
+        let questions = stale_questions(s);
+        assert_eq!(questions.len(), 1);
+        let post = questions[0].str("id");
+        let d =
+            hive_board::decide_option(s, &post, stale::STALE_DELETE, "", hive_store::HUMAN_AGENT)
+                .unwrap();
+        assert!(d.job.is_none(), "the daemon acts on the pick itself");
+        post
+    }
+
+    /// The branch stayed, the pick is settled as refused for `why`, the task
+    /// was told once, and later passes neither ask nor tell again.
+    fn assert_kept(s: &hive_store::Store, proj: &Row, repo: &str, task: &str, why: &str) {
+        let lines = tend_proj(s, proj, TEST_NOW);
+        assert!(has_branch(repo, "hive/worker/a"), "{lines:?}");
+        let answered = last_detail(s, stale::STALE_ANSWERED);
+        assert_eq!(answered["outcome"], "refused", "{answered}");
+        assert!(
+            answered["why"].as_str().unwrap().contains(why),
+            "{answered}"
+        );
+        assert!(answered.get("patch").is_none(), "{answered}");
+        assert_eq!(task_messages(s, task, "was not deleted"), 1);
+        assert_eq!(task_messages(s, task, why), 1);
+        tend_proj(s, proj, TEST_NOW);
+        assert!(has_branch(repo, "hive/worker/a"));
+        assert_eq!(events(s, stale::STALE_ANSWERED), 1, "acted on once");
+        assert_eq!(task_messages(s, task, "was not deleted"), 1, "told once");
+    }
+
+    #[test]
+    fn a_leftover_branch_the_owner_deletes_is_saved_and_gone() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, bare) = push_fixture(&s);
+        let (task, id, tip) = leftover_step(&s, &proj, &repo, "hive/worker/a");
+        run(&repo, &["git", "push", "-q", "origin", "hive/worker/a"]);
+
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        let questions = stale_questions(&s);
+        assert_eq!(questions.len(), 1, "{lines:?}");
+        let q = &questions[0];
+        let post = q.str("id");
+        assert!(hive_store::post_for_owner(&q.str("extra")).unwrap());
+        let extra: Value = serde_json::from_str(&q.str("extra")).unwrap();
+        assert_eq!(extra["job"], id);
+        assert_eq!(extra["branch"], "hive/worker/a");
+        assert_eq!(extra["sha"], tip);
+        let body = q.str("body");
+        assert!(
+            body.contains(crate::recipe::short(&tip, 12).as_str()),
+            "{body}"
+        );
+        assert!(body.lines().any(|l| l == "Hard stop: deletion"), "{body}");
+        let options = hive_board::ask_options(&body);
+        assert!(options.ready(), "{body}");
+        let labels: Vec<_> = options.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, [stale::STALE_KEEP, stale::STALE_DELETE]);
+        assert!(options.options[0].recommended, "keeping is recommended");
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM posts WHERE kind = 'finding' AND area = 'delivery'",
+                &[]
+            ),
+            0,
+            "no finding for the lead to make a question of"
+        );
+
+        let jobs = count(&s, "SELECT COUNT(*) AS n FROM jobs", &[]);
+        assert_eq!(picked_delete(&s, &proj), post, "asked once");
+        let lines = tend_proj(&s, &proj, TEST_NOW);
+        assert!(!has_branch(&repo, "hive/worker/a"), "{lines:?}");
+        assert_eq!(job_row(&s, &id).str("branch"), "");
+        assert_eq!(
+            count(&s, "SELECT COUNT(*) AS n FROM jobs", &[]),
+            jobs,
+            "no job was queued for the pick"
+        );
+        let answered = last_detail(&s, stale::STALE_ANSWERED);
+        assert_eq!(answered["outcome"], "deleted", "{answered}");
+        let patch = answered["patch"].as_str().unwrap();
+        assert!(
+            std::path::Path::new(patch)
+                .starts_with(std::path::Path::new(&s.home).join("patches").join("proj")),
+            "{patch}"
+        );
+        let saved = std::fs::read_to_string(patch).unwrap();
+        assert!(saved.contains(&format!("From {tip}")), "{saved}");
+        assert!(saved.contains("hive_worker_a.txt"), "{saved}");
+        assert!(answered.get("bundle").is_none(), "no merge, no bundle");
+        assert_eq!(
+            task_messages(&s, &task, patch),
+            1,
+            "the owner is told where"
+        );
+        assert_eq!(
+            bare_ref(&bare, "refs/heads/hive/worker/a"),
+            tip,
+            "the remote's copy is not touched"
+        );
+
+        // Nothing more is said, and the missing-branch path does not fire.
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(events(&s, stale::STALE_ANSWERED), 1);
+        assert_eq!(stale_questions(&s).len(), 1);
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) AS n FROM posts WHERE json_extract(extra, '$.coalesce_kind') = 'missing-branch'",
+                &[]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn a_leftover_branch_that_moved_after_the_question_stays() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let (task, id, _) = leftover_step(&s, &proj, &repo, "hive/worker/a");
+        picked_delete(&s, &proj);
+        let moved = commit_on(&repo, "hive/worker/a", "more.txt");
+        assert_kept(&s, &proj, &repo, &task, "it moved from");
+        assert_eq!(ref_of(&repo, "refs/heads/hive/worker/a"), moved);
+        assert_eq!(job_row(&s, &id).str("branch"), "hive/worker/a");
+        // The new commit is another question, asked once.
+        assert_eq!(stale_questions(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_leftover_branch_the_owner_keeps_is_not_asked_about_again() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let (task, id, tip) = leftover_step(&s, &proj, &repo, "hive/worker/a");
+        tend_proj(&s, &proj, TEST_NOW);
+        let post = stale_questions(&s)[0].str("id");
+        let d =
+            hive_board::decide_option(&s, &post, stale::STALE_KEEP, "", hive_store::HUMAN_AGENT)
+                .unwrap();
+        assert!(d.job.is_none());
+        for _ in 0..3 {
+            tend_proj(&s, &proj, TEST_NOW);
+        }
+        assert_eq!(ref_of(&repo, "refs/heads/hive/worker/a"), tip);
+        assert_eq!(job_row(&s, &id).str("branch"), "hive/worker/a");
+        assert_eq!(events(&s, stale::STALE_ANSWERED), 1);
+        assert_eq!(last_detail(&s, stale::STALE_ANSWERED)["outcome"], "kept");
+        assert_eq!(stale_questions(&s).len(), 1, "asked once");
+        assert_eq!(task_messages(&s, &task, "Branch hive/worker/a"), 0);
+    }
+
+    #[test]
+    fn a_leftover_branch_stays_without_a_pick_of_the_owners_own() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let (task, _, tip) = leftover_step(&s, &proj, &repo, "hive/worker/a");
+        for _ in 0..3 {
+            tend_proj(&s, &proj, TEST_NOW);
+        }
+        assert_eq!(ref_of(&repo, "refs/heads/hive/worker/a"), tip, "no pick");
+        assert_eq!(events(&s, stale::STALE_ANSWERED), 0);
+        assert_eq!(stale_questions(&s).len(), 1);
+
+        // The board refuses a lead's pick on a hard stop; one that is in the
+        // store all the same deletes nothing.
+        let post = stale_questions(&s)[0].str("id");
+        exec1(
+            &s,
+            "INSERT INTO decisions (post_id, project, answer, decided_at, decided_by) VALUES (?, 'proj', ?, ?, 'proj-lead')",
+            &[&post, &stale::STALE_DELETE, &TEST_NOW],
+        );
+        assert_kept(
+            &s,
+            &proj,
+            &repo,
+            &task,
+            "only you can have a branch deleted",
+        );
+        assert_eq!(ref_of(&repo, "refs/heads/hive/worker/a"), tip);
+    }
+
+    #[test]
+    fn a_leftover_branch_only_told_of_before_is_asked_about_once() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let (task, id, tip) = leftover_step(&s, &proj, &repo, "hive/worker/a");
+        // What the daemon wrote before TASK-479: a finding, and its event.
+        event(
+            &s,
+            TEST_NOW,
+            stale::STALE_ACTION,
+            "proj",
+            json!({"project": "proj", "task": task, "job": id, "branch": "hive/worker/a", "sha": tip, "post": "MSG-old"}),
+        );
+        for _ in 0..3 {
+            tend_proj(&s, &proj, TEST_NOW);
+        }
+        assert_eq!(stale_questions(&s).len(), 1);
+        assert_eq!(events(&s, stale::STALE_ACTION), 2);
+        assert_eq!(ref_of(&repo, "refs/heads/hive/worker/a"), tip);
+    }
+
+    #[test]
+    fn two_leftover_branches_are_two_questions() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        leftover_step(&s, &proj, &repo, "hive/worker/1");
+        leftover_step(&s, &proj, &repo, "hive/worker/2");
+        tend_proj(&s, &proj, TEST_NOW);
+        let questions = stale_questions(&s);
+        assert_eq!(questions.len(), 2);
+        hive_board::decide_option(
+            &s,
+            &questions[0].str("id"),
+            stale::STALE_DELETE,
+            "",
+            hive_store::HUMAN_AGENT,
+        )
+        .unwrap();
+        tend_proj(&s, &proj, TEST_NOW);
+        let left: Vec<bool> = ["hive/worker/1", "hive/worker/2"]
+            .iter()
+            .map(|b| has_branch(&repo, b))
+            .collect();
+        assert_eq!(left.iter().filter(|l| **l).count(), 1, "{left:?}");
+    }
+
+    #[test]
+    fn a_leftover_branch_with_a_merge_is_saved_as_a_bundle_too() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let task = task_with_branches(&s, &proj, &repo, "Try it", &["hive/worker/a"]);
+        run(&repo, &["git", "branch", "side", "hive/worker/a"]);
+        commit_on(&repo, "side", "side.txt");
+        commit_on(&repo, "hive/worker/a", "more.txt");
+        run(&repo, &["git", "checkout", "-q", "hive/worker/a"]);
+        run(
+            &repo,
+            &["git", "merge", "-q", "--no-ff", "-m", "both", "side"],
+        );
+        run(&repo, &["git", "checkout", "-q", "main"]);
+        run(&repo, &["git", "branch", "-D", "side"]);
+        let tip = ref_of(&repo, "refs/heads/hive/worker/a");
+        exec1(
+            &s,
+            "UPDATE tasks SET status = 'done' WHERE id = ?",
+            &[&task],
+        );
+
+        picked_delete(&s, &proj);
+        tend_proj(&s, &proj, TEST_NOW);
+        assert!(!has_branch(&repo, "hive/worker/a"));
+        let answered = last_detail(&s, stale::STALE_ANSWERED);
+        assert!(std::path::Path::new(answered["patch"].as_str().unwrap()).is_file());
+        // The bundle gives the branch back, merge and all.
+        let bundle = answered["bundle"].as_str().unwrap();
+        run(&repo, &["git", "fetch", "-q", bundle, "hive/worker/a:back"]);
+        assert_eq!(ref_of(&repo, "refs/heads/back"), tip);
+    }
+
+    #[test]
+    fn a_leftover_branch_something_holds_stays() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        for case in ["worktree", "job", "pull request", "reopened"] {
+            let s = new_store();
+            let (proj, repo, _bare) = push_fixture(&s);
+            let (task, id, tip) = leftover_step(&s, &proj, &repo, "hive/worker/a");
+            picked_delete(&s, &proj);
+            let wt = tempfile::tempdir().unwrap();
+            let why = match case {
+                "worktree" => {
+                    let at = wt.path().join("wt").display().to_string();
+                    run(
+                        &repo,
+                        &["git", "worktree", "add", "-q", &at, "hive/worker/a"],
+                    );
+                    "it is checked out in"
+                }
+                "job" => {
+                    let other = push_branch(&s, &proj, &repo, "hive/worker/b").str("id");
+                    exec1(
+                        &s,
+                        "UPDATE jobs SET branch = 'hive/worker/a', status = 'waiting' WHERE id = ?",
+                        &[&other],
+                    );
+                    "(waiting) needs it"
+                }
+                "pull request" => {
+                    event(
+                        &s,
+                        TEST_NOW,
+                        "land.pr",
+                        "proj",
+                        json!({"project": "proj", "kind": "job", "number": 41, "head": "hive/worker/a", "base": "main",
+                            "job": id, "jobs": [id], "branches": ["hive/worker/a"], "to": tip, "url": "https://example.test/pull/41", "opened": true}),
+                    );
+                    "pull request #41 is open on it"
+                }
+                _ => {
+                    exec1(
+                        &s,
+                        "UPDATE tasks SET status = 'in_progress' WHERE id = ?",
+                        &[&task],
+                    );
+                    "is open again"
+                }
+            };
+            // The pass alone: the delivery around it reads the forge.
+            let lines = stale::answer(&s, &proj, TEST_NOW);
+            assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+            assert_eq!(ref_of(&repo, "refs/heads/hive/worker/a"), tip, "{case}");
+            let answered = last_detail(&s, stale::STALE_ANSWERED);
+            assert_eq!(answered["outcome"], "refused", "{case}: {answered}");
+            assert!(
+                answered["why"].as_str().unwrap().contains(why),
+                "{case}: {answered}"
+            );
+            assert_eq!(task_messages(&s, &task, "was not deleted"), 1, "{case}");
+            assert!(
+                stale::answer(&s, &proj, TEST_NOW).is_empty(),
+                "{case}: once"
+            );
+        }
+    }
+
+    #[test]
+    fn a_leftover_branch_somebody_deleted_first_reads_as_gone() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let _gh = fake_gh();
+        let s = new_store();
+        let (proj, repo, _bare) = push_fixture(&s);
+        let (_, id, _) = leftover_step(&s, &proj, &repo, "hive/worker/a");
+        picked_delete(&s, &proj);
+        run(&repo, &["git", "branch", "-D", "hive/worker/a"]);
+        tend_proj(&s, &proj, TEST_NOW);
+        assert_eq!(last_detail(&s, stale::STALE_ANSWERED)["outcome"], "gone");
+        assert_eq!(job_row(&s, &id).str("branch"), "");
     }
 
     #[test]
