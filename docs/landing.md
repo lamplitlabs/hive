@@ -1633,6 +1633,13 @@ stays, the re-probe wait doubles as after a failed probe, and the mark expires
 a day after the setup failed, so the setup gets one real try a day. A pin the
 recipe no longer lists is cleared whether or not it is installed.
 
+A `mise install` that fails because the network did (a name that does not
+resolve, a refused, reset or timed-out connection) says nothing about the
+machine. The job goes back to the queue with its attempt intact, the project
+waits five minutes on that executor (`could not reach the network to install
+node@22`), and then the install is tried again; no probe is needed and nobody
+is asked to install anything.
+
 Remote hands take a recipe's `tools:` and `env:` the way the hub does - the
 worker runs under `mise exec PIN… --` with the recipe's env set, after the
 `setup:` lines ran there - once their probe answers `recipe=1` (hands shipped

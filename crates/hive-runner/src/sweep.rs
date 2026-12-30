@@ -90,6 +90,9 @@ pub(crate) const PRESSURE_CHAT_TMP_KEEP: Duration = Duration::from_secs(3600);
 /// whose branch is on the default branch: `attach_workspace` checks it out
 /// again from the kept branch when a message reopens the session.
 pub(crate) const PRESSURE_CHAT_KEEP: Duration = Duration::from_secs(4 * 3600);
+/// What a held checkout of a closed session gives back under the disk floor:
+/// folders an install or a build makes again.
+const CHAT_INSTALL_DIRS: &[&str] = &["node_modules", ".next"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Swept {
@@ -2677,6 +2680,71 @@ impl Sweeper {
                 crate::util::git_timeout(&root, Duration::from_secs(30), &["worktree", "prune"]);
         }
     }
+    /// Under the disk floor, a closed session's checkout that stays for its
+    /// uncommitted changes or unlanded commits gives back the folders an
+    /// install or a build makes again (`CHAT_INSTALL_DIRS`). Only folders git
+    /// ignores are taken, so nothing the session wrote and git would show
+    /// goes, and none while a process works in the checkout.
+    fn sweep_chat_installs(&mut self, cwd: &str, slug: &str, id: &str, ago: Duration) {
+        if !self.o.pressure || ago < PRESSURE_CHAT_KEEP {
+            return;
+        }
+        let ignored = crate::util::git_timeout(
+            cwd,
+            Duration::from_secs(120),
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+        );
+        if !ignored.ok() {
+            return;
+        }
+        // A folder comes back with a trailing slash; a link to one does not.
+        let dirs: Vec<PathBuf> = ignored
+            .stdout
+            .split('\0')
+            .filter_map(|l| l.strip_suffix('/'))
+            .map(|l| Path::new(cwd).join(l))
+            .filter(|d| {
+                d.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| CHAT_INSTALL_DIRS.contains(&n))
+            })
+            .collect();
+        if dirs.is_empty() {
+            return;
+        }
+        let why = format!(
+            "conversation {id} closed {} ago and the disk is under the floor; an install or a build makes it again",
+            round_duration(ago)
+        );
+        if let Some(p) = crate::proc::processes_under(Path::new(cwd)).first() {
+            let used = format!(
+                "{why}, but {} (pid {}) works in the checkout",
+                p.name, p.pid
+            );
+            for d in dirs {
+                self.held(
+                    "cache".into(),
+                    d.display().to_string(),
+                    slug.into(),
+                    used.clone(),
+                );
+            }
+            return;
+        }
+        for d in dirs {
+            let path = d.display().to_string();
+            let bytes = disk_usage(path.clone());
+            self.remove_measured("cache".into(), path, slug.into(), why.clone(), bytes);
+        }
+    }
+
     /// The worktrees of hub conversations (`work/chat/<id>/<slug>`) closed or
     /// archived for over `daemon.chat_worktree_keep_days` (zero keeps them
     /// all; under the disk floor a clean one whose branch is on the default
@@ -2797,6 +2865,9 @@ impl Sweeper {
                         first_line(&status.stderr)
                     )
                 };
+                if status.ok() {
+                    self.sweep_chat_installs(&cwd, &slug, &id, ago);
+                }
                 self.held("worktree".into(), cwd, slug, why);
                 continue;
             }
@@ -2818,6 +2889,7 @@ impl Sweeper {
             // branch: it keeps its worktree until the work lands. An archived
             // one is off every list and takes no messages; its branch stays.
             if must_land && !self.chat_landed(&root, &branch, &def) {
+                self.sweep_chat_installs(&cwd, &slug, &id, ago);
                 self.held(
                     "worktree".into(),
                     cwd,
@@ -7762,6 +7834,86 @@ mod tests {
             .unwrap();
         assert!(back.created);
         assert_eq!(back.cwd, landed);
+    }
+
+    /// Under the disk floor a held checkout of a closed session keeps its work
+    /// and gives back only the ignored install and build folders.
+    #[test]
+    fn sweep_under_pressure_takes_the_installs_of_held_chat_worktrees() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let (proj, _) = new_bare_repo(&s);
+        let root = proj.str("path");
+        let five = crate::util::plus_hours(TEST_NOW, -5.0);
+        let one = crate::util::plus_hours(TEST_NOW, -1.0);
+        let make = |id: &str, status: &str, at: &str| -> String {
+            let wt = chat_session(&s, &root, id, status, at, None);
+            // Ignored by the worktree's own rules, `vendor/node_modules` not.
+            mkdir_file(
+                Path::new(&wt).join(".gitignore"),
+                "/web/node_modules/\n/web/.next/\n/web/notes/\n",
+            );
+            for f in [
+                "web/node_modules/a/index.js",
+                "web/.next/build.txt",
+                "web/notes/mine.txt",
+                "vendor/node_modules/b/index.js",
+            ] {
+                mkdir_file(Path::new(&wt).join(f), "x");
+            }
+            wt
+        };
+        let dirty = make("chat-dirty", "closed", &five);
+        let ahead = make("chat-ahead", "closed", &five);
+        run(&ahead, &["git", "add", "-A"]);
+        run(&ahead, &["git", "commit", "-q", "-m", "work not landed"]);
+        let fresh = make("chat-fresh", "closed", &one);
+        let open = make("chat-open", "idle", &five);
+        let all = [&dirty, &ahead, &fresh, &open];
+        let sweep_with = |pressure: bool, dry_run: bool| {
+            sweep(
+                &s,
+                project_rows(&s),
+                TEST_NOW.into(),
+                SweepOpts {
+                    pressure,
+                    dry_run,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let installs = |wt: &str| Path::new(wt).join("web/node_modules").exists();
+
+        sweep_with(false, false);
+        assert!(all.iter().all(|wt| installs(wt)), "taken over the floor");
+        let dry = sweep_with(true, true);
+        assert_eq!(
+            swept_paths(&dry.removed, "cache").len(),
+            4,
+            "{:?}",
+            dry.removed
+        );
+        assert!(all.iter().all(|wt| installs(wt)), "taken on a dry run");
+
+        let before = run(&dirty, &["git", "status", "--porcelain"]);
+        let rep = sweep_with(true, false);
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        for wt in [&dirty, &ahead] {
+            assert!(!installs(wt), "{wt} kept its installs");
+            assert!(!Path::new(wt).join("web/.next").exists());
+            assert!(Path::new(wt).join("web/notes/mine.txt").is_file());
+            assert!(
+                Path::new(wt)
+                    .join("vendor/node_modules/b/index.js")
+                    .is_file()
+            );
+            assert!(!held_why(&rep.held, wt).is_empty(), "{wt} is not held");
+        }
+        assert_eq!(run(&dirty, &["git", "status", "--porcelain"]), before);
+        for wt in [&fresh, &open] {
+            assert!(installs(wt), "{wt} lost its installs");
+        }
     }
 
     #[test]

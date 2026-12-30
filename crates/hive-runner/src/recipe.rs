@@ -28,6 +28,42 @@ pub(crate) const MISE_VERSION: &str = "v2026.9.1";
 /// a hung `pnpm install` once held a slot for the two hours a job may run.
 pub(crate) const SETUP_MINUTES: i32 = 10;
 pub(crate) const UNFIT_HOURS: i32 = 24;
+/// The mark of a tool install that could not reach the network:
+/// `network:<pin>`. It says nothing about the machine, so it is a short pause
+/// of the project there, not a day: no probe has to clear it.
+pub(crate) const NETWORK_UNFIT_PREFIX: &str = "network:";
+pub(crate) const NETWORK_UNFIT_MINUTES: i64 = 5;
+
+/// How long an unfit mark holds its project off the machine.
+fn unfit_lasts(tool: &str) -> chrono::Duration {
+    if tool.starts_with(NETWORK_UNFIT_PREFIX) {
+        chrono::Duration::minutes(NETWORK_UNFIT_MINUTES)
+    } else {
+        chrono::Duration::hours(UNFIT_HOURS as i64)
+    }
+}
+
+/// Whether a tool install failed because the network did: a name that did not
+/// resolve, a connection that did not hold. A refused certificate or a missing
+/// version is not one of these; no retry in minutes gets past it.
+pub(crate) fn network_failure(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "dns error",
+        "failed to lookup address",
+        "could not resolve host",
+        "temporary failure in name resolution",
+        "no such host",
+        "network is unreachable",
+        "network is down",
+        "no route to host",
+        "connection refused",
+        "connection reset",
+        "timed out",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+}
 
 /// A run that stopped because the recipe does not parse. The job keeps its
 /// attempt (run.rs requeues it) and dispatch holds the project until the
@@ -1113,6 +1149,9 @@ pub(crate) fn unfit_phrase(tool: &str) -> String {
     if let Some(mb) = tool.strip_prefix(crate::diskroom::DISK_UNFIT_PREFIX) {
         return format!("needs {mb} MB of disk");
     }
+    if let Some(pin) = tool.strip_prefix(NETWORK_UNFIT_PREFIX) {
+        return format!("could not reach the network to install {pin}");
+    }
     match tool {
         RECIPE_UNFIT_SERVICES => "needs services".to_string(),
         RECIPE_UNFIT_HANDS => RECIPE_UNFIT_HANDS.to_string(),
@@ -1170,6 +1209,11 @@ static TOOL_HINTS: LazyLock<BTreeMap<&'static str, &'static str>> = LazyLock::ne
     ])
 });
 pub(crate) fn tool_hint(tool: &str) -> String {
+    if tool.starts_with(NETWORK_UNFIT_PREFIX) {
+        return format!(
+            "nothing to do unless it lasts: the install is tried again {NETWORK_UNFIT_MINUTES} minutes after it failed"
+        );
+    }
     if let Some(x) = tool.strip_prefix("environment:") {
         return format!(
             "fix the environment issue (environment:{x}) and unblock the job, or wait 1h for the block to age out"
@@ -1441,7 +1485,7 @@ pub(crate) fn unfit_projects(
             let fresh = chrono::NaiveDateTime::parse_from_str(&at, crate::util::ISO_LAYOUT)
                 .map(|n| {
                     crate::util::must_iso(now).signed_duration_since(n.and_utc())
-                        < chrono::Duration::hours(UNFIT_HOURS as i64)
+                        < unfit_lasts(mark.get("tool").map_or("", String::as_str))
                 })
                 .unwrap_or(false);
             if fresh {
@@ -1962,6 +2006,28 @@ mod tests {
         }
         assert!(unfit_phrase(RECIPE_UNFIT_SECRETS).contains("vault secrets"));
         assert!(tool_hint(RECIPE_UNFIT_SECRETS).contains("device key"));
+    }
+
+    #[test]
+    fn a_network_mark_ends_in_minutes_and_a_tool_mark_in_a_day() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        let conn = s.conn().unwrap();
+        let t0 = crate::test_helpers::TEST_NOW;
+        mark_unfit(&conn, t0, "local", "net", "network:node@22.18.0");
+        mark_unfit(&conn, t0, "local", "tool", "tool:node@22.18.0");
+        let held = |hours: f64| {
+            unfit_projects(&conn, "local", &crate::util::plus_hours(t0, hours))
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(held(4.0 / 60.0), ["net", "tool"]);
+        assert_eq!(held(6.0 / 60.0), ["tool"]);
+        assert_eq!(held(23.0), ["tool"]);
+        assert!(!network_failure(
+            "mise ERROR no version found for node@99: HTTP status client error (404 Not Found)"
+        ));
+        assert!(!network_failure("invalid peer certificate: UnknownIssuer"));
     }
 
     #[test]

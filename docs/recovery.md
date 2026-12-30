@@ -309,6 +309,11 @@ dependencies).
 Held, with the reason under `hive sweep --held`: a dirty checkout, a closed
 one whose branch has commits not on the default branch (it is still waiting to
 land), and one an open conversation - a sub-conversation - still works in.
+Under the disk floor a checkout held for its changes or its unlanded commits
+still gives back its `node_modules` and `.next` folders four hours after the
+conversation closed: only those git ignores, and none while a process works in
+the checkout. Its files, changes and commits stay; a reopened session installs
+again.
 A session's temp folder (`~/.hive/work/chat/<id>/tmp`, its commands'
 `TMPDIR`) goes a day after the session closed or was archived (an hour under
 the disk floor), after whatever still works in it has ended; `swept temp ...`
@@ -692,6 +697,11 @@ its own trash. It writes one finding on the brain project (area `fleet`,
 thread `doctor`) with what each check read and what it means, and one
 `doctor.checked` event with the readings. `hive status` shows a `doctor`
 line until the queue moves.
+
+The disk is named not only under the floor: when most of the queued jobs belong
+to projects whose run takes more than the space above the floor
+([Disk headroom per run](landing.md#disk-headroom-per-run)), the check says how
+many jobs wait and how much each project needs.
 
 **Its session.** Still standing `doctor.session_after_minutes` (15) later,
 the daemon publishes one `chat.start` and the console opens a session on
