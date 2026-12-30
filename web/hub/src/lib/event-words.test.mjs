@@ -36,6 +36,7 @@ const ADDED = [
   "land.release-age",
   "land.report-asked",
   "land.stale",
+  "land.stale-answered",
   "land.stale-lock",
   "land.swept",
   "land.sync-skipped",
@@ -83,6 +84,11 @@ test("a refused or failed landing says why in its detail line", () => {
   assert.equal(eventDetailText({ action: "land.upstream-red", detail: { failures: ["c"] } }), "Failing: c");
   assert.equal(eventDetailText({ action: "land.refused", detail: { why: "touches a hard-stop path" } }), "touches a hard-stop path");
   assert.equal(eventDetailText({ action: "land.swept", detail: { why: "every commit is on main" } }), "every commit is on main");
+  assert.equal(
+    eventDetailText({ action: "land.stale-answered", detail: { outcome: "deleted", why: "its commits are saved in /h/patches/p/b.patch" } }),
+    "Deleted: its commits are saved in /h/patches/p/b.patch",
+  );
+  assert.equal(eventDetailText({ action: "land.stale-answered", detail: { outcome: "refused", why: "it moved" } }), "Not deleted: it moved");
 });
 
 test("a pull request event names the pull request and its branch", () => {

@@ -686,7 +686,7 @@ fn held_by_a_worktree(root: &str, def: &str) -> Option<String> {
 /// merge and a cherry-pick leave their mark in the worktree that has the
 /// branch checked out (`on_it`). Err names a note that is there and cannot
 /// be read: it may name the branch.
-fn under_way(
+pub(crate) fn under_way(
     dir: &std::path::Path,
     def: &str,
     on_it: bool,

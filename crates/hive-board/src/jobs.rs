@@ -1863,9 +1863,10 @@ fn decision_job_conn(
 
 /// The `coalesce_kind`s of the daemon's owner questions whose pick the
 /// daemon reads and acts on itself (the old remote copy of a rebuilt
-/// branch: deliver it renamed, drop it, or leave it; a missing branch).
+/// branch: deliver it renamed, drop it, or leave it; a missing branch; a
+/// finished task's leftover branch, which no worker's clone can delete).
 /// A worker job to "act on the pick" would find nothing left to do.
-const DAEMON_ACTED_KINDS: &[&str] = &["old-remote-copy", "missing-branch"];
+const DAEMON_ACTED_KINDS: &[&str] = &["old-remote-copy", "missing-branch", "stale-branch"];
 
 /// Whether `p` is a question the daemon acts on itself once picked, read
 /// from the `coalesce_kind` in its extra, never from its words.
@@ -3181,7 +3182,11 @@ mod tests {
             )
             .unwrap()
         };
-        for (kind, thread) in [("old-remote-copy", "copy"), ("missing-branch", "gone")] {
+        for (kind, thread) in [
+            ("old-remote-copy", "copy"),
+            ("missing-branch", "gone"),
+            ("stale-branch", "left"),
+        ] {
             let q = ask(kind, thread);
             let d = decide_option(&s, &q.id, "Deliver it renamed", "", "").unwrap();
             assert_eq!(d.answer, "Deliver it renamed");
