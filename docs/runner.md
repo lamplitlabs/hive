@@ -225,6 +225,14 @@ and insertion order. Sessions → Background shows working jobs first, then
 the queue in that order. A paused lead's sitting is marked **Paused** and
 stays out of that order until the lead resumes.
 
+There is one exception: a job held for a restart or for the owner's work goes
+to the agent that held it before any older job, in any project. Holding a job
+puts it at the back of the queue. If its holder took an older job first,
+another agent could take the held one and start it over, without the kept
+clone and conversation. Several held jobs of one agent keep the queue's order
+among themselves. The list under Sessions → Background does not show the
+exception: a held job stands there at its place in the queue.
+
 FIFO applies after the slot's restrictions. A job that needs a different
 machine, an occupied lead, a closed lane or more disk space does not block
 jobs the slot can run. The express slot still takes only the owner's work.
