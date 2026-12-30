@@ -54,6 +54,18 @@ pub use computer_use::*;
 pub use ctx::{CancellationToken, ContextError};
 pub use daily_cap::{DAILY_CAP_COUNT_SQL, DAILY_CAP_JOBS_SQL, daily_cap_of};
 pub use ddl::{DDL, JOB_COLUMNS};
+
+/// FIFO key for a queued job (table alias `j`). Re-entering the queue starts
+/// a new wait. Timestamps have second precision, so break ties by insertion,
+/// not the random suffix of a job id. Older imports may have no events.
+pub const QUEUE_AT_SQL: &str = "COALESCE((SELECT e.at FROM events e WHERE e.subject = j.id AND e.action IN ('job.add','job.queued','job.requeue') ORDER BY e.seq DESC LIMIT 1), j.created_at)";
+pub const QUEUE_SEQ_SQL: &str = "COALESCE((SELECT e.seq FROM events e WHERE e.subject = j.id AND e.action IN ('job.add','job.queued','job.requeue') ORDER BY e.seq DESC LIMIT 1), j.rowid)";
+
+/// The order for a lease or a list of jobs in the queue.
+pub fn queue_order_sql() -> String {
+    format!("{QUEUE_AT_SQL}, {QUEUE_SEQ_SQL}, j.rowid")
+}
+
 pub use evolve_ddl::EVOLVE_DDL;
 pub use forget::*;
 pub use harness::*;

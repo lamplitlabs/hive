@@ -1809,14 +1809,6 @@ pub(crate) fn seat_decided_leads(
     lines
 }
 
-/// The role lead a queued `lead` job belongs to, by its source; `None` for
-/// the project lead's own jobs.
-pub(crate) fn role_lead_of_job(s: &hive_store::Store, job: &Row) -> Option<Lead> {
-    let source = job.str("source");
-    let (project, role) = leads::split_source(&source)?;
-    leads::for_role(s, project, role).ok().flatten()
-}
-
 /// The model class a job's role asks for (`worker`, `light`), by its
 /// source; empty for every job that is not a role lead's sitting, or whose
 /// role keeps the kind's own model.
@@ -3295,14 +3287,39 @@ Feed the blog of {slug}; {blocked_jobs} wait on the environment.
         ] {
             assert!(brief.contains(want), "{want:?} not in the brief");
         }
-        assert_eq!(
-            role_lead_of_job(
+        // While paused this job remains in the store, but it is not a
+        // candidate for the next slot. Resuming uses the seat's real agent,
+        // even when a rename means it cannot be derived from the source.
+        let lease = |worker: &str| {
+            crate::jobs::lease_job(
                 &s,
-                &must_rows(&s, "SELECT * FROM jobs WHERE kind = 'lead'", &[])[0]
+                worker.into(),
+                now.clone(),
+                crate::jobs::LeaseOpts {
+                    busy_leads: Some(Vec::new()),
+                    any_proj: true,
+                    ..Default::default()
+                },
             )
             .unwrap()
-            .id,
-            "LEAD-001"
-        );
+        };
+        leads::pause(&s, "LEAD-001", "", hive_store::HUMAN_AGENT).unwrap();
+        assert!(lease("").0.is_empty());
+        leads::resume(&s, "LEAD-001", hive_store::HUMAN_AGENT).unwrap();
+        // With both kinds available the older sitting wins the shared slot.
+        crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "review".into(),
+            "New review".into(),
+            "Review".into(),
+            0,
+            100,
+            "review:proj:12".into(),
+            hive_store::HUMAN_AGENT.into(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(lease("aurora").str("lease_agent"), "proj-lead-tidy");
     }
 }

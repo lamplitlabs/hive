@@ -935,9 +935,7 @@ pub(crate) fn rented_class(caps: &std::collections::BTreeSet<String>) -> String 
 
 /// The queued work jobs that waited since `since` and that a machine offering
 /// `caps` would be given (TASK-156 item 3), in the order a slot takes them:
-/// the owner's work first, then by priority, then the oldest - so a
-/// low-priority job of another project that waited longer does not take
-/// the machine the owner's project waits for (review of PR 295, item 3).
+/// oldest queue entry first, including work that rejoined the queue.
 /// The job's needs are met by the machine, and it is not held on this
 /// machine - a job whose session is held here with its clone carries on
 /// here, and a hand's slot passes it (`jobs::lease`), so it is no reason to
@@ -967,10 +965,11 @@ pub(crate) fn rentable_jobs(
     crate::util::must_rows(
         conn,
         &format!(
-            "SELECT j.id, j.kind, j.project FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND j.kind IN ({}) AND j.created_at <= ? AND {fit}{red} AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN runs r ON r.id = h.run_id WHERE h.job_id = j.id AND h.status = 'held' AND r.executor = '{}') AND NOT {pin} ORDER BY CASE WHEN {} THEN 0 ELSE 1 END, j.priority DESC, j.created_at, j.id",
+            "SELECT j.id, j.kind, j.project FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.status = 'queued' AND p.status = 'active' AND j.kind IN ({}) AND {queued_at} <= ? AND {fit}{red} AND NOT EXISTS (SELECT 1 FROM harness_sessions h JOIN runs r ON r.id = h.run_id WHERE h.job_id = j.id AND h.status = 'held' AND r.executor = '{}') AND NOT {pin} ORDER BY {fifo}",
             crate::jobs::work_kinds_sql(),
             crate::executor::LOCAL_EXECUTOR,
-            crate::jobs::OWNER_DRIVEN_SQL
+            queued_at = hive_store::QUEUE_AT_SQL,
+            fifo = hive_store::queue_order_sql(),
         ),
         &vals,
     )
@@ -1729,15 +1728,11 @@ pub(crate) fn requeue_outage_experiment(
     ))
 }
 
-/// The job id the dispatch loop's idle probe leases by: no job carries it,
-/// so `take_job_first` gives its reason and leases nothing.
-const NO_LEASE_PROBE: &str = "(no job: idle reason probe)";
-
 /// Whether a worker's lease could take a job this tick: one of an active
 /// project that is not a lead sitting (the leads lease their own), queued
 /// or with a lapsed lease the lease puts back first - and, while the daily
 /// cap is full or this slot is reserved, one of the owner's own (`OWNER_DRIVEN_SQL`). `taken` and
-/// `dry_run` count the cap as `take_job_first` does. When the store cannot
+/// `dry_run` count the cap as `take_job_on_slot` does. When the store cannot
 /// say, the lease is tried.
 fn worker_lease_possible(
     s: &hive_store::Store,
@@ -3153,12 +3148,6 @@ fn daemon_with_cadence(
                 // at the machine's capacity and all close while the machine is saturated.
                 // One slot stays free while a self-update build waits for room.
                 let mut load_hold: Option<String> = None;
-                // The last half of the local slots under the machine's capacity
-                // (rounded up) go to the work class first (jobs.rs
-                // work_first): with four slots and a queue of reflects and
-                // ballots for every project, the fairness between projects
-                // kept an improve job waiting all day.
-                let mut work_reserve = 0usize;
                 // While a soft hold (load, or the kernel's memory warning
                 // with free memory above the floor) closes the machine, or
                 // the fleet's own work fills the machine, one local slot
@@ -3177,7 +3166,6 @@ fn daemon_with_cadence(
                     let owner_running = owner_running_local;
                     let reserved = usize::from(crate::selfupdate::update_pending());
                     let measuring_local = crate::daemon_load::measuring(&s.home);
-                    work_reserve = (limits.max_jobs.max(0) as usize).div_ceil(2);
                     let verdict = crate::daemon_load::decide(
                         &limits,
                         &pressure,
@@ -3327,8 +3315,7 @@ fn daemon_with_cadence(
                         .count();
                     let mut local_leased = 0usize;
                     // The owner's reservation: the first local slot offered
-                    // leases owner-driven work alone (lease_job takes it
-                    // first anyway); the fleet's work takes the rest.
+                    // leases owner-driven work alone; the rest take any work.
                     let mut owner_slot_pending = owner_reserved;
                     for i in order {
                         let slot = &slots[i];
@@ -3339,10 +3326,6 @@ fn daemon_with_cadence(
                         } else {
                             &restart_kinds
                         };
-                        // This and the local slots still to fill this tick
-                        // are the last of the cap: the work class goes first.
-                        let work_first = slot == crate::executor::LOCAL_EXECUTOR
-                            && local_free - local_leased <= work_reserve;
                         // The last local slot free is kept back from the
                         // owner's work past its project's share (jobs.rs
                         // LeaseOpts::keep_slot): with every slot on the
@@ -3387,82 +3370,49 @@ fn daemon_with_cadence(
                         // land from their own threads, so the cap takes
                         // the ids and counts each job once.
                         let taken = started.iter().map(|d| d.job.str("id")).collect::<Vec<_>>();
-                        let (lead, job, why) = crate::lead::lead_job_for(
-                            s,
-                            &names,
-                            o.dry_run,
-                            now.clone(),
-                            slot.clone(),
-                            &taken,
-                            &held,
-                            fits,
-                        );
-                        let (worker, job) = if !job.0.is_empty() {
-                            (lead, job)
+                        // No worker job possible? Don't spawn an idle worker.
+                        // Still offer the slot to eligible leads in the same
+                        // FIFO lease, or get the idle reason if nothing fits.
+                        let worker = if o.agent.is_empty()
+                            && !worker_lease_possible(s, &now, &taken, o.dry_run, owner_only)
+                        {
+                            String::new()
                         } else {
-                            if !why.is_empty() {
-                                reasons.insert(why, true);
-                            }
-                            // A lease that can take nothing (an empty queue,
-                            // or a full daily cap with none of the owner's
-                            // work queued) gets no worker: `pick_worker`
-                            // would spawn a fresh one that never runs and so
-                            // is never retired. The lease is still asked,
-                            // for a job no row carries, so the idle line
-                            // keeps its reason.
-                            if o.agent.is_empty()
-                                && !worker_lease_possible(s, &now, &taken, o.dry_run, owner_only)
-                            {
-                                match crate::run::take_job_first(
-                                    s,
-                                    "",
-                                    "",
-                                    NO_LEASE_PROBE,
-                                    o.dry_run,
-                                    &now,
-                                    slot,
-                                    &taken,
-                                    &held,
-                                    fits,
-                                    work_first,
-                                    keep_slot,
-                                ) {
-                                    Ok((_, _, why)) if !why.is_empty() => {
-                                        reasons.insert(why, true);
-                                    }
-                                    Ok(_) => {}
-                                    Err(e) => {
-                                        reasons.insert(crate::run::err_message(&e), true);
-                                    }
-                                }
-                                continue;
-                            }
-                            let worker = match crate::run::pick_worker_on(s, &o.agent, &names, slot)
-                            {
+                            match crate::run::pick_worker_on(s, &o.agent, &names, slot) {
                                 Ok(worker) => worker,
                                 Err(e) => {
                                     reasons.insert(crate::run::err_message(&e), true);
                                     continue;
                                 }
-                            };
-                            let (job, _, why) = match crate::run::take_job_first(
-                                s, &worker, "", "", o.dry_run, &now, slot, &taken, &held, fits,
-                                work_first, keep_slot,
-                            ) {
-                                Ok(v) => v,
-                                Err(e) => {
-                                    reasons.insert(crate::run::err_message(&e), true);
-                                    continue;
-                                }
-                            };
-                            if job.0.is_empty() {
-                                if !why.is_empty() {
-                                    reasons.insert(why, true);
-                                }
+                            }
+                        };
+                        let (job, _, why) = match crate::run::take_job_on_slot(
+                            s,
+                            &worker,
+                            "",
+                            "",
+                            o.dry_run,
+                            &now,
+                            slot,
+                            &taken,
+                            &held,
+                            fits,
+                            Some(&names),
+                            keep_slot,
+                        ) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                reasons.insert(crate::run::err_message(&e), true);
                                 continue;
                             }
-                            (worker, job)
                         };
+                        if job.0.is_empty() {
+                            if !why.is_empty() {
+                                reasons.insert(why, true);
+                            }
+                            continue;
+                        }
+                        let worker = job.str("lease_agent");
                         if slot == crate::executor::LOCAL_EXECUTOR {
                             local_leased += 1;
                             review_ahead.leased.push(crate::owner_wait::Leased {
@@ -5212,8 +5162,15 @@ mod tests {
         let s = new_store();
         new_bare_repo(&s);
         join(&s, "aurora");
+        // Queue the job under the earlier clock so job.add and creation agree.
+        let earlier = hive_store::Store::open(hive_store::Options {
+            home: s.home.clone(),
+            now: crate::util::plus_minutes(TEST_NOW, -31),
+            ..Default::default()
+        })
+        .unwrap();
         crate::jobs::add_job(
-            &s,
+            &earlier,
             "proj".into(),
             "task".into(),
             "Waits behind the load".into(),
@@ -5273,11 +5230,6 @@ mod tests {
         drop(soft);
         // Thirty minutes of that with nothing queued but a reflection would
         // ask the owner; a task that waited rents a machine within the caps.
-        exec1(
-            &s,
-            "UPDATE jobs SET created_at = ? WHERE project = 'proj'",
-            &[&crate::util::plus_minutes(TEST_NOW, -31)],
-        );
         const STARVED: &str = "1 job(s) waited 31 min with every slot on this machine busy or held";
         let why = |w: &str| Err(NoAutoCompute::Why(w.into()));
         assert_eq!(
@@ -5820,8 +5772,7 @@ mod tests {
     /// Review of PR 295, item 3: the needs path rents only for the projects
     /// whose needs brought it there - a project held back by rule 4 does not
     /// hand its turn to another project's plain job - and the machine goes
-    /// to the job a slot would take first: the owner's work, then the
-    /// higher priority, before an older low-priority job of another project.
+    /// to the oldest eligible job a slot would take.
     #[test]
     fn a_rental_goes_to_the_projects_that_asked_and_to_the_job_a_slot_takes_first() {
         let _serial = crate::test_helpers::serial();
@@ -5860,12 +5811,12 @@ mod tests {
         .iter()
         .map(|r| r.str("id"))
         .collect();
-        assert_eq!(order, ["j-owner", "j-low"]);
+        assert_eq!(order, ["j-low", "j-owner"]);
         let req = auto_compute(&s, WAITED, HANDS_WANTED_MINUTES, TEST_NOW, "daemon")
-            .expect("the owner's job rents");
-        assert_eq!(req.project, "proj");
+            .expect("the oldest job rents");
+        assert_eq!(req.project, "other");
         assert!(
-            req.reason.ends_with("j-owner (task) is first in line"),
+            req.reason.ends_with("j-low (improve) is first in line"),
             "{}",
             req.reason
         );
@@ -5874,7 +5825,7 @@ mod tests {
             "UPDATE compute_requests SET status = 'released', executor = 'hands-cr-1' WHERE id = ?",
             &[&req.id],
         );
-        // Between two of the fleet's own jobs the higher priority goes first.
+        // A higher priority does not move a new job ahead.
         queued_job(&s, "j-high", "other", "improve", "evolve");
         exec1(
             &s,
@@ -5891,7 +5842,7 @@ mod tests {
         .iter()
         .map(|r| r.str("id"))
         .collect();
-        assert_eq!(order, ["j-owner", "j-high", "j-low"]);
+        assert_eq!(order, ["j-low", "j-owner", "j-high"]);
         // That machine ran proj's work and none of it landed: proj is held.
         exec1(
             &s,
@@ -7756,13 +7707,8 @@ mod tests {
         live.finish(result);
     }
 
-    /// Review of TASK-186, item e: with one tick's slots for a lead's
-    /// sitting, a review and the owner's tasks, the lead's sitting leases
-    /// first and the review next, both before the owner's tasks; under a
-    /// soft load hold the one express slot takes the review before the
-    /// owner's task (docs/runner.md).
     #[test]
-    fn daemon_leases_the_lead_then_the_review_before_the_owners_tasks() {
+    fn daemon_leases_tasks_reviews_and_leads_in_one_fifo() {
         let _serial = crate::test_helpers::serial();
         let _login = crate::login_gate::swap_login_gate(Box::new(|_| String::new()));
         let _calm = crate::daemon_load::pin_pressure(crate::daemon_load::CALM);
@@ -7771,8 +7717,7 @@ mod tests {
                 .unwrap();
             crate::lead::ensure_lead(s, "proj".into()).unwrap();
             reflected_today(s);
-            // Queued before the first tick, the tasks first and at a
-            // higher priority: the order alone puts the others ahead.
+            // The third slot takes the review. The later sitting must not cut in.
             for n in 1..=2 {
                 let source = format!("task:TASK-00{n}");
                 crate::test_helpers::task_for_source(s, "proj", &source);
@@ -7819,26 +7764,23 @@ mod tests {
                 &|t| t.matches("leased job-").count() >= 3,
                 "the first tick's three leases",
             );
-            let lead_at = leased_at(&text, &lead).expect("the lead's sitting leased");
+            assert_eq!(leased_at(&text, &lead), None, "{text}");
             let review_at = leased_at(&text, &review).expect("the review leased");
-            assert!(lead_at < review_at, "the lead's sitting first:\n{text}");
-            for line in text.lines().filter(|l| l.contains("leased job-")) {
-                let id = line.split_whitespace().nth(1).unwrap_or_default();
-                if id != lead && id != review {
-                    assert!(
-                        leased_at(&text, id) > Some(review_at),
-                        "{id} leased before the review:\n{text}"
-                    );
-                }
-            }
+            let tasks = crate::util::must_rows(
+                &*live.s.conn().unwrap(),
+                "SELECT id FROM jobs WHERE kind = 'task' ORDER BY rowid",
+                &[],
+            );
+            assert_eq!(tasks.len(), 2);
+            let first = leased_at(&text, &tasks[0].str("id")).unwrap();
+            let second = leased_at(&text, &tasks[1].str("id")).unwrap();
+            assert!(first < second && second < review_at, "{text}");
         }));
         live.finish(result);
     }
 
-    /// Review of TASK-186, item e: the one express slot a soft load hold
-    /// keeps open takes the review before the owner's task.
     #[test]
-    fn daemon_express_slot_takes_the_review_before_the_owners_task() {
+    fn daemon_express_slot_takes_the_oldest_owner_job() {
         let _serial = crate::test_helpers::serial();
         let _login = crate::login_gate::swap_login_gate(Box::new(|_| String::new()));
         // Load 30 over the line of 24 (12 CPUs), under twice it: a soft hold.
@@ -7876,17 +7818,17 @@ mod tests {
         let (review, task) = (id_of(crate::review::KIND), id_of("task"));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let text = live.wait_for(
-                &|t| t.contains(&format!("leased {review}")),
-                "the review on the express slot",
+                &|t| t.contains(&format!("leased {task}")),
+                "the task on the express slot",
             );
             assert!(
                 text.contains("one express slot stays open"),
                 "the soft hold's express slot:\n{text}"
             );
-            if let Some(task_at) = leased_at(&text, &task) {
+            if let Some(review_at) = leased_at(&text, &review) {
                 assert!(
-                    leased_at(&text, &review) < Some(task_at),
-                    "the owner's task went before the review:\n{text}"
+                    leased_at(&text, &task).unwrap() < review_at,
+                    "the newer review went first:\n{text}"
                 );
             }
         }));
@@ -11314,8 +11256,15 @@ mod tests {
             !hive_store::needs::met(&needs, &local),
             "{needs} vs {local:?}"
         );
+        // Queue the job under the earlier clock so job.add and creation agree.
+        let earlier = hive_store::Store::open(hive_store::Options {
+            home: s.home.clone(),
+            now: crate::util::plus_minutes(TEST_NOW, -(NEEDS_WANTED_MINUTES + 1)),
+            ..Default::default()
+        })
+        .unwrap();
         let (job, _) = crate::jobs::add_job(
-            &s,
+            &earlier,
             "proj".into(),
             "task".into(),
             "Builds on Linux".into(),
@@ -11329,14 +11278,6 @@ mod tests {
         .unwrap();
         let id = job.str("id");
         hive_board::set_job_needs(&s, &id, &needs, "human").unwrap();
-        exec1(
-            &s,
-            "UPDATE jobs SET created_at = ? WHERE id = ?",
-            &[
-                &crate::util::plus_minutes(TEST_NOW, -(NEEDS_WANTED_MINUTES + 1)),
-                &id,
-            ],
-        );
         let opts = || DaemonOpts {
             worker_cmd: "sh -c 'echo SUMMARY: ok'".into(),
             ..Default::default()

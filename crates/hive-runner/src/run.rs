@@ -658,17 +658,16 @@ pub(crate) fn take_job(
     held: &BTreeMap<String, String>,
     fits: &[(String, String)],
 ) -> Result<(Row, Row, String)> {
-    take_job_first(
-        s, agent, project, job_id, dry_run, now, executor, taken, held, fits, false, false,
+    take_job_on_slot(
+        s, agent, project, job_id, dry_run, now, executor, taken, held, fits, None, false,
     )
 }
 
-/// [`take_job`] for a slot the daemon keeps for the work class
-/// (`work_first`, jobs.rs `LeaseOpts`): queued improve, task and experiment
-/// jobs go before the meta kinds. `keep_slot` marks the machine's last free
-/// slot, which the owner's work past its project's share does not take.
+/// A daemon slot may also lease a lead sitting under its own agent. The
+/// caller dispatches as the returned job's `lease_agent`, not necessarily
+/// the worker it offered.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn take_job_first(
+pub(crate) fn take_job_on_slot(
     s: &hive_store::Store,
     agent: &str,
     project: &str,
@@ -679,7 +678,7 @@ pub(crate) fn take_job_first(
     taken: &[String],
     held: &BTreeMap<String, String>,
     fits: &[(String, String)],
-    work_first: bool,
+    busy_leads: Option<&[String]>,
     keep_slot: bool,
 ) -> Result<(Row, Row, String)> {
     if let why = runner_stopped(s)
@@ -852,7 +851,7 @@ pub(crate) fn take_job_first(
             any_proj,
             fits: fits.to_vec(),
             only_source,
-            work_first,
+            busy_leads: busy_leads.map(<[String]>::to_vec),
             keep_slot,
             caps: Some(caps.clone()),
             reserved,
@@ -11022,7 +11021,7 @@ mod tests {
         assert_eq!(got, "running");
     }
     #[test]
-    fn scheduling_fairness_includes_leases_before_run_start() {
+    fn scheduling_fifo_includes_leases_before_run_start() {
         let _serial = crate::test_helpers::serial();
         let _guard = hive_testutil::env_lock();
         let s = new_store();
@@ -11032,7 +11031,7 @@ mod tests {
         let mut scratch = Vec::new();
         for (i, project) in ["first", "second", "third"].iter().enumerate() {
             let root = crate::test_helpers_heartbeat::heartbeat_temp_dir();
-            let dir = root.join(format!("fairness-{project}"));
+            let dir = root.join(format!("fifo-{project}"));
             scratch.push(root);
             std::fs::create_dir_all(&dir).unwrap();
             crate::util::exec1(
@@ -11051,9 +11050,9 @@ mod tests {
                 crate::jobs::LeaseOpts::default(),
             )
             .unwrap();
-            let project = ["first", "second", "third"][i];
+            let (project, level) = [("first", "high"), ("first", "low"), ("second", "high")][i];
             assert_eq!(got.str("project"), project, "dispatch {}: {got:?}", i + 1);
-            assert_eq!(got.str("title"), format!("{project}-high"));
+            assert_eq!(got.str("title"), format!("{project}-{level}"));
         }
         assert_eq!(count(&s, "SELECT COUNT(*) AS n FROM runs", &[]), 0);
         let got = crate::jobs::lease_job(
@@ -11061,13 +11060,13 @@ mod tests {
             "draco".into(),
             TEST_NOW.into(),
             crate::jobs::LeaseOpts {
-                projects: vec!["first".into()],
+                projects: vec!["third".into()],
                 ..Default::default()
             },
         )
         .unwrap();
-        assert_eq!(got.str("project"), "first");
-        assert_eq!(got.str("title"), "first-low");
+        assert_eq!(got.str("project"), "third");
+        assert_eq!(got.str("title"), "third-high");
     }
     #[test]
     fn scheduling_mixed_batch_does_not_pause_on_last_error() {

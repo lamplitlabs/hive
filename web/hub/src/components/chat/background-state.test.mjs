@@ -9,8 +9,11 @@ import {
   backgroundFootnote,
   backgroundKindWord,
   backgroundMood,
+  backgroundPaused,
+  backgroundQueuedAt,
   backgroundResultLine,
   backgroundTitle,
+  backgroundWaitReason,
   backgroundWorking,
   endedEarlyWords,
   foldKey,
@@ -49,6 +52,18 @@ const row = (over = {}) => ({
   ...over,
 });
 const step = (n, kind, content = "", over = {}) => ({ n, at: "2026-09-11T08:01:00Z", kind, content, command: "", exit_code: null, duration_ms: 0, prompt_tokens: 0, completion_tokens: 0, model: "", ...over });
+
+test("polling and showing older results preserve the hub's queue order, including ties", () => {
+  const queued = { job_status: "queued", queued_at: "2026-09-12T10:00:00Z" };
+  const poll = [
+    row({ title: "running", job_status: "leased" }),
+    row({ title: "first", job: "job-a", ...queued }),
+    row({ title: "second", job: "job-z", ...queued }),
+    row({ title: "paused", ...queued, lead_paused: true }),
+  ];
+  const merged = mergeBackground(poll, [row({ title: "second" }), row({ title: "done" })]);
+  assert.deepEqual(shownBackground(merged, true).going, poll);
+});
 
 test("a timer is neither working nor finished, and uses the local day", () => {
   const row = { job_status: "waiting", session: "previous", status: "submitted", result: "check back" };
@@ -222,6 +237,30 @@ test("a row is dated by when it ended, else when it last moved", () => {
   assert.equal(backgroundAt(row({ ended_at: "" })), "2026-09-11T08:09:00Z");
   assert.equal(backgroundAt(row({ ended_at: "", updated_at: "" })), "2026-09-11T08:01:00Z");
   assert.equal(backgroundAt(row({ ended_at: "", updated_at: "", started_at: "" })), "2026-09-11T08:00:00Z");
+});
+
+test("a queued retry's age starts at queue entry, even with a previous run on the row", () => {
+  const retry = row({ job_status: "queued", queued_at: "2026-09-12T10:00:00Z" });
+  assert.equal(backgroundAt(retry), retry.queued_at);
+  assert.equal(backgroundQueuedAt(retry), retry.queued_at);
+  assert.equal(backgroundAt({ ...retry, queued_at: undefined }), retry.created_at);
+  assert.equal(backgroundAt({ ...retry, job_status: "done" }), retry.ended_at);
+});
+
+test("a queued job with a paused lead is held, not waiting for a free agent", () => {
+  const paused = row({ job_status: "queued", lead_paused: true, queued_at: "2026-09-12T10:00:00Z" });
+  assert.equal(backgroundPaused(paused), true);
+  assert.equal(backgroundFinished(paused), false);
+  assert.equal(backgroundWorking(paused), false);
+  assert.deepEqual(backgroundMood(paused), { ...backgroundMood(row({ job_status: "waiting" })), word: "Paused" });
+  assert.equal(backgroundAt(paused), paused.queued_at);
+  assert.match(backgroundWaitReason(paused), /lead is paused/);
+  assert.doesNotMatch(backgroundWaitReason(paused), /free agent/);
+  assert.match(backgroundFootnote(paused), /lead resumes/);
+  const ready = { ...paused, lead_paused: false };
+  assert.equal(backgroundMood(ready).word, "Queued");
+  assert.match(backgroundWaitReason(ready), /free agent/);
+  assert.match(backgroundWaitReason(row({ job_status: "blocked" })), /Held back/);
 });
 
 test("the same work queued again is one row that says how often", () => {

@@ -4,9 +4,7 @@
 )]
 #![cfg_attr(test, allow(dead_code))]
 
-use crate::util::{
-    Row, contains, event_at, must_one, must_rows, plural, plus_hours, stamp_of, trunc,
-};
+use crate::util::{Row, event_at, must_one, must_rows, plural, plus_hours, stamp_of, trunc};
 use anyhow::anyhow;
 use serde_json::json;
 use std::fmt::Write as _;
@@ -3095,89 +3093,6 @@ fn tell_owner(
     body.push_str("\n\nPick how we go on, or write what you want instead.");
     hive_tasks::reply_with_choices(s, &t.id, lead, &body, &review_choices())?;
     Ok(())
-}
-
-/// `held` is passed on to `take_job`: projects the slot may not take now.
-/// `fits` names the project and kind pairs the slot may lease (empty: any)
-/// and is left to `lease_job` to decide: the project lead's sittings are
-/// the owner's work and fit every restart window, a role lead's sitting
-/// (`lead-role:` source) is the fleet's and fits by its pair. Refusing
-/// every sitting here while no `lead` pair fit the window kept the project
-/// lead from planning the owner's task through the day's restarts.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn lead_job_for(
-    s: &hive_store::Store,
-    busy: &[String],
-    dry_run: bool,
-    now: String,
-    slot: String,
-    taken: &[String],
-    held: &std::collections::BTreeMap<String, String>,
-    fits: &[(String, String)],
-) -> (String, Row, String) {
-    // A lead's sitting works this machine's store (jobs::STORE_KINDS): it never leases on a
-    // hand, so a hand's slot asks for none. Asked anyway, every queued sitting put its own
-    // "does not serve" line on the idle note of a rented machine (2026-12-11, CR-11138).
-    if !slot.is_empty() && slot != crate::executor::LOCAL_EXECUTOR {
-        return (String::new(), Row::new(), String::new());
-    }
-    let Ok(conn) = s.conn() else {
-        return (String::new(), Row::new(), String::new());
-    };
-    let rows = must_rows(
-        &conn,
-        "SELECT j.id, j.project, j.source FROM jobs j JOIN projects p ON p.slug = j.project WHERE j.kind = ? AND j.status = 'queued' AND p.status = 'active' ORDER BY j.priority DESC, j.created_at",
-        &[&LEAD_KIND],
-    );
-    let mut reasons = Vec::new();
-    for r in rows {
-        // A role lead's sitting runs as the role's own agent; everything
-        // else a project's lead job is the project lead's.
-        let lead = match crate::lead_roles::role_lead_of_job(s, &r) {
-            Some(role_lead) => {
-                if role_lead.status != "active" {
-                    continue;
-                }
-                role_lead.agent
-            }
-            None if hive_tasks::leads::split_source(&r.str("source")).is_some() => continue,
-            None => lead_name(r.str("project")),
-        };
-        if contains(busy, &lead) {
-            continue;
-        }
-        if !s
-            .agent(&lead)
-            .ok()
-            .flatten()
-            .is_some_and(|a| a.kind == LEAD_KIND && a.status == "active")
-        {
-            continue;
-        }
-        match crate::run::take_job(
-            s,
-            &lead,
-            &r.str("project"),
-            &r.str("id"),
-            dry_run,
-            &now,
-            &slot,
-            taken,
-            held,
-            fits,
-        ) {
-            Ok((job, _, why)) => {
-                if !job.0.is_empty() {
-                    return (lead, job, String::new());
-                }
-                if !why.is_empty() {
-                    reasons.push(why);
-                }
-            }
-            Err(e) => reasons.push(crate::run::err_message(&e)),
-        }
-    }
-    (String::new(), Row::new(), reasons.join("; "))
 }
 
 fn any_started(jobs: &[hive_tasks::Job]) -> bool {

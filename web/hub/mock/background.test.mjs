@@ -103,6 +103,37 @@ test("unfinished folds come first, the leased before the queued, and do not coun
   assert.deepEqual([r.body.has_more, r.body.next_before], [true, "2026-09-11T05:00:00Z~job-done-5"]);
 });
 
+test("queued folds follow queue time and sequence, ahead of pauses and timers", () => {
+  const queued = (id, over) => job(id, { status: "queued", finished_at: "", result: "", ...over });
+  const jobs = [
+    queued("retry", { created_at: "2026-09-01T00:00:00Z", queued_at: NOW }),
+    queued("a", { queue_seq: 12 }),
+    queued("z", { queue_seq: 11 }),
+    queued("paused", { lead_paused: true, created_at: "2026-09-02T00:00:00Z" }),
+    job("timer", { status: "waiting" }),
+    job("leased", { status: "leased" }),
+    job("done"),
+  ];
+  const r = list(jobs);
+  assert.deepEqual(ids(r), ["leased", "z", "a", "retry", "timer", "paused", "done"]);
+  const [leased, first, , retry, , paused] = r.body.sessions;
+  assert.ok(!("queued_at" in leased));
+  assert.equal(first.queued_at, first.created_at);
+  assert.ok(!("lead_paused" in first));
+  assert.equal(retry.queued_at, NOW);
+  assert.deepEqual([paused.job_status, paused.lead_paused, paused.queued_at], ["queued", true, paused.created_at]);
+  const detail = backgroundDetail(jobs, [], "paused").body.session;
+  assert.deepEqual([detail.lead_paused, detail.queued_at], [true, paused.queued_at]);
+});
+
+test("a fold picks its first eligible job, using fixture order for ties without events", () => {
+  const jobs = ["z", "a", "paused"].map((id) => job(id, { title: "One", status: "queued", lead_paused: id === "paused" }));
+  jobs.push(job("waiting", { title: "One", status: "waiting", created_at: NOW }));
+  const r = list(jobs);
+  assert.deepEqual(ids(r), ["z"]);
+  assert.equal(r.body.sessions[0].runs, 4);
+});
+
 test("paging with before walks every finished fold once", () => {
   const jobs = paged();
   // Two folds of one second: the id breaks the tie across a page edge.
@@ -289,9 +320,12 @@ test("Stop ends a running job's run and cancels the job, or queues it again", ()
   assert.equal(stopBackground(bg, id, false, at).status, 409, "a second Stop finds nothing in flight");
 
   const again = backgroundFixtures(NOW);
+  again.jobs.push(job("already-queued", { status: "queued", queued_at: at }));
   assert.equal(stopBackground(again, id, true, at).body.requeue, true);
   const q = backgroundDetail(again.jobs, again.sessions, id).body.session;
   assert.deepEqual([q.job_status, q.agent, q.result, q.status], ["queued", "fjord", "", "cancelled"]);
+  assert.equal(q.queued_at, at);
+  assert.deepEqual(ids(list(again.jobs, again.sessions)).slice(0, 2), ["already-queued", id]);
 });
 
 // ----- over the mock itself ------------------------------------------------------

@@ -10,19 +10,18 @@
 //! to an owner's task (its `source` does not start with
 //! [`TASK_SOURCE_PREFIX`]; those are listed under their task), grouped by
 //! project, kind and title. The fold's row describes the job of it that is
-//! most alive - one an agent works on now, else one that still waits, else
-//! the newest that ended - so 505 reviews of one pull request are one row
-//! with `runs: 505`, and a job still running behind a newer finished one
-//! is the one the row shows.
+//! most alive - one an agent works on now, else the first in the queue,
+//! else another unfinished job, else the newest that ended. That makes
+//! 505 reviews of one pull request one row with `runs: 505`, and a job
+//! still running behind a newer finished one is the one the row shows.
 //!
-//! The page polls the list, so it costs one pass over `jobs` (a GROUP BY
-//! that yields one light row per fold) and one statement for the rows the
-//! answer holds, whatever the store's size.
+//! The page polls the list: rank just the queue, group `jobs` in one pass
+//! that yields one light row per fold, then read only the rows on the page.
 use crate::additions::{addition_failure, addition_integer, addition_method, addition_not_found};
 use crate::httpx::{Request, ResponseWriter};
 use crate::server::{Handler, write_error, write_json, write_json_etag};
 use anyhow::Result;
-use hive_store::{Store, TASK_SOURCE_PREFIX};
+use hive_store::{QUEUE_AT_SQL, QUEUE_SEQ_SQL, Store, TASK_SOURCE_PREFIX};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -124,25 +123,26 @@ struct Fold {
 }
 
 impl Fold {
-    /// What the folds are ordered and paged by: newest job first.
+    /// Finished folds keep their newest-first cursor.
     fn key(&self) -> (&str, &str) {
         (&self.created_at, &self.job)
     }
 }
 
-/// What picks the job a fold's row describes, as text that orders the
-/// fold's jobs: a job an agent works on now before one that still waits,
-/// before one that ended; among equals the newest (greatest `created_at`,
-/// then greatest id). The owner opens the list to see what runs, so a
-/// review still going behind a newer one that already ended must not hide
-/// (the store held nine such overlaps in one week). The separator sorts
-/// below every character a time or an id holds, so the joined text orders
-/// as the pair does.
-const STANDS_FOR: &str = "CASE WHEN status = 'leased' THEN '2' \
-     WHEN status IN ('done', 'failed', 'cancelled') THEN '0' ELSE '1' END \
-     || created_at || char(31) || id";
+/// A paused role's sitting stays queued in the store but cannot lease.
+/// Match the entire project and role, including the trailing colon.
+const LEAD_PAUSED: &str = "EXISTS (SELECT 1 FROM leads l WHERE l.project = j.project \
+     AND l.status = 'paused' AND instr(j.source, 'lead-role:' || l.project || ':' || l.role || ':') = 1)";
 
-/// Every fold of `project` ("" for all projects), in no order.
+/// The same rank picks each fold's job and orders the list. Number the
+/// queue backwards so the oldest entry wins max(), padding the number for
+/// text comparison. Other groups keep their newest (created_at, id) first.
+const STANDS_FOR: &str = "CASE WHEN j.status = 'leased' THEN '3' \
+     WHEN q.fifo IS NOT NULL THEN '2' || printf('%020d', q.fifo) \
+     WHEN j.status IN ('done', 'failed', 'cancelled') THEN '0' ELSE '1' END \
+     || j.created_at || char(31) || j.id";
+
+/// Every fold of `project` ("" for all projects), in display order.
 ///
 /// The row of a fold is that of the job [`STANDS_FOR`] ranks highest:
 /// SQLite fills the bare columns of an aggregate query from the row its
@@ -151,12 +151,19 @@ fn folds(conn: &Connection, project: &str) -> Result<Vec<Fold>> {
     let narrowed = if project.is_empty() {
         ""
     } else {
-        " AND project = ?1"
+        " AND j.project = ?1"
     };
+    let task = task_job_sql("j.source");
+    // Only the queued subset needs the event lookups, not the history.
     let mut stmt = conn.prepare(&format!(
-        "SELECT max({STANDS_FOR}), id, kind, status, created_at, count(*) \
-         FROM jobs WHERE NOT ({}){narrowed} GROUP BY project, kind, title",
-        task_job_sql("source")
+        "WITH ready AS ( \
+             SELECT j.rowid AS job_row, row_number() OVER ( \
+                 ORDER BY {QUEUE_AT_SQL} DESC, {QUEUE_SEQ_SQL} DESC, j.rowid DESC) AS fifo \
+             FROM jobs j WHERE j.status = 'queued' AND NOT ({task}){narrowed} \
+                 AND NOT {LEAD_PAUSED}) \
+         SELECT max({STANDS_FOR}) AS rank, j.id, j.kind, j.status, j.created_at, count(*) \
+         FROM jobs j LEFT JOIN ready q ON q.job_row = j.rowid \
+         WHERE NOT ({task}){narrowed} GROUP BY j.project, j.kind, j.title ORDER BY rank DESC"
     ))?;
     let scan = |r: &rusqlite::Row<'_>| {
         Ok(Fold {
@@ -176,6 +183,38 @@ fn folds(conn: &Connection, project: &str) -> Result<Vec<Fold>> {
     Ok(rows)
 }
 
+/// Queue fields for list and detail rows. CASE keeps event and lead
+/// lookups off finished jobs and the jobs already running.
+struct QueueInfo {
+    at: Option<String>,
+    lead_paused: bool,
+}
+
+impl QueueInfo {
+    fn columns() -> String {
+        format!(
+            "CASE WHEN j.status = 'queued' THEN {QUEUE_AT_SQL} END AS queued_at, \
+             CASE WHEN j.status = 'queued' THEN {LEAD_PAUSED} ELSE 0 END AS lead_paused"
+        )
+    }
+
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            at: r.get("queued_at")?,
+            lead_paused: r.get("lead_paused")?,
+        })
+    }
+
+    fn add_to(&self, row: &mut Value) {
+        if let Some(at) = &self.at {
+            row["queued_at"] = json!(at);
+        }
+        if self.lead_paused {
+            row["lead_paused"] = json!(true);
+        }
+    }
+}
+
 /// One job with its newest harness session, as a row is built from.
 struct JobRow {
     job: String,
@@ -185,6 +224,7 @@ struct JobRow {
     source: String,
     created_by: String,
     job_status: String,
+    queue: QueueInfo,
     wait_until: String,
     lease_agent: String,
     job_agent: String,
@@ -208,12 +248,13 @@ struct JobRow {
 /// kilobytes each and no row shows one.
 fn row_sql(brief: bool, where_: &str) -> String {
     let brief = if brief { "j.brief" } else { "''" };
+    let queue = QueueInfo::columns();
     format!(
         "SELECT j.id, j.project, j.kind, j.title, j.source, j.created_by, j.status, \
                 j.lease_agent, j.agent, j.created_at, j.finished_at, j.result, {brief}, j.branch, \
                 coalesce(hs.id, ''), coalesce(hs.status, ''), coalesce(hs.agent, ''), \
                 coalesce(hs.started_at, ''), coalesce(hs.updated_at, ''), coalesce(hs.ended_at, ''), \
-                coalesce(hs.steps, 0), coalesce(hs.cost, 0.0), j.wait_until \
+                coalesce(hs.steps, 0), coalesce(hs.cost, 0.0), j.wait_until, {queue} \
          FROM jobs j LEFT JOIN harness_sessions hs ON hs.id = ( \
               SELECT h.id FROM harness_sessions h WHERE h.job_id = j.id \
               ORDER BY h.started_at DESC, h.id DESC LIMIT 1) \
@@ -246,6 +287,7 @@ fn scan_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         steps: r.get(20)?,
         cost: r.get(21)?,
         wait_until: r.get(22)?,
+        queue: QueueInfo::read(r)?,
     })
 }
 
@@ -273,6 +315,7 @@ impl JobRow {
             "runs": runs,
             "result": one_line(&self.result, RESULT_CHARS),
         });
+        self.queue.add_to(&mut row);
         if self.job_status == "waiting" {
             row["wait_until"] = json!(self.wait_until);
         }
@@ -299,7 +342,7 @@ fn rows_of(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, JobRow>> {
 /// counts and how many folds an agent works on now.
 ///
 /// Without a cursor every fold with a job that has not ended comes first
-/// (the leased ones, then the rest, newest first) and none of them counts
+/// (leased, then FIFO queue, then the rest) and none of them counts
 /// against the limit; the finished folds follow, newest first, at most
 /// `q.limit` of them. With a cursor the answer is the finished folds older
 /// than it and nothing else. The counts and `working` are those of
@@ -329,21 +372,13 @@ pub(crate) fn background_sessions(store: &Store, q: &ListQuery<'_>) -> Result<Va
         }
     }
 
-    let mut picked: Vec<&Fold> = all
+    let (mut open, mut done): (Vec<&Fold>, Vec<&Fold>) = all
         .iter()
         .filter(|f| q.category.is_empty() || category_of(&f.kind) == q.category)
-        .collect();
-    picked.sort_unstable_by(|a, b| b.key().cmp(&a.key()));
-    let (mut open, mut done): (Vec<&Fold>, Vec<&Fold>) =
-        picked.into_iter().partition(|f| !finished(&f.status));
-    match q.before {
-        Some(cursor) => {
-            open.clear();
-            done.retain(|f| f.key() < cursor);
-        }
-        // Stable: the leased folds move to the front, each group stays
-        // newest first.
-        None => open.sort_by_key(|f| f.status != LEASED),
+        .partition(|f| !finished(&f.status));
+    if let Some(cursor) = q.before {
+        open.clear();
+        done.retain(|f| f.key() < cursor);
     }
     let has_more = done.len() > q.limit;
     done.truncate(q.limit);
@@ -395,9 +430,9 @@ pub(crate) fn background_session(store: &Store, id: &str, only: &str) -> Result<
             return Ok(None);
         }
         let fold = format!(
-            "FROM jobs f WHERE f.project = ?1 AND f.kind = ?2 AND f.title = ?3 \
-             AND ({}) = ?4 AND f.id <> ?5",
-            task_job_sql("f.source")
+            "FROM jobs j WHERE j.project = ?1 AND j.kind = ?2 AND j.title = ?3 \
+             AND ({}) = ?4 AND j.id <> ?5",
+            task_job_sql("j.source")
         );
         let of_task = row.source.starts_with(TASK_SOURCE_PREFIX);
         let earlier_total: i64 = tx.query_row(
@@ -405,12 +440,13 @@ pub(crate) fn background_session(store: &Store, id: &str, only: &str) -> Result<
             params![row.project, row.kind, row.title, of_task, row.job],
             |r| r.get(0),
         )?;
+        let queue = QueueInfo::columns();
         let mut stmt = tx.prepare(&format!(
-            "SELECT f.id, f.status, f.lease_agent, f.agent, \
-                    coalesce((SELECT h.agent FROM harness_sessions h WHERE h.job_id = f.id \
+            "SELECT j.id, j.status, j.lease_agent, j.agent, \
+                    coalesce((SELECT h.agent FROM harness_sessions h WHERE h.job_id = j.id \
                               ORDER BY h.started_at DESC, h.id DESC LIMIT 1), ''), \
-                    f.finished_at, f.created_at, f.result \
-             {fold} ORDER BY f.created_at DESC, f.id DESC LIMIT ?6"
+                    j.finished_at, j.created_at, j.result, {queue} \
+             {fold} ORDER BY j.created_at DESC, j.id DESC LIMIT ?6"
         ))?;
         let earlier = stmt
             .query_map(
@@ -426,13 +462,15 @@ pub(crate) fn background_session(store: &Store, id: &str, only: &str) -> Result<
                     let (lease, agent, ran): (String, String, String) =
                         (r.get(2)?, r.get(3)?, r.get(4)?);
                     let (finished_at, created_at): (String, String) = (r.get(5)?, r.get(6)?);
-                    Ok(json!({
+                    let mut earlier = json!({
                         "job": r.get::<_, String>(0)?,
                         "job_status": r.get::<_, String>(1)?,
                         "agent": first(&[&lease, &agent, &ran]),
                         "at": first(&[&finished_at, &created_at]),
                         "result": one_line(&r.get::<_, String>(7)?, RESULT_CHARS),
-                    }))
+                    });
+                    QueueInfo::read(r)?.add_to(&mut earlier);
+                    Ok(earlier)
                 },
             )?
             .collect::<rusqlite::Result<Vec<Value>>>()?;
@@ -987,6 +1025,137 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_queue_is_fifo_across_projects_by_entry_not_creation() {
+        let _serial = crate::test_helpers::serial();
+        let s = additions_store(false);
+        let old = "2026-08-01T09:00:00Z";
+        let now = "2026-09-06T11:00:00Z";
+        add(&s, job("running", "review", "leased", old));
+        add(&s, job("waiting", "review", "waiting", now));
+        add(&s, job("retry", "improve", "queued", old));
+        add(&s, job("second", "improve", "queued", old));
+        add(
+            &s,
+            Job {
+                project: "side",
+                ..job("first", "improve", "queued", now)
+            },
+        );
+        // The same second: event sequence, not job ID or jobs.rowid.
+        // A later, unrelated event does not move a job to the back.
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO events(subject, action, at) VALUES \
+                 ('retry', 'job.add', ?1), ('first', 'job.add', ?2), \
+                 ('second', 'job.queued', ?2), ('retry', 'job.requeue', ?3), \
+                 ('first', 'job.note', ?3)",
+                params![old, now, "2026-09-06T11:30:00Z"],
+            )
+            .unwrap();
+        let body = list(&s, "");
+        assert_eq!(
+            jobs_of(&body),
+            ["running", "first", "second", "retry", "waiting"]
+        );
+        let rows = &body["sessions"];
+        assert!(rows[0].get("queued_at").is_none());
+        assert_eq!(rows[1]["queued_at"], now);
+        assert_eq!(rows[2]["queued_at"], now);
+        assert_eq!(rows[3]["queued_at"], "2026-09-06T11:30:00Z");
+        assert_eq!(rows[3]["created_at"], old);
+        assert_eq!(
+            jobs_of(&list(&s, "?project=demo&category=improve")),
+            ["second", "retry"]
+        );
+        let (status, detail, raw) = get(&handler(&s), &format!("{LIST}/retry"));
+        assert_eq!(status, 200, "{raw}");
+        assert_eq!(detail["session"]["queued_at"], rows[3]["queued_at"]);
+    }
+
+    #[test]
+    fn a_fold_shows_the_first_queued_job_until_a_lease_takes_precedence() {
+        let _serial = crate::test_helpers::serial();
+        let s = additions_store(false);
+        let old = "2026-08-01T09:00:00Z";
+        let now = "2026-09-06T11:00:00Z";
+        let same = |id, status, at| Job {
+            title: "Review this change",
+            ..job(id, "review", status, at)
+        };
+        // No events: use creation time, then insertion order, not the id.
+        add(&s, same("late", "queued", now));
+        add(&s, same("middle", "queued", old));
+        add(&s, same("aaa", "queued", old));
+        add(&s, same("zzz", "queued", old));
+        add(&s, same("blocked", "blocked", now));
+        add(&s, job("other", "review", "queued", old));
+        let body = list(&s, "");
+        assert_eq!(jobs_of(&body), ["middle", "other"]);
+        assert_eq!(body["sessions"][0]["runs"], 5);
+        assert_eq!(body["sessions"][0]["queued_at"], old);
+        add(&s, same("running", "leased", old));
+        let body = list(&s, "");
+        assert_eq!(jobs_of(&body), ["running", "other"]);
+        assert_eq!(body["working"], 1);
+    }
+
+    #[test]
+    fn a_paused_role_stays_queued_but_follows_the_active_queue_until_resumed() {
+        let _serial = crate::test_helpers::serial();
+        let s = additions_store(false);
+        let old = "2026-08-01T09:00:00Z";
+        let now = "2026-09-06T11:00:00Z";
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO leads(id, project, role, agent, title, every_minutes, status, \
+                 next_at, created_by, created_at, updated_at) VALUES \
+                 ('L1', 'demo', 'docs', 'demo-lead-docs', 'Docs', 30, 'paused', ?1, 'test', ?1, ?1)",
+                [old],
+            )
+            .unwrap();
+        let sitting = Job {
+            source: "lead-role:demo:docs:stamp",
+            ..job("sitting", "lead", "queued", old)
+        };
+        add(&s, sitting);
+        add(
+            &s,
+            Job {
+                source: "lead-role:demo:docs-extra:stamp",
+                ..job("active", "lead", "queued", now)
+            },
+        );
+        add(
+            &s,
+            Job {
+                source: sitting.source,
+                ..job("ended", "lead", "done", now)
+            },
+        );
+        let body = list(&s, "");
+        assert_eq!(jobs_of(&body), ["active", "sitting", "ended"]);
+        let rows = &body["sessions"];
+        assert!(rows[0].get("lead_paused").is_none());
+        assert!(rows[2].get("lead_paused").is_none());
+        let (status, detail, raw) = get(&handler(&s), &format!("{LIST}/sitting"));
+        assert_eq!(status, 200, "{raw}");
+        for row in [&rows[1], &detail["session"]] {
+            assert_eq!(row["job_status"], "queued");
+            assert_eq!(row["lead_paused"], true);
+            assert_eq!(row["queued_at"], old);
+        }
+        s.conn()
+            .unwrap()
+            .execute("UPDATE leads SET status = 'active' WHERE id = 'L1'", [])
+            .unwrap();
+        let body = list(&s, "");
+        assert_eq!(jobs_of(&body), ["sitting", "active", "ended"]);
+        assert!(body["sessions"][0].get("lead_paused").is_none());
+    }
+
     /// Five finished folds (two of one second), one leased and two waiting.
     fn paged_store() -> TestStore {
         let s = additions_store(false);
@@ -1018,8 +1187,8 @@ mod tests {
     fn unfinished_folds_come_first_and_do_not_count_against_the_limit() {
         let _serial = crate::test_helpers::serial();
         let s = paged_store();
-        // The leased one leads though it is the oldest; then the waiting
-        // ones, newest first; then the finished ones, newest first.
+        // The leased one leads though it is the oldest; then the queue,
+        // then other unfinished jobs; then the finished ones, newest first.
         let body = list(&s, "?limit=2");
         assert_eq!(
             jobs_of(&body),

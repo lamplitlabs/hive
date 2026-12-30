@@ -214,40 +214,23 @@ daemon retires every worker whose run has ended and that holds no lease, no
 running run and no held conversation - its row turns `pruned` with the
 reason `retired after its run; workers are not kept idle` and an
 `agent.retire` event; the name is never reused. Leads and sessions are never
-retired. A lease takes the owner's work first -
-lead runs, answers, reviews, the jobs planned from owner tasks (source
-`task:...`) and the jobs the owner's own answers queued (source `decide:...`) -
-and only then the project that waited longest, by priority and age within it.
-Project fairness includes lease reservations before the worker's run thread
-records its start, so dispatch can spread work across projects without waiting
-for their processes to launch. Without the owner-first key a six-project fleet
-on four workers made an urgent task wait a full round of other projects'
-improve jobs (ninety minutes, measured) before its first job leased. Between
-the owner's work and the fairness comes the work class: the last half of the
-local slots of this machine (rounded up: two of four) take a queued
-improve, task or experiment job before a reflect, ballot or clean, and every
-slot does once such a job has waited two hours (`WORK_WAITED_HOURS`) - the
-meta kinds are many and short, and four slots cycling through them for every
-project kept an improve job queued for a day while fairness saw each project
-served; a kept slot still takes the meta kinds when no work is queued.
-Configured concurrency, daily limits and lead priority remain unchanged.
+retired.
 
-A queued pull request review goes before all of that work, on every slot,
-work-first ones too: after the job its agent holds and with the owner's work,
-it comes ahead of the jobs that need a kind of machine, the work class and
-the fairness (`lease_job`'s ORDER BY). Nothing a work job makes lands until
-the pull requests ahead of it are reviewed, and a work job that conflicts with
-the stack only adds a join or rebase job (priority 80) in front of the review
-(priority 60) that would shrink it. One review per project is queued at a
-time, so it cannot crowd the work out. On 2026-11-27 the review of pull
-request 307 waited 40 minutes while six task jobs of its project leased
-before it, with nine pull requests stacked behind it (TASK-186).
+Each slot leases the oldest job it can run (FIFO), across projects and job
+kinds. A new review or lead sitting cannot jump an older eligible job, even
+at a higher priority. The queue starts at the last `job.add`, `job.queued`
+or `job.requeue` event. Jobs queued in the same second go in event order;
+a retry goes to the back. A job without queue events uses its creation time
+and insertion order. Sessions → Background shows working jobs first, then
+the queue in that order. A paused lead's sitting is marked **Paused** and
+stays out of that order until the lead resumes.
 
-A review fix (`pr-fix:<slug>:<n>`) that a task's delivery waits on comes next,
-ahead of the fleet's other work: the task's newest delivery event is a
-`land.pr-held` naming the job in `waits_fix`. It also does not wait while the
-owner's work is queued in its project, as other fleet work does
-(`fleet_waits_sql`): a task's finished work cannot be delivered without it.
+FIFO applies after the slot's restrictions. A job that needs a different
+machine, an occupied lead, a closed lane or more disk space does not block
+jobs the slot can run. The express slot still takes only the owner's work.
+A review fix (`pr-fix:<slug>:<n>`) that a task's delivery waits on can run
+alongside queued owner work in its project (`fleet_waits_sql`): the task's
+newest delivery event is a `land.pr-held` naming the job in `waits_fix`.
 Lanes, caps and the load line hold it like any fleet job, and a review fix
 nothing waits on keeps its ordinary place. On 2026-12-26 the fix of pull
 request 597 stayed queued over 17 hours while TASK-386 waited for it
@@ -255,10 +238,8 @@ request 597 stayed queued over 17 hours while TASK-386 waited for it
 
 A review also passes the load line: it is the owner's work
 (`OWNER_DRIVEN_SQL`), so the one express slot the load governor keeps open
-over a soft hold, or one past a cap full of the fleet's work, may take it, and
-with the order above it takes the review before the owner's task jobs. It
-waited "load 25 > 24" for 24 minutes on pull request 304 because those task
-jobs went first. A free-memory floor breach or a load over twice the line
+over a soft hold, or one past a cap full of the fleet's work, may take it
+in FIFO order with the owner's tasks. A free-memory floor breach or a load over twice the line
 does not close it either: while an owner-driven job is queued and none of the
 owner's runs is in flight here, the owner reservation (`reserve_for_owner`,
 docs/owner-reservation.md) opens one run over those lines, so a review, whose

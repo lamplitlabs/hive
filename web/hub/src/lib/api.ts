@@ -2938,6 +2938,8 @@ export interface BackgroundSession {
   created_by: string;
   created_at: string;
   job_status: string; // queued, leased, waiting, blocked, done, failed, cancelled
+  queued_at?: string; // when this job last entered the queue
+  lead_paused?: boolean; // still queued, but held while its lead is paused
   wait_until?: string; // UTC, only for a timed wait
   agent: string;
   session: string; // run-… or "" before an agent took it
