@@ -530,6 +530,18 @@ or no sha from an older `gh`) waits for the next pass. Four outcomes:
   that conflicts is told as any conflict. When the head has all of the
   base already, nothing is pushed and the notice says the check waits for
   the next commit on the base; the pass that finds one there merges it in.
+  When the base has brought nothing new 30 minutes after the refusal was
+  recorded, the pass pushes one empty commit onto the head instead
+  (`land.pr-restarted`), made and signed as Hive's merge commits there are:
+  it changes no file, the checks run again and the new head is reviewed
+  again. Without it a stack whose lowest pull request is red for such a
+  check could wait for ever, since nothing below it is left to move the
+  base. It is pushed only when every check failing on the head now is still
+  cancelled and of a run GitHub refused for good, and nothing on the head
+  still runs; a head with a check that really failed gets none. A pull
+  request gets at most 2. The origin is told of each, and once, when a head
+  would need a third, that there are no more (`land.pr-restart-limit`):
+  from then on the check waits for the next commit on the base or a push.
   A head recorded as short of a runner and never asked about (by an older
   build) is asked about on the next pass.
   While every check failing on a head now is such a shortage (named in the
@@ -656,6 +668,8 @@ them at `GET /api/v1/events?project=X&action=land.*`.
 | `land.pr-conflict` | an open pull request conflicted with its base and the merge did not go cleanly; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `files` (the paths left unmerged), `job` (the fix job queued for it, when one was) |
 | `land.pr-checks` | checks failed on an open pull request's head; the origin was told | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks` (the failing names), `job` (the fix job queued or reused) or `inherited_from` (the pull request below whose red this is), `capacity` (the failing checks GitHub cancelled because no hosted runner took their jobs, each `name` and `url`) |
 | `land.pr-rerun` | every failing check of an open pull request's head was cancelled because no hosted runner took its job, and the pass asked GitHub once for that head to rerun their runs' failed jobs | `project`, `number`, `head_sha`, `checks` (the cancelled names), `runs` (the workflow runs rerun), `refused` (each `run` and GitHub's words `why`, when a rerun was refused) |
+| `land.pr-restarted` | every failing check of an open pull request's head was cancelled for want of a hosted runner in a run GitHub never reruns, the base brought nothing new for 30 minutes after the refusal, and one empty commit was pushed onto the head | `project`, `kind`, `number`, `head`, `head_sha` (the tip before), `new_sha` (the empty commit), `base`, `checks` (the cancelled names), `nth` and `limit` (which of how many); the `land.pr` beside it names the commit in `restarted` |
+| `land.pr-restart-limit` | such a head came up again after the pull request had all its empty commits; written once per pull request, and nothing is pushed | `project`, `kind`, `number`, `head`, `head_sha`, `base`, `checks`, `pushed`, `limit` |
 | `land.merged` | the poll found the pull request merged | `project`, `kind`, `number`, `url`, `head`, `base`, `jobs`, `merged_at`, the same ids |
 | `land.evidence` | the pass after a merge read which files the pull request changed: the merge commit on the default branch against its first parent, or the pull request's base against its head when the history no longer holds that merge; the Code delivered report counts source changes from it | `project`, `number`, `merged_seq` (the `land.merged` it completes), `sha`, `code_delivery`, `work` |
 | `land.pr-closed` | the poll found it closed unmerged, or the pass closed an experiment's pull request | the same, without `merged_at`; when the pass closed it, `reason` (`superseded`: its change is on the default branch, in `superseded_by`; `stale`: no push for three days and it could not be brought up to date) and `head_sha` |

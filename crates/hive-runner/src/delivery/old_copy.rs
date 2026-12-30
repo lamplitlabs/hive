@@ -199,6 +199,7 @@ fn weigh(
     // The copy's own commits: on none of the histories the work came from.
     let mut args: Vec<&str> = vec![
         "--no-merges",
+        "--full-history",
         there,
         "--not",
         &up.upstream_ref,
@@ -206,6 +207,7 @@ fn weigh(
         sha,
     ];
     args.extend(old.iter().map(String::as_str));
+    args.extend(WITH_CHANGES);
     let mut unique = rev_list(root, &args)?;
     if unique.is_empty() {
         return Ok(Copy { shared, unique });
