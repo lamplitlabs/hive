@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const BUNDLE_JSON: &str = include_str!("../seed/bundle.json");
+/// What the bundle shipped, version by version ([`ShippedLedger`]).
+pub const LEDGER_JSON: &str = include_str!("../seed/shipped.json");
 /// The kinds `hive seed export` bundles and `hive seed apply` seeds: the
 /// framework's own records, and the agent-pack kinds (a role, an agent, a
 /// brief, a kind) a pack ships through the same bundle.
@@ -27,6 +29,9 @@ pub const FRAMEWORK_KINDS: &[&str] = &[
 /// here, so `hive seed export` refreshes this file.
 pub const BUNDLE_FILE: &str = "crates/hive-records/seed/bundle.json";
 pub const BUNDLE_VERSION: i64 = 1;
+/// The ledger's file name; it lies beside the bundle.
+pub const LEDGER_NAME: &str = "shipped.json";
+pub const LEDGER_VERSION: i64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BundleRecord {
@@ -92,37 +97,115 @@ pub struct EnsureResult {
     pub written: Vec<String>,
     pub kept: i64,
     pub from: String,
-    /// Records the store held at an earlier shipped text, revised to the
-    /// bundle's (`SHIPPED_BEFORE`).
+    /// Records whose body or front matter was an earlier shipped one,
+    /// revised to the bundle's ([`ShippedLedger`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub revised: Vec<String>,
 }
 
-/// Bodies the framework bundle shipped before, by record id and the FNV-1a
-/// hash of the body (`body_hash`). A store that seeded one of them and was
-/// not edited since gets the bundle's current text as a new revision; a
-/// text edited in the store matches none and is kept. Without this a store
-/// keeps the first text it seeded, and a seed export from it writes the old
-/// text back (WF-hive was changed in the bundle alone on 26 November).
-pub const SHIPPED_BEFORE: &[(&str, u64)] = &[
-    // Before fc998ab9 (TASK-135): no join job, no merge-only rebase brief.
-    ("WF-hive", 0x351f_a2a6_9dfb_2898),
-    // fc998ab9 (TASK-135): before a merge kept its branch on a store it
-    // could not read and a join's brief left out a carried branch
-    // (TASK-139).
-    ("WF-hive", 0x4f6f_ca26_f0bb_ac62),
-];
+/// Every body and every front matter the bundle shipped, by record id: the
+/// hashes, oldest first, the current one last. A store that holds an earlier
+/// one was not edited since, so it gets the bundle's current one as a new
+/// revision; what was edited in the store matches no hash and is kept.
+/// Without this a store keeps the first text it seeded, and a seed export
+/// from it writes the old text back.
+///
+/// The file only grows: `hive seed export` appends to it, and no entry is
+/// taken out, not even of a record the bundle no longer ships.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShippedLedger {
+    pub version: i64,
+    pub records: BTreeMap<String, ShippedHashes>,
+}
 
-/// FNV-1a over the body's bytes: stable across builds and platforms, so a
-/// text shipped once can be named in `SHIPPED_BEFORE`.
-pub fn body_hash(body: &str) -> u64 {
-    body.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShippedHashes {
+    pub body: Vec<String>,
+    pub frontmatter: Vec<String>,
+}
+
+pub fn shipped_ledger() -> Result<ShippedLedger> {
+    decode_ledger(LEDGER_JSON.as_bytes())
+}
+
+pub fn decode_ledger(data: &[u8]) -> Result<ShippedLedger> {
+    let l: ShippedLedger =
+        serde_json::from_slice(data).map_err(|e| anyhow!("shipped ledger: {e}"))?;
+    if l.version != LEDGER_VERSION {
+        return Err(anyhow!(
+            "shipped ledger: version {}, this hive reads {}",
+            l.version,
+            LEDGER_VERSION
+        ));
+    }
+    Ok(l)
+}
+
+pub fn encode_ledger(l: &ShippedLedger) -> Result<Vec<u8>> {
+    let mut data = hive_store::gojson::to_vec_pretty_no_html(l)?;
+    data.push(b'\n');
+    Ok(data)
+}
+
+impl ShippedLedger {
+    /// Appends what the bundle holds and the ledger does not hold last, and
+    /// names each hash it appended (`WF-hive body 351fa2a69dfb2898`). A text
+    /// that comes back after another is appended again, so the last entry is
+    /// always the current one.
+    pub fn append(&mut self, b: &Bundle) -> Result<Vec<String>> {
+        let mut added = Vec::new();
+        for r in &b.records {
+            let entry = self.records.entry(r.id.clone()).or_default();
+            for (part, list, hash) in [
+                ("body", &mut entry.body, body_hash(&r.body)),
+                (
+                    "frontmatter",
+                    &mut entry.frontmatter,
+                    frontmatter_hash(&r.frontmatter)?,
+                ),
+            ] {
+                if list.last() != Some(&hash) {
+                    added.push(format!("{} {part} {hash}", r.id));
+                    list.push(hash);
+                }
+            }
+        }
+        Ok(added)
+    }
+}
+
+/// FNV-1a over the bytes, as 16 hex digits: stable across builds and
+/// platforms, so a value shipped once can be named in the ledger.
+fn shipped_hash(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+pub fn body_hash(body: &str) -> String {
+    shipped_hash(body.as_bytes())
+}
+
+/// The hash of a front matter's canonical form: the JSON the store writes
+/// (keys sorted), without the keys that say where a copy was seeded from.
+pub fn frontmatter_hash(front: &Frontmatter) -> Result<String> {
+    let front = shipped_frontmatter(front);
+    Ok(shipped_hash(&hive_store::gojson::to_vec(&front)?))
+}
+
+/// A record's front matter as the bundle carries it: a seeded copy's origin
+/// is the store's, not the record's.
+fn shipped_frontmatter(front: &Frontmatter) -> Frontmatter {
+    front
+        .iter()
+        .filter(|(k, _)| *k != "seeded_from" && *k != "seeded_by")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 const REVISED_NOTE: &str =
-    "revised from the framework bundle: the store held an earlier shipped text (ADR-038)";
+    "revised from the framework bundle: the store held an earlier shipped version (ADR-038)";
 
 pub fn ensure_framework(s: &hive_store::Store, actor: &str) -> Result<EnsureResult> {
     let mut result = EnsureResult {
@@ -132,6 +215,7 @@ pub fn ensure_framework(s: &hive_store::Store, actor: &str) -> Result<EnsureResu
         revised: vec![],
     };
     let b = framework_bundle()?;
+    let ledger = shipped_ledger()?;
     let actor = if actor.is_empty() {
         hive_store::HUMAN_AGENT
     } else {
@@ -142,7 +226,7 @@ pub fn ensure_framework(s: &hive_store::Store, actor: &str) -> Result<EnsureResu
     for r in b.records {
         match s.get_record(&r.id, 0) {
             Ok((_, rev)) => {
-                if shipped_before(&r, rev.as_ref()) {
+                if refreshed(&ledger, &r, rev.as_ref())?.is_some() {
                     outdated.push(r);
                 } else {
                     result.kept += 1;
@@ -159,12 +243,12 @@ pub fn ensure_framework(s: &hive_store::Store, actor: &str) -> Result<EnsureResu
     for r in outdated {
         // Read again under the lock: an edit in between keeps its text.
         let (mut rec, rev) = s.get_record(&r.id, 0)?;
-        if !shipped_before(&r, rev.as_ref()) {
+        let Some((front, body)) = refreshed(&ledger, &r, rev.as_ref())? else {
             result.kept += 1;
             continue;
-        }
-        apply_columns(&mut rec, &r.frontmatter, &r.body).map_err(|e| anyhow!("{}: {e}", r.id))?;
-        s.put_record(rec, r.frontmatter, &r.body, actor, REVISED_NOTE)?;
+        };
+        apply_columns(&mut rec, &front, &body).map_err(|e| anyhow!("{}: {e}", r.id))?;
+        s.put_record(rec, front, &body, actor, REVISED_NOTE)?;
         result.kept += 1;
         result.revised.push(r.id);
     }
@@ -218,19 +302,38 @@ pub fn ensure_framework(s: &hive_store::Store, actor: &str) -> Result<EnsureResu
     Ok(result)
 }
 
-/// Whether the store's current revision of a bundle record is a text the
-/// bundle shipped before and nobody edited: the bundle's text replaces it.
-fn shipped_before(r: &BundleRecord, current: Option<&hive_store::Revision>) -> bool {
-    let Some(current) = current else {
-        return false;
+/// The front matter and body a store's copy of a bundle record should hold,
+/// when that is not what it holds. Each part is judged by its own: one that
+/// equals an earlier shipped value takes the bundle's, one that was edited
+/// is kept (`hive record amend` writes the body alone, so a record can hold
+/// the bundle's body and an old front matter).
+fn refreshed(
+    ledger: &ShippedLedger,
+    r: &BundleRecord,
+    current: Option<&hive_store::Revision>,
+) -> Result<Option<(Frontmatter, String)>> {
+    let (Some(current), Some(shipped)) = (current, ledger.records.get(&r.id)) else {
+        return Ok(None);
     };
-    if current.body == r.body {
-        return false;
+    let old_body = current.body != r.body && shipped.body.contains(&body_hash(&current.body));
+    let front = frontmatter_hash(&current.frontmatter)?;
+    let old_front =
+        front != frontmatter_hash(&r.frontmatter)? && shipped.frontmatter.contains(&front);
+    if !old_body && !old_front {
+        return Ok(None);
     }
-    let hash = body_hash(&current.body);
-    SHIPPED_BEFORE
-        .iter()
-        .any(|(id, h)| *id == r.id && *h == hash)
+    Ok(Some((
+        if old_front {
+            r.frontmatter.clone()
+        } else {
+            current.frontmatter.clone()
+        },
+        if old_body {
+            r.body.clone()
+        } else {
+            current.body.clone()
+        },
+    )))
 }
 
 pub fn secret_shaped(text: &str) -> String {
@@ -267,6 +370,10 @@ pub fn retired_status(status: &str) -> bool {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BundleSummary {
     pub path: String,
+    /// The ledger of shipped versions beside the bundle, and how many
+    /// hashes this export appended to it.
+    pub ledger: String,
+    pub ledger_added: usize,
     pub records: usize,
     pub added: Vec<String>,
     pub removed: Vec<String>,
@@ -312,12 +419,7 @@ pub fn build_bundle(s: &hive_store::Store) -> Result<(Bundle, Vec<String>)> {
         }
         let (_, rev) = s.get_record(&row.id, 0)?;
         let rev = rev.expect("current revision exists");
-        let mut front = Frontmatter::new();
-        for (k, v) in rev.frontmatter {
-            if k != "seeded_from" && k != "seeded_by" {
-                front.insert(k, v);
-            }
-        }
+        let front = shipped_frontmatter(&rev.frontmatter);
         let shape = secret_shaped(&rev.body);
         if !shape.is_empty() {
             return Err(input_error(
@@ -398,8 +500,10 @@ pub fn bundle_path(s: &hive_store::Store, out: &str) -> Result<PathBuf> {
 
 pub fn export_bundle(s: &hive_store::Store, path: impl AsRef<Path>) -> Result<BundleSummary> {
     let path = path.as_ref();
+    let ledger_path = path.with_file_name(LEDGER_NAME);
     let mut summary = BundleSummary {
         path: path.display().to_string(),
+        ledger: ledger_path.display().to_string(),
         added: vec![],
         removed: vec![],
         changed: vec![],
@@ -410,6 +514,15 @@ pub fn export_bundle(s: &hive_store::Store, path: impl AsRef<Path>) -> Result<Bu
     summary.records = b.records.len();
     summary.skipped = skipped;
     let data = encode_bundle(&b)?;
+    // Read before anything is written: a ledger that does not parse (a merge
+    // left half done) stops the export, since writing it anew would lose
+    // what shipped before.
+    let mut ledger = match fs::read(&ledger_path) {
+        Ok(old) => decode_ledger(&old).map_err(|e| anyhow!("{}: {e}", ledger_path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => shipped_ledger()?,
+        Err(e) => return Err(anyhow!("{}: {e}", ledger_path.display())),
+    };
+    summary.ledger_added = ledger.append(&b)?.len();
     match fs::read(path) {
         Ok(old) => match decode_bundle(&old) {
             Ok(prev) => diff_bundles(&prev, &b, &mut summary),
@@ -420,6 +533,7 @@ pub fn export_bundle(s: &hive_store::Store, path: impl AsRef<Path>) -> Result<Bu
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    fs::write(&ledger_path, encode_ledger(&ledger)?)?;
     fs::write(path, data)?;
     Ok(summary)
 }
@@ -630,84 +744,251 @@ mod tests {
         );
     }
 
-    /// WF-hive as fc998ab9 shipped it: the current text without what
-    /// TASK-139 added.
-    fn wf_hive_at_fc998ab9() -> String {
+    /// SKILL-hive-decision as the bundle shipped it from 64dd592b until
+    /// 8d16a029 gave it the diagram and the owner's summary.
+    const OLD_DECISION: &str = include_str!("testdata/skill-hive-decision-64dd592b.md");
+
+    fn bundled(id: &str) -> BundleRecord {
         let b = framework_bundle().unwrap();
-        let body = b
-            .records
-            .iter()
-            .find(|r| r.id == "WF-hive")
-            .unwrap()
-            .body
-            .clone();
-        let old = body
-            .replace(
-                ", and while the\nstore cannot say which are open (`branch_kept` names why; a later pass\ndeletes it)",
-                "",
-            )
-            .replace(
-                "merged again, nor named in the join's brief; a second conflict of either\nkind is held for the owner. A stacked pull request rebuilt after the one\nbelow closed unmerged keeps the merge commits of a join on it.\n",
-                "merged again; a second conflict of either kind is held for the owner.\n",
-            );
-        assert_ne!(old, body, "the TASK-139 text is in the bundle");
-        old
+        b.records.into_iter().find(|r| r.id == id).unwrap()
     }
 
-    /// A store that seeded WF-hive before the bundle changed gets the new
-    /// text as a revision, once; a text edited in the store is kept
-    /// (TASK-139: the bundle alone changed, the stores kept revision 1).
+    /// Writes a revision of a seeded record, as an earlier build or an owner
+    /// left it: columns and revision both.
+    fn hold(s: &hive_store::Store, id: &str, front: &Frontmatter, body: &str) {
+        let (mut rec, _) = s.get_record(id, 0).unwrap();
+        apply_columns(&mut rec, front, body).unwrap();
+        s.put_record(rec, front.clone(), body, "alice", "").unwrap();
+    }
+
+    fn held(s: &hive_store::Store, id: &str) -> (hive_store::Record, hive_store::Revision) {
+        let (rec, rev) = s.get_record(id, 0).unwrap();
+        (rec, rev.unwrap())
+    }
+
+    /// The ledger is what tells an unedited text from an edited one, so it
+    /// must hold what the bundle ships. A hand edit of bundle.json fails here.
     #[test]
-    fn a_seeded_record_at_an_earlier_shipped_text_is_revised_and_an_edited_one_kept() {
-        let _serial = crate::test_helpers::serial();
-        let old = wf_hive_at_fc998ab9();
-        assert_eq!(body_hash(&old), 0x4f6f_ca26_f0bb_ac62, "the fc998ab9 text");
+    fn the_ledger_holds_what_the_bundle_ships() {
         let b = framework_bundle().unwrap();
-        let shipped = b
-            .records
-            .iter()
-            .find(|r| r.id == "WF-hive")
-            .unwrap()
-            .clone();
+        let ledger = shipped_ledger().unwrap();
+        let missing = ledger.clone().append(&b).unwrap();
+        assert!(
+            missing.is_empty(),
+            "seed/bundle.json changed and seed/shipped.json does not hold it. \
+             `hive seed export` appends by itself; after an edit by hand, append \
+             each hash to the end of its list and take none out:\n{}",
+            missing.join("\n")
+        );
+        assert!(
+            encode_ledger(&ledger).unwrap() == LEDGER_JSON.as_bytes(),
+            "seed/shipped.json is not in encode_ledger's form"
+        );
+        // Texts that shipped once stay in it.
+        for (id, hash) in [
+            ("WF-hive", "351fa2a69dfb2898"),
+            ("WF-hive", "4f6fca26f0bbac62"),
+            ("WF-hive", "75564032481c442c"),
+            ("SKILL-hive-decision", &body_hash(OLD_DECISION)),
+        ] {
+            assert!(
+                ledger.records[id].body.iter().any(|h| h == hash),
+                "{id} {hash} was shipped and is not in the ledger"
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_bundle_is_not_in_the_ledger_until_it_is_appended() {
+        let mut b = framework_bundle().unwrap();
+        let mut ledger = shipped_ledger().unwrap();
+        let before = ledger.records["WF-hive"].clone();
+        let r = b.records.iter_mut().find(|r| r.id == "WF-hive").unwrap();
+        let first = r.clone();
+        r.body.push_str("One more line.\n");
+        r.frontmatter.insert("title".into(), json!("Another title"));
+        let (body, front) = (
+            body_hash(&r.body),
+            frontmatter_hash(&r.frontmatter).unwrap(),
+        );
+        assert_eq!(
+            ledger.append(&b).unwrap(),
+            [
+                format!("WF-hive body {body}"),
+                format!("WF-hive frontmatter {front}")
+            ]
+        );
+        assert!(ledger.append(&b).unwrap().is_empty(), "once");
+        let after = &ledger.records["WF-hive"];
+        assert_eq!(after.body[..before.body.len()], before.body);
+        assert_eq!(after.body.last(), Some(&body));
+        assert_eq!(after.frontmatter.last(), Some(&front));
+
+        // Taken back: the old text is current again, so it is last again.
+        *b.records.iter_mut().find(|r| r.id == "WF-hive").unwrap() = first;
+        assert_eq!(ledger.append(&b).unwrap().len(), 2);
+        assert_eq!(
+            ledger.records["WF-hive"].body.last(),
+            before.body.last(),
+            "the last entry is the current text"
+        );
+    }
+
+    /// A store that seeded a body before the bundle changed gets the new one
+    /// as a revision, once; a body edited in the store is kept.
+    #[test]
+    fn ensure_framework_revises_an_earlier_shipped_body_and_keeps_an_edited_one() {
+        let _serial = crate::test_helpers::serial();
+        let id = "SKILL-hive-decision";
+        let shipped = bundled(id);
+        assert_ne!(shipped.body, OLD_DECISION);
         let s = temp_store();
-        ensure_framework(&s, "alice").unwrap();
-        let (rec, rev) = s.get_record("WF-hive", 0).unwrap();
-        s.put_record(
-            rec,
-            rev.unwrap().frontmatter,
-            &old,
-            "alice",
-            "seeded from the framework bundle (ADR-038)",
-        )
-        .unwrap();
-        let (_, rev) = s.get_record("WF-hive", 0).unwrap();
-        assert_eq!(rev.unwrap().body, old);
+        let total = ensure_framework(&s, "alice").unwrap().written.len();
+        hold(&s, id, &shipped.frontmatter, OLD_DECISION);
 
         let result = ensure_framework(&s, "daemon").unwrap();
-        assert_eq!(result.revised, ["WF-hive"]);
+        assert_eq!(result.revised, [id]);
         assert!(result.written.is_empty());
-        assert_eq!(result.kept as usize, b.records.len());
-        let (rec, rev) = s.get_record("WF-hive", 0).unwrap();
-        let rev = rev.unwrap();
+        assert_eq!(result.kept as usize, total);
+        let (rec, rev) = held(&s, id);
         assert_eq!(rev.body, shipped.body);
         assert_eq!(rev.author, "daemon");
         assert_eq!(rev.note, REVISED_NOTE);
         assert_eq!(rec.current_rev, 3);
-        assert_eq!(s.revisions("WF-hive").unwrap().len(), 3);
 
         // Once: the store holds the bundle's text now.
-        let again = ensure_framework(&s, "daemon").unwrap();
-        assert!(again.revised.is_empty());
-        assert_eq!(s.revisions("WF-hive").unwrap().len(), 3);
+        assert!(ensure_framework(&s, "daemon").unwrap().revised.is_empty());
+        assert_eq!(s.revisions(id).unwrap().len(), 3);
 
         // An owner's edit is a text the bundle never shipped: kept.
-        let (rec, rev) = s.get_record("WF-hive", 0).unwrap();
-        let mine = format!("{old}\nMy own line.\n");
-        s.put_record(rec, rev.unwrap().frontmatter, &mine, "alice", "mine")
-            .unwrap();
-        let kept = ensure_framework(&s, "daemon").unwrap();
-        assert!(kept.revised.is_empty());
-        assert_eq!(s.get_record("WF-hive", 0).unwrap().1.unwrap().body, mine);
+        let mine = format!("{OLD_DECISION}\nMy own line.\n");
+        hold(&s, id, &shipped.frontmatter, &mine);
+        assert!(ensure_framework(&s, "daemon").unwrap().revised.is_empty());
+        assert_eq!(held(&s, id).1.body, mine);
+    }
+
+    /// `hive record amend` writes the body alone, so a record can hold the
+    /// bundle's body and the front matter of an earlier build.
+    #[test]
+    fn ensure_framework_revises_earlier_shipped_front_matter_and_keeps_edited_one() {
+        let _serial = crate::test_helpers::serial();
+        let id = "PROMPT-template-sync";
+        let shipped = bundled(id);
+        let mut old = shipped.frontmatter.clone();
+        old.insert("title".into(), json!("PULSE Sync Entry Prompt"));
+        let s = temp_store();
+        ensure_framework(&s, "alice").unwrap();
+        hold(&s, id, &old, &shipped.body);
+        assert_eq!(held(&s, id).0.title, "PULSE Sync Entry Prompt");
+
+        assert_eq!(ensure_framework(&s, "daemon").unwrap().revised, [id]);
+        let (rec, rev) = held(&s, id);
+        assert_eq!(rev.frontmatter, shipped.frontmatter);
+        assert_eq!(rev.body, shipped.body);
+        assert_eq!(rec.title, "Hive Sync Entry Prompt", "the column follows");
+        assert!(ensure_framework(&s, "daemon").unwrap().revised.is_empty());
+        assert_eq!(s.revisions(id).unwrap().len(), 3);
+
+        // The stamp of a seeded copy is no edit.
+        let mut stamped = old.clone();
+        stamped.insert("seeded_from".into(), json!("hive@0123456789ab"));
+        hold(&s, id, &stamped, &shipped.body);
+        assert_eq!(ensure_framework(&s, "daemon").unwrap().revised, [id]);
+
+        let mut mine = old.clone();
+        mine.insert("title".into(), json!("My sync prompt"));
+        hold(&s, id, &mine, &shipped.body);
+        assert!(ensure_framework(&s, "daemon").unwrap().revised.is_empty());
+        assert_eq!(held(&s, id).1.frontmatter, mine);
+    }
+
+    /// Body and front matter are judged each by its own.
+    #[test]
+    fn ensure_framework_keeps_the_edited_part_beside_the_one_it_revises() {
+        let _serial = crate::test_helpers::serial();
+        let s = temp_store();
+        ensure_framework(&s, "alice").unwrap();
+
+        let id = "SKILL-hive-decision";
+        let mut mine = bundled(id).frontmatter;
+        mine.insert("title".into(), json!("How we decide"));
+        hold(&s, id, &mine, OLD_DECISION);
+        assert_eq!(ensure_framework(&s, "daemon").unwrap().revised, [id]);
+        let (rec, rev) = held(&s, id);
+        assert_eq!(rev.body, bundled(id).body);
+        assert_eq!(rev.frontmatter, mine);
+        assert_eq!(rec.title, "How we decide");
+
+        let id = "PROMPT-template-sync";
+        let mut old = bundled(id).frontmatter;
+        old.insert("title".into(), json!("PULSE Sync Entry Prompt"));
+        hold(&s, id, &old, "# Mine\n");
+        assert_eq!(ensure_framework(&s, "daemon").unwrap().revised, [id]);
+        let rev = held(&s, id).1;
+        assert_eq!(rev.body, "# Mine\n");
+        assert_eq!(rev.frontmatter, bundled(id).frontmatter);
+        assert!(ensure_framework(&s, "daemon").unwrap().revised.is_empty());
+    }
+
+    /// Every record comes back from the store with the hashes the ledger
+    /// holds last: the comparison survives the round trip.
+    #[test]
+    fn a_seeded_record_reads_back_with_the_ledgers_hashes() {
+        let _serial = crate::test_helpers::serial();
+        let s = temp_store();
+        ensure_framework(&s, "alice").unwrap();
+        for (id, shipped) in shipped_ledger().unwrap().records {
+            let Ok((_, Some(rev))) = s.get_record(&id, 0) else {
+                continue; // no longer shipped
+            };
+            assert_eq!(shipped.body.last(), Some(&body_hash(&rev.body)), "{id}");
+            assert_eq!(
+                shipped.frontmatter.last(),
+                Some(&frontmatter_hash(&rev.frontmatter).unwrap()),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_export_appends_to_the_ledger_beside_the_bundle() {
+        let _serial = crate::test_helpers::serial();
+        let s = temp_store();
+        let brain_dir = tempfile::tempdir().unwrap();
+        add_project(&s, "brain", brain_dir.path(), true);
+        ensure_framework(&s, "alice").unwrap();
+        let path = bundle_path(&s, "").unwrap();
+        let ledger_path = path.with_file_name(LEDGER_NAME);
+        let read = || decode_ledger(&fs::read(&ledger_path).unwrap()).unwrap();
+
+        let summary = export_bundle(&s, &path).unwrap();
+        assert_eq!(summary.ledger, ledger_path.display().to_string());
+        assert_eq!(summary.ledger_added, 0, "the store holds the bundle");
+        assert_eq!(read(), shipped_ledger().unwrap());
+
+        let id = "WF-hive";
+        let mut front = bundled(id).frontmatter;
+        front.insert("title".into(), json!("The Hive workflow"));
+        hold(&s, id, &front, "# Rewritten\n");
+        assert_eq!(export_bundle(&s, &path).unwrap().ledger_added, 2);
+        let (was, now) = (shipped_ledger().unwrap(), read());
+        let (was, now) = (&was.records[id], &now.records[id]);
+        assert_eq!(now.body[..was.body.len()], was.body);
+        assert_eq!(now.body[was.body.len()..], [body_hash("# Rewritten\n")]);
+        assert_eq!(
+            now.frontmatter[was.frontmatter.len()..],
+            [frontmatter_hash(&front).unwrap()]
+        );
+        assert_eq!(export_bundle(&s, &path).unwrap().ledger_added, 0);
+
+        // A ledger that does not parse is not written anew: that would lose
+        // what shipped before. The bundle stays as it was too.
+        let bundle = fs::read(&path).unwrap();
+        fs::write(&ledger_path, "<<<<<<< HEAD\n").unwrap();
+        hold(&s, id, &front, "# Rewritten again\n");
+        assert!(export_bundle(&s, &path).is_err());
+        assert_eq!(fs::read(&ledger_path).unwrap(), b"<<<<<<< HEAD\n");
+        assert_eq!(fs::read(&path).unwrap(), bundle);
     }
 
     #[test]
