@@ -676,10 +676,15 @@ What is a rule and not a barrier:
 - **Acceptance, compute, the constitution's text and the owner's merge.**
   `hive record accept` writes a decision record's acceptance in your name
   whoever runs it. `hive compute approve` and `hive record amend` on the
-  constitution are not refused under an agent's name, and
-  `hive review merge <n> --by owner` takes the word `owner` from the
-  command line. Agents are told that all four are yours. The record's
-  revisions, the compute request and the event log show each one.
+  constitution are not refused under an agent's name. Your verdict on a
+  pull request is refused to a shell Hive started: `hive review merge` and
+  `hive review changes` stop when the verdict would be recorded as yours
+  and `HIVE_CONVERSATION`, `HIVE_JOB`, `HIVE_SCHEDULE` or `HIVE_HARNESS` is
+  set. A reviewing job's own verdict, given without `--by owner`, still
+  goes through. The four are ordinary environment variables, so a command
+  that clears them still looks like you. Agents are told that all of these
+  are yours. The record's revisions, the compute request and the event log
+  show each one.
 - **The agent's name.** The first two checks above go by the name a `hive`
   command carries (`HIVE_AGENT`, `--agent`) and by the job's mark in its
   environment (`HIVE_JOB`). A job runs as your user, so a command can leave

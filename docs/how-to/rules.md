@@ -111,8 +111,15 @@ These are rules the agents are given, which no code enforces:
   agent's name, whatever section it changes. The record's revisions show
   who wrote each one.
 - **Your acceptance and your merge.** `hive record accept`, which accepts a
-  decision record in your name, and `hive review merge N --by owner`, which
-  lifts the refusal above, are not refused under an agent's name either.
+  decision record in your name, is not refused under an agent's name either.
+  `hive review merge N --by owner`, which lifts the refusal above, is
+  refused in a shell Hive started: a session's, a job's, a schedule's or a
+  harness run's. So is every `hive review merge` or `hive review changes`
+  there that would be recorded as yours, with the flag or without it; a
+  reviewing job's own verdict is not. Hive knows such a shell by
+  environment variables it sets there (`HIVE_CONVERSATION`, `HIVE_JOB`,
+  `HIVE_SCHEDULE`, `HIVE_HARNESS`), and a command that clears them still
+  looks like you.
 
 ## 4. Answer a proposal
 
