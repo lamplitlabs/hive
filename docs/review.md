@@ -426,14 +426,35 @@ number (`7` or `#7`); `--json` gives the same as data.
 | `hive review diff <n>` | the diff against the base, from the forge; after `hive review checkout <n>` in a clone whose head has two merge bases, the merge result's diff instead, with the files already on the base named on stderr |
 | `hive review check <n>` | inside a job clone, on the pull request's head: runs the project's check, keeps its log and records `review.check` (head, exit, log, failing tests); when it failed in one or two tests, re-runs them alone once and is red only when one fails again ([The check](#the-check)) |
 | `hive review checkout <n>` | inside a job clone: fetches the pull request's head onto `review/pr-<n>` from the project's local repository (its branch, or its remote-tracking ref `refs/remotes/<remote>/<head>` when that holds the head GitHub has, as after a refresh), or from the upstream's `refs/pull/<n>/head` when neither is at the head GitHub has, checks it out and prints `review/pr-<n> at <sha> (<head>)`; refused in the project's own checkout |
-| `hive review merge <n> [--by owner] [--met LIST] [--later LIST]` | merges on the forge (`gh pr merge --merge --delete-branch --match-head-commit <sha>`, pinned to the head it read - for `--by owner` after a press, the commit the press was for; the branch is kept while another open pull request is based on it) as the account that works for the repository and prints `Merged #<n> (<url>) as <by>`; refuses the reviewer (not `--by owner`) unless the newest `review.check` of this review is green and of the head GitHub would merge, naming that check and its log, and hands a pull request whose check was red and then green on one head to you instead ([The check](#the-check)); refuses, whoever asks, a head that moved since the review was queued, a draft, a failing or pending check and a merge GitHub blocks (`mergeStateStatus` `DIRTY`, `BLOCKED`, `BEHIND`), with the reason and no `review.failed`; refuses when reasons exist unless `--by owner` (`--by` takes no other value), which is what the hub's **Merge** button comes to. `--by owner` is the answer to a hand-off, so it is accepted after `review.owner` and after `review.changes` as well as before any verdict; a merged pull request takes no second one. Records `review.merged`, or `review.failed` when `gh` could not merge; the reviewer's merge (not `--by owner`) that meets only running checks, or a 5xx, internal error, rate limit or dropped connection from GitHub (on the merge or on the read before it), keeps the verdict as `review.merge-wait` and the daemon merges it later ([When an approved merge waits](#when-an-approved-merge-waits)); with `review.proof = require` it refuses the reviewer while a check of the brief's proof is unnamed or not met, and it records what it said of them as `review.proof` |
-| `hive review changes <n> --note "…" [--unmet LIST] [--met LIST] [--by owner]` | asks for the changes on GitHub, queues the follow-up job and records `review.changes`; `--note` is required, since it becomes the follow-up's brief; `--by owner` (`--by` takes no other value) is your answer to a hand-over, accepted after `review.owner` and `review.failed` as well as before any verdict; run from a terminal outside any job (no `HIVE_JOB`) it is yours without the flag; the checks named `--unmet` are listed under the note, so the follow-up job reads which part of the proof failed |
+| `hive review merge <n> [--by owner] [--met LIST] [--later LIST]` | merges on the forge (`gh pr merge --merge --delete-branch --match-head-commit <sha>`, pinned to the head it read - for `--by owner` after a press, the commit the press was for; the branch is kept while another open pull request is based on it) as the account that works for the repository and prints `Merged #<n> (<url>) as <by>`; refuses the reviewer (not `--by owner`) unless the newest `review.check` of this review is green and of the head GitHub would merge, naming that check and its log, and hands a pull request whose check was red and then green on one head to you instead ([The check](#the-check)); refuses, whoever asks, a head that moved since the review was queued, a draft, a failing or pending check and a merge GitHub blocks (`mergeStateStatus` `DIRTY`, `BLOCKED`, `BEHIND`), with the reason and no `review.failed`; refuses when reasons exist unless `--by owner` (`--by` takes no other value), which is what the hub's **Merge** button comes to. `--by owner` is the answer to a hand-off, so it is accepted after `review.owner` and after `review.changes` as well as before any verdict; a merged pull request takes no second one. Your verdict is refused in a shell Hive started ([below](#your-verdict-from-a-shell-hive-started)). Records `review.merged`, or `review.failed` when `gh` could not merge; the reviewer's merge (not `--by owner`) that meets only running checks, or a 5xx, internal error, rate limit or dropped connection from GitHub (on the merge or on the read before it), keeps the verdict as `review.merge-wait` and the daemon merges it later ([When an approved merge waits](#when-an-approved-merge-waits)); with `review.proof = require` it refuses the reviewer while a check of the brief's proof is unnamed or not met, and it records what it said of them as `review.proof` |
+| `hive review changes <n> --note "…" [--unmet LIST] [--met LIST] [--by owner]` | asks for the changes on GitHub, queues the follow-up job and records `review.changes`; `--note` is required, since it becomes the follow-up's brief; `--by owner` (`--by` takes no other value) is your answer to a hand-over, accepted after `review.owner` and `review.failed` as well as before any verdict; run from your own terminal it is yours without the flag, and in a shell Hive started your verdict is refused ([below](#your-verdict-from-a-shell-hive-started)); the checks named `--unmet` are listed under the note, so the follow-up job reads which part of the proof failed |
 | `hive review owner <n> --note "…" [--unmet LIST] [--met LIST]` | comments the findings on the pull request and hands it to you: `review.owner`, a question on the project's board, a message on the task; `--note` is required |
 
 The forge calls go through `gh` with the account that works for the
 repository ([Polling and bookkeeping](landing.md#polling-and-bookkeeping)),
 so a machine with several logins needs nothing set; no token is written
 anywhere.
+
+### Your verdict from a shell Hive started
+
+`hive review merge` and `hive review changes` record a verdict as yours when
+they carry `--by owner`, and also without it when `HIVE_JOB` is not set.
+Whenever the verdict would be yours, they refuse it if one of
+`HIVE_CONVERSATION`, `HIVE_JOB`, `HIVE_SCHEDULE` or `HIVE_HARNESS` is set:
+Hive sets these in the shells of a session, a job, a schedule's script and a
+harness run. The refusal comes before the pull request is read, exits 2,
+names the variable and says what to do instead. So a missing `HIVE_JOB` alone
+does not make a terminal yours: a session's shell has none and is refused
+with and without the flag.
+
+A reviewing job's own verdict, without `--by owner`, goes through as before.
+So do your own terminal and the hub's **Merge** button. A session's terminal
+in the console is that session's shell, so a verdict you type there is
+refused too.
+
+This stops an agent that goes through Hive's commands and is not a wall. The
+four are ordinary environment variables, and a command that clears them
+still looks like you.
 
 ## The follow-up after changes
 
