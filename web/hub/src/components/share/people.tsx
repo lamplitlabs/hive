@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, useCallback } from "react";
 import { LinkIcon, LockKeyholeIcon, XIcon } from "lucide-react";
 import { AskHere, Confirm } from "@/components/hive/confirm";
 import { CopyButton } from "@/components/hive/copy";
@@ -37,6 +37,11 @@ export function People({ folder, ensureFolder, refresh }: {
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("viewer");
   const [manage, setManage] = useState(false);
+  // Only on the way back from the connection view: a tab switch keeps its focus.
+  const returned = useRef(false);
+  const arrive = useCallback((heading: HTMLElement | null) => {
+    if (heading && returned.current) { returned.current = false; heading.focus(); }
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState("");
@@ -57,7 +62,7 @@ export function People({ folder, ensureFolder, refresh }: {
     }
   }
 
-  if (manage) return <GuestConnection onBack={() => { refresh(); setManage(false); }} />;
+  if (manage) return <GuestConnection onBack={() => { returned.current = true; refresh(); setManage(false); }} />;
 
   return (
     <div className="space-y-5">
@@ -73,7 +78,7 @@ export function People({ folder, ensureFolder, refresh }: {
           setRole("viewer");
         });
       }}>
-        <h3 className="font-semibold">Add people</h3>
+        <h3 ref={arrive} tabIndex={-1} className="font-semibold">Add people</h3>
         <div className="flex items-center gap-2">
           <Input aria-label="Name" placeholder="Name" autoComplete="off" value={name} maxLength={80} disabled={busy} onChange={(e) => setName(e.target.value)} />
           <RoleSelect label="Invite role" value={role} change={setRole} disabled={busy} />

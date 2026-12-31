@@ -48,7 +48,8 @@ body {
 #main { max-width: 740px; margin: 0 auto; padding: 25px; }
 h1, h2, h3, p { margin: 0; }
 h1, h2 { font-size: 25px; font-weight: 600; letter-spacing: -.7px; }
-h3 { font-size: 16px; font-weight: 600; }
+h3, h2.room-sub { font-size: 16px; font-weight: 600; }
+h2.room-sub { letter-spacing: normal; }
 strong, b { font-weight: 600; }
 p, .muted, small { color: var(--muted); font-size: 14px; }
 hr { border: none; border-top: 1px solid var(--rule); margin: 18px 0; }
