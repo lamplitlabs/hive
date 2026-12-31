@@ -51,10 +51,19 @@ The two web packages and the Mac app have checks of their own. Run each
 line from the root of the repository:
 
 ```bash
-(cd web/hub && npm install && npm run check)     # the console: typecheck, lint, build, test
-(cd web/site && npm install && npm run check)    # the site: the same four, then a check of the built pages
+(cd web/hub && npm ci && npm run check)          # the console: typecheck, lint, build, test
+(cd web/site && npm ci && npm run check)        # the site: the same four, then a check of the built pages
 apps/macos/scripts/check.sh                      # the Mac app (needs Xcode or the command line tools)
 ```
+
+`npm ci` installs what the lockfile says and leaves it alone; `npm install`
+may rewrite it and leave your tree modified. Use `npm install` only when you
+mean to change dependencies.
+
+From a fresh clone on a busy 12-CPU Mac, with dependencies already
+downloaded, the Rust check took 29 minutes (17 building, 12 testing), the
+console's check under 2 minutes and the site's under 1. A second run of the
+Rust check reuses `target/` and builds much less.
 
 ## Commit messages
 
