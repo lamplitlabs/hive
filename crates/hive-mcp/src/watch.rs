@@ -36,7 +36,7 @@ impl Watch {
     /// Checks every enabled server with a sign-in that is due at `now` and
     /// returns a line for each one whose state changed.
     pub fn tend(&self, s: &Store, actor: &str, now: &str) -> Vec<String> {
-        let every = s.setting_int(SETTING) * 60;
+        let every = s.setting_int(SETTING).saturating_mul(60);
         if every <= 0 {
             return Vec::new();
         }
@@ -327,6 +327,22 @@ mod tests {
         let (p, srv) = provider("at-0", "");
         let f = fixture(&srv.url(), "at-0", "", 0);
         f.s.set_setting(hive_store::HUMAN_AGENT, SETTING, "0")
+            .unwrap();
+        assert!(
+            Watch::default()
+                .tend(&f.s, "daemon", &later(600))
+                .is_empty()
+        );
+        assert_eq!(p.lock().unwrap().calls, 0);
+    }
+
+    /// The setting has no maximum: more minutes than seconds can count mean
+    /// the check is never due.
+    #[test]
+    fn minutes_past_the_clock_never_come_due() {
+        let (p, srv) = provider("at-0", "");
+        let f = fixture(&srv.url(), "at-0", "", 0);
+        f.s.set_setting(hive_store::HUMAN_AGENT, SETTING, &i64::MAX.to_string())
             .unwrap();
         assert!(
             Watch::default()
