@@ -18,6 +18,7 @@ const BEAT_DEBOUNCE_SECONDS: i64 = 10;
 
 /// How long an agent may go without a heartbeat before it is dead: the
 /// `heartbeat.dead_after` setting in seconds, never under thirty, five minutes by default.
+/// The setting has no maximum: more seconds than a duration can hold count as the longest one.
 pub fn dead_after(s: &hive_store::Store) -> chrono::Duration {
     let secs = s.setting_int(DEAD_AFTER_SETTING);
     let secs = if secs <= 0 {
@@ -25,7 +26,16 @@ pub fn dead_after(s: &hive_store::Store) -> chrono::Duration {
     } else {
         secs.max(MIN_DEAD_AFTER_SECONDS)
     };
-    chrono::Duration::seconds(secs)
+    chrono::Duration::try_seconds(secs).unwrap_or(chrono::Duration::MAX)
+}
+
+/// When an agent last heard from at `at` counts as dead; empty when that lies
+/// past the last year a store time can name (9999), so it never does.
+fn expires_at(at: chrono::DateTime<chrono::Utc>, dead_after: chrono::Duration) -> String {
+    at.checked_add_signed(dead_after)
+        .filter(|t| chrono::Datelike::year(t) <= 9999)
+        .map(hive_store::rfc3339_nano)
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -494,7 +504,7 @@ fn calculate_presence(
                     age_text(age.unwrap_or_default())
                 )
             };
-            p.presence_expires_at = hive_store::rfc3339_nano(*at + dead_after);
+            p.presence_expires_at = expires_at(*at, dead_after);
         }
         _ if let Some(stop) = stopped_since => {
             let since = now - stop;
@@ -505,7 +515,7 @@ fn calculate_presence(
                     age_text(since),
                     age_text(dead_after)
                 );
-                p.presence_expires_at = hive_store::rfc3339_nano(stop + dead_after);
+                p.presence_expires_at = expires_at(stop, dead_after);
             } else {
                 p.presence = "dead".into();
                 p.presence_reason = format!(
@@ -1341,6 +1351,35 @@ mod tests {
         assert_eq!(age_text(chrono::Duration::hours(23)), "23h");
         assert_eq!(age_text(chrono::Duration::days(9)), "9d");
         assert_eq!(age_text(chrono::Duration::seconds(-5)), "0s");
+    }
+
+    /// The setting has no maximum, so an owner's "never" can be more seconds
+    /// than a year of four digits (the first value), the clock (the second) or
+    /// a duration (the third) can hold. In each case nobody dies of silence
+    /// and no expiry is named.
+    #[test]
+    fn a_dead_after_past_the_clock_keeps_silent_agents_online() {
+        let _serial = crate::test_helpers::serial();
+        let (_dir, _home, s) = new_home();
+        let base = presence_time();
+        let beating = presence_exec(&s, "beating", "worker", "run-b", "job-b", 1);
+        record_beat(&s, &beating, base);
+        let stopped = presence_exec(&s, "stopped", "worker", "run-s", "job-s", 1);
+        record_beat(&s, &stopped, base);
+        assert!(stop_heartbeat(&s, stopped, base + chrono::Duration::seconds(1)).unwrap());
+        for huge in ["1000000000000", "9000000000000", "9000000000000000000"] {
+            s.set_setting("human", DEAD_AFTER_SETTING, huge).unwrap();
+            let later = base + chrono::Duration::days(400);
+            for name in ["beating", "stopped"] {
+                let p = require_presence(&s, name, later, "online");
+                assert_eq!(p.presence_expires_at, "", "{name} at {huge}");
+            }
+            assert!(
+                dead_agents(&s, &hive_store::rfc3339_nano(later))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
