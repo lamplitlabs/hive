@@ -212,16 +212,16 @@ fn ready_tasks(s: &hive_store::Store, slug: &str) -> Vec<ReadyTask> {
     let mut out = Vec::new();
     for t in tasks {
         let id = t.str("id");
-        let (exact, like) = hive_store::task_source_params(&id);
+        let (exact, labelled) = hive_store::task_source_params(&id);
         let jobs = crate::util::query_rows(
             &conn,
             &format!(
                 "SELECT id, status, branch, brief, result,
                     EXISTS (SELECT 1 FROM runs r WHERE r.job_id = jobs.id AND r.status = 'running') AS running
-                 FROM jobs WHERE project = ? AND {} ORDER BY created_at, id",
+                 FROM jobs WHERE +project = ? AND {} ORDER BY created_at, id",
                 hive_store::task_source_clause("source")
             ),
-            &[&slug, &exact, &like],
+            &[&slug, &exact, &labelled],
         )
         .unwrap_or_default();
         // A worker marks its own job done (`hive job finish ... --branch`)
@@ -688,15 +688,15 @@ pub(crate) fn closed_awaiting_work(s: &hive_store::Store, slug: &str, task: &str
     if last.str("action") != "land.pr-closed" {
         return false;
     }
-    let (exact, like) = hive_store::task_source_params(task);
+    let (exact, labelled) = hive_store::task_source_params(task);
     let at = last.str("at");
     crate::util::query_rows(
         &conn,
         &format!(
-            "SELECT id FROM jobs WHERE project = ? AND created_at > ? AND {} LIMIT 1",
+            "SELECT id FROM jobs WHERE +project = ? AND created_at > ? AND {} LIMIT 1",
             hive_store::task_source_clause("source")
         ),
-        &[&slug, &at, &exact, &like],
+        &[&slug, &at, &exact, &labelled],
     )
     .unwrap_or_default()
     .is_empty()
@@ -7864,13 +7864,13 @@ fn clear_branches(s: &hive_store::Store, slug: &str, pr: &Value) {
     };
     let task = field(pr, "task");
     if !task.is_empty() {
-        let (exact, like) = hive_store::task_source_params(task);
+        let (exact, labelled) = hive_store::task_source_params(task);
         let _ = conn.execute(
             &format!(
-                "UPDATE jobs SET branch = '' WHERE project = ? AND status = 'done' AND {}",
+                "UPDATE jobs SET branch = '' WHERE +project = ? AND status = 'done' AND {}",
                 hive_store::task_source_clause("source")
             ),
-            rusqlite::params![slug, exact, like],
+            rusqlite::params![slug, exact, labelled],
         );
     }
     for id in jobs_of(pr) {
@@ -8235,14 +8235,14 @@ fn delete_delivered_branches(
     if !task.is_empty() {
         branches.push(task_branch(task));
         if let Ok(conn) = s.conn() {
-            let (exact, like) = hive_store::task_source_params(task);
+            let (exact, labelled) = hive_store::task_source_params(task);
             for j in crate::util::query_rows(
                 &conn,
                 &format!(
-                    "SELECT branch FROM jobs WHERE project = ? AND status = 'done' AND branch != '' AND {}",
+                    "SELECT branch FROM jobs WHERE +project = ? AND status = 'done' AND branch != '' AND {}",
                     hive_store::task_source_clause("source")
                 ),
-                &[&slug, &exact, &like],
+                &[&slug, &exact, &labelled],
             )
             .unwrap_or_default()
             {

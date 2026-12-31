@@ -6457,6 +6457,9 @@ impl Manager {
     /// whose default branch is missing has nothing waiting.
     pub fn waiting_to_land(&self, rows: &[Row]) -> BTreeSet<String> {
         let mut unmerged: BTreeMap<String, Unmerged> = BTreeMap::new();
+        // A session and its sub-sessions share one branch: `git cherry` is
+        // asked once for each, not once for each row.
+        let mut waiting: BTreeMap<(&str, &str), bool> = BTreeMap::new();
         let mut out = BTreeSet::new();
         for row in rows {
             if row.branch.is_empty() || row.project.is_empty() {
@@ -6466,12 +6469,16 @@ impl Manager {
                 .entry(row.project.clone())
                 .or_insert_with(|| self.unmerged_branches(&row.project));
             if project.branches.contains(&row.branch)
-                && git(
-                    &project.path,
-                    &["cherry", &project.default_branch, &row.branch],
-                )
-                .lines()
-                .any(|l| l.starts_with('+'))
+                && *waiting
+                    .entry((&row.project, &row.branch))
+                    .or_insert_with(|| {
+                        git(
+                            &project.path,
+                            &["cherry", &project.default_branch, &row.branch],
+                        )
+                        .lines()
+                        .any(|l| l.starts_with('+'))
+                    })
             {
                 out.insert(row.id.clone());
             }

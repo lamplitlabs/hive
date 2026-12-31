@@ -1,0 +1,15 @@
+# The benchmark of the console: once a week the runner times the lists a
+# person waits for on this machine's hub (.hive/automations/console-speed.sh
+# prints the sum in milliseconds). It only reads, and a machine with no hub
+# stays green.
+title: The console's lists answer in time
+every: 1w
+kind: check
+script: .hive/automations/console-speed.sh
+job_kind: task
+brief: |
+  A list of the console took longer than its budget on this machine. Run
+  .hive/automations/console-speed.sh to see which one, find what its
+  request repeats or reads without an index (read-only), and fix that with
+  a test. A slow machine that is merely busy is nothing to commit: run the
+  script again before changing anything.

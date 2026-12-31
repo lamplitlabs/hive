@@ -530,6 +530,14 @@ set and sets nothing. The script's test,
 first on `PATH` and runs with the project's check
 (`crates/hive/tests/prs_from_collaborators.rs`).
 
+## How long the console's lists take
+
+`.hive/automations/console-speed.sh` asks this machine's hub for the lists a
+person waits for (sessions, automations, reports, tasks, the organization),
+three times each, and prints the sum of the median times in milliseconds. It
+is red when one list takes more than 3,000 ms (`HIVE_SPEED_BUDGET_MS`). The
+automation beside it runs it once a week.
+
 ## Commands in the docs
 
 A command a reader runs goes in a fenced block marked `sh` or `bash`

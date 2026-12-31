@@ -2657,14 +2657,14 @@ fn acceptance(s: &hive_store::Store, task_id: &str) -> Acceptance {
     let Ok(conn) = s.conn() else {
         return a;
     };
-    let (exact, like) = hive_store::task_source_params(task_id);
+    let (exact, labelled) = hive_store::task_source_params(task_id);
     let rows = must_rows(
         &conn,
         &format!(
-            "SELECT source, status, branch, title, finished_at, result FROM jobs WHERE {} ORDER BY finished_at, created_at",
+            "SELECT source, status, branch, title, finished_at, result FROM jobs WHERE {} ORDER BY finished_at, created_at, rowid",
             hive_store::task_source_clause("source")
         ),
-        &[&exact, &like],
+        &[&exact, &labelled],
     );
     let check = accept_source(task_id);
     let mut last_slice = String::new();

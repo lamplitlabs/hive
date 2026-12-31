@@ -384,7 +384,7 @@ impl Handler {
         let project = addition_row_string(&task, "project");
         let job_id = addition_row_string(&task, "job_id");
         // A task's jobs carry `task:ID` or `task:ID:label` (one task, several jobs).
-        let (exact, like) = hive_store::task_source_params(&parts[1]);
+        let (exact, labelled) = hive_store::task_source_params(&parts[1]);
         let mut jobs = match self.addition_rows(
             r,
             &format!(
@@ -392,13 +392,13 @@ impl Handler {
              lease_agent AS agent,lease_until,generation,attempts,finished_at,result,branch,needs,\
              (SELECT hs.id FROM harness_sessions hs WHERE hs.job_id = jobs.id ORDER BY hs.started_at DESC LIMIT 1) AS harness_session,\
              (SELECT r.commits FROM runs r WHERE r.job_id = jobs.id ORDER BY r.started_at DESC LIMIT 1) AS commits \
-             FROM jobs WHERE project=? AND ({} OR (? != '' AND id=?)) ORDER BY created_at,id",
+             FROM jobs WHERE +project=? AND ({} OR (? != '' AND id=?)) ORDER BY created_at,id",
                 hive_store::task_source_clause("source")
             ),
             vec![
                 SqlValue::Text(project.clone()),
                 SqlValue::Text(exact),
-                SqlValue::Text(like),
+                SqlValue::Text(labelled),
                 SqlValue::Text(job_id.clone()),
                 SqlValue::Text(job_id),
             ],
