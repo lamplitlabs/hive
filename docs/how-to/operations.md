@@ -162,33 +162,50 @@ uploaded with the `az` program you are logged in to; or
 filled in.
 
 Each copy is `hive-<host>-<stamp>.sqlite.gz`: a checked, gzipped copy of
-`hive.sqlite`. `hive backup` prints where it went and its SHA-256, and a copy
-that failed is tried again an hour later. A backup holds the store only: not
+`hive.sqlite`. When the hive home holds `connect.sqlite`, the folders you share
+with Hive Connect, a second file with the same stamp goes with it:
+`hive-<host>-<stamp>.connect.sqlite.gz`. The two are one backup: `backup.keep`
+counts and removes them together, and when either fails the backup failed. A
+command of yours runs once for each file, so let `{name}` or a folder be its
+target, not one fixed file name.
+
+`hive backup` prints where each file went and its SHA-256, and a backup that
+failed is tried again an hour later. A backup holds these two files only: not
 the archive file, not the logs or the logins, not your checkouts.
 
 For a copy by hand, run `hive export --db ~/hive-copy.sqlite` (`--sql PATH`
-writes a SQL dump instead). The path must lie outside every project.
+writes a SQL dump instead). The path must lie outside every project. It holds
+the store, not the shared folders.
 
 ### Restore a copy
 
-Hive has no restore command. A backup is the store itself, gzipped
-([Backups of the store](../runner.md#backups-of-the-store)), so you put the
-file back. Do it only while no Hive program runs: stop both services with
+Hive has no restore command. A backup is the files themselves, gzipped
+([Backups of the store](../runner.md#backups-of-the-store)), so you put them
+back: `hive.sqlite`, and `connect.sqlite` when the backup has a
+`.connect.sqlite.gz` file with the same stamp.
+
+Do it only while no Hive program runs: stop both services with
 `hive service uninstall`, end a `hive hub` or `hive daemon` in a terminal with
 Ctrl-C, and check that no `hive` process is left. Then, with the name of your
-own copy in place of the example:
+own copy in place of the example (leave out the two commands for
+`connect.sqlite` when the backup has no such file):
 
 ```bash
 mkdir ~/hive-before-restore
 mv ~/.hive/hive.sqlite* ~/hive-before-restore/     # the store and its side files
 gunzip -c /Volumes/Backup/hive/hive-my-mac-20261123T041500Z.sqlite.gz \
   > ~/.hive/hive.sqlite
+mv ~/.hive/connect.sqlite* ~/hive-before-restore/  # the shared folders; "No such file" on a new machine is fine
+gunzip -c /Volumes/Backup/hive/hive-my-mac-20261123T041500Z.connect.sqlite.gz \
+  > ~/.hive/connect.sqlite
 hive status                                        # the projects and jobs of the copy
 hive service install                               # start the services again
 ```
 
 The store is now what it was when the copy was made: tasks, posts and events
-written after it are gone. Your checkouts and their branches are not touched.
+written after it are gone. The shared folders are too: a file shared later is
+gone, and a member you removed later is a member again, so look through the
+members of each folder. Your checkouts and their branches are not touched.
 A copy made with `hive export --db` goes back the same way, with `cp` in place
 of `gunzip`.
 

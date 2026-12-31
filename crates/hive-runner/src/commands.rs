@@ -49,7 +49,7 @@ pub fn register() {
         cli_register(Command { name:"review".into(), group:"runner".into(), summary:"review the pull requests Hive opened: list and read them, check one out in the job's clone and run its check there, then merge it, ask for changes, or hand it to the owner".into(), usage:"hive review list [--project SLUG] | show N | diff N | checkout N | check N | merge N [--by owner] [--met LIST] [--later LIST] | changes N --note TEXT [--unmet LIST] | owner N --note TEXT [--unmet LIST]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:crate::review_cli::cmd_review, flags:Some(crate::review_cli::review_flags) });
         cli_register(Command { name:"daemon".into(), group:"runner".into(), summary:"the runner loop: land, plan, dispatch workers, sweep".into(), usage:DAEMON_USAGE.into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_daemon, flags:Some(daemon_flags) });
         cli_register(Command { name:"sweep".into(), group:"runner".into(), summary:"remove what runs and landings left on this machine and nothing holds any more (the daemon does this every ten minutes); --reclaim runs the disk reclaim ladder the daemon climbs under daemon.min_free_mb".into(), usage:"hive sweep [--dry-run] [--held] [--json] [--reclaim]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_sweep, flags:Some(sweep_flags) });
-        cli_register(Command { name:"backup".into(), group:"runner".into(), summary:"copy the store off this machine: a checked, gzipped copy of hive.sqlite to backup.to - a directory, az://ACCOUNT/CONTAINER[/PREFIX] (Azure Blob Storage), or `run: COMMAND {file} {name}` (the daemon does this every backup.every_hours); --status shows the last one and when the next is due".into(), usage:"hive backup [--to DEST] [--keep N] [--status] [--json]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_backup, flags:Some(backup_flags) });
+        cli_register(Command { name:"backup".into(), group:"runner".into(), summary:"copy the store off this machine: a checked, gzipped copy of hive.sqlite, and of Hive Connect's connect.sqlite when there is one, to backup.to - a directory, az://ACCOUNT/CONTAINER[/PREFIX] (Azure Blob Storage), or `run: COMMAND {file} {name}` (the daemon does this every backup.every_hours); --status shows the last one and when the next is due".into(), usage:"hive backup [--to DEST] [--keep N] [--status] [--json]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_backup, flags:Some(backup_flags) });
         cli_register(Command { name:"store".into(), group:"runner".into(), summary:"store upkeep: `archive` moves ledger rows older than daemon.archive_days that nothing reads any more (cold events, finished runs, ended transcripts) to hive-archive.sqlite next to hive.sqlite (the daemon does this once a month); --dry-run only counts them".into(), usage:"hive store archive [--dry-run] [--json]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_store, flags:Some(store_flags) });
         cli_register(Command { name:"service".into(), group:"runner".into(), summary:"install, uninstall or show the user services that keep the daemon and the hub alive (launchd / systemd --user)".into(), usage:"hive service install|uninstall|status|show [--interval S] [--hub-port N] [--no-hub] [--dry-run]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_service, flags:Some(service_flags) });
         cli_register(Command { name:"bulk".into(), group:"runner".into(), summary:"keep the regenerable bulk (work, cache, worktrees, build dirs) on another disk; the daemon waits while that disk is away".into(), usage:"hive bulk status | attach VOLUME [--any-folder] [--dry-run] | detach [--lost] [--dry-run]".into(), aliases:vec![], no_store:false, read_only:false, raw:false, run:cmd_bulk, flags:Some(bulk_flags) });
@@ -1215,6 +1215,13 @@ every: {} h (0: by hand only), keep: {} (0: all)
 ",
                 out.sha256
             ))?;
+            if let Some(connect) = &out.connect {
+                c.printf(format_args!(
+                    "sha256 {} (shared folders)
+",
+                    connect.sha256
+                ))?;
+            }
         }
     }
     if out.ok {
