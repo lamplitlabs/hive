@@ -18,6 +18,13 @@
 //! - `run: COMMAND {file} {name}`: anything else - rclone, `aws s3 cp`, scp,
 //!   restic - run through `sh -c` with the two placeholders filled in.
 //!
+//! Hive Connect's shared folders (rooms, members, files) live in a database of
+//! their own beside the store, `connect.sqlite`. When it exists, each backup
+//! is a pair with one stamp: `hive-HOST-STAMP.sqlite.gz` and
+//! `hive-HOST-STAMP.connect.sqlite.gz`. Both are copied and checked before
+//! either is sent, and a failure of either is a failed backup. A `run:`
+//! command runs once for each file.
+//!
 //! `backup.keep` copies of this machine stay at a directory or Azure
 //! destination, older ones go. The last result lives in meta `backup`, every
 //! attempt in the timeline (`backup.done`, `backup.failed`). A failed
@@ -54,6 +61,12 @@ pub(crate) const EVENT_FAILED: &str = "backup.failed";
 /// How long one Azure CLI call, or the owner's command, may take.
 const AZ_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Hive Connect's database in the hive home (hive-hub `connect/rooms.rs`).
+const CONNECT_DB: &str = "connect.sqlite";
+const STORE_SUFFIX: &str = ".sqlite.gz";
+const CONNECT_SUFFIX: &str = ".connect.sqlite.gz";
+/// How long the copy of the shared folders waits for a write to finish.
+const CONNECT_BUSY: Duration = Duration::from_secs(30);
 /// A copy left under HIVE_HOME/tmp/backup by a crashed attempt goes after this.
 const STALE_TEMP: Duration = Duration::from_secs(24 * 3600);
 
@@ -168,6 +181,22 @@ pub(crate) struct Outcome {
     /// Why it failed, or a note (a prune that could not run) on a backup that landed.
     pub(crate) error: String,
     pub(crate) by: String,
+    /// The copy of the shared folders that belongs to this one; none on a
+    /// machine without `connect.sqlite`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) connect: Option<ConnectCopy>,
+}
+
+/// The shared folders' half of a backup.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ConnectCopy {
+    pub(crate) name: String,
+    pub(crate) location: String,
+    /// The gzip file's size.
+    pub(crate) bytes: u64,
+    /// The copy's size before gzip.
+    pub(crate) db_bytes: u64,
+    pub(crate) sha256: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -210,13 +239,21 @@ pub(crate) fn run_backup_with(s: &hive_store::Store, o: Opts, run: &Runner) -> O
         out.to = dest.label();
         let host = host_name();
         let stamp = must_iso(&o.now).format("%Y%m%dT%H%M%SZ").to_string();
-        let name = format!("hive-{host}-{stamp}.sqlite.gz");
+        let name = format!("hive-{host}-{stamp}{STORE_SUFFIX}");
+        let connect_name = format!("hive-{host}-{stamp}{CONNECT_SUFFIX}");
         let tmp = Path::new(&s.home).join("tmp").join("backup");
         std::fs::create_dir_all(&tmp).with_context(|| format!("make {}", tmp.display()))?;
         clear_stale(&tmp);
         let snap = tmp.join(format!("hive-{host}-{stamp}.sqlite"));
         let gz = tmp.join(&name);
-        let _cleanup = Cleanup(vec![snap.clone(), gz.clone()]);
+        let connect_snap = tmp.join(format!("hive-{host}-{stamp}.connect.sqlite"));
+        let connect_gz = tmp.join(&connect_name);
+        let _cleanup = Cleanup(vec![
+            snap.clone(),
+            gz.clone(),
+            connect_snap.clone(),
+            connect_gz.clone(),
+        ]);
         snapshot(s, &snap)?;
         out.store_bytes = std::fs::metadata(&snap).map(|m| m.len()).unwrap_or(0);
         let (bytes, sha) = compress(&snap, &gz)?;
@@ -224,6 +261,21 @@ pub(crate) fn run_backup_with(s: &hive_store::Store, o: Opts, run: &Runner) -> O
         out.bytes = bytes;
         out.sha256 = sha;
         out.name = name.clone();
+        let mut connect = None;
+        if snapshot_connect(Path::new(&s.home), &connect_snap)? {
+            let db_bytes = std::fs::metadata(&connect_snap)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let (bytes, sha256) = compress(&connect_snap, &connect_gz)?;
+            let _ = std::fs::remove_file(&connect_snap);
+            connect = Some(ConnectCopy {
+                name: connect_name.clone(),
+                location: String::new(),
+                bytes,
+                db_bytes,
+                sha256,
+            });
+        }
         if matches!(dest, Destination::Azure { .. })
             && let Some(want) = crate::azure::azure_principal(s)
         {
@@ -242,6 +294,14 @@ pub(crate) fn run_backup_with(s: &hive_store::Store, o: Opts, run: &Runner) -> O
                 return Err(anyhow!(why));
             }
         }
+        // The shared folders go first: a store copy at the destination then
+        // means the whole backup is there, and a `run:` command that writes
+        // one fixed file still ends with the store in it.
+        if let Some(mut copy) = connect {
+            copy.location = deliver(&dest, &connect_gz, &connect_name, &subscription, run)
+                .context("deliver the shared folders (connect.sqlite)")?;
+            out.connect = Some(copy);
+        }
         out.location = deliver(&dest, &gz, &name, &subscription, run)?;
         match prune(&dest, &host, keep, &subscription, run) {
             Ok(removed) => out.removed = removed,
@@ -259,7 +319,8 @@ pub(crate) fn run_backup_with(s: &hive_store::Store, o: Opts, run: &Runner) -> O
         Ok(()) => out.ok = true,
         Err(e) => {
             out.ok = false;
-            out.error = crate::compute::redact_secrets(&crate::run::err_message(&e));
+            // The whole chain: which file, and what went wrong with it.
+            out.error = crate::compute::redact_secrets(&format!("{e:#}"));
         }
     }
     record(s, &out);
@@ -339,8 +400,21 @@ pub(crate) fn line(o: &Outcome) -> String {
         o.location,
         seconds(o.took_ms)
     );
-    if !o.removed.is_empty() {
-        text.push_str(&format!(", {} older removed", o.removed.len()));
+    if let Some(c) = &o.connect {
+        text.push_str(&format!(
+            ", with the shared folders ({}) to {}",
+            crate::tmpspace::human_bytes(c.bytes),
+            c.location
+        ));
+    }
+    // A pair is one backup, so its shared folders are not counted again.
+    let older = o
+        .removed
+        .iter()
+        .filter(|n| !n.ends_with(CONNECT_SUFFIX))
+        .count();
+    if older > 0 {
+        text.push_str(&format!(", {older} older removed"));
     }
     if !o.error.is_empty() {
         text.push_str("; ");
@@ -365,6 +439,34 @@ fn snapshot(s: &hive_store::Store, path: &Path) -> Result<()> {
     s.conn()?
         .execute("VACUUM INTO ?", [path.display().to_string()])
         .context("copy the store (VACUUM INTO)")?;
+    check_copy(path)
+}
+
+/// The same for the shared folders in `home`; false when there are none.
+fn snapshot_connect(home: &Path, path: &Path) -> Result<bool> {
+    let source = home.join(CONNECT_DB);
+    if !source
+        .try_exists()
+        .with_context(|| format!("look for {}", source.display()))?
+    {
+        return Ok(false);
+    }
+    let _ = std::fs::remove_file(path);
+    // Never created here, but writable: a journal left by a crash is rolled
+    // back on opening, which a read-only connection cannot do.
+    let db = rusqlite::Connection::open_with_flags(
+        &source,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .context("open the shared folders (connect.sqlite)")?;
+    db.busy_timeout(CONNECT_BUSY)?;
+    db.execute("VACUUM INTO ?", [path.display().to_string()])
+        .context("copy the shared folders (connect.sqlite, VACUUM INTO)")?;
+    check_copy(path).context("the shared folders (connect.sqlite)")?;
+    Ok(true)
+}
+
+fn check_copy(path: &Path) -> Result<()> {
     let copy = rusqlite::Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -483,7 +585,56 @@ fn deliver(
     }
 }
 
-/// Removes this machine's copies beyond `keep` (newest kept); answers their names.
+/// The stamp in the name of one of this machine's files, and whether it is the
+/// store's half. `None` for anything else, also for a host whose name only
+/// starts like this one's.
+fn stamp_of<'a>(name: &'a str, host: &str) -> Option<(&'a str, bool)> {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    let rest = file.strip_prefix("hive-")?.strip_prefix(host)?;
+    let rest = rest.strip_prefix('-')?;
+    let (stamp, store) = match rest.strip_suffix(CONNECT_SUFFIX) {
+        Some(stamp) => (stamp, false),
+        None => (rest.strip_suffix(STORE_SUFFIX)?, true),
+    };
+    let shaped = stamp.len() == 16
+        && stamp.bytes().enumerate().all(|(i, b)| match i {
+            8 => b == b'T',
+            15 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        });
+    shaped.then_some((stamp, store))
+}
+
+/// Which of `names` go so that the newest `keep` backups of `host` stay. A
+/// backup is counted by its store copy and leaves with its shared folders; a
+/// shared folders' copy whose store never arrived goes once a newer backup is
+/// there.
+fn outdated(names: Vec<String>, host: &str, keep: usize) -> Vec<String> {
+    let mut stamps: Vec<String> = names
+        .iter()
+        .filter_map(|n| stamp_of(n, host))
+        .filter(|(_, store)| *store)
+        .map(|(stamp, _)| stamp.to_string())
+        .collect();
+    stamps.sort();
+    let kept = stamps.split_off(stamps.len().saturating_sub(keep));
+    let Some(newest) = kept.last() else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = names
+        .into_iter()
+        .filter(|n| {
+            stamp_of(n, host).is_some_and(|(stamp, _)| {
+                stamp < newest.as_str() && !kept.iter().any(|k| k == stamp)
+            })
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Removes this machine's backups beyond `keep` (newest kept); answers the
+/// names of the files that went.
 fn prune(
     dest: &Destination,
     host: &str,
@@ -494,18 +645,14 @@ fn prune(
     if keep == 0 {
         return Ok(Vec::new());
     }
-    let mine = |n: &str| n.starts_with(&format!("hive-{host}-")) && n.ends_with(".sqlite.gz");
     match dest {
         Destination::Dir(dir) => {
-            let mut names: Vec<String> = std::fs::read_dir(dir)?
+            let names: Vec<String> = std::fs::read_dir(dir)?
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| mine(n))
                 .collect();
-            names.sort();
-            let extra = names.len().saturating_sub(keep);
             let mut removed = Vec::new();
-            for n in names.into_iter().take(extra) {
+            for n in outdated(names, host, keep) {
                 std::fs::remove_file(dir.join(&n))
                     .with_context(|| format!("remove {}", dir.join(&n).display()))?;
                 removed.push(n);
@@ -537,16 +684,13 @@ fn prune(
                 ],
                 run,
             )?;
-            let mut names: Vec<String> = listed
+            let names: Vec<String> = listed
                 .lines()
                 .map(|l| l.trim().to_string())
                 .filter(|l| !l.is_empty())
-                .filter(|l| mine(l.rsplit('/').next().unwrap_or(l)))
                 .collect();
-            names.sort();
-            let extra = names.len().saturating_sub(keep);
             let mut removed = Vec::new();
-            for n in names.into_iter().take(extra) {
+            for n in outdated(names, host, keep) {
                 az_with_auth(
                     account,
                     subscription,
@@ -686,22 +830,26 @@ fn record(s: &hive_store::Store, o: &Outcome) {
     } else {
         o.name.clone()
     };
+    let mut detail = json!({
+        "to": o.to,
+        "location": o.location,
+        "bytes": o.bytes,
+        "store_bytes": o.store_bytes,
+        "sha256": o.sha256,
+        "took_ms": o.took_ms,
+        "removed": o.removed,
+        "error": o.error,
+    });
+    if let Some(connect) = &o.connect {
+        detail["connect"] = json!(connect);
+    }
     event_at(
         &conn,
         &o.at,
         &o.by,
         if o.ok { EVENT_DONE } else { EVENT_FAILED },
         &subject,
-        json!({
-            "to": o.to,
-            "location": o.location,
-            "bytes": o.bytes,
-            "store_bytes": o.store_bytes,
-            "sha256": o.sha256,
-            "took_ms": o.took_ms,
-            "removed": o.removed,
-            "error": o.error,
-        }),
+        detail,
     );
 }
 
@@ -874,6 +1022,215 @@ mod tests {
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         out
+    }
+
+    /// Hive Connect's database as hive-hub `connect/rooms.rs` makes it, with
+    /// one room and one shared file.
+    fn share_a_folder(s: &hive_store::Store) {
+        let db = rusqlite::Connection::open(Path::new(&s.home).join("connect.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE rooms(id TEXT PRIMARY KEY,room TEXT NOT NULL,members TEXT NOT NULL);
+             CREATE TABLE files(room TEXT NOT NULL,id TEXT NOT NULL, bytes BLOB NOT NULL,PRIMARY KEY(room,id));
+             INSERT INTO rooms VALUES('r1','{\"name\":\"Launch\"}','{\"people\":[\"Ada\"]}');
+             INSERT INTO files VALUES('r1','f1',x'00ff10');",
+        )
+        .unwrap();
+    }
+
+    fn to(dest: &str, keep: i64, now: &str) -> Opts {
+        Opts {
+            to: dest.into(),
+            keep: Some(keep),
+            actor: "owner".into(),
+            now: now.into(),
+        }
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_restored_backup_brings_the_store_and_the_shared_folders_back() {
+        let s = new_store();
+        let _ = s.set_setting(crate::util::HUMAN_AGENT, "lead.idle_hours", "7");
+        share_a_folder(&s);
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_backup(&s, to(&dir.path().display().to_string(), 2, TEST_NOW));
+        assert!(out.ok, "{out:?}");
+
+        // The steps of docs/how-to/operations.md, on another machine's home.
+        let home = tempfile::tempdir().unwrap();
+        let copy = format!("hive-{}-20260906T100000Z", host_name());
+        for (gz, file) in [
+            (format!("{copy}.sqlite.gz"), "hive.sqlite"),
+            (format!("{copy}.connect.sqlite.gz"), "connect.sqlite"),
+        ] {
+            let from = dir.path().join(gz);
+            assert!(from.exists(), "{} is not in the backup", from.display());
+            std::fs::write(home.path().join(file), gunzip(&from)).unwrap();
+        }
+        let store = rusqlite::Connection::open(home.path().join("hive.sqlite")).unwrap();
+        let hours: String = store
+            .query_row(
+                "SELECT value FROM settings WHERE name = 'lead.idle_hours'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hours, "7");
+        let shared = rusqlite::Connection::open(home.path().join("connect.sqlite")).unwrap();
+        let (room, members, bytes): (String, String, Vec<u8>) = shared
+            .query_row(
+                "SELECT json_extract(rooms.room,'$.name'), members, bytes FROM rooms JOIN files ON files.room = rooms.id WHERE files.id = 'f1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(room, "Launch");
+        assert!(members.contains("Ada"), "{members}");
+        assert_eq!(bytes, [0x00, 0xff, 0x10]);
+    }
+
+    #[test]
+    fn keep_prunes_the_store_and_its_shared_folders_together() {
+        let s = new_store();
+        let host = host_name();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().display().to_string();
+        let store = |stamp: &str| format!("hive-{host}-{stamp}.sqlite.gz");
+        let shared = |stamp: &str| format!("hive-{host}-{stamp}.connect.sqlite.gz");
+        // Before any folder was shared: the store alone, as it always was.
+        let out = run_backup(&s, to(&dest, 2, "2026-09-05T10:00:00Z"));
+        assert!(out.ok && out.connect.is_none(), "{out:?}");
+        assert_eq!(names_in(dir.path()), [store("20260905T100000Z")]);
+        assert!(!line(&out).contains("shared folders"), "{}", line(&out));
+        assert!(!serde_json::to_string(&out).unwrap().contains("connect"));
+        assert!(!Path::new(&s.home).join("connect.sqlite").exists());
+
+        share_a_folder(&s);
+        // A shared folders' copy whose store never arrived, and another host
+        // whose name starts like this one's.
+        let orphan = shared("20260905T230000Z");
+        let stranger = format!("hive-{host}-two-20260101T000000Z.sqlite.gz");
+        for n in [&orphan, &stranger] {
+            std::fs::write(dir.path().join(n), b"x").unwrap();
+        }
+        let out = run_backup(&s, to(&dest, 2, "2026-09-06T10:00:00Z"));
+        assert!(out.ok, "{out:?}");
+        assert_eq!(out.removed, [orphan]);
+        let gz = std::fs::read(dir.path().join(shared("20260906T100000Z"))).unwrap();
+        let copy = out.connect.as_ref().unwrap();
+        assert_eq!(copy.sha256, hex::encode(Sha256::digest(&gz)));
+        assert_eq!(copy.bytes, gz.len() as u64);
+        assert!(
+            line(&out).contains("with the shared folders"),
+            "{}",
+            line(&out)
+        );
+
+        // Two files a backup, still two backups kept.
+        let out = run_backup(&s, to(&dest, 2, "2026-09-07T10:00:00Z"));
+        assert_eq!(out.removed, [store("20260905T100000Z")]);
+        let out = run_backup(&s, to(&dest, 2, "2026-09-08T10:00:00Z"));
+        assert_eq!(
+            out.removed,
+            [shared("20260906T100000Z"), store("20260906T100000Z")]
+        );
+        assert!(line(&out).contains("1 older removed"), "{}", line(&out));
+        let mut want = vec![
+            shared("20260907T100000Z"),
+            store("20260907T100000Z"),
+            shared("20260908T100000Z"),
+            store("20260908T100000Z"),
+            stranger,
+        ];
+        want.sort();
+        assert_eq!(names_in(dir.path()), want);
+        let tmp = Path::new(&s.home).join("tmp").join("backup");
+        assert!(names_in(&tmp).is_empty());
+    }
+
+    #[test]
+    fn azure_gets_both_files_and_loses_both_under_keep() {
+        let s = new_store();
+        share_a_folder(&s);
+        let host = host_name();
+        let blob = |stamp: &str, suffix: &str| format!("store/hive-{host}-{stamp}{suffix}");
+        let old = [
+            blob("20260101T000000Z", CONNECT_SUFFIX),
+            blob("20260101T000000Z", STORE_SUFFIX),
+        ];
+        let new = [
+            blob("20260906T100000Z", CONNECT_SUFFIX),
+            blob("20260906T100000Z", STORE_SUFFIX),
+        ];
+        let listed = [old.join("\n"), new.join("\n")].join("\n");
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let log = seen.clone();
+        let run = move |_: &str, args: &[String], _: &[(String, String)], _: Duration| {
+            let stdout = match args[2].as_str() {
+                "keys" => "key\n".to_string(),
+                "list" => listed.clone(),
+                verb => {
+                    let at = args.iter().position(|a| a == "--name").unwrap();
+                    log.lock()
+                        .unwrap()
+                        .push((verb.into(), args[at + 1].clone()));
+                    String::new()
+                }
+            };
+            Ok((0, stdout, String::new()))
+        };
+        let out = run_backup_with(&s, to("az://acct/hive-backups/store", 1, TEST_NOW), &run);
+        assert!(out.ok, "{out:?}");
+        assert_eq!(out.removed, old);
+        let calls = |verb: &str| -> Vec<String> {
+            let seen = seen.lock().unwrap();
+            seen.iter()
+                .filter(|(v, _)| v == verb)
+                .map(|(_, n)| n.clone())
+                .collect()
+        };
+        assert_eq!(calls("upload"), new);
+        assert_eq!(calls("delete"), old);
+    }
+
+    #[test]
+    fn a_failure_of_either_file_is_a_failed_backup() {
+        let s = new_store();
+        share_a_folder(&s);
+        // A `run:` command is run for each file; either may fail.
+        for (bad, sent) in [(".connect.sqlite.gz", 1), ("Z.sqlite.gz", 2)] {
+            let seen: Seen = Arc::default();
+            let log = seen.clone();
+            let run = move |p: &str, args: &[String], _: &[(String, String)], _: Duration| {
+                log.lock().unwrap().push((p.to_string(), args.to_vec()));
+                let rc = if args[1].contains(bad) { 7 } else { 0 };
+                Ok((rc, String::new(), "connection refused".into()))
+            };
+            let out = run_backup_with(&s, to("run: put {file} far/{name}", 2, TEST_NOW), &run);
+            assert!(!out.ok, "{bad}: {out:?}");
+            assert!(out.error.contains("exited 7"), "{bad}: {out:?}");
+            assert_eq!(seen.lock().unwrap().len(), sent, "{bad}");
+            assert!(!last(&s).unwrap().ok);
+        }
+        // Shared folders that cannot be read: nothing is sent at all.
+        std::fs::write(
+            Path::new(&s.home).join("connect.sqlite"),
+            b"not a database, only some text that is long enough to be read as one",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_backup(&s, to(&dir.path().display().to_string(), 2, TEST_NOW));
+        assert!(!out.ok, "{out:?}");
+        assert!(out.error.contains("connect.sqlite"), "{out:?}");
+        assert!(names_in(dir.path()).is_empty());
     }
 
     #[test]

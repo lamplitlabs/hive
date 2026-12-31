@@ -562,7 +562,9 @@ The image passes `HIVE_BACKUP_TO` through to it. An
 program, which the image does not hold, so it works there only after you
 add the Azure CLI and a login to the image. Azure Storage encrypts blobs at
 rest on its side. A backup is the store (`hive.sqlite`), so it holds the
-board, the jobs and their results, but no project checkout. The archive
+board, the jobs and their results, but no project checkout. When you share
+folders with Hive Connect, a second file holds them (`connect.sqlite`): the
+rooms with their chat, the members and the shared files. The archive
 file beside the store, `hive-archive.sqlite`, is not in a backup. A copy is
 as readable as the store it came from: put it somewhere you trust.
 
