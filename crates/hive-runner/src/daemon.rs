@@ -10186,6 +10186,53 @@ mod tests {
         assert!(text.contains("leased job-"), "{text}");
     }
 
+    /// The tick looks for dead agents before it leases anything, so a
+    /// `heartbeat.dead_after` past the clock's range must not end it there:
+    /// the queued job still runs.
+    #[test]
+    fn a_dead_after_past_the_clock_does_not_stop_the_queue() {
+        let _serial = crate::test_helpers::serial();
+        hive_bus::reset_default();
+        let s = new_store();
+        new_bare_repo(&s);
+        crate::test_helpers_daemon::set_setting(&s, "daemon.sweep", "off");
+        s.set_setting(
+            hive_store::HUMAN_AGENT,
+            hive_board::DEAD_AFTER_SETTING,
+            "9000000000000000000",
+        )
+        .unwrap();
+        crate::jobs::add_job(
+            &s,
+            "proj".into(),
+            "task".into(),
+            "Runs all the same".into(),
+            "any work".into(),
+            1,
+            50,
+            "dead-after-test".into(),
+            hive_store::HUMAN_AGENT.into(),
+            false,
+        )
+        .unwrap();
+        let out = OutBuf::new();
+        daemon(
+            &hive_bus::CancellationToken::new(),
+            &s,
+            DaemonOpts {
+                interval: 7,
+                max_loops: 2,
+                out: Some(out.writer()),
+                worker_cmd: "sh -c 'echo SUMMARY: ok'".into(),
+                sleep: Some(std::sync::Arc::new(|_| true)),
+                ..Default::default()
+            },
+        );
+        let text = out.string();
+        assert!(!text.contains("daemon error"), "{text}");
+        assert!(text.contains("leased job-"), "{text}");
+    }
+
     /// A tick whose lease can take nothing - here the daily cap is full and
     /// none of the owner's work waits - spawns no worker: before, the
     /// dispatch loop's `pick_worker` added a fresh active worker that never
