@@ -60,7 +60,9 @@ fn parse_time(text: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
 
 /// When the loop reviews an unanswered gate question itself: `(due, now)`
 /// with `due` in RFC 3339 and `now` true once that time has passed. `None`
-/// while the review is off or the question cannot be read.
+/// while the review is off, the question cannot be read, or the wait (the
+/// setting has no maximum) ends past the last year RFC 3339 can name (9999):
+/// the question then stays with the owner.
 pub fn self_review_due(s: &hive_store::Store, question: &str) -> Result<Option<(String, bool)>> {
     let wait = flat_wait_hours(s);
     if wait == 0 || !heal_enabled(s) || question.is_empty() {
@@ -87,7 +89,12 @@ pub fn self_review_due(s: &hive_store::Store, question: &str) -> Result<Option<(
     let Some(now) = parse_time(&s.now()) else {
         return Ok(None);
     };
-    let due = asked + chrono::Duration::hours(wait);
+    let Some(due) = chrono::Duration::try_hours(wait)
+        .and_then(|wait| asked.checked_add_signed(wait))
+        .filter(|due| chrono::Datelike::year(due) <= 9999)
+    else {
+        return Ok(None);
+    };
     Ok(Some((
         due.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         now >= due,
@@ -969,5 +976,26 @@ mod tests {
         tie(&s, "B-006", 30);
         let (open, reason) = crate::flat_gate::flat_fixture_gate(&s, "demo").unwrap();
         assert!(!reason.is_empty() && open.is_empty(), "{open} {reason}");
+    }
+
+    /// The setting has no maximum, so an owner's "never" can be more hours
+    /// than a duration (the first value), the calendar (the second) or a year
+    /// of four digits (the third) can hold. Each leaves the question open.
+    #[test]
+    fn a_wait_past_the_calendar_leaves_the_question_to_the_owner() {
+        let _serial = serial();
+        let (s, _repo) = flat_store();
+        let q = question(&s, -3600 * 2);
+        for huge in ["9000000000000000000", "3000000000", "100000000"] {
+            s.set_setting("human", FLAT_WAIT_SETTING, huge).unwrap();
+            assert_eq!(self_review_due(&s, &q).unwrap(), None, "{huge}");
+            assert_eq!(heal_flat(&s, "demo", &opts()).unwrap(), None, "{huge}");
+            assert_eq!(
+                crate::flat_gate::open_flat_question(&s, "demo").unwrap(),
+                q,
+                "{huge}"
+            );
+        }
+        assert_eq!(events(&s, "evolution.flat.self_reviewed"), 0);
     }
 }
