@@ -1893,6 +1893,52 @@ mod tests {
     }
 
     #[test]
+    fn expired_pause_releases_the_original_sitting_after_downtime() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        crate::test_helpers::new_repo(&s);
+        crate::test_helpers::join(&s, "aurora");
+        let lead = seat(&s, "monitor");
+        let owner = hive_store::HUMAN_AGENT;
+        leads::run_now(&s, &lead.id, owner).unwrap();
+        assert_eq!(tend_role_leads(&s, "proj", &s.now(), "daemon").len(), 1);
+        let hold = leads::pause_until(
+            &s,
+            &lead.id,
+            "freeze",
+            &crate::util::plus_minutes(&s.now(), 1.0),
+            owner,
+        )
+        .unwrap();
+        assert!(!hold.last_job.is_empty());
+        let later = hive_store::Store::open(hive_store::Options {
+            home: s.home.clone(),
+            now: crate::util::plus_minutes(&s.now(), 2.0),
+            ..Default::default()
+        })
+        .unwrap();
+        let out = crate::test_helpers::OutBuf::new();
+        let result = crate::daemon::daemon(
+            &hive_bus::CancellationToken::new(),
+            &later,
+            crate::daemon::DaemonOpts {
+                max_loops: 1,
+                interval: 1,
+                worker_cmd: "sh -c 'echo SUMMARY: check complete'".into(),
+                out: Some(out.writer()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(result, "done", "{}", out.string());
+        let active = leads::get(&later, &lead.id).unwrap();
+        assert_eq!(active.status, "active", "{}", out.string());
+        let jobs = leads::jobs(&later, &active).unwrap();
+        assert_eq!(jobs.len(), 1, "{}", out.string());
+        assert_eq!(jobs[0].id, hold.last_job);
+        assert_eq!(jobs[0].status, "done", "{}", out.string());
+    }
+
+    #[test]
     fn sitting_runs_as_the_role_lead_not_the_project_lead() {
         let _serial = crate::test_helpers::serial();
         let s = new_store();

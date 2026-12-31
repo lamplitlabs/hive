@@ -792,7 +792,12 @@ them at `GET /api/v1/leads?project=` (the seats, the suggestions,
 roles, each with its `source`, `builtin` or `store`, and `default`) and
 `POST /api/v1/leads`
 (`{project, role, title?, brief?, every?}`),
-`POST /api/v1/leads/<id>/pause|resume|end|run`.
+`POST /api/v1/leads/<id>/pause|resume|end|run`. For a temporary pause, send
+`{"until":"2030-01-15T09:00:00+01:00","note":"maintenance"}` to `pause` or
+use `hive lead pause LEAD-001 --until 2030-01-15T09:00:00+01:00`. The time
+must be in the future, to the second, with a time zone. The lead returns
+`resume_at` in UTC while the timer is set. The runner resumes it without a
+worker. A new pause replaces the deadline; omit `until` for no deadline.
 
 ## Delivery receipts and queue latency
 

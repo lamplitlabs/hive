@@ -978,6 +978,9 @@ pub struct Lead {
     pub brief: String,
     pub every_minutes: i32,
     pub status: String,
+    /// UTC deadline of the current pause. Empty for an indefinite pause.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub resume_at: String,
     pub next_at: String,
     pub last_at: String,
     pub last_job: String,
@@ -1012,7 +1015,7 @@ pub struct LeadInput {
     pub author: String,
 }
 
-const COLS: &str = "id, project, role, agent, title, brief, every_minutes, status, next_at, last_at, last_job, runs, note, created_by, created_at, updated_at";
+const COLS: &str = "id, project, role, agent, title, brief, every_minutes, status, next_at, last_at, last_job, runs, note, created_by, created_at, updated_at, resume_at";
 
 fn scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<Lead> {
     Ok(Lead {
@@ -1032,6 +1035,7 @@ fn scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<Lead> {
         created_by: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+        resume_at: row.get(16)?,
     })
 }
 
@@ -1195,6 +1199,10 @@ pub fn role_names(s: &hive_store::Store, project: &str) -> String {
 
 pub fn get(s: &hive_store::Store, id: &str) -> Result<Lead> {
     let conn = s.conn()?;
+    get_on(&conn, id)
+}
+
+fn get_on(conn: &rusqlite::Connection, id: &str) -> Result<Lead> {
     conn.query_row(
         &format!("SELECT {COLS} FROM leads WHERE id = ?"),
         [id],
@@ -1306,10 +1314,12 @@ fn set_status(
     id: &str,
     status: &str,
     note: &str,
+    resume_at: &str,
     author: &str,
     action: &str,
 ) -> Result<Lead> {
-    let lead = get(s, id)?;
+    let tx = s.begin()?;
+    let lead = get_on(&tx, id)?;
     owned_by(&lead, author)?;
     if lead.status == "ended" {
         return Err(input(
@@ -1322,14 +1332,13 @@ fn set_status(
             ),
         ));
     }
-    if lead.status == status {
+    if lead.status == status && lead.resume_at == resume_at {
         return Ok(lead);
     }
     let now = s.now();
-    let tx = s.begin()?;
     tx.execute(
-        "UPDATE leads SET status = ?, note = ?, updated_at = ? WHERE id = ?",
-        params![status, clean(note), now, id],
+        "UPDATE leads SET status = ?, note = ?, resume_at = ?, updated_at = ? WHERE id = ?",
+        params![status, clean(note), resume_at, now, id],
     )?;
     tx.event(
         author,
@@ -1340,6 +1349,7 @@ fn set_status(
             "role": lead.role,
             "agent": lead.agent,
             "note": clean(note),
+            "resume_at": resume_at,
         }))?,
     )?;
     tx.commit()?;
@@ -1348,17 +1358,105 @@ fn set_status(
 
 /// Pauses a lead: it keeps its seat and sits again after `resume`.
 pub fn pause(s: &hive_store::Store, id: &str, note: &str, author: &str) -> Result<Lead> {
-    set_status(s, id, "paused", note, author, "lead.paused")
+    set_status(s, id, "paused", note, "", author, "lead.paused")
+}
+
+/// The permission to resume at this instant is part of the pause itself.
+/// Keep `next_at` intact: a queued sitting may be waiting ahead of it.
+pub fn pause_until(
+    s: &hive_store::Store,
+    id: &str,
+    note: &str,
+    until: &str,
+    author: &str,
+) -> Result<Lead> {
+    let now = chrono::DateTime::parse_from_rfc3339(&s.now())?;
+    let deadline = chrono::DateTime::parse_from_rfc3339(until.trim())
+        .ok()
+        .filter(|t| *t > now && t.timestamp_subsec_nanos() == 0)
+        .ok_or_else(|| {
+            input(
+                2,
+                format!("Invalid lead restart time: {until:?}"),
+                "use a future date and time with a time zone, to the second",
+                "hive lead pause LEAD-NNN --until 2030-01-02T07:30:00+01:00",
+            )
+        })?
+        .to_utc()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    set_status(s, id, "paused", note, &deadline, author, "lead.paused")
+}
+
+/// The next pause expiry can wake an otherwise idle runner.
+pub fn next_resume(s: &hive_store::Store) -> Result<Option<String>> {
+    Ok(s.conn()?.query_row(
+        "SELECT MIN(resume_at) FROM leads WHERE status = 'paused' AND resume_at != ''",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// Release only deadlines still in force. The common case takes no write
+/// lock; the conditional update protects a later pause, resume or end and
+/// makes two runners observing the same deadline harmless.
+pub fn resume_due(s: &hive_store::Store, actor: &str) -> Result<Vec<String>> {
+    let now = chrono::DateTime::parse_from_rfc3339(&s.now())?
+        .to_utc()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let due = {
+        let conn = s.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, project, role, agent, resume_at FROM leads
+             WHERE status = 'paused' AND resume_at != '' AND resume_at <= ? ORDER BY id",
+        )?;
+        stmt.query_map([&now], |r| {
+            Ok([
+                r.get::<_, String>(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ])
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut resumed = Vec::new();
+    if due.is_empty() {
+        return Ok(resumed);
+    }
+    let tx = s.begin()?;
+    for [id, project, role, agent, deadline] in due {
+        if tx.execute(
+            "UPDATE leads SET status = 'active', note = '', resume_at = '', updated_at = ?
+             WHERE id = ? AND status = 'paused' AND resume_at = ?",
+            params![now, id, deadline],
+        )? == 0
+        {
+            continue;
+        }
+        tx.event(
+            actor,
+            "lead.resumed",
+            &id,
+            hive_store::Detail::json(json!({
+                "project": project, "role": role, "agent": agent,
+                "resume_at": deadline, "note": "pause expired",
+            }))?,
+        )?;
+        resumed.push(id);
+    }
+    tx.commit()?;
+    Ok(resumed)
 }
 
 pub fn resume(s: &hive_store::Store, id: &str, author: &str) -> Result<Lead> {
-    set_status(s, id, "active", "", author, "lead.resumed")
+    set_status(s, id, "active", "", "", author, "lead.resumed")
 }
 
 /// Ends a lead for good; its history and its agent's posts stay. Sittings
 /// still queued or waiting are cancelled; one that is running finishes.
 pub fn end(s: &hive_store::Store, id: &str, note: &str, author: &str) -> Result<Lead> {
-    let lead = set_status(s, id, "ended", note, author, "lead.ended")?;
+    let lead = set_status(s, id, "ended", note, "", author, "lead.ended")?;
     let queued: Vec<String> = {
         let conn = s.conn()?;
         let mut stmt = conn.prepare(
@@ -1865,6 +1963,82 @@ list: [a, 'b c', 2]\nnested:\n  one: 1\n  deep:\n    - x\n    - y\n---\nBody {sl
             "LEAD-002"
         );
         assert!(for_agent(&s, "demo-lead").unwrap().is_none());
+    }
+
+    #[test]
+    fn timed_pause_survives_restart_and_resumes_once_at_the_deadline() {
+        let s = store();
+        let owner = hive_store::HUMAN_AGENT;
+        let lead = seat(&s, "docs");
+        let until = "2026-09-07T07:30:00+02:00";
+        assert!(pause_until(&s, &lead.id, "", until, "worker").is_err());
+        assert!(pause_until(&s, &lead.id, "", &s.now(), owner).is_err());
+        assert_eq!(get(&s, &lead.id).unwrap(), lead);
+        let hold = pause_until(&s, &lead.id, "freeze", until, owner).unwrap();
+        assert_eq!(hold.resume_at, "2026-09-07T05:30:00Z");
+        assert!(resume(&s, &lead.id, "worker").is_err());
+        assert!(resume_due(&s, "daemon").unwrap().is_empty());
+        assert_eq!(next_resume(&s).unwrap(), Some(hold.resume_at.clone()));
+        let early = hive_store::Store::open(hive_store::Options {
+            home: s.home.clone(),
+            now: "2026-09-07T07:29:59+02:00".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(resume_due(&early, "daemon").unwrap().is_empty());
+        let later = hive_store::Store::open(hive_store::Options {
+            home: s.home.clone(),
+            now: hold.resume_at,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            resume_due(&later, "daemon").unwrap(),
+            std::slice::from_ref(&lead.id)
+        );
+        assert!(resume_due(&later, "daemon").unwrap().is_empty());
+        assert_eq!(next_resume(&later).unwrap(), None);
+        let active = get(&later, &lead.id).unwrap();
+        assert_eq!(active.status, "active");
+        assert_eq!(active.next_at, lead.next_at);
+        assert!(active.note.is_empty() && active.resume_at.is_empty());
+        let events: i64 = later.conn().unwrap().query_row(
+            "SELECT COUNT(*) FROM events WHERE action = 'lead.resumed' AND subject = ? AND actor = 'daemon'",
+            [&lead.id], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(events, 1);
+    }
+
+    #[test]
+    fn later_decisions_supersede_a_timed_pause() {
+        let s = store();
+        let owner = hive_store::HUMAN_AGENT;
+        let [extended, held, resumed, ended] = ["docs", "tests", "monitor", "rsi"].map(|role| {
+            let lead = seat(&s, role);
+            pause_until(&s, &lead.id, "", "2026-09-06T22:00:00Z", owner).unwrap();
+            lead.id
+        });
+        pause_until(&s, &extended, "extra time", "2026-09-08T00:00:00Z", owner).unwrap();
+        pause(&s, &held, "until further notice", owner).unwrap();
+        resume(&s, &resumed, owner).unwrap();
+        end(&s, &ended, "finished", owner).unwrap();
+        let later = hive_store::Store::open(hive_store::Options {
+            home: s.home.clone(),
+            now: "2026-09-07T00:00:00Z".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(resume_due(&later, "daemon").unwrap().is_empty());
+        assert_eq!(
+            next_resume(&later).unwrap().as_deref(),
+            Some("2026-09-08T00:00:00Z")
+        );
+        for (id, status) in [(&held, "paused"), (&resumed, "active"), (&ended, "ended")] {
+            let lead = get(&later, id).unwrap();
+            assert_eq!(lead.status, status);
+            assert!(lead.resume_at.is_empty());
+        }
+        assert_eq!(get(&later, &held).unwrap().note, "until further notice");
     }
 
     #[test]

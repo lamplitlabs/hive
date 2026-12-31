@@ -187,6 +187,22 @@ LEAD-001 sits at the daemon's next pass (within its interval)
 LEAD-002 ended
 ```
 
+For a temporary pause, set the restart time **on the pause** rather than
+scheduling a worker to resume the lead. A worker may not have permission to
+change it. Include a time zone (`Z` for UTC or an offset like `+01:00`):
+
+```bash
+hive lead pause LEAD-001 --until 2030-01-15T09:00:00+01:00 --note "maintenance"
+hive lead show LEAD-001
+```
+
+The example resumes at `2030-01-15T08:00:00Z`. The runner honors that time
+even if no worker is free. If the runner is offline, it resumes the lead on
+its first tick back. A queued sitting keeps its place and still needs a free
+worker. Pause again with a different time to move the deadline, or without
+`--until` to stay paused indefinitely. **Resume** and **End** both cancel
+the deadline.
+
 The program's messages say *daemon* where the console says runner. Ending
 is final. The seat keeps its row and its history, its sittings still in the
 queue are cancelled, and a sitting that is running finishes. To have the
