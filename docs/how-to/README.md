@@ -38,6 +38,8 @@ For a coding example, [try a real task on a fork](try-on-a-fork.md): fix two fai
 - [Do desk work on your files (Work mode)](work-mode.md): hand an agent a
   spreadsheet, a document or a folder, see what it changed, and put a
   file back.
+- [Share a folder with other people](connect.md): invite others to one
+  shared conversation with files and tasks, without opening your console.
 
 ## Give the agents more to work with
 

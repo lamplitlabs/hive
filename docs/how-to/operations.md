@@ -128,6 +128,7 @@ names.
 | --- | --- |
 | `hive.sqlite` | the store: tasks, jobs, the board, records, settings, events |
 | `hive-archive.sqlite` | rows older than `daemon.archive_days` (90) that nothing reads back, moved here once a month |
+| `connect.sqlite` | the [shared folders](connect.md) of Hive Connect; the store's backup does not copy it |
 | `logs/` | `daemon.log`, `hub.log` and one log for each run |
 | `private/` | your model provider logins (`providers/`) and the loop's private tests (`heldout/`) |
 | `work/` | the throwaway clones that jobs run in |
