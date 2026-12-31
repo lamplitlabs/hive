@@ -1758,7 +1758,7 @@ impl Sweeper {
             .parse::<i64>()
             .unwrap_or(30)
             .max(1);
-        let keep = Duration::from_secs(keep_days as u64 * 86_400);
+        let keep = Duration::from_secs((keep_days as u64).saturating_mul(86_400));
         let found = crate::runners::detect(&home);
         let managed = crate::runners::managed(&setting, &found);
         let previous = crate::runners::RunnersNote::load(&self.s);
@@ -8984,6 +8984,38 @@ mod tests {
             why.contains("push key") && why.contains("30m"),
             "fresh push key held why = {why:?}"
         );
+    }
+
+    /// The setting has no maximum, so an owner's "keep for ever" can be more
+    /// days than seconds can count. 2^57 days of 86 400 s wrap to exactly zero.
+    #[test]
+    fn a_runner_keep_window_past_the_clock_removes_no_session() {
+        let _serial = crate::test_helpers::serial();
+        let s = sweep_store();
+        let user_home = tempfile::tempdir().unwrap();
+        let rollout = user_home
+            .path()
+            .join(".codex/sessions/2026/05/26/rollout-2026-05-26T18-23-59-abc.jsonl");
+        mkdir_file(&rollout, "r");
+        let old = std::time::SystemTime::now() - Duration::from_secs(400 * 86_400);
+        filetime::set_file_mtime(&rollout, FileTime::from_system_time(old)).unwrap();
+        s.set_setting("human", crate::runners::SETTING, "codex")
+            .unwrap();
+        s.set_setting(
+            "human",
+            crate::runners::KEEP_SETTING,
+            &(1i64 << 57).to_string(),
+        )
+        .unwrap();
+
+        let opts = SweepOpts {
+            user_home: user_home.path().display().to_string(),
+            ..Default::default()
+        };
+        let rep = sweep(&s, project_rows(&s), TEST_NOW.into(), opts).unwrap();
+        assert!(rep.errors.is_empty(), "errors: {:?}", rep.errors);
+        assert!(swept_paths(&rep.removed, "session").is_empty());
+        assert!(rollout.exists());
     }
 
     /// The other agent programs' sessions (runners.rs): nothing without the
