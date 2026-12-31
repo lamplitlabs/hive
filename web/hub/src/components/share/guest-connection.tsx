@@ -9,6 +9,8 @@ import { connect } from "./share-api"
 type Connection = { origin: string; port?: number }
 type Action = "quick" | "local" | "proxy" | "stop"
 
+function arrive(heading: HTMLElement | null) { heading?.focus() }
+
 export function GuestConnection({ onBack }: { onBack: () => void }) {
   const [connection, setConnection] = useState<Connection>()
   const [pending, setPending] = useState<Action>()
@@ -52,7 +54,7 @@ export function GuestConnection({ onBack }: { onBack: () => void }) {
         <ArrowLeft aria-hidden /> Back to People
       </Button>
       <div className="space-y-1">
-        <h3 className="text-base font-semibold text-foreground">Guest connection</h3>
+        <h3 ref={arrive} tabIndex={-1} className="text-base font-semibold text-foreground">Guest connection</h3>
         <p>Keep Hive running and this machine awake. One guest connection serves all shared folders. Each invite opens just one folder, never your private chat.</p>
       </div>
       {!connection ? (

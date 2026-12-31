@@ -144,7 +144,7 @@ function Files({ folder, refresh, ensureFolder }: ContentProps) {
 }
 
 function Messages({ messages }: Pick<Folder, "messages">) {
-  const log = useRef<HTMLOListElement>(null);
+  const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   useEffect(() => {
     const el = log.current;
@@ -152,12 +152,12 @@ function Messages({ messages }: Pick<Folder, "messages">) {
   }, [messages.length]);
   if (!messages.length) return <p className="text-sm font-medium">No shared messages yet.</p>;
   return (
-    <ol
+    <div
       ref={log} role="log" aria-label="Shared conversation" tabIndex={0}
-      className="max-h-[38dvh] space-y-4 overflow-y-auto border-b pb-3"
+      className="max-h-[38dvh] overflow-y-auto border-b pb-3"
       onScroll={({ currentTarget: el }) => { follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 24; }}
     >
-      {messages.map((message) => (
+      <ol className="space-y-4">{messages.map((message) => (
         <li key={message.id} className="anywhere space-y-1">
           <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
             <span className="text-[13px] font-medium text-foreground">{message.name}</span>
@@ -166,8 +166,8 @@ function Messages({ messages }: Pick<Folder, "messages">) {
           </div>
           <p className="whitespace-pre-wrap text-sm leading-relaxed">{message.text}</p>
         </li>
-      ))}
-    </ol>
+      ))}</ol>
+    </div>
   );
 }
 

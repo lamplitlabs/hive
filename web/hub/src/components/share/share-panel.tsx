@@ -12,6 +12,9 @@ import { People } from "./people";
 import { SharedContent } from "./shared-content";
 
 type Choice = Project & { id?: string };
+// The control that opened this view is gone with the last one: put keyboard and
+// screen reader on its heading. Stable, so it runs only when the view appears.
+function arrive(heading: HTMLElement | null) { heading?.focus(); }
 const home: Project = { name: "Home", mode: "home", source: "" };
 const modes = { code: "Code", work: "Work", home: "Home" };
 
@@ -25,7 +28,7 @@ function Folders({ list, choose, target }: { list: Listing; choose: (folder: Cho
   return (
     <div className="space-y-5">
       <div className="space-y-2">
-        <h2 className="text-lg font-semibold">Shared folders</h2>
+        <h2 ref={arrive} tabIndex={-1} className="text-lg font-semibold">Shared folders</h2>
         <p className="text-[13px] leading-5 text-muted-foreground">Each folder has its own people, files and conversation.</p>
         <ul className="divide-y">
           {rooms.map(room => (
@@ -129,7 +132,7 @@ function FolderView({ choice, origin, sessionId, onAll }: {
       <div>
         <div className="flex items-center gap-2.5">
           <FolderIcon className="size-5 shrink-0" />
-          <h2 className="anywhere min-w-0 flex-1 text-lg font-semibold tracking-tight">{choice.name}</h2>
+          <h2 ref={arrive} tabIndex={-1} className="anywhere min-w-0 flex-1 text-lg font-semibold tracking-tight">{choice.name}</h2>
           <Button type="button" variant="link" size="sm" onClick={onAll}>All folders</Button>
         </div>
         <p className="mt-2 text-[13px] leading-5 text-muted-foreground">{choice.source ? "Shared folder for this project." : "Shared folder in Home."} Your chat and files stay private unless you add them here.</p>
