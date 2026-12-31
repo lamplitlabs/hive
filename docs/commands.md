@@ -229,7 +229,9 @@ hive lead  the role leads of a project: seat one per concern (rsi, tests, qualit
 Usage: hive lead add --project SLUG --role R [--title T] [--brief B | --brief-file F] [--every 1d]
 hive lead list [--project SLUG] [--status S] [--json]
 hive lead show LEAD-NNN [--json]
-hive lead pause|resume|end|run LEAD-NNN [--note N]
+hive lead pause LEAD-NNN [--until RFC3339] [--note N]
+hive lead resume|run LEAD-NNN
+hive lead end LEAD-NNN [--note N]
 hive lead suggest --project SLUG [--json]
 hive lead roles --project SLUG [--json]
 
@@ -248,6 +250,8 @@ Flags:
         list: active|paused|ended
   -title string
         add: the lead's title; a built-in role brings its own
+  -until string
+        pause: resume automatically at a future RFC3339 time with a timezone (e.g. 2030-01-15T09:00:00+01:00); omit to pause indefinitely
 ```
 
 ### manifest

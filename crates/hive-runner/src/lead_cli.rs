@@ -34,6 +34,11 @@ pub(crate) fn lead_flags(fs: &mut FlagSet) {
         "add: how often the lead sits (30m, 6h, 1d, 1w); a built-in role has a default",
     );
     fs.string_var("note", "", "pause|end: why");
+    fs.string_var(
+        "until",
+        "",
+        "pause: resume automatically at a future RFC3339 time with a timezone (e.g. 2030-01-15T09:00:00+01:00); omit to pause indefinitely",
+    );
     fs.string_var("status", "", "list: active|paused|ended");
 }
 
@@ -180,6 +185,15 @@ pub(crate) fn cmd_lead(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result
         return Err(usage(""));
     }
     let (sub, rest) = (args[0].as_str(), &args[1..]);
+    if fs.is_set("until") && sub != "pause" {
+        return Err(hive_cli::errorf(
+            2,
+            "--until only applies to hive lead pause",
+            "it sets when a paused lead resumes",
+            "hive lead pause LEAD-NNN --until RFC3339",
+        )
+        .into());
+    }
     match sub {
         "add" => {
             let project = need_project(c)?;
@@ -247,6 +261,8 @@ pub(crate) fn cmd_lead(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result
                         l.every(),
                         if l.status == "active" {
                             l.next_at.clone()
+                        } else if !l.resume_at.is_empty() {
+                            format!("resume {}", l.resume_at)
                         } else {
                             String::new()
                         },
@@ -297,6 +313,8 @@ pub(crate) fn cmd_lead(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result
             )?;
             if lead.status == "active" {
                 writeln!(c.out, "next sitting {}", lead.next_at)?;
+            } else if !lead.resume_at.is_empty() {
+                writeln!(c.out, "resumes at {}", lead.resume_at)?;
             }
             if !lead.last_at.is_empty() {
                 writeln!(
@@ -347,6 +365,10 @@ pub(crate) fn cmd_lead(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result
             let who = actor(c);
             let note = crate::commands::str_flag(fs, "note");
             let lead = match sub {
+                "pause" if fs.is_set("until") => {
+                    let until = crate::commands::str_flag(fs, "until");
+                    leads::pause_until(s, &rest[0], &note, &until, &who)?
+                }
                 "pause" => leads::pause(s, &rest[0], &note, &who)?,
                 "end" => leads::end(s, &rest[0], &note, &who)?,
                 "resume" => leads::resume(s, &rest[0], &who)?,
@@ -361,6 +383,8 @@ pub(crate) fn cmd_lead(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result
                     "{} sits at the daemon's next pass (within its interval)",
                     lead.id
                 )?;
+            } else if !lead.resume_at.is_empty() {
+                writeln!(c.out, "{} paused until {}", lead.id, lead.resume_at)?;
             } else {
                 writeln!(c.out, "{} {}", lead.id, lead.status)?;
             }
@@ -539,6 +563,83 @@ mod tests {
         );
         let (_, _, code) = invoke(&s, "lead", "", &["dance"]);
         assert_ne!(code, 0);
+    }
+
+    #[test]
+    fn lead_pause_until_shows_the_resume_time_only_for_timed_pauses() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        invoke_ok(&s, "lead", "proj", &["add", "--role", "monitor"]);
+        let out = invoke_ok(
+            &s,
+            "lead",
+            "",
+            &[
+                "pause",
+                "LEAD-001",
+                "--until",
+                "2030-01-15T09:00:00+01:00",
+                "--note",
+                "maintenance",
+            ],
+        );
+        assert!(
+            out.contains("LEAD-001 paused until 2030-01-15T08:00:00Z"),
+            "{out}"
+        );
+        let out = invoke_ok(&s, "lead", "", &["show", "LEAD-001"]);
+        assert!(out.contains("resumes at 2030-01-15T08:00:00Z"), "{out}");
+        assert!(out.contains("note: maintenance"), "{out}");
+        let out = invoke_ok(&s, "lead", "proj", &["list", "--status", "paused"]);
+        assert!(out.contains("resume 2030-01-15T08:00:00Z"), "{out}");
+
+        invoke_ok(&s, "lead", "", &["resume", "LEAD-001"]);
+        let out = invoke_ok(&s, "lead", "", &["pause", "LEAD-001"]);
+        assert_eq!(out.trim(), "LEAD-001 paused");
+        let out = invoke_ok(&s, "lead", "", &["show", "LEAD-001"]);
+        assert!(!out.contains("resumes at"), "{out}");
+    }
+
+    #[test]
+    fn lead_pause_until_rejects_bad_deadlines_and_other_commands() {
+        let _serial = crate::test_helpers::serial();
+        let s = new_store();
+        new_bare_repo(&s);
+        invoke_ok(&s, "lead", "proj", &["add", "--role", "monitor"]);
+        for value in [
+            "",
+            " ",
+            "tomorrow",
+            "2030-01-15T09:00:00",
+            "2020-01-15T09:00:00Z",
+        ] {
+            let flag = format!("--until={value}");
+            let (_, err, code) = invoke(&s, "lead", "", &["pause", "LEAD-001", &flag]);
+            assert_ne!(code, 0, "accepted {flag:?}: {err}");
+        }
+        for sub in ["list", "resume", "end", "run"] {
+            let (_, err, code) = invoke(
+                &s,
+                "lead",
+                "",
+                &[sub, "LEAD-001", "--until", "2030-01-15T08:00:00Z"],
+            );
+            assert!(code == 2 && err.contains("--until"), "{sub}: {code} {err}");
+        }
+        let lead = hive_tasks::leads::get(&s, "LEAD-001").unwrap();
+        assert_eq!(lead.status, "active");
+        assert!(lead.resume_at.is_empty());
+    }
+
+    #[test]
+    fn lead_pause_until_needs_an_argument() {
+        let mut fs = hive_cli::FlagSet::new("lead");
+        fs.set_output(hive_cli::flags::Output::Discard);
+        super::lead_flags(&mut fs);
+        let args = ["pause", "LEAD-001", "--until"].map(String::from);
+        let err = hive_cli::flags::parse_interleaved(&mut fs, &args).unwrap_err();
+        assert!(err.to_string().contains("needs an argument"), "{err}");
     }
 
     #[test]

@@ -153,12 +153,27 @@ impl Handler {
         if !ok {
             return;
         }
+        let (until, ok) = addition_string(w, &payload, "until", payload.contains_key("until"));
+        if !ok {
+            return;
+        }
+        if action != "pause" && !until.is_empty() {
+            write_error(
+                w,
+                400,
+                "Invalid until".into(),
+                "Only a pause takes a restart time.".into(),
+                "Remove until from this request.".into(),
+            );
+            return;
+        }
         let _lock = ADDITION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let Some(store) = self.store.as_deref() else {
             return;
         };
         let who = hive_store::HUMAN_AGENT;
         let result = match action {
+            "pause" if !until.is_empty() => leads::pause_until(store, id, &note, &until, who),
             "pause" => leads::pause(store, id, &note, who),
             "resume" => leads::resume(store, id, who),
             "end" => leads::end(store, id, &note, who),
@@ -271,7 +286,20 @@ mod tests {
         );
         assert_eq!(code, 200, "{v:?}");
         assert_eq!(v["lead"]["status"], "paused");
-        let (code, _) = call("POST", "/api/v1/leads/LEAD-001/resume", "{}");
+        assert!(v["lead"].get("resume_at").is_none());
+        let pause = "/api/v1/leads/LEAD-001/pause";
+        let (code, v) = call("POST", pause, r#"{"until":"2030-01-15T09:00:00+01:00"}"#);
+        assert_eq!(code, 200, "{v:?}");
+        assert_eq!(v["lead"]["resume_at"], "2030-01-15T08:00:00Z");
+        for invalid in [
+            r#"{"until":""}"#,
+            r#"{"until":null}"#,
+            r#"{"until":"later"}"#,
+        ] {
+            assert_eq!(call("POST", pause, invalid).0, 400);
+        }
+        let (code, v) = call("POST", "/api/v1/leads/LEAD-001/resume", "{}");
+        assert!(v["lead"].get("resume_at").is_none());
         assert_eq!(code, 200);
         let (code, v) = call("POST", "/api/v1/leads/LEAD-001/run", "{}");
         assert_eq!(code, 200, "{v:?}");

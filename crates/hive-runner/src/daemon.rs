@@ -1571,14 +1571,26 @@ pub(crate) struct IdleWatch<'a> {
     pub(crate) flag_max_jobs: i32,
     pub(crate) done: crossbeam_channel::Receiver<()>,
     pub(crate) compute_wake: &'a crossbeam_channel::Receiver<()>,
+    pub(crate) dry_run: bool,
     /// Time between polls: `DISPATCH_TICK_SECONDS` in the daemon.
     pub(crate) poll: Duration,
 }
 
 /// A timed wait has no worker to signal completion. Check the persisted clock
 /// before sleeping, including after a restart with an otherwise empty queue.
-fn next_job_wake_in(s: &hive_store::Store) -> Option<Duration> {
-    let due = hive_board::next_job_wake(s).ok()??;
+fn next_job_wake_in(s: &hive_store::Store, dry_run: bool) -> Option<Duration> {
+    // A dry run cannot clear an expired pause. Waking on it would spin.
+    let resume = if dry_run {
+        None
+    } else {
+        hive_tasks::leads::next_resume(s).ok().flatten()
+    };
+    let due = hive_board::next_job_wake(s)
+        .ok()
+        .flatten()
+        .into_iter()
+        .chain(resume)
+        .min()?;
     let remaining = crate::util::parse_iso(&due).ok()? - crate::util::parse_iso(&s.now()).ok()?;
     Some(remaining.to_std().unwrap_or_default())
 }
@@ -1603,7 +1615,7 @@ pub(crate) fn idle_wait(
             return true;
         }
         let poll = w.poll.min(deadline.saturating_duration_since(now_i));
-        let wait = next_job_wake_in(w.s).map_or(poll, |due| poll.min(due));
+        let wait = next_job_wake_in(w.s, w.dry_run).map_or(poll, |due| poll.min(due));
         if wait.is_zero() {
             return true;
         }
@@ -2203,6 +2215,7 @@ fn daemon_with_cadence(
                 s,
                 machine: &machine,
                 flag_max_jobs: o.max_jobs,
+                dry_run: o.dry_run,
                 done: cancel.done(),
                 compute_wake: &compute_wake,
                 poll: Duration::from_secs(DISPATCH_TICK_SECONDS as u64),
@@ -2517,6 +2530,17 @@ fn daemon_with_cadence(
                 last_prune_day = now[..10.min(now.len())].to_string();
             }
             if !o.dry_run {
+                // Expiry is part of the authorized pause, not a worker job.
+                // Release held sittings even on a dispatch-only tick or when
+                // the machine has no slots; normal lease limits still apply.
+                match hive_tasks::leads::resume_due(s, &actor) {
+                    Ok(ids) => {
+                        for id in ids {
+                            say(&o, format!("lead {id} resumed: pause expired"));
+                        }
+                    }
+                    Err(e) => say(&o, format!("lead resumes: {}", crate::run::err_message(&e))),
+                }
                 let inflight_runs = inflight
                     .values()
                     .map(|d| d.run.str("id"))
@@ -3995,7 +4019,9 @@ fn daemon_with_cadence(
             break;
         }
         let poll = Duration::from_secs(DISPATCH_TICK_SECONDS as u64);
-        let tick = crossbeam_channel::after(next_job_wake_in(s).map_or(poll, |due| poll.min(due)));
+        let tick = crossbeam_channel::after(
+            next_job_wake_in(s, o.dry_run).map_or(poll, |due| poll.min(due)),
+        );
         let done = cancel.done();
         if !inflight.is_empty() {
             if o.max_loops > 0 && inflight.len() == 1 {
@@ -6483,13 +6509,35 @@ mod tests {
             s: &s,
             machine: &machine,
             flag_max_jobs: 0,
+            dry_run: false,
             done: crossbeam_channel::never(),
             compute_wake: &crossbeam_channel::never(),
             poll: Duration::from_secs(1),
         };
-        assert_eq!(next_job_wake_in(&s), None);
+        assert_eq!(next_job_wake_in(&s, false), None);
         s.conn().unwrap().execute("INSERT INTO jobs (id, project, kind, title, created_at, status, wait_until) VALUES ('timer', 'proj', 'task', 'deferred', ?, 'waiting', ?)", [s.now(), crate::util::plus_minutes(&s.now(), 1.0)]).unwrap();
-        assert_eq!(next_job_wake_in(&s), Some(Duration::from_secs(60)));
+        assert_eq!(next_job_wake_in(&s, false), Some(Duration::from_secs(60)));
+        let owner = hive_store::HUMAN_AGENT;
+        let lead = hive_tasks::leads::add(
+            &s,
+            hive_tasks::leads::LeadInput {
+                project: "proj".into(),
+                role: "docs".into(),
+                author: owner.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        hive_tasks::leads::pause_until(
+            &s,
+            &lead.id,
+            "",
+            &crate::util::plus_minutes(&s.now(), 0.5),
+            owner,
+        )
+        .unwrap();
+        assert_eq!(next_job_wake_in(&s, false), Some(Duration::from_secs(30)));
+        assert_eq!(next_job_wake_in(&s, true), Some(Duration::from_secs(60)));
         s.conn()
             .unwrap()
             .execute(
@@ -6513,6 +6561,7 @@ mod tests {
             s: &s,
             machine: &machine,
             flag_max_jobs: 0,
+            dry_run: false,
             done: cancel.done(),
             compute_wake: &compute_rx,
             poll: Duration::from_millis(20),

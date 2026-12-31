@@ -10,7 +10,7 @@ use crate::records_ddl::{RECORDS_DDL, RECORDS_VERSION};
 use crate::runner_ddl::{RUNNER_COLUMNS, RUNNER_DDL};
 use crate::settings::{default_settings, setting_names};
 use crate::tasks_ddl::{
-    COMPUTE_COLUMNS, MESSAGE_COLUMNS, SCHEDULE_COLUMNS, TASK_COLUMNS, TASKS_DDL,
+    COMPUTE_COLUMNS, LEAD_COLUMNS, MESSAGE_COLUMNS, SCHEDULE_COLUMNS, TASK_COLUMNS, TASKS_DDL,
 };
 use crate::vault_ddl::VAULT_DDL;
 use anyhow::{Context, Result, anyhow};
@@ -1139,6 +1139,7 @@ pub fn additive_columns() -> Vec<Column> {
         .chain(crate::evolve_ddl::EVOLVE_COLUMNS.iter())
         .chain(SCHEDULE_COLUMNS.iter())
         .chain(TASK_COLUMNS.iter())
+        .chain(LEAD_COLUMNS.iter())
         .chain(MESSAGE_COLUMNS.iter())
         .chain(COMPUTE_COLUMNS.iter())
         .chain(crate::chat_ddl::CHAT_COLUMNS.iter())
@@ -2322,6 +2323,44 @@ mod tests {
         .unwrap();
         assert_eq!(count_events(&s, "schema.records"), 1);
         assert_eq!(count_events(&s, "unit.concurrent"), 12);
+    }
+
+    #[test]
+    fn upgrading_keeps_existing_lead_pauses_indefinite() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_env("HIVE_JOB", "");
+        let s = open_temp(Options {
+            create: true,
+            ..Options::default()
+        });
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE leads DROP COLUMN resume_at;
+                 INSERT INTO leads (id, project, role, agent, title, every_minutes, status,
+                                    next_at, note, created_by, created_at, updated_at)
+                 VALUES ('LEAD-001', 'p', 'rsi', 'p-lead-rsi', 'RSI', 60, 'paused',
+                         '2026-09-08T00:00:00Z', 'owner hold', 'human', 'a', 'b');",
+            )
+            .unwrap();
+        assert!(!s.additive_complete());
+        s.close().unwrap();
+        let again = open_temp(Options {
+            home: s.home.clone(),
+            ..Options::default()
+        });
+        assert!(again.additive_complete());
+        let row: (String, String, String) = again
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT status, note, resume_at FROM leads WHERE id = 'LEAD-001'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("paused".into(), "owner hold".into(), "".into()));
     }
 
     #[test]

@@ -91,7 +91,9 @@ pub use settings::*;
 pub use skills::*;
 pub use store::*;
 pub use task_source::{TASK_SOURCE_PREFIX, task_source_clause, task_source_id, task_source_params};
-pub use tasks_ddl::{COMPUTE_COLUMNS, MESSAGE_COLUMNS, SCHEDULE_COLUMNS, TASK_COLUMNS, TASKS_DDL};
+pub use tasks_ddl::{
+    COMPUTE_COLUMNS, LEAD_COLUMNS, MESSAGE_COLUMNS, SCHEDULE_COLUMNS, TASK_COLUMNS, TASKS_DDL,
+};
 pub use tracker_kinds::*;
 pub use trackers::*;
 pub use trackers_ddl::TRACKERS_DDL;

@@ -110,7 +110,8 @@ pub const TASKS_DDL: &[&str] = &[
   note TEXT NOT NULL DEFAULT '',      -- why it is paused or ended
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  resume_at TEXT NOT NULL DEFAULT ''  -- UTC; a paused lead with no deadline stays paused
 );"####,
     r####"CREATE INDEX IF NOT EXISTS leads_project_status ON leads (project, status, next_at);"####,
     r####"CREATE TRIGGER IF NOT EXISTS leads_no_delete BEFORE DELETE ON leads BEGIN SELECT RAISE(ABORT, 'leads are never deleted: end instead'); END;"####,
@@ -198,6 +199,13 @@ pub const SCHEDULE_COLUMNS: &[Column] = &[
 pub const TASK_COLUMNS: &[Column] = &[Column {
     table: r####"tasks"####,
     name: r####"origin"####,
+    ddl: r####"TEXT NOT NULL DEFAULT ''"####,
+}];
+
+/// Older pauses have no deadline, regardless of the lead's next sitting.
+pub const LEAD_COLUMNS: &[Column] = &[Column {
+    table: r####"leads"####,
+    name: r####"resume_at"####,
     ddl: r####"TEXT NOT NULL DEFAULT ''"####,
 }];
 
