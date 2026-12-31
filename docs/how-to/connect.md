@@ -76,6 +76,20 @@ project's board, after you have read and edited the text. From there the
 project's agents may work on it and spend your budget. Only the owner has
 this button.
 
+## Delete a folder
+
+Open the folder in **Hive Connect**, go to **More**, press **Delete**, then
+confirm with **Delete folder**. This removes the folder for everyone: its
+conversation, files, tasks, memories and members. You cannot undo it.
+
+Only you, the owner, can delete a folder; a manager cannot. Hive never
+deletes one by itself. A guest who opens an old link reads "This room link
+or sign-in is no longer valid."
+
+Deleting does not reach copies made before: a file someone downloaded stays
+with them, and older backups may still hold the whole folder. Hive does not
+change those.
+
 ## Check that it worked
 
 Open an invite link in a private browser window and press **Join room**.
@@ -95,7 +109,7 @@ console. On the **People** tab the person is no longer **Invite pending**.
 
 Folders, members and files are in `connect.sqlite` in the Hive home
 (`~/.hive`). The store's backup (`backup.to`) does not copy it, so copy it
-yourself if the folders matter. Hive has no button that deletes a folder.
+yourself if the folders matter.
 
 ## Read more
 
