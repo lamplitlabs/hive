@@ -123,10 +123,16 @@ shows them beside the pull request:
   (the second with the first one's reason and twice the budget), and the
   pull request was not small and green enough to merge on its checks.
 
-Size alone hands nothing to you. One part of this is a barrier and one a
-rule: with a reason on the pull request, `hive review merge` refuses unless
-it is given `--by owner`, but the program does not check who types that.
-That the reviewer hands such a pull request over is a rule it is given.
+Size alone hands nothing to you. With a reason on the pull request,
+`hive review merge` refuses unless it is given `--by owner`. In a shell Hive
+started (a session's, a job's, a schedule's or a harness run's), it and
+`hive review changes` refuse every verdict that would be recorded as yours,
+with `--by owner` or without it. A reviewing job's own verdict, without
+`--by owner`, is not affected. This stops a mistake and is not a barrier:
+Hive knows its shells by environment variables (`HIVE_CONVERSATION`,
+`HIVE_JOB`, `HIVE_SCHEDULE`, `HIVE_HARNESS`), and a command that clears them
+still looks like you. That the reviewer hands such a pull request over is a
+rule it is given.
 
 ## 4. Choose who merges
 
