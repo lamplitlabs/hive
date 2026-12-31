@@ -404,14 +404,14 @@ fn task_jobs(
     lead_job: &str,
     landings: &LandingIndex,
 ) -> anyhow::Result<Vec<JobReport>> {
-    let (exact, like) = hive_store::task_source_params(&task.id);
+    let (exact, labelled) = hive_store::task_source_params(&task.id);
     let mut stmt = conn.prepare(&format!(
         "SELECT id, kind, title, status, finished_at FROM jobs
-         WHERE project = ? AND ({} OR (? != '' AND id = ?)) ORDER BY created_at, id",
+         WHERE +project = ? AND ({} OR (? != '' AND id = ?)) ORDER BY created_at, id",
         hive_store::task_source_clause("source")
     ))?;
     let rows = stmt.query_map(
-        params![task.project, exact, like, lead_job, lead_job],
+        params![task.project, exact, labelled, lead_job, lead_job],
         |r| {
             Ok(JobReport {
                 id: r.get(0)?,

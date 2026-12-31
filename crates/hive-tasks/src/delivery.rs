@@ -580,7 +580,7 @@ struct TaskWork {
 }
 
 fn task_work(conn: &rusqlite::Connection, task: &crate::Task) -> Result<TaskWork> {
-    let (exact, like) = hive_store::task_source_params(&task.id);
+    let (exact, labelled) = hive_store::task_source_params(&task.id);
     let mut jobs: Vec<String> = Vec::new();
     let mut branches: Vec<String> = Vec::new();
     let mut waiting = 0;
@@ -588,12 +588,12 @@ fn task_work(conn: &rusqlite::Connection, task: &crate::Task) -> Result<TaskWork
         "SELECT j.id, j.status, j.branch, \
                 (SELECT group_concat(r.branch, '\n') FROM runs r WHERE r.job_id = j.id AND r.branch != ''), \
                 EXISTS (SELECT 1 FROM runs r WHERE r.job_id = j.id AND r.status = 'running') \
-         FROM jobs j WHERE j.project = ? AND ({} OR (? != '' AND j.id = ?)) ORDER BY j.created_at, j.id",
+         FROM jobs j WHERE +j.project = ? AND ({} OR (? != '' AND j.id = ?)) ORDER BY j.created_at, j.id",
         hive_store::task_source_clause("j.source")
     ))?;
     let rows = stmt
         .query_map(
-            rusqlite::params![task.project, exact, like, task.job_id, task.job_id],
+            rusqlite::params![task.project, exact, labelled, task.job_id, task.job_id],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
