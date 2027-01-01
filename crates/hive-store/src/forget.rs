@@ -89,6 +89,10 @@ const CASCADE: &[(&str, &str)] = &[
         "task_revisions",
         "task_id IN (SELECT id FROM tasks WHERE project = ?1)",
     ),
+    (
+        "task_outcomes",
+        "task_id IN (SELECT id FROM tasks WHERE project = ?1)",
+    ),
     ("tasks", "project = ?1"),
     ("task_suggestions", "project = ?1"),
     ("messages", "project = ?1"),
