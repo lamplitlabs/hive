@@ -1109,7 +1109,7 @@ mod tests {
         let out = run_backup(&s, to(&dest, 2, "2026-09-05T10:00:00Z"));
         assert!(out.ok && out.connect.is_none(), "{out:?}");
         assert_eq!(names_in(dir.path()), [store("20260905T100000Z")]);
-        assert!(!line(&out).contains("shared folders"), "{}", line(&out));
+        assert!(!line(&out).contains("shared folders"), "{out:?}");
         assert!(!serde_json::to_string(&out).unwrap().contains("connect"));
         assert!(!Path::new(&s.home).join("connect.sqlite").exists());
 
@@ -1128,11 +1128,7 @@ mod tests {
         let copy = out.connect.as_ref().unwrap();
         assert_eq!(copy.sha256, hex::encode(Sha256::digest(&gz)));
         assert_eq!(copy.bytes, gz.len() as u64);
-        assert!(
-            line(&out).contains("with the shared folders"),
-            "{}",
-            line(&out)
-        );
+        assert!(line(&out).contains("with the shared folders"), "{out:?}");
 
         // Two files a backup, still two backups kept.
         let out = run_backup(&s, to(&dest, 2, "2026-09-07T10:00:00Z"));
@@ -1142,7 +1138,7 @@ mod tests {
             out.removed,
             [shared("20260906T100000Z"), store("20260906T100000Z")]
         );
-        assert!(line(&out).contains("1 older removed"), "{}", line(&out));
+        assert!(line(&out).contains("1 older removed"), "{out:?}");
         let mut want = vec![
             shared("20260907T100000Z"),
             store("20260907T100000Z"),

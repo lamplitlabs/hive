@@ -94,8 +94,11 @@ console. On the **People** tab the person is no longer **Invite pending**.
 ## Where the folders are kept
 
 Folders, members and files are in `connect.sqlite` in the Hive home
-(`~/.hive`). The store's backup (`backup.to`) does not copy it, so copy it
-yourself if the folders matter. Hive has no button that deletes a folder.
+(`~/.hive`). When `backup.to` is set, each backup of the store also copies it,
+as `hive-<host>-<stamp>.connect.sqlite.gz`;
+[Restore a copy](operations.md#restore-a-copy) says how to put it back. A copy
+made by hand with `hive export --db` does not include it. Hive has no button
+that deletes a folder.
 
 ## Read more
 
