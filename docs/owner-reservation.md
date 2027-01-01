@@ -146,6 +146,15 @@ A restart window does not block the yield, because the owner's work fits
 every restart window: its run anchors the window rather than outlasting it
 (see [runner.md](runner.md)).
 
+### The fix of an open task's pull request
+
+A review fix (`pr-fix:<slug>:<n>`) that an open task waits for, because pull
+request `n` is the task's own or its delivery is held for the fix, does not
+wait for the owner's queued work and takes the turn of an older fleet job of
+the same project. It never passes an older job of the owner's or takes the
+turn of another project's job, and the share, lanes, caps, restart window and
+load line hold it like any fleet job.
+
 ## (c) One event per long wait, naming the holds
 
 What the owner could not see on 2026-11-03 was *why* the task waited. On each
