@@ -180,6 +180,15 @@ impl WorkerBrief {
 }
 
 pub(crate) fn write_brief(o: BriefOpts) -> anyhow::Result<WorkerBrief> {
+    if o.job.str("source").starts_with("outcome:") && o.job.str("kind") == "answer" {
+        // No board claims, branch, `job finish` or free-form SUMMARY. The
+        // controller alone records a verifier's structured final response.
+        return Ok(WorkerBrief {
+            text: o.job.str("brief"),
+            mention_cursor: None,
+            mentions: String::new(),
+        });
+    }
     let store = o
         .store
         .as_ref()

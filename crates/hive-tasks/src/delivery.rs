@@ -789,10 +789,18 @@ pub fn delivery_for(s: &hive_store::Store, task_id: &str) -> Result<TaskDelivery
         waiting: work.waiting,
         ..TaskDelivery::default()
     };
-    if let Some(e) = task_pr_event(&conn, &task.project, &task.id)? {
-        d.at = e.at.clone();
-        d.url = field(&e.detail, "url");
-        d.number = field(&e.detail, "number").parse().unwrap_or(0);
+    let histories = crate::history::read(
+        &conn,
+        &task.project,
+        std::iter::once((task.id.as_str(), task.origin.as_str())),
+    )?;
+    if let Some(events) = histories.get(&task.id)
+        && let Some(e) = crate::history::last(events)
+    {
+        let link = crate::history::link(events);
+        d.at = link.at;
+        d.url = link.url;
+        d.number = link.number;
         match e.action.as_str() {
             "land.pr" => {
                 d.remote = format!(
@@ -805,7 +813,7 @@ pub fn delivery_for(s: &hive_store::Store, task_id: &str) -> Result<TaskDelivery
                 (d.pipeline, d.pipeline_job) = pipeline_verdict(s, &conn, &task.project, &d.sha)?;
                 // The review events name the pull request by number, not
                 // by task, so the state is read per number.
-                let pr = pr_state_of(&pr_events(&conn, &task.project, d.number)?);
+                let pr = pr_state_of(events);
                 if pr.state != "closed" {
                     d.state = if pr.state.is_empty() {
                         "pr_open".into()
@@ -839,6 +847,7 @@ pub fn delivery_for(s: &hive_store::Store, task_id: &str) -> Result<TaskDelivery
             }
             "land.merged" => {
                 d.state = "merged".into();
+                d.sha = link.sha;
                 d.kind = "task".into();
                 return Ok(d);
             }

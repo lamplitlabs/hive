@@ -2,7 +2,8 @@
 // Decisions in the review strip are a separate fleet-wide feed, not a row count.
 import type { ChatTask, Conversation } from "@/lib/api";
 import { sessionState } from "./session-state";
-import { entryGroup, listEntries, taskMood, type ListEntry } from "./task-groups";
+import { entryGroup, entryId, listEntries, taskMood, type ListEntry } from "./task-groups";
+import { matchesOutcome, results, type Outcome } from "./outcomes";
 
 export const QUEUE_VIEWS = {
   overview: "Overview",
@@ -14,7 +15,7 @@ export type QueueView = keyof typeof QUEUE_VIEWS;
 type Entry = ListEntry<Conversation>;
 type Bucket = "you" | Exclude<QueueView, "overview">;
 
-function bucketOf(entry: Entry): Bucket {
+function bucketOf(entry: Entry, outcome?: Outcome): Bucket {
   const group = entryGroup(entry);
   if (group === "archived") return "archived";
   if (group === "needs_review") return "you";
@@ -24,6 +25,10 @@ function bucketOf(entry: Entry): Bucket {
     const { c, children } = entry.family;
     const states = [sessionState(c, children), ...children.map((k) => sessionState(k))];
     if (states.some((state) => state === "asks" || state === "stopped")) return "you";
+  }
+  if (outcome) {
+    if (results[outcome.state].tone === "wait") return "you";
+    if (results[outcome.state].tone === "run" || outcome.state === "unknown") return "active";
   }
   return group === "finished" ? "done" : "active";
 }
@@ -39,7 +44,7 @@ function searchable(entry: Entry): string {
 
 // Keep the list's most-recent-first order within each bucket. Search on
 // Overview includes completed work too. Archives are fetched only on request.
-export function sessionQueue(rows: Conversation[], tasks: ChatTask[], query: string) {
+export function sessionQueue(rows: Conversation[], tasks: ChatTask[], query: string, outcomes?: ReadonlyMap<string, Outcome>) {
   const groups: Record<Bucket, Entry[]> = { you: [], active: [], done: [], archived: [] };
   const term = query.trim().toLowerCase();
   // Partition before grouping. An archived child of a live session must be
@@ -50,8 +55,9 @@ export function sessionQueue(rows: Conversation[], tasks: ChatTask[], query: str
     ((row.live?.status || row.status) === "archived" ? archived : current).push(row);
   }
   for (const entry of listEntries(current, tasks)) {
-    if (term && !searchable(entry).toLowerCase().includes(term)) continue;
-    groups[bucketOf(entry)].push(entry);
+    const outcome = outcomes?.get(entryId(entry));
+    if (term && !searchable(entry).toLowerCase().includes(term) && !(outcome && matchesOutcome(outcome, term))) continue;
+    groups[bucketOf(entry, outcome)].push(entry);
   }
   for (const entry of listEntries(archived, [])) {
     if (!term || searchable(entry).toLowerCase().includes(term)) groups.archived.push(entry);

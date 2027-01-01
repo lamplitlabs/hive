@@ -4,7 +4,6 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use hive_store::Store;
-use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -51,69 +50,35 @@ impl Receipt {
 
 pub(crate) fn receipt(s: &Store, task: &Task, jobs: &[Job]) -> Result<Receipt> {
     let (life, events) = lifecycle_with_events(s, task)?;
-    // Only the newest task PR counts. In particular a step, an older PR,
-    // and another task's contemporaneous merge cannot close this task.
-    let last = events.iter().rev().find(|e| {
-        matches!(
-            e.action.as_str(),
-            "land.pr" | "land.merged" | "land.pr-closed" | "land.pr-held"
-        ) && field(&e.detail, "task") == task.id
-    });
+    let link = crate::history::link(&events);
+    let last = crate::history::last(&events);
     let action = last.map_or("", |e| e.action.as_str());
     let detail = last.map_or("", |e| e.detail.as_str());
-    let number = field(detail, "number").parse::<i64>().unwrap_or_default();
+    let number = link.number;
     let mut out = Receipt {
         outcome: "pending",
         note: life.note,
         waits_on: life.waits_on,
-        url: field(detail, "url"),
-        sha: String::new(),
-        reviewer: life
-            .proof
-            .as_ref()
-            .map(|p| p.by.clone())
-            .unwrap_or_default(),
+        url: link.url,
+        sha: link.sha,
+        reviewer: link.reviewer,
         proof: life.proof,
     };
-    if number > 0 {
-        let id = number.to_string();
-        for e in events
-            .iter()
-            .rev()
-            .filter(|e| field(&e.detail, "number") == id)
-        {
-            if out.url.is_empty() && e.action == "land.pr" {
-                out.url = field(&e.detail, "url");
-            }
-            // A merge can be performed by the runner on the owner's behalf.
-            // Never label that actor as the reviewer.
-            if out.reviewer.is_empty()
-                && matches!(e.action.as_str(), "review.changes" | "review.owner")
-            {
-                out.reviewer = e.actor.clone();
-            }
-        }
-    }
     let has = |status: &str| jobs.iter().any(|j| j.status == status);
     out.outcome = match task.status.as_str() {
         "cancelled" => "cancelled",
         _ if life.waits_on == WaitsOn::Owner => "blocked",
-        _ if action == "land.merged" && number > 0 => {
-            out.sha = field(detail, "sha");
-            if out.sha.is_empty() {
-                // A later forge lookup can supply the merge SHA. A head SHA is not it.
-                out.sha = s.conn()?.query_row(
-                    "SELECT detail FROM events WHERE subject=? AND action='land.evidence' \
-                     AND json_valid(detail) AND json_extract(detail, '$.merged_seq')=? ORDER BY seq DESC LIMIT 1",
-                    rusqlite::params![task.project, last.unwrap().seq], |r| r.get::<_, String>(0),
-                ).optional()?.map(|d| field(&d, "sha")).unwrap_or_default();
-            }
+        _ if link.state == "merged" && number > 0 => {
             if field(detail, "landed") == "base unchanged" {
                 out.note = format!("#{number} closed without changing the base");
                 "already_present"
             } else {
                 "delivered"
             }
+        }
+        "done" if action == "land.pr" => {
+            out.note = format!("#{number} {}", link.state.replace('_', " "));
+            "in_review"
         }
         "done" => {
             out.note = "closed without a recorded task merge".into();

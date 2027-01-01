@@ -23,6 +23,7 @@ struct TaskOut<'a> {
 #[derive(Serialize)]
 struct ShowOut<'a> {
     receipt: crate::receipt::Receipt,
+    outcome: Option<crate::outcomes::Outcome>,
     jobs: &'a [Job],
     messages: &'a [Message],
     revisions: &'a [Revision],
@@ -1450,11 +1451,15 @@ pub fn run_task(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             let msgs = messages(store(c)?, "", &t.id, "", "")?;
             let js = jobs(store(c)?, &t.id)?;
             let receipt = crate::receipt::receipt(store(c)?, &t, &js)?;
+            let outcome = crate::outcomes::list(store(c)?, &t.project)?
+                .into_iter()
+                .find(|o| o.id == t.id);
             if c.json {
                 return hive_cli::write_json(
                     &mut c.out,
                     &ShowOut {
                         receipt,
+                        outcome,
                         jobs: &js,
                         messages: &msgs,
                         revisions: &revs,
@@ -1464,6 +1469,22 @@ pub fn run_task(c: &mut Context, fs: &FlagSet, args: &[String]) -> Result<()> {
             }
             print_task(c, &t)?;
             c.println(receipt.line())?;
+            if let Some(o) = outcome {
+                c.println(format!(
+                    "Outcome: {} · {}",
+                    o.state.replace('_', " "),
+                    o.note
+                ))?;
+                for (i, item) in o.checks.iter().enumerate() {
+                    let proof = o
+                        .evidence
+                        .get(i)
+                        .map(String::as_str)
+                        .filter(|e| !e.is_empty())
+                        .unwrap_or("not verified");
+                    c.println(format!("  {}. {item} · {proof}", i + 1))?;
+                }
+            }
             c.println("")?;
             c.println(t.brief.trim_end_matches('\n'))?;
             c.println("")?;

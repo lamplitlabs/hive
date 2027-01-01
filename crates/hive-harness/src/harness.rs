@@ -902,6 +902,8 @@ pub struct Agent {
     /// ticked for them when they say it is done.
     last_plan: Vec<PlanItem>,
     product: product::Review,
+    /// The session's own task, independent of permission to file fleet tasks.
+    pub(crate) outcome_task: Option<(hive_store::Store, String)>,
     pub(crate) pending_owner_request: Option<String>,
     /// The offset in the shared terminal's output the agent has read up
     /// to: `terminal read` returns what came after it.
@@ -1403,7 +1405,7 @@ pub fn finish_tool() -> Tool {
 
 fn finish_with_assessment() -> Tool {
     let mut tool = finish_tool();
-    tool.description = "Use complete (default) to finish completed work, ordinary answers, report-only requests or when the owner asks to finish. For an assessment, review or plan with actionable next steps the owner has not approved, use assessment instead. Give numbered recommendations in your next reply and stop in Ready to decide. Do not implement them, file tasks or ask a live question. Both dispositions require all sub-sessions to have finished first.".into();
+    tool.description = "Use complete (default) to finish completed work, ordinary answers, report-only requests or when the owner asks to finish. For an assessment, review or plan with actionable next steps the owner has not approved, use assessment instead. Give numbered recommendations in your next reply and stop in Ready to decide. Do not implement them, file tasks or ask a live question. Both dispositions require all sub-sessions to have finished first. Finishing closes the session; it does not mark the outcome verified. Report what you actually tested, where it landed, and any outstanding verification.".into();
     tool.parameters["properties"]["summary"]["description"] =
         json!("one line: what was done, or what the owner needs to decide");
     tool.parameters["properties"]["disposition"] = json!({
@@ -1810,6 +1812,7 @@ pub fn new_shared(
         browser_tool: false,
         last_plan: Vec::new(),
         product: product::Review::default(),
+        outcome_task: None,
         pending_owner_request: None,
         terminal_read: 0,
         terminal_typed: String::new(),
@@ -2383,11 +2386,15 @@ impl Agent {
     /// The tools the next model call offers.
     pub fn tools(&self) -> Vec<Tool> {
         let mut out = native_tools_with(self.cfg.read_only, self.offers_background());
-        if self.product.enabled()
-            && !self.cfg.read_only
+        if !self.cfg.read_only
             && let Some(plan) = out.iter_mut().find(|t| t.name == "plan")
         {
-            self.product.describe(plan);
+            if self.product.enabled() {
+                self.product.describe(plan);
+            }
+            if self.outcome_task.is_some() {
+                product::describe_checks(plan);
+            }
         }
         if self.offers_background() {
             out.push(process_tool());
@@ -17412,6 +17419,57 @@ mod tests {
             )
             .unwrap();
         (home, s)
+    }
+
+    #[test]
+    fn outcome_checks_are_optional_and_return_owner_corrections() {
+        let _serial = crate::test_helpers::serial();
+        let (home, s) = task_store();
+        let row = s
+            .chat_create(&hive_store::Conversation {
+                id: "chat-outcome".into(),
+                project: "demo".into(),
+                status: "idle".into(),
+                title: "Rename button".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        s.chat_add_message(&row.id, "user", "Rename Send", &Value::Null)
+            .unwrap();
+        let task = s.chat_get(&row.id).unwrap().unwrap().task_id;
+        let correction = "The button reads Submit";
+        hive_tasks::outcomes::change(&s, "demo", &task, 0, "edit", &[correction.into()]).unwrap();
+        let items = json!([{"text":"Update copy", "status":"doing"}]);
+        let p = Arc::new(FakeProvider::new(vec![
+            resp(calls(&[(
+                "draft",
+                "plan",
+                json!({"items":items, "checks":["The button reads Send now"]}),
+            )])),
+            resp(calls(&[("progress", "plan", json!({"items":items}))])),
+            resp(msg("SUMMARY: done")),
+        ]));
+        let mut h = local_agent(home.path(), p);
+        let plan = |h: &Agent| {
+            h.tools()
+                .into_iter()
+                .find(|t| t.name == "plan")
+                .unwrap()
+                .parameters
+        };
+        assert!(plan(&h)["properties"].get("checks").is_none());
+        h.outcome_task = Some((s.clone(), task.clone()));
+        assert_eq!(plan(&h)["properties"]["checks"]["items"]["type"], "string");
+        assert_eq!(plan(&h)["required"], json!(["items"]));
+        h.run().unwrap();
+        let replies = tool_replies(&h);
+        assert!(replies[0].1.contains(correction), "{replies:?}");
+        assert!(!replies[0].1.contains("Send now"));
+        assert!(!replies[1].1.contains(correction));
+        assert_eq!(
+            hive_tasks::outcomes::checks(&s, &task).unwrap(),
+            [correction]
+        );
     }
 
     #[test]

@@ -193,6 +193,8 @@ import {
   lastStepWords,
 } from "@/components/chat/activity";
 import { InboxHeading } from "@/components/chat/inbox-list";
+import { OutcomeHistory } from "@/components/chat/outcome-history";
+import { outcomeIndex, results, type Outcome } from "@/components/chat/outcomes";
 import { QUEUE_VIEWS, sessionQueue, type QueueView } from "@/components/chat/session-queue";
 import {
   BackgroundSessions,
@@ -950,7 +952,7 @@ export function ChatPageClient() {
           <Input
             type="search"
             aria-label="Find a session or task"
-            placeholder="Find sessions"
+            placeholder="Search work or PRs"
             className="h-10 pl-9"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -1088,7 +1090,9 @@ function SessionInbox({
 }) {
   const now = useNow(15000);
   const searching = !!search.trim();
-  const groups = useMemo(() => sessionQueue(rows, tasks, search), [rows, tasks, search]);
+  const outcomes = useApi<{ items: Outcome[] }>("outcomes", { refresh: 15000 });
+  const byId = useMemo(() => outcomeIndex(outcomes.data?.items ?? []), [outcomes.data]);
+  const groups = useMemo(() => sessionQueue(rows, tasks, search, byId), [rows, tasks, search, byId]);
   const overview = view === "overview";
   const more = view === "archived" ? archivedMore : (view === "done" || (overview && searching)) && olderLeft > 0;
   const sections = overview
@@ -1113,6 +1117,11 @@ function SessionInbox({
           </button>
         ))}
       </div>
+      {overview && (outcomes.data?.items.length || outcomes.error) ? (
+        <OutcomeHistory items={outcomes.data?.items ?? []} search={search} now={now}
+          error={outcomes.error} reload={outcomes.reload} onClear={onClear}
+          onOpen={onOpen} onOpenTask={onOpenTask} onOpenJob={onOpenJob} />
+      ) : null}
       <HardStops />
       {loading ? <SkeletonRows n={4} /> : empty ? (
         <div role="status" className="flex flex-col items-center gap-2 py-8 text-center text-sm text-muted-foreground">
@@ -1130,6 +1139,7 @@ function SessionInbox({
           <ul role="list" className="min-w-0 divide-y border-b">
             {groups[key].map((e) => (
               <InboxRow key={e.kind === "task" ? "t:" + e.task.id : "c:" + e.family.c.id}
+                outcome={byId.get(e.kind === "task" ? e.task.id : e.family.c.id)}
                 e={e} now={now} onOpen={onOpen} onOpenTask={onOpenTask} />
             ))}
           </ul>
@@ -1153,11 +1163,13 @@ function SessionInbox({
 // commit the review read.
 function InboxRow({
   e,
+  outcome,
   now,
   onOpen,
   onOpenTask,
 }: {
   e: ListEntry<Conversation>;
+  outcome?: Outcome;
   now: number;
   onOpen: (id: string) => void;
   onOpenTask: (id: string) => void;
@@ -1165,8 +1177,13 @@ function InboxRow({
   const task = e.kind === "task" ? e.task : null;
   const c = e.kind === "conversation" ? e.family.c : null;
   const subs = e.kind === "conversation" ? e.family.children : [];
-  const m = task ? taskMood(task) : moodOf(c!, undefined, subs);
-  const state = task ? taskState(task) : sessionState(c!, subs);
+  const current = task ? taskState(task) : sessionState(c!, subs);
+  // Preserve live questions and work. A session finishing, however, does
+  // not by itself establish whether the requested change actually worked.
+  const result = outcome && (current === "done" || current === "open") ? results[outcome.state] : null;
+  const m = result ?? (task ? taskMood(task) : moodOf(c!, undefined, subs));
+  const state = !result ? current : result.tone === "wait" ? "asks" : result.tone === "run" ? "working"
+    : result.tone === "ok" ? "done" : "open";
   const project = task ? task.project : c!.project;
   const title = (task ? task.title || task.id : c!.title) || "Untitled";
   const at = task ? task.last_at || task.created_at : c!.last_at || c!.created_at;

@@ -23,13 +23,22 @@ pub(super) struct Review {
     delivered: bool,
 }
 
+/// Unlike the optional product critique, outcome checks also cover exact changes.
+pub(super) fn describe_checks(plan: &mut Tool) {
+    plan.description.push_str(" Before implementing or delegating ANY approved change, even a one-step fix, include checks. Update them when the owner changes scope, including after reopening. Omit checks for progress updates, reports and ordinary answers. Owner corrections win.");
+    plan.parameters["properties"]["checks"] = json!({
+        "type":"array", "items":{"type":"string"},
+        "description":"The full set of observable results the owner asked for, one short testable statement each, not work steps. Include live behavior after deployment if requested."
+    });
+}
+
 impl Review {
     pub(super) fn enabled(&self) -> bool {
         !self.request.is_empty()
     }
 
     pub(super) fn describe(&self, plan: &mut Tool) {
-        plan.description.push_str(" For open-ended product work only: first explore existing solutions, then include journey before building or delegating; share it with helpers. Compare a minimal and a complete experience without silently narrowing the goal. Update proof after trying it yourself, before committing. Skip for routine fixes, investigations and exact changes.");
+        plan.description.push_str(" For open-ended product work only: first explore existing solutions, then include journey before building or delegating; share it with helpers. Compare a minimal and a complete experience without silently narrowing the goal. Update proof after trying it yourself, before committing. Skip journey and proof for routine fixes, investigations and exact changes.");
         let properties = &mut plan.parameters["properties"];
         properties["journey"] = json!({"type":"string", "description":"Who needs what, from a realistic starting point to an observable result. Include constraints and a likely failure or return visit. Triggers independent critique."});
         properties["proof"] = json!({"type":"string", "description":"Actual steps, expected vs observed outcome, evidence location and limitations. For UI, interact in a browser; screenshots alone are not proof. Say if blocked or mocked."});
@@ -74,12 +83,32 @@ impl Agent {
         arguments: &str,
         output: &mut String,
     ) {
-        if !self.product.enabled() || self.cfg.read_only {
+        if self.cfg.read_only {
             return;
         }
         let Ok(args) = serde_json::from_str::<Value>(arguments) else {
             return;
         };
+        if let (Some((store, task)), Some(checks)) = (&self.outcome_task, args.get("checks")) {
+            // Read back rather than echo: the owner may have corrected the plan.
+            let saved = (|| -> anyhow::Result<Vec<String>> {
+                let proposed: Vec<String> = serde_json::from_value(checks.clone())?;
+                hive_tasks::outcomes::plan(store, task, &proposed)?;
+                hive_tasks::outcomes::checks(store, task)
+            })();
+            match saved {
+                Ok(current) => output.push_str(&format!(
+                    "\nEffective outcome checks (owner corrections win): {}",
+                    json!(current)
+                )),
+                Err(e) => output.push_str(&format!(
+                    "\nCould not confirm outcome checks: {e:#}. Resolve before implementing."
+                )),
+            }
+        }
+        if !self.product.enabled() {
+            return;
+        }
         let field = |key: &str| {
             one_line(
                 args.get(key).and_then(Value::as_str).unwrap_or_default(),

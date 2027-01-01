@@ -10,6 +10,7 @@ import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rosterScenarios } from "./roster.mjs";
 import { messageTasks, taskDetailScenario, taskList, taskScenarios, taskWorkFocus } from "./tasks.mjs";
+import { sampleOutcomes, updateOutcome } from "./outcomes.mjs";
 import { createJobRepairMock } from "./job-repair.mjs";
 import { followSession, messageRefusal, seedSessionTasks, servedTask, sessionOf, sessionTaskRow, taskIdOf, withoutSessionTasks, writeRefusal, writeWord } from "./session-tasks.mjs";
 import { createJobArtifactsMock } from "./job-artifacts.mjs";
@@ -537,6 +538,7 @@ async function init() {
     now(),
     Object.fromEntries(state.tasks.map((t) => [t.id, t._detail])),
   ).tasks;
+  state.outcomes = sampleOutcomes(state.tasks, (await fixture("chat"))?.conversations ?? [], Date.now());
   heldoutGates();
 }
 
@@ -1668,6 +1670,9 @@ async function handle(req, res) {
   const q = url.searchParams;
   if (delay) await new Promise((r) => setTimeout(r, delay));
 
+  if (segs[0] === "outcomes" && segs.length === 1 && req.method === "GET") {
+    return send(res, 200, { items: state.outcomes });
+  }
   if (segs[0] === "artifact-library" || segs[0] === "artifact-reports") {
     let body;
     if (req.method !== "GET") {
@@ -2056,6 +2061,12 @@ async function handle(req, res) {
         String(e.message),
         "send a JSON object",
       );
+    }
+    if (segs[0] === "outcomes" && segs.length === 1) {
+      if (!updateOutcome(state.outcomes, body, now())) {
+        return fail(res, 409, "Could not update checks", "The task changed.", "Reload and try again.");
+      }
+      return send(res, 200, { ok: true });
     }
     // Work projects: POST work/projects makes one, work/projects/<id>
     // changes what is given of its name, folder and note.
