@@ -303,7 +303,9 @@ pub(crate) fn pinned_base(s: &hive_store::Store, root: &str, def: &str, job_id: 
             chrono::DateTime::parse_from_rfc3339(&s.now()),
             chrono::DateTime::parse_from_rfc3339(at),
         ) {
-            (Ok(now), Ok(at)) => now.signed_duration_since(at) <= chrono::Duration::hours(ttl),
+            (Ok(now), Ok(at)) => {
+                hive_evolve::within_baseline_ttl(now.signed_duration_since(at), ttl)
+            }
             _ => false,
         };
         if !young {
@@ -2868,6 +2870,13 @@ mod tests {
         let first = run(&root, &["git", "rev-parse", "main"]).trim().to_string();
         pin_base(&s, "job-a", &first);
         assert_eq!(pinned_base(&s, &root, "main", "job-a"), first);
+
+        // No maximum: a limit longer than a duration can hold never passes.
+        s.set_setting("human", "evolve.baseline_ttl_hours", "9000000000000000000")
+            .unwrap();
+        assert_eq!(pinned_base(&s, &root, "main", "job-a"), first);
+        s.set_setting("human", "evolve.baseline_ttl_hours", "24")
+            .unwrap();
 
         // Too old: pinned two days ago with the default 24 h limit.
         let old = serde_json::json!({"commit": first, "at": "2000-01-01T00:00:00Z"}).to_string();

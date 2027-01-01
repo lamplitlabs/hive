@@ -101,9 +101,12 @@ pub(crate) fn instruction_post_for(
         let n = s.setting_int("stale_days");
         if n <= 0 { 14 } else { n }
     };
-    let threshold = (chrono::Utc::now() - chrono::Duration::days(stale_days))
-        .format("%Y-%m-%d")
-        .to_string();
+    // No maximum: days that reach past year 1 leave no thread stale.
+    let threshold = chrono::Duration::try_days(stale_days)
+        .and_then(|d| chrono::Utc::now().checked_sub_signed(d))
+        .filter(|t| chrono::Datelike::year(t) >= 1)
+        .map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
     let conn = s.conn()?;
     let post_cols = hive_tally::POST_COLS
         .split(", ")
@@ -718,6 +721,20 @@ mod tests {
         assert_eq!(check("Signal: B-12 (see check: later)\n"), "");
         assert_eq!(check("Signal: check:\n"), "");
         assert_eq!(check(""), "");
+    }
+
+    /// `stale_days` has no maximum: one that reaches past the calendar means
+    /// no thread is ever stale.
+    #[test]
+    fn a_stale_days_past_the_calendar_still_reads_the_stop_post() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::test_store();
+        crate::test_helpers::test_project(&s, "demo");
+        for huge in ["100000000", "9000000000000000000"] {
+            s.set_setting("human", "stale_days", huge).unwrap();
+            let (post, _) = super::instruction_post_for(&s, "demo").unwrap();
+            assert!(post.is_none(), "{huge}");
+        }
     }
 
     #[test]

@@ -859,7 +859,8 @@ pub fn trigger(
     let Some(checked) = parse_time(&state.checked_at) else {
         return Some("first".into());
     };
-    if now - checked >= Duration::days(days) {
+    // The setting has no maximum: days past what a duration holds never pass.
+    if Duration::try_days(days).is_some_and(|wait| now - checked >= wait) {
         return Some("cadence".into());
     }
     if now - checked < Duration::hours(MIN_GAP_HOURS) {
@@ -1125,6 +1126,21 @@ mod tests {
             a,
             "Run many teams on one hosted brain with isolation, quotas and roles."
         ));
+    }
+
+    /// `goal.recheck_days` has no maximum: more days than a duration can hold
+    /// means the cadence never comes due, and the events still do.
+    #[test]
+    fn a_recheck_past_what_a_duration_holds_never_comes_due() {
+        let old = state("2026-09-17T11:00:00Z");
+        for huge in [200_000_000_000, i64::MAX] {
+            assert_eq!(trigger(Some(&old), &sig(), NOW, huge), None);
+            let adr = Signals {
+                adr_latest: "2026-09-30T00:00:00Z".into(),
+                ..sig()
+            };
+            assert_eq!(trigger(Some(&old), &adr, NOW, huge).as_deref(), Some("adr"));
+        }
     }
 
     #[test]

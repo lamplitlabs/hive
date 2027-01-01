@@ -71,7 +71,10 @@ pub(crate) fn lookup(
     let at = DateTime::parse_from_rfc3339(&memo.at)
         .ok()?
         .with_timezone(&Utc);
-    if now.signed_duration_since(at) > Duration::hours(max_age_hours.max(0)) {
+    // No maximum: hours past what a duration holds keep every memo.
+    if Duration::try_hours(max_age_hours.max(0))
+        .is_some_and(|max| now.signed_duration_since(at) > max)
+    {
         return None;
     }
     Some(memo)
@@ -127,6 +130,24 @@ mod tests {
         .expect("memo hit");
         assert_eq!(memo.by, "hook");
         assert_eq!(memo.agent, "aurora");
+    }
+
+    /// `landing.verify_memo_hours` has no maximum: more hours than a duration
+    /// can hold keep every memo.
+    #[test]
+    fn verify_memo_hours_past_what_a_duration_holds_keep_the_memo() {
+        let dir = tempfile::Builder::new()
+            .prefix("hive-verify-memo-")
+            .tempdir()
+            .unwrap();
+        let home = dir.path().to_str().unwrap();
+        write(home, "proj", "tree", "cargo test", "hook", "a", "/clone").unwrap();
+        for huge in [3_000_000_000_000, i64::MAX] {
+            assert!(
+                lookup(home, "proj", "tree", "cargo test", huge, Utc::now()).is_some(),
+                "{huge}"
+            );
+        }
     }
 
     #[test]
