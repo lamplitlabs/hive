@@ -12,7 +12,7 @@ import { Avatar, StatusBadge, When } from "@/components/hive/who";
 import { taskProgress, type Task } from "@/lib/api";
 import { agentName } from "@/lib/words";
 import { PriorityMark, ProgressRing, SessionMark } from "./task-card";
-import { SESSION_WORD, sessionOf, stepsLine } from "./tasks-state";
+import { badgeStatus, SESSION_WORD, sessionOf, stepsLine } from "./tasks-state";
 
 export const TASK_COLUMNS = (showProject: boolean): Column<Task>[] => [
   {
@@ -46,7 +46,7 @@ export const TASK_COLUMNS = (showProject: boolean): Column<Task>[] => [
         } as Column<Task>,
       ]
     : []),
-  { key: "status", label: "Status", nowrap: true, sort: (t) => t.status, render: (t) => <StatusBadge status={t.status} size="sm" /> },
+  { key: "status", label: "Status", nowrap: true, sort: badgeStatus, render: (t) => <StatusBadge status={badgeStatus(t)} size="sm" /> },
   { key: "priority", label: "Priority", nowrap: true, sort: (t) => t.priority, render: (t) => <PriorityMark p={t.priority} className="text-sm" /> },
   {
     key: "lead",

@@ -67,10 +67,13 @@ const read = (name) => JSON.parse(readFileSync(join(here, name), "utf8"));
 const { cases, defaults } = read("lifecycle-cases.json");
 const { phases, answers } = read("lifecycle-answers.json");
 
+// A case's `check` is its task_outcomes phase; the hub serves these as `checking`.
+const HIVES_CHECK = new Set(["pending", "verify", "repair", "landing"]);
+
 // A case as the mock reads a task detail, with the fixture's defaults for
 // what the case leaves out and the store's clock for the events' time.
 const detailOf = (c) => ({
-  task: task({ ...c.task, id: defaults.task_id, created_at: defaults.task_created_at }),
+  task: task({ ...c.task, checking: HIVES_CHECK.has(c.check), id: defaults.task_id, created_at: defaults.task_created_at }),
   jobs: c.jobs.map((j) => ({ created_at: defaults.job.created_at, finished_at: "", branch: "", ...j })),
   delivery: c.delivery ? { ...defaults.delivery, at: defaults.at, ...c.delivery } : null,
 });
@@ -92,7 +95,7 @@ test("the Sessions list waits on the owner exactly where the hub does", () => {
   for (const c of cases) {
     const d = detailOf(c);
     const waiting = d.jobs.some((j) => j.kind !== "lead" && jobWaitingForPr(j.status, j.branch));
-    const turn = ownerTurn(c.task.status, d.delivery && (waiting || !d.delivery.state.startsWith("held")) ? d.delivery.state : "");
+    const turn = ownerTurn(c.task.status, d.delivery && (waiting || !d.delivery.state.startsWith("held")) ? d.delivery.state : "", d.task.checking);
     // A closed task is the board's word, whoever's turn its pull request was.
     const open = c.phase !== "done" && c.phase !== "cancelled";
     assert.equal(turn && open, c.waits_on === "owner", c.name);

@@ -14,11 +14,36 @@ export const COLUMN_LABEL: Record<TaskColumn, string> = {
   done: "Done",
 };
 
+// The status a task is filed under: the store's own, except a merged task
+// Hive is checking (`checking`, the hub's word), which is in `review` there
+// and waits on nobody's answer. It counts as in progress.
+export function stageOf(t: { status: string; checking?: boolean }): string {
+  return t.checking ? "in_progress" : t.status;
+}
+
+// Whether the task waits for your answer.
+export function asksYou(t: { status: string; checking?: boolean }): boolean {
+  return stageOf(t) === "review";
+}
+
+// The status its badge names: "Being checked" while Hive checks it.
+export function badgeStatus(t: { status: string; checking?: boolean }): string {
+  return t.checking ? "checking" : t.status;
+}
+
+// The hub's count per status, filed the same way: the tasks being checked
+// leave `review` for `in_progress`, so a count says what its filter shows.
+export function stageCounts(p: { counts: Partial<Record<string, number>>; checking?: number } | null | undefined): Partial<Record<string, number>> | undefined {
+  if (!p?.counts || !p.checking) return p?.counts;
+  return { ...p.counts, review: Math.max(0, (p.counts.review ?? 0) - p.checking), in_progress: (p.counts.in_progress ?? 0) + p.checking };
+}
+
 // Which of the four board columns a task belongs in. `open` is a task the
 // lead has not planned yet, so it sits with Planned; `review` is the lead
-// stopped on a question for you; done and cancelled both rest in Done.
-export function columnOf(t: { status: string }): TaskColumn {
-  switch (t.status) {
+// stopped on a question for you; done and cancelled both rest in Done. A
+// merged task Hive is checking is Hive's work, so it sits with In progress.
+export function columnOf(t: { status: string; checking?: boolean }): TaskColumn {
+  switch (stageOf(t)) {
     case "in_progress":
       return "in_progress";
     case "review":
@@ -34,7 +59,7 @@ export function columnOf(t: { status: string }): TaskColumn {
 // The tasks of a list sorted into the four columns, keeping the list's
 // order inside each. Every column is present, even when empty, so the
 // board always shows four headings with a count.
-export function groupByColumn<T extends { status: string }>(tasks: T[]): Record<TaskColumn, T[]> {
+export function groupByColumn<T extends { status: string; checking?: boolean }>(tasks: T[]): Record<TaskColumn, T[]> {
   const out: Record<TaskColumn, T[]> = { planned: [], in_progress: [], review: [], done: [] };
   for (const t of tasks) out[columnOf(t)].push(t);
   return out;
@@ -72,10 +97,10 @@ export function stepsLine(done: number, total: number): string {
 
 // Which of the status filter's words applies: the page keeps today's
 // `status` search param (active = anything not closed; a status name; all).
-export function matchesStatus(t: { status: string }, filter: string): boolean {
+export function matchesStatus(t: { status: string; checking?: boolean }, filter: string): boolean {
   if (!filter || filter === "active") return t.status !== "done" && t.status !== "cancelled";
   if (filter === "all") return true;
-  return t.status === filter;
+  return stageOf(t) === filter;
 }
 
 // The one-line review at the end of the New task form: "A high-priority

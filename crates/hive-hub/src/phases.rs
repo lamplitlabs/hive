@@ -347,6 +347,15 @@ mod tests {
                     .unwrap();
                 }
             }
+            let check = text(c, "check");
+            if !check.is_empty() {
+                conn.execute(
+                    "INSERT INTO task_outcomes (task_id, awaiting, phase, at) VALUES (?, 1, ?, ?) \
+                     ON CONFLICT(task_id) DO UPDATE SET awaiting = 1, phase = excluded.phase",
+                    rusqlite::params![task.id, check, text(defaults, "at")],
+                )
+                .unwrap();
+            }
             drop(conn);
             if c["delivery"].is_object() {
                 let mut d = defaults["delivery"].clone();

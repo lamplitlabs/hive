@@ -156,7 +156,8 @@ never authorize the command.
 A task under **Asked you** waits for your word. Most often its lead
 stopped on a decision that is yours. It also happens when three tries at
 the task failed, and when its work finished without a pull request and the
-lead asks *is it what you wanted?*
+lead asks *is it what you wanted?* A merged task that Hive is still
+checking is not here: it reads **Being checked** under **In progress**.
 
 Open the task. The lead's message says why and carries answers to press,
 such as **Use your judgement**, **Good enough, close it** and **Change

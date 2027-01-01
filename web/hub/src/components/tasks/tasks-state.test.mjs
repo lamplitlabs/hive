@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closedWord, columnOf, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, newestFirst, priorityIcon, reviewLine, ringDash, SESSION_WORD, sessionLine, sessionOf, shownLine, stepsLine, taskHref, wantsNewTask, workedOn } from "./tasks-state.ts";
+import { asksYou, badgeStatus, closedWord, columnOf, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, newestFirst, priorityIcon, reviewLine, ringDash, SESSION_WORD, sessionLine, sessionOf, shownLine, stageCounts, stageOf, stepsLine, taskHref, wantsNewTask, workedOn } from "./tasks-state.ts";
 import { hrefs } from "../../lib/nav.ts";
 
 test("every task status lands in one of the four board columns", () => {
@@ -27,6 +27,30 @@ test("the board keeps the list's order inside each column and shows every column
   assert.deepEqual(g.in_progress, []);
   assert.deepEqual(g.review.map((t) => t.id), [3]);
   assert.deepEqual(g.done.map((t) => t.id), [1, 5]);
+});
+
+// A merged task stands in `review` while Hive checks it: nobody's answer.
+test("a merged task Hive is checking is not filed, counted or shown as asking you", () => {
+  const checked = { id: 1, status: "review", checking: true };
+  const asked = { id: 2, status: "review", checking: false };
+  const older = { id: 3, status: "review" }; // a hub that does not say
+  const g = groupByColumn([checked, asked, older]);
+  assert.deepEqual(g.review.map((t) => t.id), [2, 3]);
+  assert.deepEqual(g.in_progress.map((t) => t.id), [1]);
+  assert.deepEqual([checked, asked, older].map(asksYou), [false, true, true]);
+  assert.deepEqual([checked, asked, older].map(stageOf), ["in_progress", "review", "review"]);
+  assert.deepEqual([checked, asked].map(badgeStatus), ["checking", "review"]);
+  assert.equal(matchesStatus(checked, "review"), false);
+  assert.equal(matchesStatus(checked, "in_progress"), true);
+  assert.equal(matchesStatus(checked, "active"), true);
+
+  const counts = { open: 1, planned: 0, in_progress: 2, review: 3, done: 4, cancelled: 0 };
+  const filed = stageCounts({ counts, checking: 1 });
+  assert.equal(countOf(filed, "review"), 2);
+  assert.equal(countOf(filed, "in_progress"), 3);
+  assert.equal(countOf(filed, "active"), countOf(counts, "active"));
+  assert.equal(stageCounts({ counts }), counts);
+  assert.equal(stageCounts(undefined), undefined);
 });
 
 test("priority marks: up from 30, flat from 10, down below", () => {

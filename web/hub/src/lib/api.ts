@@ -2800,7 +2800,8 @@ export interface ChatTask {
   messages: number;
   last_message_at: string;
   last_author: string;
-  needs_you: boolean; // the lead waits for your reply (status review)
+  needs_you: boolean; // the lead waits for your reply (status review, and not `checking`)
+  checking?: boolean; // in review only while Hive checks the merged change; absent from older hubs
   // The one rule for "waits on you" (hive_tasks::owner_turn): the lead's
   // question, or a pull request only the owner moves. Absent from older hubs.
   owner_turn?: boolean;
@@ -3591,6 +3592,10 @@ export interface Task {
   jobs_done?: number;
   jobs_failed?: number;
   working?: TaskWorker[];
+  // In `review` only because its change merged and Hive is checking it
+  // (hive_tasks::outcomes::checking): Hive's turn, not yours. Absent from
+  // older hubs.
+  checking?: boolean;
   // The oldest open wait the daemon named (job.owner-wait): an owner job
   // queued past ten minutes and the holds it waited behind.
   waiting?: TaskWait;
@@ -3886,6 +3891,7 @@ export interface TaskActivityMeta {
 export interface TasksPayload {
   tasks: Task[];
   counts: Record<TaskStatus, number>;
+  checking?: number; // how many of counts.review Hive is checking after their merge
   total: number; // rows matching project, status and q, whatever the page
   has_more: boolean;
   next_before: string | null; // send back as `before` for the next page

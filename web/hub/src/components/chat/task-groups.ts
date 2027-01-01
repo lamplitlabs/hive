@@ -7,6 +7,7 @@
 import type { ChatTask, ChatTaskSession } from "@/lib/api";
 import type { PipMood } from "@/components/hive/mascots";
 import type { SessionLike } from "./session-state";
+import { statusWord } from "@/lib/words";
 import { prAsks, subSession } from "./session-state";
 
 export type Tone = "run" | "wait" | "ok" | "neutral" | "bad";
@@ -53,10 +54,11 @@ export const PR_NEEDS_OWNER = new Set(["needs_owner", "review_failed", "held_for
 
 // The one rule for "waits on you", the hub's (hive_tasks::owner_turn, which
 // the lifecycle view and GET /chat's owner_turn read): the lead asked the
-// owner (status review), or the task's pull request is in a state only the
-// owner moves. web/hub/mock/lifecycle.test.mjs holds it to the shared cases.
-export function ownerTurn(status: string, pr: string | null | undefined): boolean {
-  return status === "review" || (!!pr && PR_NEEDS_OWNER.has(pr));
+// owner (status review, unless Hive is `checking` the merged change), or
+// the task's pull request is in a state only the owner moves.
+// web/hub/mock/lifecycle.test.mjs holds it to the shared cases.
+export function ownerTurn(status: string, pr: string | null | undefined, checking = false): boolean {
+  return (status === "review" && !checking) || (!!pr && PR_NEEDS_OWNER.has(pr));
 }
 export const PR_IN_REVIEW = new Set(["pr_open", "in_review", "merge_asked", "merge_waiting", "changes_requested"]);
 
@@ -141,6 +143,7 @@ export interface TaskState {
   status: string;
   lead: string;
   needs_you: boolean;
+  checking?: boolean; // in review only while Hive checks the merged change
   working: boolean;
   waiting_for_pr?: boolean;
   pr?: string | null;
@@ -162,6 +165,7 @@ export function taskMoodOf(t: TaskState): Mood {
   if (t.needs_you) return { word: "Asked you", tone: "wait", pip: "waiting", dot: "bg-warn" };
   const pr = prMood(t.pr);
   if (pr && PR_NEEDS_OWNER.has(t.pr!)) return pr;
+  if (t.checking) return { word: statusWord("checking"), tone: "run", pip: "busy", dot: "bg-primary" };
   if (taskClosed(t.status)) {
     if (pr) return pr;
     if (t.status === "done") return { word: "Done", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
@@ -183,6 +187,7 @@ export function taskStateOf(t: ChatTask): TaskState {
     status: t.status,
     lead: t.lead,
     needs_you: t.needs_you,
+    checking: t.checking,
     working: t.sessions.some((s) => s.status === "running" || s.job_status === "leased"),
     waiting_for_pr: t.sessions.some((s) => jobWaitingForPr(s.job_status, s.branch)),
     pr: taskPrState(t),
@@ -198,7 +203,7 @@ export function taskPrState(t: Pick<ChatTask, "pr" | "hold">): string | undefine
 // Whether the task waits on the owner: the hub's word when it sends one,
 // else the same rule read here.
 export function taskOwnerTurn(t: ChatTask): boolean {
-  return t.owner_turn ?? ownerTurn(t.status, taskPrState(t));
+  return t.owner_turn ?? ownerTurn(t.status, taskPrState(t), t.checking);
 }
 
 export function taskMood(t: ChatTask): Mood {
@@ -217,7 +222,7 @@ export function taskFinished(t: ChatTask): boolean {
 // finished one waits for no pull request).
 export function taskGroupOf(t: TaskState): ListGroup {
   if (t.pr && PR_NEEDS_OWNER.has(t.pr)) return "needs_review";
-  if (t.needs_you || (!taskClosed(t.status) && t.working)) return "working";
+  if (t.needs_you || t.checking || (!taskClosed(t.status) && t.working)) return "working";
   const pr = prGroupOf(t.pr);
   if (pr) return pr;
   if (taskClosed(t.status)) return "finished";

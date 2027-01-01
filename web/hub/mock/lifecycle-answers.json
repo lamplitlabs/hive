@@ -1,6 +1,79 @@
 {
   "about": "What GET /api/v1/tasks/{id}/lifecycle serializes, in full, for each case of lifecycle-cases.json (by its name; the route's `phases` once, under `phases`). Written by the hub (crates/hive-hub/src/phases.rs, HIVE_LIFECYCLE_ANSWERS=write cargo test -p hive-hub the_shared_cases); the mock's test (lifecycle.test.mjs) holds web/hub/mock/lifecycle.mjs to it.",
   "answers": {
+    "a blocked check with a new pull request": {
+      "note": "the lead asked the owner",
+      "phase": "review",
+      "rework": false,
+      "steps": [
+        {
+          "at": "2026-09-06T10:00:00Z",
+          "gate": "a lead takes the task up: the owner's task passes no other gate, and suggested work came with a different agent's verdict",
+          "left": [
+            {
+              "at": "2026-09-06T10:00:00Z",
+              "id": "TASK-001",
+              "kind": "task"
+            }
+          ],
+          "phase": "intake",
+          "state": "passed"
+        },
+        {
+          "gate": "a job exists for the task, Tier 0 or Tier 1",
+          "left": [],
+          "phase": "shape",
+          "state": "passed"
+        },
+        {
+          "at": "2026-09-06T11:00:00Z",
+          "gate": "every step's run has ended",
+          "left": [
+            {
+              "at": "2026-09-06T11:00:00Z",
+              "id": "J1",
+              "kind": "job",
+              "note": "done"
+            }
+          ],
+          "phase": "build",
+          "state": "passed"
+        },
+        {
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
+          "left": [],
+          "phase": "verify",
+          "state": "skipped"
+        },
+        {
+          "at": "2026-09-06T12:00:00Z",
+          "gate": "the task's pull request is open and the reviewer (or the owner) says merge, with GitHub's own gate passed",
+          "left": [
+            {
+              "at": "2026-09-06T12:00:00Z",
+              "id": "12",
+              "kind": "pr",
+              "url": "https://github.com/o/r/pull/12"
+            },
+            {
+              "at": "2026-09-06T12:00:00Z",
+              "id": "in_review",
+              "kind": "verdict"
+            }
+          ],
+          "phase": "review",
+          "state": "current"
+        },
+        {
+          "gate": "the pull request is merged on the upstream",
+          "left": [],
+          "phase": "deliver",
+          "state": "ahead"
+        }
+      ],
+      "task": "TASK-001",
+      "waits_on": "owner"
+    },
     "a blocked step": {
       "note": "J1 is blocked",
       "phase": "build",
@@ -434,6 +507,87 @@
     },
     "a merged pull request": {
       "note": "pull request #12 merged",
+      "phase": "done",
+      "rework": false,
+      "steps": [
+        {
+          "at": "2026-09-06T10:00:00Z",
+          "gate": "a lead takes the task up: the owner's task passes no other gate, and suggested work came with a different agent's verdict",
+          "left": [
+            {
+              "at": "2026-09-06T10:00:00Z",
+              "id": "TASK-001",
+              "kind": "task"
+            }
+          ],
+          "phase": "intake",
+          "state": "passed"
+        },
+        {
+          "gate": "a job exists for the task, Tier 0 or Tier 1",
+          "left": [],
+          "phase": "shape",
+          "state": "passed"
+        },
+        {
+          "at": "2026-09-06T11:00:00Z",
+          "gate": "every step's run has ended",
+          "left": [
+            {
+              "at": "2026-09-06T11:00:00Z",
+              "id": "J1",
+              "kind": "job",
+              "note": "done"
+            }
+          ],
+          "phase": "build",
+          "state": "passed"
+        },
+        {
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
+          "left": [],
+          "phase": "verify",
+          "state": "skipped"
+        },
+        {
+          "at": "2026-09-06T12:00:00Z",
+          "gate": "the task's pull request is open and the reviewer (or the owner) says merge, with GitHub's own gate passed",
+          "left": [
+            {
+              "at": "2026-09-06T12:00:00Z",
+              "id": "12",
+              "kind": "pr",
+              "url": "https://github.com/o/r/pull/12"
+            },
+            {
+              "at": "2026-09-06T12:00:00Z",
+              "id": "merged",
+              "kind": "verdict"
+            }
+          ],
+          "phase": "review",
+          "state": "passed"
+        },
+        {
+          "at": "2026-09-06T12:00:00Z",
+          "gate": "the pull request is merged on the upstream",
+          "left": [
+            {
+              "at": "2026-09-06T12:00:00Z",
+              "id": "12",
+              "kind": "merge",
+              "url": "https://github.com/o/r/pull/12"
+            }
+          ],
+          "phase": "deliver",
+          "state": "passed"
+        }
+      ],
+      "task": "TASK-001",
+      "waits_on": "nobody"
+    },
+    "a merged task Hive is checking": {
+      "note": "pull request #12 merged; Hive is checking the merged change",
       "phase": "done",
       "rework": false,
       "steps": [
@@ -1654,6 +1808,79 @@
       ],
       "task": "TASK-001",
       "waits_on": "owner"
+    },
+    "the repair of a merged task in review": {
+      "note": "pull request #12 is under review",
+      "phase": "review",
+      "rework": false,
+      "steps": [
+        {
+          "at": "2026-09-06T10:00:00Z",
+          "gate": "a lead takes the task up: the owner's task passes no other gate, and suggested work came with a different agent's verdict",
+          "left": [
+            {
+              "at": "2026-09-06T10:00:00Z",
+              "id": "TASK-001",
+              "kind": "task"
+            }
+          ],
+          "phase": "intake",
+          "state": "passed"
+        },
+        {
+          "gate": "a job exists for the task, Tier 0 or Tier 1",
+          "left": [],
+          "phase": "shape",
+          "state": "passed"
+        },
+        {
+          "at": "2026-09-06T11:00:00Z",
+          "gate": "every step's run has ended",
+          "left": [
+            {
+              "at": "2026-09-06T11:00:00Z",
+              "id": "J1",
+              "kind": "job",
+              "note": "done"
+            }
+          ],
+          "phase": "build",
+          "state": "passed"
+        },
+        {
+          "gate": "each step's own commits passed the project's check, and none of the task's jobs is queued, waiting, running or blocked",
+          "left": [],
+          "phase": "verify",
+          "state": "skipped"
+        },
+        {
+          "at": "2026-09-06T12:00:00Z",
+          "gate": "the task's pull request is open and the reviewer (or the owner) says merge, with GitHub's own gate passed",
+          "left": [
+            {
+              "at": "2026-09-06T12:00:00Z",
+              "id": "12",
+              "kind": "pr",
+              "url": "https://github.com/o/r/pull/12"
+            },
+            {
+              "at": "2026-09-06T12:00:00Z",
+              "id": "in_review",
+              "kind": "verdict"
+            }
+          ],
+          "phase": "review",
+          "state": "current"
+        },
+        {
+          "gate": "the pull request is merged on the upstream",
+          "left": [],
+          "phase": "deliver",
+          "state": "ahead"
+        }
+      ],
+      "task": "TASK-001",
+      "waits_on": "reviewer"
     },
     "the reviewer asked for changes": {
       "note": "pull request #12: the reviewer asked for changes",
