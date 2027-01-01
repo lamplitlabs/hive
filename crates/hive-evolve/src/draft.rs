@@ -134,7 +134,8 @@ pub fn plan_draft_job(
             let now_at = DateTime::parse_from_rfc3339(now);
             if let (Ok(last_at), Ok(now_at)) = (last_at, now_at) {
                 let elapsed = now_at.with_timezone(&Utc) - last_at.with_timezone(&Utc);
-                if elapsed < chrono::Duration::hours(hours) {
+                // No maximum: hours past what a duration holds never pass.
+                if chrono::Duration::try_hours(hours).is_none_or(|wait| elapsed < wait) {
                     let mins = elapsed.num_minutes();
                     let ago = if mins >= 60 {
                         format!("{}h{}m0s", mins / 60, mins % 60)
@@ -393,6 +394,15 @@ mod tests {
         assert!(
             !created && reason.contains("next after 24h"),
             "inside the window: created {created} reason {reason:?}"
+        );
+        // No maximum: a wait longer than a duration can hold never ends.
+        s.set_setting("human", "evolve.draft_hours", "9000000000000000000")
+            .unwrap();
+        let (_, created, reason) =
+            plan_draft_job(&s, "shop", "daemon", "2026-09-09T10:00:00Z", false).unwrap();
+        assert!(
+            !created && reason.contains("next after 9000000000000000000h"),
+            "a wait without end: created {created} reason {reason:?}"
         );
         s.set_setting("human", "evolve.draft_hours", "0").unwrap();
         let (_, created, reason) =

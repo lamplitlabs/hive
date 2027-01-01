@@ -632,7 +632,7 @@ pub(crate) fn loop_status(s: &hive_store::Store, project: &str) -> Result<LoopSt
 			SELECT 1 FROM posts v WHERE v.kind = 'vote' AND v.on_post = p.id
 			AND v.vote IN ('up','down') AND v.agent <> p.agent
 			AND (v.session = '' OR p.session = '' OR v.session <> p.session)
-		) THEN 1 ELSE 0 END
+		) THEN 1 ELSE 0 END, a.fixtures_json
 		FROM evolution_archive a LEFT JOIN posts p ON p.id = a.suggestion_post
 		WHERE a.project = ? AND NOT {BASELINE_ROW_SQL}"
     ))?;
@@ -643,6 +643,9 @@ pub(crate) fn loop_status(s: &hive_store::Store, project: &str) -> Result<LoopSt
             baseline_score: r.get(1)?,
             variant_score: r.get(2)?,
             tolerance: r.get(3)?,
+            // The card's own check decides a tie. A row that holds no scores
+            // (`[]`, the column's default) is judged by its totals alone.
+            fixtures: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
             ..Default::default()
         };
         let voted = r.get::<_, i64>(4)? != 0;
@@ -1180,6 +1183,47 @@ mod tests {
         s.set_setting("human", "evolve.limits", "hours=0.5")
             .unwrap();
         assert!(status(&s, "demo").unwrap().cap_reached);
+    }
+
+    /// A tie on the composite lands when its card's own check rose, and the
+    /// archive calls it improved: the status counts it the same way.
+    #[test]
+    fn status_counts_a_risen_card_check_as_improved_like_the_archive() {
+        let _serial = crate::test_helpers::serial();
+        let _status_guard = STATUS_TEST_LOCK.lock().unwrap();
+        let s = test_store();
+        disable_project_hook();
+        test_project(&s, "demo");
+        let scores = |total: f64, card_check: Option<f64>| {
+            Some(Scores {
+                total,
+                card_check,
+                ..Default::default()
+            })
+        };
+        for (before, after) in [(Some(0.0), Some(1.0)), (Some(1.0), Some(1.0)), (None, None)] {
+            crate::api::archive_row(
+                &s,
+                ArchiveRow {
+                    project: "demo".into(),
+                    baseline: scores(0.5, before),
+                    variant: scores(0.51, after),
+                    kept: true,
+                    tolerance: 0.02,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let st = status(&s, "demo").unwrap();
+        assert_eq!((st.improved, st.neutral), (1, 2));
+        assert_eq!((st.signal.improved, st.signal.neutral), (1, 2));
+        let archive = crate::lineage::summary(&crate::archive::list_archive(&s, "demo").unwrap());
+        assert_eq!(
+            (st.improved as usize, st.neutral as usize),
+            (archive.improved as usize, archive.neutral as usize),
+            "the status and the archive name the same outcomes"
+        );
     }
 
     #[test]

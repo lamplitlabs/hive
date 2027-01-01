@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -193,6 +193,12 @@ pub fn baseline_ttl_hours(s: &hive_store::Store) -> i64 {
         .unwrap_or(24)
 }
 
+/// Whether a baseline of this `age` is within `ttl` hours. The setting has no
+/// maximum, so hours past what a duration holds never run out.
+pub fn within_baseline_ttl(age: chrono::Duration, ttl: i64) -> bool {
+    chrono::Duration::try_hours(ttl).is_none_or(|ttl| age <= ttl)
+}
+
 pub fn cached_baseline(
     s: &hive_store::Store,
     project: &str,
@@ -223,10 +229,7 @@ pub fn cached_baseline(
         let measured = DateTime::parse_from_rfc3339(&at);
         match (now, measured) {
             (Ok(now), Ok(measured))
-                if now
-                    .with_timezone(&Utc)
-                    .signed_duration_since(measured.with_timezone(&Utc))
-                    <= chrono::Duration::hours(ttl) => {}
+                if within_baseline_ttl(now.signed_duration_since(measured), ttl) => {}
             _ => return Ok(None),
         }
     }
@@ -342,6 +345,7 @@ pub fn baseline_cache_summary(
 mod tests {
     use super::*;
     use crate::test_helpers::*;
+    use chrono::Utc;
 
     #[test]
     fn baseline_fixture_hash_changes_with_inputs() {
@@ -441,5 +445,16 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        // No maximum: more hours than a duration can hold never expire it.
+        for huge in ["3000000000000", "9000000000000000000"] {
+            s.set_setting("human", "evolve.baseline_ttl_hours", huge)
+                .unwrap();
+            assert!(
+                cached_baseline(&s, "demo", "abcdef", &hash)
+                    .unwrap()
+                    .is_some(),
+                "{huge}"
+            );
+        }
     }
 }
