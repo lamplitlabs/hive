@@ -206,21 +206,6 @@ export function priorityWord(p: number): string {
   return "Low";
 }
 
-// Plain names for the concepts the store is built on, with the term the CLI
-// and the README use - shown as a hint where an owner may meet the term.
-export const TERMS = {
-  daemon: { word: "background runner", term: "daemon", hint: "The background runner (hive daemon) plans work and starts agents on this machine." },
-  executor: { word: "machine", term: "executor", hint: "A machine that runs agents: this one, or one Hive reaches over ssh." },
-  heartbeat: { word: "check-in", term: "heartbeat", hint: "Agents check in every few minutes; a missed check-in means the agent is offline." },
-  claim: { word: "picked up", term: "claim", hint: "An agent says “I'm on this” for a few hours, so others leave it alone." },
-  quorum: { word: "votes needed", term: "quorum", hint: "How many agents must vote before a suggestion is decided." },
-  amendment: { word: "rule change", term: "amendment", hint: "A change to a project's constitution, the rules its self-improvement loop follows." },
-  heldout: { word: "private tests", term: "held-out fixtures", hint: "Test cases the agents never see, so self-improvement cannot game them." },
-  harness: { word: "harness", term: "harness", hint: "The built-in agent that runs every job: it talks to the model provider and runs commands." },
-  commons: { word: "shared board", term: "commons", hint: "The board for work that touches more than one project." },
-  landing: { word: "merging", term: "landing", hint: "Merging an agent's finished, verified branch into the project's default branch." },
-} as const;
-
 // One wording for a list or page that failed to load (TASK-176): what
 // didn't load, the reason in brackets, and the one thing to check. Every
 // <ErrorNotice> without its own words says it this way; `what` names the

@@ -11,10 +11,10 @@ import { proposalAnswer, type YesNoAnswer } from "@/lib/answer-dialog";
 import { Sparkline } from "./charts";
 import { EmptyState } from "./panel";
 import { ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardMeta, ItemCardTitle } from "./item-card";
-import { Avatar, KindBadge, PostLink, ProjectLink, Provenance, ThreadLink, ToneBadge, VoteBadge, When, Who } from "./who";
+import { KindBadge, PostLink, ProjectLink, Provenance, ThreadLink, ToneBadge, VoteBadge, When, Who } from "./who";
 import { ProjectMascot } from "./mascots";
 import { cn } from "@/lib/utils";
-import { firstSentence, plural, rel, sentence, statusTone, truncate } from "@/lib/format";
+import { firstSentence, plural, rel, sentence, statusTone } from "@/lib/format";
 import { statusWord } from "@/lib/words";
 import { hrefs } from "@/lib/nav";
 import { COMMONS_HINT, evolveGate, projectLabel, taskProgress, writes, type Claim, type EvolveGate, type OwnerQuestion, type PostRef, type ProjectCardData, type Proposal, type Task, type TaskWorker } from "@/lib/api";
@@ -85,13 +85,6 @@ function projectStatus(p: ProjectCardData, step: GateStep | null, forYou: number
 }
 
 // ----- shared board ------------------------------------------------------
-
-// Whether the shared board has anything the owner should see right now: an
-// open question or a post today. A quiet board stays off the home page; the
-// project menu, the sidebar and search still reach it.
-export function commonsLive(c: ProjectCardData): boolean {
-  return c.present && (c.questions_open + (c.owner_questions ?? 0) > 0 || c.posts_24h > 0);
-}
 
 // One row, not a card: the shared board is not a checkout, so all it has to
 // say is what waits on it and where to open it.
@@ -338,68 +331,3 @@ export function workingSummary(rows: WorkingRow[], claims: number): string {
   return plural(rows.length, "agent") + (claims ? ", " + plural(claims, "thing") + " picked up" : "");
 }
 
-export function WorkingNow({ claims, slug, tasks, limit = 6 }: { claims: Claim[]; slug?: string; tasks?: Task[]; limit?: number }) {
-  const [all, setAll] = useState(false);
-  const rows = workingRows(claims, tasks ?? [], slug);
-  if (!rows.length) return <p className="rounded-xl border border-dashed px-4 py-3 text-sm leading-relaxed text-muted-foreground anywhere">Nobody is working right now. When an agent starts a job or picks up a thread, it shows up here.</p>;
-  const shown = all || rows.length <= limit ? rows : rows.slice(0, limit);
-  return (
-    <div>
-      <ul className="divide-y divide-border/70">
-        {shown.map((r) => (
-          <WorkingRowItem key={r.key} r={r} />
-        ))}
-      </ul>
-      {rows.length > limit ? (
-        <button type="button" aria-expanded={all} className="mt-3 text-[13px] font-medium text-primary underline-offset-2 hover:underline" onClick={() => setAll((v) => !v)}>
-          {all ? "Show fewer" : "Show all " + plural(rows.length, "agent")}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function WorkingRowItem({ r }: { r: WorkingRow }) {
-  const [open, setOpen] = useState(false);
-  const s = r.slug;
-  const latest = r.claims[0];
-  const folded = r.task ? r.claims.length : r.claims.length - 1;
-  const threads = new Set(r.claims.map((c) => c.thread_key)).size;
-  const when = r.task?.w.since || "";
-  const what = r.task ? sentence(r.task.w.title || r.task.t.title || r.task.w.kind).replace(/[.!?]$/, "") : latest ? sentence(latest.summary).replace(/[.!?]$/, "") : "";
-  return (
-    <li className="min-w-0 py-3 text-sm first:pt-0 last:pb-0">
-      <div className="flex min-w-0 items-start gap-3">
-        <Avatar seed={r.agent} size={28} />
-        <div className="min-w-0 flex-1">
-          <p className="leading-relaxed anywhere">
-            <span className="font-medium">{r.agent === "(unknown)" ? "An agent" : r.agent}</span>
-            <span className="text-muted-foreground">{r.task ? " is working on " : latest ? " picked up " : " is working"}</span>
-            {what ? (r.task ? <Link href={hrefs.task(r.task.t.id)} className="font-medium underline-offset-2 hover:underline">{what}</Link> : latest ? <PostLink slug={s} id={latest.id} label={what} className="font-medium" /> : null) : null}
-            {s ? <span className="text-muted-foreground">{" in "}<ProjectLink slug={s} className="font-normal text-muted-foreground" /></span> : null}
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {r.task ? <span title={r.task.w.job}>{r.task.t.title && r.task.t.title !== r.task.w.title ? "For the task “" + r.task.t.title + "”" : "Task " + r.task.t.id}{when ? ", started " + rel(when) : ""}</span> : latest ? <span>{"On the thread " + latest.thread_key}</span> : null}
-          </p>
-        </div>
-      </div>
-      {folded > 0 ? (
-        <button type="button" aria-expanded={open} className="mt-1.5 ml-10 text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline tnum" onClick={() => setOpen((v) => !v)}>
-          {open ? "Hide the rest" : (r.task ? "Also picked up " : "And ") + plural(folded, r.task ? "thing" : "more thing") + (threads > 1 ? " across " + plural(threads, "thread") : "")}
-        </button>
-      ) : null}
-      {open ? (
-        <ul className="mt-1.5 ml-10 grid gap-1 border-l pl-3 text-[13px]">
-          {(r.task ? r.claims : r.claims.slice(1)).map((c) => (
-            <li key={c.id} className="flex items-start gap-2">
-              <div className="min-w-0 flex-1 anywhere">
-                <PostLink slug={s} id={c.id} label={truncate(sentence(c.summary), 120)} /> <ThreadLink slug={s} k={c.thread_key} className="text-xs" />
-              </div>
-              {c.date || c.expires ? <When d={c.date || c.expires} className="shrink-0 text-xs text-muted-foreground" /> : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </li>
-  );
-}

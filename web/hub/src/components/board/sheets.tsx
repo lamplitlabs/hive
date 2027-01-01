@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { MessageCircleQuestionIcon, MessagesSquareIcon } from "lucide-react";
-import { type Column } from "@/components/hive/data-table";
 import { CardGrid, ItemCard, ItemCardBody, ItemCardHeader, ItemCardMeta, ItemCardTitle } from "@/components/hive/item-card";
 import { KindTile } from "@/components/hive/kind-tile";
 import { Markdown } from "@/components/hive/markdown";
@@ -14,7 +13,7 @@ import { hrefs } from "@/lib/nav";
 import { enc, projectPath, type PostDetail, type PostRef, type ThreadMeta, type ThreadRow } from "@/lib/api";
 import { POST_FEED, useApi, useFeed, type Loaded, type LoadedFeed } from "@/lib/use-api";
 import { num, plural, sentence } from "@/lib/format";
-import { postKindWord, statusWord, threadName } from "@/lib/words";
+import { statusWord, threadName } from "@/lib/words";
 
 // Names as a person lists them: "ada", "ada and bo", "ada, bo and 3 others".
 function nameList(items?: string[], cap = 3): string {
@@ -59,12 +58,6 @@ export function ThreadParticipants({ t }: { t: ThreadRow }) {
   return text ? <span className="text-[13px] text-muted-foreground anywhere">{"With " + text}</span> : null;
 }
 
-export function ThreadLastBy({ t }: { t: ThreadRow }) {
-  if (!t.last_by && !t.last_kind) return null;
-  const by = t.last_by ? personName(t.last_by) : "an agent";
-  return <span className="text-[13px] text-muted-foreground anywhere">{(t.last_kind ? postKindWord(t.last_kind) + " by " : "Last post by ") + by}</span>;
-}
-
 // What a thread is waiting on, in words. These are agents asking agents, so
 // they stay in the quiet warning tone - the marigold "you" is not theirs.
 export function ThreadSignals({ t }: { t: ThreadRow }) {
@@ -77,36 +70,6 @@ export function ThreadSignals({ t }: { t: ThreadRow }) {
     </>
   );
 }
-
-export const THREAD_COLUMNS = (slug: string): Column<ThreadRow>[] => [
-  {
-    key: "thread",
-    label: "Thread",
-    className: "min-w-40 break-words",
-    sort: (t) => t.key,
-    render: (t) => (
-      <Link href={hrefs.thread(slug, t.key)} title={"Thread " + t.key} className="font-medium underline-offset-2 hover:underline">
-        {threadTitle(t)}
-      </Link>
-    ),
-  },
-  { key: "status", label: "Status", sort: (t) => t.status + (t.resolution || ""), render: (t) => <ThreadState t={t} /> },
-  { key: "participants", label: "Who's in it", hide: "md", render: (t) => <span className="text-[13px] text-muted-foreground anywhere">{nameList(t.participants)}</span> },
-  { key: "posts", label: "Posts", align: "right", hide: "sm", sort: (t) => t.posts, render: (t) => num(t.posts) },
-  {
-    key: "last",
-    label: "Last post",
-    sort: (t) => t.last,
-    render: (t) => (
-      <span className="grid gap-0.5">
-        <When d={t.last} className="whitespace-nowrap" />
-        <ThreadLastBy t={t} />
-      </span>
-    ),
-  },
-  { key: "signals", label: "Waiting on", render: (t) => <span className="inline-flex flex-wrap gap-1"><ThreadSignals t={t} /></span> },
-  { key: "summary", label: "Latest", hide: "md", render: (t) => <span className="text-muted-foreground anywhere">{sentence(t.summary)}</span> },
-];
 
 // One thread as a card: its name as the title, the latest summary as the
 // body, who is in it and what it waits on underneath. Opens the thread sheet

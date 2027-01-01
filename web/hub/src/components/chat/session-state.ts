@@ -5,7 +5,7 @@
 // node --test imports it directly; the components map the names returned
 // here to lucide icons.
 
-import type { HarnessStep, RunningCommand } from "@/lib/api";
+import type { RunningCommand } from "@/lib/api";
 
 // ----- the list -------------------------------------------------------------
 
@@ -452,10 +452,4 @@ export function fileIcon(path: string | null | undefined): FileIconName {
   if (IMAGE.has(ext)) return "Image";
   if (TEXT.has(ext)) return "FileText";
   return "File";
-}
-
-// Steps that count as a HarnessStep tool call, for callers typed on the
-// wire shape.
-export function stepIsToolCall(s: Pick<HarnessStep, "kind">): boolean {
-  return TOOL_KINDS.has(s.kind);
 }

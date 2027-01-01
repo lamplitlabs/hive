@@ -1,14 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon, CirclePowerIcon, Loader2Icon, PowerIcon } from "lucide-react";
+import { CheckIcon, Loader2Icon, PowerIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { showApiError } from "./confirm";
-import { canApplyServiceSetup, daemonServiceState, serviceSetupAction, type ServiceSetupAction, type ServiceSetupPhase } from "./daemon-control-state";
+import { canApplyServiceSetup, serviceSetupAction, type ServiceSetupAction, type ServiceSetupPhase } from "./daemon-control-state";
 import { TerminalAlternative } from "./evolve";
-import { ItemCard, ItemCardActions, ItemCardBody, ItemCardHeader, ItemCardKind, ItemCardTitle } from "./item-card";
 import { Disclosure, Notice } from "./panel";
 import { waitForServiceHandover } from "./service-handover";
 import { Mono } from "./who";
@@ -26,31 +25,6 @@ import { invalidate } from "@/lib/use-api";
 const refreshAfterInstall = () => invalidate((p) => p === "service" || p === "running" || p === "runner" || p === "settings" || p === "org");
 
 const ACTION_WORD: Record<ServiceSetupAction, string> = { finish: "Finish service setup", start: "Start the runner", install: "Keep Hive running" };
-
-export function ServiceCard({ payload }: { payload: ServicePayload }) {
-  const state = daemonServiceState(payload);
-  const action = serviceSetupAction(payload);
-  const title = ACTION_WORD[action ?? "install"];
-  return (
-    <ItemCard highlight ariaLabel={title}>
-      <ItemCardHeader right={<span title="This machine's service manager">{payload.service.kind}</span>}>
-        <ItemCardKind icon={CirclePowerIcon} tone="you">This machine</ItemCardKind>
-      </ItemCardHeader>
-      <ItemCardTitle>{title}</ItemCardTitle>
-      <ItemCardBody clamp={0}>
-        {action === "finish" ? "The runner already runs in the background, but this console doesn't yet. Finish the setup so it keeps going after you close the terminal too." : state === "unloaded" ? "The runner's background service is installed but not loaded, so agents can't start work. Start it again." : "Set Hive up as a background service so agents keep working after you close the terminal. It starts again when you log in."}
-        {" "}You&apos;ll see exactly what changes before anything is installed.
-      </ItemCardBody>
-      <TerminalAlternative command={payload.command} />
-      <ItemCardActions>
-        <span className="text-[13px] text-muted-foreground">Adds two small files in your home folder. No password needed.</span>
-        <span className="flex w-full justify-start sm:ml-auto sm:w-auto sm:justify-end">
-          <ServiceControl payload={payload} size="default" />
-        </span>
-      </ItemCardActions>
-    </ItemCard>
-  );
-}
 
 export function ServiceControl({ payload, disabled = false, blockedReason = "", variant = "default", size = "sm" }: { payload: ServicePayload; disabled?: boolean; blockedReason?: string; variant?: "default" | "outline"; size?: "sm" | "default" }) {
   const [intent, setIntent] = useState<ServiceSetupAction | null>(null);
