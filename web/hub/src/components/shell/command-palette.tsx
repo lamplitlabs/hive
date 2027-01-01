@@ -91,8 +91,7 @@ const projectTabs = PROJECT_TABS as {
 // One palette per page. The host (mounted once by the shell) owns the dialog;
 // any number of triggers - the sidebar's search row, the phone header's
 // magnifier - open it. The ⌘K / Ctrl-K shortcut lives in the shell's
-// useGlobalShortcuts, which calls togglePalette(), so one key press reaches
-// one listener.
+// useGlobalShortcuts, so one key press reaches one listener.
 const listeners = new Set<() => void>();
 let isOpen = false;
 let opener: HTMLElement | null = null;
@@ -112,9 +111,6 @@ function subscribe(cb: () => void) {
   return () => {
     listeners.delete(cb);
   };
-}
-export function togglePalette() {
-  setPaletteOpen(!isOpen);
 }
 const usePaletteOpen = () =>
   useSyncExternalStore(

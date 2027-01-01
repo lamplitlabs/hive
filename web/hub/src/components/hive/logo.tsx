@@ -1,6 +1,5 @@
 "use client";
 
-import { Server } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LOGOS, logoFor, type LogoId } from "@/lib/logos";
 import { initialsOf } from "./avatar-state";
@@ -53,12 +52,4 @@ export function MonogramTile({ name, size = 28, className, title }: { name?: str
       {initialsOf(name)}
     </span>
   );
-}
-
-// A machine by its system: Apple, Ubuntu, Debian or Linux marks, else the
-// Server icon. Mono, 16 px, for a row lead or beside a hostname.
-export function MachineLogo({ os, size = 16, className }: { os?: string | null; size?: 16 | 20 | 24; className?: string }) {
-  const id = logoFor(os);
-  if (id === "apple" || id === "ubuntu" || id === "debian" || id === "linux") return <BrandLogo id={id} size={size} className={className} title={os || undefined} />;
-  return <Server className={cn("shrink-0", LOGO_SIZE[size], className)} strokeWidth={1.75} aria-label={os || "Machine"} role="img" />;
 }

@@ -1,111 +1,21 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
-import { Loader2Icon, PencilIcon, RotateCcwIcon, TargetIcon } from "lucide-react";
+import { useId, useState } from "react";
+import { Loader2Icon, TargetIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Confirm, showApiError } from "@/components/hive/confirm";
-import { ErrorNotice, Panel, SkeletonRows } from "@/components/hive/panel";
-import { ToneBadge, When } from "@/components/hive/who";
-import { MAX_PROJECT_GOAL_CHARS, projectPath, writes, type ProjectGoal, type ProjectGoalPayload } from "@/lib/api";
+import { showApiError } from "@/components/hive/confirm";
+import { MAX_PROJECT_GOAL_CHARS, writes, type ProjectGoal } from "@/lib/api";
 import { num } from "@/lib/format";
-import { hrefs } from "@/lib/nav";
-import { invalidate, useApi } from "@/lib/use-api";
-import { GoalReviewCard } from "./goal-review";
+import { invalidate } from "@/lib/use-api";
 
 const goalViews = (path: string) => path === "org" || path === "projects" || path.startsWith("projects/") || path.startsWith("events");
 
 // The id a link to the project's goal panel lands on (project/?slug=x#goal).
 export const GOAL_ANCHOR = "goal";
-
-export function ProjectGoalPanel({ slug }: { slug: string }) {
-  const q = useApi<ProjectGoalPayload>(slug === "commons" ? null : projectPath(slug, "goal"));
-  const [editing, setEditing] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const root = useRef<HTMLElement>(null);
-  // The panel mounts after the overview has loaded, too late for the
-  // browser's own jump to #goal, so it scrolls itself into view when asked.
-  useEffect(() => {
-    const jump = () => {
-      if (window.location.hash === "#" + GOAL_ANCHOR) window.requestAnimationFrame(() => root.current?.scrollIntoView());
-    };
-    jump();
-    window.addEventListener("hashchange", jump);
-    return () => window.removeEventListener("hashchange", jump);
-  }, []);
-  if (slug === "commons") return null;
-  const goal = q.data?.goal;
-  const canEdit = q.data?.can_edit === true;
-
-  return (
-    <section ref={root} id={GOAL_ANCHOR} className="scroll-mt-32" aria-label="Project goal">
-      <Panel
-        title="Project goal"
-        icon={TargetIcon}
-        actions={
-          goal ? (
-            <>
-              <ToneBadge tone="neutral" title={goal.source === "owner" ? "You wrote this goal" : "Hive wrote this goal from the project; nobody has set one yet"}>{goal.source === "owner" ? "Set by you" : "Written by Hive"}</ToneBadge>
-              {canEdit ? (
-                <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-                  <PencilIcon /> Edit goal
-                </Button>
-              ) : null}
-            </>
-          ) : undefined
-        }
-        footer={
-          <>
-            Every agent reads this before it starts work. It never overrides a task&apos;s scope, your approvals, a stop, or the project&apos;s{" "}
-            <Link href={hrefs.project(slug, "evolution")} className="font-medium text-foreground underline underline-offset-2">self-improvement limits</Link>.
-          </>
-        }
-      >
-        <div className="grid gap-3">
-          {q.error ? <ErrorNotice error={q.error} onRetry={() => void q.reload()} /> : null}
-          {goal ? (
-            <>
-              <p className="max-w-3xl whitespace-pre-wrap text-sm leading-relaxed anywhere">{goal.text}</p>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-                {goal.source === "generated" ? (
-                  <span>Hive wrote this from the project because you haven&apos;t set a goal. Edit it to point the agents at the outcome you want.</span>
-                ) : (
-                  <>
-                    {goal.updated_at ? <span>Changed <When d={goal.updated_at} /></span> : <span>Your goal replaces the one Hive wrote.</span>}
-                    {canEdit ? (
-                      <Button size="xs" variant="ghost" onClick={() => setResetting(true)}>
-                        <RotateCcwIcon /> Go back to the Hive goal
-                      </Button>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            </>
-          ) : q.loading ? <SkeletonRows n={2} /> : null}
-          {goal ? <GoalReviewCard slug={slug} canEdit={canEdit} onEdit={() => setEditing(true)} /> : null}
-        </div>
-      </Panel>
-      {editing && goal && canEdit ? (
-        <GoalEditor slug={slug} goal={goal} onClose={() => setEditing(false)} />
-      ) : null}
-      <Confirm
-        open={resetting}
-        onOpenChange={setResetting}
-        title="Go back to the goal Hive wrote?"
-        description="Your goal is replaced by the one Hive writes from the project. Tasks and self-improvement settings stay as they are."
-        action="Use the Hive goal"
-        dismiss="Keep my goal"
-        onConfirm={() => writes.resetProjectGoal(slug)}
-        success="Back to the Hive goal. Agents read it from their next run."
-        invalidates={goalViews}
-      />
-    </section>
-  );
-}
 
 // The goal's editor dialog; the Overview's Goal panel opens it too.
 export function GoalEditor({ slug, goal, onClose }: { slug: string; goal: ProjectGoal; onClose: () => void }) {

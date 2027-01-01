@@ -24,7 +24,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { KIND_LABEL, KIND_TINT, TINT_CLASS, tintFor, type Kind, type Tint } from "./kind-tile-state";
+import { KIND_LABEL, TINT_CLASS, tintFor, type Kind } from "./kind-tile-state";
 
 export { kindFor, tintFor, isKind, KINDS, KIND_TINT, KIND_LABEL, TINT_CLASS } from "./kind-tile-state";
 export type { Kind, Tint } from "./kind-tile-state";
@@ -54,10 +54,6 @@ export const KIND_ICON: Record<Kind, LucideIcon> = {
   vote: Vote,
   project: Folder,
 };
-
-export const KIND: Record<Kind, { icon: LucideIcon; tint: Tint; label: string }> = Object.fromEntries(
-  (Object.keys(KIND_ICON) as Kind[]).map((k) => [k, { icon: KIND_ICON[k], tint: KIND_TINT[k], label: KIND_LABEL[k] }]),
-) as Record<Kind, { icon: LucideIcon; tint: Tint; label: string }>;
 
 const TILE_SIZE = {
   20: "size-5 rounded-[5px]",
@@ -112,12 +108,4 @@ export function KindTile({
       {glyph}
     </span>
   );
-}
-
-// The kind's icon alone, in the kind's ink, for a place that already has a
-// surface (a heading, a chip).
-export function KindIcon({ kind, waiting, className }: { kind: Kind; waiting?: boolean; className?: string }) {
-  const Icon = KIND_ICON[kind];
-  const tint = tintFor(kind, waiting);
-  return <Icon className={cn("size-4 shrink-0", TINT_CLASS[tint].split(" ")[1], className)} strokeWidth={1.75} aria-hidden />;
 }

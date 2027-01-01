@@ -1072,38 +1072,6 @@ export interface ProjectGoalPayload {
   can_edit: boolean;
 }
 
-// The goal review (GET projects/<slug>/goal/review): how far recent work
-// moved toward the goal, scored from the store (delivery, reliability,
-// direction, momentum) and blended with the lead's latest reading when one
-// is fresh; `scored` is false when under half the weight could be measured.
-export type GoalVerdict = "on-track" | "slipping" | "stalled" | "quiet";
-
-export interface GoalSignal {
-  name: "delivery" | "reliability" | "direction" | "momentum" | string;
-  label: string;
-  weight: number;
-  earned: number;
-  measured: boolean;
-  detail: string;
-}
-
-export interface GoalAdvice {
-  kind: string;
-  text: string;
-  action: string; // "" when nothing is asked of the owner
-}
-
-export interface GoalLeadReading {
-  post: string;
-  agent: string;
-  date: string;
-  score: number | null;
-  verdict: GoalVerdict | "";
-  summary: string;
-  body: string;
-  fresh: boolean;
-}
-
 export interface GoalProposal {
   post: string;
   agent: string;
@@ -1118,42 +1086,6 @@ export interface GoalProposal {
   // keeping the goal); empty or missing when it names none.
   recommend?: string;
   recommend_why?: string;
-}
-
-export interface GoalReview {
-  project: string;
-  goal: ProjectGoal;
-  score: number;
-  scored: boolean;
-  measured_score: number;
-  measurable: number;
-  verdict: GoalVerdict;
-  window_days: number;
-  review_days: number;
-  review_due: boolean;
-  signals: GoalSignal[];
-  advice: GoalAdvice[];
-  lead: GoalLeadReading | null;
-  proposal: GoalProposal | null;
-  counts: {
-    tasks_open: number;
-    tasks_waiting: number;
-    tasks_done: number;
-    landed: number;
-    failed: number;
-    items: number;
-    matched: number;
-    recent: number;
-    previous: number;
-  };
-  reviewed_at: string;
-}
-
-export interface GoalReviewPayload {
-  project: string;
-  review: GoalReview;
-  can_edit: boolean;
-  can_decide: boolean;
 }
 
 // What `hive init` did: the row, whether it was new, the onboarding job it
@@ -2321,16 +2253,6 @@ export interface ChatPendingStep {
    */
   until: "program" | "you";
 }
-// What a transcript row keeps of such a step (role `note`, `extra.step`):
-// asked, then how it ended - the owner said done, could not do it, or the
-// program in the shell ended and the agent carried on.
-export interface ChatStepNote {
-  id: number;
-  state: "asked" | "done" | "cant" | "program";
-  step: string;
-  why?: string;
-  reason?: string;
-}
 export type ChatPending =
   | ChatPendingQuestion
   | ChatPendingApproval
@@ -3090,14 +3012,6 @@ export interface JobArtifactsResponse {
   artifacts: ChatArtifact[];
 }
 
-// The files a fleet job left in its artifacts folder, newest first.
-export async function fetchJobArtifacts(
-  jobId: string,
-): Promise<ChatArtifact[]> {
-  const r = await api<JobArtifactsResponse>(jobArtifactsPath(jobId));
-  return Array.isArray(r.artifacts) ? r.artifacts : [];
-}
-
 export function chatAttachmentHref(id: string, name: string): string {
   return apiHref("chat/" + enc(id) + "/attachments/" + enc(name));
 }
@@ -3344,73 +3258,9 @@ export interface ServiceInstallResult {
   hub_url: string;
 }
 
-// Whether the inbox asks the owner to keep Hive running: a service manager
-// exists and the daemon's unit is not installed yet. Nothing to ask elsewhere.
-export function serviceStep(p: ServicePayload | undefined | null): boolean {
-  return !!p && p.service.supported && !p.service.installed;
-}
-
-export type AgentPresence =
-  "online" | "idle" | "dead" | "unknown" | "legacy" | "pruned";
-
-export interface RosterRow extends Who {
-  agent: string;
-  names?: string[];
-  kind: string;
-  status: string;
-  agent_status?: string;
-  presence?: AgentPresence;
-  presence_reason?: string;
-  last_heartbeat_at?: string;
-  // Where the latest heartbeat came from: execution, cli, hook, lease, manual, activity.
-  heartbeat_source?: string;
-  heartbeat_age_seconds?: number | null;
-  // Seconds of silence after which the server counts this agent as dead.
-  dead_after_seconds?: number;
-  presence_session?: string;
-  presence_checked_at?: string;
-  presence_expires_at?: string;
-  sessions: string[];
-  session_count: number;
-  jobs_done: number;
-  jobs_failed: number;
-  posts: number;
-  pruned_reason?: string;
-  last_useful_at: string;
-  votes: number;
-  claims: number;
-  questions: number;
-  answers: number;
-  first_seen: string;
-  last_seen: string;
-  active_claims: Claim[];
-  projects: string[];
-  days_since: number;
-  approximate: boolean;
-  name_shared: boolean;
-  shared_with: string[];
-  current_job: string;
-  current_job_kind: string;
-  current_job_title: string;
-  current_task?: string;
-  current_task_title?: string;
-  current_project?: string;
-  current_source?: string;
-  current_thread: string;
-  executor: string;
-  focus_since: string;
-}
-
 export interface Votes {
   suggestions: Suggestion[];
   amendments: Amendment[];
-}
-
-export interface Health {
-  ok: boolean;
-  time: string;
-  projects: string[];
-  errors: Record<string, string>;
 }
 
 export interface BoardParams {
@@ -3483,10 +3333,6 @@ export interface Overview {
   evolution: Partial<EvolutionSummary>;
   kinds: Record<string, number>;
   agents: (Who & { posts: number; last: string })[];
-}
-
-export interface ThreadDetail extends ThreadMeta {
-  posts: PostRef[];
 }
 
 // What GET /projects/{slug}/threads/{key} says beside its posts: the
@@ -4325,10 +4171,6 @@ export interface MessageTask {
   status: TaskStatus;
 }
 
-export interface MessagesPayload extends MessagesMeta {
-  messages: Message[];
-}
-
 // What GET /messages says beside its rows. It answers the latest 100 in
 // reading order; `has_more` and `next_before` (the `before` of the page
 // back) while older ones are left; `since=<id>` is what came after one.
@@ -4366,14 +4208,6 @@ export interface AmendTaskInput {
 
 export type WorkSuggestionStatus =
   "suggested" | "reviewing" | "accepted" | "declined" | "owner" | "withdrawn";
-export const WORK_SUGGESTION_STATUSES: WorkSuggestionStatus[] = [
-  "suggested",
-  "reviewing",
-  "accepted",
-  "declined",
-  "owner",
-  "withdrawn",
-];
 export const isOpenWorkSuggestion = (s: WorkSuggestion) =>
   s.status === "suggested" || s.status === "reviewing" || s.status === "owner";
 

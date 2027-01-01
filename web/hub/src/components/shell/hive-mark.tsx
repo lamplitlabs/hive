@@ -19,9 +19,6 @@ export const HIVE_NODES = [
   "M44.86 66.5L56.55 73.25L56.55 86.75L44.86 93.5L33.17 86.75L33.17 73.25z",
 ] as const;
 export const HIVE_CORE = "M128 100L152.25 114L152.25 142L128 156L103.75 142L103.75 114z";
-/** The length of one bracket, for the draw animation's dash. */
-export const HIVE_BRACKET_LENGTH = 116;
-
 export function HiveMark({ className }: { className?: string }) {
   return (
     <span aria-hidden className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-[9px] bg-brand shadow-[inset_0_0_0_1px_oklch(1_0_0/.25)]", className)}>
@@ -39,25 +36,5 @@ export function HiveMark({ className }: { className?: string }) {
         </g>
       </svg>
     </span>
-  );
-}
-
-// The same mark as a thin line, drawn once when it appears. Reduced motion
-// shows it drawn.
-export function HiveLine({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 256 256" fill="none" aria-hidden className={cn("size-7 text-primary", className)}>
-      <g stroke="currentColor" strokeWidth="19" strokeLinejoin="miter" strokeMiterlimit="6">
-        {HIVE_BRACKETS.map((d) => (
-          <path key={d} d={d} className="hive-draw [--hive-length:116]" />
-        ))}
-      </g>
-      <g fill="currentColor">
-        {HIVE_NODES.map((d) => (
-          <path key={d} d={d} />
-        ))}
-        <path d={HIVE_CORE} />
-      </g>
-    </svg>
   );
 }
