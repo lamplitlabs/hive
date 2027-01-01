@@ -379,13 +379,13 @@ fn task_pr(task_id: &str, events: &[LandEvent]) -> Option<TaskPr> {
         }
         let st = pr_state_of(&of_pr);
         pr.opened_at = st.opened_at;
+        if !st.url.is_empty() {
+            pr.url = st.url;
+        }
         if pr.last == "land.pr" {
             pr.state = st.state;
             if !st.at.is_empty() {
                 pr.at = st.at;
-            }
-            if !st.url.is_empty() {
-                pr.url = st.url;
             }
             pr.note = st.note;
             pr.follow_up = st.follow_up;
@@ -870,10 +870,8 @@ struct ProjectRows {
     jobs: BTreeMap<String, Vec<LifecycleJob>>,
     /// Each task's `task.lead` events.
     leads: BTreeMap<String, Vec<LandEvent>>,
-    /// The project's pull-request events (`land.pr`, `land.merged`,
-    /// `land.pr-closed`, `land.pr-held` and the `review.*` of
-    /// [`PR_ACTIONS`]), oldest first, each with its `task` and `number`.
-    prs: Vec<(String, String, LandEvent)>,
+    /// The latest pull-request trail for each task.
+    prs: crate::history::Histories,
 }
 
 /// The jobs that belong to the tasks named by `?2` (a JSON array of task
@@ -905,18 +903,11 @@ pub(crate) fn runs_sql() -> String {
     )
 }
 
-/// The first event that can matter to the tasks named by `?2`: the
-/// `task.created` of the oldest of them, every later event being newer. A
-/// task without one (written before the event, or by hand) leaves the read
-/// unbounded.
-const SINCE_OLDEST_TASK: &str = "(SELECT CASE WHEN count(*) = json_array_length(?2) THEN min(seq) ELSE 0 END \
-     FROM events WHERE action = 'task.created' AND subject IN (SELECT value FROM json_each(?2)))";
-
 impl ProjectRows {
     /// Reads the rows of `tasks`, all of one `project`: only theirs, so a
     /// project's closed tasks add nothing to the read - not their jobs, not
-    /// their runs, and no pull-request event older than the oldest of
-    /// `tasks`. Four statements whatever the number of tasks.
+    /// their runs. Four statements whatever the number of tasks. Session
+    /// PRs can predate the task, so only regular tasks get a time cutoff.
     fn read(conn: &rusqlite::Connection, project: &str, tasks: &[crate::Task]) -> Result<Self> {
         let ids = serde_json::to_string(&tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>())?;
         let mut jobs: Vec<(String, LifecycleJob)> = conn
@@ -974,7 +965,7 @@ impl ProjectRows {
         }
         jobs.clear();
 
-        let scan = |r: &rusqlite::Row<'_>| {
+        let scan = |r: &rusqlite::Row<'_>| -> rusqlite::Result<LandEvent> {
             Ok(LandEvent {
                 seq: r.get(0)?,
                 at: r.get(1)?,
@@ -995,36 +986,11 @@ impl ProjectRows {
             leads.entry(subject).or_default().push(scan(r)?);
         }
 
-        let actions: Vec<&str> = PR_ACTIONS.iter().copied().chain(["land.pr-held"]).collect();
-        let marks = vec!["?"; actions.len()].join(",");
-        let mut params: Vec<rusqlite::types::Value> = vec![
-            rusqlite::types::Value::Text(project.to_string()),
-            rusqlite::types::Value::Text(ids.clone()),
-        ];
-        params.extend(
-            actions
-                .iter()
-                .map(|a| rusqlite::types::Value::Text((*a).to_string())),
-        );
-        let prs = conn
-            .prepare(&format!(
-                "SELECT seq, at, actor, action, detail FROM events \
-                 WHERE subject = ?1 AND seq >= {SINCE_OLDEST_TASK} AND action IN ({marks}) ORDER BY seq"
-            ))?
-            .query_map(rusqlite::params_from_iter(params), scan)?
-            .map(|e| {
-                e.map(|e| {
-                    let v: serde_json::Value =
-                        serde_json::from_str(&e.detail).unwrap_or_default();
-                    let text = |k: &str| match v.get(k) {
-                        Some(serde_json::Value::String(s)) => s.clone(),
-                        Some(serde_json::Value::Number(n)) => n.to_string(),
-                        _ => String::new(),
-                    };
-                    (text("task"), text("number"), e)
-                })
-            })
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let prs = crate::history::read(
+            conn,
+            project,
+            tasks.iter().map(|t| (t.id.as_str(), t.origin.as_str())),
+        )?;
         Ok(Self {
             jobs: by_task,
             leads,
@@ -1033,26 +999,12 @@ impl ProjectRows {
     }
 
     /// One task's rows, as [`derive_lifecycle`] takes them: its jobs, its
-    /// `task.lead` events, the land events naming it, and every event of
-    /// its last numbered pull request.
+    /// `task.lead` events and the trail of its latest pull request.
     fn of(&self, task: &str) -> (Vec<LifecycleJob>, Vec<LandEvent>) {
         let jobs = self.jobs.get(task).cloned().unwrap_or_default();
         let mut events = self.leads.get(task).cloned().unwrap_or_default();
-        let named: Vec<&(String, String, LandEvent)> = self
-            .prs
-            .iter()
-            .filter(|(t, _, e)| t == task && e.action.starts_with("land."))
-            .collect();
-        let last = named
-            .iter()
-            .rev()
-            .map(|(_, n, _)| n.as_str())
-            .find(|n| !n.is_empty() && *n != "0");
-        for (_, n, e) in &self.prs {
-            let of_pr = last.is_some_and(|l| l == n) && PR_ACTIONS.contains(&e.action.as_str());
-            if of_pr || named.iter().any(|(_, _, x)| x.seq == e.seq) {
-                events.push(e.clone());
-            }
+        if let Some(pr) = self.prs.get(task) {
+            events.extend_from_slice(pr);
         }
         events.sort_by_key(|e| e.seq);
         (jobs, events)
@@ -1076,14 +1028,11 @@ pub(crate) fn lifecycle_with_events(
     let mut lifecycle = derive_lifecycle(task, &jobs, &events);
     // The proof: the brief's own items, or its steps' when it names none,
     // each as the last review of the task's pull request left it.
-    let pr = task_pr(&task.id, &events);
-    let number = pr.as_ref().map_or(0, |p| p.number);
-    let asked = crate::proof::task_items(&conn, &task.project, &task.id, &task.brief, number)?;
-    if !asked.items.is_empty() {
-        let checked = crate::proof::proof_event(&conn, &task.project, number)?;
-        let merged = pr.is_some_and(|p| !p.merged_at.is_empty());
-        lifecycle.proof = crate::proof::task_proof(&asked.items, checked.as_ref(), merged);
-    }
+    let pr = crate::history::link(&events);
+    let checked = crate::proof::latest_review(&events);
+    let asked = crate::proof::task_items(&conn, &task.project, &task.id, &task.brief, pr.number)?;
+    lifecycle.proof =
+        crate::proof::task_proof(&asked.items, checked.as_ref(), pr.state == "merged");
     Ok((lifecycle, events))
 }
 

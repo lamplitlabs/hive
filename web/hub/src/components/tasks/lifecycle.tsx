@@ -44,21 +44,6 @@ export function useProjectLifecycle(project: string | null) {
   return useApi<ProjectLifecycle>(project ? "tasks/lifecycle?project=" + enc(project) : null);
 }
 
-// The task header's phase chip: "Build · an agent is at work".
-export function PhaseChip({ l, className }: { l: TaskLifecycle | undefined; className?: string }) {
-  if (!l) return null;
-  const owner = l.waits_on === "owner";
-  return (
-    <span
-      className={cn("inline-flex items-center gap-1", owner && "font-medium text-you-ink", className)}
-      title={l.note || "Lifecycle phase (docs/sdlc.md)"}
-    >
-      {phaseLine(l, l.phases)}
-      {l.rework ? <RotateCcwIcon className="size-3" aria-label="sent back once" /> : null}
-    </span>
-  );
-}
-
 function markHref(m: MarkView): { href: string; external: boolean } | null {
   const l = m.link;
   if (!l) return null;

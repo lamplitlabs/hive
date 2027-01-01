@@ -12,10 +12,8 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import {
-  ArrowLeftIcon,
   ChevronDownIcon,
   DownloadIcon,
   FileCodeIcon,
@@ -23,16 +21,13 @@ import {
   FileIcon,
   FileJsonIcon,
   FileTextIcon,
-  GitBranchIcon,
   ImageIcon,
   RefreshCwIcon,
-  XIcon,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/hive/markdown";
 import { SkeletonRows } from "@/components/hive/panel";
-import { When } from "@/components/hive/who";
 import type { ChatArtifact, ChatChanges } from "@/lib/api";
 import { artifactHref, enc, type ArtifactSource } from "@/lib/api";
 import {
@@ -375,58 +370,6 @@ export function ChangeList({
 
 // ----- main area: the diff, file by file ------------------------------------
 
-export function ChangesViewer({
-  diff,
-  changes,
-  view,
-  onClose,
-}: {
-  diff: ChatDiff;
-  changes: ChatChanges;
-  view: Extract<ChatView, { kind: "changes" }>;
-  onClose: () => void;
-}) {
-  const { totals, loading, refresh } = diff;
-  return (
-    <div
-      className="relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card shadow-card lg:flex-1"
-      aria-label="Changes"
-    >
-      <ViewerBar
-        onClose={onClose}
-        tools={<RefreshButton onClick={refresh} loading={loading} />}
-      >
-        <GitBranchIcon
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
-        <code
-          className="min-w-0 truncate rounded bg-muted px-1 py-px font-mono text-xs text-foreground"
-          title={changes.branch}
-        >
-          {changes.branch}
-        </code>
-        {totals ? (
-          <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <span>{plural(totals.files, "file")}</span>
-            <Counts f={totals} className="font-medium" />
-            {totals.uncommitted ? (
-              <span className="hidden text-you-ink sm:inline">
-                {num(totals.uncommitted)} not committed
-              </span>
-            ) : null}
-          </span>
-        ) : null}
-      </ViewerBar>
-      <ChangesBody
-        diff={diff}
-        file={view.file}
-        className="max-h-[calc(100dvh-24rem)] min-h-[20rem] lg:max-h-none lg:min-h-0"
-      />
-    </div>
-  );
-}
-
 // The diff itself, file by file, in a scroller of its own; `file` is the
 // one to scroll to. Each pick is a new render with the same index only when
 // the owner picks the same file again, so the key on the viewer's side
@@ -711,64 +654,6 @@ export function ArtifactList({
   );
 }
 
-export function ArtifactViewer({
-  id,
-  source,
-  artifact,
-  onClose,
-}: {
-  id: string;
-  source?: ArtifactSource;
-  artifact: ChatArtifact;
-  onClose: () => void;
-}) {
-  const kind = fileKind(artifact.name);
-  const href = artifactHref(sourceOf(id, source), artifact.name);
-  return (
-    <div
-      className="relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card shadow-card lg:flex-1"
-      aria-label="Artifact"
-    >
-      <ViewerBar
-        onClose={onClose}
-        tools={
-          <Button asChild size="xs" variant="outline">
-            <a href={href} download={artifact.name}>
-              <DownloadIcon /> Download
-            </a>
-          </Button>
-        }
-      >
-        <FileKindIcon
-          name={artifact.name}
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
-        <span
-          className="min-w-0 truncate text-sm font-medium text-foreground"
-          title={artifact.name}
-        >
-          {artifact.name}
-        </span>
-        <span className="shrink-0 text-xs text-muted-foreground tnum">
-          {bytesWord(artifact.size)}
-        </span>
-        <When
-          d={artifact.modified}
-          className="hidden shrink-0 text-xs text-muted-foreground sm:inline"
-        />
-      </ViewerBar>
-      <div
-        className={cn(
-          "scroll-thin max-h-[calc(100dvh-24rem)] min-h-[20rem] min-w-0 flex-1 overflow-auto bg-background/50 lg:max-h-none lg:min-h-0",
-          kind === "html" || kind === "pdf" ? "p-0" : "p-3 sm:p-4",
-        )}
-      >
-        <ArtifactBody key={href} href={href} name={artifact.name} kind={kind} />
-      </div>
-    </div>
-  );
-}
-
 export function ArtifactBody({
   href,
   name,
@@ -861,68 +746,6 @@ export function ArtifactBody({
 }
 
 // ----- shared bits -----------------------------------------------------------
-
-function ViewerBar({
-  children,
-  tools,
-  onClose,
-}: {
-  children: ReactNode;
-  tools?: ReactNode;
-  onClose: () => void;
-}) {
-  return (
-    <div className="flex min-w-0 items-center gap-2 border-b bg-card px-2 py-1.5">
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        onClick={onClose}
-        className="shrink-0 text-muted-foreground hover:text-foreground"
-        title="Back to the session (Esc)"
-      >
-        <ArrowLeftIcon /> <span className="hidden sm:inline">Conversation</span>
-      </Button>
-      <span className="h-4 w-px shrink-0 bg-border" aria-hidden />
-      <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        {tools}
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          onClick={onClose}
-          aria-label="Close"
-          title="Back to the session (Esc)"
-        >
-          <XIcon />
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function RefreshButton({
-  onClick,
-  loading,
-}: {
-  onClick: () => void;
-  loading: boolean;
-}) {
-  return (
-    <Button
-      type="button"
-      size="icon-xs"
-      variant="ghost"
-      onClick={onClick}
-      disabled={loading}
-      aria-label="Load the diff again"
-      title="Load the diff again"
-    >
-      <RefreshCwIcon className={cn(loading && "animate-spin")} />
-    </Button>
-  );
-}
 
 // The button the side panel shows under the file list.
 export function ReviewAllButton({

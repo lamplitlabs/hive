@@ -423,6 +423,34 @@ title, one line of where it runs and what it holds (*2 steps with the
 team*, *1 sub-session*, *PR #12*), its word as a chip and when it moved. A
 task's steps and a session's sub-sessions show inside it, not in the list.
 
+### What happened to your requests
+
+Under the filters, **Overview** has a panel headed **Since you were away** lists
+what became of your tasks, three at a time. **Mark as seen** hides what you
+have read; **All history** and **Find sessions** still reach it. Find also
+takes a pull request's number (`#12`) or one of the words below. The panel
+is there once Hive holds a task.
+
+| Word | What it means |
+| --- | --- |
+| **Working** | The work, or a repair the reviewer asked for, is under way. |
+| **In review** | A pull request waits for its review or its merge. |
+| **Verifying** | It merged, and an independent run is checking the result. |
+| **Verified** | Every success check passed, each with its evidence. |
+| **Needs you** | The request or its review waits for your answer. |
+| **Blocked**, **Partial** | Delivery or the check stopped before a full answer. |
+| **Not verified** | It closed or merged with no check on record. |
+| **Answered** | A session ended with an answer and no code change. |
+| **Cancelled** | Cancelled; no more checks run. |
+
+Open a line for its **Success checks**, the evidence for each, the pull
+request, **Verification run** and the task or session it came from. **Edit
+checks** (one per line) replaces them: the old evidence no longer counts,
+and a task that was done is open again until the new checks pass.
+**Resume verification** runs the check again, also for work merged before
+Hive began to check. `hive task show TASK-001` prints the same outcome and
+checks.
+
 At the foot of **Overview** sits **Background**: what the agents do
 on their own, with no session or task of yours behind it. Each piece of work
 is a session too, in the same row - its state, its title, the project, what
@@ -747,8 +775,9 @@ the session's own) and, on a session's task, `session` (`id` and the
 session's `status` now); a session's JSON names its task as `task_id`.
 
 A free slot takes the oldest queued job it can run, yours or the fleet's
-([Runner](runner.md)); no priority moves a job ahead. The one exception is a
-held job: the agent that held it resumes it before older work. Your work (a
+([Runner](runner.md)); no priority moves a job ahead. There are two exceptions: the
+agent that held a job resumes it before older work, and the fix of an open
+task's pull request goes before the fleet's older work in its project. Your work (a
 lead run, an answer, a review, or a job planned from a task: `task:TASK-NNN`, or
 `task:TASK-NNN:<label>` when one task needs several jobs) still has room of its
 own: while the machine is saturated one local slot stays open to it alone, and
@@ -769,7 +798,9 @@ while the outage lasts (`lead-failed` in the daemon's line). A task whose
 jobs are all done becomes one pull request on the project's upstream
 ([Delivery](landing.md)); the reviewer reads it and merges it, or hands it to
 you under **Needs your review** with its findings and a **Merge** button
-([The reviewer](review.md)); and merging closes the task (`land.merged`),
+([The reviewer](review.md)). After the merge (`land.merged`) an
+independent run checks the result, and the task is done when every check
+passes ([What happened to your requests](#what-happened-to-your-requests)),
 while closing the pull request unmerged sends it back to its lead with the
 pull request's words. The pull request is where you look at the work - the
 diff, the reviewer's findings, the pipeline's verdict - in place of the

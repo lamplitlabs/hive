@@ -22,10 +22,6 @@ const axisTick = { fill: "var(--muted-foreground)", fontSize: 12 };
 
 const KIND_WORD: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k, postKindWord(k)]));
 
-export function lastDays(tl: Timeline, n: number): number[] {
-  return (tl.days || []).slice(-n).map((b) => b.n);
-}
-
 function buckets(tl: Timeline, range: Range): Bucket[] {
   if (range === "24h") return tl.hours || [];
   return (tl.days || []).slice(range === "7d" ? -7 : -30);
@@ -152,37 +148,5 @@ export function Sparkline({ values, w = 64, h = 18, className }: { values: numbe
       <polyline points={pts} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" className="text-muted-foreground/60" />
       <circle cx={((values.length - 1) * step).toFixed(1)} cy={(h - (values[values.length - 1]! / max) * (h - 2) - 1).toFixed(1)} r="2.5" className="fill-primary" />
     </svg>
-  );
-}
-
-export function StackedBar({ parts }: { parts: { label: string; n: number; color: string }[] }) {
-  const total = parts.reduce((a, p) => a + p.n, 0) || 1;
-  return (
-    <div>
-      <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-muted" role="img" aria-label={parts.map((p) => p.label + " " + p.n).join(", ")}>
-        {parts.map((p) => (
-          <div key={p.label} style={{ width: (100 * p.n) / total + "%", background: p.color }} title={p.label + " " + num(p.n)} />
-        ))}
-      </div>
-      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-        {parts.map((p) => (
-          <span key={p.label} className="inline-flex items-center gap-1.5">
-            <span className="size-2 rounded-full" style={{ background: p.color }} />
-            {p.label} <span className="tnum text-muted-foreground">{num(p.n)}</span>
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export const kindColor = (k: string) => COLORS[Math.max(0, KINDS.indexOf(k)) % COLORS.length]!;
-
-export function Bar2({ value, max, className }: { value: number; max: number; className?: string }) {
-  const pct = Math.min(100, Math.round((100 * value) / Math.max(1, max)));
-  return (
-    <span className={"inline-block h-1.5 w-16 overflow-hidden rounded-full bg-muted align-middle " + (className ?? "")} role="progressbar" aria-valuenow={value} aria-valuemax={max}>
-      <span className="block h-full rounded-full bg-primary" style={{ width: pct + "%" }} />
-    </span>
   );
 }

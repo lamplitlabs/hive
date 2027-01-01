@@ -250,7 +250,8 @@ fn read_window(rows: Vec<WindowRow>) -> Vec<FlatCycle> {
 /// (it was never measured by the whole window, so it may still discriminate),
 /// or a gate question was reviewed inside the window (the question, its
 /// decision or its answer dated at or after the window's oldest cycle).
-/// Baseline refresh rows are not cycles: they tie by construction.
+/// Baseline refresh rows are not cycles: they tie by construction. Nor is an
+/// experiment settled unmeasured: no fixture looked at it.
 pub fn flat_streak(s: &hive_store::Store, project: &str) -> Result<Option<FlatStreak>> {
     let n = flat_cycles(s);
     if n == 0 {
@@ -259,9 +260,10 @@ pub fn flat_streak(s: &hive_store::Store, project: &str) -> Result<Option<FlatSt
     let conn = s.conn()?;
     let mut stmt = conn.prepare(&format!(
         "SELECT a.id, a.baseline_score, a.variant_score, a.tolerance, a.at, a.fixtures_json FROM evolution_archive a
-		WHERE a.project = ? AND NOT {}
+		WHERE a.project = ? AND NOT {} AND a.sandbox != '{SETTLED_UNMEASURED}'
 		ORDER BY a.at DESC, a.rowid DESC LIMIT ?",
-        crate::status::BASELINE_ROW_SQL
+        crate::status::BASELINE_ROW_SQL,
+        SETTLED_UNMEASURED = crate::api::SETTLED_UNMEASURED
     ))?;
     let rows: Vec<WindowRow> = stmt
         .query_map(params![project, n as i64], |r| {
@@ -1223,6 +1225,24 @@ mod tests {
             reason.contains("B-003, B-004, B-005"),
             "a difference below 1e-9 is a tie: {reason}"
         );
+    }
+
+    #[test]
+    fn an_experiment_settled_unmeasured_is_no_flat_cycle() {
+        let s = gate_store("2");
+        tie(&s, "B-001", -20);
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO evolution_archive (id, project, suggestion_post, hypothesis, branch,
+                baseline_score, variant_score, tolerance, kept, fixtures_json, sandbox, at)
+                VALUES ('B-002', 'demo', 'S-1', 'one constant', '', 0, 0, 0.02, 0, '{}', ?, ?)",
+                params![crate::api::SETTLED_UNMEASURED, stamp(&s, -10)],
+            )
+            .unwrap();
+        assert!(flat_streak(&s, "demo").unwrap().is_none());
+        tie(&s, "B-003", -5);
+        assert!(flat_streak(&s, "demo").unwrap().is_some());
     }
 
     #[test]

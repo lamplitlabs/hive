@@ -1821,6 +1821,11 @@ pub(crate) fn run_job(
             log.put(&summary);
             return Ok(());
         }
+        if let Err(reason) = crate::outcomes::preflight(s, &project, &job, &base, &o.worker_cmd) {
+            summary = reason.to_string();
+            log.put(&summary);
+            return Ok(());
+        }
         let opening = match &resume {
             Some(r) => brief.resume(continuation_message(&run_id, r, &clone)),
             None => brief.text,
@@ -2460,6 +2465,20 @@ pub(crate) fn run_job(
                 changed_files = ex.changed_files(&base);
             }
             let dirty = ex.dirty();
+            if job.str("source").starts_with("outcome:") {
+                // A verifier cannot publish even if its worker ignored read-only mode.
+                // Do not deliver a repair for a revision corrected during the run.
+                if job.str("kind") == "answer" && (commits != 0 || !dirty.is_empty()) {
+                    status = "failed".into();
+                    summary = "the read-only verifier changed its checkout; nothing landed".into();
+                    return Ok(());
+                }
+                if let Err(reason) = crate::outcomes::current(s, &job) {
+                    status = "failed".into();
+                    summary = reason.to_string();
+                    return Ok(());
+                }
+            }
             // The worker finished its change and ran `git commit`, and the
             // harness killed the commit at the step deadline while the
             // pre-commit verification ran: the change is still in the tree.

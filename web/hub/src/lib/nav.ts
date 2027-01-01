@@ -101,10 +101,6 @@ export function projectPlace(tab: string | null | undefined, sub: string | null 
   return subLabel ? { tab: r.tab, label: projectTabLabel(r.tab), sub: s!, subLabel } : { tab: r.tab, label: projectTabLabel(r.tab) };
 }
 
-export function isProjectTab(s: string | null): s is ProjectTab {
-  return !!s && !!resolveProjectTab(s);
-}
-
 // The page an address opens. `sub` matters for one old address only: the
 // build notes and the records were "Team & tools › Setup and records"
 // (`tab=team&sub=env`) before they got a page of their own.

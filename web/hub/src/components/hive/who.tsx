@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { BotIcon, CheckIcon, ShieldAlertIcon, ThumbsDownIcon, ThumbsUpIcon, UserIcon } from "lucide-react";
+import { CheckIcon, ShieldAlertIcon, ThumbsDownIcon, ThumbsUpIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -119,16 +119,6 @@ export function Who({ row, compact, wrap, className }: { row: WhoRow & { author?
         {!compact && meta ? <span className="block truncate text-xs text-muted-foreground">{meta}</span> : null}
       </span>
     </span>
-  );
-}
-
-export function AuthorBadge({ author }: { author: string }) {
-  const human = author === "human" || author === "owner";
-  return (
-    <ToneBadge tone={human ? "info" : "neutral"} className="gap-1">
-      {human ? <UserIcon className="size-3" /> : <BotIcon className="size-3" />}
-      {human ? "You" : author}
-    </ToneBadge>
   );
 }
 

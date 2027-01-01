@@ -285,6 +285,20 @@ fn delivered_jobs(
         .collect())
 }
 
+/// Read the review from the same task-scoped trail as its receipt. Unlike
+/// a separate number lookup this respects identity and opening boundaries.
+pub(crate) fn latest_review(events: &[crate::LandEvent]) -> Option<ProofEvent> {
+    events
+        .iter()
+        .rev()
+        .find(|e| e.action == PROOF_EVENT)
+        .map(|e| ProofEvent {
+            at: e.at.clone(),
+            actor: e.actor.clone(),
+            detail: e.detail.clone(),
+        })
+}
+
 /// The newest [`PROOF_EVENT`] of pull request `number` of `project`; `None`
 /// when no review checked its proof off. The `(action, subject, seq)` index
 /// serves it.

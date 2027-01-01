@@ -26,6 +26,35 @@ pub const TASKS_DDL: &[&str] = &[
   at TEXT NOT NULL,
   PRIMARY KEY (task_id, rev)
 );"####,
+    // Only work accepted after the upgrade (or explicitly resumed) may start
+    // new jobs. Reading historical receipts must never enqueue anything.
+    r####"CREATE TABLE IF NOT EXISTS task_outcomes (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+  revision INTEGER NOT NULL DEFAULT 1,
+  checks TEXT NOT NULL DEFAULT '[]',
+  owner_edit INTEGER NOT NULL DEFAULT 0,
+  awaiting INTEGER NOT NULL DEFAULT 0,
+  phase TEXT NOT NULL DEFAULT 'pending',
+  target TEXT NOT NULL DEFAULT '',
+  attempt INTEGER NOT NULL DEFAULT 0,
+  job TEXT NOT NULL DEFAULT '',
+  repair_jobs TEXT NOT NULL DEFAULT '[]',
+  evidence TEXT NOT NULL DEFAULT '[]',
+  note TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL
+);"####,
+    // A new conversation may just be a question. Its first plan or PR makes
+    // it implementation work, even if the agent skipped the planning tool.
+    r####"CREATE TRIGGER IF NOT EXISTS session_revision_outcome AFTER INSERT ON task_revisions
+WHEN EXISTS (SELECT 1 FROM tasks WHERE id=NEW.task_id AND origin LIKE 'session:%') BEGIN
+  INSERT OR IGNORE INTO task_outcomes(task_id,phase,at) VALUES(NEW.task_id,'answer',NEW.at);
+END;"####,
+    r####"CREATE TRIGGER IF NOT EXISTS task_revision_outcome AFTER INSERT ON task_revisions
+WHEN EXISTS (SELECT 1 FROM tasks WHERE id=NEW.task_id AND origin NOT LIKE 'session:%') BEGIN
+  INSERT INTO task_outcomes(task_id, at) VALUES(NEW.task_id, NEW.at)
+  ON CONFLICT(task_id) DO UPDATE SET revision=revision+1, checks='[]', owner_edit=0, awaiting=0,
+    phase='pending', target='', attempt=0, job='', evidence='[]', note='', at=NEW.at;
+END;"####,
     r####"CREATE TRIGGER IF NOT EXISTS task_revisions_immutable_update BEFORE UPDATE ON task_revisions BEGIN SELECT RAISE(ABORT, 'task revisions are immutable: amend the task instead'); END;"####,
     r####"CREATE TRIGGER IF NOT EXISTS task_revisions_immutable_delete BEFORE DELETE ON task_revisions BEGIN SELECT RAISE(ABORT, 'task revisions are immutable: amend the task instead'); END;"####,
     r####"CREATE TRIGGER IF NOT EXISTS tasks_no_delete BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT, 'tasks are never deleted: cancel instead'); END;"####,

@@ -5,7 +5,8 @@
 //! The task is the session seen from the board: its title is the session's,
 //! its brief the owner's first message, and its status follows the session
 //! (`in_progress` while it works or stands open, `review` while it asks the
-//! owner something, `done` once it is finished, `in_progress` again when
+//! owner something or awaits its independent check, `done` once verified
+//! (or when an answer-only session finishes), `in_progress` again when
 //! the owner writes in it once more, `cancelled` when it is put away
 //! unfinished). Its origin is `session:<conversation id>` and it never has
 //! a job or a lead: nobody but the session works on it, so everything that
@@ -117,6 +118,21 @@ fn registered(conn: &Connection, project: &str) -> Result<bool> {
         .is_some())
 }
 
+// Closing a conversation ends the turn, not an outstanding implementation.
+// Keep this decision identical in the read fast path and the write transaction.
+fn followed_status(conn: &Connection, session: &Session, task: &Kept) -> Result<&'static str> {
+    if session.status == "closed"
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_outcomes WHERE task_id=? AND phase NOT IN ('verified','answer'))",
+            [&session.task_id],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok("review");
+    }
+    Ok(session_task_status(&session.status, &task.status))
+}
+
 /// What the session's task needs now, read on `conn`.
 fn step(conn: &Connection, id: &str) -> Result<Step> {
     let row = conn
@@ -164,9 +180,7 @@ fn step(conn: &Connection, id: &str) -> Result<Step> {
         Some(t) => {
             let moved =
                 !c.project.is_empty() && c.project != t.project && registered(conn, &c.project)?;
-            if !moved
-                && title_of(&c.title) == t.title
-                && session_task_status(&c.status, &t.status) == t.status
+            if !moved && title_of(&c.title) == t.title && followed_status(conn, &c, &t)? == t.status
             {
                 return Ok(Step::Leave(Some(c.task_id)));
             }
@@ -272,7 +286,7 @@ impl Store {
                 } else {
                     t.project.clone()
                 };
-                let status = session_task_status(&c.status, &t.status);
+                let status = followed_status(&tx, &c, &t)?;
                 tx.execute(
                     "UPDATE tasks SET project = ?, title = ?, status = ?, updated_at = ? WHERE id = ?",
                     params![project, title_of(&c.title), status, now, c.task_id],

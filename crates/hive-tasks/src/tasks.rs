@@ -658,6 +658,14 @@ pub fn set_status(s: &hive_store::Store, id: &str, status: &str, actor: &str) ->
             format!("hive task status {id} {}", STATUSES[from as usize + 1]),
         ));
     }
+    if status == "done" && crate::outcomes::pending_delivery(s, &cur)? {
+        return Err(input(
+            2,
+            format!("{id} still needs delivery or verification"),
+            "an open or unverified change is not complete",
+            format!("hive task show {id}"),
+        ));
+    }
     let now = s.now();
     let tx = s.begin()?;
     // A timed pause is a promise to run this same job again. Do not close

@@ -89,11 +89,6 @@ async function monoFont(): Promise<string> {
   return family;
 }
 
-// What the workbench can ask of the shell it shows.
-export interface ShellHandle {
-  focus: () => void;
-}
-
 export function Shell({
   id,
   yours = false,

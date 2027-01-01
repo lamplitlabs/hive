@@ -213,10 +213,8 @@ export function ListRow({
               : cn("transition-opacity duration-120 motion-reduce:transition-none pointer-coarse:max-sm:basis-full pointer-coarse:max-sm:justify-end", FLOATING),
           )}
           // The space between the row's buttons is theirs: a press there
-          // opens nothing. A cue (<RowCue>) is the exception: it stands for the opener.
-          onClick={(e) => {
-            if (!(e.target as HTMLElement).closest("[data-row-cue]")) e.stopPropagation();
-          }}
+          // opens nothing.
+          onClick={(e) => e.stopPropagation()}
         >
           {actions}
         </span>
@@ -232,18 +230,6 @@ export function ListRow({
         <AskSlot slotRef={ask.slotRef} className="px-3 pb-3" />
       </div>
     </AskProvider>
-  );
-}
-
-// A cue among a row's actions, for a row whose only action is to open:
-// drawn like a button (the caller's classes), but a span, because the row's
-// opener is the control. A press on it opens the row; a screen reader skips
-// it and reads the opener.
-export function RowCue({ className, children }: { className?: string; children: React.ReactNode }) {
-  return (
-    <span data-row-cue aria-hidden className={className}>
-      {children}
-    </span>
   );
 }
 

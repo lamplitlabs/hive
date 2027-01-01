@@ -37,10 +37,11 @@ pub fn plan_feedback(
 		a.baseline_score, a.variant_score, a.tolerance, a.kept
 		FROM evolution_archive a JOIN runs r ON r.id = a.run_id AND r.project = a.project
 		JOIN jobs j ON j.id = r.job_id AND j.project = a.project
-		WHERE a.project = ? AND a.suggestion_post != '' AND {}
+		WHERE a.project = ? AND a.suggestion_post != '' AND a.sandbox != '{}' AND {}
 		AND NOT EXISTS (SELECT 1 FROM jobs f WHERE f.project = a.project
 			AND f.source = 'evolve-feedback:' || a.project || ':' || a.id)
 		ORDER BY a.at, CAST(SUBSTR(a.id, 3) AS INTEGER) LIMIT 1"#,
+        crate::api::SETTLED_UNMEASURED,
         crate::finalization::FINALIZED_EXPERIMENT_SQL
     );
     let row: Option<FeedbackArchiveRow> = tx

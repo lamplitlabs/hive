@@ -29,28 +29,6 @@ export const SECTION_TITLE: Record<ForYouSection, string> = {
   problems: "Machine and provider",
 };
 
-export const SECTION_NOTE: Record<ForYouSection, string> = {
-  decisions: "Records an agent proposed; accept, defer or decline each.",
-  proposals: "Changes an agent wants to make and needs your yes or no on.",
-  questions: "Agents asked you something and stopped until you answer.",
-  compute: "Agents asked for more machines; each costs money while it runs.",
-  work: "Ideas the agents could not settle themselves.",
-  drafts: "Text an agent drafted from the repository, to adopt or discard.",
-  steps: "One step a project's self-improvement loop waits on.",
-  problems: "Agents can't work until these are fixed.",
-};
-
-export const SECTION_KIND: Record<ForYouSection, Kind> = {
-  decisions: "decision",
-  proposals: "proposal",
-  questions: "question",
-  compute: "machine",
-  work: "suggestion",
-  drafts: "record",
-  steps: "rule",
-  problems: "machine",
-};
-
 // One row on the page, whichever kind it came from. `urgent` lifts it to
 // the top of its section (a stop question, an expired sign-in); `at` is
 // the item's own date (ISO or "" when unknown) for the order within.

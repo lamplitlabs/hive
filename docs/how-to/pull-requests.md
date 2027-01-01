@@ -52,8 +52,8 @@ pull request for the whole task:
 - The title is the task's id and title:
   `TASK-001: Rate-limit the public API`.
 - The body names the task, lists its jobs with their branches, and says
-  that merging closes the task and that closing it unmerged sends the task
-  back to its lead (the agent that owns the project).
+  that the result is checked after the merge and that closing it unmerged
+  sends the task back to its lead (the agent that owns the project).
 - The agents' commits carry the trailers `Hive-Agent`, `Hive-Job` and
   `Hive-Executor`, and `hive verify <commit> --project my-app` checks one
   against the run that made it.
@@ -97,7 +97,7 @@ brief](../review.md#the-proof-of-a-brief)). **Runs** lists its run under the job
 
 | Verdict | What it means | What happens next |
 | --- | --- | --- |
-| merge | The diff does what you asked and what the title says, the check passes, the brief's proof is met, and the change is safe and in scope. | The reviewer merges it on GitHub with a merge commit. The task's line reads *Merged: PR #7.* and the task is done. |
+| merge | The diff does what you asked and what the title says, the check passes, the brief's proof is met, and the change is safe and in scope. | The reviewer merges it on GitHub with a merge commit. The task's line reads *Merged: PR #7.*; the task waits for an independent check of the result before it is done. |
 | changes | The change is right but not ready: a failing test, a missing case. | The note goes on the pull request, one follow-up job is queued, its commits go onto the same pull request, and the reviewer reads the new head. |
 | owner | A person should decide. | The findings go on the pull request as a comment, and it waits for you. |
 
@@ -242,12 +242,14 @@ to no task and no session: merge it with the command of step 5 or on GitHub.
 
 ## Check that it worked
 
-- The task's line reads *Merged: PR #7.*, the task sits under **Done** on
+- The task's line reads *Merged: PR #7.* The task stays in review until an
+  independent check has verified the result; then it sits under **Done** on
   **Tasks**, and **Reports** lists it with its pull request.
 - Your checkout's default branch holds the merge: the runner fast-forwards it.
 - **Insights** has a **Merges** tile. It opens **Merged work**, the list
   of finished work that changed your source code.
-- `hive task list --project my-app` shows `TASK-001` as `done`.
+- `hive task list --project my-app` shows `TASK-001` as `done` once that check
+  has passed.
 
 ## When something goes wrong
 

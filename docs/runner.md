@@ -225,20 +225,29 @@ and insertion order. Sessions → Background shows working jobs first, then
 the queue in that order. A paused lead's sitting is marked **Paused** and
 stays out of that order until the lead resumes.
 
-There is one exception: a job held for a restart or for the owner's work goes
-to the agent that held it before any older job, in any project. Holding a job
-puts it at the back of the queue. If its holder took an older job first,
+There are two exceptions. First, a job held for a restart or for the owner's
+work goes to the agent that held it before any older job, in any project.
+Holding a job puts it at the back of the queue. If its holder took an older job first,
 another agent could take the held one and start it over, without the kept
 clone and conversation. Several held jobs of one agent keep the queue's order
-among themselves. The list under Sessions → Background does not show the
-exception: a held job stands there at its place in the queue.
+among themselves.
+
+Second, a review fix (`pr-fix:<slug>:<n>`) that an open task waits for takes
+the turn of an older fleet job of the same project, the oldest such fix
+first. It never passes an older job of the owner's (`jobs::lease_job`), and it
+does not take the turn of another project's job.
+
+The list under Sessions → Background shows neither exception: a held job or a
+fix stands there at its place in the queue.
 
 FIFO applies after the slot's restrictions. A job that needs a different
 machine, an occupied lead, a closed lane or more disk space does not block
 jobs the slot can run. The express slot still takes only the owner's work.
-A review fix (`pr-fix:<slug>:<n>`) that a task's delivery waits on can run
-alongside queued owner work in its project (`fleet_waits_sql`): the task's
-newest delivery event is a `land.pr-held` naming the job in `waits_fix`.
+A review fix that an open task waits for can also run alongside queued owner
+work in its project (`fleet_waits_sql`). A task waits for it when pull request
+`n` is the task's own (`land.pr`) and neither merged nor closed since, or when
+the task's newest delivery event is a `land.pr-held` naming the job in
+`waits_fix` (`yield_lane::awaited_fix_sql`).
 Lanes, caps and the load line hold it like any fleet job, and a review fix
 nothing waits on keeps its ordinary place. On 2026-12-26 the fix of pull
 request 597 stayed queued over 17 hours while TASK-386 waited for it
@@ -788,8 +797,18 @@ line, in the store, or in a log, and falls back to `--auth-mode login` when the
 key is not readable. When the account lives in a subscription other than the
 CLI's default, name it with `backup.subscription` (name or id): every `az`
 call then carries `--subscription`, so the key is found and the login's token
-is cut for that tenant. The `run:` destination gets no pruning - the command owns
-its remote. The outcome (size, digest, location, what was pruned, or the error)
+is cut for that tenant.
+
+The folders shared with Hive Connect (rooms, members, shared files) are in a
+file of their own, `~/.hive/connect.sqlite`. When it exists, every backup
+copies it the same way and delivers it to the same place as
+`hive-<host>-<stamp>.connect.sqlite.gz`, with the stamp of the store's copy.
+Both files are made and checked before either leaves the machine, a failure of
+either is a failed backup, and `backup.keep` removes the two together. A `run:`
+command runs once for each file. Putting them back is in
+[Restore a copy](how-to/operations.md#restore-a-copy).
+
+The `run:` destination gets no pruning - the command owns its remote. The outcome (size, digest, location, what was pruned, or the error)
 is recorded as `backup.done`/`backup.failed` on the bus and under the Cleanup
 panel in the console; a failed backup is tried again within the hour regardless
 of the cadence. The Settings page has the three caps under **Backups**.
@@ -797,8 +816,9 @@ of the cadence. The Settings page has the three caps under **Backups**.
 Old ledger rows nothing reads any more are not deleted but moved, once a month,
 to `~/.hive/hive-archive.sqlite` next to the store (`daemon.archive_days`,
 90 by default; `hive store archive --dry-run` shows what would go); see
-"Store archive" in [recovery.md](recovery.md). A backup copies `hive.sqlite`
-only, so the side file is a separate copy to keep if old history matters.
+"Store archive" in [recovery.md](recovery.md). A backup leaves
+`hive-archive.sqlite` out, so the side file is a separate copy to keep if old
+history matters.
 
 ## Keeping the machine awake
 

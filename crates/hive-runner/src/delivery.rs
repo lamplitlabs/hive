@@ -4260,7 +4260,7 @@ fn task_body(
             b.push_str(&format!("{}. {}\n", item.n, item.text));
         }
     }
-    b.push_str("\nThe Hive reviewer reviews this pull request. Merging it closes the task; closing it unmerged sends the task back to its lead.\n");
+    b.push_str("\nThe Hive reviewer reviews this pull request. After the merge Hive checks the result before the task is done; closing it unmerged sends the task back to its lead.\n");
     b
 }
 
@@ -8127,7 +8127,7 @@ fn settle_merged(
 
 /// What follows a pull request's `land.merged`, whether the forge merged
 /// it or the pass closed it as landed (`landed.rs`): its local branches
-/// deleted and its jobs' cleared, its task done, its conversation finished,
+/// deleted and its jobs' cleared, its task awaiting verification, its conversation finished,
 /// the owner's merge question answered with `outcome`, and the checkout's
 /// default branch brought up to the upstream. Returns the notes, each
 /// after a `; `.
@@ -8151,8 +8151,8 @@ fn after_merge(
     clear_branches(s, &slug, pr);
     let task = field(pr, "task");
     if !task.is_empty() {
-        line.push_str("; task done");
-        if let Err(e) = hive_tasks::set_status(s, task, "done", ACTOR) {
+        line.push_str("; task awaiting verification");
+        if let Err(e) = hive_tasks::outcomes::after_merge(s, task, ACTOR) {
             line.push_str(&format!(" (status not changed: {e})"));
         }
     }
@@ -8696,15 +8696,17 @@ mod tests {
             ["pr list --head", "pr create --head", "pr list --state"]
         );
 
-        // Merged on the forge: the upstream main moves, the task is done,
+        // Merged on the forge: the upstream main moves, the task awaits verification,
         // the local branches go.
         merge_on_forge(&gh, &bare, 7);
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#7 merged; task done")),
+            lines
+                .iter()
+                .any(|l| l.contains("#7 merged; task awaiting verification")),
             "{lines:?}"
         );
-        assert_eq!(status(&s, &task), "done");
+        assert_eq!(status(&s, &task), "review");
         let d = hive_tasks::delivery_for(&s, &task).unwrap();
         assert_eq!(d.state, "merged", "{d:?}");
         assert_eq!(d.waiting, 0, "the jobs' branches are cleared");
@@ -8830,7 +8832,7 @@ mod tests {
         assert!(
             lines.iter().any(|l| l.contains("#7 closed as landed")
                 && l.contains(&format!("review job {} cancelled", review.id))
-                && l.contains("task done")),
+                && l.contains("task awaiting verification")),
             "{lines:?}"
         );
         assert!(
@@ -8843,7 +8845,7 @@ mod tests {
             "{}",
             gh.close_comment_of(7)
         );
-        assert_eq!(status(&s, &task), "done");
+        assert_eq!(status(&s, &task), "review");
         assert_eq!(job_row(&s, &review.id).str("status"), "cancelled");
         assert_eq!(events(&s, "land.merged"), 1);
         let merged = last_detail(&s, "land.merged");
@@ -8935,11 +8937,13 @@ mod tests {
         merge_on_forge(&gh, &bare, 7);
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#7 merged; task done")
-                && l.contains("the owner's merge question answered")),
+            lines
+                .iter()
+                .any(|l| l.contains("#7 merged; task awaiting verification")
+                    && l.contains("the owner's merge question answered")),
             "{lines:?}"
         );
-        assert_eq!(status(&s, &task), "done");
+        assert_eq!(status(&s, &task), "review");
         assert_eq!(
             answers_on(&s, &asked),
             [
@@ -9100,10 +9104,12 @@ mod tests {
         merge_on_forge(&gh, &bare, 7);
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#7 merged; task done")),
+            lines
+                .iter()
+                .any(|l| l.contains("#7 merged; task awaiting verification")),
             "{lines:?}"
         );
-        assert_eq!(status(&s, &task), "done");
+        assert_eq!(status(&s, &task), "review");
         assert_eq!(hive_tasks::delivery_for(&s, &task).unwrap().waiting, 0);
         assert!(rev(&repo, "refs/heads/hive/worker/c").is_empty());
         assert_eq!(
@@ -9295,10 +9301,12 @@ mod tests {
         merge_on_forge(&gh, &bare, 7);
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#7 merged; task done")),
+            lines
+                .iter()
+                .any(|l| l.contains("#7 merged; task awaiting verification")),
             "{lines:?}"
         );
-        assert_eq!(status(&s, &task), "done");
+        assert_eq!(status(&s, &task), "review");
         assert_eq!(ref_of(&repo, "refs/heads/main"), tip);
     }
 
@@ -10721,10 +10729,12 @@ mod tests {
         gh.heal();
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#7 merged; task done")),
+            lines
+                .iter()
+                .any(|l| l.contains("#7 merged; task awaiting verification")),
             "{lines:?}"
         );
-        assert_eq!(status(&s, &task), "done");
+        assert_eq!(status(&s, &task), "review");
     }
 
     #[test]
@@ -14736,7 +14746,9 @@ exit 0
         merge_on_forge(&gh, &bare, 7);
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#7 merged; task done")),
+            lines
+                .iter()
+                .any(|l| l.contains("#7 merged; task awaiting verification")),
             "{lines:?}"
         );
         assert_eq!(ref_of(&repo, "refs/heads/main"), first_head);
@@ -16244,7 +16256,9 @@ exit 0
         merge_on_forge(&gh, &bare, 7);
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#7 merged; task done")),
+            lines
+                .iter()
+                .any(|l| l.contains("#7 merged; task awaiting verification")),
             "{lines:?}"
         );
         assert!(
@@ -16283,7 +16297,7 @@ exit 0
         assert!(pr.get("stack_on").is_none(), "{pr}");
         assert_eq!(pr["retargeted_from"], first_branch);
         assert_eq!(pr["opened"], false);
-        assert_eq!(status(&s, &first), "done");
+        assert_eq!(status(&s, &first), "review");
         assert_eq!(status(&s, &second), "in_progress");
         assert!(tend_proj(&s, &proj, TEST_NOW).is_empty());
 
@@ -16296,10 +16310,12 @@ exit 0
         merge_on_forge(&gh, &bare, 8);
         let lines = tend_proj(&s, &proj, TEST_NOW);
         assert!(
-            lines.iter().any(|l| l.contains("#8 merged; task done")),
+            lines
+                .iter()
+                .any(|l| l.contains("#8 merged; task awaiting verification")),
             "{lines:?}"
         );
-        assert_eq!(status(&s, &second), "done");
+        assert_eq!(status(&s, &second), "review");
     }
 
     #[test]

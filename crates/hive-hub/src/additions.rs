@@ -67,6 +67,7 @@ impl Handler {
             }
             "events" => self.addition_events(w, r, parts),
             "tasks" => self.addition_tasks(w, r, parts),
+            "outcomes" if parts.len() == 1 => self.outcomes(w, r),
             "jobs" => self.addition_jobs(w, r, parts),
             "code-deliveries" => self.addition_code_deliveries(w, r, parts),
             "kpis" => self.addition_kpis(w, r, parts),
@@ -970,6 +971,71 @@ impl Handler {
         match hive_tasks::refile(store, &cur.id, raise, hive_store::HUMAN_AGENT) {
             Ok(new) => write_json(w, 201, json!({"request": value_from(&new)})),
             Err(e) => addition_failure(w, e.to_string()),
+        }
+    }
+
+    fn outcomes(&self, w: &mut ResponseWriter, r: &Request) {
+        if !addition_method(w, r, vec!["GET".into(), "POST".into()])
+            || !self.addition_available(w, r, vec!["tasks".into(), "task_outcomes".into()])
+        {
+            return;
+        }
+        let Some(s) = self.store.as_deref() else {
+            return;
+        };
+        if r.method == "GET" {
+            match hive_tasks::outcomes::list(s, &self.project) {
+                Ok(items) => crate::server::write_json_etag(w, r, json!({"items":items})),
+                Err(e) => write_error(
+                    w,
+                    500,
+                    "Cannot read outcomes".into(),
+                    e.to_string(),
+                    "Refresh the list.".into(),
+                ),
+            }
+            return;
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Change {
+            id: String,
+            revision: i64,
+            action: String,
+            #[serde(default)]
+            checks: Vec<String>,
+        }
+        let (payload, ok) = crate::server::read_payload(w, r);
+        if !ok {
+            return;
+        }
+        let Ok(req) = serde_json::from_value::<Change>(json!(payload)) else {
+            write_error(
+                w,
+                400,
+                "Invalid request".into(),
+                "Expected task, revision and action.".into(),
+                "Refresh and try again.".into(),
+            );
+            return;
+        };
+        let _lock = ADDITION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        match hive_tasks::outcomes::change(
+            s,
+            &self.project,
+            &req.id,
+            req.revision,
+            &req.action,
+            &req.checks,
+        ) {
+            Ok(()) => write_json(w, 200, json!({"ok":true})),
+            Err(e) => write_error(
+                w,
+                409,
+                "Cannot update checks".into(),
+                e.to_string(),
+                "Refresh and check the request.".into(),
+            ),
         }
     }
 
@@ -2959,6 +3025,36 @@ mod tests {
             r#"{"status":"in_progress"}"#,
         );
         assert_eq!(status, 409);
+    }
+
+    #[test]
+    fn outcomes_track_owner_edits_and_stale_writes() {
+        let _serial = crate::test_helpers::serial();
+        let s = http::additions_store(false);
+        http::additions_project(&s, "one");
+        let t = hive_tasks::new(
+            &s.store,
+            "one",
+            "Cards",
+            "Proof:\n- Send without names",
+            0,
+            "human",
+        )
+        .unwrap();
+        let call = |method, body| {
+            http::additions_request(http::handler(&s), method, "/api/v1/outcomes", body)
+        };
+        let (status, o) = call("GET", "");
+        assert_eq!(status, 200, "{o:?}");
+        assert_eq!(o["items"][0]["checks"], json!(["Send without names"]));
+        let edit =
+            json!({"id":t.id,"action":"edit","revision":1,"checks":["Open the card"]}).to_string();
+        assert_eq!(call("POST", &edit).0, 200);
+        assert_eq!(call("POST", &edit).0, 409);
+        assert_eq!(
+            call("GET", "").1["items"][0]["checks"],
+            json!(["Open the card"])
+        );
     }
 
     #[test]

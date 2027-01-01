@@ -24,8 +24,6 @@ const scriptInHive = (path) =>
 const scriptHome = (name) => DIR + "/" + (name || "<name>") + ".sh";
 
 export const KINDS = ["task", "improve", "clean", "reflect"];
-export const SCRIPT_JOB_KINDS = ["task", "improve"];
-
 export function everyMinutes(every) {
   const t = String(every || "")
     .trim()

@@ -52,7 +52,9 @@ it back. Copies someone downloaded stay with them.
 ## 4. Put something in
 
 - **Files** takes files up to 5 MB each, at most 500 files or 100 MB in a
-  folder. Changes to the original on your machine do not follow.
+  folder. Changes to the original on your machine do not follow. A guest's
+  upload is cut off when nothing arrives for 5 seconds, or when it is slower
+  than about 64 KB a second on average.
 - **Conversation** sends a message of up to 4,000 characters.
 - **Add excerpt**, in the same tab, lets you pick messages from one of the
   project's sessions, edit the text, and share only what you then send.
@@ -108,8 +110,10 @@ console. On the **People** tab the person is no longer **Invite pending**.
 ## Where the folders are kept
 
 Folders, members and files are in `connect.sqlite` in the Hive home
-(`~/.hive`). The store's backup (`backup.to`) does not copy it, so copy it
-yourself if the folders matter.
+(`~/.hive`). When `backup.to` is set, each backup of the store also copies it,
+as `hive-<host>-<stamp>.connect.sqlite.gz`;
+[Restore a copy](operations.md#restore-a-copy) says how to put it back. A copy
+made by hand with `hive export --db` does not include it.
 
 ## Read more
 

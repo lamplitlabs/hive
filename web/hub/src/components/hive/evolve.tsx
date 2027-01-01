@@ -89,62 +89,6 @@ export const amendCommand = (id: string) => "hive record amend " + id + " --body
 // What each of the two records is for (their names, RECORD_WORD, live in evolve-gate.ts).
 const RECORD_HINT = { constitution: "the rules self-improvement follows: what agents may change and how far", evaluators: "how each experiment is judged" } as const;
 const seededTitle = (from: string) => "Still the template's text" + (from ? " (copied from " + seedName(from) + ")" : "") + ". An agent drafts a version for this project for you to adopt, or you can edit it yourself.";
-const ownTitle = (r: EvolveRecordRef, what: "constitution" | "evaluators") => r.id + ", version " + num(r.rev) + (r.seeded_from ? ": started as the template's text and edited since" : ": " + RECORD_HINT[what]);
-
-// A record as one chip (ADR-030): its version and whether the text is still
-// the template's. Nothing when the hub does not report the record.
-export function RecordChip({ r, what, className }: { r: EvolveRecordRef | null | undefined; what: "constitution" | "evaluators"; className?: string }) {
-  if (r === undefined) return null;
-  const word = RECORD_WORD[what];
-  if (r === null)
-    return (
-      <ToneBadge tone="warn" title={"No " + word.toLowerCase() + " yet. " + sentence(RECORD_HINT[what]) + "."} className={className}>
-        {"No " + word.toLowerCase()}
-      </ToneBadge>
-    );
-  // ADR-046: a seeded record says what waits on it - a draft to adopt, a drafting job, or nothing yet.
-  if (r.draft)
-    return (
-      <ToneBadge tone="info" title={r.draft.author + " drafted it from the repository. Read and adopt it on the Self-improvement page."} className={className}>
-        {word + ": draft to review"}
-      </ToneBadge>
-    );
-  if (r.seeded && r.draft_job)
-    return (
-      <ToneBadge tone="info" title={"An agent is drafting it from the repository (job " + r.draft_job.id + ")"} className={className}>
-        {word + ": being drafted"}
-      </ToneBadge>
-    );
-  if (r.seeded)
-    return (
-      <ToneBadge tone="warn" title={seededTitle(r.seeded_from)} className={className}>
-        {word + ": template text"}
-      </ToneBadge>
-    );
-  return (
-    <ToneBadge tone="ok" title={ownTitle(r, what)} className={className}>
-      {word + " v" + num(r.rev)}
-    </ToneBadge>
-  );
-}
-
-// One line under a project card's tiles: how far the loop may go and why.
-// The constitution leads (it is the first gate); the scoring rules only speak
-// up when they alone are missing - one seed fills both - so the line stays short.
-// The starting-score chip reports the runner's progress (ADR-031), never a step.
-export function EvolveBadges({ g, className }: { g: EvolveGate; className?: string }) {
-  return (
-    <div className={cn("flex flex-wrap items-center gap-1.5 text-xs", className)}>
-      <RecordChip r={g.constitution} what="constitution" />
-      {g.evaluators === null && g.constitution ? <RecordChip r={null} what="evaluators" /> : null}
-      <ToneBadge tone={g.fixtures_enabled ? "ok" : "neutral"} className={g.fixtures_enabled ? undefined : "text-muted-foreground"} title="Test cases agents may see; every experiment is measured against them">
-        {plural(g.fixtures_enabled, "test case")}
-      </ToneBadge>
-      <BaselineChip g={g} />
-      <LevelBadge level={g.evolve_level} />
-    </div>
-  );
-}
 
 // ----- the starting score (baseline, ADR-031) ----------------------------------
 

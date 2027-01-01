@@ -1194,18 +1194,39 @@ pub(crate) fn lease_job(
         }
         // All restrictions above decide which work fits this slot. Neither
         // priority nor the last project to run changes the remaining order.
-        // The one exception: a job held by the agent it would go to comes
+        // Two exceptions. A job held by the agent it would go to comes
         // first. A held job re-enters the queue at the back, and its holder,
         // once busy with an older job of the fleet's, no longer keeps it:
         // another agent would start it over (TASK-467).
-        sql.push_str(&format!(
+        // And a review fix an open task waits for takes the turn of an older
+        // fleet job of its project (awaited_fix_sql), below.
+        let order = format!(
             " ORDER BY CASE WHEN EXISTS (SELECT 1 FROM harness_sessions h WHERE h.job_id = j.id AND h.status = 'held' AND h.agent = candidate) THEN 0 ELSE 1 END, {} LIMIT 1",
             hive_store::queue_order_sql()
-        ));
+        );
         let refs: Vec<&dyn rusqlite::ToSql> = vals.iter().map(|v| &**v).collect();
-        let r = one_dyn(q, &sql, &refs)?;
+        let mut r = one_dyn(q, &format!("{sql}{order}"), &refs)?;
         if r.0.is_empty() {
             return Ok(());
+        }
+        if !is_owner_driven(&r) && !held_by(q, &r.str("id"), &r.str("candidate"))? {
+            // The owner's jobs stand in this second pick too: when one of
+            // them comes before the fix, the fix would pass it, and the
+            // first pick stands.
+            let project = r.str("project");
+            let mut refs = refs;
+            refs.push(&project);
+            let first = one_dyn(
+                q,
+                &format!(
+                    "{sql} AND ({OWNER_DRIVEN_SQL} OR (j.project = ? AND {})){order}",
+                    crate::yield_lane::awaited_fix_sql()
+                ),
+                &refs,
+            )?;
+            if !first.0.is_empty() && !is_owner_driven(&first) {
+                r = first;
+            }
         }
         let agent = r.str("candidate");
         let held = one_dyn(
@@ -1253,6 +1274,16 @@ pub(crate) fn lease_job(
         Ok(())
     })?;
     Ok(leased)
+}
+
+/// Whether `agent` holds a harness session of `job` to carry on.
+fn held_by(q: &Querier, job: &str, agent: &str) -> Result<bool> {
+    let row = one_dyn(
+        q,
+        "SELECT h.id FROM harness_sessions h WHERE h.job_id = ? AND h.status = 'held' AND h.agent = ? LIMIT 1",
+        &[&job, &agent],
+    )?;
+    Ok(!row.0.is_empty())
 }
 
 pub(crate) fn finish_job(

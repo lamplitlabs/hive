@@ -108,10 +108,22 @@ turns it into **jobs**, the steps. Each job is one agent's run:
 4. The commits are copied to a branch `hive/<agent>/<job>` in your
    checkout, and the clone is removed.
 
+A merge does not finish a task. Hive then starts one more run, which reads
+the merged change in a fresh clone, changes nothing, and answers each
+**success check** with its evidence. The checks are the brief's `Proof:`
+lines (the whole brief when it has none), or the ones you write on the
+console. When every check passes, the task is done. When one fails, Hive
+queues a repair, which goes through a pull request and is checked again,
+at most twice. A check still failing after that, or one the run cannot
+decide, is shown as **Partial** or **Blocked**, with **Resume
+verification**
+([What happened to your requests](console.md#what-happened-to-your-requests)).
+
 A task is one conversation: your words, the lead's replies and every run as a
 chapter, live. You steer by typing into it. Queued jobs run oldest first,
-except that an agent resumes a job it held before it takes another, and one
-slot is kept for your own work. A **session** is the other way to work: a
+except that an agent resumes a job it held before it takes another, the fix of
+an open task's pull request goes before the fleet's older work in its project,
+and one slot is kept for your own work. A **session** is the other way to work: a
 conversation with one agent, in a worktree of its own on a `hive/chat-<id>`
 branch.
 

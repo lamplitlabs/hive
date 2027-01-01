@@ -249,5 +249,3 @@ export function setupSteps(s: SetupSnapshot): SetupStep[] {
 }
 
 // ----- working now ---------------------------------------------------------
-
-export const WORKING_SHOWN = 6;

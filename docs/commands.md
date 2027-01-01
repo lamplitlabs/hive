@@ -1146,10 +1146,10 @@ Flags:
 
 ### backup
 
-Copy the store off this machine: a checked, gzipped copy of hive.sqlite to backup.to - a directory, az://ACCOUNT/CONTAINER\[/PREFIX\] (Azure Blob Storage), or `run: COMMAND {file} {name}` (the daemon does this every backup.every_hours); --status shows the last one and when the next is due.
+Copy the store off this machine: a checked, gzipped copy of hive.sqlite, and of Hive Connect's connect.sqlite when there is one, to backup.to - a directory, az://ACCOUNT/CONTAINER\[/PREFIX\] (Azure Blob Storage), or `run: COMMAND {file} {name}` (the daemon does this every backup.every_hours); --status shows the last one and when the next is due.
 
 ```text
-hive backup  copy the store off this machine: a checked, gzipped copy of hive.sqlite to backup.to - a directory, az://ACCOUNT/CONTAINER[/PREFIX] (Azure Blob Storage), or `run: COMMAND {file} {name}` (the daemon does this every backup.every_hours); --status shows the last one and when the next is due
+hive backup  copy the store off this machine: a checked, gzipped copy of hive.sqlite, and of Hive Connect's connect.sqlite when there is one, to backup.to - a directory, az://ACCOUNT/CONTAINER[/PREFIX] (Azure Blob Storage), or `run: COMMAND {file} {name}` (the daemon does this every backup.every_hours); --status shows the last one and when the next is due
 
 Usage: hive backup [--to DEST] [--keep N] [--status] [--json]
 

@@ -736,7 +736,7 @@ fn retire_green_cards_inner(
             None if ran >= GREEN_CHECKS_PER_PASS => break,
             None => {
                 ran += 1;
-                let verdict = card_check(s, project, &proj.path, &commit, &check);
+                let verdict = card_check(&cancel, s, project, &proj.path, &commit, &check);
                 s.event(
                     &opts.agent,
                     CARD_CHECK_EVENT,
@@ -826,16 +826,26 @@ fn card_check_verdict(
 /// failed, ran no test, timed out, or the clone failed). The clone is removed
 /// before this returns.
 pub(crate) fn card_check(
+    cancel: &hive_bus::CancellationToken,
     s: &hive_store::Store,
     project: &str,
     repo: &str,
     commit: &str,
     check: &str,
 ) -> CardCheck {
-    card_check_within(s, project, repo, commit, check, green_check_timeout(s))
+    card_check_within(
+        cancel,
+        s,
+        project,
+        repo,
+        commit,
+        check,
+        green_check_timeout(s),
+    )
 }
 
 fn card_check_within(
+    parent: &hive_bus::CancellationToken,
     s: &hive_store::Store,
     project: &str,
     repo: &str,
@@ -862,9 +872,9 @@ fn card_check_within(
         let home = root.join("homes").join("1").display().to_string();
         // The clone and the check are bounded each on its own: a slow clone
         // of a large tree never eats the check's time.
-        let cancel = hive_bus::CancellationToken::new().with_timeout(timeout);
+        let cancel = parent.with_timeout(timeout);
         crate::clones::stripped_clone(&cancel, repo, commit, &clone, &keys)?;
-        let cancel = hive_bus::CancellationToken::new().with_timeout(timeout);
+        let cancel = parent.with_timeout(timeout);
         std::fs::create_dir_all(&home)?;
         let shared = crate::process::measurement_cargo_target(&s.home, project);
         crate::process::prepare_measurement_caches(&home, Some(&shared))?;
@@ -904,6 +914,108 @@ fn card_check_within(
     .unwrap_or(CardCheck::Open);
     let _ = crate::clones::remove_managed(s, &id);
     verdict
+}
+
+/// Whether the default branch has overtaken a finished experiment: the check
+/// of its card (`brief`) did not pass when the planner ran it, before the job
+/// was `planned_at`, and it passes at `commit` now, or counts 0 there. Such a
+/// card has nothing left to prove, so the lane settles it unmeasured.
+///
+/// Returns the check and what it shows. `None` leaves the experiment to be
+/// measured: no check, no planner verdict on that check, a check that was
+/// green already, one that still fails, could not run, or was cancelled. The
+/// verdict is kept per commit like the planner's, so a deferred experiment
+/// does not run its check again until the default branch moves.
+pub fn overtaken_check(
+    cancel: &hive_bus::CancellationToken,
+    s: &hive_store::Store,
+    card: OvertakenCard<'_>,
+    actor: &str,
+) -> Result<Option<Overtaken>> {
+    let OvertakenCard {
+        project,
+        repo,
+        commit,
+        suggestion,
+        brief,
+        planned_at,
+    } = card;
+    let check = crate::card::card_check_of(brief);
+    if suggestion.is_empty()
+        || commit.is_empty()
+        || check.is_empty()
+        || hive_store::secret_shaped(&check)
+        || check.contains(['\n', '\0'])
+    {
+        return Ok(None);
+    }
+    // What the planner saw: its last verdict on this check before the job.
+    let planned: Option<(Option<bool>, Option<i64>)> = s
+        .conn()?
+        .query_row(
+            "SELECT json_extract(detail, '$.green'), json_extract(detail, '$.count') FROM events
+            WHERE action = ? AND subject = ? AND at <= ? AND json_valid(detail)
+            AND json_extract(detail, '$.check') = ? ORDER BY seq DESC LIMIT 1",
+            params![CARD_CHECK_EVENT, suggestion, planned_at, check],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if !matches!(planned, Some((Some(false), count)) if count != Some(0)) {
+        return Ok(None);
+    }
+    let verdict = match card_check_verdict(s, suggestion, commit)? {
+        Some(verdict) => verdict,
+        None => {
+            let verdict = card_check(cancel, s, project, repo, commit, &check);
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            s.event(
+                actor,
+                CARD_CHECK_EVENT,
+                suggestion,
+                serde_json::json!({
+                    "project": project,
+                    "commit": commit,
+                    "check": check,
+                    "green": verdict == CardCheck::Green,
+                    "count": verdict.count(),
+                }),
+            )?;
+            verdict
+        }
+    };
+    Ok(match verdict {
+        CardCheck::Green => Some(Overtaken {
+            check,
+            shows: "passes",
+        }),
+        CardCheck::Counted(0) => Some(Overtaken {
+            check,
+            shows: "counts 0",
+        }),
+        _ => None,
+    })
+}
+
+/// The finished experiment [`overtaken_check`] looks at, and where.
+#[derive(Debug, Clone, Copy)]
+pub struct OvertakenCard<'a> {
+    pub project: &'a str,
+    pub repo: &'a str,
+    /// The default branch's commit the check runs on.
+    pub commit: &'a str,
+    pub suggestion: &'a str,
+    pub brief: &'a str,
+    pub planned_at: &'a str,
+}
+
+/// A card's check the default branch turned green without its experiment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overtaken {
+    pub check: String,
+    /// What the check shows on the default branch now.
+    pub shows: &'static str,
 }
 
 /// Close a voted card whose check already passes on the default branch: a
@@ -2753,7 +2865,15 @@ mod tests {
         let p = s.project("demo").unwrap().unwrap();
         let head = test_git(&p.path, &["rev-parse", "HEAD"]);
         let within = |check: &str, secs: u64| {
-            card_check_within(&s, "demo", &p.path, &head, check, Duration::from_secs(secs))
+            card_check_within(
+                &hive_bus::CancellationToken::new(),
+                &s,
+                "demo",
+                &p.path,
+                &head,
+                check,
+                Duration::from_secs(secs),
+            )
         };
         let green = |check: &str| within(check, 120) == CardCheck::Green;
         assert!(green("true"));

@@ -196,15 +196,6 @@ export function readPasskeyHeaders(get: (name: string) => string | null | undefi
   }
 }
 
-// The nonce reply (GET /api/v1/nonce). Tolerant of a brain that answers
-// { nonce } alone.
-export interface NonceReply {
-  nonce: string;
-  expires_at?: string;
-  origin?: string;
-  rp_id?: string;
-}
-
 export function nonceOf(reply: unknown): string {
   const n = (reply as { nonce?: unknown } | null)?.nonce;
   if (typeof n !== "string" || !n) throw new Error("the brain's nonce reply has no nonce");

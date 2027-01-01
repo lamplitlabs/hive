@@ -177,16 +177,6 @@ export function ItemCardActions({ children, className }: { children: React.React
   );
 }
 
-// A compact fact tile for the inside of a card (used by project cards).
-export function Fact({ n, label, tone, className }: { n: React.ReactNode; label: string; tone?: "ok" | "warn" | "bad" | "accent" | "info"; className?: string }) {
-  return (
-    <div className={cn("min-w-0 rounded-lg bg-muted/60 px-2 py-2 text-center", className)}>
-      <div className={cn("tnum text-base font-semibold leading-tight tracking-tight anywhere", tone === "ok" && "text-ok", tone === "warn" && "text-warn", tone === "bad" && "text-bad", tone === "accent" && "text-accent-2", tone === "info" && "text-info")}>{n}</div>
-      <div className="mt-0.5 text-xs leading-tight text-muted-foreground anywhere">{label}</div>
-    </div>
-  );
-}
-
 // Section heading for a card group: lives in section-heading.tsx now;
 // re-exported so existing imports keep working.
 export { SectionHeading } from "./section-heading";

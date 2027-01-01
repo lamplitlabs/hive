@@ -195,9 +195,3 @@ function sentence(t: string): string {
   if (!s) return s;
   return s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".");
 }
-
-// Kept for the pages that still name it: a question now always answers with
-// a pick. Without the answers it can only say it is with the lead.
-export function AnswerBox({ id, summary, canDecide = true, answers }: { id: string; summary: string; canDecide?: boolean; autoFocus?: boolean; answers?: QuestionAnswers }) {
-  return <AnswerPicker id={id} summary={summary} canDecide={canDecide} answers={answers ?? { kind: "with-lead", missing: "it names no answers to pick" }} />;
-}
