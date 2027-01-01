@@ -76,6 +76,7 @@ pub mod manifest;
 pub mod multipass;
 pub mod new_project;
 pub mod onboard;
+mod outcomes;
 pub mod owner_wait;
 pub mod p256;
 pub mod pair;

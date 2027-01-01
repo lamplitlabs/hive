@@ -2875,8 +2875,34 @@ impl Runtime {
         } else {
             text.clone()
         };
+        // The first user row above can create the task. Refresh after it,
+        // and give reopened sessions the owner's current checks, not a
+        // stale proposal from the transcript. Keep the raw request intact.
+        let continuing = !row.task_id.is_empty();
+        let row = if first {
+            self.store.chat_get(&self.id).ok().flatten().unwrap_or(row)
+        } else {
+            row
+        };
+        let outcome_task = (row.parent.is_empty()
+            && !row.lockdown
+            && !row.project.is_empty()
+            && !row.task_id.is_empty())
+        .then(|| (self.store.clone(), row.task_id.clone()));
+        let message = if continuing
+            && owner_code
+            && let Some((store, id)) = &outcome_task
+            && let Ok(checks) = hive_tasks::outcomes::checks(store, id)
+            && !checks.is_empty()
+        {
+            format!(
+                "Current outcome checks (owner corrections win; not a new request): {}\n\n{message}",
+                json!(checks)
+            )
+        } else {
+            message
+        };
         let message = if first {
-            let row = self.store.chat_get(&self.id).ok().flatten().unwrap_or(row);
             let brief = self.brief(&row);
             format!("{brief}\n\n{message}")
         } else {
@@ -2898,6 +2924,7 @@ impl Runtime {
             if owner_code {
                 agent.pending_owner_request = Some(text.clone());
             }
+            agent.outcome_task = outcome_task;
             agent.set_automations(can_schedule.then(|| (self.store.clone(), self.id.clone())));
             agent.set_artifact_store(can_use_artifacts.then(|| self.store.clone()));
             (agent.steer_slot(), agent.proc_view())
@@ -7820,7 +7847,7 @@ pub fn brief_text_with(
     );
     if row.parent.is_empty() {
         b.push_str(
-            "For open-ended features, first explore existing flows. Use plan.journey to define the user's outcome and test it end to end. Ask what the owner would have to correct. Record observed results in plan.proof before delivery. Skip this for exact changes or small fixes. \
+            "For open-ended features, first explore existing flows. Use plan.journey to define the user's outcome and test it end to end. Ask what the owner would have to correct. Record observed results in plan.proof before delivery. Skip journey and proof for exact changes or small fixes. \
              Fan the work out rather than doing all of it in this one thread, in parallel where the parts are independent. The subagent tool runs a helper inside this turn for a survey or long check. The chat tool with action start, a title and a full brief starts a sub-session for a separate part. Give each the same goal and distinct files. Read findings before dependent decisions; reconcile results yourself. Only a request small enough for a few tool calls is done here by you alone. \
              Work beyond this request or in another project is a task: the task tool (action create, with title, reason and proof) files it on Hive's board under this session's name. Say what you filed; do not defer what you can do now.\n",
         );
@@ -7855,6 +7882,12 @@ pub fn brief_text_with(
         );
     }
     if !row.project.is_empty() {
+        if !row.lockdown {
+            b.push_str(
+                "Before implementing or delegating ANY approved change, even an exact request or small fix, call plan with items and checks. In plan.checks state what the owner must be able to do or observe when successful, not implementation steps. Cover the original request and update for later scope changes, including when reopened. Owner corrections win. Do not add unapproved work, or set checks for ordinary answers, reports or proposals. \
+             Test those outcomes end to end. If deployment is requested, include it and verify the live result. Finishing the session does not verify the outcome. Report what you observed, where it landed and what is still unverified.\n",
+            );
+        }
         let p = projects.iter().find(|p| p.slug == row.project);
         let (name, base, path) = p
             .map(|p| (p.name.clone(), default_branch(p), p.path.clone()))
@@ -13692,8 +13725,10 @@ done
             home.path(),
             json!([
                 {"tool": "question", "args": {"question": "Red or blue?", "choices": ["red", "blue"], "recommended": "red"}},
+                {"tool": "plan", "args": {"items": [{"text":"Fix footer", "status":"doing"}], "checks":["The blue footer does not overlap the page."]}},
                 {"tool": "finish", "args": {"summary": "The footer is blue."}},
                 {"content": "Blue it is."},
+                {"tool": "plan", "args": {"items": [{"text":"Test mobile", "status":"doing"}], "checks":["The blue footer does not overlap the page.", "The footer is visible on phones."]}},
                 {"content": "Reopened."}
             ]),
         );
@@ -13727,12 +13762,26 @@ done
         m.answer(&id, "blue").expect("answer");
         let row = wait_status(&m, &id, &["closed"]);
         assert_eq!(row.task_id, task_id);
-        assert_eq!(task().status, "done", "finished in the session");
+        assert_eq!(
+            task().status,
+            "review",
+            "closed but not independently verified"
+        );
         // The agent may have renamed the session by now; the task has the
         // session's title either way.
         assert_eq!(task().title, s.chat_get(&id).unwrap().unwrap().title);
-        m.send(&id, "one more").expect("send");
+        let checks = || hive_tasks::outcomes::checks(&s, &task_id).unwrap();
+        assert_eq!(checks(), ["The blue footer does not overlap the page."]);
+        m.send(&id, "Make sure it shows on phones too")
+            .expect("send");
         wait_idle(&m, &id);
+        assert_eq!(
+            checks(),
+            [
+                "The blue footer does not overlap the page.",
+                "The footer is visible on phones."
+            ]
+        );
         assert_eq!(task().status, "in_progress", "the owner wrote again");
         assert_eq!(
             hive_tasks::list(&s, "demo", "").unwrap().len(),

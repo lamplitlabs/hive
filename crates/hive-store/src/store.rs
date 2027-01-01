@@ -450,6 +450,9 @@ impl Store {
                 .map_err(|e| anyhow!("records schema: {e}"))?;
             }
         }
+        // Enrol unfinished board work on upgrade, never historical completions.
+        // A live code session opts in when it supplies its implementation plan.
+        tx.execute("INSERT OR IGNORE INTO task_outcomes(task_id,at) SELECT id,updated_at FROM tasks WHERE status NOT IN ('done','cancelled') AND origin NOT LIKE 'session:%'",[])?;
         for name in crate::settings::RETIRED_SETTINGS
             .iter()
             .chain(crate::settings::AUTOMATIC_SETTINGS)
@@ -484,8 +487,10 @@ impl Store {
             return false;
         }
         let mut names = std::collections::BTreeSet::new();
-        let re = Regex::new(r"(?i)CREATE\s+(?:TABLE|INDEX|TRIGGER)\s+IF\s+NOT\s+EXISTS\s+(\w+)")
-            .unwrap();
+        let re = Regex::new(
+            r"(?i)CREATE\s+(?:TABLE|(?:UNIQUE\s+)?INDEX|TRIGGER)\s+IF\s+NOT\s+EXISTS\s+(\w+)",
+        )
+        .unwrap();
         for list in additive_ddl() {
             for stmt in list {
                 if let Some(c) = re.captures(stmt) {

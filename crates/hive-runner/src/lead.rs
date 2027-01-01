@@ -2098,6 +2098,12 @@ pub(crate) fn tend_tasks(
             }
         };
         for t in list {
+            // Once merged, the independent checker owns the next step. Do
+            // not ask the owner to approve a worker's claim or plan it twice.
+            if status == "review" && hive_tasks::outcomes::awaiting_check(s, &t.id).unwrap_or(true)
+            {
+                continue;
+            }
             let mut jobs = match task_jobs(s, &t) {
                 Ok(v) => v,
                 Err(_) => continue,

@@ -37,6 +37,10 @@ pub const RUNNER_DDL: &[&str] = &[
     r####"CREATE INDEX IF NOT EXISTS runs_status_started ON runs (status, started_at DESC)"####,
     r####"CREATE INDEX IF NOT EXISTS runs_executor_status ON runs (executor, status, started_at DESC)"####,
     r####"CREATE INDEX IF NOT EXISTS runs_job ON runs (job_id, started_at)"####,
+    // An outcome source includes the task, revision, attempt and kind. Keep
+    // it unique across processes even if the first worker has already ended.
+    r####"CREATE UNIQUE INDEX IF NOT EXISTS jobs_outcome_attempt ON jobs(project,source)
+          WHERE created_by='outcomes' AND source GLOB 'outcome:TASK-*'"####,
     r####"CREATE INDEX IF NOT EXISTS jobs_source_status ON jobs (source, status, created_at DESC)"####,
     r####"CREATE INDEX IF NOT EXISTS jobs_source_status_kind_id ON jobs (source, status, kind, id)"####,
     r####"CREATE INDEX IF NOT EXISTS jobs_status_finished ON jobs (status, finished_at DESC, id)"####,

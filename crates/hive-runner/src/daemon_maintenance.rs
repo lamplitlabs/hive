@@ -428,6 +428,9 @@ impl DaemonMaintenance {
                     }
                     if !dry && !cancel.is_cancelled() && crate::run::runner_stopped(&s).is_empty() {
                         if !bulk_away {
+                            lines.extend(b.each("landed requests", &projects, slug_of, |p| {
+                                crate::outcomes::tend_project(&s, p)
+                            }));
                             lines.extend(b.once("sweep", || {
                                 crate::sweep::tend_sweep(
                                     &s,
