@@ -170,7 +170,7 @@ every finished branch.
 A pull request is Hive's words about the work before its diff, so the
 reviewer and you read what was meant first. A task's is titled `<task id>:
 <task title>`; its body names the task, lists the jobs with their branches
-and says that the reviewer reviews it, that merging it closes the task and
+and says that the reviewer reviews it, that the result is checked after the merge and
 that closing it unmerged sends the task back to its lead. A job's is titled
 with the job's title; its body is the worker's result summary (cut at 4,000
 characters) followed by the job's id, kind and source (`suggestion:…`,
@@ -399,9 +399,9 @@ number the list missed; both read `state`, `mergedAt`, `url`, `headRefName`,
 - **Merged** - `land.merged`, with `merged_at` from GitHub. The jobs' branches
   are cleared (nothing of the work waits any more; the hub's row leaves *In
   review*) and the local copies deleted - unless a worktree has one checked
-  out, which the line says - a task is marked done (merging its pull request
-  is what closes it, as the body says, and its delivery line reads *Merged*,
-  [Tasks](console.md#tasks)), a kept experiment is finalized the way a local
+  out, which the line says - a task waits in `review` for an independent
+  check of the merged change and is done when it passes (its delivery line
+  reads *Merged*, [Tasks and jobs](concepts.md#tasks-and-jobs)), a kept experiment is finalized the way a local
   landing finalized it ([Evolve](self-improvement.md#evolve)), and the local
   default branch is fast-forwarded from the upstream at once rather than when
   the fetch memo runs out. Whether the reviewer merged it or you did, the

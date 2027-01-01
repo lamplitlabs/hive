@@ -932,8 +932,8 @@ native harness's `task` tool:
   project's lead plans the task on its next pass with a brief that says
   *agent X from conversation Y filed it (not the owner)* - so the lead
   knows whose words it reads and never asks the owner to accept what the
-  owner did not ask for (an agent's task closes when its pull request
-  merges, where the owner's waits for the owner's word).
+  owner did not ask for (an agent's task closes once its merged pull request
+  has passed its check, where the owner's waits for the owner's word).
 - `list` (`project?`, `status?`) and `show` (`id`) read the board, so an
   agent checks for a twin before filing and follows what it filed.
 

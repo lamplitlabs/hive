@@ -128,8 +128,8 @@ Where no reason holds, the verdict is one of three:
   it has moved it) and records
   `review.merged` with `by: <the agent>`, the job, `head_sha`, `checks`
   and `branch_kept_for` (the pull requests the branch was kept for); the delivery pass
-  sees the merge on its next poll, records `land.merged`, closes the task
-  and fast-forwards the local default branch.
+  sees the merge on its next poll, records `land.merged`, sends the task to
+  its check ([Tasks and jobs](concepts.md#tasks-and-jobs)) and fast-forwards the local default branch.
 - **Changes** - `hive review changes <n> --note "…"`: the change is right
   but not ready - a failing test, a missing case, a convention broken. The
   note goes on the pull request as a review that requests changes (as a
