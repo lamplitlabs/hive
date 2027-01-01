@@ -529,7 +529,8 @@ impl<'a> Signals<'a> {
     /// (cycles, improved) over the project's last `ARCHIVE_WINDOW` archive
     /// rows: a row counts as improved when the Keep rule read it so
     /// ([`hive_evolve::ArchiveOutcome::Improved`]) - its delta reached the
-    /// tolerance or its card check rose. A kept tie is not an improvement.
+    /// tolerance or its card check rose. A kept tie is not an improvement,
+    /// and an experiment settled unmeasured is no cycle.
     fn archive(&self) -> (i64, i64) {
         *self.archive.get_or_init(|| {
             let Ok(conn) = self.s.conn() else {
@@ -537,8 +538,8 @@ impl<'a> Signals<'a> {
             };
             let rows = must_rows(
                 &conn,
-                "SELECT kept, baseline_score, variant_score, tolerance, fixtures_json FROM evolution_archive WHERE project = ? ORDER BY at DESC LIMIT ?",
-                &[&self.slug, &ARCHIVE_WINDOW],
+                "SELECT kept, baseline_score, variant_score, tolerance, fixtures_json FROM evolution_archive WHERE project = ? AND sandbox != ? ORDER BY at DESC LIMIT ?",
+                &[&self.slug, &hive_evolve::api::SETTLED_UNMEASURED, &ARCHIVE_WINDOW],
             );
             let improved = rows
                 .iter()

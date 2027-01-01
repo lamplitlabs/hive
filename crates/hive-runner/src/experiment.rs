@@ -39,6 +39,35 @@ fn note_is_neutral(reason_or_note: &str) -> bool {
         .is_some_and(hive_evolve::is_neutral_verdict)
 }
 
+/// How the reason of an experiment settled without a measurement begins: a
+/// neutral verdict, so it is never read as improved or as a regression.
+const SETTLED: &str = "neutral (settled without measuring: ";
+
+/// Why nothing connects `branch` to `def`, or `None` while something may: they
+/// share no commit and the run's base cannot stand in for one
+/// ([`run_base_fork`]). Only git's own "no" counts (exit 1); a git that failed
+/// or timed out leaves the experiment for the next try.
+fn no_usable_base(root: &str, def: &str, branch: &str, run_base: &str) -> Option<String> {
+    let says_no =
+        |args: &[&str]| crate::util::git_timeout(root, Duration::from_secs(30), args).code == 1;
+    if !says_no(&["merge-base", def, branch]) {
+        return None;
+    }
+    let run_base = run_base.trim();
+    let short = run_base.get(..12).unwrap_or(run_base);
+    let commit = format!("{run_base}^{{commit}}");
+    let why = if run_base.is_empty() {
+        "its run recorded no base".to_string()
+    } else if says_no(&["rev-parse", "--verify", "--quiet", &commit]) {
+        format!("its run base {short} is no longer in the repository")
+    } else if says_no(&["merge-base", "--is-ancestor", run_base, branch]) {
+        format!("its run base {short} is not an ancestor of the branch")
+    } else {
+        return None;
+    };
+    Some(format!("{branch} shares no history with {def} and {why}"))
+}
+
 pub(crate) fn evolve_tolerance(s: &hive_store::Store) -> f64 {
     s.setting("evolve.tolerance", "")
         .trim()
@@ -581,7 +610,8 @@ pub(crate) fn land_experiment_context(
     // record `land.dropped` with the verdict, but the board post and the
     // result line say which it was: a tie is not a regression.
     let drop_branch = |archive_id: String, reason: String, measured: String| -> (String, String) {
-        let neutral = note_is_neutral(&reason);
+        let settled = reason.starts_with(SETTLED);
+        let neutral = settled || note_is_neutral(&reason);
         if let why = crate::landing_context::landing_stop(parent, s, root.clone())
             && !why.is_empty()
         {
@@ -634,9 +664,15 @@ pub(crate) fn land_experiment_context(
             post(
                 "dropped",
                 format!("experiment {suggestion} not landed: {reason}"),
-                format!(
-                    "Branch `{branch}` was measured and scored neutral (archive {archive_id}): {measured}.\n\nNothing was shown to move, so the branch is not landed; it did not regress either. The branch is deleted; nothing changed on `{def}`.\n"
-                ),
+                if settled {
+                    format!(
+                        "Branch `{branch}` was not measured (archive {archive_id}): {measured}.\n\nIt is archived as not kept and says nothing about the hypothesis. The branch is deleted; nothing changed on `{def}`.\n"
+                    )
+                } else {
+                    format!(
+                        "Branch `{branch}` was measured and scored neutral (archive {archive_id}): {measured}.\n\nNothing was shown to move, so the branch is not landed; it did not regress either. The branch is deleted; nothing changed on `{def}`.\n"
+                    )
+                },
             );
             return (
                 "dropped".into(),
@@ -785,7 +821,6 @@ pub(crate) fn land_experiment_context(
     // hive-evolve has no store, so the cap is handed over here.
     hive_evolve::process::set_build_jobs(usize::try_from(limits.build_jobs).unwrap_or(0));
     let _measuring = crate::daemon_load::MeasuringMark::new(&s.home);
-    let ctx = parent.with_timeout(EXPERIMENT_MEASURE_BUDGET);
     let unavailable = |what: String, err: anyhow::Error| -> (String, String) {
         let summary = format!("experiment {suggestion} waits: measurement unavailable ({what})");
         let job_thread = crate::util::slugify(&job.str("id"), 40);
@@ -834,6 +869,101 @@ pub(crate) fn land_experiment_context(
             format!("{branch} not landed: measurement unavailable ({what})"),
         )
     };
+    // Two experiments have nothing left to measure: one whose branch no base
+    // connects to `def`, and one whose card check `def` turned green since it
+    // was planned. Both are archived as not kept and leave the lane here.
+    let run_base = run_base(s, &run_id);
+    let head = default_commit(&root, &def);
+    let settled = match no_usable_base(&root, &def, &branch, &run_base) {
+        // The branch goes and no patch can be cut without a base, so the
+        // reason keeps its tip. Short: the archive refuses a full commit id
+        // as credential-shaped.
+        Some(why) => {
+            let tip = default_commit(&root, &branch);
+            Some(format!("{why}; its tip was {})", tip.get(..12).unwrap_or(&tip)))
+        }
+        None => match hive_evolve::overtaken_check(
+            parent,
+            s,
+            hive_evolve::OvertakenCard {
+                project: &slug,
+                repo: &root,
+                commit: &head,
+                suggestion: &suggestion,
+                brief: &job.str("brief"),
+                planned_at: &job.str("created_at"),
+            },
+            &actor,
+        ) {
+            Ok(over) => over.map(|o| {
+                format!(
+                    "{def} at {} already {} the card's check `{}`, which did not pass when it was planned)",
+                    head.get(..12).unwrap_or(&head),
+                    o.shows,
+                    o.check
+                )
+            }),
+            Err(e) => {
+                return (
+                    "deferred".into(),
+                    format!(
+                        "{branch} not landed: reading its card's check failed: {}",
+                        crate::run::err_message(&e)
+                    ),
+                );
+            }
+        },
+    };
+    if let Some(why) = settled {
+        let reason = format!("{SETTLED}{why}");
+        let (patch, base_commit) = save_experiment_patch(
+            s,
+            &root,
+            &slug,
+            fork_point(&root, &def, &branch, &run_base),
+            &branch,
+            &next_archive_id(s, &slug),
+            (&actor, &now),
+        );
+        let archived = hive_evolve::archive_row(
+            s,
+            hive_evolve::ArchiveRow {
+                project: slug.clone(),
+                suggestion_post: suggestion.clone(),
+                hypothesis: hypothesis.clone(),
+                branch: branch.clone(),
+                parent: parent_archive.clone(),
+                patch,
+                base_commit,
+                baseline: Some(Default::default()),
+                variant: Some(Default::default()),
+                tolerance: tol,
+                kept: false,
+                run_id: run_id.clone(),
+                sandbox: hive_evolve::api::SETTLED_UNMEASURED.into(),
+                note: reason.clone(),
+            },
+        );
+        let archive_id = match archived {
+            Ok(v) => v,
+            Err(e) if e.downcast_ref::<hive_evolve::ArchiveValidation>().is_some() => {
+                return unavailable(format!("archive validation for {suggestion}"), e);
+            }
+            Err(e) => {
+                return (
+                    "deferred".into(),
+                    format!(
+                        "{branch} not landed: archiving failed: {}",
+                        crate::run::err_message(&e)
+                    ),
+                );
+            }
+        };
+        unpin_base(s, &job.str("id"));
+        hive_evolve::measure::release_checkpoints(s, &job.str("id"));
+        return drop_branch(archive_id, reason.clone(), reason);
+    }
+    let ctx = parent.with_timeout(EXPERIMENT_MEASURE_BUDGET);
     // The base holds still between tries: a try deferred after it chose its base
     // (the variant ran out of budget, the lane yielded) pinned that commit, and
     // the next try measures against it while it is still an ancestor of `def`
@@ -938,7 +1068,6 @@ pub(crate) fn land_experiment_context(
     }
     // A branch that forked before `def` was squashed shares no commit with it: the
     // commit the run's clone was made from stands in for the merge base.
-    let run_base = run_base(s, &run_id);
     let (variant_rev, merged_note) = measured_variant(&root, &base_ref, &branch, &run_base);
     if base_ref != def {
         let short = commit.get(..12).unwrap_or(&commit);
@@ -1296,6 +1425,7 @@ mod tests {
     use super::*;
     use crate::test_helpers::*;
     use crate::test_helpers_daemon::*;
+    use crate::util::Row;
 
     #[test]
     fn experiment_result_post_failure_warning_names_branch_and_cause() {
@@ -1517,8 +1647,8 @@ mod tests {
         );
         assert_eq!(run_base(&s, &run_id), fork);
 
-        // No run base, or one the repository no longer has: today's behaviour, the
-        // bare branch is measured and no patch base is known.
+        // No run base, or one the repository no longer has: nothing to merge from and no
+        // patch base is known. The lane closes such an experiment (`no_usable_base`).
         let gone = "0123456789abcdef0123456789abcdef01234567";
         for base in ["", gone] {
             let (rev, note) = measured_variant(&root, "main", &branch, base);
@@ -1625,6 +1755,203 @@ mod tests {
                 .is_empty(),
             "the landed branch was kept"
         );
+    }
+
+    /// Gives the finished experiment a card with `check` and the planner's
+    /// verdict on it from before the job was planned.
+    fn card_checked_at_planning(
+        s: &hive_store::Store,
+        root: &str,
+        job: &Row,
+        check: &str,
+        green: bool,
+        count: Option<i64>,
+    ) -> Row {
+        exec1(
+            s,
+            "UPDATE jobs SET brief = brief || ? WHERE id = ?",
+            &[&format!("\nCheck: {check}\n"), &job.str("id")],
+        );
+        let planned_on = run(root, &["git", "rev-parse", "main"]).trim().to_string();
+        exec1(
+            s,
+            "INSERT INTO events (at, actor, action, subject, detail) VALUES (?, 'daemon', 'evolve.card_check', ?, ?)",
+            &[
+                &job.str("created_at"),
+                &job.str("source")
+                    .trim_start_matches("suggestion:")
+                    .to_string(),
+                &serde_json::json!({
+                    "project": "proj", "commit": planned_on, "check": check,
+                    "green": green, "count": count,
+                })
+                .to_string(),
+            ],
+        );
+        job_row(s, &job.str("id"))
+    }
+
+    /// Main gains `ready.txt`, which a check can look for.
+    fn commit_ready_on_main(root: &str) -> String {
+        std::fs::write(std::path::Path::new(root).join("ready.txt"), "ready\n").unwrap();
+        run(root, &["git", "add", "ready.txt"]);
+        run(root, &["git", "commit", "-q", "-m", "ready"]);
+        run(root, &["git", "rev-parse", "main"]).trim().to_string()
+    }
+
+    /// The experiment left the lane unmeasured: archived as not kept with
+    /// `why`, said on the board, and neither pending nor in flight.
+    fn assert_settled(
+        s: &hive_store::Store,
+        job: &Row,
+        root: &str,
+        calls: &MeasureCalls,
+        outcome: (String, String),
+        why: &[&str],
+    ) {
+        let (state, note) = outcome;
+        assert_eq!(state, "dropped", "{note}");
+        assert_eq!(*calls.lock().unwrap(), 0, "it was measured: {note}");
+        let conn = s.conn().unwrap();
+        let row = crate::util::must_one(
+            &conn,
+            "SELECT id, kept, note, sandbox FROM evolution_archive WHERE suggestion_post != ''",
+            &[],
+        );
+        assert_eq!(row.int("kept"), 0, "{row:?}");
+        assert_eq!(row.str("sandbox"), hive_evolve::api::SETTLED_UNMEASURED);
+        assert!(
+            note_is_neutral(SETTLED),
+            "a settlement is a neutral verdict"
+        );
+        let post = crate::util::must_one(
+            &conn,
+            "SELECT summary, body FROM posts WHERE kind = 'result' AND resolution = 'dropped' ORDER BY rowid DESC LIMIT 1",
+            &[],
+        );
+        assert!(post.str("body").contains("was not measured"), "{post:?}");
+        for part in why {
+            assert!(row.str("note").contains(part), "{part}: {row:?}");
+            assert!(post.str("body").contains(part), "{part}: {post:?}");
+        }
+        assert!(crate::land::pending_landings(&conn, "proj").is_empty());
+        let after = job_row(s, &job.str("id"));
+        assert_eq!(
+            (after.str("status"), after.str("branch")),
+            ("done".to_string(), String::new()),
+            "a done experiment without a branch is not in flight"
+        );
+        let gone = crate::util::git_timeout(
+            root,
+            Duration::from_secs(30),
+            &["rev-parse", "--verify", "--quiet", &job.str("branch")],
+        );
+        assert!(!gone.ok(), "the branch is still there");
+        let verdict = crate::util::must_one(
+            &conn,
+            "SELECT json_extract(detail, '$.verdict') AS verdict FROM events WHERE action = 'land.dropped'",
+            &[],
+        );
+        assert_eq!(verdict.str("verdict"), "neutral");
+        assert!(
+            hive_evolve::plan_feedback(s, "proj", "daemon")
+                .unwrap()
+                .is_none(),
+            "a reflect job was planned from scores nobody measured"
+        );
+    }
+
+    #[test]
+    fn an_experiment_main_has_overtaken_is_settled_without_measuring() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        // An exit status that turned green, and a count that fell to 0.
+        for (check, count) in [("test -f ready.txt", None), ("echo 0", Some(3))] {
+            let (s, project, job, root, calls) = measured_keep_fixture();
+            let job = card_checked_at_planning(&s, &root, &job, check, false, count);
+            let head = commit_ready_on_main(&root);
+            let outcome = land_experiment(
+                &s,
+                project,
+                job.clone(),
+                "daemon".into(),
+                TEST_NOW.into(),
+                true,
+            );
+            assert_settled(&s, &job, &root, &calls, outcome, &[check, &head[..12]]);
+        }
+    }
+
+    #[test]
+    fn an_experiment_main_has_not_overtaken_is_measured() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        // Green when planned already, still red on main, cannot run there,
+        // and no check at all.
+        for (check, green) in [
+            ("test -f ready.txt", Some(true)),
+            ("test -f missing.txt", Some(false)),
+            ("no-such-command-anywhere", Some(false)),
+            ("", None),
+        ] {
+            let (s, project, job, root, calls) = measured_keep_fixture();
+            let job = match green {
+                Some(green) => card_checked_at_planning(&s, &root, &job, check, green, None),
+                None => job,
+            };
+            commit_ready_on_main(&root);
+            let (state, note) =
+                land_experiment(&s, project, job, "daemon".into(), TEST_NOW.into(), true);
+            assert!(*calls.lock().unwrap() > 0, "{check:?}: {state}: {note}");
+            assert!(!note.contains("settled"), "{check:?}: {note}");
+        }
+    }
+
+    #[test]
+    fn an_experiment_nothing_connects_to_main_is_closed_with_that_reason() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let gone = "0123456789abcdef0123456789abcdef01234567";
+        for (base, why) in [
+            ("", "its run recorded no base"),
+            (
+                gone,
+                "its run base 0123456789ab is no longer in the repository",
+            ),
+            ("main", "is not an ancestor of the branch"),
+        ] {
+            let (s, project, job, root, calls) = measured_keep_fixture();
+            let squashed = squash_main_to_a_new_root(&root);
+            let base = if base == "main" {
+                squashed.as_str()
+            } else {
+                base
+            };
+            exec1(
+                &s,
+                "UPDATE runs SET base = ? WHERE job_id = ?",
+                &[&base, &job.str("id")],
+            );
+            let tip = run(&root, &["git", "rev-parse", &job.str("branch")])
+                .trim()
+                .to_string();
+            let outcome = land_experiment(
+                &s,
+                project,
+                job.clone(),
+                "daemon".into(),
+                TEST_NOW.into(),
+                true,
+            );
+            assert_settled(
+                &s,
+                &job,
+                &root,
+                &calls,
+                outcome,
+                &["shares no history with main", why, &tip[..12]],
+            );
+        }
     }
 
     #[test]

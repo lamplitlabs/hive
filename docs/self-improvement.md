@@ -1087,7 +1087,9 @@ at a time. Experiments stay on a
 second thread, the experiment lane, which measures one experiment at a time
 (up to `evolve.experiments_in_flight` experiments, two by default, are in
 flight per project: their workers make their changes side by side, each on a
-voted card of its own, and the lane measures and lands them in turn);
+voted card of its own, and the lane measures and lands them in turn; the
+projects take turns in slug order, and the last one served is kept in the
+store, so a restarted daemon goes on with the next project);
 a ninety-minute measurement therefore holds no delivery. The lane obeys the
 load governor: while the machine is saturated (the `machine saturated` hold
 below) it does not start a measurement - the log says `landing experiment
@@ -1104,8 +1106,22 @@ from git objects alone so neither the checkout nor the branch moves (a branch
 that already contains the default branch, or one that conflicts with it, is
 measured as it is and its pull request shows the conflict to the reviewer); a variant measured on
 its stale fork point would miss every fix the default branch gained since,
-and the archive notes `measured as … merged onto …` when that happened. The
-keep rule is asymmetric: a variant whose total score falls more than
+and the archive notes `measured as … merged onto …` when that happened.
+
+Two finished experiments are settled without a measurement. One is overtaken:
+its card's check did not pass when the planner ran it, and it passes (or
+counts 0) on the default branch now, so the card has nothing left to prove.
+The other shares no history with the default branch, and its run's recorded
+base cannot stand in for a common commit (none was recorded, it is gone from
+the repository, or the branch does not contain it). Both are archived with
+`kept = 0` and a note that starts `neutral (settled without measuring: …)`
+and names the check and the commit, or the missing base; the card's thread
+gets a `dropped` result and the branch is deleted. Such a row has no scores,
+so the flat-fixture gate and the reflect jobs pass over it. A check that was
+green at planning, still fails, or cannot run leaves the experiment to be
+measured.
+
+The keep rule is asymmetric: a variant whose total score falls more than
 `evolve.tolerance` below the baseline is `discarded` and loses its branch; a
 gain of at least `evolve.tolerance` is `improved`; anything in between is a
 tie, labelled `neutral`. A tie is not a win and does not land: nothing was

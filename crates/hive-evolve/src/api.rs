@@ -29,6 +29,12 @@ pub struct FixtureScore {
     pub runs: Vec<f64>,
 }
 
+/// The `sandbox` of an archive row whose experiment was settled without a
+/// measurement (the default branch overtook it, or nothing connects its
+/// branch to it). Its scores are empty, so what learns from measurements (the
+/// flat gate, the reflect jobs) passes over it.
+pub const SETTLED_UNMEASURED: &str = "not-measured";
+
 /// Scores is one measurement of a tree against a project's fixtures.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Scores {
