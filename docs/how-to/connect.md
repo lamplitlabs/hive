@@ -52,7 +52,9 @@ it back. Copies someone downloaded stay with them.
 ## 4. Put something in
 
 - **Files** takes files up to 5 MB each, at most 500 files or 100 MB in a
-  folder. Changes to the original on your machine do not follow.
+  folder. Changes to the original on your machine do not follow. A guest's
+  upload is cut off when nothing arrives for 5 seconds, or when it is slower
+  than about 64 KB a second on average.
 - **Conversation** sends a message of up to 4,000 characters.
 - **Add excerpt**, in the same tab, lets you pick messages from one of the
   project's sessions, edit the text, and share only what you then send.
