@@ -334,9 +334,18 @@ impl Handler {
             );
             row.insert("offers".into(), json!(offers));
         }
-        let horizon = (crate::read::parse_dt(&store.now()).unwrap_or_else(go_zero_time)
-            - chrono::Duration::minutes(2 * store.setting_int("minutes_per_job") + 15))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        // `minutes_per_job` has no maximum: a horizon past what a duration or
+        // the calendar holds is the earliest time, so every running run counts.
+        let minutes = store
+            .setting_int("minutes_per_job")
+            .saturating_mul(2)
+            .saturating_add(15);
+        let now = crate::read::parse_dt(&store.now()).unwrap_or_else(go_zero_time);
+        let horizon = chrono::Duration::try_minutes(minutes)
+            .and_then(|back| now.checked_sub_signed(back))
+            .unwrap_or_else(go_zero_time)
+            .max(go_zero_time())
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let conn = store.conn()?;
         for row in &mut rows {
             let name = row.get("name").and_then(Value::as_str).unwrap_or("");
@@ -955,5 +964,40 @@ mod tests {
             .unwrap();
         let updated = crate::test_helpers_http::handler(&s).metadata().unwrap();
         assert_ne!(updated["fingerprint"], data["fingerprint"]);
+    }
+
+    /// `minutes_per_job` has no maximum: a value past what a duration or the
+    /// calendar holds reaches back to the earliest time, never a panic.
+    #[test]
+    fn a_huge_minutes_per_job_counts_every_running_run() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers_http::additions_store(false);
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO runs(id,job_id,agent,project,started_at,status) VALUES('R-1','J-1','w','commons','2026-09-06T01:00:00Z','running')",
+                [],
+            )
+            .unwrap();
+        // The store's clock says 12:00: eleven hours is past 2 * 10 + 15 minutes.
+        for (minutes, running) in [
+            ("10", 0),
+            ("400", 1),
+            ("2000000000", 1),
+            ("1000000000000", 1),
+            ("9223372036854775807", 1),
+        ] {
+            s.set_setting(hive_store::HUMAN_AGENT, "minutes_per_job", minutes)
+                .unwrap();
+            let (status, body) = crate::test_helpers_http::additions_request(
+                crate::test_helpers_http::handler(&s),
+                "GET",
+                "/api/v1/runner",
+                "",
+            );
+            assert_eq!(status, 200, "{minutes}: {body:?}");
+            assert_eq!(body["executors"][0]["name"], "local", "{minutes}");
+            assert_eq!(body["executors"][0]["running"], running, "{minutes}");
+        }
     }
 }
