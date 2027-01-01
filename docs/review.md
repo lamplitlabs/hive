@@ -613,7 +613,8 @@ verdict with the same commands, never `gh pr merge`, `gh pr review` or `gh
 pr checkout` by hand, never a push to a pull request's branch, never a
 force; it says in one message what it merged, what it sent back, what it
 handed to you and why. The daemon fast-forwards the local default branch
-after each merge and marks the task done, so the lead need not. Hive never
+after each merge and sends the task to its independent check, which marks it
+done, so the lead need not. Hive never
 suggests this seat on its own (the review job is what every pull request
 gets); the lead is for a project with enough pull requests from outside, or
 enough failed reviews, to want a reader of the whole list every hour.

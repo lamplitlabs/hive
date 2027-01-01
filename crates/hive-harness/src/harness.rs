@@ -17438,7 +17438,7 @@ mod tests {
             .unwrap();
         let task = s.chat_get(&row.id).unwrap().unwrap().task_id;
         let correction = "The button reads Submit";
-        hive_tasks::outcomes::change(&s, "demo", &task, 0, "edit", &[correction.into()]).unwrap();
+        hive_tasks::outcomes::change(&s, "demo", &task, 1, "edit", &[correction.into()]).unwrap();
         let items = json!([{"text":"Update copy", "status":"doing"}]);
         let p = Arc::new(FakeProvider::new(vec![
             resp(calls(&[(
