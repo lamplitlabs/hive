@@ -78,9 +78,6 @@ pub(crate) struct DaemonMaintenance {
     pub(crate) lane_job: String,
     /// When each experiment's last lane attempt ended, for the retry waits.
     pub(crate) lane_tried: BTreeMap<String, (Instant, Duration)>,
-    /// The project the lane last started an experiment for; the next pick
-    /// starts from the project after it, so no slug starves the others.
-    pub(crate) lane_served: String,
     /// When the running pass started, its own token (a child of the daemon's
     /// with `PASS_DEADLINE`), its stage, and whether the deadline was noted.
     pub(crate) pass_started: Option<Instant>,
@@ -134,6 +131,12 @@ pub(crate) fn landing_queue_state(
 /// `repeat_hold::REPEAT_LIMIT` times: not tried again until its branch or
 /// the default branch moves, or `hive land` asks by hand.
 pub(crate) const LANE_HELD: &str = "held";
+
+/// The store's record of the project the lane last started an experiment for.
+/// The next pick starts from the project after it. It outlives the daemon: a
+/// walk that began at the first slug after every restart never reached the
+/// late ones while the early ones had work.
+pub(crate) const LANE_SERVED_META: &str = "experiment.lane.served";
 
 /// The repeat-hold key of an experiment's landing: its branch.
 fn lane_repeat_key(slug: &str, branch: &str) -> crate::repeat_hold::Key {
@@ -589,7 +592,8 @@ impl DaemonMaintenance {
     /// The next experiment the lane may measure, skipping projects under a
     /// landing retry hold and experiments whose last attempt ended less than
     /// their retry wait ago. Projects take turns: the walk starts at the
-    /// project after the one last served (`lane_served`) and wraps, so a
+    /// project after the one last served (`LANE_SERVED_META`, kept in the
+    /// store so a restarted daemon goes on from there) and wraps, so a
     /// project that always has a fresh experiment cannot starve the rest;
     /// within a project the oldest pending experiment goes first.
     pub(crate) fn next_experiment(
@@ -598,11 +602,16 @@ impl DaemonMaintenance {
         projects: &[Row],
         now: &str,
     ) -> Option<(Row, Row)> {
-        let conn = s.conn().ok()?;
+        let served = s.meta(LANE_SERVED_META).map(|(v, _)| v).unwrap_or_default();
+        // A project that left the list since (paused, removed) keeps its
+        // place in the slug order, so the turn goes on from there.
         let start = projects
             .iter()
-            .position(|p| p.str("slug") == self.lane_served)
-            .map_or(0, |i| i + 1);
+            .position(|p| p.str("slug") == served)
+            .map(|i| i + 1)
+            .or_else(|| projects.iter().position(|p| p.str("slug") > served))
+            .unwrap_or(0);
+        let conn = s.conn().ok()?;
         for project in projects[start..].iter().chain(&projects[..start]) {
             let slug = project.str("slug");
             if crate::land::landing_retry_hold(s, &slug, now).is_some() {
@@ -689,7 +698,9 @@ impl DaemonMaintenance {
         self.lane = Some(rx);
         self.lane_ctx = Some(ctx.clone());
         self.lane_job = job.str("id");
-        self.lane_served = project.str("slug");
+        if let Err(e) = s.set_meta(LANE_SERVED_META, &project.str("slug")) {
+            eprintln!("warning: the experiment lane could not keep its turn: {e:#}");
+        }
         let line = format!(
             "landing experiment {} ({}): measuring on the experiment lane",
             job.str("branch"),
@@ -2002,7 +2013,7 @@ mod tests {
         set_setting(&s, "landing", "agents");
         // z's one experiment waits longer than any of a's.
         pending_experiment_in(&s, "z", &z_dir, "z-only", TEST_NOW);
-        let mut m = DaemonMaintenance::default();
+        let m = DaemonMaintenance::default();
         let projects = vec![a, z];
         let mut served = Vec::new();
         for pick in 0..2 {
@@ -2013,13 +2024,53 @@ mod tests {
                 .next_experiment(&s, &projects, TEST_NOW)
                 .expect("no experiment offered");
             // What start_lane records when it starts the measurement.
-            m.lane_served = project.str("slug");
+            s.set_meta(LANE_SERVED_META, &project.str("slug")).unwrap();
             served.push(job.str("id"));
         }
         assert!(
             served.iter().any(|id| id == "z-only"),
             "slug z was starved by slug a: {served:?}"
         );
+    }
+
+    /// Every project has an experiment waiting and the daemon restarts after
+    /// each measurement it starts: the walk goes on from the store instead of
+    /// beginning at the first slug again, so the late project is reached.
+    #[test]
+    fn a_restarted_daemon_goes_on_with_the_lane_after_the_last_served_project() {
+        let _serial = crate::test_helpers::serial();
+        hive_bus::reset_default();
+        let s = new_store();
+        set_setting(&s, "landing", "agents");
+        set_setting(&s, "daemon.min_free_mb", "0");
+        let _calm = crate::daemon_load::pin_pressure(crate::daemon_load::CALM);
+        let mut projects = Vec::new();
+        for slug in ["a", "b", "z"] {
+            let (project, dir) = new_bare_repo_named(&s, slug);
+            pending_experiment_in(&s, slug, &dir, &format!("{slug}-first"), TEST_NOW);
+            projects.push(project);
+        }
+        let old = hive_evolve::set_measure(Box::new(|_, _, _, _, _, _| {
+            anyhow::bail!("the measurement does not matter here")
+        }));
+        let mut served = Vec::new();
+        for _ in 0..4 {
+            let cancel = hive_bus::CancellationToken::new();
+            let mut m = DaemonMaintenance::default();
+            m.start_lane(&cancel, &s, &projects, "daemon", TEST_NOW, false)
+                .expect("the lane started nothing");
+            served.push(m.lane_job.clone());
+            m.finish(&s, &cancel, None);
+        }
+        let _ = hive_evolve::set_measure(old);
+        assert_eq!(served, ["a-first", "b-first", "z-first", "a-first"]);
+
+        // The last served project left the list: its place in the order holds.
+        s.set_meta(LANE_SERVED_META, "c").unwrap();
+        let (next, _) = DaemonMaintenance::default()
+            .next_experiment(&s, &projects, TEST_NOW)
+            .expect("no experiment offered");
+        assert_eq!(next.str("slug"), "z");
     }
 
     #[test]
