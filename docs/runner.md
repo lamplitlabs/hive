@@ -225,20 +225,29 @@ and insertion order. Sessions → Background shows working jobs first, then
 the queue in that order. A paused lead's sitting is marked **Paused** and
 stays out of that order until the lead resumes.
 
-There is one exception: a job held for a restart or for the owner's work goes
-to the agent that held it before any older job, in any project. Holding a job
-puts it at the back of the queue. If its holder took an older job first,
+There are two exceptions. First, a job held for a restart or for the owner's
+work goes to the agent that held it before any older job, in any project.
+Holding a job puts it at the back of the queue. If its holder took an older job first,
 another agent could take the held one and start it over, without the kept
 clone and conversation. Several held jobs of one agent keep the queue's order
-among themselves. The list under Sessions → Background does not show the
-exception: a held job stands there at its place in the queue.
+among themselves.
+
+Second, a review fix (`pr-fix:<slug>:<n>`) that an open task waits for takes
+the turn of an older fleet job of the same project, the oldest such fix
+first. It never passes an older job of the owner's (`jobs::lease_job`), and it
+does not take the turn of another project's job.
+
+The list under Sessions → Background shows neither exception: a held job or a
+fix stands there at its place in the queue.
 
 FIFO applies after the slot's restrictions. A job that needs a different
 machine, an occupied lead, a closed lane or more disk space does not block
 jobs the slot can run. The express slot still takes only the owner's work.
-A review fix (`pr-fix:<slug>:<n>`) that a task's delivery waits on can run
-alongside queued owner work in its project (`fleet_waits_sql`): the task's
-newest delivery event is a `land.pr-held` naming the job in `waits_fix`.
+A review fix that an open task waits for can also run alongside queued owner
+work in its project (`fleet_waits_sql`). A task waits for it when pull request
+`n` is the task's own (`land.pr`) and neither merged nor closed since, or when
+the task's newest delivery event is a `land.pr-held` naming the job in
+`waits_fix` (`yield_lane::awaited_fix_sql`).
 Lanes, caps and the load line hold it like any fleet job, and a review fix
 nothing waits on keeps its ordinary place. On 2026-12-26 the fix of pull
 request 597 stayed queued over 17 hours while TASK-386 waited for it
