@@ -797,8 +797,18 @@ line, in the store, or in a log, and falls back to `--auth-mode login` when the
 key is not readable. When the account lives in a subscription other than the
 CLI's default, name it with `backup.subscription` (name or id): every `az`
 call then carries `--subscription`, so the key is found and the login's token
-is cut for that tenant. The `run:` destination gets no pruning - the command owns
-its remote. The outcome (size, digest, location, what was pruned, or the error)
+is cut for that tenant.
+
+The folders shared with Hive Connect (rooms, members, shared files) are in a
+file of their own, `~/.hive/connect.sqlite`. When it exists, every backup
+copies it the same way and delivers it to the same place as
+`hive-<host>-<stamp>.connect.sqlite.gz`, with the stamp of the store's copy.
+Both files are made and checked before either leaves the machine, a failure of
+either is a failed backup, and `backup.keep` removes the two together. A `run:`
+command runs once for each file. Putting them back is in
+[Restore a copy](how-to/operations.md#restore-a-copy).
+
+The `run:` destination gets no pruning - the command owns its remote. The outcome (size, digest, location, what was pruned, or the error)
 is recorded as `backup.done`/`backup.failed` on the bus and under the Cleanup
 panel in the console; a failed backup is tried again within the hour regardless
 of the cadence. The Settings page has the three caps under **Backups**.
@@ -806,8 +816,9 @@ of the cadence. The Settings page has the three caps under **Backups**.
 Old ledger rows nothing reads any more are not deleted but moved, once a month,
 to `~/.hive/hive-archive.sqlite` next to the store (`daemon.archive_days`,
 90 by default; `hive store archive --dry-run` shows what would go); see
-"Store archive" in [recovery.md](recovery.md). A backup copies `hive.sqlite`
-only, so the side file is a separate copy to keep if old history matters.
+"Store archive" in [recovery.md](recovery.md). A backup leaves
+`hive-archive.sqlite` out, so the side file is a separate copy to keep if old
+history matters.
 
 ## Keeping the machine awake
 
