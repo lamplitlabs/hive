@@ -61,15 +61,23 @@ pub(crate) fn fleet_waits_sql() -> String {
     )
 }
 
-/// The `lease_job` condition (over `j`) that a review fix (`pr-fix:`) holds
-/// up an open task's delivery: the newest delivery event about the task is
-/// a `land.pr-held` naming the job in `waits_fix`. Such a fix does not
-/// wait for the owner's queued work before entering FIFO order: on
-/// 2026-12-26 the fix of pull request 597 stayed queued over 17 hours while
-/// TASK-386 waited for it. It is not owner-driven (`OWNER_DRIVEN_SQL`):
-/// lanes, caps and the load line hold it like any fleet job.
+/// The `lease_job` condition (over `j`) that an open task waits for a review
+/// fix (`pr-fix:<slug>:<n>`), in one of two ways:
+/// - the newest delivery event about the task is a `land.pr-held` naming
+///   the job in `waits_fix`;
+/// - pull request `n` is the task's own (`land.pr`) and neither merged nor
+///   closed since.
+///
+/// Such a fix does not wait for the owner's queued work before entering the
+/// queue: on 2026-12-26 the fix of pull request 597 stayed queued over 17
+/// hours while TASK-386 waited for it. `lease_job` also gives it the turn of
+/// an older fleet job of its project. It is not owner-driven
+/// (`OWNER_DRIVEN_SQL`): lanes, caps and the load line hold it like any
+/// fleet job.
 pub(crate) fn awaited_fix_sql() -> &'static str {
-    "(j.source LIKE 'pr-fix:%' AND EXISTS (SELECT 1 FROM events w JOIN tasks wt ON wt.id = json_extract(w.detail, '$.task') WHERE w.action = 'land.pr-held' AND w.subject = j.project AND json_valid(w.detail) AND json_extract(w.detail, '$.waits_fix') = j.id AND wt.project = j.project AND wt.status NOT IN ('done', 'cancelled') AND NOT EXISTS (SELECT 1 FROM events n WHERE n.action IN ('land.pr', 'land.pr-held', 'land.merged', 'land.pr-closed') AND n.subject = w.subject AND n.seq > w.seq AND json_valid(n.detail) AND json_extract(n.detail, '$.task') = wt.id)))"
+    "(j.source LIKE 'pr-fix:%' AND (\
+     EXISTS (SELECT 1 FROM events w JOIN tasks wt ON wt.id = json_extract(w.detail, '$.task') WHERE w.action = 'land.pr-held' AND w.subject = j.project AND json_valid(w.detail) AND json_extract(w.detail, '$.waits_fix') = j.id AND wt.project = j.project AND wt.status NOT IN ('done', 'cancelled') AND NOT EXISTS (SELECT 1 FROM events n WHERE n.action IN ('land.pr', 'land.pr-held', 'land.merged', 'land.pr-closed') AND n.subject = w.subject AND n.seq > w.seq AND json_valid(n.detail) AND json_extract(n.detail, '$.task') = wt.id)) \
+     OR EXISTS (SELECT 1 FROM events w JOIN tasks wt ON wt.id = json_extract(w.detail, '$.task') WHERE w.action = 'land.pr' AND w.subject = j.project AND json_valid(w.detail) AND j.source = 'pr-fix:' || j.project || ':' || json_extract(w.detail, '$.number') AND wt.project = j.project AND wt.status NOT IN ('done', 'cancelled') AND NOT EXISTS (SELECT 1 FROM events n WHERE n.action IN ('land.merged', 'land.pr-closed') AND n.subject = w.subject AND n.seq > w.seq AND json_valid(n.detail) AND json_extract(n.detail, '$.number') = json_extract(w.detail, '$.number')))))"
 }
 
 /// One pass: for every project with an owner-driven work job queued and
@@ -1355,8 +1363,25 @@ mod tests {
         .str("id")
     }
 
+    /// Pull request `number` opened for `task`, whose task exists.
+    fn pull_request_of(s: &hive_store::Store, task: &str, number: i64) {
+        crate::test_helpers::task_for_source(s, "proj", &format!("task:{task}"));
+        pr_event(s, "land.pr", task, number);
+    }
+
+    fn pr_event(s: &hive_store::Store, action: &str, task: &str, number: i64) {
+        event_at(
+            &*s.conn().unwrap(),
+            crate::test_helpers::TEST_NOW,
+            "daemon",
+            action,
+            "proj",
+            json!({"project": "proj", "kind": "task", "task": task, "number": number}),
+        );
+    }
+
     #[test]
-    fn a_fix_a_tasks_delivery_waits_on_keeps_its_place_in_the_queue() {
+    fn a_fix_a_tasks_delivery_waits_on_takes_the_turn_of_an_older_fleet_job() {
         let _serial = crate::test_helpers::serial();
         let s = crate::test_helpers::new_store();
         crate::test_helpers::new_bare_repo(&s);
@@ -1366,14 +1391,158 @@ mod tests {
         }
         let fleet = queue(&s, "improve", "suggestion:abc");
         let fix = queue(&s, "improve", "pr-fix:proj:7");
-        // Priority cannot move the newer fix ahead.
+        delivery_waits(&s, "TASK-002", &fix);
+        assert_eq!(lease_here(&s, "aurora"), fix);
+        assert_eq!(lease_here(&s, "borealis"), fleet);
+    }
+
+    #[test]
+    fn the_fix_of_an_open_tasks_pull_request_leases_before_older_fleet_work() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 4);
+        for name in ["aurora", "borealis", "cinder"] {
+            join(&s, name);
+        }
+        let fleet = queue(&s, "improve", "suggestion:abc");
+        let fix = queue(&s, "improve", "pr-fix:proj:7");
+        let later = queue(&s, "improve", "pr-fix:proj:8");
+        // An event whose detail is no JSON must not stop the lease.
         s.conn()
             .unwrap()
-            .execute("UPDATE jobs SET priority = 90 WHERE id = ?", [&fix])
+            .execute(
+                "INSERT INTO events (at, actor, action, subject, detail) VALUES (?, 'daemon', 'land.pr', 'proj', 'not json')",
+                [crate::test_helpers::TEST_NOW],
+            )
             .unwrap();
-        delivery_waits(&s, "TASK-002", &fix);
-        assert_eq!(lease_here(&s, "aurora"), fleet);
-        assert_eq!(lease_here(&s, "borealis"), fix);
+        // Known by `land.pr` alone; no delivery is held for either fix.
+        pull_request_of(&s, "TASK-003", 8);
+        pull_request_of(&s, "TASK-002", 7);
+        // The oldest fix first, then the next, then the fleet's job.
+        assert_eq!(lease_here(&s, "aurora"), fix);
+        assert_eq!(lease_here(&s, "borealis"), later);
+        assert_eq!(lease_here(&s, "cinder"), fleet);
+    }
+
+    #[test]
+    fn the_fix_of_a_pull_request_no_open_task_waits_for_keeps_fifo_order() {
+        let _serial = crate::test_helpers::serial();
+        for case in ["no task", "done", "cancelled", "closed", "merged"] {
+            let s = crate::test_helpers::new_store();
+            crate::test_helpers::new_bare_repo(&s);
+            crate::capacity::pin_per_project(&s, 4);
+            for name in ["aurora", "borealis"] {
+                join(&s, name);
+            }
+            let fleet = queue(&s, "improve", "suggestion:abc");
+            let fix = queue(&s, "improve", "pr-fix:proj:7");
+            match case {
+                "no task" => pr_event(&s, "land.pr", "", 7),
+                "closed" => {
+                    pull_request_of(&s, "TASK-002", 7);
+                    pr_event(&s, "land.pr-closed", "TASK-002", 7);
+                }
+                "merged" => {
+                    pull_request_of(&s, "TASK-002", 7);
+                    pr_event(&s, "land.merged", "TASK-002", 7);
+                }
+                status => {
+                    pull_request_of(&s, "TASK-002", 7);
+                    s.conn()
+                        .unwrap()
+                        .execute(
+                            "UPDATE tasks SET status = ? WHERE id = 'TASK-002'",
+                            [status],
+                        )
+                        .unwrap();
+                }
+            }
+            assert_eq!(lease_here(&s, "aurora"), fleet, "{case}");
+            assert_eq!(lease_here(&s, "borealis"), fix, "{case}");
+        }
+    }
+
+    #[test]
+    fn an_awaited_fix_does_not_pass_an_older_owner_driven_job() {
+        let _serial = crate::test_helpers::serial();
+        // The owner's job is the oldest, or stands between the fleet's
+        // research and the fix.
+        for owner_first in [true, false] {
+            let s = crate::test_helpers::new_store();
+            crate::test_helpers::new_bare_repo(&s);
+            crate::capacity::pin_per_project(&s, 4);
+            for name in ["aurora", "borealis", "cinder"] {
+                join(&s, name);
+            }
+            let (owner, research) = if owner_first {
+                let owner = queue(&s, "task", "task:TASK-001");
+                (owner, queue(&s, "reflect", "reflect:proj"))
+            } else {
+                let research = queue(&s, "reflect", "reflect:proj");
+                (queue(&s, "task", "task:TASK-001"), research)
+            };
+            let fix = queue(&s, "improve", "pr-fix:proj:7");
+            pull_request_of(&s, "TASK-002", 7);
+            let order = ["aurora", "borealis", "cinder"].map(|agent| lease_here(&s, agent));
+            if owner_first {
+                assert_eq!(order, [owner, fix, research]);
+            } else {
+                assert_eq!(order, [research, owner, fix]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_awaited_fix_does_not_pass_another_projects_job_or_a_held_one() {
+        let _serial = crate::test_helpers::serial();
+        let s = crate::test_helpers::new_store();
+        crate::test_helpers::new_bare_repo(&s);
+        crate::capacity::pin_per_project(&s, 4);
+        for name in ["aurora", "borealis", "cinder"] {
+            join(&s, name);
+        }
+        s.conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (slug, name, path, status, added_at) SELECT 'other', 'other', path || '-other', 'active', added_at FROM projects WHERE slug = 'proj'",
+                [],
+            )
+            .unwrap();
+        let elsewhere = queue(&s, "improve", "suggestion:other");
+        let held = queue(&s, "improve", "suggestion:abc");
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE jobs SET project = 'other' WHERE id = ?",
+                [&elsewhere],
+            )
+            .unwrap();
+        let fix = queue(&s, "improve", "pr-fix:proj:7");
+        pull_request_of(&s, "TASK-002", 7);
+        s.begin_harness_session(hive_store::HarnessSession {
+            id: "held-one".into(),
+            run_id: "run-held-one".into(),
+            job_id: held.clone(),
+            agent: "aurora".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        s.finish_harness_session(
+            "held-one",
+            hive_store::HARNESS_HELD,
+            hive_store::HARNESS_HELD,
+            "",
+            "held",
+            0.0,
+            "/nowhere/traj.json",
+        )
+        .unwrap();
+        // Its own agent carries the held job on first.
+        assert_eq!(lease_here(&s, "aurora"), held);
+        // The other project's older job keeps its turn.
+        assert_eq!(lease_here(&s, "borealis"), elsewhere);
+        assert_eq!(lease_here(&s, "cinder"), fix);
     }
 
     #[test]

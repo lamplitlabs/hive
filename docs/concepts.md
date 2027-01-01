@@ -110,8 +110,9 @@ turns it into **jobs**, the steps. Each job is one agent's run:
 
 A task is one conversation: your words, the lead's replies and every run as a
 chapter, live. You steer by typing into it. Queued jobs run oldest first,
-except that an agent resumes a job it held before it takes another, and one
-slot is kept for your own work. A **session** is the other way to work: a
+except that an agent resumes a job it held before it takes another, the fix of
+an open task's pull request goes before the fleet's older work in its project,
+and one slot is kept for your own work. A **session** is the other way to work: a
 conversation with one agent, in a worktree of its own on a `hive/chat-<id>`
 branch.
 
