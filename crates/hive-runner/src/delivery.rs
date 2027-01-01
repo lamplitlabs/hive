@@ -4260,7 +4260,7 @@ fn task_body(
             b.push_str(&format!("{}. {}\n", item.n, item.text));
         }
     }
-    b.push_str("\nThe Hive reviewer reviews this pull request. Merging it closes the task; closing it unmerged sends the task back to its lead.\n");
+    b.push_str("\nThe Hive reviewer reviews this pull request. After the merge Hive checks the result before the task is done; closing it unmerged sends the task back to its lead.\n");
     b
 }
 

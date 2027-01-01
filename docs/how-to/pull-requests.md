@@ -52,8 +52,8 @@ pull request for the whole task:
 - The title is the task's id and title:
   `TASK-001: Rate-limit the public API`.
 - The body names the task, lists its jobs with their branches, and says
-  that merging closes the task and that closing it unmerged sends the task
-  back to its lead (the agent that owns the project).
+  that the result is checked after the merge and that closing it unmerged
+  sends the task back to its lead (the agent that owns the project).
 - The agents' commits carry the trailers `Hive-Agent`, `Hive-Job` and
   `Hive-Executor`, and `hive verify <commit> --project my-app` checks one
   against the run that made it.

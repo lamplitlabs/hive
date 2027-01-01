@@ -87,8 +87,11 @@ upstream ([Review and merge the work](pull-requests.md)).
 | `planned` | **Planned** | The lead cut it into jobs. |
 | `in_progress` | **In progress** | A job has started. |
 | `review` | **Asked you** | The lead stopped and waits for your answer. |
-| `done` | **Done** | Its pull request was merged, or you closed it. |
+| `done` | **Done** | Its merged change passed its [success checks](../console.md#what-happened-to-your-requests), or you closed it. |
 | `cancelled` | **Cancelled** | Cancelled before it was done. |
+
+After the merge a task stays in `review` until an independent run has
+checked the result. That wait needs no answer from you.
 
 A task moves down this list, or to `cancelled`. From `review` it goes
 back to `in_progress` when you answer. On the **Tasks** page, the
