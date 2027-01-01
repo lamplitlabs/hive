@@ -108,7 +108,7 @@ export function AnswerButton({
     >
       {recommended ? <StarIcon aria-hidden /> : null}
       {label}
-      {recommended ? <span className="rounded-sm bg-primary-foreground/20 px-1 text-[11px] font-medium leading-4">Recommended</span> : null}
+      {recommended ? <span className="rounded-sm border border-primary-foreground/60 px-1 text-[11px] font-medium leading-4">Recommended</span> : null}
     </Button>
   );
 }

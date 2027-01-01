@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRightIcon, ExternalLinkIcon, FolderIcon, FolderPlusIcon, Share2Icon } from "lucide-react";
+import { ChevronRightIcon, ExternalLinkIcon, FolderIcon, FolderPlusIcon, Share2Icon, Trash2Icon } from "lucide-react";
+import { AskHere, Confirm } from "@/components/hive/confirm";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,6 +12,9 @@ import { People } from "./people";
 import { SharedContent } from "./shared-content";
 
 type Choice = Project & { id?: string };
+// The control that opened this view is gone with the last one: put keyboard and
+// screen reader on its heading. Stable, so it runs only when the view appears.
+function arrive(heading: HTMLElement | null) { heading?.focus(); }
 const home: Project = { name: "Home", mode: "home", source: "" };
 const modes = { code: "Code", work: "Work", home: "Home" };
 
@@ -24,7 +28,7 @@ function Folders({ list, choose, target }: { list: Listing; choose: (folder: Cho
   return (
     <div className="space-y-5">
       <div className="space-y-2">
-        <h2 className="text-lg font-semibold">Shared folders</h2>
+        <h2 ref={arrive} tabIndex={-1} className="text-lg font-semibold">Shared folders</h2>
         <p className="text-[13px] leading-5 text-muted-foreground">Each folder has its own people, files and conversation.</p>
         <ul className="divide-y">
           {rooms.map(room => (
@@ -52,6 +56,25 @@ function Folders({ list, choose, target }: { list: Listing; choose: (folder: Cho
         <Button type="submit" disabled={!name.trim()}><FolderPlusIcon /> Choose people</Button>
       </form>
     </div>
+  );
+}
+
+function DeleteFolder({ folder, onDeleted }: { folder: Folder; onDeleted: () => void }) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <section className="border-t pt-5">
+      <AskHere className="mt-3">
+        <h3 className="font-semibold">Delete folder</h3>
+        <p className="mt-1 text-[13px] leading-5 text-muted-foreground">Deletes the folder and everything in it, for everyone.</p>
+        {!asking && <Button type="button" variant="destructive" className="mt-3" onClick={() => setAsking(true)}><Trash2Icon /> Delete</Button>}
+        <Confirm
+          open={asking} onOpenChange={setAsking} destructive
+          title={`Delete “${folder.name}”?`} action="Delete folder" success="Folder deleted."
+          description="Its conversation, files, tasks and memories are deleted for everyone, and its links stop working. You can’t undo this. Copies people downloaded and older backups may still hold it."
+          onConfirm={async () => { await connect({ op: "delete", room: folder.id }); onDeleted(); }}
+        />
+      </AskHere>
+    </section>
   );
 }
 
@@ -109,7 +132,7 @@ function FolderView({ choice, origin, sessionId, onAll }: {
       <div>
         <div className="flex items-center gap-2.5">
           <FolderIcon className="size-5 shrink-0" />
-          <h2 className="anywhere min-w-0 flex-1 text-lg font-semibold tracking-tight">{choice.name}</h2>
+          <h2 ref={arrive} tabIndex={-1} className="anywhere min-w-0 flex-1 text-lg font-semibold tracking-tight">{choice.name}</h2>
           <Button type="button" variant="link" size="sm" onClick={onAll}>All folders</Button>
         </div>
         <p className="mt-2 text-[13px] leading-5 text-muted-foreground">{choice.source ? "Shared folder for this project." : "Shared folder in Home."} Your chat and files stay private unless you add them here.</p>
@@ -126,9 +149,12 @@ function FolderView({ choice, origin, sessionId, onAll }: {
           <TabsContent value="people"><People {...content} /></TabsContent>
           <TabsContent value="files"><SharedContent {...content} tab="files" /></TabsContent>
           <TabsContent value="conversation"><SharedContent {...content} sessionId={sessionId} tab="conversation" /></TabsContent>
-          {data && <TabsContent value="more" className="space-y-3">
-            <p>Manage shared tasks, memory and agent access in the full folder view.</p>
-            <Button variant="outline" asChild><a target="_blank" rel="noopener noreferrer" href={`/connect/?room=${encodeURIComponent(data.id)}`}>Open folder in new tab <ExternalLinkIcon /></a></Button>
+          {data && <TabsContent value="more" className="space-y-5">
+            <div className="space-y-3">
+              <p>Manage shared tasks, memory and agent access in the full folder view.</p>
+              <Button variant="outline" asChild><a target="_blank" rel="noopener noreferrer" href={`/connect/?room=${encodeURIComponent(data.id)}`}>Open folder in new tab <ExternalLinkIcon /></a></Button>
+            </div>
+            <DeleteFolder folder={data} onDeleted={onAll} />
           </TabsContent>}
         </Tabs>
       )}

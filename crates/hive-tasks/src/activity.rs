@@ -478,16 +478,16 @@ pub fn activity_window(
     }
 
     let conn = s.conn()?;
-    let (exact, like) = hive_store::task_source_params(task_id);
+    let (exact, labelled) = hive_store::task_source_params(task_id);
     // A task's jobs carry `task:ID` or `task:ID:label`, plus its planning job.
     let jobs: Vec<JobRow> = {
         let mut stmt = conn.prepare(&format!(
             "SELECT id, title, status, created_at, created_by, branch FROM jobs \
-             WHERE project = ? AND ({} OR (? != '' AND id = ?)) ORDER BY created_at, id",
+             WHERE +project = ? AND ({} OR (? != '' AND id = ?)) ORDER BY created_at, id",
             hive_store::task_source_clause("source")
         ))?;
         stmt.query_map(
-            rusqlite::params![task.project, exact, like, task.job_id, task.job_id],
+            rusqlite::params![task.project, exact, labelled, task.job_id, task.job_id],
             |r| {
                 Ok(JobRow {
                     id: r.get(0)?,

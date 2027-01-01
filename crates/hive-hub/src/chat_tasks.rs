@@ -144,16 +144,16 @@ fn group_json(conn: &Connection, t: &TaskRow, pr: Value) -> Result<Value> {
         [&t.id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let (exact, like) = hive_store::task_source_params(&t.id);
+    let (exact, labelled) = hive_store::task_source_params(&t.id);
     let mut stmt = conn.prepare(&format!(
         "SELECT id, kind, title, status, coalesce(nullif(lease_agent, ''), agent), created_at, coalesce(finished_at, ''), \
          coalesce((SELECT hs.id FROM harness_sessions hs WHERE hs.job_id = jobs.id ORDER BY hs.started_at DESC LIMIT 1), ''), \
          coalesce(branch, '') \
-         FROM jobs WHERE project = ? AND {} ORDER BY created_at, id",
+         FROM jobs WHERE +project = ? AND {} ORDER BY created_at, id",
         hive_store::task_source_clause("source")
     ))?;
     let jobs = stmt
-        .query_map(params![t.project, exact, like], |r| {
+        .query_map(params![t.project, exact, labelled], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,

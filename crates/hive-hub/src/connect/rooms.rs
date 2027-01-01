@@ -240,6 +240,14 @@ pub(super) fn request(
         "leave" if !owner => {
             members.manage(&Actor::owner(), &json!({"op":"revoke","id":actor.id}))?;
         }
+        // Only the owner, and only on request: no manager, timer or limit
+        // deletes a room. Its links then answer EXPIRED, like any unknown id.
+        "delete" if owner => {
+            tx.execute("DELETE FROM files WHERE room=?1", [id])?;
+            tx.execute("DELETE FROM rooms WHERE id=?1", [id])?;
+            tx.commit()?;
+            return Ok(reply);
+        }
         _ if !actor.role.can_write() => bail!(Notice("This room is read-only.")),
         "invite" | "role" | "revoke" => {
             if op == "invite" {

@@ -52,7 +52,9 @@ it back. Copies someone downloaded stay with them.
 ## 4. Put something in
 
 - **Files** takes files up to 5 MB each, at most 500 files or 100 MB in a
-  folder. Changes to the original on your machine do not follow.
+  folder. Changes to the original on your machine do not follow. A guest's
+  upload is cut off when nothing arrives for 5 seconds, or when it is slower
+  than about 64 KB a second on average.
 - **Conversation** sends a message of up to 4,000 characters.
 - **Add excerpt**, in the same tab, lets you pick messages from one of the
   project's sessions, edit the text, and share only what you then send.
@@ -76,6 +78,20 @@ project's board, after you have read and edited the text. From there the
 project's agents may work on it and spend your budget. Only the owner has
 this button.
 
+## Delete a folder
+
+Open the folder in **Hive Connect**, go to **More**, press **Delete**, then
+confirm with **Delete folder**. This removes the folder for everyone: its
+conversation, files, tasks, memories and members. You cannot undo it.
+
+Only you, the owner, can delete a folder; a manager cannot. Hive never
+deletes one by itself. A guest who opens an old link reads "This room link
+or sign-in is no longer valid."
+
+Deleting does not reach copies made before: a file someone downloaded stays
+with them, and older backups may still hold the whole folder. Hive does not
+change those.
+
 ## Check that it worked
 
 Open an invite link in a private browser window and press **Join room**.
@@ -97,8 +113,7 @@ Folders, members and files are in `connect.sqlite` in the Hive home
 (`~/.hive`). When `backup.to` is set, each backup of the store also copies it,
 as `hive-<host>-<stamp>.connect.sqlite.gz`;
 [Restore a copy](operations.md#restore-a-copy) says how to put it back. A copy
-made by hand with `hive export --db` does not include it. Hive has no button
-that deletes a folder.
+made by hand with `hive export --db` does not include it.
 
 ## Read more
 

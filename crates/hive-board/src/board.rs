@@ -166,12 +166,19 @@ pub fn parse_iso(value: &str) -> Result<DateTime<Utc>> {
     Ok(t.with_timezone(&Utc))
 }
 
+/// `iso` moved by `hours`, held between the first and the last time the stored
+/// format can name: `claim_hours` and its like have no maximum.
 pub fn plus_hours(iso: &str, hours: f64) -> Result<String> {
     let t = parse_iso(iso)?;
     let micros = (hours * 3_600_000_000.0) as i64;
-    Ok((t + Duration::microseconds(micros))
-        .format(TIME_LAYOUT)
-        .to_string())
+    let moved = t
+        .checked_add_signed(Duration::microseconds(micros))
+        .filter(|t| (1..=9999).contains(&chrono::Datelike::year(t)));
+    Ok(match moved {
+        Some(t) => t.format(TIME_LAYOUT).to_string(),
+        None if hours > 0.0 => "9999-12-31T23:59:59Z".into(),
+        None => "0001-01-01T00:00:00Z".into(),
+    })
 }
 
 pub(crate) fn stamp_of(iso: &str) -> String {
@@ -380,6 +387,18 @@ mod tests {
             "2026-09-06T09:30:00Z",
             "plus_hours"
         );
+        // `claim_hours` has no maximum: the time stops at the last one the
+        // stored format can name, in either direction.
+        for huge in [1e9, 9e18] {
+            assert_eq!(
+                plus_hours("2026-09-06T10:00:00Z", huge).unwrap(),
+                "9999-12-31T23:59:59Z"
+            );
+            assert_eq!(
+                plus_hours("2026-09-06T10:00:00Z", -huge).unwrap(),
+                "0001-01-01T00:00:00Z"
+            );
+        }
         assert_eq!(
             fenced_block("## Proposed text\n```\n\n  x  \n\n```\n", "Proposed text").unwrap()[0],
             "  x",

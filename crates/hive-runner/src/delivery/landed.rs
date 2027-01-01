@@ -210,14 +210,14 @@ fn left_to_review(s: &hive_store::Store, slug: &str, pr: &Value) -> bool {
     }
     let task = field(pr, "task");
     if !task.is_empty() {
-        let (exact, like) = hive_store::task_source_params(task);
+        let (exact, labelled) = hive_store::task_source_params(task);
         let busy = !crate::util::query_rows(
             &conn,
             &format!(
-                "SELECT id FROM jobs WHERE project = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') AND kind != ? AND {} LIMIT 1",
+                "SELECT id FROM jobs WHERE +project = ? AND status IN ('queued', 'leased', 'waiting', 'blocked') AND kind != ? AND {} LIMIT 1",
                 hive_store::task_source_clause("source")
             ),
-            &[&slug, &crate::review::KIND, &exact, &like],
+            &[&slug, &crate::review::KIND, &exact, &labelled],
         )
         .unwrap_or_default()
         .is_empty();

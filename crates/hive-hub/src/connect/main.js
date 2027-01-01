@@ -42,8 +42,17 @@ function page(title, back, label = 'Back') {
   heading.append(el('p', 'Hive Connect'), el('h1', title));
   header.append(heading);
   if (back) header.append(button(label, back));
+  const replaced = root.childElementCount > 0;
   root.replaceChildren(header, card);
+  document.title = `${title} · Hive Connect`;
+  // The pressed button went with the old view; land on the new one's heading.
+  if (replaced) arrive(header);
   return card;
+}
+function arrive(view) {
+  const heading = view.querySelector('h1');
+  heading.tabIndex = -1;
+  heading.focus();
 }
 function input(label, value = '') {
   const field = el('input');
@@ -79,7 +88,7 @@ async function lobby() {
   const rooms = data.rooms.filter(r => !source || (r.mode === mode && r.source === source));
   if (source && rooms.length === 1) return navigate(rooms[0].id);
   const card = page(project?.name || 'Your rooms', () => { location.href = source ? '/connect/' : '/chat/'; }, source ? 'All rooms' : 'Back to Hive');
-  card.append(el('h3', 'Create a room'), el('p', 'Only the sessions, files and memories you choose to add will be shared.'));
+  card.append(el('h2','Create a room','room-sub'), el('p', 'Only the sessions, files and memories you choose to add will be shared.'));
   const select = el('select');
   select.setAttribute('aria-label', 'Space or project');
   const options = [{mode:'home',source:'',name:'Home'}, ...data.projects];
@@ -95,16 +104,16 @@ async function lobby() {
     const r = await api({op:'create', ...options[select.selectedIndex], name:name.value});
     navigate(r.id);
   }, true)));
-  if (rooms.length) card.append(el('hr'),el('h3', 'Open a room'));
+  if (rooms.length) card.append(el('hr'),el('h2','Open a room','room-sub'));
   for (const r of rooms) card.append(row(button(r.name, () => navigate(r.id)), el('small', r.mode)));
-  card.append(el('hr'),el('h3','Guest connection'),el('p',data.origin ? `On · ${data.origin}` : 'Off. Only you can use these rooms.'),row(button('Manage connection',connection)));
+  card.append(el('hr'),el('h2','Guest connection','room-sub'),el('p',data.origin ? `On · ${data.origin}` : 'Off. Only you can use these rooms.'),row(button('Manage connection',connection)));
 }
 async function connection() {
   const state = await api({op:'state'});
   const card = page('Guest connection', id ? openRoom : lobby);
   if (state.origin) {
     const local = state.origin.startsWith('http:');
-    card.append(el('h3',local ? 'Preview on this machine only' : 'Connected'), el('p',state.origin),
+    card.append(el('h2',local ? 'Preview on this machine only' : 'Connected','room-sub'), el('p',state.origin),
       el('p',`Guest listener: 127.0.0.1:${state.port}. Only this port is for guests.`),
       row(button('Disconnect everyone', async () => { await api({op:'stop'}); await connection(); })));
     return;
@@ -115,13 +124,13 @@ async function connection() {
     notice('');
     if (id && method !== 'proxy') await openRoom(); else await connection();
   };
-  card.append(el('h3','Share from this machine'),el('p','Keep Hive running and this machine awake. Only the separate guest service goes online. Invitations are for one room. Disconnecting stops all guests, but does not revoke memberships.'),el('hr'),
-    el('h3','Temporary HTTPS link'),el('p','Requires cloudflared. Cloudflare handles guest traffic, including shared content. The address changes on restart; send new invites then.'),
-    row(button('Connect via Cloudflare', () => start('quick'),true)),el('hr'),el('h3','Use your own HTTPS address'),
+  card.append(el('h2','Share from this machine','room-sub'),el('p','Keep Hive running and this machine awake. Only the separate guest service goes online. Invitations are for one room. Disconnecting stops all guests, but does not revoke memberships.'),el('hr'),
+    el('h2','Temporary HTTPS link','room-sub'),el('p','Requires cloudflared. Cloudflare handles guest traffic, including shared content. The address changes on restart; send new invites then.'),
+    row(button('Connect via Cloudflare', () => start('quick'),true)),el('hr'),el('h2','Use your own HTTPS address','room-sub'),
     el('p','Use a dedicated domain. Configure your HTTPS proxy to forward only to the guest port shown after starting, never the console.'));
   const address = input('https://rooms.example.org');
   card.append(row(address, button('Start guest port', () => start('proxy',address.value))),el('hr'),
-    el('h3','Try it privately'),el('p','Preview links work only in browsers on this machine.'),row(button('Start local preview', () => start('local'))));
+    el('h2','Try it privately','room-sub'),el('p','Preview links work only in browsers on this machine.'),row(button('Start local preview', () => start('local'))));
 }
 async function addHistory() {
   const card = page('Add a session', openRoom);
@@ -163,7 +172,9 @@ async function refresh(force = false) {
   if (force || next !== previous) {
     current = data; previous = next;
     document.title = `${current.name} · Hive Connect`;
+    const opened = !root.querySelector('.room-menu') && root.childElementCount > 0;
     render(root,current,tab,actions);
+    if (opened) arrive(root);
   }
 }
 async function send(body) {

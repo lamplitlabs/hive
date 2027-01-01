@@ -469,6 +469,56 @@ fn boxed_body(head: Head) -> BoxBody<Bytes, Infallible> {
     BodyExt::boxed(StreamBody::new(stream))
 }
 
+/// How long a request body may stand still on a bounded listener: the wait
+/// for its first byte and between two reads. The same 5 s the headers get.
+const BODY_STALL: Duration = Duration::from_secs(5);
+
+/// The slowest average a bounded listener accepts for a body once
+/// [`BODY_STALL`] has passed: 64 KiB/s, about 0.5 Mbit/s. A stall limit alone
+/// would let one byte every few seconds hold a connection for ever, and one
+/// short total would cut off a guest's upload on a slow link. At this rate a
+/// body that sends nothing ends after 5 s and a full 7 MiB has 117 s, where
+/// the console's flat 30 s would need four times the speed.
+const BODY_MIN_BYTES_PER_SEC: u64 = 64 * 1024;
+
+/// When a bounded listener gives up on a body that has brought `received`
+/// bytes since `started`, the last of them at `last_read`.
+fn body_deadline(started: Instant, last_read: Instant, received: usize) -> Instant {
+    let earned = Duration::from_millis(received as u64 * 1000 / BODY_MIN_BYTES_PER_SEC);
+    (last_read + BODY_STALL).min(started + BODY_STALL + earned)
+}
+
+/// Reads a body on a bounded listener. `Err` means it came too slowly and the
+/// connection is to be closed; a body that is too large or breaks off is
+/// empty, as on the console's listener.
+async fn read_bounded_body(
+    mut body: http_body_util::Limited<Incoming>,
+) -> Result<Vec<u8>, io::Error> {
+    let started = Instant::now();
+    let mut last_read = started;
+    let mut bytes = Vec::new();
+    loop {
+        let deadline = body_deadline(started, last_read, bytes.len());
+        match tokio::time::timeout_at(deadline.into(), body.frame()).await {
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the request body came too slowly",
+                ));
+            }
+            Ok(None) => return Ok(bytes),
+            Ok(Some(Err(_))) => return Ok(Vec::new()),
+            Ok(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    bytes.extend_from_slice(data);
+                }
+                last_read = Instant::now();
+            }
+        }
+    }
+}
+
+/// An `Err` closes the connection without an answer.
 async fn handle_request(
     req: hyper::Request<Incoming>,
     remote_addr: SocketAddr,
@@ -476,13 +526,17 @@ async fn handle_request(
     handler: HandlerFn,
     via_front: bool,
     max_body: usize,
-) -> Result<Response<BoxBody<Bytes, Infallible>>, Infallible> {
+) -> Result<Response<BoxBody<Bytes, Infallible>>, io::Error> {
     let req_ctx = root_ctx.child();
     let (parts, body) = req.into_parts();
     let body = http_body_util::Limited::new(body, max_body);
-    let body_bytes = match tokio::time::timeout(Duration::from_secs(30), body.collect()).await {
-        Ok(Ok(collected)) => collected.to_bytes().to_vec(),
-        _ => Vec::new(),
+    let body_bytes = if max_body != usize::MAX {
+        read_bounded_body(body).await?
+    } else {
+        match tokio::time::timeout(Duration::from_secs(30), body.collect()).await {
+            Ok(Ok(collected)) => collected.to_bytes().to_vec(),
+            _ => Vec::new(),
+        }
     };
     let target = parts.uri.to_string();
     let force_query = target.ends_with('?');
@@ -574,6 +628,9 @@ pub fn serve_on(
     serve_bounded(ctx, listener, handler, via_front, usize::MAX)
 }
 
+/// Serves like [`serve_on`]. With a `max_body` other than `usize::MAX` it is
+/// a listener strangers can reach: at most 32 connections are open at once,
+/// and one whose request body stalls or crawls is closed ([`body_deadline`]).
 pub(crate) fn serve_bounded(
     ctx: &CancellationToken,
     listener: TcpListener,
@@ -642,6 +699,38 @@ mod tests {
         (url, ctx, join)
     }
 
+    const GUEST_MAX_BODY: usize = 7 * 1024 * 1024;
+
+    fn start_bounded(
+        handler: HandlerFn,
+    ) -> (String, CancellationToken, thread::JoinHandle<Result<()>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let ctx = CancellationToken::new();
+        let server_ctx = ctx.clone();
+        let join = thread::spawn(move || {
+            serve_bounded(&server_ctx, listener, handler, false, GUEST_MAX_BODY)
+        });
+        (addr, ctx, join)
+    }
+
+    /// A connection that has sent a POST's headers and none of its body.
+    fn post_headers(addr: &str, length: usize) -> TcpStream {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        stream
+            .write_all(
+                format!(
+                    "POST /echo HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        stream
+    }
+
     fn client() -> reqwest::blocking::Client {
         reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -697,6 +786,116 @@ mod tests {
         let resp = c.get(format!("{url}/redirect")).send().unwrap();
         assert_eq!(resp.status(), 302);
         assert_eq!(resp.headers().get("location").unwrap(), "/json");
+        ctx.cancel();
+        join.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn body_deadline_ends_a_stall_or_a_crawl_and_lets_a_slow_upload_through() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        assert_eq!(body_deadline(start, start, 0), at(5));
+        // One byte a second never stands still, and still ends at 5 s.
+        assert_eq!(body_deadline(start, at(4), 4), at(5));
+        // Bytes sent early do not pay for standing still later.
+        assert_eq!(body_deadline(start, at(1), GUEST_MAX_BODY - 1), at(6));
+        // The largest body at the slowest rate is never overdue on its way.
+        let rate = BODY_MIN_BYTES_PER_SEC as usize;
+        let secs = (GUEST_MAX_BODY / rate) as u64;
+        assert_eq!(secs, 112);
+        for s in 1..=secs {
+            assert!(body_deadline(start, at(s - 1), (s as usize - 1) * rate) > at(s));
+        }
+    }
+
+    #[test]
+    fn bounded_listener_closes_withheld_bodies_and_serves_the_next_guest() {
+        let _serial = crate::test_helpers::serial();
+        let handled = Arc::new(AtomicBool::new(false));
+        let seen = handled.clone();
+        let (addr, ctx, join) = start_bounded(Arc::new(move |w, r| {
+            if r.method == "POST" {
+                seen.store(true, Ordering::SeqCst);
+            }
+            let _ = w.write(b"hello");
+        }));
+        let (console_url, console_ctx, console_join) = start(Arc::new(|w, r| {
+            let _ = w.write(&r.body);
+        }));
+        let console_addr = console_url.trim_start_matches("http://");
+        let mut console = post_headers(console_addr, 5);
+
+        // Every connection the listener takes, held by a body that never comes.
+        let started = Instant::now();
+        let mut held: Vec<TcpStream> = (0..32).map(|_| post_headers(&addr, 100)).collect();
+        // One of them drips, so it never stands still for long.
+        let mut drip = held[31].try_clone().unwrap();
+        let dripping = thread::spawn(move || {
+            while started.elapsed() < Duration::from_secs(20) && drip.write_all(b"x").is_ok() {
+                thread::sleep(Duration::from_millis(500));
+            }
+        });
+        for stream in &mut held {
+            let mut got = Vec::new();
+            // A reset is a close too; a read that times out is not.
+            if let Err(e) = stream.read_to_end(&mut got) {
+                assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "{e}");
+            }
+            assert!(got.is_empty(), "{}", String::from_utf8_lossy(&got));
+        }
+        let closed = started.elapsed();
+        assert!(closed >= Duration::from_secs(4), "{closed:?}");
+        assert!(closed < Duration::from_secs(15), "{closed:?}");
+        assert!(
+            !handled.load(Ordering::SeqCst),
+            "a handler saw an empty body"
+        );
+        dripping.join().unwrap();
+
+        // The places are free again. The listener may need a moment to count them.
+        let guest = client();
+        let answer = loop {
+            match guest.get(format!("http://{addr}/")).send() {
+                Ok(resp) => break resp.text().unwrap(),
+                Err(e) => assert!(started.elapsed() < Duration::from_secs(20), "{e}"),
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(answer, "hello");
+        drop(guest); // its idle connection would hold up the shutdown
+
+        // The console's listener waited past that deadline for its body.
+        console.write_all(b"hello").unwrap();
+        let mut got = String::new();
+        console.read_to_string(&mut got).unwrap();
+        assert!(got.starts_with("HTTP/1.1 200 OK"), "{got}");
+        assert!(got.contains("hello"), "{got}");
+        for ctx in [ctx, console_ctx] {
+            ctx.cancel();
+        }
+        join.join().unwrap().unwrap();
+        console_join.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn bounded_listener_takes_a_body_that_arrives_in_pieces() {
+        let _serial = crate::test_helpers::serial();
+        let (addr, ctx, join) = start_bounded(Arc::new(|w, r| {
+            let whole = r.body.iter().all(|b| *b == b'x');
+            let _ = w.write(format!("{} {whole}", r.body.len()).as_bytes());
+        }));
+        let piece = vec![b'x'; 128 * 1024];
+        let started = Instant::now();
+        let mut stream = post_headers(&addr, 7 * piece.len());
+        for _ in 0..7 {
+            thread::sleep(Duration::from_secs(1));
+            stream.write_all(&piece).unwrap();
+        }
+        assert!(started.elapsed() > BODY_STALL);
+        let mut got = String::new();
+        stream.read_to_string(&mut got).unwrap();
+        assert!(got.starts_with("HTTP/1.1 200 OK"), "{got}");
+        assert!(got.contains("917504 true"), "{got}");
         ctx.cancel();
         join.join().unwrap().unwrap();
     }

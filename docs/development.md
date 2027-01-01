@@ -26,7 +26,7 @@ measured), where a HEAD change now recompiles the binary crate and relinks.
 The console is a Next.js 16 + Tailwind 4 + shadcn/ui app in `web/hub/`:
 
 ```bash
-cd web/hub && npm install
+cd web/hub && npm ci
 npm run dev                                  # http://localhost:3000, talks to the `hive hub` API
 hive hub --no-browser --port 8787           # the API (HIVE_HUB_PORT overrides the dev proxy target)
 npm run dev:mock                             # or the mock API alone
@@ -79,7 +79,7 @@ then all sessions build into that one folder.
 
 `web/site/` is the public site: the landing page and the docs, a second
 Next.js static export in the console's look that is not part of the binary.
-It runs the same way as the console (`cd web/site && npm install && npm run dev`
+It runs the same way as the console (`cd web/site && npm ci && npm run dev`
 serves http://localhost:3000; `npm run check` is typecheck + lint + build +
 test, then `check:out`, which reads the built pages and fails on a broken
 link or anchor). It has no sign-in and no account: Hive is a tool you run
@@ -529,6 +529,14 @@ set and sets nothing. The script's test,
 `scripts/tests/prs-from-collaborators-test.sh`, puts a stand-in for `gh`
 first on `PATH` and runs with the project's check
 (`crates/hive/tests/prs_from_collaborators.rs`).
+
+## How long the console's lists take
+
+`.hive/automations/console-speed.sh` asks this machine's hub for the lists a
+person waits for (sessions, automations, reports, tasks, the organization),
+three times each, and prints the sum of the median times in milliseconds. It
+is red when one list takes more than 3,000 ms (`HIVE_SPEED_BUDGET_MS`). The
+automation beside it runs it once a week.
 
 ## Commands in the docs
 
