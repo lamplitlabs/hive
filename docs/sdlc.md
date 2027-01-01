@@ -471,8 +471,9 @@ Read more: [The reviewer](review.md),
   closed unmerged, `land.fast-forward` when the local default branch
   moved.
 - **The gate to the next phase.** The pull request is merged on the
-  upstream. Then the task is marked done and the local default branch
-  follows the upstream by fast-forward. Nothing is merged locally.
+  upstream. Then the task waits for an independent check of the result,
+  which marks it done, and the local default branch follows the upstream
+  by fast-forward. Nothing is merged locally.
 - **When it goes wrong.** A branch that cannot be delivered is held with
   its reason (`land.pr-held`). A hold about the way to GitHub (a push, a
   fetch, a `gh` call, a credential) is tried again after 5, 15, 45 and
@@ -789,7 +790,7 @@ Read more: [The loop](#the-loop), [Gates in one table](#gates-in-one-table).
 | Sprint or iteration planning | the team commits to a set of items for a fixed period | Not in Hive. The lead plans a task when it arrives, and the planner looks again every pass. `jobs_per_day` caps a day of the agents' own work. |
 | Stand-ups and status reports | a daily meeting, a written report | Not in Hive as a meeting. The task's conversation, `hive status`, the reports and `hive ask` say where the work stands ([Ask](console.md#ask), [Reports](console.md#reports)). |
 | Hand-offs between roles | a meeting, a ticket, a document | A written brief for each job. A `handoff` post for work a worker began and left unfinished, which another worker takes ([The board](board.md)). |
-| The definition of done | a checklist the team agreed on | The project's check passes at every commit and at the run's end. A task is done when its pull request is merged ([Tasks and jobs](concepts.md#tasks-and-jobs)). |
+| The definition of done | a checklist the team agreed on | The project's check passes at every commit and at the run's end. A task is done when its pull request is merged and an independent check has verified the result ([Tasks and jobs](concepts.md#tasks-and-jobs)). |
 | Unit and integration tests | written by developers, run on their machines and in continuous integration | The project's own tests, run by its check. Hive adds no test framework. The lead is told to cut jobs that each finish a slice with its tests, and a `tests` role lead looks after what is untested or flaky. |
 | A QA phase | testers check a build before it ships | Not in Hive as a phase. The check runs at each commit, and a change to a screen needs a before/after report ([Before/after reports](reports.md)). Exploratory testing by a person stays with you. |
 | Code review | a colleague approves the pull request | The review job and the complexity rule ([The reviewer](review.md)). With `review.merge` set to `ask`, every merge is the owner's. |
