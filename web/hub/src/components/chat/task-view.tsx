@@ -230,13 +230,15 @@ function TaskBody({
   // Unlike the paged activity log, task detail holds the question even
   // after hundreds of newer steps. A worker report isn't an answer.
   const decision = taskDecision(t.status, messages);
-  const needsAnswer = t.status === "review" || !!decision;
+  // While Hive checks the merged change nothing here waits for an answer.
+  const needsAnswer = !t.checking && (t.status === "review" || !!decision);
   const working =
     progress.working.length > 0 || d.jobs.some((j) => j.status === "leased");
   const mood = taskMoodOf({
     status: t.status,
     lead: t.lead,
     needs_you: needsAnswer,
+    checking: t.checking,
     working,
     waiting_for_pr: d.jobs.some((j) => jobWaitingForPr(j.status, j.branch)),
     pr: d.delivery?.state,

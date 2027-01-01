@@ -9,7 +9,7 @@ use anyhow::{Result, ensure};
 use hive_store::Store;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_REPAIRS: i64 = 2;
 
@@ -152,6 +152,66 @@ pub fn after_merge(s: &Store, id: &str, actor: &str) -> Result<()> {
 
 pub fn awaiting_check(s: &Store, id: &str) -> Result<bool> {
     Ok(s.conn()?.query_row("SELECT EXISTS(SELECT 1 FROM task_outcomes WHERE task_id=? AND awaiting=1 AND phase<>'verified')",[id],|r|r.get(0))?)
+}
+
+/// The phases of a check Hive still moves by itself. `blocked` and `partial`
+/// ended without a verdict it can act on, `verified` is over.
+const HIVES_PHASES: &str = "'pending','verify','repair','landing'";
+
+/// The one rule for "Hive is checking this merged task": the ids of the
+/// tasks (of `project`, or of every project for "") that stand in `review`
+/// only because their change merged and its independent check is still
+/// Hive's to run ([`after_merge`]). None of them waits on the owner.
+///
+/// A check that ended `blocked` or `partial`, one the outcome view offers
+/// to resume, and one whose repair's pull request was closed unmerged or
+/// waits for the owner are not here: nobody but the owner moves those. Nor
+/// is a session's task while its session is open: there `review` says the
+/// session asked something.
+pub fn checking(conn: &Connection, project: &str) -> Result<HashSet<String>> {
+    let tasks = conn
+        .prepare(&format!(
+            "SELECT {} {} JOIN task_outcomes o ON o.task_id=t.id
+             WHERE (?1='' OR t.project=?1) AND t.status='review' AND o.awaiting=1
+               AND o.phase IN ({HIVES_PHASES})
+               AND ({} OR EXISTS(SELECT 1 FROM conversations c WHERE c.task_id=t.id AND c.status='closed'))",
+            crate::tasks::TASK_COLS,
+            crate::tasks::TASK_FROM,
+            hive_store::not_session_task("t.origin"),
+        ))?
+        .query_map([project], crate::tasks::scan_task)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if tasks.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut records = records(conn, project)?;
+    let mut by_project: HashMap<String, Vec<Task>> = HashMap::new();
+    for t in tasks {
+        by_project.entry(t.project.clone()).or_default().push(t);
+    }
+    let mut out = HashSet::new();
+    for (project, tasks) in by_project {
+        let histories = history::read(
+            conn,
+            &project,
+            tasks.iter().map(|t| (t.id.as_str(), t.origin.as_str())),
+        )?;
+        for t in tasks {
+            let link = histories
+                .get(&t.id)
+                .map(|events| history::link(events.as_slice()))
+                .unwrap_or_default();
+            let record = records.remove(&t.id).unwrap_or_default();
+            let id = t.id.clone();
+            // The repair's own pull request can need the owner too.
+            let owners =
+                link.state == "closed" || crate::OWNER_PR_STATES.contains(&link.state.as_str());
+            if !owners && !derive(t, link, record).0.can_resume {
+                out.insert(id);
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn pending_delivery(s: &Store, t: &Task) -> Result<bool> {
@@ -579,6 +639,47 @@ mod tests {
         assert_eq!(state(&s), "verifying");
         claim(&s, &next(&s), "verify-demo").unwrap();
         assert_eq!(next(&s).job, "verify-demo");
+    }
+
+    #[test]
+    fn a_merged_task_is_hives_turn_until_its_check_needs_the_owner() {
+        let (_home, s, t) = store();
+        let checking = |project: &str| {
+            super::checking(&s.conn().unwrap(), project)
+                .unwrap()
+                .contains(&t.id)
+        };
+        let phase = |p: &str| {
+            s.conn()
+                .unwrap()
+                .execute(
+                    "UPDATE task_outcomes SET phase=? WHERE task_id=?",
+                    [p, t.id.as_str()],
+                )
+                .unwrap();
+        };
+        // The lead's question: no change merged, so no check is pending.
+        crate::set_status(&s, &t.id, "review", "demo-lead").unwrap();
+        assert!(!checking("demo"));
+        merge(&s, &t.id, 1);
+        after_merge(&s, &t.id, "daemon").unwrap();
+        assert!(checking("demo"));
+        assert!(checking(""));
+        assert!(!checking("other"));
+        for p in ["verify", "repair", "landing"] {
+            phase(p);
+            assert!(checking("demo"), "{p}");
+        }
+        for p in ["blocked", "partial", "verified", "answer"] {
+            phase(p);
+            assert!(!checking("demo"), "{p}");
+        }
+        // Another change merged than the one under check: the owner resumes.
+        phase("pending");
+        claim(&s, &next(&s), "verify-demo").unwrap();
+        assert!(checking("demo"));
+        merge(&s, &t.id, 2);
+        assert!(!checking("demo"));
     }
 
     #[test]

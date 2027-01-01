@@ -149,6 +149,7 @@ export function taskList(tasks, q) {
   }
   const scope = tasks.filter((t) => !project || t.project === project);
   const counts = Object.fromEntries(TASK_STATUSES.map((s) => [s, scope.filter((t) => t.status === s).length]));
+  const checking = scope.filter((t) => t.status === "review" && t.checking).length;
   const words = (q.get("q") || "").trim().toLowerCase();
   const matching = scope
     .filter((t) => !status || (status === "active" ? !closedStatus(t.status) : status === "closed" ? closedStatus(t.status) : t.status === status))
@@ -158,5 +159,5 @@ export function taskList(tasks, q) {
   const page = limit ? after.slice(0, limit) : after;
   const has_more = page.length < after.length;
   const last = page[page.length - 1];
-  return { status: 200, body: { tasks: page, counts, total: matching.length, has_more, next_before: has_more && last ? last.updated_at + "~" + last.id : null } };
+  return { status: 200, body: { tasks: page, counts, checking, total: matching.length, has_more, next_before: has_more && last ? last.updated_at + "~" + last.id : null } };
 }

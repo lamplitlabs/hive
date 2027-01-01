@@ -34,6 +34,7 @@ const EXACT: Record<string, StatusKind> = {
   provisioning: "running",
   cancelling: "running",
   reviewing: "running",
+  checking: "running",
   stopping: "running",
   // done
   done: "done",

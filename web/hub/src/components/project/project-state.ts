@@ -138,10 +138,11 @@ export function healthLines(input: {
   return { repository, machines, delivered };
 }
 
-// The open tasks the Overview lists: the ones being worked on first, then
+// The open tasks the Overview lists: the ones being worked on (a merged one
+// Hive is checking among them) first, then
 // the ones in review, then the rest, each group newest first, capped.
-export function openTaskRows<T extends { status: string; updated_at?: string }>(tasks: T[], limit = 5): T[] {
-  const rank = (t: T) => (t.status === "in_progress" ? 0 : t.status === "review" ? 1 : 2);
+export function openTaskRows<T extends { status: string; checking?: boolean; updated_at?: string }>(tasks: T[], limit = 5): T[] {
+  const rank = (t: T) => (t.status === "in_progress" || t.checking ? 0 : t.status === "review" ? 1 : 2);
   return tasks
     .filter((t) => t.status !== "done" && t.status !== "cancelled")
     .sort((a, b) => rank(a) - rank(b) || (b.updated_at || "").localeCompare(a.updated_at || ""))

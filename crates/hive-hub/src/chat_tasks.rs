@@ -108,6 +108,12 @@ fn groups_of(
     // each task from the state of its own pull request, and
     // `pr_states_for` is one query over the project's events.
     let mut prs: BTreeMap<String, Vec<hive_tasks::PrState>> = BTreeMap::new();
+    // The merged tasks Hive is checking: in `review`, and nobody's to answer.
+    let checking = if tasks.iter().any(|t| t.status == "review") {
+        hive_tasks::outcomes::checking(conn, "")?
+    } else {
+        Default::default()
+    };
     let mut out = Vec::with_capacity(tasks.len());
     for t in tasks {
         let pr = prs
@@ -117,7 +123,7 @@ fn groups_of(
             .find(|p| p.task == t.id)
             .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
             .unwrap_or(Value::Null);
-        out.push(group_json(conn, &t, pr)?);
+        out.push(group_json(conn, &t, pr, checking.contains(&t.id))?);
     }
     Ok(out)
 }
@@ -135,8 +141,9 @@ struct TaskRow {
 }
 
 /// The task as the page lists it; `pr` is the state of the task's pull
-/// request (`hive_tasks::PrState`) or null before one is opened.
-fn group_json(conn: &Connection, t: &TaskRow, pr: Value) -> Result<Value> {
+/// request (`hive_tasks::PrState`) or null before one is opened; `checking`
+/// says Hive is checking its merged change (`hive_tasks::outcomes::checking`).
+fn group_json(conn: &Connection, t: &TaskRow, pr: Value, checking: bool) -> Result<Value> {
     let (messages, last_message_at, last_author): (i64, String, String) = conn.query_row(
         "SELECT count(*), coalesce(max(at), ''), \
          coalesce((SELECT author FROM messages WHERE task_id = ?1 ORDER BY at DESC, rowid DESC LIMIT 1), '') \
@@ -292,10 +299,11 @@ fn group_json(conn: &Connection, t: &TaskRow, pr: Value) -> Result<Value> {
         "messages": messages,
         "last_message_at": last_message_at,
         "last_author": last_author,
-        "needs_you": t.status == "review",
+        "needs_you": t.status == "review" && !checking,
+        "checking": checking,
         // The one rule for "waits on you" (`hive_tasks::owner_turn`), the
         // lifecycle view's too.
-        "owner_turn": hive_tasks::owner_turn(&t.status, &pr_state),
+        "owner_turn": hive_tasks::owner_turn(&t.status, &pr_state, checking),
         "pr": pr,
         "hold": hold,
         "sessions": sessions,

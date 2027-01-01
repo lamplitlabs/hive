@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { TASK_LIST_MAX, TASK_STATUSES, messageTasks, taskList } from "./tasks.mjs";
 
 // The mock answers GET /tasks the way crates/hive-hub/src/task_list.rs does
-// (its tests hold the same cases): { tasks, counts, total, has_more,
+// (its tests hold the same cases): { tasks, counts, checking, total, has_more,
 // next_before }, newest change first.
 const q = (s = "") => new URLSearchParams(s);
 const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "api/tasks.json"), "utf8")).tasks;
@@ -25,7 +25,7 @@ const rows = [
 test("the list answers with the hub's keys, and the fixture's tasks fit them", () => {
   const r = taskList(fixture, q());
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.body).sort(), ["counts", "has_more", "next_before", "tasks", "total"]);
+  assert.deepEqual(Object.keys(r.body).sort(), ["checking", "counts", "has_more", "next_before", "tasks", "total"]);
   assert.deepEqual(Object.keys(r.body.counts), TASK_STATUSES);
   assert.equal(r.body.total, fixture.length);
   assert.equal(r.body.has_more, false);

@@ -288,3 +288,9 @@ test("a step that waits for the owner is named as their turn", () => {
   });
   assert.deepEqual(items.map((i) => [i.id, i.group, i.title, i.body]), [["chat-ask:s:step:7", "waits", "Your turn: an agent waits for a step of yours", "Title s: Type the one-time code npm asks for"]]);
 });
+
+test("a merged task Hive is checking raises no notification", () => {
+  const items = (extra) => notifyItems({ chat: { conversations: [], tasks: [task("TASK-001", { status: "review", ...extra })] } });
+  assert.deepEqual(items({ needs_you: false, owner_turn: false, checking: true }), []);
+  assert.deepEqual(items({ needs_you: true, owner_turn: true, checking: false }).map((i) => i.kind), ["task-review"]);
+});

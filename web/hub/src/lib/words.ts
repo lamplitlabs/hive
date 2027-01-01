@@ -10,6 +10,8 @@ const STATUS: Record<string, string> = {
   planned: "Planned",
   in_progress: "In progress",
   review: "Asked you",
+  // a merged task in `review` only while Hive checks the change (Task.checking)
+  checking: "Being checked",
   done: "Done",
   cancelled: "Cancelled",
   // suggested work
