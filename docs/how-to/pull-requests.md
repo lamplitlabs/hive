@@ -242,9 +242,11 @@ to no task and no session: merge it with the command of step 5 or on GitHub.
 
 ## Check that it worked
 
-- The task's line reads *Merged: PR #7.* The task stays in review until an
-  independent check has verified the result; then it sits under **Done** on
-  **Tasks**, and **Reports** lists it with its pull request.
+- The task's line reads *Merged: PR #7.* Until an independent check has
+  verified the result the task reads **Being checked** and sits under
+  **In progress** on **Tasks**; that is Hive's turn, and nothing waits for
+  you. Then it sits under **Done**, and **Reports** lists it with its pull
+  request. A check that could not finish puts it under **Asked you**.
 - Your checkout's default branch holds the merge: the runner fast-forwards it.
 - **Insights** has a **Merges** tile. It opens **Merged work**, the list
   of finished work that changed your source code.

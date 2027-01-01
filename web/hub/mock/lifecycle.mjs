@@ -82,7 +82,7 @@ export function taskLifecycle(detail) {
   const session = String(t.origin ?? "").startsWith("session:") ? t.origin.slice("session:".length) : "";
 
   let phase, waits, note;
-  if (pr && (pr.last === "land.merged" || pr.state === "merged")) [phase, waits, note] = ["done", "nobody", `pull request #${pr.number} merged`];
+  if (pr && (pr.last === "land.merged" || pr.state === "merged")) [phase, waits, note] = ["done", "nobody", `pull request #${pr.number} merged${t.checking ? "; Hive is checking the merged change" : ""}`];
   else if (t.status === "done") [phase, waits, note] = ["done", "nobody", "closed"];
   // A session's own task has no lead and no job: the session is the work.
   else if (session) [phase, waits, note] = ["build", "agent", "session " + session + " works on it"];
@@ -116,9 +116,10 @@ export function taskLifecycle(detail) {
   // The owner's turn outranks whatever the agents do (owner_turn); the
   // phase stays where the work is.
   const prNow = !pr ? "" : pr.last === "land.pr" ? pr.state : pr.last === "land.pr-held" && delivering ? pr.hold : "";
-  if (phase !== "done" && (t.status === "review" || OWNER_STATES.has(prNow))) {
+  const asked = t.status === "review" && !t.checking;
+  if (phase !== "done" && (asked || OWNER_STATES.has(prNow))) {
     waits = "owner";
-    if (t.status === "review") note = session ? "the session asked the owner" : "the lead asked the owner";
+    if (asked) note = session ? "the session asked the owner" : "the lead asked the owner";
     else if (prNow !== "held_for_owner") note = `pull request #${pr.number} waits for the owner`;
     else note = "the pull request could not be opened; the owner decides" + (pr.note ? ": " + pr.note : "");
   }

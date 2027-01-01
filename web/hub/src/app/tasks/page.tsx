@@ -21,7 +21,7 @@ import { FinishedTail, useFinishedTasks, type Finished } from "@/components/task
 import { TaskCard } from "@/components/tasks/task-card";
 import { NewTaskDialog } from "@/components/tasks/task-dialogs";
 import { TASK_COLUMNS } from "@/components/tasks/task-columns";
-import { closedWord, COLUMN_LABEL, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, TASK_COLUMNS_ORDER, taskHref, wantsNewTask, workedOn, type TaskColumn } from "@/components/tasks/tasks-state";
+import { asksYou, closedWord, COLUMN_LABEL, countOf, finishedScope, groupByColumn, hiddenLine, matchesStatus, matchesText, mergePages, stageCounts, TASK_COLUMNS_ORDER, taskHref, wantsNewTask, workedOn, type TaskColumn } from "@/components/tasks/tasks-state";
 import { projectLabel, registeredProjects, TASK_STATUSES, tasksPath, type Org, type Task, type TasksPayload } from "@/lib/api";
 import { andList, plural } from "@/lib/format";
 import { hrefs } from "@/lib/nav";
@@ -82,7 +82,7 @@ function useView(phases: boolean, setPhases: (on: boolean) => void): [View, (v: 
 function summary(active: Task[], any: boolean): string {
   if (!any) return "";
   if (!active.length) return "No open task right now. Everything you gave the agents is done or cancelled.";
-  const review = active.filter((t) => t.status === "review").length;
+  const review = active.filter(asksYou).length;
   const working = active.filter(workedOn).length;
   const bits = [review ? (review === 1 ? "1 waits for your decision" : review + " wait for your decision") : "", working ? (working === 1 ? "agents are working on 1 right now" : "agents are working on " + working + " right now") : ""].filter(Boolean);
   return plural(active.length, "open task") + (bits.length ? ": " + andList(bits) + "." : ".");
@@ -139,7 +139,7 @@ function HideFinished({ onHide }: { onHide: () => void }) {
 
 // The Done column of the board: what the hub counts, the finished tasks
 // asked for so far, and the way to the older ones.
-function doneColumn({ status, counts, finished, searching, onShow, onHide }: { status: string; counts: TasksPayload["counts"] | undefined; finished: Finished; searching: boolean; onShow: () => void; onHide?: () => void }): { count?: number; action?: React.ReactNode; empty?: React.ReactNode; tail?: React.ReactNode } {
+function doneColumn({ status, counts, finished, searching, onShow, onHide }: { status: string; counts: ReturnType<typeof stageCounts>; finished: Finished; searching: boolean; onShow: () => void; onHide?: () => void }): { count?: number; action?: React.ReactNode; empty?: React.ReactNode; tail?: React.ReactNode } {
   if (finished.asked) {
     const scope = status === "all" ? "closed" : status === "cancelled" ? "cancelled" : "done";
     return {
@@ -217,7 +217,7 @@ function TasksScreen() {
   const open = q.data?.tasks ?? NONE;
   // Counts in the filter and the summary follow the project filter, so they
   // describe the list the owner is looking at rather than the whole org.
-  const counts = q.data?.counts;
+  const counts = stageCounts(q.data);
   const any = countOf(counts, "all") > 0;
   const searched = useMemo(() => open.filter((x) => matchesText(x, text)), [open, text]);
   // The open tasks and the finished ones asked for, as one list, newest first.

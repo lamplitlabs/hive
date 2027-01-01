@@ -422,3 +422,14 @@ test("a pull request held for the owner is the owner's turn; one the runner retr
   assert.equal(ownerTurn("review", ""), true);
   assert.equal(ownerTurn("in_progress", "held"), false);
 });
+
+test("a merged task Hive is checking reads as Hive's work, not your turn", () => {
+  const checked = task({ status: "review", needs_you: false, checking: true });
+  assert.equal(taskMood(checked).word, "Being checked");
+  assert.equal(taskGroup(checked), "working");
+  assert.equal(taskOwnerTurn(checked), false);
+  // A check that ended blocked or partial comes without the mark.
+  const ended = task({ status: "review", needs_you: true, checking: false });
+  assert.equal(taskOwnerTurn(ended), true);
+  assert.notEqual(taskMood(ended).word, "Being checked");
+});

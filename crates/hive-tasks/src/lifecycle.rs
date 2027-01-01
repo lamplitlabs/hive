@@ -404,6 +404,18 @@ pub fn derive_lifecycle(
     jobs: &[LifecycleJob],
     events: &[LandEvent],
 ) -> TaskLifecycle {
+    derive_with_check(task, jobs, events, false)
+}
+
+/// [`derive_lifecycle`] for a task that may be under its independent check
+/// (`checking`, by [`crate::outcomes::checking`]): its `review` status is
+/// then Hive's own turn, not a question to the owner.
+fn derive_with_check(
+    task: &crate::Task,
+    jobs: &[LifecycleJob],
+    events: &[LandEvent],
+    checking: bool,
+) -> TaskLifecycle {
     let mut jobs: Vec<&LifecycleJob> = jobs.iter().filter(|j| j.status != "cancelled").collect();
     jobs.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
     let pr = task_pr(&task.id, events);
@@ -453,7 +465,14 @@ pub fn derive_lifecycle(
         (
             Phase::Done,
             WaitsOn::Nobody,
-            format!("pull request #{} merged", p.number),
+            if checking {
+                format!(
+                    "pull request #{} merged; Hive is checking the merged change",
+                    p.number
+                )
+            } else {
+                format!("pull request #{} merged", p.number)
+            },
         )
     } else if task.status == "done" {
         (Phase::Done, WaitsOn::Nobody, "closed".to_string())
@@ -526,7 +545,7 @@ pub fn derive_lifecycle(
                 WaitsOn::Runner,
                 format!("pull request #{n}: the owner asked for the merge; the runner merges it"),
             ),
-            s if owner_turn("", s) => (
+            s if owner_turn("", s, false) => (
                 Phase::Review,
                 WaitsOn::Owner,
                 format!("pull request #{n} waits for the owner"),
@@ -618,11 +637,11 @@ pub fn derive_lifecycle(
     // task in `review` status), a pull request the reviewer handed over or
     // whose review failed, and a hold only the owner moves.
     let pr_now = owner_pr_state(pr.as_ref(), delivering);
-    if phase != Phase::Done && owner_turn(&task.status, pr_now) {
+    if phase != Phase::Done && owner_turn(&task.status, pr_now, checking) {
         waits_on = WaitsOn::Owner;
         // The phase stays where the work is (a step still at work is
         // Build); the note says what the owner is asked.
-        if task.status == "review" {
+        if task.status == "review" && !checking {
             note = if crate::tasks::session_task(task).is_some() {
                 "the session asked the owner".to_string()
             } else {
@@ -830,9 +849,10 @@ pub const OWNER_PR_STATES: [&str; 3] = ["needs_owner", "review_failed", HELD_FOR
 /// is in `review` status (the lead asked the owner), or its pull request's
 /// state - [`TaskDelivery::state`](crate::TaskDelivery) words - is one of
 /// [`OWNER_PR_STATES`]. A hold the runner tries again (`held`) is not the
-/// owner's turn.
-pub fn owner_turn(task_status: &str, pr_state: &str) -> bool {
-    task_status == "review" || OWNER_PR_STATES.contains(&pr_state)
+/// owner's turn, nor is a `review` status the task has only while Hive checks
+/// its merged change (`checking`, by [`crate::outcomes::checking`]).
+pub fn owner_turn(task_status: &str, pr_state: &str, checking: bool) -> bool {
+    (task_status == "review" && !checking) || OWNER_PR_STATES.contains(&pr_state)
 }
 
 /// The state of the task's pull request that [`owner_turn`] reads: the
@@ -1025,7 +1045,9 @@ pub(crate) fn lifecycle_with_events(
     let conn = s.conn()?;
     let rows = ProjectRows::read(&conn, &task.project, std::slice::from_ref(task))?;
     let (jobs, events) = rows.of(&task.id);
-    let mut lifecycle = derive_lifecycle(task, &jobs, &events);
+    let checking = task.status == "review"
+        && crate::outcomes::checking(&conn, &task.project)?.contains(&task.id);
+    let mut lifecycle = derive_with_check(task, &jobs, &events, checking);
     // The proof: the brief's own items, or its steps' when it names none,
     // each as the last review of the task's pull request left it.
     let pr = crate::history::link(&events);
@@ -1046,7 +1068,8 @@ pub fn lifecycles_for(s: &hive_store::Store, project: &str) -> Result<Vec<TaskLi
 }
 
 /// [`lifecycles_for`] on one connection: five statements whatever the
-/// number of tasks (the tasks, then [`ProjectRows::read`]).
+/// number of tasks (the tasks, then [`ProjectRows::read`]), and the check's
+/// own when a task stands in `review`.
 pub(crate) fn project_lifecycles(
     conn: &rusqlite::Connection,
     project: &str,
@@ -1065,6 +1088,11 @@ pub(crate) fn project_lifecycles(
         .cloned()
         .collect();
     let rows = ProjectRows::read(conn, project, &open)?;
+    let checking = if open.iter().any(|t| t.status == "review") {
+        crate::outcomes::checking(conn, project)?
+    } else {
+        Default::default()
+    };
     Ok(tasks
         .iter()
         .map(|t| {
@@ -1072,7 +1100,7 @@ pub(crate) fn project_lifecycles(
                 derive_lifecycle(t, &[], &[])
             } else {
                 let (jobs, events) = rows.of(&t.id);
-                derive_lifecycle(t, &jobs, &events)
+                derive_with_check(t, &jobs, &events, checking.contains(&t.id))
             }
         })
         .collect())
@@ -1584,10 +1612,10 @@ mod tests {
 
     #[test]
     fn owner_turn_is_the_sessions_rule() {
-        assert!(owner_turn("review", ""));
-        assert!(owner_turn("in_progress", "needs_owner"));
-        assert!(owner_turn("in_progress", "review_failed"));
-        assert!(owner_turn("in_progress", HELD_FOR_OWNER));
+        assert!(owner_turn("review", "", false));
+        assert!(owner_turn("in_progress", "needs_owner", false));
+        assert!(owner_turn("in_progress", "review_failed", false));
+        assert!(owner_turn("in_progress", HELD_FOR_OWNER, false));
         for s in [
             "held",
             "pr_open",
@@ -1597,7 +1625,7 @@ mod tests {
             "changes_requested",
             "",
         ] {
-            assert!(!owner_turn("in_progress", s), "{s}");
+            assert!(!owner_turn("in_progress", s, false), "{s}");
         }
     }
 

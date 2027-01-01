@@ -274,6 +274,17 @@ impl Handler {
             })
             .collect::<Vec<_>>();
         let work = hive_tasks::work_for(store, &tasks)?;
+        let in_review = rows
+            .iter()
+            .any(|row| addition_row_string(row, "status") == "review");
+        let checking = if in_review {
+            // One project's rows read that project alone.
+            let one = tasks.iter().all(|t| t.project == tasks[0].project);
+            let project = if one { tasks[0].project.as_str() } else { "" };
+            hive_tasks::outcomes::checking(&*store.conn()?, project)?
+        } else {
+            Default::default()
+        };
         for row in rows.iter_mut() {
             let w = work
                 .get(&addition_row_string(&*row, "id"))
@@ -286,6 +297,10 @@ impl Handler {
             row.insert("jobs_done".to_string(), json!(w.done));
             row.insert("jobs_failed".to_string(), json!(w.failed));
             row.insert("working".to_string(), value_from(&w.working));
+            // In `review` only while Hive checks the merged change: not the
+            // owner's turn, and the console says so.
+            let id = addition_row_string(&*row, "id");
+            row.insert("checking".to_string(), json!(checking.contains(&id)));
             // The owner's wait the daemon named (job.owner-wait): the task's
             // wait line says since when and what held it.
             if let Some(wait) = &w.waiting {

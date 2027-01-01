@@ -34,6 +34,7 @@
 //! {
 //!   "tasks": [{"id": "TASK-192", "project": "one", "title": "...", "...": "..."}],
 //!   "counts": {"open": 3, "planned": 0, "in_progress": 2, "review": 1, "done": 181, "cancelled": 15},
+//!   "checking": 1,
 //!   "total": 196,
 //!   "has_more": true,
 //!   "next_before": "2026-11-28T09:15:48Z~TASK-192"
@@ -41,12 +42,15 @@
 //! ```
 //!
 //! - `tasks`: the rows, each with the task's columns, its current brief and
-//!   what `Handler::addition_task_work` adds (the `jobs_*` counts, `working`
-//!   and, when the task waits for the owner, `waiting`).
+//!   what `Handler::addition_task_work` adds (the `jobs_*` counts, `working`,
+//!   `checking` and, when the task waits for the owner, `waiting`).
 //! - `counts`: how many tasks each status holds in the project scope. Every
 //!   status is named, 0 when it holds none. `status`, `q`, `limit` and
 //!   `before` do not change it: it is what the scope switch of the page
 //!   shows, whichever scope is open.
+//! - `checking`: how many of the `review` tasks in `counts` Hive is checking
+//!   after their merge. They wait on nobody's answer; each such row carries
+//!   `checking: true`.
 //! - `total`: how many tasks match `project`, `status` and `q`, whatever
 //!   `limit` and `before` say.
 //! - `has_more`: rows remain after the last one returned.
@@ -194,13 +198,26 @@ impl Handler {
             _ => Value::Null,
         };
         self.addition_task_work(&mut tasks)?;
+        let checking = self.task_list_checking(&ask.project, counts["review"])?;
         Ok(json!({
             "tasks": tasks,
             "counts": counts,
+            "checking": checking,
             "total": total,
             "has_more": has_more,
             "next_before": next_before,
         }))
+    }
+
+    /// How many of the `review` tasks the counts hold wait on Hive's own
+    /// check of the merged change, not on the owner.
+    fn task_list_checking(&self, project: &str, in_review: i64) -> Result<usize> {
+        match self.store.as_deref() {
+            Some(store) if in_review > 0 => {
+                Ok(hive_tasks::outcomes::checking(&*store.conn()?, project)?.len())
+            }
+            _ => Ok(0),
+        }
     }
 
     /// How many tasks each status holds in `project` ("" for every
@@ -483,8 +500,10 @@ mod tests {
                     "jobs_running": 0,
                     "jobs_done": 0,
                     "jobs_failed": 0,
-                    "working": []
+                    "working": [],
+                    "checking": false
                 }],
+                "checking": 0,
                 "counts": {"open": 0, "planned": 0, "in_progress": 0, "review": 0, "done": 1, "cancelled": 0},
                 "total": 1,
                 "has_more": false,

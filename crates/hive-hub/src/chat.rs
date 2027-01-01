@@ -4585,6 +4585,67 @@ mod tests {
         assert_eq!(g["owner_turn"], false);
     }
 
+    // A merged task stands in `review` while Hive checks it. Every view says
+    // whose turn that is: Hive's, until the check ends without a verdict.
+    #[test]
+    fn a_merged_task_hive_is_checking_is_not_the_owners_turn() {
+        let _env = hive_testutil::env_lock();
+        let ts = additions_store(false);
+        additions_project(&ts, "one");
+        let h = handler(&ts);
+        let task = hive_tasks::new(&ts, "one", "Ship the spec", "the brief", 10, "human").unwrap();
+        for (action, detail) in [
+            (
+                "land.pr",
+                json!({"project": "one", "task": task.id, "number": 7, "url": "https://x/7"}),
+            ),
+            (
+                "land.merged",
+                json!({"project": "one", "task": task.id, "number": 7, "sha": "abc"}),
+            ),
+        ] {
+            hive_bus::emit(&ts.store, "daemon", action, "one", detail).unwrap();
+        }
+        hive_tasks::outcomes::after_merge(&ts.store, &task.id, "daemon").unwrap();
+        let group = || call(&h, "GET", "/api/v1/chat", Value::Null).1["tasks"][0].clone();
+        let list = || call(&h, "GET", "/api/v1/tasks?project=one", Value::Null).1;
+        let detail = || {
+            call(
+                &h,
+                "GET",
+                &format!("/api/v1/tasks/{}", task.id),
+                Value::Null,
+            )
+            .1["task"]
+                .clone()
+        };
+        let g = group();
+        assert_eq!(g["status"], "review", "{g}");
+        assert_eq!(g["needs_you"], false, "{g}");
+        assert_eq!(g["owner_turn"], false, "{g}");
+        assert_eq!(g["checking"], true, "{g}");
+        let l = list();
+        assert_eq!(l["tasks"][0]["checking"], true, "{l:?}");
+        assert_eq!(l["counts"]["review"], 1, "{l:?}");
+        assert_eq!(l["checking"], 1, "{l:?}");
+        assert_eq!(detail()["checking"], true);
+
+        for phase in ["blocked", "partial"] {
+            ts.conn()
+                .unwrap()
+                .execute("UPDATE task_outcomes SET phase = ?", [phase])
+                .unwrap();
+            let g = group();
+            assert_eq!(g["needs_you"], true, "{phase}: {g}");
+            assert_eq!(g["owner_turn"], true, "{phase}: {g}");
+            assert_eq!(g["checking"], false, "{phase}: {g}");
+            let l = list();
+            assert_eq!(l["tasks"][0]["checking"], false, "{phase}: {l:?}");
+            assert_eq!(l["checking"], 0, "{phase}: {l:?}");
+            assert_eq!(detail()["checking"], false, "{phase}");
+        }
+    }
+
     // TASK-158 was done and its work on main, yet its list entry said
     // "Merge conflict" for days: a rebase step finished with its branch
     // still set (merged by hand, never by a landing), so the step read as

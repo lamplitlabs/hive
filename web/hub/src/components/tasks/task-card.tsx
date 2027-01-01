@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { ExternalChip } from "./external-chip";
 import { AmendTaskDialog } from "./task-dialogs";
 import { Ago, idleLine, TaskWorkingLine } from "./task-work";
-import { priorityIcon, ringDash, stepsLine, SESSION_WORD, sessionLine, sessionOf, taskHref } from "./tasks-state";
+import { asksYou, badgeStatus, priorityIcon, ringDash, stepsLine, SESSION_WORD, sessionLine, sessionOf, taskHref } from "./tasks-state";
 
 const isClosed = (t: Task) => t.status === "done" || t.status === "cancelled";
 
@@ -256,7 +256,7 @@ function LeadFace({ t }: { t: Task }) {
 // two buttons. A task asked you keeps its marigold edge.
 export function TaskCard({ t, showProject, onOpen, active, compact }: { t: Task; showProject?: boolean; onOpen?: (t: Task) => void; active?: boolean; compact?: boolean }) {
   const router = useRouter();
-  const review = t.status === "review";
+  const review = asksYou(t);
   // A session's task has no lead and no steps: no face, no "the lead agent is starting on it".
   const session = sessionOf(t);
   const idle = session ? null : idleLine(t);
@@ -293,7 +293,7 @@ export function TaskCard({ t, showProject, onOpen, active, compact }: { t: Task;
       {t.external ? <ExternalChip external={t.external} /> : null}
       {session ? <SessionMark /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-        <StatusBadge status={t.status} size="sm" />
+        <StatusBadge status={badgeStatus(t)} size="sm" />
         {p.total ? <TaskProgressBar t={t} /> : null}
         <span className="ml-auto whitespace-nowrap" title={t.current_rev > 1 ? "Version " + t.current_rev : undefined}>
           <Ago d={t.updated_at} />
