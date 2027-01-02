@@ -38,9 +38,12 @@ as many at once as the machine has CPUs (at least 2, at most 8);
 `VERIFY_POOL=N` sets that number and `sh scripts/verify-check.sh --pool`
 prints the one it would use. A worker's pre-commit gate is narrower: with
 `HIVE_VERIFY_BASE` set it checks only the crates changed since that commit and
-the crates that depend on them (a console change checks `hive-hub` and `hive`),
-and `sh scripts/verify-check.sh --scope` prints the decision; the landing and a
-plain run still check everything. For a quick loop, run the part you changed:
+the crates that depend on them (a console change checks `hive-hub` and `hive`).
+It also runs the console's lint (a warning fails it) and tests when `web/hub`
+changed, and the site's tests when `web/site` changed; a plain run leaves those
+to the commands below. `sh scripts/verify-check.sh --scope` prints the decision;
+the landing and a plain run still check every crate. For a quick loop, run the
+part you changed:
 
 ```bash
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings

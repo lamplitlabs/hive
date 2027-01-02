@@ -62,3 +62,21 @@ fn a_site_change_runs_the_site_tests_before_cargo() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A commit that touches web/hub runs the console's lint and tests in the
+/// pre-commit gate, before cargo, and is refused when one fails. Fake npm and
+/// cargo here too.
+#[test]
+fn a_console_change_runs_the_console_lint_and_tests_before_cargo() {
+    let out = Command::new("sh")
+        .arg(root().join("scripts/tests/verify-check-hub-test.sh"))
+        .current_dir(root())
+        .output()
+        .expect("run scripts/tests/verify-check-hub-test.sh");
+    assert!(
+        out.status.success(),
+        "scripts/tests/verify-check-hub-test.sh failed:\n\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
