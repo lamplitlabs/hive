@@ -58,7 +58,7 @@ card under the header.
 
 ## Sessions first
 
-![Sessions: Find sessions and New session at the top, the filters Overview, In progress, Done and Archived, the line 7 decisions need you with Review, then the sessions waiting on you, what is in progress, and Background](images/console-sessions.webp)
+![Sessions: the search field Search work or PRs and New session at the top, the filters Overview, In progress, Done and Archived, the panel Since you were away with what became of three tasks (Needs you, Blocked, In review), the line 7 decisions need you with Review, then the sessions and tasks waiting on you](images/console-sessions.webp)
 
 The console opens on **Sessions**, and what waits for you comes first.
 **New session** at the top opens the editor: say what your agents should
@@ -74,7 +74,7 @@ work on, pick the project and press **Start**; everything else is under
   ([Set up your first project](first-project.md)).
 - **Four filters**: **Overview** shows what waits for you and then what is
   **In progress**; **In progress**, **Done** and **Archived** show one kind
-  each. **Find sessions** searches the filter you are on by title, project
+  each. **Search work or PRs** searches the filter you are on by title, project
   or task id; from **Overview** it looks through finished work too.
 - **Decisions need you**, above the list, is one line with their number and
   **Review**: the asks that spend money, cannot be undone, touch a

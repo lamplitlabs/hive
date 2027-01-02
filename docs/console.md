@@ -416,20 +416,20 @@ what waits for you first (each session that asked you or stopped, each task
 whose lead did, and each pull request the reviewer handed to you, with its
 **Merge** button), then **In progress** (what works or is open). **In
 progress**, with its count, **Done** and **Archived** show one kind each.
-**Find sessions** searches the filter you are on by title, project and task
-id, a sub-session's title too; on **Overview** it finds finished work as
-well. Each row is the state, the
-title, one line of where it runs and what it holds (*2 steps with the
-team*, *1 sub-session*, *PR #12*), its word as a chip and when it moved. A
-task's steps and a session's sub-sessions show inside it, not in the list.
+**Search work or PRs** searches the filter you are on by title, project
+and task id, a sub-session's title too; on **Overview** it finds finished
+work as well. Each row is the state, the title, one line of where it runs
+and what it holds (*2 steps with the team*, *1 sub-session*, *PR #12*), its
+word as a chip and when it moved. A task's steps and a session's
+sub-sessions show inside it, not in the list.
 
 ### What happened to your requests
 
-Under the filters, **Overview** has a panel headed **Since you were away** lists
-what became of your tasks, three at a time. **Mark as seen** hides what you
-have read; **All history** and **Find sessions** still reach it. Find also
-takes a pull request's number (`#12`) or one of the words below. The panel
-is there once Hive holds a task.
+Under the filters, **Overview** has a panel headed **Since you were away**
+that lists what became of your tasks, three at a time. **Mark as seen**
+hides what you have read; **All history** and **Search work or PRs** still
+reach it. The search also takes a pull request's number (`#12`) or one of
+the words below. The panel is there once Hive holds a task.
 
 | Word | What it means |
 | --- | --- |
@@ -527,7 +527,7 @@ under **Asked you**, and a pull request handed to you at the top of
 with a
 sound, the moment a new ask arrives.
 
-![Sessions: Find sessions and New session at the top, the filters Overview, In progress, Done and Archived, the line 7 decisions need you with Review, then the sessions waiting on you, what is in progress, and Background](how-to/images/console-sessions.webp)
+![Sessions: the search field Search work or PRs and New session at the top, the filters Overview, In progress, Done and Archived, the panel Since you were away with what became of three tasks (Needs you, Blocked, In review), the line 7 decisions need you with Review, then the sessions and tasks waiting on you](how-to/images/console-sessions.webp)
 
 ## Insights
 

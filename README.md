@@ -275,7 +275,7 @@ Hive.app…**.
    new machine **Sessions**, where the console opens, shows the card **Set up Hive** with three steps. The next
    three steps here are those, in the card's order.
 
-   <p align="center"><img src="docs/how-to/images/console-sessions.webp" alt="Sessions: Find sessions and New session at the top, the filters Overview, In progress, Done and Archived, the line 7 decisions need you with Review, then the sessions waiting on you, what is in progress, and Background" width="900"></p>
+   <p align="center"><img src="docs/how-to/images/console-sessions.webp" alt="Sessions: the search field Search work or PRs and New session at the top, the filters Overview, In progress, Done and Archived, the panel Since you were away with what became of three tasks (Needs you, Blocked, In review), the line 7 decisions need you with Review, then the sessions and tasks waiting on you" width="900"></p>
 
 2. **Connect a model provider.** The card's first step opens the provider
    wizard; later the same wizard is under **Settings**, **Harness**,
