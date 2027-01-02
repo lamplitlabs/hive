@@ -449,11 +449,6 @@ pub fn open_baseline_job(s: &hive_store::Store, project: &str) -> Result<Option<
         )
         .optional()?)
 }
-pub fn recent_baseline_failure(s: &hive_store::Store, project: &str, now: &str) -> Result<String> {
-    Ok(recent_baseline_failure_hold(s, project, now)?
-        .map(|(failed_at, _)| failed_at)
-        .unwrap_or_default())
-}
 
 /// How long the daemon holds a failed baseline before planning it again:
 /// `lane.short_retry_minutes` for a transient cause, `baseline.retry_hours`

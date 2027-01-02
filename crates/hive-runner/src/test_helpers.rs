@@ -351,10 +351,6 @@ pub(crate) fn new_repo(s: &hive_store::Store) -> (Row, String) {
     (p, path)
 }
 
-pub(crate) fn template_store_info() -> &'static TemplateStoreInfo {
-    template_store()
-}
-
 /// templateStore builds, once per binary, a store in which addProject registered `proj` at a copy
 /// of the template repo, then closes it so newRepo can ATTACH the file and copy its rows.
 pub(crate) fn template_store() -> &'static TemplateStoreInfo {

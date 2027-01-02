@@ -118,27 +118,6 @@ pub(crate) fn aws_err(
     crate::provider::cli_err(what, rc, stdout, stderr, err)
 }
 
-pub(crate) fn aws_json(
-    ctx: &hive_bus::CancellationToken,
-    what: String,
-    args: Vec<String>,
-    timeout: std::time::Duration,
-    _v: serde_json::Value,
-) -> anyhow::Result<()> {
-    let (rc, out, err_text) = (RUN_AWS.read().unwrap())(ctx, args, timeout)?;
-    if rc != 0 {
-        return aws_err(what, rc, out, err_text, anyhow!(""));
-    }
-    let _parsed: serde_json::Value = serde_json::from_str(out.trim()).map_err(|_| {
-        anyhow!(
-            "{}: unreadable answer: {}",
-            what,
-            crate::run::squeeze(out.trim(), 200)
-        )
-    })?;
-    Ok(())
-}
-
 pub(crate) fn aws_describe(
     ctx: &hive_bus::CancellationToken,
     cfg: AwsConfig,

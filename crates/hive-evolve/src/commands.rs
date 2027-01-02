@@ -28,28 +28,6 @@ pub const FLEET_USAGE: &str = "hive fleet prepare --n N [--ref REV] [--project P
 pub const USAGE_SUMMARY: &str = "best-effort local runner token diagnostics; never a ledger";
 pub const USAGE_USAGE: &str =
     "hive usage [--runner copilot|claude|codex|opencode] [--days N] [--json]";
-pub fn command_flags(
-    c: &hive_cli::Context,
-    name: &str,
-) -> Result<(hive_cli::Context, hive_cli::FlagSet)> {
-    let copy = hive_cli::Context {
-        store: c.store.clone(),
-        home: c.home.clone(),
-        out: Box::new(std::io::sink()),
-        err: Box::new(std::io::sink()),
-        json: c.json,
-        quiet: c.quiet,
-        color: c.color,
-        agent: c.agent.clone(),
-        project: c.project.clone(),
-        session: c.session.clone(),
-        now: c.now.clone(),
-        args: c.args.clone(),
-    };
-    let mut fs = hive_cli::FlagSet::new(name);
-    add_common_flags(&mut fs, &copy);
-    Ok((copy, fs))
-}
 /// Parses a command's flags, forwarding whatever the flag set prints (usage,
 /// parse errors) to the command's error writer.
 pub(crate) fn parse_command_flags(

@@ -748,11 +748,6 @@ pub fn delivery_events(
     Ok(out)
 }
 
-/// The `land.landed` events of a task's branches, oldest first.
-pub fn task_landings(conn: &rusqlite::Connection, task: &crate::Task) -> Result<Vec<LandEvent>> {
-    landings_of(conn, &task_work(conn, task)?)
-}
-
 /// The newest pull-request event of the task's own pull request
 /// (`land.pr`, `land.merged`, `land.pr-closed`, `land.pr-held`, detail
 /// `task`), written by the daemon's per-task delivery.

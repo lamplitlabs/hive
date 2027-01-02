@@ -860,37 +860,6 @@ pub(crate) fn executor_free_slots(s: &hive_store::Store, r: &Row, now: &str, inf
     (r.int("workers") - running).max(0)
 }
 
-#[allow(dead_code)]
-pub(crate) fn pick_executor(s: &hive_store::Store, slug: &str, now: &str) -> Row {
-    let mut best = Row::new();
-    let mut best_running = 0;
-    for r in executor_rows(s, false) {
-        if r.str("status") != "active" || !executor_allows(&r, slug) {
-            continue;
-        }
-        if executor_free_slots(s, &r, now, 0) <= 0 {
-            continue;
-        }
-        let running = executor_running(s, &r.str("name"), now);
-        if is_nil(&best)
-            || running < best_running
-            || (running == best_running && r.str("name") < best.str("name"))
-        {
-            best = r;
-            best_running = running;
-        }
-    }
-    if !is_nil(&best) {
-        return best;
-    }
-    let local = local_executor_row(s);
-    if executor_free_slots(s, &local, now, 0) > 0 {
-        local
-    } else {
-        Row::new()
-    }
-}
-
 pub(crate) fn set_executor_status(
     s: &hive_store::Store,
     now: &str,

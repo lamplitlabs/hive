@@ -490,18 +490,8 @@ pub fn env_with(base: &[String], extra: &BTreeMap<String, String>) -> Vec<String
     }
     out
 }
-pub fn index_byte(s: &str, c: u8) -> i32 {
-    s.as_bytes()
-        .iter()
-        .position(|b| *b == c)
-        .map(|i| i as i32)
-        .unwrap_or(-1)
-}
 pub fn sorted_keys(m: &BTreeMap<String, String>) -> Vec<String> {
     m.keys().cloned().collect()
-}
-pub fn sort_strings(a: &mut [String]) {
-    a.sort();
 }
 pub fn environ() -> Vec<String> {
     let mut env = crate::util::strip_hook_git_env(

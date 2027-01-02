@@ -251,11 +251,6 @@ pub(crate) fn is_transient_reason(reason: &str) -> bool {
     f.class.0 == FAILURE_TRANSIENT
 }
 
-#[allow(dead_code)]
-pub(crate) fn contains_any(text: String, marks: &[String]) -> bool {
-    marks.iter().any(|m| text.contains(m))
-}
-
 pub(crate) fn failure_signature(class: crate::failure::FailureClass, reason: String) -> String {
     let mut head = reason.trim().to_lowercase();
     head = head.trim_matches(|c| c == ';' || c == ' ').to_string();

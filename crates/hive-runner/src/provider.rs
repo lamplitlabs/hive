@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 
 use anyhow::anyhow;
-use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -632,40 +631,6 @@ where
         }
         try_no += 1;
     }
-}
-
-pub(crate) fn cli_list(out: String) -> Vec<String> {
-    out.split_whitespace().map(ToOwned::to_owned).collect()
-}
-
-pub(crate) fn machine_from_detail(
-    provider: String,
-    name: String,
-    detail_json: String,
-    resource_group: String,
-) -> Option<crate::provider::Machine> {
-    #[derive(Deserialize)]
-    struct Detail {
-        #[serde(default)]
-        tags: BTreeMap<String, String>,
-        #[serde(default)]
-        detail: BTreeMap<String, String>,
-    }
-    let mut m = crate::provider::Machine {
-        provider,
-        name,
-        tags: BTreeMap::new(),
-        detail: BTreeMap::new(),
-        ..Default::default()
-    };
-    if let Ok(d) = serde_json::from_str::<Detail>(&detail_json) {
-        m.tags = d.tags;
-        m.detail = d.detail;
-    }
-    if m.detail.get("resource_group").is_none_or(String::is_empty) && !resource_group.is_empty() {
-        m.detail.insert("resource_group".into(), resource_group);
-    }
-    Some(m)
 }
 
 #[cfg(test)]

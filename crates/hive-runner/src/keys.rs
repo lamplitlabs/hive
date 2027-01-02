@@ -345,20 +345,6 @@ pub(crate) fn write_pre_commit_hook(clone: &str, script: &str) -> Result<()> {
 pub fn signers_line(agent: &str, pubkey: &str) -> String {
     format!("{} namespaces=\"git\" {}\n", agent_email(agent), pubkey)
 }
-pub fn signers_text(s: &hive_store::Store) -> String {
-    let conn = match s.conn() {
-        Ok(c) => c,
-        Err(_) => return String::new(),
-    };
-    crate::util::must_rows(
-        &conn,
-        "SELECT agent, pubkey FROM runs WHERE pubkey != '' ORDER BY started_at, id",
-        &[],
-    )
-    .into_iter()
-    .map(|r| signers_line(&r.str("agent"), &r.str("pubkey")))
-    .collect()
-}
 /// The refs in `root` whose commits a landing does not answer for: the
 /// project's default branch as it stands now and Hive's own `hive/*`
 /// branches, less a conversation's (`hive/chat-*`, which nothing is built

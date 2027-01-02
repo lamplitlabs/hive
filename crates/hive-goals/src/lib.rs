@@ -102,19 +102,6 @@ pub fn normalize(text: &str) -> Result<String> {
     Ok(text)
 }
 
-pub fn normalize_bytes(text: &[u8]) -> Result<String> {
-    match std::str::from_utf8(text) {
-        Ok(text) => normalize(text),
-        Err(_) => Err(hive_cli::errorf(
-            2,
-            "Invalid project goal",
-            "The goal must be valid UTF-8.",
-            "Use 1..4000 Unicode code points of public project direction, without credentials or private paths.",
-        )
-        .into()),
-    }
-}
-
 pub fn open_store(s: Option<&hive_store::Store>) -> Result<&hive_store::Store> {
     s.ok_or_else(|| anyhow!("project goals require an open store"))
 }

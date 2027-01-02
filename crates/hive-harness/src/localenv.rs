@@ -669,11 +669,6 @@ pub fn exit_code(status: std::process::ExitStatus) -> i32 {
     })
 }
 
-/// SIGTERM the group, give it `DEFAULT_KILL_GRACE`, then SIGKILL it.
-pub fn kill_process_group(pid: i32) {
-    ProcessGroup::new(pid).terminate();
-}
-
 // The tests drive sh, background children and real process groups: unix
 // only until the Windows port gives them Job Object counterparts.
 #[cfg(all(test, unix))]

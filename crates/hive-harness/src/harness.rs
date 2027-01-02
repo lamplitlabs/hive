@@ -109,10 +109,6 @@ pub fn max_steps_setting(store: &hive_store::Store) -> i32 {
 }
 pub use DEFAULT_STEP_TIMEOUT as DefaultStepTimeout;
 
-pub fn bash_tool() -> Tool {
-    bash_tool_for(false)
-}
-
 /// The `bash` tool; with `background` it also takes `background: true`
 /// (the command keeps running after the call returns and the `process`
 /// tool manages it) and `wait`.
@@ -212,19 +208,9 @@ pub fn plan_tool() -> Tool {
     }
 }
 
-/// The tools every run offers, in the order the model sees them.
-pub fn native_tools() -> Vec<Tool> {
-    native_tools_for(false)
-}
-
 /// The native tools a run offers; a read-only run leaves out `edit` and
-/// `write`, which it would only refuse.
-pub fn native_tools_for(read_only: bool) -> Vec<Tool> {
-    native_tools_with(read_only, false)
-}
-
-/// [`native_tools_for`] with the `bash` tool's background option when the
-/// environment can keep a process running (`background`).
+/// `write`, which it would only refuse. The `bash` tool has its background
+/// option when the environment can keep a process running (`background`).
 pub fn native_tools_with(read_only: bool, background: bool) -> Vec<Tool> {
     let mut out = vec![
         bash_tool_for(background),

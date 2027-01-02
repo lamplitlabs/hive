@@ -2042,20 +2042,15 @@ pub fn harness_provider_options(c: &Context, st: Option<&Store>) -> ProviderOpti
 /// should not hold the run for the client's full 90 s.
 pub const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Connects the enabled MCP servers of `project` and offers their tools to
-/// the agent. Returns the notes to emit: one per connected server, one per
+/// Connects the MCP servers the caller chose, a project's
+/// (`Store::mcp_servers_for`) or the ones connected for desk work
+/// (`Store::mcp_servers_for_work`), and offers their tools to the agent.
+/// Returns the notes to emit: one per connected server, one per
 /// server that did not answer (the run goes on without it). A stdio server
 /// runs in the agent's working directory; a browser server (Playwright)
 /// runs headless and writes its screenshots to the agent's artifacts
 /// folder when the environment names one (`HIVE_ARTIFACTS`), so they
 /// reach the owner through the hub instead of landing in the clone.
-pub fn attach_mcp_servers(agent: &mut Agent, s: &Store, project: &str, home: &str) -> Vec<String> {
-    attach_mcp_servers_of(agent, s.mcp_servers_for(project), home)
-}
-
-/// [`attach_mcp_servers`] for servers the caller chose: a project's
-/// (`Store::mcp_servers_for`) or the ones connected for desk work
-/// (`Store::mcp_servers_for_work`).
 pub(crate) fn attach_mcp_servers_of(
     agent: &mut Agent,
     servers: anyhow::Result<Vec<hive_store::McpServer>>,
@@ -2135,19 +2130,8 @@ fn attach_mcp_servers_in(
 /// Offers the custom agents of the store's `agent` records, the owner's
 /// files and the clone's through the `subagent` tool. Returns the start
 /// note when there are any; a file that must not load gets a note of its
-/// own naming it.
-pub fn attach_agents(
-    agent: &mut Agent,
-    st: Option<&Store>,
-    project: &str,
-    home: &str,
-) -> Option<String> {
-    let dir = agent.cfg.cwd.clone();
-    attach_agents_from(agent, st, project, home, &dir)
-}
-
-/// [`attach_agents`] reading the folder's own agent files from `dir`
-/// instead of the agent's working directory.
+/// own naming it. The folder's own agent files are read from `dir`, which
+/// need not be the agent's working directory.
 pub(crate) fn attach_agents_from(
     agent: &mut Agent,
     st: Option<&Store>,
@@ -2272,14 +2256,9 @@ pub(crate) fn attach_skills_from(
 }
 
 /// Runs the owner's hooks from the clone and the home around the run.
-/// Returns the start notes: what was loaded and what did not parse.
-pub fn attach_hooks(agent: &mut Agent, home: &str) -> Vec<String> {
-    let dir = agent.cfg.cwd.clone();
-    attach_hooks_from(agent, home, &dir)
-}
-
-/// [`attach_hooks`] reading the folder's own hook file from `dir` instead
-/// of the agent's working directory.
+/// Returns the start notes: what was loaded and what did not parse. The
+/// folder's own hook file is read from `dir`, which need not be the agent's
+/// working directory.
 pub(crate) fn attach_hooks_from(agent: &mut Agent, home: &str, dir: &str) -> Vec<String> {
     let set = load_hooks(dir, home);
     let mut notes: Vec<String> = set

@@ -83,20 +83,6 @@ pub(crate) fn idle_note_from_parts(
     parts.join("; ")
 }
 
-pub(crate) fn suggestion_idle_part(s: &hive_store::Store, slug: String, now: String) -> String {
-    let res = hive_tally::compute_light(
-        s,
-        &slug,
-        "",
-        hive_tally::Thresholds {
-            now: now.clone(),
-            ..Default::default()
-        },
-    )
-    .ok();
-    suggestion_idle_part_with_tally(s, slug, now, res.as_ref())
-}
-
 pub(crate) fn suggestion_idle_part_with_tally(
     s: &hive_store::Store,
     slug: String,

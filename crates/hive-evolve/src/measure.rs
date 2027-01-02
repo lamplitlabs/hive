@@ -23,11 +23,6 @@ pub fn yield_measurements(on: bool) {
     YIELD.store(on, Ordering::SeqCst);
 }
 
-/// Whether measurements are asked to yield ([`yield_measurements`]).
-pub fn measurements_yield() -> bool {
-    YIELD.load(Ordering::SeqCst)
-}
-
 /// The words a measurement stopped by [`yield_measurements`] fails with:
 /// "interrupted" makes it a transient failure the lane retries soon.
 pub const YIELD_ERROR: &str =
