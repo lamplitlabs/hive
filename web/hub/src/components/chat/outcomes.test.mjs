@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { register } from "node:module";
 
 register("../project/tsx-test-loader.mjs", import.meta.url);
-const { outcomeIndex, outcomeList } = await import("./outcomes.ts");
+const { finishable, finishedWords, outcomeIndex, outcomeList } = await import("./outcomes.ts");
 const { sessionQueue } = await import("./session-queue.ts");
 
 const merged = {
@@ -42,4 +42,24 @@ test("a closed session and a completed task are not done with outstanding checks
   const index = outcomeIndex(rows);
   assert.equal(sessionQueue([session], [task], "#42", index).you[0].family.c.id, session.id);
   assert.equal(sessionQueue([session], [task], "#420", index).done[0].task.id, task.id);
+});
+
+test("finish all takes what nobody moves, and a question only when asked for", () => {
+  const rows = ["blocked", "unknown", "needs_you", "working", "verified"].map((state) => ({
+    ...merged, id: state, state, can_finish: ["blocked", "unknown", "needs_you"].includes(state),
+  }));
+  const ids = (filter) => finishable(rows, filter).map((r) => r.id);
+  assert.deepEqual(ids("all"), ["blocked", "unknown"]);
+  assert.deepEqual(finishable(rows.filter((r) => r.state === "needs_you"), "needs_you").map((r) => r.id), ["needs_you"]);
+  assert.equal(finishedWords(1, 1), "Finished 1 result.");
+  assert.equal(finishedWords(5, 3), "Finished 3 results. 2 changed meanwhile and were left alone.");
+});
+
+test("a finished result is done, and in the history alone", () => {
+  const mine = { ...verified, state: "finished" };
+  assert.deepEqual(outcomeList([merged, mine], "", 0), [merged], "no news to who finished it");
+  assert.deepEqual(outcomeList([merged, mine], "", "all"), [merged, mine]);
+  assert.deepEqual(outcomeList([merged, mine], "finished", 0), [mine]);
+  const task = { id: mine.id, title: "x", project: "demo", sessions: [], status: "done", last_at: mine.at };
+  assert.equal(sessionQueue([], [task], "", outcomeIndex([mine])).done.length, 1);
 });

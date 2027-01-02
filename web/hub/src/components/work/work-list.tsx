@@ -3,8 +3,8 @@
 // Work's sessions, listed the way a chat program lists them: the projects
 // first, each a folder that opens on its sessions, then the sessions that
 // belong to no project under the day or the month they last moved. Every
-// session is here, however old - a Work session never closes - so the one
-// from last spring opens where it was left.
+// session is here, however old, finished or not, so the one from last spring
+// opens where it was left; only archiving takes one off the list.
 //
 // Two faces of one list (lib/work-list.ts): WorkSidebarList is the sidebar's,
 // WorkPageList is the Sessions page's on a phone, where there is no sidebar.
@@ -15,6 +15,7 @@ import { useState } from "react";
 import {
   AppWindowIcon,
   ArchiveIcon,
+  CheckIcon,
   ChevronRightIcon,
   FolderIcon,
   FolderOpenIcon,
@@ -46,7 +47,8 @@ import { useOpenProjects, useWorkSessions } from "./use-work-list";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-// A spinner while the agent works, a marigold dot when it waits on you.
+// A spinner while the agent works, a marigold dot when it waits on you, a
+// quiet tick once you finished it.
 export function Mark({ mark, className }: { mark: RowMark; className?: string }) {
   if (!mark) return null;
   if (mark === "working")
@@ -58,6 +60,12 @@ export function Mark({ mark, className }: { mark: RowMark; className?: string })
       >
         <title>{MARK_WORD.working}</title>
       </LoaderCircleIcon>
+    );
+  if (mark === "finished")
+    return (
+      <CheckIcon className={cn("size-3.5 shrink-0 text-muted-foreground", className)} role="img" aria-label={MARK_WORD.finished}>
+        <title>{MARK_WORD.finished}</title>
+      </CheckIcon>
     );
   return (
     <span className={cn("inline-flex size-3.5 shrink-0 items-center justify-center", className)} role="img" aria-label={MARK_WORD.asks} title={MARK_WORD.asks}>
@@ -94,7 +102,7 @@ function SideSession({ r, current, indent, now }: { r: ListRow<Conversation>; cu
         data-testid="work-side-session"
       >
         {r.c.reusable_agent && <AppWindowIcon className="size-4 shrink-0 text-primary" aria-label="Reusable agent" />}
-        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span className={cn("min-w-0 flex-1 truncate", r.mark === "finished" && !current && "text-muted-foreground")}>{title}</span>
         {r.mark ? (
           <Mark mark={r.mark} />
         ) : (
@@ -285,7 +293,7 @@ export function PageSession({ r, now, sub }: { r: ListRow<Conversation>; now: nu
       <Link href={hrefs.conversations(r.c.id)} className={pageRow} data-testid="work-page-session">
         {r.c.reusable_agent && <AppWindowIcon className="size-4 shrink-0 text-primary" aria-label="Reusable agent" />}
         <span className="grid min-w-0 flex-1 gap-0.5">
-          <span className="truncate text-[15px] font-medium leading-5 text-foreground" title={title}>
+          <span className={cn("truncate text-[15px] font-medium leading-5", r.mark === "finished" ? "text-muted-foreground" : "text-foreground")} title={title}>
             {title}
           </span>
           {sub ? <span className="truncate text-[13px] leading-5 text-muted-foreground">{sub}</span> : null}

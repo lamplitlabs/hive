@@ -179,9 +179,9 @@ no **Put back** button.
 
 ## 7. Come back to a session, even months later
 
-A Work session never closes. There is nothing to finish: the session
-stays in the sidebar under the day or the month you last used it, and the
-agent keeps everything that was said in it. Open one from last spring,
+A Work session stays open until you finish it: it is in the sidebar under
+the day or the month you last used it, and the agent keeps everything that
+was said in it. Open one from last spring,
 write "now do the same for this year", and it carries on. A session you
 left for more than two weeks says so over the box: "You left this 6
 months ago. It is still open: write, and the agent carries on with
@@ -190,8 +190,12 @@ everything said here."
 The sidebar shows the newest sessions first; **Show older** at its foot
 loads the ones before them, as far back as you have any.
 
-To tidy the list without losing anything, open a session's **⋯** menu and
-pick **Archive**. **Archived (N)** at the foot of the list shows what you
+When you are done with one, open its **⋯** menu and pick **Finish**. What
+still runs stops, its automations pause, and the session keeps its place in
+the list with a tick. Changed your mind? Write in it and it is open again.
+
+To take a session off the list without losing anything, pick **Archive** in
+the same menu. **Archived (N)** at the foot of the list shows what you
 put away, and **Bring back** on an archived session returns it to the
 list as it was.
 

@@ -547,5 +547,5 @@ the owner's approval naming that step.
 - Custom domains for a space.
 - Whether job reports (`report.html`) may ever be published. This
   proposal says no: they hold session detail and pictures of the console
-  ([reports.md](../reports.md#hives-report-for-every-job-and-session)).
+  ([reports.md](../reports.md#hives-report-of-a-job-or-a-session)).
 - Sharing between two Hive installs without a service in between.

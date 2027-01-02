@@ -19,3 +19,17 @@ test("edit invalidates old evidence, rejects stale edits and resumes a blocked v
   assert.equal(item.state, "verifying");
   assert.equal(resume(), false);
 });
+
+test("finishing takes what nobody moves any more, once, at the revision that was shown", () => {
+  const items = sampleOutcomes([{ ...checkout.task, _detail: checkout }], [], Date.now());
+  const [item] = items;
+  const at = new Date().toISOString();
+  const finish = (revision) => updateOutcome(items, { action: "finish", items: [{ id: item.id, revision }] }, at);
+  assert.equal(item.can_finish, true);
+  assert.equal(finish(item.revision + 1), 0, "it changed since");
+  assert.deepEqual(finish(item.revision), { finished: 1 });
+  assert.deepEqual([item.state, item.can_finish, item.can_resume], ["finished", false, true]);
+  assert.equal(finish(item.revision), 0);
+  assert.equal(updateOutcome(items, { id: item.id, revision: item.revision, action: "resume" }, at), true, "the check is still there to ask for");
+  assert.equal(item.can_finish, false, "while it runs there is nothing to end");
+});

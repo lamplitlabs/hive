@@ -28,6 +28,8 @@ pub struct Outcome {
     pub checks: Vec<String>,
     pub evidence: Vec<String>,
     pub can_resume: bool,
+    /// The owner can end it as it stands ([`finish`]).
+    pub can_finish: bool,
     pub url: String,
     pub sha: String,
     pub reviewer: String,
@@ -151,11 +153,12 @@ pub fn after_merge(s: &Store, id: &str, actor: &str) -> Result<()> {
 }
 
 pub fn awaiting_check(s: &Store, id: &str) -> Result<bool> {
-    Ok(s.conn()?.query_row("SELECT EXISTS(SELECT 1 FROM task_outcomes WHERE task_id=? AND awaiting=1 AND phase<>'verified')",[id],|r|r.get(0))?)
+    Ok(s.conn()?.query_row("SELECT EXISTS(SELECT 1 FROM task_outcomes WHERE task_id=? AND awaiting=1 AND phase NOT IN ('verified','finished'))",[id],|r|r.get(0))?)
 }
 
 /// The phases of a check Hive still moves by itself. `blocked` and `partial`
-/// ended without a verdict it can act on, `verified` is over.
+/// ended without a verdict it can act on, `verified` and `finished` (the
+/// owner's own word, [`finish`]) are over.
 const HIVES_PHASES: &str = "'pending','verify','repair','landing'";
 
 /// The one rule for "Hive is checking this merged task": the ids of the
@@ -224,7 +227,8 @@ pub(crate) fn pending_delivery(s: &Store, t: &Task) -> Result<bool> {
     let r = records(&*s.conn()?, &t.project)?
         .remove(&t.id)
         .unwrap_or_default();
-    Ok(derive(t.clone(), link, r).0.state != "verified")
+    let state = derive(t.clone(), link, r).0.state;
+    Ok(!matches!(state.as_str(), "verified" | "finished"))
 }
 
 fn target(number: i64, sha: &str, url: &str) -> String {
@@ -251,10 +255,25 @@ fn derive(t: Task, l: Link, r: Record) -> (Outcome, Option<Run>) {
     };
     let mut run = None;
     let tracked = r.revision > 0;
-    let current = r.target == target(o.number, &o.sha, &o.url);
+    // A pull request finished before its merge commit was recorded is the same
+    // change once the commit is there.
+    let current = r.target == target(o.number, &o.sha, &o.url)
+        || (r.phase == "finished"
+            && o.number > 0
+            && r.target.starts_with(&format!("{}::", o.number)));
     let mut note = l.note;
     let (state, default) = match l.state.as_str() {
         _ if t.status == "cancelled" => ("cancelled", "Cancelled. No more checks will run."),
+        // The owner's word holds for the change they saw. Written in again,
+        // the request works on; a newer change is checked like any other.
+        merged
+            if r.phase == "finished" && current && (t.status == "done" || merged == "merged") =>
+        {
+            o.can_resume = merged == "merged" && !o.sha.is_empty();
+            o.evidence = r.evidence;
+            note.clear();
+            ("finished", "You finished this without a check.")
+        }
         "needs_owner" | "held_for_owner" | "review_failed" => {
             ("needs_you", "Open the review to decide how to continue.")
         }
@@ -278,7 +297,11 @@ fn derive(t: Task, l: Link, r: Record) -> (Outcome, Option<Run>) {
             "blocked",
             "Waiting for the merge commit. Hive will check it when the commit is recorded.",
         ),
-        "merged" if !r.target.is_empty() && !current && r.phase != "landing" => {
+        "merged"
+            if !r.target.is_empty()
+                && !current
+                && !matches!(r.phase.as_str(), "landing" | "finished") =>
+        {
             o.can_resume = true;
             (
                 "blocked",
@@ -371,6 +394,12 @@ fn derive(t: Task, l: Link, r: Record) -> (Outcome, Option<Run>) {
             "Waiting for review. Hive will check the result after the merge.",
         ),
     };
+    // The owner can end what nobody moves any more. An open pull request that
+    // waits for them is decided in its review, not here.
+    let open_pr = l.state == "held" || crate::OWNER_PR_STATES.contains(&l.state.as_str());
+    o.can_finish = run.is_none()
+        && matches!(state, "needs_you" | "blocked" | "partial" | "unknown")
+        && (t.status == "done" || (t.status == "review" && !open_pr));
     o.state = state.into();
     o.note = if note.trim().is_empty() {
         default.into()
@@ -386,6 +415,12 @@ fn read(s: &Store, project: &str, jobs_only: bool) -> Result<Vec<(Outcome, Optio
         return Ok(vec![]);
     }
     let tasks = crate::list(s, project, "")?;
+    // A session that still stands open is finished in the session.
+    let open: HashSet<String> = s
+        .conn()?
+        .prepare("SELECT task_id FROM conversations WHERE task_id<>'' AND status NOT IN ('closed','archived')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut links = HashMap::new();
     let mut out = Vec::new();
     for t in tasks {
@@ -400,7 +435,9 @@ fn read(s: &Store, project: &str, jobs_only: bool) -> Result<Vec<(Outcome, Optio
             .get_mut(&t.project)
             .and_then(|m| m.remove(&t.id))
             .unwrap_or_default();
-        out.push(derive(t, l, record.unwrap_or_default()));
+        let (mut o, run) = derive(t, l, record.unwrap_or_default());
+        o.can_finish &= !open.contains(&o.id);
+        out.push((o, run));
     }
     Ok(out)
 }
@@ -419,6 +456,52 @@ pub fn pending(s: &Store, project: &str) -> Result<Vec<Run>> {
         .into_iter()
         .filter_map(|(_, r)| r)
         .collect())
+}
+
+/// The owner ends results nobody moves any more, without a check: each
+/// `(task, revision)` they were shown becomes `finished`, never `verified`.
+/// One that moved on meanwhile is left alone. Returns how many were ended.
+pub fn finish(s: &Store, project: &str, items: &[(String, i64)]) -> Result<usize> {
+    ensure!(!items.is_empty(), "Nothing to finish.");
+    let wanted: HashMap<&str, i64> = items.iter().map(|(id, r)| (id.as_str(), *r)).collect();
+    let found: Vec<Outcome> = list(s, project)?
+        .into_iter()
+        .filter(|o| o.can_finish && wanted.get(o.id.as_str()) == Some(&o.revision))
+        .collect();
+    let tx = s.begin()?;
+    let mut ended = 0;
+    for o in found {
+        let target = target(o.number, &o.sha, &o.url);
+        let n = if o.revision == 0 {
+            tx.execute(
+                "INSERT OR IGNORE INTO task_outcomes(task_id,phase,target,at) VALUES(?,'finished',?,?)",
+                params![o.id, target, s.now()],
+            )?
+        } else {
+            tx.execute("UPDATE task_outcomes SET revision=revision+1,phase='finished',target=?,attempt=0,job='',note='',at=? WHERE task_id=? AND revision=?",params![target,s.now(),o.id,o.revision])?
+        };
+        if n == 0 {
+            continue;
+        }
+        ended += 1;
+        let closed = tx.execute(
+            "UPDATE tasks SET status='done',updated_at=? WHERE id=? AND status='review'",
+            params![s.now(), o.id],
+        )?;
+        if closed == 1 {
+            tx.event(
+                hive_store::HUMAN_AGENT,
+                "task.status",
+                &o.id,
+                hive_store::Detail::json(
+                    serde_json::json!({"project":o.project,"from":"review","to":"done"}),
+                )?,
+            )?;
+        }
+    }
+    tx.commit()?;
+    ensure!(ended > 0, "This request changed. Refresh and try again.");
+    Ok(ended)
 }
 
 /// Edits invalidate stale verdicts. A resume is explicit opt-in even for
@@ -478,7 +561,7 @@ pub fn claim(s: &Store, run: &Run, job: &str) -> Result<()> {
         "Invalid outcome job."
     );
     let l = delivery(s, run)?;
-    let n=s.conn()?.execute("UPDATE task_outcomes SET job=?,phase=?,target=?,at=? WHERE task_id=? AND revision=? AND attempt=? AND job='' AND phase IN ('answer','pending','repair','landing')",params![job,run.kind,target(l.number,&l.sha,&l.url),s.now(),run.task,run.revision,run.attempt])?;
+    let n=s.conn()?.execute("UPDATE task_outcomes SET job=?,phase=?,target=?,at=? WHERE task_id=? AND revision=? AND attempt=? AND job='' AND phase IN ('answer','pending','repair','landing','finished')",params![job,run.kind,target(l.number,&l.sha,&l.url),s.now(),run.task,run.revision,run.attempt])?;
     if n != 1 {
         // Another poller may already have bound this same job. A different
         // job or a superseded request is still a hard failure.
@@ -796,5 +879,115 @@ mod tests {
             assert_eq!(list(&s, "demo").unwrap().len(), 2);
             assert_eq!(next(&s).job, "persistent");
         }
+    }
+
+    fn shown(s: &Store) -> (String, i64) {
+        let o = list(s, "demo").unwrap().remove(0);
+        (o.id, o.revision)
+    }
+
+    #[test]
+    fn the_owner_finishes_a_stopped_check_without_calling_it_verified() {
+        let (_home, s, t) = store();
+        merge(&s, &t.id, 8);
+        after_merge(&s, &t.id, "reviewer").unwrap();
+        // Hive's own check is on its way: nothing to end yet.
+        assert!(!list(&s, "demo").unwrap()[0].can_finish);
+        assert!(finish(&s, "demo", &[shown(&s)]).is_err());
+        claim(&s, &next(&s), "verify").unwrap();
+        settle(&s, &next(&s), "blocked", &[], "no browser").unwrap();
+        assert_eq!(state(&s), "blocked");
+        assert!(list(&s, "demo").unwrap()[0].can_finish);
+        assert!(crate::set_status(&s, &t.id, "done", "human").is_err());
+
+        let (id, revision) = shown(&s);
+        assert!(
+            finish(&s, "demo", &[(id.clone(), revision + 1)]).is_err(),
+            "a result that moved on is left alone"
+        );
+        assert!(finish(&s, "other", &[(id.clone(), revision)]).is_err());
+        assert_eq!(finish(&s, "demo", &[(id, revision)]).unwrap(), 1);
+        let o = list(&s, "demo").unwrap().remove(0);
+        assert_eq!(o.state, "finished");
+        assert_eq!(o.note, "You finished this without a check.");
+        assert!(!o.can_finish && o.can_resume);
+        assert_eq!(crate::get(&s, &t.id).unwrap().0.status, "done");
+        assert!(pending(&s, "demo").unwrap().is_empty());
+        assert!(!awaiting_check(&s, &t.id).unwrap());
+
+        // The owner can still ask for the check, and a newer change gets one.
+        change(&s, "demo", &o.id, o.revision, "resume", &[]).unwrap();
+        assert_eq!(next(&s).kind, "verify");
+        claim(&s, &next(&s), "verify-2").unwrap();
+        settle(&s, &next(&s), "blocked", &[], "no browser").unwrap();
+        finish(&s, "demo", &[shown(&s)]).unwrap();
+        merge(&s, &t.id, 9);
+        assert_eq!(state(&s), "verifying");
+        claim(&s, &next(&s), "verify-3").unwrap();
+    }
+
+    #[test]
+    fn a_finish_holds_when_the_merge_commit_is_recorded_late() {
+        let (_home, s, t) = store();
+        let emit = |action: &str, detail| hive_bus::emit(&s, "reviewer", action, "demo", detail);
+        emit("land.pr", json!({"task":t.id,"number":8,"url":"pr8"})).unwrap();
+        emit("land.merged", json!({"number":8,"sha":""})).unwrap();
+        after_merge(&s, &t.id, "reviewer").unwrap();
+        assert_eq!(state(&s), "blocked", "no commit to check yet");
+        finish(&s, "demo", &[shown(&s)]).unwrap();
+        emit("land.merged", json!({"number":8,"sha":"commit8"})).unwrap();
+        let o = list(&s, "demo").unwrap().remove(0);
+        assert_eq!((o.state.as_str(), o.sha.as_str()), ("finished", "commit8"));
+        assert!(pending(&s, "demo").unwrap().is_empty());
+        merge(&s, &t.id, 9);
+        assert_ne!(
+            state(&s),
+            "finished",
+            "another change is not the one they ended"
+        );
+    }
+
+    #[test]
+    fn finishing_many_takes_the_old_untracked_ones_and_leaves_open_sessions() {
+        let (_home, s, old) = store();
+        let talk = crate::new(&s, "demo", "Talk", "ask", 0, "human").unwrap();
+        let conn = s.conn().unwrap();
+        conn.execute("DELETE FROM task_outcomes", []).unwrap();
+        conn.execute("UPDATE tasks SET status='done'", []).unwrap();
+        drop(conn);
+        merge(&s, &old.id, 2);
+        s.chat_create(&hive_store::Conversation {
+            id: "chat-open".into(),
+            status: "idle".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        s.conn()
+            .unwrap()
+            .execute(
+                "UPDATE conversations SET task_id=? WHERE id='chat-open'",
+                [&talk.id],
+            )
+            .unwrap();
+        let all = |s: &Store| {
+            list(s, "demo")
+                .unwrap()
+                .into_iter()
+                .map(|o| (o.id, o.revision))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(finish(&s, "demo", &all(&s)).unwrap(), 1);
+        let states = |s: &Store| {
+            list(s, "demo")
+                .unwrap()
+                .into_iter()
+                .map(|o| (o.id, o.state))
+                .collect::<HashMap<_, _>>()
+        };
+        assert_eq!(states(&s)[&old.id], "finished");
+        assert_eq!(states(&s)[&talk.id], "unknown", "its session is still open");
+        s.chat_set_status("chat-open", "closed", "").unwrap();
+        assert_eq!(finish(&s, "demo", &all(&s)).unwrap(), 1);
+        assert_eq!(states(&s)[&talk.id], "finished");
     }
 }

@@ -286,29 +286,37 @@ impl Handler {
         }
         let dir = hive_harness::artifacts::job_artifacts_dir(&store.home, id);
         let page = hive_harness::report::PAGE;
-        // Every finished job has its report: Hive builds the page the first
-        // time the job's folder is listed without one, and again each time
-        // the page itself is opened, so it says where the work stands now.
-        let finished = store
+        // A finished job that left something to show has its report: Hive
+        // builds the page the first time the job's folder is listed without
+        // one, and again each time the page itself is opened, so it says
+        // where the work stands now. A job that left nothing has none.
+        let empty = store
             .conn()
-            .ok()
             .and_then(|c| {
-                c.query_row("SELECT status FROM jobs WHERE id = ?1", [id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .ok()
+                let status: String =
+                    c.query_row("SELECT status FROM jobs WHERE id = ?1", [id], |r| r.get(0))?;
+                hive_runner::work_report::job_finished(&status)
+                    .then(|| hive_runner::work_report::job_has_report(&c, id, &dir))
+                    .transpose()
             })
-            .is_some_and(|status| hive_runner::work_report::job_finished(&status));
+            .unwrap_or_else(|e| {
+                eprintln!("job {id}: what it left could not be read: {e:#}");
+                None
+            })
+            .map(|shows| !shows);
         let wanted = if parts.len() == 3 {
-            finished && !dir.join(page).is_file()
+            empty == Some(false) && !dir.join(page).is_file()
         } else {
-            parts[3] == page
+            parts[3] == page && empty != Some(true)
         };
         if wanted && let Err(e) = hive_runner::work_report::job(store, id, &dir) {
             eprintln!("job {id}: the report page could not be built: {e:#}");
         }
         if parts.len() == 3 {
-            let artifacts = hive_harness::artifacts::list(&dir);
+            let mut artifacts = hive_harness::artifacts::list(&dir);
+            if empty == Some(true) {
+                artifacts.retain(|a| a.name != page);
+            }
             crate::write_json(w, 200, json!({"job": id, "artifacts": artifacts}));
             return;
         }
@@ -701,23 +709,35 @@ mod tests {
         );
         assert_eq!(status, 200, "{raw}");
         assert_eq!(body["job"], "job-one");
-        // A finished job left nothing: Hive's report is there all the same.
-        let names: Vec<&str> = body["artifacts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["report.html"], "{raw}");
+        // A finished job that left nothing has no report, asked for or not.
+        assert_eq!(body["artifacts"], serde_json::json!([]), "{raw}");
+        let (status, _, raw) = crate::test_helpers_http::request(
+            h.clone(),
+            "GET",
+            "/api/v1/jobs/job-one/artifacts/report.html",
+            "",
+            &[],
+        );
+        assert_eq!(status, 404, "{raw}");
         let dir = hive_harness::artifacts::job_artifacts_dir(&s.home, "job-one");
+        assert!(!dir.exists());
+        // It left a picture: Hive's report is there beside it.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shot.png"), b"png").unwrap();
+        let (status, _, raw) = crate::test_helpers_http::request(
+            h.clone(),
+            "GET",
+            "/api/v1/jobs/job-one/artifacts",
+            "",
+            &[],
+        );
+        assert_eq!(status, 200, "{raw}");
         let built = std::fs::read_to_string(dir.join("report.html")).unwrap();
         assert!(
             built.contains("<title>Improve the project</title>"),
             "{built}"
         );
         assert!(built.contains("Built by Hive"), "{built}");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("shot.png"), b"png").unwrap();
         std::fs::write(dir.join("report.html"), "<h1>hi</h1>").unwrap();
         std::fs::write(dir.join(".hidden"), "x").unwrap();
         let (status, body, raw) = crate::test_helpers_http::request(
@@ -744,17 +764,11 @@ mod tests {
             .unwrap();
         assert_eq!(report["size"], 11);
         assert!(report["modified"].as_str().unwrap().ends_with('Z'));
-        // The other job's folder is its own: its own report, nothing of job-one's.
+        // The other job's folder is its own: nothing of job-one's.
         let (status, body, raw) =
             crate::test_helpers_http::request(h, "GET", "/api/v1/jobs/job-two/artifacts", "", &[]);
         assert_eq!(status, 200, "{raw}");
-        let names: Vec<&str> = body["artifacts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["report.html"], "{raw}");
+        assert_eq!(body["artifacts"], serde_json::json!([]), "{raw}");
     }
 
     #[test]

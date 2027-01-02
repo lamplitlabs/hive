@@ -331,8 +331,8 @@ export const WORK_LIST = 200;
 export const WORK_PAGE = 50;
 
 // GET chat?mode=work: every Work session that is not archived, whatever its
-// status or age (a Work session stays open for good, so Work has no "closed
-// in the last week"), newest movement first. `before=<last_at>~<id>` is the
+// status or age (a finished one keeps its place, so Work has no "closed in the
+// last week"), newest movement first. `before=<last_at>~<id>` is the
 // page of rows strictly older than that one; `archived_total` counts the
 // top-level sessions put away. A refusal is [status, error, why, fix].
 export function workList(conversations, q) {
@@ -371,12 +371,6 @@ export const showsInFiles = (d) =>
 
 // ----- putting a session away, and back --------------------------------------
 
-// POST chat/<id>/close: a top-level Work session is never closed.
-export const closeRefusal = (c) =>
-  isWork(c) && !c.parent
-    ? [409, "A Work session stays open", "Session " + c.id + " is desk work: it delivers no branch, so there is nothing to finish.", "Archive it to put it away; a message brings it back."]
-    : null;
-
 const setStatus = (d, status, at) => {
   d.conversation.status = status;
   d.conversation.note = "";
@@ -384,12 +378,15 @@ const setStatus = (d, status, at) => {
   d.live = { ...d.live, status, note: "", stream: "", pending: null, version: (d.live?.version || 0) + 1 };
 };
 
-// POST chat/<id>/close on a Work session: refused at the top level; a
-// sub-session's part ends, as a Code session's does.
+// POST chat/<id>/close: the owner finished the session. It keeps its place in
+// the list, and a message reopens it.
 export function closeSession(d, at) {
-  const refused = closeRefusal(d.conversation);
-  if (refused) return refused;
-  if (d.conversation.status !== "closed") setStatus(d, "closed", at);
+  if (d.conversation.status !== "closed") {
+    setStatus(d, "closed", at);
+    d.conversation.note = "closed by you";
+    const n = Math.max(0, ...(d.messages ?? []).map((m) => m.n)) + 1;
+    d.messages = [...(d.messages ?? []), { conversation_id: d.conversation.id, n, at, role: "note", content: "You finished this session.", extra: { closed: "owner" } }];
+  }
   return { conversation: d.conversation };
 }
 
@@ -409,11 +406,15 @@ export function unarchiveSession(d, at) {
   return { conversation: c };
 }
 
-// POST chat/<id>/message to a Work session: an archived one comes back first.
+// POST chat/<id>/message to a Work session: a finished one reopens and an
+// archived one comes back first.
 export function messageSession(d, text, at, attachments = []) {
   const said = String(text ?? "").trim();
   if (!said && !attachments.length) return [400, "Empty message", "text must not be empty.", "Say what the agent should do."];
-  if (d.conversation.status === "archived") setStatus(d, "idle", at);
+  if (["archived", "closed"].includes(d.conversation.status)) {
+    setStatus(d, "idle", at);
+    d.conversation.note = "";
+  }
   const n = d.messages.reduce((m, x) => Math.max(m, x.n), 0) + 1;
   const extra = attachments.length ? { attachments } : {};
   d.messages = [...d.messages, { conversation_id: d.conversation.id, n, at, role: "user", content: said, extra }];
@@ -744,7 +745,7 @@ export function workFixtures(nowIso, home = "/home/owner") {
     title: "Summarise the board pack as a one-page Word file",
     project: WORK_PROJECT_IDS.board,
     folder: "",
-    // A Work session stays open when its agent is done: idle, never closed.
+    // A Work session stays open when its agent is done: idle until the owner finishes it.
     status: "idle",
     created: 26 * 60,
     last: 25.5 * 60,

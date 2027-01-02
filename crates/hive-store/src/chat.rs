@@ -80,6 +80,9 @@ pub struct Conversation {
     pub task_id: String,
 }
 
+/// The row note of a conversation the owner finished.
+pub const CLOSED_BY_OWNER_NOTE: &str = "closed by you";
+
 /// The kinds of work a conversation can be; the first is the default.
 pub const CHAT_MODES: &[&str] = &["code", "work"];
 
@@ -474,7 +477,7 @@ impl Store {
     }
 
     /// One page of the Work sessions that are not archived, whatever their
-    /// status or age (a Work session stays open for good, so there is no
+    /// status or age (one the owner finished keeps its place, so there is no
     /// "closed a week ago" to cut the list at): newest movement first,
     /// strictly before the cursor `(at, id)` when one is given, an empty id
     /// meaning everything that moved before `at`. Returns up to `limit + 1`
@@ -527,17 +530,17 @@ impl Store {
         )?)
     }
 
-    /// Opens every top-level Work session that stands closed: a Work
-    /// session never closes (the owner comes back to it weeks or months
-    /// later), so the ones closed before that rule go idle again, their
+    /// Opens every top-level Work session that stands closed without the
+    /// owner having finished it: only the owner closes one, so the ones
+    /// closed by something else before that rule go idle again, their
     /// closing note dropped. Returns how many were reopened; `updated_at`
     /// stays, so nothing moves in the list.
     pub fn chat_reopen_work(&self) -> Result<usize> {
         let conn = self.conn()?;
         Ok(conn.execute(
             "UPDATE conversations SET status = 'idle', note = '' \
-             WHERE mode = 'work' AND parent = '' AND status = 'closed'",
-            [],
+             WHERE mode = 'work' AND parent = '' AND status = 'closed' AND note <> ?",
+            [CLOSED_BY_OWNER_NOTE],
         )?)
     }
 

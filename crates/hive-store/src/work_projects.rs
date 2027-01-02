@@ -556,8 +556,9 @@ mod tests {
             "closed and ended ones are listed, archived and code ones are not"
         );
 
-        // A top-level Work session never stands closed: it goes idle, its
-        // note dropped; its sub-session and the code session stay closed.
+        // A top-level Work session only the owner finishes: closed by
+        // anything else it goes idle, its note dropped; its sub-session and
+        // the code session stay closed.
         assert_eq!(s.chat_reopen_work().unwrap(), 1);
         let w1 = s.chat_get("chat-w1").unwrap().unwrap();
         assert_eq!((w1.status.as_str(), w1.note.as_str()), ("idle", ""));
@@ -565,5 +566,9 @@ mod tests {
         assert_eq!(s.chat_get("chat-w2-sub").unwrap().unwrap().status, "closed");
         assert_eq!(s.chat_get("chat-code").unwrap().unwrap().status, "closed");
         assert_eq!(s.chat_reopen_work().unwrap(), 0);
+        s.chat_set_status("chat-w1", "closed", crate::chat::CLOSED_BY_OWNER_NOTE)
+            .unwrap();
+        assert_eq!(s.chat_reopen_work().unwrap(), 0, "the owner finished it");
+        assert_eq!(s.chat_get("chat-w1").unwrap().unwrap().status, "closed");
     }
 }

@@ -28,6 +28,10 @@ pub const MANIFEST: &str = "report.json";
 /// The page `hive report` builds beside it.
 pub const PAGE: &str = "report.html";
 
+/// The footer of a page built from Hive's record alone, with no report.json
+/// of the agent's: how such a page is told from one the work left itself.
+pub const BUILT_FROM_RECORD: &str = "Built by Hive from the work's record";
+
 /// What `report.json` holds: the agent's account of a change that has a
 /// face. Every text is a sentence or two; `code` in backticks is set as code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -256,8 +260,8 @@ pub fn ensure_page(dir: &Path) -> Check {
 
 /// Builds `report.html` in `dir` from what Hive knows of the work and the
 /// agent's report.json when there is one (an unreadable one is left out and
-/// named among the problems). The page is written either way: every finished
-/// job and session gets one.
+/// named among the problems). The page is written either way; the caller asks
+/// first whether the work left anything to show.
 pub fn build_full(dir: &Path, facts: &Facts) -> Check {
     if let Err(e) = std::fs::create_dir_all(dir) {
         return Check {
@@ -719,7 +723,7 @@ fn render_page(dir: &Path, m: Option<&Manifest>, f: Option<&Facts>, built: &str)
             "Built by Hive from the work's record and the agent's <code>report.json</code>{}.",
             when(built)
         ),
-        (Some(_), false) => format!("Built by Hive from the work's record{}.", when(built)),
+        (Some(_), false) => format!("{BUILT_FROM_RECORD}{}.", when(built)),
         (None, _) => format!(
             "Built by <code>hive report</code> from <code>report.json</code>{}.",
             if built.is_empty() {

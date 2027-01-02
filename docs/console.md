@@ -123,19 +123,21 @@ keeps its conversations (on a phone, and with the sidebar folded, it is
 the Sessions page under the box). **Projects** come first, each a folder
 that opens to its sessions; under them are the sessions in no project,
 under **Today**, **Yesterday**, **Last 7 days**, **Last 30 days** and
-then each month. A row shows a spinner while its agent works and a dot
-when it waits for you. Every session is listed, however old: the newest
-load first and **Show older** brings the rest. Code's list holds Code's
-sessions only.
+then each month. A row shows a spinner while its agent works, a dot
+when it waits for you and a tick once you finished it. Every session is
+listed, however old: the newest load first and **Show older** brings the
+rest. Code's list holds Code's sessions only.
 
-**A Work session never closes.** There is no Finish in its menu, its
-agent cannot finish it, and Hive does not close it after a time. Open one
-from months ago and write: the agent carries on with everything said in
-it, and a line over the box says how long it has been ("You left this 6
-months ago. It is still open…"). **Archive** in the **⋯** menu puts a
-session away and cancels its automations. **Archived (N)** at the foot of
-the list shows those sessions. **Bring back** restores the conversation
-and files, not the cancelled schedules.
+**Only you finish a Work session.** Its agent cannot, and Hive does not
+close it after a time. **Finish** in the **⋯** menu stops what runs and
+marks the session done: it keeps its place in the list with a tick, its
+automations pause, and writing in it opens it again. One you left open for
+months is there as you left it: write, and the agent carries on with
+everything said in it; a line over the box says how long it has been ("You
+left this 6 months ago. It is still open…"). **Archive** in the same menu
+puts a session away and cancels its automations. **Archived (N)** at the
+foot of the list shows those sessions. **Bring back** restores the
+conversation and files, not the cancelled schedules.
 
 **Schedule work in the conversation.** Ask, for example, “Remind me in
 20 minutes to send the invoice” or “Every weekday at 9 am Berlin time,
@@ -440,6 +442,7 @@ is there once Hive holds a task.
 | **Needs you** | The request or its review waits for your answer. |
 | **Blocked**, **Partial** | Delivery or the check stopped before a full answer. |
 | **Not verified** | It closed or merged with no check on record. |
+| **Finished** | You ended it as it stood, without a check. |
 | **Answered** | A session ended with an answer and no code change. |
 | **Cancelled** | Cancelled; no more checks run. |
 
@@ -448,8 +451,14 @@ request, **Verification run** and the task or session it came from. **Edit
 checks** (one per line) replaces them: the old evidence no longer counts,
 and a task that was done is open again until the new checks pass.
 **Resume verification** runs the check again, also for work merged before
-Hive began to check. `hive task show TASK-001` prints the same outcome and
-checks.
+Hive began to check. **Finish** ends a result that nobody moves any more as
+it stands, without a check: it goes to **Done** and says **Finished**, never
+**Verified**. **Finish all** above the list does that for every one shown
+that can end. It leaves alone what still runs, what waits for a review, a
+session that is still open, and what needs your answer (pick **needs you**
+first to end those). **All history** keeps them, and **Verify anyway** still
+runs the check on a merged change. `hive task show TASK-001` prints the same
+outcome and checks.
 
 At the foot of **Overview** sits **Background**: what the agents do
 on their own, with no session or task of yours behind it. Each piece of work
@@ -2093,8 +2102,9 @@ and what the session did is on the session's own work report.
 
 **Report pages** (`/reports/?view=pages`, where Work's **Reports** row opens)
 lists the page each finished session and job left, beside the one that is
-open. For recurring project jobs, one schedule entry opens the latest report;
-choose **Run** to inspect an older one. The project picker and the search box
+open. Work that left nothing to show - no change, no file, no report of its
+own - has no page and is not listed. For recurring project jobs, one
+schedule entry opens the latest report; choose **Run** to inspect an older one. The project picker and the search box
 narrow the list, and **Copy link** points back to this Hive. These are the
 original pages, not a backup: the job evidence retention setting still
 applies. The list reads `GET /api/v1/artifact-reports`, which a remote front

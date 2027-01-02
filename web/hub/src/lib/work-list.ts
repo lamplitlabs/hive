@@ -1,8 +1,8 @@
 // Work mode's sessions as the sidebar and the Sessions page list them: the
 // projects first, each a folder of its sessions, then the sessions that
 // belong to no project under the day or the month they last moved. Every
-// session is here, whatever its age: a Work session never closes, so the one
-// from last spring is picked up where it was left. Pure - no React, no DOM -
+// session is here, whatever its age, finished or not, so the one from last
+// spring is picked up where it was left. Pure - no React, no DOM -
 // so work-list.test.mjs can drive it.
 
 import type { WorkProject } from "./api";
@@ -76,9 +76,9 @@ export function relAgo(at: string, now: number): string {
 
 // What a row shows beside its title: a spinner while its agent works (its
 // turn, a command it left running, or a sub-session of its own), a marigold
-// dot when it waits on the owner, nothing otherwise. Asking wins: it is the
-// owner's move.
-export type RowMark = "asks" | "working" | null;
+// dot when it waits on the owner, a tick once the owner finished it, nothing
+// otherwise. Asking wins: it is the owner's move.
+export type RowMark = "asks" | "working" | "finished" | null;
 
 function oneMark(c: WorkRow): RowMark {
   const status = c.live?.status || c.status;
@@ -89,12 +89,15 @@ function oneMark(c: WorkRow): RowMark {
 
 export function rowMark(c: WorkRow, subs: WorkRow[] = []): RowMark {
   const marks = [c, ...subs].map(oneMark);
-  return marks.includes("asks") ? "asks" : marks.includes("working") ? "working" : null;
+  if (marks.includes("asks")) return "asks";
+  if (marks.includes("working")) return "working";
+  return (c.live?.status || c.status) === "closed" ? "finished" : null;
 }
 
-export const MARK_WORD: Record<"asks" | "working", string> = {
+export const MARK_WORD: Record<"asks" | "working" | "finished", string> = {
   asks: "Waits for you",
   working: "Working",
+  finished: "Finished",
 };
 
 // ----- the list -----------------------------------------------------------------
@@ -223,7 +226,7 @@ export const PROJECTS_EMPTY = "None yet. A project keeps sessions that belong to
 export const SESSIONS_EMPTY = "No sessions yet. Everything you start stays here, so you can pick it up again whenever you like.";
 export const PROJECT_EMPTY = "No sessions in this project yet.";
 // On a wide window the sidebar holds the list; the page says so once.
-export const WORK_SESSIONS_STAY = "Every session stays in the list on the left, however old. Open one and carry on where you left it.";
+export const WORK_SESSIONS_STAY = "Every session stays in the list on the left, finished or not. Open one and carry on where you left it.";
 export const PROJECT_ABOUT_PLACEHOLDER = "What is this project about? Every session in it reads this first.";
 export const PROJECT_SHARES = "Sessions in a project share one memory, and each new one is told what the others did.";
 export const NO_PROJECT = "No project";

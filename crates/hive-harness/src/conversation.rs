@@ -70,10 +70,6 @@ pub const SHARED_MEMORY_KEY: &str = "conversations";
 /// can be called that, and its memory is a file of the same folder.
 pub const WORK_MEMORY_KEY: &str = crate::memory::WORK_KEY;
 
-/// What `close` says for a top-level Work session: it never stands
-/// finished, because the owner comes back to it weeks or months later.
-const WORK_STAYS_OPEN: &str = "A Work session stays open";
-
 /// How much of a Work session's transcript is carried into a new harness
 /// session when the saved one is gone ([`transcript_messages`]), and how
 /// much of its source's a split session starts with ([`split_carry`]):
@@ -297,7 +293,7 @@ const STOP_CHILD_WAIT: Duration = Duration::from_secs(15);
 /// session show` list ([`recent_steps`]).
 const RECENT_STEPS: usize = 5;
 /// The row note of a conversation the owner finished.
-const CLOSED_BY_OWNER_NOTE: &str = "closed by you";
+const CLOSED_BY_OWNER_NOTE: &str = hive_store::chat::CLOSED_BY_OWNER_NOTE;
 /// What the status note says, once, when the store refused to save a row
 /// of the transcript; the agent's own steps stay in its session.
 const SAVE_FAILED_LINE: &str = "A message of this conversation could not be saved to its transcript; the agent's steps are still in its session. Later failed saves are not said again";
@@ -3715,8 +3711,8 @@ impl Runtime {
                 manager: self.manager.clone(),
                 runtime: Arc::downgrade(self),
             })));
-            // A top-level Work session never finishes: there is no tool to
-            // close it with. Its sub-sessions finish their part as ever.
+            // Only the owner finishes a top-level Work session: there is no
+            // tool to close it with. Its sub-sessions finish their part as ever.
             a.offer_finish(!work_stays_open(&row));
             a.offer_assessment(row.parent.is_empty() && !row.is_work());
             a.offer_chat(true);
@@ -6099,18 +6095,10 @@ impl Manager {
     /// closed until a new message reopens it. The session and the branch
     /// stay as they are.
     ///
-    /// Not a top-level Work session: that one stays open for good (the
-    /// owner comes back to it after weeks or months), and is put away by
-    /// archiving it.
+    /// The one way a top-level Work session finishes: neither its agent nor
+    /// Hive closes that one ([`work_stays_open`]).
     pub fn close(&self, id: &str) -> Result<()> {
         let row = self.row(id)?;
-        if work_stays_open(&row) {
-            return Err(refusal(
-                WORK_STAYS_OPEN,
-                "A Work session is never finished: you can come back to it weeks or months later and it picks up where it left off.",
-                "Archive it to put it away; a message brings it back.",
-            ));
-        }
         if row.status == "archived" {
             bail!("session {id} is archived");
         }
@@ -6974,11 +6962,11 @@ fn refusal(what: &str, why: &str, fix: &str) -> anyhow::Error {
     anyhow!("{what}\n  why: {why}\n  fix: {fix}")
 }
 
-/// True for a session that never stands finished: a Work session at the
-/// top level. Its owner comes back to it after weeks or months, so nothing
-/// closes it - not its agent, not the owner, not Hive; it is put away by
-/// archiving it and a message brings it back. A sub-session of one
-/// finishes its part like any other.
+/// True for a session only its owner finishes: a Work session at the top
+/// level. The owner comes back to it after weeks or months, so neither its
+/// agent nor Hive closes it; the owner does, or archives it, and a message
+/// brings it back from both. A sub-session of one finishes its part like
+/// any other.
 fn work_stays_open(row: &Row) -> bool {
     row.is_work() && row.parent.is_empty()
 }
@@ -16063,12 +16051,11 @@ done
         }));
     }
 
-    /// A Work session is never finished: its agent has no finish tool,
-    /// the owner's close is refused in words that say what to do instead,
-    /// and a message to an archived one brings it back. A Code session is
-    /// as it was.
+    /// Only the owner finishes a Work session: its agent has no finish
+    /// tool and Hive leaves it open. A message brings a finished or an
+    /// archived one back. A Code session is as it was.
     #[test]
-    fn a_work_session_never_closes_and_a_message_brings_an_archived_one_back() {
+    fn only_the_owner_finishes_a_work_session_and_a_message_brings_it_back() {
         let _env = hive_testutil::env_lock();
         hive_provider_fake::register();
         let home = tempfile::tempdir().unwrap();
@@ -16111,17 +16098,17 @@ done
             .unwrap();
         assert!(brief.contains("This session stays open"), "{brief}");
 
-        // The owner cannot close it either; the words say what to do.
-        let e = m.close(&id).unwrap_err().to_string();
-        assert!(e.starts_with("A Work session stays open"), "{e}");
-        assert!(
-            e.contains("Archive it to put it away; a message brings it back."),
-            "{e}"
-        );
-        assert_eq!(m.row(&id).unwrap().status, "idle");
-        // Nor does Hive (a merged pull request has no meaning here).
+        // Nor does Hive close it (a merged pull request has no meaning here).
         assert!(!m.finish_from(&id, "pull request #7 merged").unwrap());
         assert_eq!(m.row(&id).unwrap().status, "idle");
+        // The owner does.
+        m.close(&id).expect("close");
+        let row = m.row(&id).unwrap();
+        assert_eq!(
+            (row.status.as_str(), row.note.as_str()),
+            ("closed", CLOSED_BY_OWNER_NOTE)
+        );
+        m.close(&id).expect("already finished");
 
         // Put away, then written to: it is back, and the turn runs.
         m.archive(&id).expect("archive");
@@ -16144,6 +16131,10 @@ done
         assert_eq!(m.row(&id).unwrap().status, "idle");
         m.unarchive(&id).expect("already back");
         assert_eq!(m.row(&id).unwrap().status, "idle");
+        // Finished, then written to: it works on like any other.
+        m.close(&id).expect("close");
+        m.send(&id, "and another one").expect("send");
+        assert_eq!(wait_idle(&m, &id).status, "idle");
 
         // A Code session: closes as ever, stays archived once archived.
         let code = m.create("", "", true, "hello", "owner").expect("code").id;

@@ -3,7 +3,10 @@
 //! and the files they changed, the checks, and the agent's own report.json
 //! and screenshots when it left them. The hub builds it whenever the page is
 //! asked for, and when a finished piece of work is listed without one, so
-//! the page says where the work stands rather than where it stood.
+//! the page says where the work stands rather than where it stood. Work that
+//! left no file, no commit and no pull request has no page: it would only
+//! repeat the job or the session it belongs to ([`job_has_report`],
+//! [`session_has_report`]).
 use anyhow::{Result, anyhow};
 use hive_harness::report::{self, Facts, FileChange};
 use hive_store::ConversationMessage;
@@ -37,6 +40,80 @@ pub fn job_finished(status: &str) -> bool {
 /// A conversation that is over: finished by its agent, the owner or Hive.
 pub fn session_finished(status: &str) -> bool {
     matches!(status, "closed" | "archived")
+}
+
+/// The landing events that put work somewhere a person can look at it.
+const DELIVERED: &str = "'land.pr', 'land.merged', 'land.landed', 'land.pushed'";
+
+/// Whether `dir` holds a file the work itself left. The page Hive builds
+/// from its own record does not count, so a page built before this rule
+/// keeps no empty report alive.
+fn left_files(dir: &Path) -> bool {
+    hive_harness::artifacts::list(dir)
+        .iter()
+        .any(|f| f.name != report::PAGE)
+        || std::fs::read_to_string(dir.join(report::PAGE))
+            .is_ok_and(|page| !page.contains(report::BUILT_FROM_RECORD))
+}
+
+/// Whether job `id` left something a report can show: a commit, a landing
+/// or a file in `dir`, its artifacts folder.
+pub fn job_has_report(conn: &Connection, id: &str, dir: &Path) -> Result<bool> {
+    let delivered: bool = conn
+        .prepare_cached(&format!(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE job_id = ?1 AND commits > 0)
+                 OR EXISTS(SELECT 1 FROM events WHERE action IN ({DELIVERED})
+                           AND json_valid(detail) AND json_extract(detail, '$.job') = ?1)"
+        ))?
+        .query_row([id], |r| r.get(0))?;
+    Ok(delivered || left_files(dir))
+}
+
+/// Whether session `id` left something a report can show: a file in `dir`,
+/// its artifacts folder, a pull request, or commits on its branch.
+pub fn session_has_report(s: &hive_store::Store, id: &str, dir: &Path) -> Result<bool> {
+    if left_files(dir) {
+        return Ok(true);
+    }
+    let conn = s.conn()?;
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT project, branch FROM conversations WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((project, branch)) = found else {
+        return Ok(false);
+    };
+    if project.is_empty() {
+        return Ok(false);
+    }
+    // A landing event's subject is its project, which the index leads with.
+    let delivered: bool = conn
+        .prepare_cached(&format!(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE action IN ({DELIVERED}) AND subject = ?1
+                           AND json_valid(detail)
+                           AND (json_extract(detail, '$.conversation') = ?2
+                                OR (?3 <> '' AND json_extract(detail, '$.head') = ?3)))"
+        ))?
+        .query_row([&project, id, &branch], |r| r.get(0))?;
+    if delivered || branch.is_empty() {
+        return Ok(delivered);
+    }
+    let Some(p) = s.project(&project)? else {
+        return Ok(false);
+    };
+    let base = if p.default_branch.is_empty() {
+        "main"
+    } else {
+        &p.default_branch
+    };
+    let ahead = crate::util::git(
+        &p.path,
+        &["rev-list", "-n", "1", &format!("{base}..{branch}"), "--"],
+    );
+    Ok(ahead.ok() && !ahead.stdout.trim().is_empty())
 }
 
 struct Run {
