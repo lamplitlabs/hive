@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_helpers_http::{additions_project, additions_store, handler};
 use hive_store::chat::Conversation;
+use std::io::{Read, Write};
 
 fn join(h: &Handler, id: &Value, role: &str, name: &str) -> Result<String> {
     let invite = rooms::request(
@@ -173,5 +174,91 @@ fn provider_receives_only_the_approved_excerpt_and_shared_memory() -> Result<()>
     let updated = guest(json!({"op":"read","room":id}))?;
     assert_eq!(updated["messages"][2]["text"], "Q3 approved");
     assert!(!updated.to_string().contains("private"));
+    Ok(())
+}
+
+/// One request on the real guest listener: the status and the body.
+fn send(port: u64, method: &str, path: &str, headers: &str, body: &str) -> Result<(u16, String)> {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", u16::try_from(port)?))?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply)?;
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap_or((&reply, ""));
+    let status = head.split(' ').nth(1).unwrap_or("").parse()?;
+    Ok((status, body.to_owned()))
+}
+
+// The guest port is all that other people reach: a request on it is a
+// member's, never the owner's, whatever it asks for or claims.
+#[test]
+fn the_guest_listener_never_acts_as_the_owner() -> Result<()> {
+    let _guard = crate::test_helpers::serial();
+    let store = additions_store(false);
+    let h = handler(&store);
+    let owner = |b: Value| rooms::request(&h, &b, true, "", "");
+    let id = &owner(json!({"op":"create","mode":"home","name":"Household"}))?["id"];
+    let token = join(&h, id, "viewer", "Ada")?;
+    let state = h
+        .connect
+        .state(&h, &json!({"op":"start","method":"local"}))?;
+    let port = state["port"].as_u64().unwrap();
+    let origin = format!("Origin: {}\r\n", state["origin"].as_str().unwrap());
+    let marked = format!("{origin}X-Hive-Connect: 1\r\n");
+    let member = format!("{marked}X-Room-Session: {token}\r\n");
+    let api =
+        |headers: &str, body: Value| send(port, "POST", "/connect/api", headers, &body.to_string());
+
+    // The page and what a member may read.
+    assert_eq!(send(port, "GET", "/connect/", "", "")?.0, 200);
+    let (status, body) = api(&marked, json!({"op":"where"}))?;
+    assert!(
+        status == 200 && body.contains(r#"{"guest":true}"#),
+        "{body}"
+    );
+    assert_eq!(api(&member, json!({"op":"read","room":id}))?.0, 200);
+
+    // Nothing of the console is there.
+    for path in ["/", "/api/v1/projects", "/connect/../api/v1/projects"] {
+        assert_eq!(send(port, "GET", path, "", "")?.0, 404, "{path}");
+    }
+
+    // No owner operation, with or without a member's sign-in.
+    for headers in [&marked, &member] {
+        for body in [
+            json!({"op":"list"}),
+            json!({"op":"create","mode":"home","name":"Mine"}),
+            json!({"op":"delete","room":id}),
+            json!({"op":"budget","room":id,"budget":100}),
+            json!({"op":"history","room":id}),
+            json!({"op":"stop","room":id}),
+        ] {
+            let (status, reply) = api(headers, body.clone())?;
+            assert!(matches!(status, 400 | 401), "{body}: {status} {reply}");
+            assert!(reply.contains(r#"{"error":"#), "{body}: {reply}");
+        }
+    }
+    assert_eq!(
+        owner(json!({"op":"list"}))?["rooms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(owner(json!({"op":"read","room":id}))?["budget"], 0);
+    assert_ne!(h.connect.state(&h, &json!({"op":"state"}))?["origin"], "");
+
+    // Another site's page, or a request without the page's marker.
+    for headers in [
+        "X-Hive-Connect: 1\r\n",
+        "Origin: https://elsewhere.example\r\nX-Hive-Connect: 1\r\n",
+        origin.as_str(),
+    ] {
+        assert_eq!(api(headers, json!({"op":"where"}))?.0, 403, "{headers}");
+    }
     Ok(())
 }
