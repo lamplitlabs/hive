@@ -12,7 +12,6 @@ import {
   WORK_PROJECT_IDS,
   WORK_TOOLS,
   archiveSession,
-  closeRefusal,
   closeSession,
   createWorkProject,
   deleteWorkProject,
@@ -92,7 +91,7 @@ test("the fixtures hold the Work sessions: running, finished, waiting, and one w
   assert.ok(running.files.changed.filter((f) => f.state === "added").every((f) => !f.original), "a new file has no original");
 
   const done = sessions[WORK_IDS.boardPack];
-  assert.equal(done.live.status, "idle", "finished work stands idle: a Work session is never closed");
+  assert.equal(done.live.status, "idle", "work that is done stands idle until the owner finishes the session");
   assert.ok(Object.values(sessions).every((d) => d.conversation.status !== "closed" && d.live.status !== "closed"));
   assert.equal(done.conversation.folder, "", "no folder was picked");
   assert.deepEqual({ own: done.files.own, originals: done.files.originals }, { own: true, originals: "none" });
@@ -422,21 +421,28 @@ test("a session moves into a Work project and out of it, and a new one starts in
   assert.equal(alone.conversation.work_project, "", "a session on its own names no project");
 });
 
-test("a Work session is never closed: it is archived, and comes back", () => {
+test("the owner finishes a Work session: it keeps its place, and a message reopens it", () => {
+  const work = workFixtures(NOW);
+  const rows = rowsOf(work);
+  const list = () => workList(rows, query()).conversations.map((c) => c.id);
+  const ledger = work.sessions[WORK_IDS.ledger];
+  const before = list();
+  const moved = ledger.conversation.last_at;
+  const done = closeSession(ledger, LATER).conversation;
+  assert.deepEqual([done.status, done.note, done.last_at, ledger.live.status], ["closed", "closed by you", moved, "closed"]);
+  assert.equal(ledger.messages.at(-1).extra.closed, "owner");
+  const n = ledger.messages.length;
+  closeSession(ledger, LATER);
+  assert.equal(ledger.messages.length, n, "finished once");
+  assert.deepEqual(list(), before, "still in the list, where it was");
+  assert.equal(messageSession(ledger, "One more thing", LATER).conversation.status, "idle");
+});
+
+test("a Work session is archived, and comes back", () => {
   const work = workFixtures(NOW);
   const rows = rowsOf(work);
   const list = () => workList(rows, query());
   const ledger = work.sessions[WORK_IDS.ledger];
-  assert.deepEqual(closeRefusal(ledger.conversation), [
-    409,
-    "A Work session stays open",
-    "Session " + WORK_IDS.ledger + " is desk work: it delivers no branch, so there is nothing to finish.",
-    "Archive it to put it away; a message brings it back.",
-  ]);
-  assert.equal(closeRefusal({ id: "chat-code", project: "demo-app" }), null, "a Code session closes as before");
-  assert.equal(closeRefusal({ id: "chat-sub", mode: "work", parent: "chat-top" }), null, "and so does a sub-session, when its part is done");
-  assert.equal(closeSession(ledger, LATER)[1], "A Work session stays open");
-  assert.equal(ledger.conversation.status, "idle", "refused: it stands as it stood");
   const part = { conversation: { id: "chat-sub", mode: "work", parent: "chat-top", status: "idle" }, live: { status: "idle" } };
   assert.deepEqual([closeSession(part, LATER).conversation.status, part.live.status], ["closed", "closed"]);
 
@@ -848,10 +854,9 @@ test("the Work projects, the list and a session's place in it, through the mock"
     assert.equal((await fetch(api + "chat?mode=work&limit=x")).status, 400);
     assert.deepEqual((await get(api + "chat?mode=work&archived=1")).conversations.map((c) => c.title), ["Old expense report for 2024"]);
 
-    // Never closed; archived and back, by hand or by a message.
-    const [refused, why] = await post("chat/" + WORK_IDS.ledger + "/close");
-    assert.deepEqual([refused, why.error, why.fix], [409, "A Work session stays open", "Archive it to put it away; a message brings it back."]);
-    assert.ok(why.why);
+    // Finished, archived and back, by hand or by a message.
+    const [finished, row] = await post("chat/" + WORK_IDS.ledger + "/close");
+    assert.deepEqual([finished, row.conversation.status], [200, "closed"]);
     const [back, old] = await post("chat/" + WORK_IDS.expenses + "/unarchive");
     assert.deepEqual([back, old.conversation.status, old.conversation.id], [200, "idle", WORK_IDS.expenses]);
     assert.equal((await get(api + "chat?mode=work")).archived_total, 0);

@@ -347,9 +347,9 @@ import { cn } from "@/lib/utils";
 
 // ----- words ----------------------------------------------------------------
 
-// A Work session the owner started stays open for good: nothing finishes
-// it, and it can only be put away (archived) and brought back.
-function staysOpen(c: Conversation): boolean {
+// A Work session the owner started is finished by the owner alone: neither its
+// agent nor Hive ends it.
+function ownersToFinish(c: Conversation): boolean {
   return modeOf(c) === "work" && !c.parent;
 }
 
@@ -417,7 +417,7 @@ function moodOf(
   // it (task-groups.ts groupOf puts both in the In review section).
   if (pr) return pr;
   if (c.waiting_to_land && !c.pr) return WAITING_FOR_PR;
-  if (status === "closed" && !staysOpen(c))
+  if (status === "closed")
     return { word: "Done", tone: "neutral", pip: "happy", dot: "bg-ok/50" };
   if (status === "ended")
     return {
@@ -1974,9 +1974,8 @@ function ConversationBody({
   // Lockdown (sandbox) mode: the live word follows a flip at once.
   const sealed = lockdownOf(c, live);
   // Finished by the agent or the owner; the composer stays open since a
-  // message reopens it. A Work session of the owner's is never finished: one
-  // an older hub closed reads as open, like every other.
-  const closed = live.status === "closed" && !staysOpen(c);
+  // message reopens it.
+  const closed = live.status === "closed";
   const closedBy = closed
     ? [...d.messages]
         .reverse()
@@ -2583,8 +2582,7 @@ function ConversationBody({
               </DropdownMenuItem>
             ) : null}
             {workSession && !archived && !c.parent ? <MoveToProject c={c} onMoved={apply} /> : null}
-            {/* A Work session stays open: there is nothing to finish, only to put away. */}
-            {!archived && !closed && !staysOpen(c) ? (
+            {!archived && !closed ? (
               <DropdownMenuItem onSelect={finishSession}>
                 <CircleCheckIcon /> Finish
               </DropdownMenuItem>
@@ -2652,7 +2650,7 @@ function ConversationBody({
           were; start a new conversation to carry on.
         </Notice>
       ) : null}
-      {workSession && !showApp && !archived && !running && !waiting && pickUp ? (
+      {workSession && !showApp && !archived && !closed && !running && !waiting && pickUp ? (
         <p className="px-1 text-[13px] text-muted-foreground" data-testid="work-pick-up">
           {pickUp}
         </p>
@@ -2861,7 +2859,7 @@ function ConversationBody({
         conversation={c}
         live={live}
         disabled={archived}
-        onDone={live.status === "decision" && !archived && !staysOpen(c) ? finishSession : undefined}
+        onDone={live.status === "decision" && !archived ? finishSession : undefined}
         closing={busy === "close"}
         closed={closed}
         plain={plain}
@@ -3045,10 +3043,10 @@ function Transcript({
     last.content === pending.question
       ? d.messages.slice(0, -1)
       : d.messages;
-  // A Work session stays open, so the "finished this session" line an older
-  // hub wrote into one is left out: it would say something that is not so.
-  const kept = staysOpen(d.conversation)
-    ? shown.filter((m) => !(m.role === "note" && typeof m.extra?.closed === "string"))
+  // Only the owner finishes a Work session, so a "finished this session" line
+  // an older hub wrote for its agent is left out: Hive opened it again since.
+  const kept = ownersToFinish(d.conversation)
+    ? shown.filter((m) => !(m.role === "note" && typeof m.extra?.closed === "string" && m.extra.closed !== "owner"))
     : shown;
   // A step asked of the owner: while its card waits below, the card says it.
   const rows = pending?.kind === "step" ? kept.filter((m) => !hidesStepRow(stepNote(m.extra), pending)) : kept;

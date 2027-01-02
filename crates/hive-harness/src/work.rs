@@ -538,7 +538,7 @@ pub fn brief(row: &Conversation, artifacts: &Path, originals: &str, tools: &[Too
             "You are working with the owner of Hive in a work session from the hub (session {}): {scope}. \
              Keep going until the request is done; use the question tool only for a decision that is the owner's. \
              Report in short plain words, as to a colleague who is not a programmer: what you did, which files you made or changed, and what they should look at. No code or commands in a reply unless they ask. \
-             This session stays open: it is never marked finished, and the owner may come back to it weeks or months later, to carry on or to ask what became of something. \
+             This session stays open until the owner finishes it: you cannot mark it finished, and the owner may come back to it weeks or months later, to carry on or to ask what became of something. \
              So end every turn by saying where things stand: what is done, which files hold it, and what is still open, in words that will make sense on their own then.\n",
             row.id
         ));
@@ -1480,7 +1480,7 @@ mod tests {
         assert!(!b.contains("This session stays open"), "{b}");
     }
 
-    /// A top-level Work session is never finished: its brief names no
+    /// Only the owner finishes a top-level Work session: its brief names no
     /// finish tool and asks for where things stand at the end of each
     /// turn, for the owner who comes back months later.
     #[test]
@@ -1493,7 +1493,7 @@ mod tests {
         };
         let b = brief(&row, Path::new("/h/a"), ORIGINALS_NONE, &[]);
         assert!(
-            b.contains("This session stays open: it is never marked finished, and the owner may come back to it weeks or months later"),
+            b.contains("This session stays open until the owner finishes it: you cannot mark it finished, and the owner may come back to it weeks or months later"),
             "{b}"
         );
         assert!(

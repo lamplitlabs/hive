@@ -1539,16 +1539,13 @@ mod tests {
         assert_eq!(code, 200, "{raw}");
         assert_eq!(body["conversation"]["work_project"], "WP-002");
 
-        // A Work session is never finished: closing it is refused in
-        // words that say what to do instead.
+        // The owner finishes it; it stays in the list, finished.
         let (code, body, raw) = call(&h, "POST", &format!("/api/v1/chat/{id}/close"), Value::Null);
-        assert_eq!(code, 400, "{raw}");
-        assert_eq!(body["error"], "A Work session stays open");
-        assert_eq!(
-            body["fix"],
-            "Archive it to put it away; a message brings it back."
-        );
-        assert_eq!(wait_idle(&h, &id)["conversation"]["status"], "idle");
+        assert_eq!(code, 200, "{raw}");
+        assert_eq!(body["conversation"]["status"], "closed");
+        assert_eq!(body["conversation"]["note"], "closed by you");
+        let (_, body, _) = call(&h, "GET", "/api/v1/chat?mode=work", Value::Null);
+        assert_eq!(body["conversations"][0]["id"], id.as_str());
 
         // Put away and brought back: Work only.
         let (code, body, raw) = call(
@@ -1717,13 +1714,19 @@ mod tests {
         let ts = additions_store(false);
         for (id, mode, parent) in [
             ("chat-w", "work", ""),
+            ("chat-w-owner", "work", ""),
             ("chat-w-sub", "work", "chat-w"),
             ("chat-c", "code", ""),
         ] {
+            let note = if id == "chat-w-owner" {
+                hive_store::CLOSED_BY_OWNER_NOTE
+            } else {
+                "Finished: all sorted"
+            };
             ts.chat_create(&Conversation {
                 id: id.into(),
                 status: "closed".into(),
-                note: "Finished: all sorted".into(),
+                note: note.into(),
                 mode: mode.into(),
                 parent: parent.into(),
                 ..Conversation::default()
@@ -1747,6 +1750,11 @@ mod tests {
             )
         };
         assert_eq!(status("chat-w"), ("idle".to_string(), String::new()));
+        assert_eq!(
+            status("chat-w-owner"),
+            ("closed".to_string(), "closed by you".to_string()),
+            "the owner finished this one"
+        );
         assert_eq!(
             status("chat-w-sub"),
             ("closed".to_string(), "Finished: all sorted".to_string())

@@ -1014,11 +1014,22 @@ impl Handler {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Change {
+            #[serde(default)]
             id: String,
+            #[serde(default)]
             revision: i64,
             action: String,
             #[serde(default)]
             checks: Vec<String>,
+            /// `finish`: every result the owner ends, as they saw it.
+            #[serde(default)]
+            items: Vec<Shown>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Shown {
+            id: String,
+            revision: i64,
         }
         let (payload, ok) = crate::server::read_payload(w, r);
         if !ok {
@@ -1035,6 +1046,21 @@ impl Handler {
             return;
         };
         let _lock = ADDITION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        if req.action == "finish" {
+            let items: Vec<(String, i64)> =
+                req.items.into_iter().map(|i| (i.id, i.revision)).collect();
+            match hive_tasks::outcomes::finish(s, &self.project, &items) {
+                Ok(n) => write_json(w, 200, json!({"ok":true,"finished":n})),
+                Err(e) => write_error(
+                    w,
+                    409,
+                    "Cannot finish".into(),
+                    e.to_string(),
+                    "Refresh and check the request.".into(),
+                ),
+            }
+            return;
+        }
         match hive_tasks::outcomes::change(
             s,
             &self.project,
@@ -3056,7 +3082,7 @@ mod tests {
             "human",
         )
         .unwrap();
-        let call = |method, body| {
+        let call = |method: &str, body: &str| {
             http::additions_request(http::handler(&s), method, "/api/v1/outcomes", body)
         };
         let (status, o) = call("GET", "");
@@ -3070,6 +3096,25 @@ mod tests {
             call("GET", "").1["items"][0]["checks"],
             json!(["Open the card"])
         );
+        // Finishing takes the list the owner saw; work that still runs is refused.
+        let finish =
+            |r: i64| json!({"action":"finish","items":[{"id":t.id,"revision":r}]}).to_string();
+        assert_eq!(call("POST", &finish(2)).0, 409);
+        s.conn()
+            .unwrap()
+            .execute_batch(
+                "UPDATE tasks SET status='review';
+                 UPDATE tasks SET origin='session:chat-gone';",
+            )
+            .unwrap();
+        assert_eq!(call("GET", "").1["items"][0]["can_finish"], true);
+        assert_eq!(call("POST", &finish(1)).0, 409, "an old revision");
+        let (status, body) = call("POST", &finish(2));
+        assert_eq!((status, &body["finished"]), (200, &json!(1)), "{body:?}");
+        let (_, body) = call("GET", "");
+        let item = &body["items"][0];
+        assert_eq!(item["state"], "finished");
+        assert_eq!(item["can_finish"], false);
     }
 
     #[test]

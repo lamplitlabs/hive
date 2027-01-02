@@ -9,9 +9,9 @@ or the session. Hive builds that page itself (`hive report`), so every
 agent's report reads the same, and `landing.ui_report` decides what a change
 without one costs.
 
-Every other piece of work gets a report too: once a job or a session is
-done, Hive builds the same page from what it knows of the work (see
-[Hive's report](#hives-report-for-every-job-and-session)), and the console
+Other work that left something to show gets a report too: once a job or a
+session is done, Hive builds the same page from what it knows of the work (see
+[Hive's report](#hives-report-of-a-job-or-a-session)), and the console
 shows it to the owner by itself.
 
 What the agent leaves in its folder, step by step, and how it reaches the
@@ -145,11 +145,13 @@ experiment's `evolve/` branch, a branch you land or propose by hand
 (`hive land --project <slug> --branch <branch>` from your own shell), and an
 archived session.
 
-## Hive's report for every job and session
+## Hive's report of a job or a session
 
 `report.html` in the work's folder is Hive's page of the whole piece of
 work, built by the hub (`crates/hive-runner/src/work_report.rs`, the page in
-`crates/hive-harness/src/report.rs` `build_full`):
+`crates/hive-harness/src/report.rs` `build_full`). Work that left nothing to
+show has none: a job with no commit, no delivery and no file of its own, or a
+session that only talked, gets no page and is not listed.
 
 - **Where it stands**, first and in words: merged as pull request #N, landed
   on the default branch, in review, held and why, done with nothing landed,

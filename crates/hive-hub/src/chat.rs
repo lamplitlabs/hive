@@ -220,9 +220,9 @@ impl Handler {
             return Some((m.clone(), Vec::new(), Vec::new()));
         }
         let manager = Manager::new(&store.home, store.clone());
-        // A Work session never stands finished: one closed before that
-        // rule (by its agent or by the owner) is open again, as it was
-        // left. An older store without the column has none.
+        // Only the owner finishes a Work session: one that an older Hive let
+        // its agent close is open again, as it was left. An older store
+        // without the column has none.
         let _ = store.chat_reopen_work();
         // Every open session of a project has a task on the board: the
         // sessions of a store from before that rule get theirs now, and a
@@ -334,7 +334,7 @@ impl Handler {
             self.chat_list_page(w, r, chats, store, page_of, &mode);
             return;
         }
-        // A Work session stays open for good, so Work has no "closed in
+        // A finished Work session keeps its place, so Work has no "closed in
         // the last week": `mode=work` is every Work session that is not
         // archived, whatever its status or age, a page at a time.
         if mode == "work" {
@@ -857,21 +857,26 @@ impl Handler {
                 }
             }
         };
-        // A finished session always has its report: Hive builds the page
-        // the first time the session is shown without one.
+        // A finished session that left something to show has its report:
+        // Hive builds the page the first time the session is shown without
+        // one. A session that only talked has none.
+        let dir = chats.artifacts_dir(id);
+        let page = hive_harness::report::PAGE;
+        let empty = self.session_left_nothing(&row, &dir);
         if hive_runner::work_report::session_finished(&row.status)
-            && !chats
-                .artifacts_dir(id)
-                .join(hive_harness::report::PAGE)
-                .is_file()
-            && let Err(e) = hive_runner::work_report::session(store, id, &chats.artifacts_dir(id))
+            && !empty
+            && !dir.join(page).is_file()
+            && let Err(e) = hive_runner::work_report::session(store, id, &dir)
         {
             eprintln!("session {id}: the report page could not be built: {e:#}");
         }
-        let artifacts = hive_harness::artifacts::list_with_precise_modified(
-            &chats.artifacts_dir(id),
+        let mut artifacts = hive_harness::artifacts::list_with_precise_modified(
+            &dir,
             row.is_reusable_agent().then_some(AGENT_APP),
         );
+        if empty {
+            artifacts.retain(|a| a.name != page);
+        }
         let changes = chats.changes(&row);
         // The family: the conversation this one is a sub-conversation of,
         // and its own sub-conversations (every one, put-away ones too,
@@ -1407,6 +1412,7 @@ impl Handler {
         // again each time it is opened.
         if kind == "artifacts"
             && name == hive_harness::report::PAGE
+            && !self.session_left_nothing(&row, &chats.artifacts_dir(id))
             && let Some(store) = self.store.as_deref()
             && let Err(e) = hive_runner::work_report::session(store, id, &chats.artifacts_dir(id))
         {
@@ -1435,6 +1441,21 @@ impl Handler {
         let agent_app =
             kind == "artifacts" && row.is_reusable_agent() && name.eq_ignore_ascii_case(AGENT_APP);
         serve_artifact_file(w, r, name, &path, agent_app);
+    }
+
+    /// Whether a session that is over left nothing a report could show
+    /// (`dir` is its artifacts folder). One that cannot be read keeps its
+    /// report.
+    fn session_left_nothing(&self, row: &Conversation, dir: &std::path::Path) -> bool {
+        hive_runner::work_report::session_finished(&row.status)
+            && self.store.as_deref().is_some_and(|store| {
+                !hive_runner::work_report::session_has_report(store, &row.id, dir).unwrap_or_else(
+                    |e| {
+                        eprintln!("session {}: what it left could not be read: {e:#}", row.id);
+                        true
+                    },
+                )
+            })
     }
 
     /// One image of one message: `GET /api/v1/chat/{id}/image/{n}/{i}` is

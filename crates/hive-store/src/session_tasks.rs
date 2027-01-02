@@ -123,7 +123,7 @@ fn registered(conn: &Connection, project: &str) -> Result<bool> {
 fn followed_status(conn: &Connection, session: &Session, task: &Kept) -> Result<&'static str> {
     if session.status == "closed"
         && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_outcomes WHERE task_id=? AND phase NOT IN ('verified','answer'))",
+            "SELECT EXISTS(SELECT 1 FROM task_outcomes WHERE task_id=? AND phase NOT IN ('verified','answer','finished'))",
             [&session.task_id],
             |row| row.get::<_, bool>(0),
         )?

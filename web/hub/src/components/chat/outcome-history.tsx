@@ -2,12 +2,14 @@
 
 import { useState } from "react";
 import { ArrowUpRightIcon, ChevronDownIcon, CircleCheckIcon, CircleIcon } from "lucide-react";
+import { Confirm } from "@/components/hive/confirm";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { post } from "@/lib/api";
 import { rel } from "@/lib/format";
+import { invalidate } from "@/lib/use-api";
 import { cn } from "@/lib/utils";
-import { outcomeList, results, type Outcome, type OutcomeState } from "./outcomes";
+import { finishable, finishedWords, outcomeList, results, type Outcome, type OutcomeState } from "./outcomes";
 import { TONE_TEXT } from "./task-groups";
 
 const seenKey = "hive.outcomes.seen";
@@ -19,6 +21,18 @@ function lastSeen() {
   } catch {
     return 0;
   }
+}
+
+// Ends results as they stand: the revision the owner was shown goes along,
+// and the hub leaves one that changed since alone.
+async function finish(items: Outcome[]) {
+  const r = await post<{ finished: number }>("outcomes", {
+    action: "finish",
+    items: items.map(({ id, revision }) => ({ id, revision })),
+  });
+  // A finished result takes its task or session out of the queue as well.
+  invalidate((p) => p.startsWith("chat") || p.startsWith("tasks"));
+  return r;
 }
 
 interface Navigation {
@@ -37,11 +51,12 @@ function OutcomeDetails({ item, now, onOpen, onOpenTask, onOpenJob, reload }: Na
   const checks = draft?.text.split("\n").map((line) => line.trim()).filter(Boolean);
   const stale = draft && draft.revision !== item.revision;
   const pr = item.number ? `PR #${item.number}` : "";
-  async function submit(action: "resume" | "edit") {
+  async function submit(action: "resume" | "edit" | "finish") {
     setBusy(true);
     setError("");
     try {
-      await post("outcomes", { id: item.id, revision: draft?.revision ?? item.revision, action, checks });
+      if (action === "finish") await finish([item]);
+      else await post("outcomes", { id: item.id, revision: draft?.revision ?? item.revision, action, checks });
       setDraft(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not update this task. Try again.");
@@ -105,7 +120,11 @@ function OutcomeDetails({ item, now, onOpen, onOpenTask, onOpenJob, reload }: Na
         <button className={cn(link, "sm:ml-auto")} onClick={() => item.session ? onOpen(item.session) : onOpenTask(item.id)}>
           {item.session ? "Open session" : "Open task"} <ArrowUpRightIcon aria-hidden className="size-3.5" />
         </button>
-        {item.can_resume && !draft ? <Button size="sm" disabled={busy} onClick={() => void submit("resume")}>Resume verification</Button> : null}
+        {item.can_finish && !draft ? <Button size="sm" variant="outline" disabled={busy} title="End it as it stands, without a check"
+          onClick={() => void submit("finish")}>Finish</Button> : null}
+        {item.can_resume && !draft ? <Button size="sm" disabled={busy} onClick={() => void submit("resume")}>
+          {item.state === "finished" ? "Verify anyway" : "Resume verification"}
+        </Button> : null}
       </div>
     </div>
   );
@@ -125,17 +144,20 @@ export function OutcomeHistory({ items, search, now, error, onClear, ...navigati
   const [filter, setFilter] = useState<OutcomeState | "all">("all");
   const [expanded, setExpanded] = useState("");
   const [limit, setLimit] = useState(3);
+  const [asking, setAsking] = useState(false);
   const searching = !!search.trim();
   const all = history || searching;
-  const updates = outcomeList(items, search, all ? 0 : seen);
+  const updates = outcomeList(items, search, all ? "all" : seen);
   const counts = new Map<OutcomeState, number>();
   for (const item of updates) counts.set(item.state, 1 + (counts.get(item.state) || 0));
   const filtered = filter === "all" ? updates : updates.filter((item) => item.state === filter);
+  const endable = error ? [] : finishable(filtered, filter);
   const shown = filtered.slice(0, all ? Math.max(limit, 12) : limit);
   function select(state: typeof filter) {
     setFilter(state);
     setExpanded("");
     setLimit(3);
+    setAsking(false);
   }
   function markSeen() {
     // Use the newest observed server timestamp, not the browser clock: a
@@ -177,6 +199,29 @@ export function OutcomeHistory({ items, search, now, error, onClear, ...navigati
       {!error && !filtered.length ? <p role="status" className="py-3 text-sm text-muted-foreground">
         {searching || filter !== "all" ? "No matching outcomes." : history ? "No outcomes yet." : "No new updates."}
       </p> : null}
+      {endable.length > 1 ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b py-2 text-[13px] text-muted-foreground">
+          <span>{endable.length} can be finished without a check.</span>
+          <Button size="sm" variant="outline" aria-expanded={asking} onClick={() => setAsking(!asking)}>Finish all {endable.length}</Button>
+        </div>
+      ) : null}
+      <Confirm
+        open={asking && endable.length > 1}
+        onOpenChange={setAsking}
+        title={`Finish ${endable.length} results?`}
+        description={"They move to Done and say Finished, not Verified; All history keeps them. Nothing is checked, and no branch, pull request or file is touched. Work that still runs or waits for your review stays as it is"
+          + (filter === "needs_you" ? "." : ", and so does anything that needs you.")}
+        action={`Finish all ${endable.length}`}
+        dismiss="Keep them"
+        onConfirm={async () => {
+          const asked = endable.length;
+          const { finished } = await finish(endable);
+          await navigation.reload();
+          select("all");
+          return finishedWords(asked, finished);
+        }}
+        success={(words) => String(words)}
+      />
       <ul className="divide-y">
         {shown.map((item) => {
           const { word, tone } = results[item.state];

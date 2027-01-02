@@ -63,8 +63,10 @@ test("a row is marked while its agent works and when it waits for the owner", ()
   assert.equal(rowMark(row("a", "", { live: { status: "idle", background: [{}] } })), "working", "a command it left running");
   assert.equal(rowMark(row("a", ""), [row("b", "", { status: "running" })]), "working", "a sub-session at work");
   assert.equal(rowMark(row("a", "", { status: "running" }), [row("b", "", { status: "waiting" })]), "asks", "asking wins: it is the owner's move");
-  assert.equal(rowMark(row("a", "", { status: "closed" })), null);
-  assert.deepEqual(Object.keys(MARK_WORD).sort(), ["asks", "working"]);
+  assert.equal(rowMark(row("a", "", { status: "closed" })), "finished", "the owner finished it");
+  assert.equal(rowMark(row("a", "", { status: "closed" }), [row("b", "", { status: "running" })]), "working", "what still runs is said first");
+  assert.equal(rowMark(row("a", ""), [row("b", "", { status: "closed" })]), null, "a sub-session's end is not the session's");
+  assert.deepEqual(Object.keys(MARK_WORD).sort(), ["asks", "finished", "working"]);
 });
 
 test("sub-sessions sit inside their session, not in the list", () => {

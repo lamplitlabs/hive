@@ -116,7 +116,7 @@ console. When every check passes, the task is done. When one fails, Hive
 queues a repair, which goes through a pull request and is checked again,
 at most twice. A check still failing after that, or one the run cannot
 decide, is shown as **Partial** or **Blocked**, with **Resume
-verification**
+verification** to run it again and **Finish** to end it without one
 ([What happened to your requests](console.md#what-happened-to-your-requests)).
 
 A task is one conversation: your words, the lead's replies and every run as a

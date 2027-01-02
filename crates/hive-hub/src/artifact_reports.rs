@@ -133,23 +133,24 @@ fn page(
         {
             continue;
         }
-        // Finished sources always have an on-demand page. Probe only unfinished
-        // matches, and stop at the first report beyond this page.
+        // Work that is over is listed when it left something to show, work
+        // that still runs once its report is there. Probe only what matched,
+        // and stop at the first report beyond this page.
         let status = row.get_ref(4)?.as_str()?;
-        let finished = if source == "jobs" {
-            work_report::job_finished(status)
+        let dir = if source == "jobs" {
+            artifacts::job_artifacts_dir(&store.home, id)
         } else {
-            work_report::session_finished(status)
+            conversation::artifacts_dir(&store.home, id)
         };
-        if !finished {
-            let dir = if source == "jobs" {
-                artifacts::job_artifacts_dir(&store.home, id)
-            } else {
-                conversation::artifacts_dir(&store.home, id)
-            };
-            if !dir.join(report::PAGE).is_file() && !dir.join(report::MANIFEST).is_file() {
-                continue;
-            }
+        let listed = if source == "jobs" && work_report::job_finished(status) {
+            work_report::job_has_report(&conn, id, &dir)?
+        } else if source != "jobs" && work_report::session_finished(status) {
+            work_report::session_has_report(store, id, &dir)?
+        } else {
+            dir.join(report::PAGE).is_file() || dir.join(report::MANIFEST).is_file()
+        };
+        if !listed {
+            continue;
         }
         // Deduplicate only after matching a report: a pending run must not
         // hide the last result, and searching an old job ID must still work.
@@ -193,10 +194,15 @@ mod tests {
         store.conn().unwrap().execute_batch(
             "INSERT INTO jobs (id, title, project, kind, status, created_at, finished_at) VALUES
              ('job-ready', 'Ready', 'one', 'test', 'done', '2026-09-01T00:00:00Z', '2026-09-05T00:00:00Z'),
+             ('job-nothing', 'Nothing left', 'one', 'test', 'done', '2026-09-01T00:00:00Z', '2026-09-08T00:00:00Z'),
              ('job-early', 'Early', 'one', 'test', 'running', '2026-09-03T00:00:00Z', ''),
              ('job-empty', 'Empty', 'one', 'test', 'running', '2026-09-07T00:00:00Z', '');
+             INSERT INTO runs (id, job_id, agent, project, started_at, commits) VALUES
+             ('run-ready', 'job-ready', 'ada', 'one', '2026-09-01T00:00:00Z', 1),
+             ('run-nothing', 'job-nothing', 'ada', 'one', '2026-09-01T00:00:00Z', 0);
              INSERT INTO conversations (id, title, project, mode, status, created_at, updated_at) VALUES
              ('chat-old', 'Old', 'one', 'code', 'archived', '2026-09-01T00:00:00Z', '2026-09-04T00:00:00Z'),
+             ('chat-talk', 'Only talked', 'one', 'code', 'closed', '2026-09-01T00:00:00Z', '2026-09-09T00:00:00Z'),
              ('chat-early', 'Early chat', 'two', 'code', 'idle', '2026-09-01T00:00:00Z', '2026-09-02T00:00:00Z'),
              ('chat.private', 'Private', '', 'work', 'archived', '2026-09-01T00:00:00Z', '2026-09-06T00:00:00Z');",
         ).unwrap();
@@ -206,6 +212,21 @@ mod tests {
         fs::write(job.join(report::MANIFEST), r#"{"title":"Early"}"#).unwrap();
         fs::create_dir_all(&chat).unwrap();
         fs::write(chat.join(report::PAGE), "Early page").unwrap();
+        hive_bus::emit(
+            &store,
+            "daemon",
+            "land.pr",
+            "one",
+            json!({"conversation": "chat-old", "number": 4}),
+        )
+        .unwrap();
+        let private = conversation::artifacts_dir(&store.home, "chat.private");
+        fs::create_dir_all(&private).unwrap();
+        fs::write(private.join("budget.csv"), "a,b").unwrap();
+        // A page Hive built before this rule keeps no empty report alive.
+        let nothing = artifacts::job_artifacts_dir(&store.home, "job-nothing");
+        work_report::job(&store, "job-nothing", &nothing).unwrap();
+        assert!(nothing.join(report::PAGE).is_file());
         let h = handler(&store);
         let root = "/api/v1/artifact-reports";
         let (status, _, raw) = request(h.clone(), "GET", root, "", &[("Host", "remote.example")]);
@@ -217,7 +238,7 @@ mod tests {
                 request(h.clone(), "GET", &path, "", &[("Host", "remote.example")]);
             assert_eq!(status, 403, "{path}: {raw}");
         }
-        assert!(!conversation::artifacts_dir(&store.home, "chat.private").exists());
+        assert!(!private.join(report::PAGE).exists());
         let (status, body, raw) = request(h.clone(), "GET", root, "", &[]);
         assert_eq!(status, 200, "{raw}");
         assert_eq!(body["more"], false);
@@ -256,6 +277,19 @@ mod tests {
             assert_eq!(status, 200, "{path}: {raw}");
             assert!(raw.contains("Built by Hive"), "{path}");
         }
+        let (status, body, raw) = request(
+            h.clone(),
+            "GET",
+            "/api/v1/jobs/job-nothing/artifacts",
+            "",
+            &[],
+        );
+        assert_eq!(status, 200, "{raw}");
+        assert_eq!(body["artifacts"], json!([]), "the empty page is not shown");
+        let path = "/api/v1/chat/chat-talk/artifacts/report.html";
+        let (status, _, raw) = request(h, "GET", path, "", &[]);
+        assert_eq!(status, 404, "a session that only talked has none: {raw}");
+        assert!(!conversation::artifacts_dir(&store.home, "chat-talk").exists());
     }
 
     #[test]
@@ -267,9 +301,13 @@ mod tests {
              VALUES ('SCHED-007', 'one', 'Azure costs', 360, '', 'human', '', '');
              INSERT INTO jobs (id, title, project, kind, source, status, created_at) VALUES
              ('job-pending', 'Run', 'one', 'task', 'schedule:SCHED-007', 'running', '2026-09-06T18:00:00Z'),
+             ('job-quiet', 'Run', 'one', 'task', 'schedule:SCHED-007', 'done', '2026-09-06T15:00:00Z'),
              ('job-new', 'Run', 'one', 'task', 'schedule:SCHED-007', 'done', '2026-09-06T12:00:00Z'),
              ('job-old', 'Run', 'one', 'task', 'schedule:SCHED-007', 'done', '2026-09-06T06:00:00Z'),
-             ('job-other', 'Different schedule', 'two', 'task', 'schedule:SCHED-007', 'done', '2026-09-06T00:00:00Z');",
+             ('job-other', 'Different schedule', 'two', 'task', 'schedule:SCHED-007', 'done', '2026-09-06T00:00:00Z');
+             INSERT INTO runs (id, job_id, agent, project, started_at, commits)
+             SELECT 'run-' || id, id, 'ada', project, created_at, 1 FROM jobs
+             WHERE id IN ('job-new', 'job-old', 'job-other');",
         ).unwrap();
         let h = handler(&store);
         let get = |query: &str| {
@@ -317,7 +355,9 @@ mod tests {
              ('job-a', 'Résumé', 'one', 'test', 'failed', '2026-09-05T00:00:00Z'),
              ('job-b', 'Other', 'one', 'test', 'queued', '2026-09-05T00:00:00Z'),
              ('job-c', 'Résumé', 'one', 'test', 'cancelled', '2026-09-05T00:00:00Z'),
-             ('job-d', 'Other', 'two', 'test', 'done', '2026-09-06T00:00:00Z');",
+             ('job-d', 'Other', 'two', 'test', 'done', '2026-09-06T00:00:00Z');
+             INSERT INTO runs (id, job_id, agent, project, started_at, commits)
+             SELECT 'run-' || id, id, 'ada', project, created_at, 1 FROM jobs;",
             )
             .unwrap();
         let mut h = handler(&store);

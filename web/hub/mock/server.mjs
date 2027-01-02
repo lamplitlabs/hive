@@ -2063,10 +2063,9 @@ async function handle(req, res) {
       );
     }
     if (segs[0] === "outcomes" && segs.length === 1) {
-      if (!updateOutcome(state.outcomes, body, now())) {
-        return fail(res, 409, "Could not update checks", "The task changed.", "Reload and try again.");
-      }
-      return send(res, 200, { ok: true });
+      const done = updateOutcome(state.outcomes, body, now());
+      if (!done) return fail(res, 409, "Could not update checks", "The task changed.", "Reload and try again.");
+      return send(res, 200, done === true ? { ok: true } : done);
     }
     // Work projects: POST work/projects makes one, work/projects/<id>
     // changes what is given of its name, folder and note.
@@ -2078,9 +2077,9 @@ async function handle(req, res) {
       emit("human", id ? "work_project.updated" : "work_project.added", r.project.id, { name: r.project.name, folder: r.project.folder, changed, from: "hub" });
       return send(res, id ? 200 : 201, r);
     }
-    // A session put away, brought back, moved into a Work project, or
-    // written to. A Work session is never closed; an archived one comes
-    // back with unarchive or with a message. (Work sessions and the two
+    // A session finished, put away, brought back, moved into a Work project,
+    // or written to. A finished one reopens with a message; an archived one
+    // comes back with unarchive or with a message. (Work sessions and the two
     // Work-only actions; a Code session's close and archive stay as they were.)
     if (segs[0] === "chat" && segs.length === 3 && ["close", "archive", "unarchive", "project", "message"].includes(segs[2])) {
       const id = segs[1];
