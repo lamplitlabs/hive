@@ -1844,6 +1844,18 @@ mod tests {
                     .to_string()
             ]
         );
+        // Its ticket says the check is in the lock's queue: a fixed sleep
+        // alone could end before a loaded machine had started the shell, and
+        // the check would then find the lock free and never say it waited.
+        let queue = locks.join("verify-proj.lock.queue");
+        let since = Instant::now();
+        while std::fs::read_dir(&queue).map_or(0, Iterator::count) == 0 {
+            assert!(
+                since.elapsed() < crate::test_helpers_daemon::test_wait(Duration::from_secs(60)),
+                "the check never queued for the lock"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(scripts.busy(), 1, "the check ended while the lock was held");
         assert!(
