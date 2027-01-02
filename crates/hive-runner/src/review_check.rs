@@ -163,8 +163,9 @@ fn short(sha: &str) -> &str {
 /// credentials for the upstream) could not run it: the clone held the
 /// default branch alone, so the job failed before it started (commons post
 /// 20261201T115355Z-ember-135-3). Seeded, the head is in the clone whatever
-/// the worker can reach. Null for any other job, and once the pull request
-/// is merged or closed.
+/// the worker can reach, also when a review handed the pull request to the
+/// owner or sent it back while the job waited in the queue. Null for any
+/// other job, and once the pull request is merged or closed.
 pub(crate) fn head_base(conn: &rusqlite::Connection, slug: &str, job_id: &str) -> Value {
     let source = crate::util::query_one(conn, "SELECT source FROM jobs WHERE id = ?", &[&job_id])
         .ok()
@@ -188,7 +189,7 @@ pub(crate) fn head_base(conn: &rusqlite::Connection, slug: &str, job_id: &str) -
         return Value::Null;
     }
     match crate::review::pr_state(conn, slug, number) {
-        Some((pr, action)) if action == "land.pr" && !pr.head.is_empty() => {
+        Some((pr, action)) if crate::review::still_open(&action) && !pr.head.is_empty() => {
             json!({"base": pr.head, "base_sha": pr.sha, "number": number})
         }
         _ => Value::Null,
@@ -1023,5 +1024,54 @@ mod seed_tests {
         drop(c);
         let gone = crate::delivery::carry::plan_for_job(&s, "proj", &review, &root, "main");
         assert!(gone.is_empty(), "{gone:?}");
+    }
+
+    /// A conflict fix waits in the queue while the review of the same pull
+    /// request ends: handed to the owner, sent back with changes or waiting
+    /// to merge, the pull request is still open and the fix still works on
+    /// its head. Two such jobs leased by rented machines after a
+    /// `review.owner` (distillery #169, fachsprachtrainer #176) got a clone
+    /// of the default branch alone and failed with nothing to merge into.
+    #[test]
+    fn a_fix_clone_holds_the_head_while_the_pull_request_is_open() {
+        let _serial = crate::test_helpers::serial();
+        let _env = hive_testutil::env_lock();
+        let s = new_store();
+        let (_proj, root) = new_repo(&s);
+        let head = "hive/worker/job-a";
+        git(&root, &["branch", head, "main"]);
+        let sha = git(&root, &["rev-parse", head]);
+        let fix = job(&s, "improve", "pr-fix:proj:7");
+        let state = |action: &str| {
+            crate::util::event_at(
+                &s.conn().unwrap(),
+                &s.now(),
+                "daemon",
+                action,
+                "proj",
+                serde_json::json!({"project": "proj", "number": 7, "head_sha": sha}),
+            );
+            crate::delivery::carry::plan_for_job(&s, "proj", &fix, &root, "main")
+        };
+        for open in [
+            "review.owner",
+            "review.changes",
+            "review.merge-wait",
+            "review.again",
+        ] {
+            land_pr(&s, 7, head, &sha);
+            let plan = state(open);
+            assert_eq!(
+                plan.branches,
+                vec![(head.to_string(), sha.clone())],
+                "{open}"
+            );
+            assert_eq!(plan.start, head, "{open}");
+        }
+        for gone in ["land.merged", "land.pr-closed", "review.merged"] {
+            land_pr(&s, 7, head, &sha);
+            let plan = state(gone);
+            assert!(plan.is_empty(), "{gone}: {plan:?}");
+        }
     }
 }

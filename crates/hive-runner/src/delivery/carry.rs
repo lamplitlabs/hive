@@ -217,9 +217,8 @@ pub(crate) fn pipeline_base(conn: &rusqlite::Connection, slug: &str, job_id: &st
 /// `{"base": HEAD, "base_sha": SHA, "number": N, "review_branch":
 /// "review/pr-N"}` while the pull request is still open, so its clone
 /// starts on the head and holds `review/pr-N` beside it - a worker on a
-/// hand with no store or credentials cannot run `hive review checkout N`,
-/// and the newest state event of such a pull request is `review.changes`,
-/// which [`crate::review_check::head_base`] does not read. Null otherwise.
+/// hand with no store or credentials cannot run `hive review checkout N`.
+/// Null otherwise.
 fn review_follow_up(conn: &rusqlite::Connection, slug: &str, job_id: &str) -> Value {
     let row = crate::util::query_one(
         conn,
@@ -238,9 +237,7 @@ fn review_follow_up(conn: &rusqlite::Connection, slug: &str, job_id: &str) -> Va
         return Value::Null;
     }
     match crate::review::pr_state(conn, slug, number) {
-        Some((pr, action))
-            if matches!(action.as_str(), "land.pr" | "review.changes") && !pr.head.is_empty() =>
-        {
+        Some((pr, action)) if crate::review::still_open(&action) && !pr.head.is_empty() => {
             serde_json::json!({
                 "base": pr.head,
                 "base_sha": pr.sha,
@@ -393,6 +390,16 @@ mod tests {
         git(&clone, &["checkout", "-q", &plan.start]);
         assert_eq!(git(&clone, &["rev-parse", "HEAD"]), sha);
         assert_eq!(git(&clone, &["rev-parse", "refs/heads/review/pr-7"]), sha);
+
+        // A later verdict that leaves the pull request open changes nothing.
+        event(
+            &s,
+            "review.owner",
+            serde_json::json!({"project": "proj", "number": 7, "note": "yours"}),
+        );
+        let owners = super::plan_for_job(&s, "proj", &fix, &root, "main");
+        assert_eq!(owners.branches, plan.branches);
+        assert_eq!(owners.start, head);
 
         // Once the pull request is merged nothing is carried.
         event(

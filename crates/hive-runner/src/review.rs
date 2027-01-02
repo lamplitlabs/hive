@@ -92,6 +92,13 @@ pub(crate) fn opens_review(action: &str) -> bool {
     action == "land.pr" || action == AGAIN_ACTION
 }
 
+/// Whether the newest state event `action` leaves the pull request open on
+/// the forge, whoever it waits for: a review, its author, the owner or its
+/// checks. Only a merge or a close ends it.
+pub(crate) fn still_open(action: &str) -> bool {
+    !matches!(action, "land.merged" | "land.pr-closed" | "review.merged")
+}
+
 /// An open Hive pull request as the newest `land.pr` for its number
 /// describes it.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
@@ -229,12 +236,7 @@ pub(crate) fn forge_open_prs(
 ) -> Result<Vec<OpenPr>, String> {
     Ok(read_pr_states(q, slug)?
         .into_iter()
-        .filter(|(action, _)| {
-            !matches!(
-                action.as_str(),
-                "land.merged" | "land.pr-closed" | "review.merged"
-            )
-        })
+        .filter(|(action, _)| still_open(action))
         .map(|(_, pr)| pr)
         .collect())
 }
