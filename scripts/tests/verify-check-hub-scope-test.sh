@@ -123,15 +123,23 @@ scope() {
 }
 
 ws=$scratch/ws
-scope "$ws" "crates: hive hive-hub" "a console source change checks hive-hub and the hive binary that embeds it" web/hub/src/page.tsx
-scope "$ws" "crates: hive hive-hub" "a new console file checks hive-hub and hive" web/hub/src/components/new.tsx
-scope "$ws" "crates: hive hive-hub" "a console package change checks hive-hub and hive" web/hub/package.json
-scope "$ws" "crates: hive hive-hub hive-store" "a console mock change also checks hive-store, whose settings test reads the mock" web/hub/mock/api/settings.json
-scope "$ws" "crates: d hive hive-hub" "a console change and a crate change check both" web/hub/src/page.tsx crates/d/src/lib.rs
+scope "$ws" "crates: hive hive-hub
+hub: npm --prefix web/hub run lint and test (web/hub/src/page.tsx changed)" "a console source change checks hive-hub and the hive binary that embeds it" web/hub/src/page.tsx
+scope "$ws" "crates: hive hive-hub
+hub: npm --prefix web/hub run lint and test (web/hub/src/components/new.tsx changed)" "a new console file checks hive-hub and hive" web/hub/src/components/new.tsx
+scope "$ws" "crates: hive hive-hub
+hub: npm --prefix web/hub run lint and test (web/hub/package.json changed)" "a console package change checks hive-hub and hive" web/hub/package.json
+scope "$ws" "crates: hive hive-hub hive-store
+hub: npm --prefix web/hub run lint and test (web/hub/mock/api/settings.json changed)" "a console mock change also checks hive-store, whose settings test reads the mock" web/hub/mock/api/settings.json
+scope "$ws" "crates: d hive hive-hub
+hub: npm --prefix web/hub run lint and test (web/hub/src/page.tsx changed)" "a console change and a crate change check both" web/hub/src/page.tsx crates/d/src/lib.rs
 scope "$ws" "full: web/site/package.json is outside crates/
-site: npm --prefix web/site test (web/site/package.json changed)" "the marketing site is not hive-hub: it runs the full check and the site's tests" web/hub/src/page.tsx web/site/package.json
-scope "$ws" "full: scripts/x.sh is outside crates/" "a console change beside a script change runs the full check" web/hub/src/page.tsx scripts/x.sh
-scope "$scratch/nohub" "full: web/hub/src/page.tsx is outside crates/ and this tree has no crates/hive-hub" "a tree without hive-hub runs the full check on a console change" web/hub/src/page.tsx
+site: npm --prefix web/site test (web/site/package.json changed)
+hub: npm --prefix web/hub run lint and test (web/hub/src/page.tsx changed)" "the marketing site is not hive-hub: it runs the full check and the site's tests" web/hub/src/page.tsx web/site/package.json
+scope "$ws" "full: scripts/x.sh is outside crates/
+hub: npm --prefix web/hub run lint and test (web/hub/src/page.tsx changed)" "a console change beside a script change runs the full check" web/hub/src/page.tsx scripts/x.sh
+scope "$scratch/nohub" "full: web/hub/src/page.tsx is outside crates/ and this tree has no crates/hive-hub
+hub: npm --prefix web/hub run lint and test (web/hub/src/page.tsx changed)" "a tree without hive-hub runs the full check on a console change" web/hub/src/page.tsx
 
 printf '\n%s passed, %s failed (the script ran under %s)\n' "$passed" "$failed" "$test_shell"
 if [ "$failed" -ne 0 ]; then

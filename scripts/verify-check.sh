@@ -100,6 +100,16 @@
 # landing and the run's own check, without HIVE_VERIFY_BASE, leave the site
 # to its CI.
 #
+# The console (web/hub) has a lint and tests that no cargo test runs either,
+# and no CI runs them. When a file under web/hub changed since
+# HIVE_VERIFY_BASE, the pre-commit gate runs both before cargo and refuses
+# the commit when one fails or when there is no npm to run them. The lint
+# takes --max-warnings 0: an unused import is a warning in the console's
+# ESLint config, and a warning alone exits 0. The locked packages are
+# installed first when the tree has none or an older install than its
+# lockfile, the rule of crates/hive-hub/build.rs. `--scope` then prints a
+# `hub:` line (scripts/tests/verify-check-hub-test.sh).
+#
 # The console: hive-hub's build script builds web/hub/out and the crate
 # embeds it. When it could not (no npm, HIVE_HUB_SKIP_BUILD=1 on a clean
 # tree, or a target dir shared with another clone that cargo took this
@@ -308,19 +318,31 @@ EOF
   scope_why="$(printf '%s\n' "$scope_set" | grep -c .) of $(printf '%s\n' "$scope_all" | grep -c .) crates are affected by the changes since $scope_base"
 }
 
-# Sets site_changed to the first file under web/site that changed since
-# HIVE_VERIFY_BASE (committed, staged, unstaged or new), or to nothing when
-# none did, there is no base, or git cannot list the changes (see above).
-site_scope() {
-  site_changed=
+# Prints the first file under DIR that changed since HIVE_VERIFY_BASE
+# (committed, staged, unstaged or new), or nothing when none did, there is no
+# base, or git cannot list the changes (see above).
+first_changed() {
   if [ -z "${HIVE_VERIFY_BASE:-}" ] ||
     ! git rev-parse -q --verify "$HIVE_VERIFY_BASE^{commit}" > /dev/null 2>&1; then
     return 0
   fi
-  site_changed=$({
-    git diff --name-only --no-renames "$HIVE_VERIFY_BASE" -- web/site 2> /dev/null || true
-    git ls-files --others --exclude-standard -- web/site 2> /dev/null || true
-  } | grep . | head -n 1 || true)
+  {
+    git diff --name-only --no-renames "$HIVE_VERIFY_BASE" -- "$1" 2> /dev/null || true
+    git ls-files --others --exclude-standard -- "$1" 2> /dev/null || true
+  } | grep . | head -n 1 || true
+}
+
+# Sets site_changed and hub_changed to the first changed file under web/site
+# and web/hub, or to nothing.
+web_scope() {
+  site_changed=$(first_changed web/site)
+  hub_changed=$(first_changed web/hub)
+}
+
+# Stops the check: the console's STEP (COMMAND) failed.
+hub_failed() {
+  echo "verify-check: the console's $1 failed ($2); this commit changes web/hub ($hub_changed), so the check stops here" >&2
+  exit 1
 }
 
 # sweep_stale DIR: removes the hive-vc.* directories under DIR that are
@@ -379,9 +401,12 @@ if [ "${1:-}" = "--scope" ]; then
   else
     echo "full: $scope_why"
   fi
-  site_scope
+  web_scope
   if [ -n "$site_changed" ]; then
     echo "site: npm --prefix web/site test ($site_changed changed)"
+  fi
+  if [ -n "$hub_changed" ]; then
+    echo "hub: npm --prefix web/hub run lint and test ($hub_changed changed)"
   fi
   exit 0
 fi
@@ -499,7 +524,7 @@ else
 fi
 # The site's tests, when the commit touches web/site (see above): before
 # cargo, so a broken site test is refused in seconds.
-site_scope
+web_scope
 if [ -n "$site_changed" ]; then
   echo "verify-check: site tests: npm --prefix web/site test ($site_changed changed since $HIVE_VERIFY_BASE)"
   if ! command -v npm > /dev/null 2>&1; then
@@ -510,6 +535,25 @@ if [ -n "$site_changed" ]; then
     echo "verify-check: the site's tests failed (npm --prefix web/site test); this commit changes web/site ($site_changed), so the check stops here" >&2
     exit 1
   fi
+fi
+# The console's lint and tests, when the commit touches web/hub (see above).
+if [ -n "$hub_changed" ]; then
+  echo "verify-check: console lint and tests: npm --prefix web/hub run lint and test ($hub_changed changed since $HIVE_VERIFY_BASE)"
+  if ! command -v npm > /dev/null 2>&1; then
+    echo "verify-check: this commit changes web/hub ($hub_changed) and there is no npm on PATH to run its lint and tests; install node (mise exec) and rerun the check" >&2
+    exit 1
+  fi
+  if [ ! -f web/hub/node_modules/.package-lock.json ] ||
+    [ web/hub/package-lock.json -nt web/hub/node_modules/.package-lock.json ]; then
+    npm --prefix web/hub ci --no-audit --no-fund --prefer-offline < /dev/null ||
+      hub_failed "package install" "npm --prefix web/hub ci"
+  fi
+  npm --prefix web/hub run lint -- --max-warnings 0 < /dev/null ||
+    hub_failed lint "npm --prefix web/hub run lint -- --max-warnings 0"
+  # The spec reporter lists the failing tests last; the default one without a
+  # terminal (TAP) leaves them among some 10,000 lines.
+  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--test-reporter=spec" npm --prefix web/hub test < /dev/null ||
+    hub_failed tests "npm --prefix web/hub test"
 fi
 cargo fmt --all --check
 cargo clippy "$@" --all-targets -- -D warnings
