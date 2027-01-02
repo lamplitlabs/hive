@@ -61,18 +61,19 @@ const X = (points: number) => points / 1440;
 const Y = (points: number) => points / 900;
 
 /**
- * The picture the page opens with: the console from its top down to a row's border at 848 of the picture's 900 points,
+ * The picture the page opens with: the console from its top down to a row's border at 853 of the picture's 900 points,
  * so no row is cut in half. The list runs past the picture's foot, so there is no gap under it to cut in; the foot is
  * cut hard instead of faded, which keeps the sidebar's owner row (its picture ends at 846) readable.
  */
 const HERO: { shot: string; alt: string; crop: Crop; cropSmall: Crop } = {
   shot: "console-sessions.webp",
-  alt: "Sessions, the first page of the console: New session at the top, then how many decisions need you, the work that waits for you, and what is in progress",
-  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 848, hard: ["bottom"] },
-  // On a phone: the decisions line and the sessions waiting under it, from the gap left of them (428, 186) down to a
-  // row's border (596), so no row is cut across. It is wider than a phone can show at a size to read, so the right
-  // side fades.
-  cropSmall: { x: X(428), y: Y(186), w: X(400), ratio: 400 / 410, hard: ["left", "top", "bottom"] },
+  alt: "Sessions, the first page of the console: New session at the top, then what became of your work since you were away, how many decisions need you, and the first sessions that wait for you",
+  crop: { x: 0, y: 0, w: 1, ratio: 1440 / 853, hard: ["bottom"] },
+  // On a phone: the decisions line and the three sessions waiting under it, from the gap under the Since you were away
+  // panel (428, 577) down to a row's border (853), so no row is cut across. The panel itself is left out: its lines are
+  // longer than a phone can show at a size to read, and the cut would go through their words. The rows' names end well
+  // before the right side, which fades.
+  cropSmall: { x: X(428), y: Y(577), w: X(400), ratio: 400 / 276, hard: ["left", "top", "bottom"] },
 };
 
 type Step = {
@@ -308,8 +309,8 @@ export default function Home() {
             />
             <figcaption className="mt-3 text-center text-sm text-muted-foreground">
               {/* A phone shows what waits alone, so the caption there says no more than that. */}
-              Sessions, the first page of the console: what waits for
-              your answer<span className="max-sm:hidden">, then what is in progress</span>. The pictures show the console&apos;s own example data.
+              Sessions, the first page of the console: <span className="max-sm:hidden">what became of your work since you were away, then </span>what
+              waits for your answer. The pictures show the console&apos;s own example data.
             </figcaption>
           </figure>
         </div>
