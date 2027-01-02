@@ -414,7 +414,7 @@ const HELP: Record<string, string> = {
   "lead.default_roles": "The role leads Hive seats on every project without asking, as role words separated by commas (rsi,tests: the self-improvement lead and the test lead). Hive seats each one once per project and says so on the board; a lead you ended, paused or declined on a project is not seated there again. none seats no lead by itself.",
   "toolkit.suggest_days": "How many days pass before Hive asks again about a tool (MCP server) or skill you declined for a project. 0 turns the suggestions off.",
   "goal.recheck_days": "How often the daemon drafts the project goal again from the README, docs, commits, accepted decisions, tasks and your words. A draft that differs from the goal in force and from drafts you dismissed waits on the project page for your yes; nothing changes the goal without it. 0 turns it off.",
-  "goal.review_days": "How often the project lead posts a reading of the goal (a score and whether to amend it). The goal review on the project page blends that reading in while it is this recent, and marks a review due when it is older.",
+  "goal.review_days": "How often the project lead posts a reading of the goal (a score and whether to amend it). The hive goal review command blends that reading in while it is this recent, and says so when the last one is older.",
   "provider.openai.base_url": "The address model calls go to when the provider is OpenAI-compatible. The API key stays on this machine.",
   "provider.anthropic.base_url": "The address model calls go to when the provider is Anthropic Claude. The API key stays on this machine.",
   "provider.gemini.base_url": "The address model calls go to when the provider is Google Gemini. The API key stays on this machine.",
