@@ -282,8 +282,20 @@ pub(crate) fn isolated_env(home: &str) -> Vec<String> {
     if !env.iter().any(|v| v.starts_with("CARGO_BUILD_JOBS=")) {
         env.push(format!("CARGO_BUILD_JOBS={}", fixture_build_jobs()));
     }
+    // A measurement builds lean, like the daemon's jobs and the console's
+    // sessions. Every run has a clone at a path of its own, so its incremental
+    // cache is never read again; it only fills the shared target until the
+    // disk floor empties it. The daemon's own value wins over both.
+    for (key, value) in LEAN_BUILD_ENV {
+        if std::env::var_os(key).is_none() {
+            env.push(format!("{key}={value}"));
+        }
+    }
     env
 }
+
+const LEAN_BUILD_ENV: [(&str, &str); 2] =
+    [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0")];
 
 /// The recipe's CARGO_TARGET_DIR when the daemon runs with one that already
 /// exists; `None` keeps the per-home cache so a bare environment stays isolated.
@@ -736,6 +748,37 @@ mod tests {
             assert!(value.ends_with(suffix), "{key}={value}");
             assert!(std::path::Path::new(value).is_dir(), "{key}={value}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_env_builds_lean_unless_the_daemon_says_otherwise() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = crate::test_helpers_e2::e2_guard();
+        let names = ["CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG"];
+        let saved = names.map(|name| std::env::var(name).ok());
+        let values = |name: &str| -> Vec<String> {
+            isolated_env("/h")
+                .iter()
+                .filter_map(|v| v.strip_prefix(&format!("{name}=")).map(str::to_string))
+                .collect()
+        };
+        for name in names {
+            crate::test_helpers_e2::unset_env(name);
+        }
+        let bare = names.map(values);
+        for name in names {
+            crate::test_helpers_e2::set_env(name, "1");
+        }
+        let owned = names.map(values);
+        for (name, value) in names.iter().zip(saved) {
+            match value {
+                Some(value) => crate::test_helpers_e2::set_env(name, &value),
+                None => crate::test_helpers_e2::unset_env(name),
+            }
+        }
+        assert_eq!(bare, [["0"], ["0"]]);
+        assert_eq!(owned, [["1"], ["1"]], "the daemon's own value wins");
     }
 
     #[cfg(unix)]

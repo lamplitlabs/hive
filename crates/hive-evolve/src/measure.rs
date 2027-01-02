@@ -621,6 +621,12 @@ pub(crate) fn measure(
             Ok(())
         })?;
         unit_results.sort_by_key(|r| (r.unit.fixture, r.unit.first_run));
+        let timed_out = match cancel.err() {
+            Some(cause @ hive_bus::ContextError::DeadlineExceeded) => {
+                Some(out_of_time(cause, &matrix, &unit_results))
+            }
+            _ => None,
+        };
         let mut by_fixture: Vec<Vec<UnitResult>> = (0..len).map(|_| Vec::new()).collect();
         for result in unit_results {
             by_fixture[result.unit.fixture].push(result);
@@ -632,6 +638,9 @@ pub(crate) fn measure(
             .collect();
         // A cancelled or timed-out run may stop before any fixture scored; report the
         // cancellation itself rather than the 0/0 total it would otherwise leave behind.
+        if let Some(err) = timed_out {
+            return Err(err);
+        }
         if let Some(ctx_err) = cancel.err() {
             return Err(ctx_err.into());
         }
@@ -729,6 +738,48 @@ struct UnitResult {
     measured: Vec<(f64, String, bool)>,
     output: String,
     error: Option<anyhow::Error>,
+    /// How long each run took that this try started, the one that was stopped
+    /// included; a run kept from an earlier try has no entry.
+    spent: Vec<Duration>,
+}
+
+/// How many of a timed-out measurement's fixtures [`out_of_time`] names.
+const SLOWEST_NAMED: usize = 3;
+
+/// The error of a measurement whose budget ran out, with where the time went:
+/// the bare cause left every deferred try of an experiment reading the same,
+/// and nothing else records how long a fixture takes. A held-out fixture stays
+/// unnamed. The text keeps the cause's words, which callers match on.
+fn out_of_time(
+    cause: hive_bus::ContextError,
+    matrix: &[MeasuredFixture],
+    units: &[UnitResult],
+) -> anyhow::Error {
+    let mut per_fixture = vec![Duration::ZERO; matrix.len()];
+    for unit in units {
+        per_fixture[unit.unit.fixture] += unit.spent.iter().sum::<Duration>();
+    }
+    let mut slowest: Vec<(usize, Duration)> = per_fixture
+        .into_iter()
+        .enumerate()
+        .filter(|(_, spent)| !spent.is_zero())
+        .collect();
+    if slowest.is_empty() {
+        return cause.into();
+    }
+    slowest.sort_by_key(|&(i, spent)| (std::cmp::Reverse(spent), i));
+    let named: Vec<String> = slowest
+        .iter()
+        .take(SLOWEST_NAMED)
+        .map(|&(i, spent)| format!("{} {}s", fixture_label(&matrix[i]), spent.as_secs()))
+        .collect();
+    let scored: usize = units.iter().map(|u| u.measured.len()).sum();
+    let wanted: usize = matrix.iter().map(fixture_runs).sum();
+    let note = format!(
+        "{cause} with {scored} of {wanted} runs scored; longest this try: {}",
+        named.join(", ")
+    );
+    anyhow::Error::from(cause).context(note)
 }
 
 /// How many times fixture `f` is measured: a judge-scored fixture runs
@@ -815,6 +866,7 @@ fn measure_unit(
     let mut output = String::new();
     let mut measured: Vec<(f64, String, bool)> = Vec::with_capacity(unit.end_run - unit.first_run);
     let mut error = None;
+    let mut spent = Vec::new();
     for run in unit.first_run..unit.end_run {
         // A run an earlier try of this measurement scored (cancelled by a
         // restart, or yielding to a build) is not measured again.
@@ -846,6 +898,7 @@ fn measure_unit(
                 break;
             }
         }
+        let started = std::time::Instant::now();
         let run_result = (|| -> Result<(f64, String, bool)> {
             crate::clones::stripped_clone(cancel, repo, commit, &clone, keys)?;
             fs::create_dir_all(&home)?;
@@ -895,6 +948,7 @@ fn measure_unit(
                 .map_err(|e| measurement_failure(cancel, label, "read-only scorer", e))
         })();
         let clone_cleanup = crate::clones::remove_measurement_clone(s, cleanup_id, slot);
+        spent.push(started.elapsed());
         match (run_result, clone_cleanup) {
             (Ok(value), Ok(())) => {
                 checkpoint.put(f, run, &value);
@@ -919,6 +973,7 @@ fn measure_unit(
         measured,
         output,
         error,
+        spent,
     }
 }
 
@@ -2822,6 +2877,95 @@ printf 1
             assert_no_clones(&s);
         }
     }
+
+    /// A try that ran out of budget says how far it came and where its time
+    /// went, and callers still read the cause.
+    #[test]
+    fn a_timed_out_measurement_names_its_longest_fixtures() {
+        let _serial = crate::test_helpers::serial();
+        let _guard = measure_test_lock();
+        let s = test_store();
+        let repo = test_project(&s, "demo");
+        fixture(&s, "demo", "F01", "printf 0.5", 1.0);
+        fake_harness(&s, "sleep 120");
+        // A loaded host can spend a short budget before the fixture starts,
+        // which names nothing: give it more until the fixture was reached.
+        let err = [1, 4, 16, 64]
+            .into_iter()
+            .map(|secs| {
+                super::measure(
+                    &hive_bus::CancellationToken::new().with_timeout(Duration::from_secs(secs)),
+                    &s,
+                    "demo",
+                    &repo,
+                    "HEAD",
+                    Default::default(),
+                )
+                .expect_err("a timed-out measurement reported success")
+            })
+            .find(|err| err.to_string().contains("F01"))
+            .expect("no budget reached the fixture");
+        assert!(
+            err.to_string().starts_with(
+                "context deadline exceeded with 0 of 3 runs scored; longest this try: F01 "
+            ),
+            "{err}"
+        );
+        assert!(
+            hive_bus::ContextError::is(&err, hive_bus::ContextError::DeadlineExceeded),
+            "{err:?}"
+        );
+        assert_no_clones(&s);
+    }
+
+    #[test]
+    fn the_longest_fixtures_come_first_and_a_held_out_one_stays_unnamed() {
+        let named = |name: &str, kind: &str| super::MeasuredFixture {
+            name: name.into(),
+            kind: kind.into(),
+            request: String::new(),
+            scorer: Vec::new(),
+            weight: 1.0,
+            metric: true,
+        };
+        let matrix = [
+            named("quick", "public"),
+            named("secret-name", "heldout"),
+            named("slow", "public"),
+            named("kept", "public"),
+            named("middle", "public"),
+        ];
+        let unit = |fixture: usize, secs: &[u64]| super::UnitResult {
+            unit: super::MeasureUnit {
+                fixture,
+                first_run: 0,
+                end_run: 1,
+            },
+            measured: vec![(1.0, String::new(), false)],
+            output: String::new(),
+            error: None,
+            spent: secs.iter().map(|s| Duration::from_secs(*s)).collect(),
+        };
+        let units = [
+            unit(0, &[1]),
+            unit(1, &[40]),
+            unit(2, &[900]),
+            unit(3, &[]),
+            unit(4, &[30]),
+        ];
+        let cause = hive_bus::ContextError::DeadlineExceeded;
+        assert_eq!(
+            super::out_of_time(cause, &matrix, &units).to_string(),
+            "context deadline exceeded with 5 of 5 runs scored; \
+             longest this try: slow 900s, held-out fixture 40s, middle 30s"
+        );
+        assert_eq!(
+            super::out_of_time(cause, &matrix, &[]).to_string(),
+            "context deadline exceeded",
+            "nothing ran, so nothing is named"
+        );
+    }
+
     #[test]
     fn score_protocol() {
         let _serial = crate::test_helpers::serial();
