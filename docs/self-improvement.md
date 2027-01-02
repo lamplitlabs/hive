@@ -576,7 +576,10 @@ home's `build/cargo-target` links there), so only the first one builds the
 dependencies cold. The daemon's sweep keeps that cache in bounds: every pass
 prunes it like a shared Cargo target, and once nothing was built into it for
 `daemon.build_cache_keep_days` (an hour under the disk floor) it is removed
-whole, never while a measurement root on disk links to it.
+whole, never while a measurement root on disk links to it. Scorers build with
+`CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0` unless the daemon's own
+environment sets them: each run has a clone at a path of its own, so an
+incremental cache is never read again and only fills that cache.
 Such a fixture answers `scope: diff` after its score line, the log marks it
 `[diff-scoped]` and the archive row records it (`diff_scoped` in the measurement and in the `evolution.archived` event). A
 diff-scoped score is per card, so the cached project baseline never serves it:
