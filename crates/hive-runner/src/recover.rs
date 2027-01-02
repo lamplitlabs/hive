@@ -335,16 +335,6 @@ fn recovery_pass(
     write_recovery_note(s, slug, now, note, true)
 }
 
-pub(crate) fn environment_block_reason(job: Row) -> String {
-    if job.0.is_empty() || job.str("status") != "blocked" {
-        return String::new();
-    }
-    if job.str("result").starts_with("environment: ") {
-        return job.str("result");
-    }
-    String::new()
-}
-
 pub(crate) fn environment_block_backoff_due(
     q: &Querier,
     job_id: String,

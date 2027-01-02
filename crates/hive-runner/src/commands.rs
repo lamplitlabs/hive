@@ -2067,24 +2067,6 @@ pub(crate) fn cmd_onboard(c: &mut Context, fs: &FlagSet, args: &[String]) -> Res
     Ok(())
 }
 
-pub(crate) fn as_hands_error(err: &anyhow::Error, target: &mut serde_json::Value) -> bool {
-    if let Some(e) = err.downcast_ref::<crate::hands::HandsError>() {
-        *target = json!({"msg": e.msg});
-        true
-    } else {
-        false
-    }
-}
-
-pub(crate) fn as_hands_exit(err: &anyhow::Error, target: &mut serde_json::Value) -> bool {
-    if let Some(e) = err.downcast_ref::<crate::hands::HandsExit>() {
-        *target = json!({"code": e.code});
-        true
-    } else {
-        false
-    }
-}
-
 pub(crate) fn cmd_compute_providers(c: &mut Context) -> Result<()> {
     let names = crate::provider::provider_names();
     let chosen = c

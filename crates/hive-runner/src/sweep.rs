@@ -852,9 +852,6 @@ impl SweepReport {
 }
 
 impl Sweeper {
-    pub(crate) fn kind_rank(&mut self, kind: String) -> i32 {
-        kind_rank_value(&kind) as i32
-    }
     pub(crate) fn held(&mut self, kind: String, path: String, project: String, why: String) {
         self.rep.held.push(Swept {
             kind,

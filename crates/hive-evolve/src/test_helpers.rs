@@ -1,14 +1,12 @@
 #![allow(dead_code)]
 
 use crate::{Fixture, FixtureInput, add_fixture};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc::Receiver;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static TEMP_DIRS: OnceLock<Mutex<Vec<tempfile::TempDir>>> = OnceLock::new();
@@ -264,11 +262,4 @@ pub(crate) fn require_json(text: &str) {
         serde_json::from_str::<serde_json::Value>(text).is_ok(),
         "command did not return one valid JSON document"
     );
-}
-
-pub(crate) fn within_time(wait: Receiver<anyhow::Error>) -> anyhow::Error {
-    match wait.recv_timeout(Duration::from_secs(8)) {
-        Ok(err) => err,
-        Err(_) => anyhow!("temporary runner did not complete"),
-    }
 }

@@ -2746,19 +2746,6 @@ pub(crate) fn land_pending_with_registry(
     )
 }
 
-pub(crate) fn land_pending_context(
-    ctx: &hive_bus::CancellationToken,
-    s: &hive_store::Store,
-    project: crate::util::Row,
-    actor: String,
-    now: String,
-    verify: bool,
-    limit: i32,
-    force: bool,
-) -> Vec<LandResult> {
-    land_pending_pass(ctx, s, project, actor, now, verify, limit, force, true)
-}
-
 /// One landing pass over a project's queue: plain branches first, experiments
 /// after them, so a measurement never holds the landings queued behind it.
 /// With `experiments` false the experiments are left for the daemon's
@@ -3221,27 +3208,6 @@ pub(crate) fn branch_exists(root: String, branch: String) -> (bool, String) {
         );
     }
     (false, String::new())
-}
-
-pub(crate) fn git_failure(g: serde_json::Value) -> String {
-    if let Some(e) = g.get("err").and_then(|v| v.as_str())
-        && !e.is_empty()
-    {
-        return e.to_string();
-    }
-    if let Some(s) = g.get("stderr").and_then(|v| v.as_str())
-        && !s.trim().is_empty()
-    {
-        return s.trim().to_string();
-    }
-    if g.get("code").and_then(|v| v.as_i64()) == Some(-1) {
-        "git did not answer in time and was stopped".to_string()
-    } else {
-        format!(
-            "exit {}",
-            g.get("code").and_then(|v| v.as_i64()).unwrap_or(0)
-        )
-    }
 }
 
 pub(crate) fn err_text(err: anyhow::Error, fallback: String) -> String {

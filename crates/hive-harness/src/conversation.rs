@@ -2262,15 +2262,6 @@ impl Runtime {
         }
     }
 
-    /// How many kept background processes the conversation is watching.
-    pub fn kept_count(&self) -> usize {
-        self.kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .list
-            .len()
-    }
-
     /// The live state. It names the background commands still running
     /// from the two views alone, never through the agent, `started` or
     /// `kept`: each of those can be held for seconds or for a whole turn,
@@ -6299,19 +6290,6 @@ impl Manager {
         }
         let path = artifacts_dir(&self.home, id).join(name);
         path.is_file().then_some(path)
-    }
-
-    /// A job's artifacts folder (`HIVE_HOME/work/jobs/<job>/artifacts`),
-    /// listed and served the same way as a conversation's.
-    pub fn job_artifacts(&self, job_id: &str) -> Vec<Artifact> {
-        crate::artifacts::list(&crate::artifacts::job_artifacts_dir(&self.home, job_id))
-    }
-
-    pub fn job_artifact_path(&self, job_id: &str, name: &str) -> Option<PathBuf> {
-        crate::artifacts::file(
-            &crate::artifacts::job_artifacts_dir(&self.home, job_id),
-            name,
-        )
     }
 
     /// The folder a work session works in and the folder its originals are

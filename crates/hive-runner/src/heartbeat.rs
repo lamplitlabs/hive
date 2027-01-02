@@ -17,10 +17,6 @@ pub(crate) static HEARTBEAT_NOW: LazyLock<RwLock<Box<HeartbeatNowFn>>> = LazyLoc
         Ok(chrono::DateTime::parse_from_rfc3339(&s.now())?.with_timezone(&Utc))
     }))
 });
-#[allow(dead_code)]
-pub(crate) fn set_heartbeat_now(f: Box<HeartbeatNowFn>) {
-    *HEARTBEAT_NOW.write().expect("heartbeat now lock") = f;
-}
 
 #[allow(dead_code)]
 fn heartbeat_now(s: &hive_store::Store) -> Result<chrono::DateTime<Utc>> {
@@ -69,11 +65,6 @@ pub(crate) fn heartbeat_reporter(log: Option<crate::exec::RunLog>) -> Arc<Presen
         reported: AtomicBool::new(false),
         log,
     })
-}
-
-#[allow(dead_code)]
-pub(crate) fn steps_capable(fields: BTreeMap<String, String>) -> bool {
-    fields.get("steps").is_some_and(|v| v == "1")
 }
 
 #[allow(unused_imports)]
@@ -311,37 +302,6 @@ impl crate::exec::SshExec {
         })
     }
 
-    pub(crate) fn heartbeat_capable(&mut self, cancel: &hive_bus::CancellationToken) -> bool {
-        let fields = self.probe_capabilities(cancel);
-        !fields.is_empty() && self.heartbeat_capable_from(fields)
-    }
-    pub(crate) fn probe_capabilities(
-        &mut self,
-        cancel: &hive_bus::CancellationToken,
-    ) -> BTreeMap<String, String> {
-        match crate::executor::ssh_run_context(
-            cancel,
-            &self.local.row,
-            &["probe".to_string()],
-            &[],
-            Duration::from_secs(10),
-        ) {
-            Ok((0, out, _)) => crate::executor::parse_probe(&out),
-            Ok((rc, _, err)) => {
-                self.local.log.add(format!(
-                    "presence unavailable: hands capability probe failed (exit {rc}): {err}"
-                ));
-                BTreeMap::new()
-            }
-            Err(err) => {
-                self.local.log.add(format!(
-                    "presence unavailable: hands capability probe failed (exit -1): {}",
-                    crate::run::err_message(&err)
-                ));
-                BTreeMap::new()
-            }
-        }
-    }
     pub(crate) fn heartbeat_capable_from(&mut self, fields: BTreeMap<String, String>) -> bool {
         if fields.get("heartbeat").is_some_and(|v| v == "1") {
             return true;

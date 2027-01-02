@@ -191,13 +191,6 @@ impl Shape {
             None
         }
     }
-    /// The test folders present at the root.
-    pub fn test_dirs(&self) -> Vec<&str> {
-        ["tests", "test", "spec", "__tests__", "e2e"]
-            .into_iter()
-            .filter(|f| self.has(f))
-            .collect()
-    }
     /// The compose file present, when one is.
     pub fn compose_file(&self) -> Option<&str> {
         self.first_of(&[

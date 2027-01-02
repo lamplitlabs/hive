@@ -301,7 +301,6 @@ pub(crate) fn event_at(
         &[&at, &actor, &action, &subject, &text],
     );
 }
-pub(crate) fn recover1() {}
 pub(crate) fn json_list(text: &str) -> Vec<String> {
     if text.is_empty() {
         vec![]

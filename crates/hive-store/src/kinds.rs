@@ -135,22 +135,6 @@ pub const fn is_kind(name: &str) -> bool {
     kind(name).is_some()
 }
 
-/// True when the kind lands a change (heavy model, wider step budget).
-pub const fn kind_implements(name: &str) -> bool {
-    match kind(name) {
-        Some(spec) => spec.implements,
-        None => false,
-    }
-}
-
-/// True when the kind runs with the read-only harness.
-pub const fn kind_is_read_only(name: &str) -> bool {
-    match kind(name) {
-        Some(spec) => spec.read_only,
-        None => false,
-    }
-}
-
 /// Byte-wise `str` equality usable in a `const fn`.
 const fn str_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());

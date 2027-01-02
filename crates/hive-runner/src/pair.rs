@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 
-use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -80,14 +79,6 @@ pub(crate) fn set_hands_source_root(root: String) {
     *HANDS_SOURCE_ROOT
         .write()
         .expect("hands_source_root poisoned") = root;
-}
-
-pub(crate) fn pair_refuse(format: String, args: &[serde_json::Value]) -> anyhow::Result<()> {
-    let mut msg = format;
-    for a in args {
-        msg = msg.replacen("%s", a.as_str().unwrap_or(&a.to_string()), 1);
-    }
-    Err(crate::util::fail(2, msg).into())
 }
 
 pub(crate) fn pair_validate(
@@ -701,61 +692,6 @@ pub(crate) fn pair_write_known_hosts(
         }
     }
     added
-}
-
-pub(crate) fn pair_open_control_master(
-    admin: String,
-    control_path: String,
-) -> anyhow::Result<(i32, String)> {
-    let (user, host, port) = parse_pair_ssh_address(&admin)?;
-    let args = vec![
-        "ssh".to_string(),
-        "-o".into(),
-        "ControlMaster=yes".into(),
-        "-o".into(),
-        "ControlPersist=120".into(),
-        "-o".into(),
-        format!("ControlPath={control_path}"),
-        "-p".into(),
-        port.to_string(),
-        format!("{user}@{host}"),
-        "true".into(),
-    ];
-    let out = Command::new(&args[0]).args(&args[1..]).output();
-    match out {
-        Ok(o) => Ok((
-            o.status.code().unwrap_or(-1),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stderr),
-                String::from_utf8_lossy(&o.stdout)
-            ),
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(anyhow!(crate::executor::ExecutorUnreachable {
-                msg: "ssh is not installed on this machine".into()
-            }))
-        }
-        Err(_) => Err(anyhow!(crate::executor::ExecutorUnreachable {
-            msg: "ssh control master timed out after 60s".into()
-        })),
-    }
-}
-
-pub(crate) fn pair_close_control_master(admin: String, control_path: String) {
-    if let Ok((user, host, port)) = parse_pair_ssh_address(&admin) {
-        let _ = Command::new("ssh")
-            .args([
-                "-O",
-                "exit",
-                "-o",
-                &format!("ControlPath={control_path}"),
-                "-p",
-                &port.to_string(),
-                &format!("{user}@{host}"),
-            ])
-            .output();
-    }
 }
 
 pub(crate) fn pair_inspection_summary(
